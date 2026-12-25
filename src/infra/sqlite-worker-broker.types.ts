@@ -168,7 +168,6 @@ export type StoreClient = {
 };
 
 export type SqliteWorkerStoreOptions = {
-  databaseEngine?: DatabaseEngineId;
   runtimeGeneration?: RuntimeWorkerGeneration;
   moduleUrl: URL;
   databasePath: string;
@@ -224,6 +223,7 @@ export type SqliteWorkerClientBinding = Pick<
 
 export type SqliteWorkerOpenCustody = Pick<
   PreparedSqliteWorkerOpen,
+  | "databaseEngine"
   | "maintenanceScope"
   | "cleanupAccess"
   | "retainCleanup"

@@ -1000,27 +1000,24 @@ async function startPostgresRpc() {
   return { rpc, worker, traceparent, resolve, emitHostPostgres };
 }
 
-test("labels a PostgreSQL writer without a statement batch and keeps the next SQLite request separate", async () => {
-  const { rpc, worker } = await startPostgresRpc();
-  emit({
-    ...worker,
-    durationMs: 2,
-    databaseEngine: "postgres",
-    requestClass: "session.turn.prepare",
-  });
-  emit({ ...worker, durationMs: 2, databaseEngine: "sqlite" });
+test("only the broker can label PostgreSQL writes without captured statements", async () => {
+  const { rpc, worker, emitHostPostgres } = await startPostgresRpc();
+  const prepare = { ...worker, durationMs: 2, requestClass: "session.turn.prepare" };
+  expectTypeOf<
+    Extract<Parameters<typeof emit>[0], { type: "worker.request" }>
+  >().not.toHaveProperty("databaseEngine");
+  const claimed = { ...prepare, databaseEngine: "postgres" };
+  emit(claimed);
+  emitHostPostgres(prepare, { postgres: { statements: [], dropped: 0, failed: true } });
   emit({ ...rpc, ...dispatched(5) });
   await waitForDiagnosticEventsDrained();
   const spans = sdk.exporter.getFinishedSpans();
-  const parent = spanNamed(spans, "openclaw.gateway.rpc.dispatch")!.spanContext().spanId;
-  expect(
-    spans
-      .filter((s) => s.parentSpanContext?.spanId === parent)
-      .map((s) => [s.name, s.attributes["db.system.name"]]),
-  ).toEqual([
-    ["openclaw.postgresql.request", "postgresql"],
-    ["openclaw.sqlite.request", "sqlite"],
-  ]);
+  const dispatch = spanNamed(spans, "openclaw.gateway.rpc.dispatch")!;
+  const database = spanNamed(spans, "openclaw.postgresql.request");
+  expect(database?.parentSpanContext?.spanId).toBe(dispatch.spanContext().spanId);
+  expect(database?.attributes["db.system.name"]).toBe("postgresql");
+  expect(database?.status).toEqual({ code: SpanStatusCode.ERROR });
+  expect(spanNamed(spans, "openclaw.sqlite.request")?.attributes["db.system.name"]).toBe("sqlite");
   expect(spans).toHaveLength(3);
 });
 

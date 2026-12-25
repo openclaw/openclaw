@@ -59,15 +59,14 @@ export function recordDatabaseRequest(
   endTimeMs: number,
   postgres: OtelDiagnosticEventPrivateData["postgres"],
   workerParent?: Context,
-  engine?: "postgres" | "sqlite",
 ) {
-  const parentContext = postgres
+  const parentContext = postgres?.traceparent
     ? contextForTraceContext(parseDiagnosticTraceparent(postgres.traceparent), "local")
     : workerParent;
   if (!parentContext) {
     return;
   }
-  const system = engine === "postgres" || postgres ? "postgresql" : "sqlite";
+  const system = postgres ? "postgresql" : "sqlite";
   attrs["db.system.name"] = system;
   if (postgres?.dropped) {
     attrs["openclaw.postgresql.statements_dropped"] = postgres.dropped;
@@ -209,12 +208,12 @@ export function createOperationsRecorders(
         evt.phase !== "completed" ||
         (evt.kind !== "sqlite_read" && evt.kind !== "sqlite_writer") ||
         evt.durationMs === undefined ||
-        (!postgres && evt.durationMs < SQLITE_WORKER_REQUEST_SPAN_MIN_MS)
+        (!postgres?.traceparent && evt.durationMs < SQLITE_WORKER_REQUEST_SPAN_MIN_MS)
       ) {
         return;
       }
       const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
-      const workerParent = postgres
+      const workerParent = postgres?.traceparent
         ? undefined
         : (dispatchSpans.liveContext(traceContext) ??
           runtime.exportedInternalOrTrustedContext(evt, metadata) ??
@@ -250,18 +249,10 @@ export function createOperationsRecorders(
       const { durationMs, ts } = evt;
       if (postgres) {
         dispatchSpans.recordPostgres(traceContext, postgres, retainPostgres, (batch) =>
-          recordDatabaseRequest(runtime, attrs, durationMs, ts, batch),
+          recordDatabaseRequest(runtime, attrs, durationMs, ts, batch, workerParent),
         );
       } else {
-        recordDatabaseRequest(
-          runtime,
-          attrs,
-          durationMs,
-          ts,
-          undefined,
-          workerParent,
-          evt.databaseEngine,
-        );
+        recordDatabaseRequest(runtime, attrs, durationMs, ts, undefined, workerParent);
       }
     },
     "gateway.rpc"(evt, metadata) {

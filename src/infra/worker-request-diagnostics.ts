@@ -38,7 +38,8 @@ export function captureWorkerStartObserver(url: URL): (() => void) | undefined {
 }
 
 export type WorkerRequestObservation = {
-  databaseEngine?: DiagnosticWorkerRequestFields["databaseEngine"];
+  postgresStore?: boolean;
+  failed?: true;
   postgresTrace?: PostgresTrace;
   postgresStatements?: PostgresStatementBatch;
   requestClass?: string;
@@ -156,17 +157,20 @@ export function trackWorkerRequest(
       queueDepth,
       ...(queueWaitMs === undefined ? {} : { queueWaitMs }),
       ...(durationMs === undefined ? {} : { durationMs }),
-      ...(phase === "completed" && observation.databaseEngine
-        ? { databaseEngine: observation.databaseEngine }
-        : {}),
       ...(completedTiming ? { timing: completedTiming } : {}),
       ...(lockHolderOperation ? { lockHolderOperation } : {}),
     } satisfies DiagnosticWorkerRequestFields;
     const postgres =
-      phase === "completed" && observation.postgresTrace && observation.postgresStatements
+      phase === "completed" &&
+      durationMs !== undefined &&
+      trace &&
+      (observation.postgresStore || observation.postgresStatements)
         ? {
-            ...observation.postgresStatements,
-            traceparent: observation.postgresTrace.traceparent,
+            ...(observation.postgresStatements ?? { statements: [], dropped: 0 }),
+            ...(observation.postgresTrace
+              ? { traceparent: observation.postgresTrace.traceparent }
+              : {}),
+            ...(observation.failed ? { failed: true as const } : {}),
           }
         : undefined;
     runWithDiagnosticTraceContext(trace, () => emitWorkerRequestDiagnosticEvent(event, postgres));

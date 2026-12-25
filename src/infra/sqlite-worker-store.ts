@@ -3,6 +3,7 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { hydrateOpenClawStateWorkerError } from "../state/openclaw-state-worker-error.js";
 import { getDatabaseEngineSelection } from "./database-engine/context.js";
+import type { DatabaseEngineId } from "./database-engine/types.js";
 import { SqliteWorkerBroker } from "./sqlite-worker-broker.js";
 import type {
   SqliteWorkerInputPreparation,
@@ -184,6 +185,21 @@ export function openSqliteWorkerStore<Operations extends SqliteWorkerOperations>
 export function openSqliteWorkerStore<Operations extends SqliteWorkerOperations>(
   options: SqliteWorkerStoreOptions,
 ): Promise<SqliteWorkerStore<Operations> | undefined> {
+  return openWorkerStoreForEngine<Operations>(options, "sqlite");
+}
+
+export function openWorkerStoreForEngine<Operations extends SqliteWorkerOperations>(
+  options: SqliteWorkerStoreOptions & { existingOnly?: false },
+  databaseEngine: DatabaseEngineId,
+): Promise<SqliteWorkerStore<Operations>>;
+export function openWorkerStoreForEngine<Operations extends SqliteWorkerOperations>(
+  options: SqliteWorkerStoreOptions,
+  databaseEngine: DatabaseEngineId,
+): Promise<SqliteWorkerStore<Operations> | undefined>;
+export function openWorkerStoreForEngine<Operations extends SqliteWorkerOperations>(
+  options: SqliteWorkerStoreOptions,
+  databaseEngine: DatabaseEngineId,
+): Promise<SqliteWorkerStore<Operations> | undefined> {
   if (!isMainThread) {
     return Promise.reject(
       new SqliteWorkerError(
@@ -192,7 +208,9 @@ export function openSqliteWorkerStore<Operations extends SqliteWorkerOperations>
       ),
     );
   }
-  return resolveSqliteWorkerBroker().open<Operations>(options);
+  return resolveSqliteWorkerBroker().open<Operations>(options, undefined, undefined, {
+    databaseEngine,
+  });
 }
 
 export function openAgentDatabaseSqliteWorkerStore<Operations extends SqliteWorkerOperations>(
@@ -216,15 +234,13 @@ export function openAgentDatabaseSqliteWorkerStore<Operations extends SqliteWork
   custody.assertCurrent();
   return withCallerErrors(
     resolveSqliteWorkerBroker().open<Operations>(
-      {
-        ...options,
-        databaseEngine:
-          (custody.stateContext?.databaseEngineSelection ?? getDatabaseEngineSelection())
-            ?.effectiveEngines.agent ?? "sqlite",
-      },
+      options,
       custody.stateContext,
       () => custody.assertCurrent(),
       {
+        databaseEngine:
+          (custody.stateContext?.databaseEngineSelection ?? getDatabaseEngineSelection())
+            ?.effectiveEngines.agent ?? "sqlite",
         carrierClass: custody.startupPreparation ? "agent" : undefined,
         createAdmission: custody.createAdmission,
         stateDatabasePath: custody.stateDatabasePath,
@@ -249,16 +265,16 @@ export function openSharedStateSqliteWorkerStore<Operations extends SqliteWorker
   }
   return withCallerErrors(
     resolveSqliteWorkerBroker().open<Operations>(
+      { ...options, input: undefined },
+      stateContext,
+      assertCurrent,
       {
-        ...options,
-        input: undefined,
+        ...lifecycle,
+        carrierClass: "shared-state",
         databaseEngine:
           (stateContext.databaseEngineSelection ?? getDatabaseEngineSelection())?.effectiveEngines
             .state ?? "sqlite",
       },
-      stateContext,
-      assertCurrent,
-      { ...lifecycle, carrierClass: "shared-state" },
     ),
   ).then((store) => {
     if (store) {

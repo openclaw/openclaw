@@ -94,25 +94,21 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
       }
     };
 
-    it("attributes session writes to the agent store even without statement capture", async () => {
-      await captureRuntimeConfigAsyncReader()();
+    async function traceWrites(run: (sample: () => void) => Promise<void>) {
       const enabled = areDiagnosticsEnabledForProcess();
       setDiagnosticsEnabledForProcess(true);
       const trace = createDiagnosticTraceContext();
-      const events: { request: string; engine: unknown; statements?: number }[] = [];
+      const events: { request: string; postgres: DiagnosticExporterPrivateData["postgres"] }[] = [];
       const stop = registerDiagnosticExporterListener(
         markTrustedOtelDiagnosticListener(
           (event, _metadata, data: DiagnosticExporterPrivateData) => {
             if (
               event.type === "worker.request" &&
               event.phase === "completed" &&
-              event.trace?.traceId === trace.traceId
+              event.trace?.traceId === trace.traceId &&
+              event.requestClass.startsWith("session.")
             ) {
-              events.push({
-                request: event.requestClass,
-                engine: event.databaseEngine,
-                statements: data.postgres?.statements.length,
-              });
+              events.push({ request: event.requestClass, postgres: data.postgres });
             }
           },
         ),
@@ -123,34 +119,48 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
         resolveTraceContext: () => (sampled ? trace : undefined),
       });
       try {
-        const scope = { agentId: "traced", env: env(), sessionKey: "agent:traced:main" };
-        const write = (updatedAt: number) =>
-          runWithDiagnosticTraceContext(trace, () =>
-            upsertSessionEntryCore(scope, { sessionId: "traced-session", updatedAt }),
-          );
-        await write(1);
-        sampled = true;
-        await write(2);
         await runWithDiagnosticTraceContext(trace, () =>
-          appendExpectedSessionTranscriptTurn(scope, {
-            expectedSessionId: "traced-session",
-            sessionFile: "synthetic-session.jsonl",
-            messages: [{ message: { role: "user", content: "test" }, shouldAppend: () => true }],
+          run(() => {
+            sampled = true;
           }),
         );
         await waitForDiagnosticEventsDrained();
-        const writes = events.filter((e) => e.request.startsWith("session."));
-        const captured = agentEngine === "postgres" ? expect.any(Number) : undefined;
-        expect(writes).toEqual([
-          { request: "session.entry.patch.commit", engine: agentEngine, statements: undefined },
-          { request: "session.entry.patch.commit", engine: agentEngine, statements: captured },
-          { request: "session.turn.prepare", engine: agentEngine, statements: captured },
-          { request: "session.turn.commit", engine: agentEngine, statements: captured },
-        ]);
+        return events;
       } finally {
         unregister();
         stop();
         setDiagnosticsEnabledForProcess(enabled);
+      }
+    }
+
+    it("attributes session writes to the agent store even without statement capture", async () => {
+      await captureRuntimeConfigAsyncReader()();
+      const scope = { agentId: "traced", env: env(), sessionKey: "agent:traced:main" };
+      const writes = await traceWrites(async (sample) => {
+        const write = (updatedAt: number) =>
+          upsertSessionEntryCore(scope, { sessionId: "traced-session", updatedAt });
+        await write(1);
+        sample();
+        await write(2);
+        await appendExpectedSessionTranscriptTurn(scope, {
+          expectedSessionId: "traced-session",
+          sessionFile: "synthetic-session.jsonl",
+          messages: [{ message: { role: "user", content: "test" }, shouldAppend: () => true }],
+        });
+      });
+      expect(writes.map(({ request }) => request)).toEqual([
+        "session.entry.patch.commit",
+        "session.entry.patch.commit",
+        "session.turn.prepare",
+        "session.turn.commit",
+      ]);
+      if (agentEngine === "postgres") {
+        expect(writes[0]?.postgres).toEqual({ statements: [], dropped: 0 });
+        for (const { postgres } of writes.slice(1)) {
+          expect(postgres?.statements.length).toBeGreaterThan(0);
+        }
+      } else {
+        expect(writes.every(({ postgres }) => !postgres)).toBe(true);
       }
     });
 
@@ -368,7 +378,15 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
               }
             });
             try {
-              await expect(fixture.remove()).rejects.toMatchObject({ code: "outcome-unknown" });
+              const writes = await traceWrites(async () => {
+                await expect(fixture.remove()).rejects.toMatchObject({ code: "outcome-unknown" });
+              });
+              if (agentEngine === "postgres") {
+                expect(
+                  writes.find(({ request }) => request === "session.nativeBindings.delete")
+                    ?.postgres,
+                ).toEqual({ failed: true, statements: [], dropped: 0 });
+              }
               assert(stopped, "worker loss must occur at the requested real commit grant");
               await stopped;
               expect(fixture.readEntry()).toEqual(entry);

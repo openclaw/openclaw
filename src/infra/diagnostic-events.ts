@@ -779,7 +779,7 @@ export type DiagnosticEventPrivateData = Readonly<{
 
 export type DiagnosticExporterPrivateData = DiagnosticEventPrivateData &
   Readonly<{
-    postgres?: PostgresStatementBatch & { traceparent: string; omitted?: true };
+    postgres?: PostgresStatementBatch & { traceparent?: string; omitted?: true };
     retainPostgres?: () => () => void;
   }>;
 
