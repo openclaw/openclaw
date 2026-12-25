@@ -746,7 +746,11 @@ describe("automatic exact-target admission", () => {
     { changed: true, expected: 2 },
     { changed: true, serial: "1", expected: 1 },
     { ci: "true", expected: 2 },
-    { args: [], expected: 1 },
+    { args: [], expected: 2 },
+    { args: [], serial: "1", expected: 1 },
+    { args: [], githubActions: "true", expected: 1 },
+    { args: [], extraFile: "ui/src/e2e/plugin-panel-icons.e2e.test.ts", expected: 1 },
+    { args: ["--coverage.reporter=text"], expected: 1 },
     { args: ["--coverage"], expected: 1 },
     { args: ["--outputFile=report.json"], expected: 1 },
     { args: ["--reporter=html"], expected: 1 },
@@ -760,8 +764,22 @@ describe("automatic exact-target admission", () => {
     { callerLeaf: true, expected: 1 },
   ])(
     "preserves resolved specs and policy for %j",
-    async ({ ci, cpus, parallel, serial, portable, callerLeaf, args, changed, expected }) => {
+    async ({
+      ci,
+      githubActions,
+      cpus,
+      parallel,
+      serial,
+      portable,
+      callerLeaf,
+      args,
+      extraFile,
+      changed,
+      expected,
+    }) => {
+      const selected = extraFile ? [...files, extraFile] : files;
       vi.stubEnv("CI", ci ?? "1");
+      vi.stubEnv("GITHUB_ACTIONS", githubActions ?? "");
       vi.stubEnv("OPENCLAW_TEST_PROJECTS_PARALLEL", parallel ?? "");
       vi.stubEnv("OPENCLAW_TEST_PROJECTS_SERIAL", serial ?? "");
       if (portable) {
@@ -786,6 +804,9 @@ describe("automatic exact-target admission", () => {
       let active = 0;
       let peak = 0;
       commands.reader.mockImplementation(({ env, pnpmArgs }) => {
+        if (pnpmArgs.includes("scripts/ensure-playwright-chromium.mts")) {
+          return completedReader(!portable);
+        }
         selections.push({
           config: pnpmArgs[pnpmArgs.indexOf("--config") + 1],
           include: env.OPENCLAW_VITEST_INCLUDE_FILE
@@ -803,7 +824,7 @@ describe("automatic exact-target admission", () => {
         );
       });
       await runTestProjects(noExit, [
-        ...(changed ? ["--changed", "origin/main"] : files),
+        ...(changed ? ["--changed", "origin/main"] : selected),
         ...(args ?? outputArgs),
       ]);
       const specs = produced.mock.results[0]!.value as ReturnType<
@@ -816,7 +837,9 @@ describe("automatic exact-target admission", () => {
       }
       expect(peak).toBe(expected);
       const actual = selections.map(({ config, include }) => ({ config, include }));
-      expect(actual.flatMap(({ include }) => include ?? []).toSorted()).toEqual(files.toSorted());
+      expect(actual.flatMap(({ include }) => include ?? []).toSorted()).toEqual(
+        selected.toSorted(),
+      );
       const planned = specs.map((spec) => ({ config: spec.config, include: spec.includePatterns }));
       expect(
         parallel ? actual.toSorted((a, b) => a.config.localeCompare(b.config)) : actual,

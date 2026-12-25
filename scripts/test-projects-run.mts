@@ -660,6 +660,11 @@ export async function runTestProjects(
       !runSpecs.some((spec) => spec.watchMode);
     const isParallelShardRun =
       isFullSuiteRun || isFullExtensionsProjectRun(runSpecs) || isExplicitParallelMultiConfigRun;
+    // Planned configs report to the console only. E2E and package suites also build into the
+    // checkout, and hosted CI keeps its own scheduling; both still need explicit output flags.
+    const consoleDefaults =
+      baseEnv.GITHUB_ACTIONS !== "true" &&
+      !runSpecs.some((spec) => /e2e|package-contract/u.test(spec.config));
     const automatic =
       exactTargetRun &&
       runSpecs.length > 1 &&
@@ -668,7 +673,7 @@ export async function runTestProjects(
       baseEnv.OPENCLAW_TEST_PROJECTS_SERIAL !== "1" &&
       shouldUseDetachedVitestProcessGroup() &&
       runnable.every(({ execution }) =>
-        canParallelizeVitestOutput(execution!.options, reports !== null),
+        canParallelizeVitestOutput(execution!.options, reports !== null, consoleDefaults),
       ) &&
       runSpecs.every((spec) => spec.cacheAssignment?.kind === "scheduler");
     let scheduledSpecs = runSpecs;
