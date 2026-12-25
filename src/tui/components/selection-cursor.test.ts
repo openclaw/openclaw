@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 import { filterableSelectListTheme } from "../theme/theme.js";
 import { buildSessionChoices } from "../tui-session-picker.js";
 import { FilterableSelectList } from "./filterable-select-list.js";
-import { createSearchableSelectList } from "./selectors.js";
 import { SelectionCursor } from "./selection-cursor.js";
+import { createSearchableSelectList } from "./selectors.js";
 
 const list = (lines: string[]) => {
   const inner: Component & { focused: boolean; lines: string[] } = {

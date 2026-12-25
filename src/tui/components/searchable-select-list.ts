@@ -199,12 +199,7 @@ export class SearchableSelectList extends SelectListInput implements Component, 
       .map((token) => new RegExp(escapeRegExp(token), "gi")));
 
     const startIndex = this.screenReader
-      ? stableWindowStart(
-          this.windowStart,
-          this.selectedIndex,
-          this.filteredItems.length,
-          size,
-        )
+      ? stableWindowStart(this.windowStart, this.selectedIndex, this.filteredItems.length, size)
       : Math.max(
           0,
           Math.min(

@@ -75,7 +75,9 @@ describe("copyToClipboard", () => {
     const value = "\u4f60\u597d\u4e16\u754c \ud83c\udf89 caf\u00e9";
     await expect(copyToClipboard(value)).resolves.toBe(true);
 
-    expect(runCommandWithTimeoutMock.mock.calls.some(([argv]) => argv.includes("clip.exe"))).toBe(false);
+    expect(runCommandWithTimeoutMock.mock.calls.some(([argv]) => argv.includes("clip.exe"))).toBe(
+      false,
+    );
     const [argv, options] = runCommandWithTimeoutMock.mock.calls[3] as [
       string[],
       { timeoutMs: number; input: string },

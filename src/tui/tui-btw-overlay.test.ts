@@ -40,8 +40,34 @@ describe("side question presentation", () => {
     expect(closeOverlay.mock.calls).toEqual(openOverlay.mock.results.map(({ value }) => [value]));
   });
 
-  it("does not copy a side answer to the SSH host clipboard", async () => {
-    vi.stubEnv("SSH_TTY", "/dev/pts/0");
+  it.each([
+    ["TERM", "xterm-256color", true],
+    ["SSH_TTY", "/dev/pts/0", false],
+    ["TMUX", "socket,123,0", false],
+    ["TMUX_PANE", "%0", false],
+    ["STY", "123.tty", false],
+    ["ZELLIJ", "0", false],
+    ["ZELLIJ_SESSION_NAME", "work", false],
+    ["TERM", "screen-256color", false],
+    ["TERM", "tmux-256color", false],
+    ["TERM_PROGRAM", "tmux", false],
+  ] as const)("offers host copy only in a direct terminal (%s=%s)", async (key, value, local) => {
+    for (const name of [
+      "SSH_CONNECTION",
+      "SSH_CLIENT",
+      "SSH_TTY",
+      "TMUX",
+      "TMUX_PANE",
+      "STY",
+      "ZELLIJ",
+      "ZELLIJ_SESSION_NAME",
+      "TERM_PROGRAM",
+    ]) {
+      vi.stubEnv(name, undefined);
+    }
+    vi.stubEnv("TERM", "xterm-256color");
+    vi.stubEnv(key, value);
+    vi.mocked(copyToClipboard).mockClear();
     try {
       const { presenter, openOverlay } = setup();
       presenter.showResult(answer);
@@ -50,9 +76,20 @@ describe("side question presentation", () => {
         throw new Error("expected side-answer overlay");
       }
       overlay.focused = true;
+      const hint = "Select the answer text in your terminal to copy it.";
+      const help = overlay.render(100).join("\n");
+      expect(help.includes("c: copy answer.")).toBe(local);
+      expect(help.includes(hint)).toBe(!local);
       overlay.handleInput("c");
-      await vi.waitFor(() => expect(overlay.render(80)).toContain(`${CURSOR_MARKER}Copy failed.`));
-      expect(copyToClipboard).not.toHaveBeenCalled();
+      if (local) {
+        await vi.waitFor(() =>
+          expect(overlay.render(100)).toContain(`${CURSOR_MARKER}Copied to clipboard.`),
+        );
+        expect(copyToClipboard).toHaveBeenCalledExactlyOnceWith(answer.text);
+      } else {
+        expect(overlay.render(100)).toContain(`${CURSOR_MARKER}${hint}`);
+        expect(copyToClipboard).not.toHaveBeenCalled();
+      }
     } finally {
       vi.unstubAllEnvs();
     }
@@ -79,7 +116,10 @@ describe("side question presentation", () => {
     presenter.showResult({ ...answer, runId: "answered" });
     presenter.forgetRunId("answered", "empty");
     vi.advanceTimersByTime(5_000);
-    expect(chatLog.addSystem.mock.calls).toEqual([["Asking side question"], ["Asking side question"]]);
+    expect(chatLog.addSystem.mock.calls).toEqual([
+      ["Asking side question"],
+      ["Asking side question"],
+    ]);
     vi.advanceTimersByTime(55_000);
     presenter.forgetRunId("empty", "empty");
     presenter.forgetRunId("empty", "empty");

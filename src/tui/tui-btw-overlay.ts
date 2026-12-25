@@ -6,6 +6,30 @@ type BtwResult = { question: string; text: string; isError?: boolean; runId?: st
 
 const BTW_ANSWER_TIMEOUT_MS = 60_000;
 
+function needsTerminalSelection(env: NodeJS.ProcessEnv) {
+  const term = env.TERM?.toLowerCase() ?? "";
+  const program = env.TERM_PROGRAM?.toLowerCase();
+  return (
+    env.SSH_CONNECTION !== undefined ||
+    env.SSH_CLIENT !== undefined ||
+    env.SSH_TTY !== undefined ||
+    env.TMUX !== undefined ||
+    env.TMUX_PANE !== undefined ||
+    env.STY !== undefined ||
+    env.ZELLIJ !== undefined ||
+    env.ZELLIJ_SESSION_NAME !== undefined ||
+    term.startsWith("tmux") ||
+    term.startsWith("screen") ||
+    program === "tmux" ||
+    program === "screen" ||
+    program === "zellij"
+  );
+}
+
+async function copyLocalAnswer(text: string) {
+  return (await import("../infra/clipboard.js")).copyToClipboard(text);
+}
+
 export function createBtwPresenter(deps: {
   screenReader: boolean;
   chatLog: {
@@ -34,17 +58,20 @@ export function createBtwPresenter(deps: {
     if (!Number.isFinite(next)) {
       return;
     }
-    waiting = setTimeout(() => {
-      const now = Date.now();
-      for (const run of runs.values()) {
-        if (run?.remindAt !== undefined && run.remindAt <= now) {
-          delete run.remindAt;
-          deps.chatLog.addSystem("Still waiting for a side answer.");
+    waiting = setTimeout(
+      () => {
+        const now = Date.now();
+        for (const run of runs.values()) {
+          if (run?.remindAt !== undefined && run.remindAt <= now) {
+            delete run.remindAt;
+            deps.chatLog.addSystem("Still waiting for a side answer.");
+          }
         }
-      }
-      deps.tui.requestRender();
-      scheduleNotice();
-    }, Math.max(0, next - Date.now()));
+        deps.tui.requestRender();
+        scheduleNotice();
+      },
+      Math.max(0, next - Date.now()),
+    );
     waiting.unref();
   };
   const clear = () => {
@@ -108,12 +135,7 @@ export function createBtwPresenter(deps: {
       handle = deps.openOverlay(
         new BtwOverlay(params, {
           close: clear,
-          copy: async (text) => {
-            if (process.env.SSH_CONNECTION || process.env.SSH_CLIENT || process.env.SSH_TTY) {
-              return false;
-            }
-            return (await import("../infra/clipboard.js")).copyToClipboard(text);
-          },
+          copy: needsTerminalSelection(process.env) ? undefined : copyLocalAnswer,
           requestRender: () => deps.tui.requestRender(),
         }),
       );

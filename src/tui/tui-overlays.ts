@@ -4,7 +4,10 @@ import { QuestionPrompt } from "./components/question-prompt.js";
 import { SearchableSelectList } from "./components/searchable-select-list.js";
 import { SelectionCursor } from "./components/selection-cursor.js";
 
-type OverlayHost = Pick<TUI, "showOverlay" | "hasOverlay" | "setFocus" | "setShowHardwareCursor"> & {
+type OverlayHost = Pick<
+  TUI,
+  "showOverlay" | "hasOverlay" | "setFocus" | "setShowHardwareCursor"
+> & {
   terminal?: Pick<TUI["terminal"], "rows">;
 };
 

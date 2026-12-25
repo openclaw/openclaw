@@ -16,8 +16,7 @@ import { stableWindowStart } from "./list-window.js";
 
 type BtwOverlayParams = { question: string; text: string; isError?: boolean };
 
-const CLOSE_FOOTER = "Esc or Enter: close. c: copy answer.";
-const SCROLL_FOOTER = `${CLOSE_FOOTER} Up, Down, Page Up, Page Down: scroll.`;
+const MANUAL_COPY = "Select the answer text in your terminal to copy it.";
 
 export class BtwOverlay implements Component, Focusable {
   focused = false;
@@ -35,7 +34,7 @@ export class BtwOverlay implements Component, Focusable {
     params: BtwOverlayParams,
     private readonly actions: {
       close: () => void;
-      copy: (text: string) => Promise<boolean>;
+      copy?: (text: string) => Promise<boolean>;
       requestRender: () => void;
       rows?: () => number;
     },
@@ -66,13 +65,18 @@ export class BtwOverlay implements Component, Focusable {
         sourceOffset += line.length + 1;
       }
       this.layout = { width, rows, starts };
-      this.answerRow = Math.max(0, starts.findLastIndex((start) => start <= this.anchor));
+      this.answerRow = Math.max(
+        0,
+        starts.findLastIndex((start) => start <= this.anchor),
+      );
     }
     const answerLines = this.layout.rows;
     const height = Math.max(1, this.actions.rows?.() ?? (process.stdout.rows || 24));
     const notice = this.noticeText ? [truncateToWidth(this.noticeText, width, "")] : [];
     const detailRoom = Math.max(0, height - notice.length - 1);
-    const controls = answerLines.length > 1 ? SCROLL_FOOTER : CLOSE_FOOTER;
+    const copyHelp = this.actions.copy ? "c: copy answer." : MANUAL_COPY;
+    const scrollHelp = answerLines.length > 1 ? " Up, Down, Page Up, Page Down: scroll." : "";
+    const controls = `Esc or Enter: close. ${copyHelp}${scrollHelp}`;
     const footer = wrapTextWithAnsi(controls, Math.max(1, width)).slice(0, detailRoom);
     const question = this.question.render(width).slice(0, detailRoom - footer.length);
     const available = height - notice.length - footer.length - question.length;
@@ -98,14 +102,21 @@ export class BtwOverlay implements Component, Focusable {
     return lines.map((line, index) => (index === target ? `${CURSOR_MARKER}${line}` : line));
   }
 
+  private async copyAnswer() {
+    let notice = MANUAL_COPY;
+    if (this.actions.copy) {
+      const copied = await this.actions.copy(this.answer);
+      notice = copied ? "Copied to clipboard." : "Copy failed.";
+    }
+    this.noticeText = notice;
+    this.actions.requestRender();
+  }
+
   handleInput(data: string) {
     if (matchesKey(data, "escape") || matchesKey(data, "enter")) {
       this.actions.close();
     } else if (data === "c" || data === "C") {
-      void this.actions.copy(this.answer).then((copied) => {
-        this.noticeText = copied ? "Copied to clipboard." : "Copy failed.";
-        this.actions.requestRender();
-      });
+      void this.copyAnswer();
     } else {
       const step = matchesKey(data, "down")
         ? 1
