@@ -306,7 +306,8 @@ export function normalizeChatSendRequest(params: {
     hasGoalOperation ||
     providerReview !== undefined ||
     params.activeSteer !== undefined;
-  const inboundMessage = p.intent || providerReview ? p.message : sanitizedMessageResult.message;
+  const inboundMessage =
+    p.intent || providerReview || recoveredInput ? p.message : sanitizedMessageResult.message;
   const systemInputProvenance = params.goalContinuation
     ? { kind: "internal_system" as const, sourceTool: "session_goal_resume" }
     : normalizeInputProvenance(p.systemInputProvenance);
@@ -352,7 +353,8 @@ export function normalizeChatSendRequest(params: {
   if (hasIncompleteRecording(normalizedAttachments)) {
     return reject(INCOMPLETE_RECORDING_MESSAGE);
   }
-  const rawMessage = hasGoalOperation || providerReview ? inboundMessage : inboundMessage.trim();
+  const rawMessage =
+    hasGoalOperation || providerReview || recoveredInput ? inboundMessage : inboundMessage.trim();
   if (!rawMessage && normalizedAttachments.length === 0) {
     return reject("message or attachment required");
   }

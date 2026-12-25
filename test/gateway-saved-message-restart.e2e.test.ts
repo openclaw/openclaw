@@ -270,7 +270,7 @@ it.skipIf(process.platform === "win32")(
         idempotencyKey: randomUUID(),
       });
       await vi.waitUntil(() => requests.length === 1, { timeout: 90_000 });
-      const message = "/help " + SAVED;
+      const message = `/help ${SAVED}\nsecond line\n  indented third line`;
       expect(
         await cli.request("agent", { sessionKey, message, deliver: false, idempotencyKey: runId }),
       ).toMatchObject({ runId, status: "accepted" });
@@ -301,7 +301,8 @@ it.skipIf(process.platform === "win32")(
         history.messages.filter((m) => m.role === "user" && JSON.stringify(m).includes(SAVED)),
       ).toHaveLength(1);
       expect(row()).toBeUndefined();
-      expect(requests.map((body) => body.includes(message))).toEqual([false, false, true]);
+      const encoded = JSON.stringify(message).slice(1, -1);
+      expect(requests.map((body) => body.split(encoded).length - 1)).toEqual([0, 0, 1]);
       expect(requests[1]).toContain("The Gateway restarted while you were working.");
     } finally {
       hold.resolve();

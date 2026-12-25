@@ -542,8 +542,10 @@ export async function continueSessionQueuedInputs(
                 timeoutMs: message["__openclaw"]?.chatSendRuntime?.timeoutMs,
                 replyToId: normalizeOptionalString(message["__openclaw"]?.replyToId),
                 message:
-                  extractTextFromChatContent(message.content, { joinWith: "\n" }) ||
-                  MEDIA_ONLY_USER_TEXT,
+                  extractTextFromChatContent(message.content, {
+                    joinWith: "\n",
+                    normalizeText: (value) => value,
+                  }) || MEDIA_ONLY_USER_TEXT,
                 ...(message["__openclaw"]?.suppressCommandInterpretation === true
                   ? { suppressCommandInterpretation: true }
                   : {}),

@@ -156,7 +156,9 @@ it.each(["limited", "revoked", "consumed", "routed", "unsupported"] as const)(
     );
     await using fixture = created;
     const runId = "queued-cli-agent";
-    const message = "/stop";
+    const message = deliver
+      ? "/stop\n\n  Cafe\u0301  \u001b[31mred\u001b[0m\n\tlast line"
+      : "/stop";
     const turn = await prepareAgentRunUserTurn({
       request: {
         message,
@@ -233,6 +235,7 @@ it.each(["limited", "revoked", "consumed", "routed", "unsupported"] as const)(
         timeoutOverrideMs: 17_000,
       });
       expect(dispatched[0]?.ctx).toMatchObject({
+        BodyForAgent: message,
         CommandInterpretationSuppressed: true,
         CommandAuthorized: false,
       });
@@ -249,7 +252,9 @@ it.each(["limited", "revoked", "consumed", "routed", "unsupported"] as const)(
       }
     }
     expect(
-      fixture.readTranscript().filter((row) => JSON.stringify(row).includes(message)),
+      fixture
+        .readTranscript()
+        .filter((row) => JSON.stringify(row).includes(JSON.stringify(message))),
     ).toHaveLength(1);
   },
 );
