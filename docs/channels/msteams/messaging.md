@@ -148,7 +148,7 @@ If OpenClaw cannot look up the group chat's members, the send fails. It never fa
 
 Files are stored in the `/OpenClawShared/` folder (or `sharePointFolder`) of the SharePoint site's default document library.
 
-`sharePointFolder` must be a single folder name that SharePoint allows. OpenClaw rejects path separators, `" * : < > ? |`, a trailing period, a leading `~`, `_vti_`, names longer than 255 characters, and reserved names such as `CON` or `forms`. SharePoint limits the whole decoded path, including the library and the file name, to 400 characters.
+`sharePointFolder` must be a single folder name that SharePoint allows. OpenClaw rejects path separators, `" * : < > ? |`, `#` and `%` (a tenant can disallow them), a trailing period, a leading `~`, `_vti_`, names longer than 255 characters, and reserved names such as `CON` or `forms`. SharePoint limits the whole decoded path, including the library and the file name, to 400 characters.
 
 ## Formatting
 

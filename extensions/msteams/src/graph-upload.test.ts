@@ -269,6 +269,9 @@ const SHAREPOINT_INVALID_FOLDERS = [
   "Team<Reports",
   "Team>Reports",
   "Team?Reports",
+  "Reports#2026",
+  "Reports%2026",
+  " Reports#2026 ",
   "Team|Reports",
   "Reports.",
   "Reports. ",
@@ -394,10 +397,10 @@ describe("graph upload helpers", () => {
       fixedGraphRoute("/createLink", { link: { webUrl: "https://example.com/share" } }),
     );
 
-    await runGraphUpload(fetchFn, { folderName: "Reports#2026" });
+    await runGraphUpload(fetchFn, { folderName: "Q&A [2026]" });
 
     const [url] = requireFetchCall(fetchFn);
-    expect(url).toContain("/drive/root:/Reports%232026/a.txt:/content");
+    expect(url).toContain("/drive/root:/Q%26A%20%5B2026%5D/a.txt:/content");
   });
 
   it.each(SHAREPOINT_INVALID_FOLDERS)(
@@ -429,7 +432,7 @@ describe("graph upload helpers", () => {
   it.each([
     ...SHAREPOINT_INVALID_FOLDERS.map((folder) => [folder, false] as const),
     ...SHAREPOINT_VALID_FOLDERS.map(([folder]) => [folder, true] as const),
-    ...["", "   ", " BotUploads ", "Reports#2026"].map((folder) => [folder, true] as const),
+    ...["", "   ", " BotUploads ", "Q&A [2026]"].map((folder) => [folder, true] as const),
   ])("matches the config schema pattern verdict for %j", (folder, valid) => {
     expect(MSTEAMS_SHAREPOINT_FOLDER_PATTERN.flags).toBe("");
     expect(MSTEAMS_SHAREPOINT_FOLDER_PATTERN.test(folder)).toBe(valid);

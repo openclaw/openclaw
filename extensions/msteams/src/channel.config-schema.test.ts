@@ -80,6 +80,8 @@ it.each([
   ["SharePoint folder of 255 emoji", { sharePointFolder: "\u{1F4C1}".repeat(255) }, true],
   ["SharePoint folder over 255 emoji", { sharePointFolder: "\u{1F4C1}".repeat(256) }, false],
   ["SharePoint folder with a colon", { sharePointFolder: "Team:Reports" }, false],
+  ["SharePoint folder with a hash", { sharePointFolder: "Reports#2026" }, false],
+  ["SharePoint folder with a percent sign", { sharePointFolder: "Reports%2026" }, false],
   ["SharePoint folder path", { sharePointFolder: "Team/Reports" }, false],
   ["SharePoint folder with a trailing period", { sharePointFolder: "Reports." }, false],
   ["reserved SharePoint folder", { sharePointFolder: "Con" }, false],
