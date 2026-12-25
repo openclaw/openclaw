@@ -248,6 +248,9 @@ export async function uploadAndShareSharePoint(
     }
   }
 
+  // The file inherits the folder's permissions. The link only adds view access: the chat
+  // members for a group chat ("users" scope), or the whole organization for a channel.
+  // Grants already on the folder still apply.
   const body: Record<string, unknown> = {
     type: "view",
     scope: recipientObjectIds ? "users" : "organization",

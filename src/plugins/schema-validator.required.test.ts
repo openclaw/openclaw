@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { parseJsonSchemaIssuePath, validateJsonSchemaValue } from "./schema-validator.js";
+import {
+  parseJsonSchemaIssuePath,
+  validateHostJsonSchemaValue,
+  validateJsonSchemaValue,
+} from "./schema-validator.js";
 
 vi.mock("typebox/compile", () => {
   throw new Error("schema validation must not load the TypeBox value-transform compiler");
@@ -276,6 +280,24 @@ describe("schema validator", () => {
       allowedValues,
       hiddenCount,
     ]);
+  });
+
+  it("keeps pattern metadata off the public validation error", () => {
+    const params = {
+      schema: objectSchema({ folder: { type: "string", pattern: "^[a-z]+$" } }),
+      value: { folder: "Not Valid" },
+    };
+    const publicError = expectValidationFailure(params).errors[0]!;
+    expect(new Set(Reflect.ownKeys(publicError))).toEqual(
+      new Set(["message", "path", "text", "valuePath"]),
+    );
+    expect(publicError).toMatchObject({ path: "folder", valuePath: ["folder"] });
+
+    const hostResult = validateHostJsonSchemaValue(params);
+    expect(hostResult.ok).toBe(false);
+    if (!hostResult.ok) {
+      expect(hostResult.errors).toEqual([{ ...publicError, pattern: "^[a-z]+$" }]);
+    }
   });
 
   it("appends missing dependency property to the structured path", () => {

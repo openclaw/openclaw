@@ -25,7 +25,8 @@ export const MSTEAMS_SHAREPOINT_FOLDER_ERROR =
 export const MSTEAMS_SHAREPOINT_FOLDER_HELP =
   'One folder name at the SharePoint document library root for uploaded files, for example "Bot Uploads". ' +
   'It cannot contain / \\ " # % * : < > ? |, end with a period, start with ~ or be longer than 255 characters. ' +
-  "Leave it unset or blank to use OpenClawShared.";
+  "Leave it unset or blank to use OpenClawShared. " +
+  "Files inherit this folder's SharePoint permissions, so choose a folder whose access fits the chat or channel.";
 
 export function resolveMSTeamsSharePointFolder(folder?: string): string {
   const trimmed = folder?.trim() || DEFAULT_SHAREPOINT_FOLDER;

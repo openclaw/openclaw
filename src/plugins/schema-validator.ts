@@ -176,7 +176,19 @@ export type JsonSchemaValidationError = {
   additionalProperties?: string[];
   allowedValues?: string[];
   allowedValuesHiddenCount?: number;
-  pattern?: string;
+};
+
+// Host code reads `pattern` to add field help to config errors. Public callers get
+// JsonSchemaValidationError without it, so the plugin-visible result shape stays stable.
+export type HostJsonSchemaValidationError = JsonSchemaValidationError & { pattern?: string };
+
+type JsonSchemaValueValidationParams = {
+  schema: JsonSchemaValue;
+  cacheKey?: string;
+  value: unknown;
+  sourceValue?: unknown;
+  applyDefaults?: boolean;
+  cache?: boolean;
 };
 
 export function parseJsonSchemaIssuePath(
@@ -268,7 +280,7 @@ function formatAdditionalPropertiesMessage(additionalProperties: string[]): stri
 
 function formatValidationErrors(
   errors: TypeBoxValidationError[] | null | undefined,
-): JsonSchemaValidationError[] {
+): HostJsonSchemaValidationError[] {
   if (!errors || errors.length === 0) {
     return [{ path: "<root>", message: "invalid config", text: "<root>: invalid config" }];
   }
@@ -307,7 +319,7 @@ function formatValidationErrors(
         : baseMessage;
       const safePath = sanitizeTerminalText(path);
       const safeMessage = sanitizeTerminalText(message);
-      const formattedError: JsonSchemaValidationError = {
+      const formattedError: HostJsonSchemaValidationError = {
         path,
         valuePath:
           missingProperty === undefined ? baseValuePath : [...baseValuePath, missingProperty],
@@ -334,14 +346,14 @@ function formatValidationErrors(
 
 type PluginSchemaValidationResult =
   | { ok: true; value: unknown }
-  | { ok: false; errors: JsonSchemaValidationError[]; schemaError: boolean };
+  | { ok: false; errors: HostJsonSchemaValidationError[]; schemaError: boolean };
 
 export function validatePluginSchemaValue(
-  params: Parameters<typeof validateJsonSchemaValue>[0] & { origin: PluginOrigin },
+  params: JsonSchemaValueValidationParams & { origin: PluginOrigin },
 ): PluginSchemaValidationResult {
   const { origin, ...validationParams } = params;
   try {
-    const result = validateJsonSchemaValue(validationParams);
+    const result = validateHostJsonSchemaValue(validationParams);
     return result.ok ? result : { ...result, schemaError: false };
   } catch (error) {
     if (origin === "bundled") {
@@ -352,14 +364,23 @@ export function validatePluginSchemaValue(
   }
 }
 
-export function validateJsonSchemaValue(params: {
-  schema: JsonSchemaValue;
-  cacheKey?: string;
-  value: unknown;
-  sourceValue?: unknown;
-  applyDefaults?: boolean;
-  cache?: boolean;
-}): { ok: true; value: unknown } | { ok: false; errors: JsonSchemaValidationError[] } {
+function toPublicValidationError({
+  pattern: _pattern,
+  ...error
+}: HostJsonSchemaValidationError): JsonSchemaValidationError {
+  return error;
+}
+
+export function validateJsonSchemaValue(
+  params: JsonSchemaValueValidationParams,
+): { ok: true; value: unknown } | { ok: false; errors: JsonSchemaValidationError[] } {
+  const result = validateHostJsonSchemaValue(params);
+  return result.ok ? result : { ok: false, errors: result.errors.map(toPublicValidationError) };
+}
+
+export function validateHostJsonSchemaValue(
+  params: JsonSchemaValueValidationParams,
+): { ok: true; value: unknown } | { ok: false; errors: HostJsonSchemaValidationError[] } {
   const schemaObject =
     params.cache !== false && typeof params.schema === "object" ? params.schema : undefined;
   let cached = schemaObject ? immutableSchemaValidators.get(schemaObject) : undefined;

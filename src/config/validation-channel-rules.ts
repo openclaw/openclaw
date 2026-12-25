@@ -5,8 +5,8 @@ import {
   resolveChannelDmPolicy,
 } from "../channels/plugins/dm-access.js";
 import {
-  type JsonSchemaValidationError,
-  validateJsonSchemaValue,
+  type HostJsonSchemaValidationError,
+  validateHostJsonSchemaValue,
 } from "../plugins/schema-validator.js";
 import { isRecord } from "../utils.js";
 import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "./bundled-channel-config-metadata.generated.js";
@@ -148,7 +148,7 @@ export function collectChannelDmPolicyDependencyWarnings(
 
 export function appendChannelSchemaValueHint(
   message: string,
-  error: JsonSchemaValidationError,
+  error: HostJsonSchemaValidationError,
   hints: Readonly<Record<string, unknown>> | undefined,
 ): string {
   if (!hints || (!error.allowedValues && error.pattern === undefined) || !error.valuePath) {
@@ -175,7 +175,7 @@ export function collectRawBundledChannelConfigIssues(
     if (!Object.hasOwn(config.channels, channelId)) {
       continue;
     }
-    const result = validateJsonSchemaValue({
+    const result = validateHostJsonSchemaValue({
       schema: entry.schema,
       cacheKey: `raw-channel:${channelId}`,
       value: config.channels[channelId],

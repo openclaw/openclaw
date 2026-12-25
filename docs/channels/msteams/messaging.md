@@ -137,7 +137,7 @@ Bots can send files in DMs using the built-in FileConsentCard flow. **Sending fi
 | Context and permission                                                  | Sharing behavior                                          |
 | ----------------------------------------------------------------------- | --------------------------------------------------------- |
 | Channel + `Sites.ReadWrite.All`                                         | Organization-wide sharing link (anyone in org can access) |
-| Group chat + `Sites.ReadWrite.All` + a supported chat-member read grant | Per-user sharing link (only chat members can access)      |
+| Group chat + `Sites.ReadWrite.All` + a supported chat-member read grant | Per-user sharing link (adds access for the chat members)  |
 | Group chat without a supported chat-member read grant                   | Send is blocked                                           |
 
 If OpenClaw cannot look up the group chat's members, the send fails. It never falls back to an organization-wide link.
@@ -147,6 +147,8 @@ If OpenClaw cannot look up the group chat's members, the send fails. It never fa
 ### Files stored location
 
 Files are stored in the `/OpenClawShared/` folder (or `sharePointFolder`) of the SharePoint site's default document library.
+
+Each file inherits the permissions of this folder. The sharing link only adds access: in a group chat it adds the chat members, and in a channel it adds everyone in the organization. People who already have access to the folder keep access to the file. Choose a folder whose permissions fit the people who must see the files.
 
 `sharePointFolder` must be a single folder name that SharePoint allows. OpenClaw rejects path separators, `" * : < > ? |`, `#` and `%` (a tenant can disallow them), a trailing period, a leading `~`, `_vti_`, names longer than 255 characters, and reserved names such as `CON` or `forms`. SharePoint limits the whole decoded path, including the library and the file name, to 400 characters.
 
