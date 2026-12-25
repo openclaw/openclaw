@@ -72,6 +72,12 @@ export type ApproveNodePairingResult =
   | ForbiddenNodePairingResult
   | null;
 
+export type ReportedNodeVersions = {
+  version?: string;
+  coreVersion?: string;
+  uiVersion?: string;
+};
+
 export type RecordPairedNodeConnectionResult =
   | { recorded: false }
   | { recorded: true; firstConnection: boolean };

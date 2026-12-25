@@ -619,7 +619,7 @@ describe("node surface approvals", () => {
     });
   });
 
-  test("atomically grants one first-connection claim across concurrent handshakes", async () => {
+  test("grants one first-connection claim and keeps the newest connection's version", async () => {
     await withNodePairingDir(async (baseDir) => {
       await setupPairedNode(baseDir);
 
@@ -636,14 +636,24 @@ describe("node surface approvals", () => {
         firstConnection: false,
       });
       expect((await findPairedNode("node-1", baseDir))?.lastConnectedAtMs).toBe(2_000);
-      await expect(recordPairedNodeConnection("node-1", 3_000, baseDir)).resolves.toEqual({
+      await expect(
+        recordPairedNodeConnection("node-1", 3_000, baseDir, undefined, {
+          version: "2026.12.20",
+          uiVersion: " ",
+        }),
+      ).resolves.toEqual({
         recorded: true,
         firstConnection: false,
+      });
+      await recordPairedNodeConnection("node-1", 2_500, baseDir, undefined, {
+        version: "2026.12.11",
       });
       await expect(recordPairedNodeConnection("missing", 4_000, baseDir)).resolves.toEqual({
         recorded: false,
       });
-      expect((await findPairedNode("node-1", baseDir))?.lastConnectedAtMs).toBe(3_000);
+      const node = await findPairedNode("node-1", baseDir);
+      expect(node).toMatchObject({ lastConnectedAtMs: 3_000, version: "2026.12.20" });
+      expect(node?.uiVersion).toBeUndefined();
     });
   });
 

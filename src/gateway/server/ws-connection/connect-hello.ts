@@ -558,6 +558,7 @@ export async function sendGatewayHello(
           nodeSession.connectedAtMs,
           undefined,
           { nodeId: nodeSession.nodeId, key: pairingGeneration },
+          nodeSession,
         );
         if (!connection.recorded) {
           logGateway.warn(`failed to record last connect for ${nodeSession.nodeId}: not paired`);
