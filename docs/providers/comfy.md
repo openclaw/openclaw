@@ -360,6 +360,10 @@ The `image` and `video` sections also support a reference-image input node:
 
     Comfy video workflows support text-to-video and image-to-video through the configured graph.
 
+    Your workflow decides how the reference image is used. OpenClaw sends it to `inputImageNodeId`
+    even when the request labels it `first_frame` or `last_frame`, so check that the workflow puts it
+    where you want it.
+
     <Note>
     OpenClaw does not pass input videos into Comfy workflows. Only text prompts and single reference images are supported as inputs.
     </Note>

@@ -1,10 +1,12 @@
 import { expectExplicitVideoGenerationCapabilities } from "openclaw/plugin-sdk/provider-test-contracts";
 import { oversizedJsonResponse } from "openclaw/plugin-sdk/test-fixtures";
+import { generateVideo as generateRuntimeVideo } from "openclaw/plugin-sdk/video-generation-runtime";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   buildComfyConfig,
   fetchGuardJson,
   fetchGuardResponse,
+  parseComfyJsonBody,
   registerComfyProviders,
 } from "./test-helpers.js";
 
@@ -70,6 +72,77 @@ it.each([
   expect(result.metadata?.outputNodeIds).toEqual(["4"]);
   expect(fetchWithSsrFGuardMock).toHaveBeenCalledTimes(3);
 });
+
+it("rejects multiple images and video input before workflow submission", async () => {
+  const request = { provider: "comfy", model: "workflow", prompt: "animate this", cfg: {} };
+  const image = { buffer: Buffer.from("frame"), mimeType: "image/png" };
+  await expect(
+    comfyProviders.video.generateVideo({ ...request, inputImages: [image, image] }),
+  ).rejects.toThrow("at most one reference image");
+  await expect(
+    comfyProviders.video.generateVideo({
+      ...request,
+      inputVideos: [{ buffer: Buffer.from("video"), mimeType: "video/mp4" }],
+    }),
+  ).rejects.toThrow("does not support input videos");
+  expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
+});
+
+it.each(["first_frame", "last_frame", "reference_image"])(
+  "runs the workflow instead of a fallback for a %s image",
+  async (role) => {
+    fetchWithSsrFGuardMock
+      .mockResolvedValueOnce(fetchGuardJson({ name: "upload.png" }))
+      .mockResolvedValueOnce(fetchGuardJson({ prompt_id: "local-video" }))
+      .mockResolvedValueOnce(
+        fetchGuardJson({ "local-video": { outputs: { "9": { gifs: [videoOutput()] } } } }),
+      )
+      .mockResolvedValueOnce(fetchGuardResponse("video-data", "video/mp4"));
+    const fallback = {
+      ...comfyProviders.video,
+      id: "paid",
+      capabilities: { imageToVideo: { enabled: true, maxInputImages: 1 } },
+      generateVideo: async () => ({
+        videos: [{ url: "https://example.com/paid.mp4", mimeType: "video/mp4" }],
+      }),
+    };
+    const providers = [comfyProviders.video, fallback];
+
+    const result = await generateRuntimeVideo(
+      {
+        cfg: {
+          agents: {
+            defaults: {
+              mediaModels: { video: { primary: "comfy/workflow", fallbacks: ["paid/video"] } },
+            },
+          },
+          ...buildComfyConfig({
+            video: {
+              workflow: {
+                "6": { inputs: { text: "" } },
+                "7": { inputs: { image: "" } },
+                "9": { inputs: {} },
+              },
+              promptNodeId: "6",
+              inputImageNodeId: "7",
+            },
+          }),
+        },
+        prompt: "animate this",
+        inputImages: [{ buffer: Buffer.from("source"), mimeType: "image/png", role }],
+      },
+      {
+        getProvider: (id) => providers.find((provider) => provider.id === id),
+        listProviders: () => providers,
+      },
+    );
+
+    expect(result.provider).toBe("comfy");
+    expect(parseComfyJsonBody(fetchWithSsrFGuardMock, 2)).toMatchObject({
+      prompt: { "7": { inputs: { image: "upload.png" } } },
+    });
+  },
+);
 
 it.each([
   ["text/html; charset=utf-8", "<html>sign in</html>"],
