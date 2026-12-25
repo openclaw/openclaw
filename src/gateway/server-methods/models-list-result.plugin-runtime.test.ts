@@ -385,7 +385,7 @@ describe("models.list plugin metadata handoff", () => {
             code: "UNAVAILABLE",
             message: expect.stringContaining("Model catalog changed"),
             retryable: true,
-            retryAfterMs: 0,
+            retryAfterMs: 500,
           });
         } else {
           expectReply(respond, true, {

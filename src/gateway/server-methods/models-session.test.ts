@@ -388,7 +388,7 @@ it.each([
       code: "UNAVAILABLE",
       message: expect.stringMatching(/changed|current/),
       retryable: true,
-      retryAfterMs: 0,
+      retryAfterMs: 500,
     });
     if (closedStorePath) {
       await closeOpenClawAgentDatabaseByPathAsync(closedStorePath);

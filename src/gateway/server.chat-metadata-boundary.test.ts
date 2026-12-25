@@ -111,6 +111,7 @@ test("metadata RPCs recover from retryable startup and preserve owner isolation 
         error: {
           code: "UNAVAILABLE",
           retryable: true,
+          retryAfterMs: 500,
           message: expect.stringContaining("starting"),
           details: { reason: "startup-sidecars", method },
         },
