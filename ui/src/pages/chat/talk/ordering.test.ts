@@ -344,6 +344,24 @@ describe("browser Talk provider item ordering", () => {
     },
   );
 
+  it.each(["", "  ", undefined])(
+    "keeps a pending readback when a late final contains %j before speech starts",
+    async (transcript) => {
+      const call = await start(undefined, "gpt-live-test");
+      const itemId = "item_hours";
+      emit(call.peer, { type: "delegation.context.appended", delegation_item_id: itemId });
+      emit(call.peer, { type: "turn.done", turn: { id: "other", role: "assistant", transcript } });
+      expect(call.entryStates()).toHaveLength(0);
+      const reply = "Open on Sundays.";
+      emit(call.peer, {
+        type: "turn.done",
+        turn: { id: "hours", role: "assistant", transcript: reply },
+      });
+      await waitForFast(() => expect(call.saved()).toEqual([reply]));
+      expect(call.writes()[0]?.params.delegationItemId).toBe(itemId);
+    },
+  );
+
   it.each([
     { created: true, transcript: "" },
     { created: false, transcript: "" },
