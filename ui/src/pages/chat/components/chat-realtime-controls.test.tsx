@@ -83,3 +83,28 @@ it("retires caption anchors once both the live turn and its saved row leave the 
   placeTalkCaptions({ messages: [] }, state);
   expect(state.talkCaptionAnchors?.size).toBe(0);
 });
+
+it("keeps consecutive captions together after an earlier saved caption moved", () => {
+  const state = getTranscriptState("sibling-captions");
+  const row = (id: string, role = "user") => ({ role, content: id, __openclaw: { id } });
+  const prompt = row("prompt");
+  const reply = row("reply", "assistant");
+  const followUp = row("follow-up");
+  const first = row("voice:q:1");
+  const second = row("voice:q:2");
+  const third = row("voice:q:3");
+  const messages = [prompt, reply, first, followUp, second, third];
+  const captions = [first, second, third].map(({ content }, index) => ({
+    id: content,
+    role: "user" as const,
+    text: content,
+    isStreaming: false,
+    afterMessageId: index ? first.content : prompt.content,
+    transcriptId: content,
+  }));
+  const expected = [prompt, first, reply, second, third, followUp];
+  expect(
+    placeTalkCaptions({ messages, readRealtimeTalkConversation: () => captions }, state).messages,
+  ).toEqual(expected);
+  expect(placeTalkCaptions({ messages: [...messages] }, state).messages).toEqual(expected);
+});

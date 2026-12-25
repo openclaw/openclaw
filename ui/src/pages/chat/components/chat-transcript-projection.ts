@@ -100,11 +100,19 @@ export function projectChatTranscript(
       : undefined,
   });
   const asyncQuestionGeneration = state.asyncQuestionGeneration;
-  const realtimeConversation = projectRealtimeTalkConversation(props, () => ({
-    assistant: assistantIdentity,
-    mediaReadAllowed: props.mediaReadAllowed,
-    show: avatarPlacement === "gutter",
-  }));
+  const talkHistory = createMemo(() => placeTalkCaptions(props, state), {
+    equals: (left, right) =>
+      left.messages === right.messages && left.displayedTails === right.displayedTails,
+  })();
+  const realtimeConversation = projectRealtimeTalkConversation(
+    props,
+    () => ({
+      assistant: assistantIdentity,
+      mediaReadAllowed: props.mediaReadAllowed,
+      show: avatarPlacement === "gutter",
+    }),
+    talkHistory.displayedTails,
+  );
   const { asyncQuestions, selectedSession: activeSession } = props;
   const activeRunIds = activeSession?.hasActiveRun ? activeSession.activeRunIds : undefined;
   const { showOwnSenderName, replyPeople } = resolveTranscriptParticipants(props);
@@ -133,7 +141,7 @@ export function projectChatTranscript(
     soleActiveRunId: activeRunIds?.length === 1 ? activeRunIds[0] : undefined,
     compactionStatus: props.compactionStatus,
     locale,
-    messages: createMemo(() => placeTalkCaptions(props, state))(),
+    messages: talkHistory.messages,
     toolMessages: props.toolMessages,
     projectAutomations,
     guardianNotices: props.guardianNotices,
