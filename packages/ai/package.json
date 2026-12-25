@@ -170,7 +170,7 @@
     }
   },
   "devDependencies": {
-    "@mistralai/mistralai": "3.5.0",
+    "@mistralai/mistralai": "4.2.0",
     "@openclaw/model-catalog-core": "workspace:*",
     "@openclaw/normalization-core": "workspace:*"
   },

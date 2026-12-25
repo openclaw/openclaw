@@ -475,8 +475,8 @@ importers:
         specifier: 3.1.1
         version: 3.1.1(supports-color@10.2.2)
       '@mistralai/mistralai':
-        specifier: 3.5.0
-        version: 3.5.0(@aws-sdk/client-s3@3.1161.0)(@azure/identity@4.14.1(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@opentelemetry/exporter-trace-otlp-http@0.223.2(@opentelemetry/api@1.9.1))(@opentelemetry/resources@2.12.1(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.1))(supports-color@10.2.2)
+        specifier: 4.2.0
+        version: 4.2.0(@aws-sdk/client-s3@3.1161.0)(@azure/identity@4.14.1(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@opentelemetry/exporter-trace-otlp-http@0.223.2(@opentelemetry/api@1.9.1))(@opentelemetry/resources@2.12.1(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.1))(supports-color@10.2.2)
       '@openclaw/crabline':
         specifier: 0.2.4
         version: 0.2.4
@@ -3019,8 +3019,8 @@ importers:
         version: 3.25.2(zod@4.6.7)
     devDependencies:
       '@mistralai/mistralai':
-        specifier: 3.5.0
-        version: 3.5.0(@aws-sdk/client-s3@3.1161.0)(@azure/identity@4.14.1(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@opentelemetry/exporter-trace-otlp-http@0.223.2(@opentelemetry/api@1.9.1))(@opentelemetry/resources@2.12.1(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.1))(supports-color@10.2.2)
+        specifier: 4.2.0
+        version: 4.2.0(@aws-sdk/client-s3@3.1161.0)(@azure/identity@4.14.1(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@opentelemetry/exporter-trace-otlp-http@0.223.2(@opentelemetry/api@1.9.1))(@opentelemetry/resources@2.12.1(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.1))(supports-color@10.2.2)
       '@openclaw/model-catalog-core':
         specifier: workspace:*
         version: link:../model-catalog-core
@@ -5006,8 +5006,8 @@ packages:
     resolution: {integrity: sha512-oBSvhsUoBx1EPNIK0/UfmipSSYyojVJ5/yvQlO/nQcUV8ZAUQ99KC/QSQY7NLacMplZ+5N4nVO9DuhWvS3/ZpQ==}
     engines: {node: '>=22.12.0'}
 
-  '@mistralai/mistralai@3.5.0':
-    resolution: {integrity: sha512-8nwJc1lySdkEWETw1Y4jOCAfFkzWQecZ12L3DYs+87G0/KcG+k/+r/CWLHPj8zL2vNigj8SCZQDRM9/ZoUaD0g==}
+  '@mistralai/mistralai@4.2.0':
+    resolution: {integrity: sha512-AMboaHsQfCQQ/rAdWqCLAs9NEYJCp+E5NXQ0Y7DFaS6NB+5Gq1Lhh7i5wq3Sf3Is/4Ld39uhxCkMOdpjSfCz7w==}
     peerDependencies:
       '@aws-sdk/client-s3': ^3.300.0
       '@azure/identity': ^4.0.0
@@ -13136,7 +13136,7 @@ snapshots:
       - debug
       - supports-color
 
-  '@mistralai/mistralai@3.5.0(@aws-sdk/client-s3@3.1161.0)(@azure/identity@4.14.1(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@opentelemetry/exporter-trace-otlp-http@0.223.2(@opentelemetry/api@1.9.1))(@opentelemetry/resources@2.12.1(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.1))(supports-color@10.2.2)':
+  '@mistralai/mistralai@4.2.0(@aws-sdk/client-s3@3.1161.0)(@azure/identity@4.14.1(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@opentelemetry/exporter-trace-otlp-http@0.223.2(@opentelemetry/api@1.9.1))(@opentelemetry/resources@2.12.1(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.1))(supports-color@10.2.2)':
     dependencies:
       '@modelcontextprotocol/sdk': 1.32.2(supports-color@10.2.2)(zod@4.6.7)
       '@opentelemetry/semantic-conventions': 1.44.0
