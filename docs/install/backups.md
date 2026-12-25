@@ -75,9 +75,9 @@ Each run writes one verified snapshot directory with `manifest.json` and
 repositories are local directories; you schedule, upload, and prune them yourself.
 
 <Warning>
-If an agent has a custom `agentDir`, or you set `session.store`, use `openclaw backup create`.
-`openclaw backup sqlite create --agent` saves only the database in the agent's `agentDir`.
-It has the model sign-ins, but current chats are in another file and are not saved.
+`openclaw backup sqlite create --agent` saves only `openclaw-agent.sqlite` in the agent's
+`agentDir`. With a custom `agentDir` or `session.store`, current chats can be in another
+SQLite file, which is not saved. In that case, use `openclaw backup create`.
 </Warning>
 
 This command refuses databases stored in PostgreSQL. Use `openclaw backup create` for those.
@@ -210,9 +210,10 @@ openclaw backup git log --repository ~/Backups/openclaw-git
 - Keep the remote private. Backups include credentials unless you pass `--exclude-secrets`. See [what it leaves out](/cli/backup#versioned-git-backups).
 
 <Warning>
-If an agent has a custom `agentDir`, or you set `session.store`, use `openclaw backup create`.
-Git backups, including `--all` and scheduled ones, save only the database in each agent's
-`agentDir`. Current chats are in another file and are not saved.
+For chats stored in SQLite, Git backups, including `--all` and scheduled ones, save only
+`openclaw-agent.sqlite` in each agent's `agentDir`. With a custom `agentDir` or
+`session.store`, current chats can be in another SQLite file, which is not saved. In that
+case, use `openclaw backup create`.
 </Warning>
 
 Verify or restore one database from any commit:
@@ -250,11 +251,10 @@ dbs:
       - url: s3://openclaw-backups/agents/main
 ```
 
-If an agent has a custom `agentDir`, or you set `session.store`, it has two databases. List both:
+With a custom `agentDir` or `session.store`, chats and model sign-ins can be in different
+files. List each file once:
 
-- Chats: `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`, or another path with
-  `session.store`. `openclaw sessions --all-agents --json` shows the path for each agent
-  under `stores`.
+- Chats: the paths under `stores` in `openclaw sessions --all-agents --json`
 - Model sign-ins: `<agentDir>/openclaw-agent.sqlite`
 
 Run `litestream replicate` under your process supervisor. To recover, restore to a new path,
