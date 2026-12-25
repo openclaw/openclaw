@@ -7,7 +7,6 @@ struct ChatJSONRow: Identifiable, Sendable {
     let value: String
     let children: [Self]?
 
-    /// The value as people read it: strings lose their quotes and escapes, everything else keeps its source spelling.
     var text: String {
         guard self.children == nil else { return self.value == "[" ? "[]" : "{}" }
         guard self.value.count > 2, self.value.first == "\"" else { return self.value }
@@ -39,7 +38,6 @@ struct ChatJSONRow: Identifiable, Sendable {
                     token.wholeMatch(of: number) != nil else { return nil }
                 return Self(id: id, key: key, isElement: isElement, value: String(token), children: nil)
             }
-            // The Control UI's limit: at most 64 open objects or arrays (markdown-json.ts).
             guard depth < 64 else { return nil }
             let object = token == "{"
             let end: Substring = object ? "}" : "]"

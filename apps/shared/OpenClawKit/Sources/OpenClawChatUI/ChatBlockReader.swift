@@ -3,12 +3,9 @@ import Observation
 import OpenClawKit
 import SwiftUI
 
-/// Opens one code block or diagram in a sheet. The chat owns it, so the sheet outlives the row that
-/// opened it: a streamed reply's live row is replaced when the reply finishes.
 @MainActor
 @Observable
 final class ChatBlockReader {
-    /// Where a block sits in a reply. It stays the same when the live reply becomes the finished one.
     struct Source {
         let reply: Reply
         let path: [Int]
@@ -18,9 +15,7 @@ final class ChatBlockReader {
         }
     }
 
-    /// Tells a finished reply that replaces its live row from every other reply.
     struct Reply: Equatable {
-        /// Nil where the transcript doesn't name the reply's run; only the latest reply is then followed.
         var run: String?
         var isLatest = false
 
@@ -44,7 +39,6 @@ final class ChatBlockReader {
         self.item = Item(source: source, block: block, svg: svg, isShort: isShort)
     }
 
-    /// Keeps an open sheet on the block it shows while the reply streams or the diagram is drawn again.
     func follow(_ block: ChatCodeBlock, from source: Source, svg: @autoclosure () -> String? = nil) {
         guard let item else { return }
         if item.block != block {
@@ -58,12 +52,10 @@ final class ChatBlockReader {
 }
 
 extension EnvironmentValues {
-    /// Nil where nothing can present the sheet; blocks then show their whole content in place.
     @Entry var openClawChatBlockReader: ChatBlockReader?
     @Entry var openClawChatBlockReply = ChatBlockReader.Reply()
 }
 
-/// Apply to the root of each screen or sheet that shows replies.
 struct ChatBlockReaderPresenter: ViewModifier {
     @State private var reader = ChatBlockReader()
 
@@ -132,7 +124,6 @@ private struct ChatBlockReaderSheet: View {
         self.diagramFailed ? nil : self.item.svg
     }
 
-    /// Stays in place behind the source, because loading it again takes a moment.
     private func drawing(_ svg: String) -> some View {
         ChatMermaidSvgView(
             svg: svg,

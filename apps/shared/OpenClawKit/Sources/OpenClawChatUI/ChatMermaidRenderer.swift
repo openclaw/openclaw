@@ -12,7 +12,6 @@ struct ChatMermaidRenderedImage {
     let svg: String
     let size: CGSize
     let byteCount: Int
-    /// How far the diagram shrank to fit its width; 1 at its natural size.
     let scale: Double
 
     static func scale(svg: String, width: Double) -> Double {

@@ -27,7 +27,6 @@ struct ChatMermaidRequest: Hashable, Sendable {
     let width: Int
     let displayScale: Double
     let theme: ChatMermaidTheme
-    /// Points of the diagram the bitmap keeps from its top; the SVG stays whole.
     var visibleHeight: Double?
 
     var isValid: Bool {
@@ -51,7 +50,6 @@ struct ChatMermaidRequest: Hashable, Sendable {
 }
 
 enum ChatMermaidSource {
-    /// The same flowchart drawn top to bottom, or nil when `source` isn't a sideways flowchart.
     static func upright(_ source: String) -> String? {
         var lines = source.components(separatedBy: "\n")
         var closing: String?

@@ -69,13 +69,11 @@ struct ChatCodeBlockView: View {
 
     private var preview: ChatCodeBlock.Preview? {
         guard self.isAnswer, self.reader != nil, self.block.language != "mermaid" else { return nil }
-        // JetBrains Mono advances 0.6 em; a wrapped line breaks at words, so it fills about four fifths of the width.
         let size = 14 * self.bodyScale * self.textScale
         let columns = (self.column.columnWidth - 2 * ChatContentBlockMetrics.inset) / (size * 0.6) * 0.8
         return self.block.preview(wrappedAt: self.wrapsCodeLines ? max(1, Int(columns)) : nil)
     }
 
-    /// A diagram's source keeps the height its drawing will take.
     private var isLongDiagramSource: Bool {
         self.block.language == "mermaid" && self.block.lineCount > ChatMermaidBlockView.sourceLines
     }
@@ -108,7 +106,6 @@ extension ChatCodeBlockView {
 }
 
 #if os(iOS)
-/// The quiet row under a block that shows only part of its content.
 struct ChatBlockFooter: View {
     let title: String
     let action: () -> Void
@@ -143,8 +140,6 @@ struct ChatBlockFooterLabel: View {
     }
 }
 
-/// A diagram's clipped source has no footer, because its drawing is about to take the same height. Tapping it
-/// still opens the whole source.
 struct ChatClippedSourceTap: ViewModifier {
     let block: ChatCodeBlock?
     let source: ChatBlockReader.Source
@@ -166,7 +161,6 @@ struct ChatClippedSourceTap: ViewModifier {
 #endif
 
 extension EnvironmentValues {
-    /// Positions of the enclosing blocks in a reply, outermost first.
     @Entry var openClawChatBlockPath: [Int] = []
 }
 
@@ -176,7 +170,6 @@ extension View {
     }
 }
 
-/// Dissolves the last lines of clipped content into its block.
 struct ChatBlockClipFade: ViewModifier {
     let isClipped: Bool
 
@@ -193,13 +186,11 @@ struct ChatBlockClipFade: ViewModifier {
 
 extension ChatCodeBlock {
     static let previewLines = 8
-    /// Characters a previewed line keeps; a minified file can be one line of any length.
     static let previewLineLength = 600
 
     struct Preview: Equatable {
         let block: ChatCodeBlock
         let lineCount: Int
-        /// False when every line shows and only their ends are cut.
         let fades: Bool
 
         var title: String {
@@ -222,8 +213,6 @@ extension ChatCodeBlock {
         1 + self.code.utf8.count(where: { $0 == 0x0A })
     }
 
-    /// The part of the block a reply shows, or nil when it shows all of it. It doesn't depend on the block being
-    /// complete, so a block keeps its height when the reply finishes.
     func preview(wrappedAt columns: Int?) -> Preview? {
         guard !["text", "md", "markdown"].contains(self.language?.lowercased() ?? "") else { return nil }
         let bytes = self.code.utf8
@@ -257,7 +246,6 @@ struct ChatCodeBlockBody: View {
     let block: ChatCodeBlock
     let bodyScale: CGFloat
     let isAnswer: Bool
-    /// Lines to show before the text fades out; nil shows all of it.
     var clippedLines: Int?
     @Environment(\.openClawChatWrapCodeLines) private var wrapsCodeLines
 

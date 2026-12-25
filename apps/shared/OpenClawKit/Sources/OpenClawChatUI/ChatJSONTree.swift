@@ -5,7 +5,6 @@ import SwiftUI
 struct ChatJSONTree: View {
     let rows: [ChatJSONRow]
 
-    /// Rows whose disclosure differs from how the tree opens.
     @State private var toggled: Set<Int> = []
     @ScaledMetric(relativeTo: .body) private var chevronWidth: CGFloat = 14
     private static let indent: CGFloat = 22
@@ -65,7 +64,6 @@ struct ChatJSONTree: View {
     private func label(_ visible: Visible) -> some View {
         let row = visible.row
         let isContainer = row.children?.isEmpty == false
-        // An object in a list has no name of its own; its first values stand in for one.
         let summary = isContainer ? Self.summary(of: row) : row.text
         let namesItself = isContainer && row.isElement
         return HStack(alignment: .firstTextBaseline, spacing: 8) {

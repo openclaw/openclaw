@@ -38,13 +38,10 @@ struct ChatMermaidBlockView: View {
     @Environment(\.openClawChatBlockPath) private var path
     @ScaledMetric(relativeTo: .body) private var sourceLineHeight: CGFloat = 20
 
-    /// Source lines shown while there is no drawing: as tall as a clipped drawing and its footer.
     static let sourceLines = 11
     private static let clippedHeight: CGFloat = 212
-    /// A clipped drawing is drawn a little smaller, so its window holds more of it.
     private static let clippedScale = 0.8
     private static let wholeHeight: CGFloat = 240
-    /// Below this the labels are too small to read in the reply.
     private static let readableScale = 0.75
     #endif
 
@@ -229,7 +226,6 @@ struct ChatMermaidBlockView: View {
         .accessibilityAction(named: "Copy diagram source") { ChatPasteboard.copy(self.source) }
     }
 
-    /// The source block a drawing replaces; a shorter drawing keeps that height so the reply doesn't shrink.
     private func sourceHeight(isPartial: Bool) -> CGFloat {
         let lines = self.codeBlock.lineCount
         let text = CGFloat(min(lines, Self.sourceLines)) * self.sourceLineHeight * self.bodyScale
@@ -280,7 +276,6 @@ struct ChatMermaidBlockView: View {
         }
     }
 
-    /// The sheet draws on its own background, so the diagram's boxes stand out from it.
     private static func readerSVG(_ svg: String) -> String {
         svg.replacing(/<rect x="0" y="0" width="100%" height="100%"[^>]*\/>/, with: "", maxReplacements: 1)
     }
@@ -351,14 +346,12 @@ struct ChatMermaidBlockView: View {
     }
 
     private func start(_ request: ChatMermaidRequest, completion: @escaping ChatMermaidRenderer.Completion) {
-        // A cached drawing completes before `render` returns, possibly after starting the next request.
         if let token = ChatMermaidRenderer.shared.render(request, completion: completion) {
             self.token = token
         }
     }
 
     #if os(iOS)
-    /// A sideways flowchart too wide to read is drawn top to bottom when that reads larger.
     private func settle(
         _ result: Result<ChatMermaidRenderedImage, ChatMermaidFailure>,
         for request: ChatMermaidRequest)
@@ -458,7 +451,6 @@ struct ChatMermaidSvgView {
         #else
         let layout = "body{display:block;padding:8px 16px 32px}img{display:block;max-width:100%;margin:0 auto}"
         #endif
-        // Script-free SVG stays an image; on the Mac auto margins center short diagrams without clipping tall ones.
         view.loadHTMLString("""
         <!doctype html><html><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none';

@@ -3,7 +3,6 @@ import OpenClawKit
 import SwiftUI
 import UIKit
 
-/// A whole code block as selectable text. Long lines wrap under their own indentation.
 struct ChatCodeReader: View {
     let block: ChatCodeBlock
 
@@ -34,7 +33,6 @@ struct ChatCodeReader: View {
     }
 }
 
-/// Built off the main thread, then only read.
 struct ChatCodeReaderText: @unchecked Sendable {
     static let maxHighlightedBytes = 200_000
     static let tabWidth = 4
@@ -42,7 +40,6 @@ struct ChatCodeReaderText: @unchecked Sendable {
     private static let maxIndent = 16
 
     let value: NSAttributedString
-    /// False when the code has zero-width spaces of its own; it then wraps without added marks.
     let hasMarks: Bool
 
     init(code: String, language: String?, font: UIFont) {
@@ -84,11 +81,8 @@ struct ChatCodeReaderText: @unchecked Sendable {
 
     static let breakMark: Character = "\u{200B}"
 
-    /// A line this long lays out as several paragraphs; TextKit lays out whole paragraphs, and a minified
-    /// file is one line.
     private static let maxParagraph = 1000
 
-    /// Lets a long call or path wrap after `(`, `,` and `/` instead of inside a word.
     struct Breaker {
         private var previous: Character?
         private var length = 0
@@ -121,7 +115,6 @@ struct ChatCodeReaderText: @unchecked Sendable {
             .replacingOccurrences(of: String(self.breakMark), with: "")
     }
 
-    /// Columns a wrapped line steps in: its own indentation, bounded so deep nesting leaves room to read.
     private static func indent(of source: NSString, in line: NSRange) -> Int {
         var columns = 0
         for offset in line.location..<NSMaxRange(line) {
@@ -145,7 +138,6 @@ struct ChatCodeReaderText: @unchecked Sendable {
     }
 }
 
-/// Selections leave the text view as the agent wrote them, without the break marks.
 private final class ChatCodeReaderUITextView: UITextView {
     var hasMarks = false
 
