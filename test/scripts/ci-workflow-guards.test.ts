@@ -2756,7 +2756,7 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
       uses: javaStep.uses,
       with: {
         distribution: "temurin",
-        "java-version": "21.0.12+101.0.LTS",
+        "java-version": "${{ inputs.gradle-java-version }}",
         "set-default": false,
       },
     });
@@ -2764,6 +2764,18 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
     expect(action.outputs["gradle-java-version"].value).toBe(
       "${{ steps.gradle-java.outputs.version }}",
     );
+    expect(action.inputs["gradle-java-version"].default).toBe("21.0.12+101.0.LTS");
+    for (const job of ["android", "android-screenshots", "android-access-native"]) {
+      const setup = workflow.jobs[job].steps.find(
+        (step: WorkflowStep) =>
+          step.uses === "./.ci-harness/.github/actions/setup-android-toolchain",
+      );
+      expect(setup?.with?.["gradle-java-version"]).toBe("21");
+    }
+    const releaseSetup = releaseWorkflow.jobs.publish_signed_android_apk.steps.find(
+      (step: WorkflowStep) => step.uses === "./.github/actions/setup-android-toolchain",
+    );
+    expect(releaseSetup?.with).not.toHaveProperty("gradle-java-version");
     expect(action.inputs["cache-mode"].default).toBe("off");
     expect(sdkRestoreStep.if).toBe("inputs.cache-mode != 'off'");
     expect(sdkRestoreStep.uses).toBe(CACHE_V5);
