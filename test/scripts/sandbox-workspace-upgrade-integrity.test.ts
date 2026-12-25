@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
@@ -7,16 +7,97 @@ import { createServer } from "node:net";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
 import { expect, it } from "vitest";
+import { stopProcessGroup } from "../../scripts/e2e/lib/stop-process-group.mjs";
+import { inspectManagedProcessGroup } from "../../scripts/lib/managed-child-process.mts";
 import {
   assertSandboxUpgradeFilesResponse,
   assertSandboxUpgradeProjectFiles,
+  getSandboxIdleChatOverlaps,
   getSandboxIdleEligibleNames,
   SANDBOX_IDLE_STOP_MS,
+  withSandboxChatEngineActivity,
 } from "../../scripts/perf/sandbox-workspace-upgrade-integrity.mjs";
 import { runNodeScript } from "../helpers/run-node-script.js";
 import { createScriptTestHarness } from "./test-helpers.js";
 
 const { createTempDir } = createScriptTestHarness();
+
+it.runIf(process.platform !== "win32")(
+  "requires a clean serving-process exit for measured arms",
+  async () => {
+    for (const [handler, failure] of [
+      ["process.exit(0)", undefined],
+      ["process.exit(3)", "Process shutdown failed: 3"],
+      ["", "Managed command exited while its process group remained active"],
+    ] as const) {
+      const child = spawn(
+        process.execPath,
+        [
+          "-e",
+          `process.on('SIGTERM', () => {${handler}}); process.stdout.write('ready'); setInterval(() => {}, 1000);`,
+        ],
+        { detached: true, stdio: ["ignore", "pipe", "ignore"] },
+      );
+      try {
+        await once(child.stdout, "data");
+        const stopped = stopProcessGroup(child, { graceMs: 500, requireCleanExit: true });
+        if (failure) {
+          await expect(stopped).rejects.toThrow(failure);
+        } else {
+          await expect(stopped).resolves.toBeUndefined();
+        }
+        await expect(
+          stopProcessGroup(child, { graceMs: 500, requireCleanExit: true }),
+        ).rejects.toThrow("Process exited before shutdown");
+      } finally {
+        await stopProcessGroup(child, { graceMs: 500, ignoreSignalErrors: true });
+      }
+    }
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "rejects and reaps descendants that survive measured Gateway shutdown",
+  async () => {
+    for (const exitBeforeShutdown of [false, true]) {
+      const child = spawn(
+        process.execPath,
+        [
+          "-e",
+          `const {spawn} = require("node:child_process");
+          const descendant = spawn(process.execPath, ["-e", "process.stdout.write('ready');setInterval(() => {}, 1000)"], {stdio:["ignore", "pipe", "ignore"]});
+          process.on("SIGTERM", () => process.exit(0));
+          descendant.stdout.once("data", () => {
+            process.stdout.write("ready", () => { if (${exitBeforeShutdown}) process.exit(0); });
+          });`,
+        ],
+        { detached: true, stdio: ["ignore", "pipe", "ignore"] },
+      );
+      try {
+        const exited = once(child, "exit");
+        await once(child.stdout, "data");
+        if (exitBeforeShutdown) {
+          await exited;
+        }
+        await expect(
+          stopProcessGroup(child, {
+            graceMs: 500,
+            foreground: true,
+            requireCleanExit: !exitBeforeShutdown,
+          }),
+        ).rejects.toThrow("Managed command exited while its process group remained active");
+        expect(inspectManagedProcessGroup(child, { errorPolicy: "indeterminate" })).toBe("dead");
+      } finally {
+        if (
+          child.pid &&
+          inspectManagedProcessGroup(child, { errorPolicy: "indeterminate" }) !== "dead"
+        ) {
+          process.kill(-child.pid, "SIGKILL");
+        }
+      }
+    }
+  },
+);
 
 it("detects different idle-pruning eligibility across native benchmark arms", () => {
   const now = 2 * SANDBOX_IDLE_STOP_MS;
@@ -36,6 +117,45 @@ it("detects different idle-pruning eligibility across native benchmark arms", ()
     "old",
     "threshold",
   ]);
+});
+
+it("distinguishes settled idle work from inspections that overlap native chats", () => {
+  const inspect = (name: string, startedAtMs: number, finishedAtMs: number) => ({
+    operation: "inspect",
+    code: 0,
+    args: ["--remote=false", "inspect", "-f", "state", name],
+    startedAtMs,
+    finishedAtMs,
+  });
+  const commands = [
+    inspect("idle", 1, 10),
+    inspect("other", 8, 11),
+    inspect("idle", 19, 25),
+    inspect("idle", 30, 35),
+    inspect("idle", 14, 14),
+    { ...inspect("idle", 11, 16), code: 1 },
+    { ...inspect("idle", 11, 16), args: ["inspect", "-f", "state", "a", "idle"] },
+    inspect("current", 11, 16),
+  ];
+  const chats = [
+    { startedAtMs: 10, finishedAtMs: 20 },
+    { startedAtMs: 25, finishedAtMs: 30 },
+  ];
+  expect(getSandboxIdleChatOverlaps(commands, ["idle", "other"], chats)).toEqual([
+    ["other", "idle"],
+    [],
+  ]);
+  expect(getSandboxIdleChatOverlaps(commands.slice(0, 1), ["idle"], chats)).toEqual([[], []]);
+  expect(withSandboxChatEngineActivity(chats[0], commands)).toEqual({
+    ...chats[0],
+    counts: { inspect: 5 },
+    engineMs: 17,
+  });
+  expect(withSandboxChatEngineActivity(chats[1], commands)).toEqual({
+    ...chats[1],
+    counts: {},
+    engineMs: 0,
+  });
 });
 
 it("rejects a timed Files response from the wrong workspace with matching contents", () => {

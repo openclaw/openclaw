@@ -35,19 +35,28 @@ user's D-Bus socket and keeps its Podman storage and runtime directory private.
 It records both verified package digests, checks a seeded file in every managed
 worktree, and verifies every runtime's running or stopped state after each
 sample. It compares health latency during first and warm chats
-separately. Health timings include the complete response body. Each native pair
-starts with the same registrations eligible for the existing 15-minute idle
-stop. The workload also reads the settled registrations after each Gateway exits
-and includes Gateway engine operations through shutdown in the whole-sample
-counts. If eligibility changes during an arm, or the arms start with different
-eligible registrations or settle different registrations, the workload records
-the excluded measurements and retries. The acceptance summary uses the requested
-number of matched pairs, five by default. The workload leaves idle pruning enabled
-and lets the snapshot age naturally. When a
-multi-pair fixture has more outstanding registrations than one setup prune pass
-can settle, the workload waits for eligibility if needed and requires at least
-one matched pair with measured idle work. Smaller fixtures can complete without
-idle work.
+separately. Health timings include the complete response body. The ordinary
+chat pairs start and finish with no eligible idle work. Docker also finishes
+the two startup inventories for persistent commands before the first ordinary
+chat. The workload records that wait and includes all Gateway engine operations
+through shutdown in the whole-sample totals. The acceptance summary uses the
+requested number of ordinary pairs, five by default.
+Per-chat engine counts include operations with a positive measured overlap with the chat. Engine
+time sums the portion of each operation inside that interval, including
+operations that finish later.
+
+When a multi-pair fixture has more outstanding registrations than the fixture
+Gateway can settle in one pass, the workload also runs one matched pair with
+idle work. These chats start as soon as the Gateway is ready. The separate
+`idle-contention` rows show chat latency, health, CPU, and all engine activity
+while maintenance is running. The workload verifies matching eligible and
+settled registrations and requires a successful inspection of an idle runtime
+to overlap a timed chat in each arm. It then uses the fixture Gateway to finish
+idle work and captures the settled state for the ordinary pairs. Idle pruning
+remains enabled throughout. An eligibility change during an arm, or different
+work between arms, excludes the pair and triggers a retry. Each measured
+Gateway must be the foreground process and exit successfully on SIGTERM.
+An abnormal exit or forced shutdown fails the workload.
 
 Before the first run, put this acceptance rule in the PR:
 

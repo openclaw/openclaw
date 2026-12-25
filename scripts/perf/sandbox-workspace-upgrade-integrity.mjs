@@ -18,6 +18,45 @@ export function getSandboxIdleEligibleNames(rows, now) {
     .toSorted();
 }
 
+function chatOverlapMs(command, chat) {
+  return Math.max(
+    0,
+    Math.min(command.finishedAtMs, chat.finishedAtMs) -
+      Math.max(command.startedAtMs, chat.startedAtMs),
+  );
+}
+
+export function withSandboxChatEngineActivity(chat, commands) {
+  const counts = {};
+  let engineMs = 0;
+  for (const command of commands) {
+    const overlapMs = chatOverlapMs(command, chat);
+    if (!overlapMs) {
+      continue;
+    }
+    counts[command.operation] = (counts[command.operation] ?? 0) + 1;
+    engineMs += overlapMs;
+  }
+  return { ...chat, counts, engineMs };
+}
+
+export function getSandboxIdleChatOverlaps(commands, settled, chats) {
+  const names = new Set(settled);
+  const inspections = commands.filter((row) => {
+    const args = row.args.slice(row.args.indexOf("inspect"));
+    return (
+      row.operation === "inspect" &&
+      row.code === 0 &&
+      args.length === 4 &&
+      args[1] === "-f" &&
+      names.has(args[3])
+    );
+  });
+  return chats.map((chat) =>
+    inspections.filter((row) => chatOverlapMs(row, chat) > 0).map((row) => row.args.at(-1)),
+  );
+}
+
 export function assertSandboxUpgradeFilesResponse(response, expectedRoot) {
   assert.equal(response.root, expectedRoot, "Files served a different workspace root");
   assert.equal(response.file.content, "shared-notes");

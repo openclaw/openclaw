@@ -21,9 +21,11 @@ import {
   verifySandboxBenchmarkDockerDaemon,
 } from "./sandbox-benchmark-docker.mjs";
 import {
+  getSandboxIdleChatOverlaps,
   getSandboxIdleEligibleNames,
   SANDBOX_IDLE_STOP_MS,
   SANDBOX_MAX_IDLE_STOPS_PER_PASS,
+  withSandboxChatEngineActivity,
 } from "./sandbox-workspace-upgrade-integrity.mjs";
 
 const { values } = parseArgs({
@@ -234,7 +236,7 @@ for (const arm of ["before", "after"]) {
   };
 }
 assert.notEqual(packages.before.identity.commit, packages.after.identity.commit);
-const shim = `#!/usr/bin/env node\nimport fs from 'node:fs';import {spawnSync} from 'node:child_process';const a=process.argv.slice(2);const prefix=${JSON.stringify(engineArgs)};const forwarded=${JSON.stringify(backend)}==='docker'&&a[0]===prefix[0]&&a[1]===prefix[1]?a.slice(2):a;const ops=new Set(['info','ps','inspect','create','start','stop','rename','update','rm','exec','export','cp','pause','unpause','image','container']);const operation=a.find(x=>ops.has(x))||'other';const start=Date.now();const r=spawnSync(${JSON.stringify(realEngine)},[...prefix,...forwarded],{stdio:'inherit'});if(fs.existsSync(${JSON.stringify(path.join(proof, "measure"))}))fs.appendFileSync(${JSON.stringify(path.join(proof, "commands.jsonl"))},JSON.stringify({operation,args:a,trace:process.env.OPENCLAW_NATIVE_ADMISSION_TRACE,ms:Date.now()-start,code:r.status})+'\\n');if(r.error)process.stderr.write(String(r.error));process.exit(r.status??1);\n`;
+const shim = `#!/usr/bin/env node\nimport fs from 'node:fs';import {spawnSync} from 'node:child_process';const a=process.argv.slice(2);const prefix=${JSON.stringify(engineArgs)};const forwarded=${JSON.stringify(backend)}==='docker'&&a[0]===prefix[0]&&a[1]===prefix[1]?a.slice(2):a;const ops=new Set(['info','ps','inspect','create','start','stop','rename','update','rm','exec','export','cp','pause','unpause','image','container']);const operation=a.find(x=>ops.has(x))||'other';const startedAtMs=Date.now();const r=spawnSync(${JSON.stringify(realEngine)},[...prefix,...forwarded],{stdio:'inherit'});const finishedAtMs=Date.now();if(fs.existsSync(${JSON.stringify(path.join(proof, "measure"))}))fs.appendFileSync(${JSON.stringify(path.join(proof, "commands.jsonl"))},JSON.stringify({operation,args:a,trace:process.env.OPENCLAW_NATIVE_ADMISSION_TRACE,startedAtMs,finishedAtMs,ms:finishedAtMs-startedAtMs,code:r.status})+'\\n');if(r.error)process.stderr.write(String(r.error));process.exit(r.status??1);\n`;
 await fs.writeFile(path.join(proof, `bin/${backend}`), shim, { mode: 0o700 });
 const roots = {};
 const [npmMajor, npmMinor] = run("npm", ["--version"]).trim().split(".").map(Number);
@@ -375,24 +377,36 @@ async function start(arm, label) {
     );
     return (await fetch(`http://127.0.0.1:${port}/readyz`)).ok;
   }, `${label} ready`);
-  return performance.now() - began;
+  const readyMs = performance.now() - began;
+  assert.equal(
+    gatewayProcess().pid,
+    gateway.pid,
+    "Measured Gateway must own the foreground process",
+  );
+  return readyMs;
 }
-async function stop(child = gateway) {
+async function stop(child = gateway, requireCleanExit = false) {
   if (!child) {
     return;
   }
   try {
     if (child === gateway) {
-      gateway = undefined;
       const connection = client;
       client = undefined;
       await connection?.stopAndWait({ timeoutMs: 5_000 });
     }
   } finally {
-    await stopProcessGroup(child, { graceMs: 30_000 });
+    await stopProcessGroup(child, {
+      graceMs: 30_000,
+      foreground: child === gateway,
+      requireCleanExit,
+    });
+    if (child === gateway) {
+      gateway = undefined;
+    }
   }
 }
-async function gatewayResources() {
+function gatewayProcess() {
   const lock = JSON.parse(
     readFileSync(
       path.join(
@@ -415,6 +429,11 @@ async function gatewayResources() {
     .split(/\s+/u);
   assert.equal(Number(processStat[2]), gateway.pid, "Gateway process group changed");
   assert.equal(Number(processStat[19]), lock.startTime, "Gateway process identity changed");
+  return lock;
+}
+async function gatewayResources() {
+  const lock = gatewayProcess();
+  const proc = `/proc/${lock.pid}`;
   const reply = await cpuClock.question(`${lock.pid}\n`, { signal: AbortSignal.timeout(5000) });
   const [processCpuNs, mainThreadCpuNs] = reply.split(" ").map(Number);
   assert(
@@ -477,9 +496,16 @@ const counts = (rows, duration = false) =>
     result[row.operation] = (result[row.operation] ?? 0) + (duration ? row.ms : 1);
     return result;
   }, {});
+const dockerOrphanChecks = (rows) =>
+  rows.filter(
+    (row) =>
+      row.trace === gatewayTrace &&
+      row.operation === "ps" &&
+      row.code === 0 &&
+      row.args.some((arg) => arg.startsWith("label=openclaw.streamStore=")),
+  ).length;
 async function measured(name, sessionKey, expected) {
   await connect();
-  const offset = commands().length;
   const beforeResources = cpuClock && (await gatewayResources());
   const health = [];
   const sampling = { active: true };
@@ -501,17 +527,15 @@ async function measured(name, sessionKey, expected) {
   const startedAtMs = Date.now();
   const began = performance.now();
   let elapsedMs;
-  let rows;
+  let finishedAtMs;
   let afterResources;
   let marker;
   try {
     marker = await turn(sessionKey);
     elapsedMs = performance.now() - began;
+    finishedAtMs = Date.now();
     sampling.active = false;
     afterResources = beforeResources && (await gatewayResources());
-    rows = commands()
-      .slice(offset)
-      .filter((row) => row.trace === gatewayTrace);
   } finally {
     sampling.active = false;
     await sampler;
@@ -540,9 +564,9 @@ async function measured(name, sessionKey, expected) {
   return {
     name,
     sessionKey,
+    startedAtMs,
+    finishedAtMs,
     ms: elapsedMs,
-    counts: counts(rows),
-    engineMs: rows.reduce((n, x) => n + x.ms, 0),
     ...(afterResources && {
       processCpuMs: afterResources.processCpuMs - beforeResources.processCpuMs,
       mainThreadCpuMs: afterResources.mainThreadCpuMs - beforeResources.mainThreadCpuMs,
@@ -574,15 +598,20 @@ async function reset(saved) {
   for (const row of saved.filter((entry) => entry.running)) {
     engine(["start", row.id]);
   }
+  return await refreshActive(saved);
+}
+async function refreshActive(saved) {
   let refreshStartedAtMs;
+  let ready = false;
   try {
     await start(fixtureArm, `refresh-${randomUUID()}`);
+    ready = true;
     refreshStartedAtMs = Date.now();
     for (const sessionKey of activeKeys) {
       await admitFixtureSession(sessionKey);
     }
   } finally {
-    await stop();
+    await stop(gateway, ready);
   }
   const rows = await list();
   for (const active of saved.filter((row) => row.running)) {
@@ -591,6 +620,20 @@ async function reset(saved) {
   }
   assertInventory(saved);
   return rows;
+}
+async function settleIdleSnapshot(saved, lastInactiveDeadline) {
+  await delay(Math.max(0, lastInactiveDeadline - Date.now()));
+  let rows = await reset(saved);
+  let eligible = getSandboxIdleEligibleNames(rows, Date.now());
+  while (eligible.length) {
+    rows = await refreshActive(saved);
+    const remaining = getSandboxIdleEligibleNames(rows, Date.now());
+    assert(remaining.length < eligible.length, "Fixture Gateway did not settle idle registrations");
+    eligible = remaining;
+  }
+  await assertPreserved(saved);
+  await fs.rm(snapshot, { recursive: true, force: true });
+  run("cp", ["-a", "--reflink=auto", data, snapshot]);
 }
 const workspaceMarker = (row) => path.join(row.workspaceDir, `.native-admission-${row.id}`);
 async function assertPreserved(saved, retainedIds = []) {
@@ -804,7 +847,7 @@ try {
       recursive: true,
     });
   }
-  await stop();
+  await stop(gateway, true);
   for (const x of saved) {
     if (inspect(x.id).State.Running) {
       engine(["stop", "--time", "2", x.id]);
@@ -867,8 +910,9 @@ for line in sys.stdin:
     getSandboxIdleEligibleNames(inactive, lastInactiveDeadline).length >
       SANDBOX_MAX_IDLE_STOPS_PER_PASS;
   let excludedPairs = 0;
-  for (let sample = 0; sample < (values["overlap-only"] ? 0 : pairs);) {
-    if (requireIdleWork && sample === pairs - 1 && !samples.some((row) => row.idleSettled.length)) {
+  for (let sample = requireIdleWork ? -1 : 0; sample < (values["overlap-only"] ? 0 : pairs);) {
+    const contention = sample < 0;
+    if (contention) {
       await delay(Math.max(0, lastInactiveDeadline - Date.now()));
     }
     const pair = [];
@@ -876,6 +920,10 @@ for line in sys.stdin:
     for (const arm of ["before", "after"]) {
       const registrations = await reset(saved);
       const idleEligible = getSandboxIdleEligibleNames(registrations, Date.now());
+      if (!contention && idleEligible.length) {
+        exclusion = { arm, reason: "idle work would overlap ordinary chats", idleEligible };
+        break;
+      }
       if (pair.length && !isDeepStrictEqual(pair[0].idleEligible, idleEligible)) {
         exclusion = { arm, reason: "idle eligibility differs between arms", idleEligible };
         break;
@@ -884,15 +932,27 @@ for line in sys.stdin:
       await fs.writeFile(path.join(proof, "measure"), "");
       const readyMs = await start(arm, `${arm}-${sample}`);
       const readyResources = await gatewayResources();
+      const startupEngineWait = performance.now();
+      if (!contention && backend === "docker") {
+        await until(() => dockerOrphanChecks(commands()) >= 2, "Docker startup orphan checks");
+      }
+      const startupEngineWaitMs = performance.now() - startupEngineWait;
       const first = await measured("first", key(0), runtimeFor(key(0)));
       const warm = [];
       for (let n = 0; n < repetitions; n++) {
         warm.push(await measured("warm", key(n % managed), runtimeFor(key(n % managed))));
       }
       const load = os.loadavg();
-      await stop();
+      await stop(gateway, true);
       const eligibleAtEnd = getSandboxIdleEligibleNames(registrations, Date.now());
       const allCommands = commands().filter((command) => command.trace === gatewayTrace);
+      if (!contention && backend === "docker") {
+        assert.equal(
+          dockerOrphanChecks(allCommands),
+          2,
+          "Additional Docker orphan checks overlapped ordinary chats",
+        );
+      }
       await fs.rm(path.join(proof, "measure"));
       const idleSettled = (await assertPreserved(saved))
         .filter(
@@ -905,17 +965,21 @@ for line in sys.stdin:
         .map((entry) => entry.containerName)
         .toSorted();
       const row = {
-        type: "sample",
+        type: contention ? "idle-contention" : "sample",
         backend,
         layout: values.layout,
         arm,
         sample,
         idleEligible,
         idleSettled,
+        ...(contention && {
+          idleChatOverlaps: getSandboxIdleChatOverlaps(allCommands, idleSettled, [first, ...warm]),
+        }),
         readyMs,
         readyResources,
-        first,
-        warm,
+        startupEngineWaitMs,
+        first: withSandboxChatEngineActivity(first, allCommands),
+        warm: warm.map((chat) => withSandboxChatEngineActivity(chat, allCommands)),
         allCounts: counts(allCommands),
         allOperationMs: counts(allCommands, true),
         allEngineMs: allCommands.reduce((total, command) => total + command.ms, 0),
@@ -930,6 +994,19 @@ for line in sys.stdin:
     if (!exclusion && !isDeepStrictEqual(pair[0].idleSettled, pair[1].idleSettled)) {
       exclusion = { arm: "pair", reason: "settled idle work differs between arms" };
     }
+    if (!exclusion && contention && !pair[0].idleSettled.length) {
+      exclusion = { arm: "pair", reason: "no idle work settled during the contention probe" };
+    }
+    if (
+      !exclusion &&
+      contention &&
+      pair.some((row) => !row.idleChatOverlaps?.some((names) => names.length))
+    ) {
+      exclusion = {
+        arm: "pair",
+        reason: "idle work did not overlap a chat in both contention arms",
+      };
+    }
     if (exclusion) {
       await record({
         type: "excluded-pair",
@@ -941,18 +1018,25 @@ for line in sys.stdin:
       });
       excludedPairs++;
       assert(excludedPairs <= 3, "Could not obtain matched idle-pruning work");
-      await delay(Math.max(0, lastInactiveDeadline - Date.now()));
+      if (!contention) {
+        await settleIdleSnapshot(saved, lastInactiveDeadline);
+      }
       continue;
     }
     for (const row of pair) {
-      samples.push(row);
+      if (!contention) {
+        samples.push(row);
+      }
       await record(row);
+    }
+    if (contention) {
+      await settleIdleSnapshot(saved, lastInactiveDeadline);
     }
     sample++;
   }
   assert(
-    !requireIdleWork || samples.some((row) => row.idleSettled.length),
-    "No matched pair measured idle pruning",
+    samples.every((row) => !row.idleEligible.length && !row.idleSettled.length),
+    "Ordinary chat comparisons include idle pruning",
   );
   if (values["legacy-source"]) {
     await reset(saved);
@@ -1051,6 +1135,8 @@ for line in sys.stdin:
       "Completed retained generation was re-inspected",
     );
     await assertPreserved(saved, [fixture.id]);
+    await stop(gateway, true);
+    const allCommands = commands().filter((command) => command.trace === gatewayTrace);
     await record({
       type: "overlap",
       sourceCommit: fixture.sourceCommit,
@@ -1059,18 +1145,16 @@ for line in sys.stdin:
       distinctConfigHashes: true,
       retained: true,
       writableLayerPreserved: true,
-      retirement: commands()
+      retirement: allCommands
         .filter(
           (command) =>
-            command.trace === gatewayTrace &&
             command.args.includes(fixture.id) &&
             ["update", "stop", "rename"].includes(command.operation),
         )
         .map(({ operation, ms }) => ({ operation, ms })),
-      first,
-      warm,
+      first: withSandboxChatEngineActivity(first, allCommands),
+      warm: withSandboxChatEngineActivity(warm, allCommands),
     });
-    await stop();
     await fs.rm(path.join(proof, "measure"));
   }
   const summary = {};
