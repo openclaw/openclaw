@@ -429,6 +429,26 @@ describe("runMessageAction core send routing", () => {
     expect(sendPayload.mock.calls[0]![0].payload.spokenText).toBe(spokenText);
   });
 
+  it.each([
+    { prefix: " [Nexus]", message: " [Nexus] Your parcel", text: "[Nexus] Your parcel" },
+    { prefix: "  [Nexus]", message: "  [Nexus] Your parcel", text: "  [Nexus] Your parcel" },
+    { prefix: "  Bot", message: "Bot status", text: "  Bot Bot status" },
+    { prefix: "Bot ", message: "Botany update", text: "Bot  Botany update" },
+    { prefix: " Bot", message: "Botany update", text: " Bot Botany update" },
+  ])("adds prefix '$prefix' once at the Gateway hop: $message", async (testCase) => {
+    const sendText = vi.fn().mockResolvedValue(receipt("testchat", "t1", "c1"));
+    registerTestChatPlugin({ deliveryMode: "direct", sendText });
+
+    await runMessageAction({
+      cfg: { channels: { testchat: { enabled: true, responsePrefix: testCase.prefix } } },
+      gatewayOwnedDelivery: true,
+      params: { message: testCase.message },
+    });
+
+    expect(sendText).toHaveBeenCalledOnce();
+    expect(mockFirstRecordArg(sendText, "send text").text).toBe(testCase.text);
+  });
+
   it("preserves structured speech through response prefixes when automatic TTS is off", async () => {
     const sendMedia = vi.fn().mockResolvedValue(receipt("testchat", "voice-1", "c1"));
     ttsMocks.maybeApplyTtsToPayload.mockResolvedValueOnce({

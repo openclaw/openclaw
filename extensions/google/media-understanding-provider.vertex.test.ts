@@ -26,6 +26,16 @@ import { GOOGLE_BATCH_TRANSCRIPTION_DEFAULTS } from "./model-profiles/batch-tran
 
 installPinnedHostnameTestHooks();
 
+function createVertexWavFixture(text: string) {
+  const { fetchFn, getRequest } = createRequestCaptureJsonFetch({
+    candidates: [{ content: { parts: [{ text }] } }],
+  });
+  return {
+    getRequest,
+    audio: { buffer: Buffer.from("audio"), fileName: "voice.wav", timeoutMs: 1000, fetchFn },
+  };
+}
+
 describe("transcribeGoogleVertexAudio", () => {
   beforeEach(() => {
     vi.stubEnv("GOOGLE_CLOUD_PROJECT", "vertex-project");
@@ -89,16 +99,11 @@ describe("transcribeGoogleVertexAudio", () => {
   });
 
   it("sends a selected API key instead of the machine's Google credentials", async () => {
-    const { fetchFn, getRequest } = createRequestCaptureJsonFetch({
-      candidates: [{ content: { parts: [{ text: "keyed" }] } }],
-    });
+    const { audio, getRequest } = createVertexWavFixture("keyed");
 
     await transcribeGoogleVertexAudio({
-      buffer: Buffer.from("audio"),
-      fileName: "voice.wav",
+      ...audio,
       apiKey: "selected-key",
-      timeoutMs: 1000,
-      fetchFn,
     });
 
     expect(resolveGoogleVertexAuthorizedUserHeadersMock).not.toHaveBeenCalled();
@@ -159,16 +164,11 @@ describe("transcribeGoogleVertexAudio", () => {
     vi.stubEnv("GOOGLE_CLOUD_PROJECT", "");
     vi.stubEnv("GCLOUD_PROJECT", "vertex-project");
     vi.stubEnv("GOOGLE_CLOUD_LOCATION", "global");
-    const { fetchFn, getRequest } = createRequestCaptureJsonFetch({
-      candidates: [{ content: { parts: [{ text: "transcript" }] } }],
-    });
+    const { audio, getRequest } = createVertexWavFixture("transcript");
 
     await transcribeGoogleVertexAudio({
-      buffer: Buffer.from("audio"),
-      fileName: "voice.wav",
+      ...audio,
       apiKey: "unused",
-      timeoutMs: 1000,
-      fetchFn,
     });
 
     expect(getRequest().url).toBe(
@@ -178,17 +178,12 @@ describe("transcribeGoogleVertexAudio", () => {
 
   it("derives location from baseUrl and normalizes inherited official Vertex /v1 URLs", async () => {
     vi.stubEnv("GOOGLE_CLOUD_LOCATION", "");
-    const { fetchFn, getRequest } = createRequestCaptureJsonFetch({
-      candidates: [{ content: { parts: [{ text: "from-baseurl" }] } }],
-    });
+    const { audio, getRequest } = createVertexWavFixture("from-baseurl");
 
     const result = await transcribeGoogleVertexAudio({
-      buffer: Buffer.from("audio"),
-      fileName: "voice.wav",
+      ...audio,
       apiKey: "unused",
       baseUrl: "https://us-central1-aiplatform.googleapis.com/v1",
-      timeoutMs: 1000,
-      fetchFn,
     });
 
     expect(result).toEqual({ text: "from-baseurl", model: "gemini-2.5-flash" });
@@ -198,18 +193,13 @@ describe("transcribeGoogleVertexAudio", () => {
   });
 
   it("preserves intentional proxy path prefixes while normalizing trailing /v1", async () => {
-    const { fetchFn, getRequest } = createRequestCaptureJsonFetch({
-      candidates: [{ content: { parts: [{ text: "proxied-prefix" }] } }],
-    });
+    const { audio, getRequest } = createVertexWavFixture("proxied-prefix");
 
     const result = await transcribeGoogleVertexAudio({
-      buffer: Buffer.from("audio"),
-      fileName: "voice.wav",
+      ...audio,
       apiKey: "unused",
       baseUrl: "https://vertex-proxy.example.com/vertex",
       headers: { Authorization: "Bearer proxy-token" },
-      timeoutMs: 1000,
-      fetchFn,
     });
 
     expect(result).toEqual({ text: "proxied-prefix", model: "gemini-2.5-flash" });
@@ -219,13 +209,10 @@ describe("transcribeGoogleVertexAudio", () => {
   });
 
   it("honors custom-header request.auth without invoking ADC or attaching Bearer", async () => {
-    const { fetchFn, getRequest } = createRequestCaptureJsonFetch({
-      candidates: [{ content: { parts: [{ text: "custom-header-proxy" }] } }],
-    });
+    const { audio, getRequest } = createVertexWavFixture("custom-header-proxy");
 
     const result = await transcribeGoogleVertexAudio({
-      buffer: Buffer.from("audio"),
-      fileName: "voice.wav",
+      ...audio,
       apiKey: "unused",
       baseUrl: "https://vertex-proxy.example.com",
       request: {
@@ -235,8 +222,6 @@ describe("transcribeGoogleVertexAudio", () => {
           value: "proxy-secret-value",
         },
       },
-      timeoutMs: 1000,
-      fetchFn,
     });
 
     expect(result).toEqual({ text: "custom-header-proxy", model: "gemini-2.5-flash" });
@@ -248,17 +233,12 @@ describe("transcribeGoogleVertexAudio", () => {
   });
 
   it("uses ADC when request.auth selects provider-default", async () => {
-    const { fetchFn, getRequest } = createRequestCaptureJsonFetch({
-      candidates: [{ content: { parts: [{ text: "provider-default-adc" }] } }],
-    });
+    const { audio, getRequest } = createVertexWavFixture("provider-default-adc");
 
     const result = await transcribeGoogleVertexAudio({
-      buffer: Buffer.from("audio"),
-      fileName: "voice.wav",
+      ...audio,
       apiKey: "gcp-vertex-credentials",
       request: { auth: { mode: "provider-default" } },
-      timeoutMs: 1000,
-      fetchFn,
     });
 
     expect(result).toEqual({ text: "provider-default-adc", model: "gemini-2.5-flash" });
@@ -270,17 +250,12 @@ describe("transcribeGoogleVertexAudio", () => {
   });
 
   it("preserves an explicit caller Authorization header without calling ADC", async () => {
-    const { fetchFn, getRequest } = createRequestCaptureJsonFetch({
-      candidates: [{ content: { parts: [{ text: "proxied" }] } }],
-    });
+    const { audio, getRequest } = createVertexWavFixture("proxied");
 
     const result = await transcribeGoogleVertexAudio({
-      buffer: Buffer.from("audio"),
-      fileName: "voice.wav",
+      ...audio,
       apiKey: "unused",
       headers: { Authorization: "Bearer caller-token", "x-goog-api-key": "strip-me" },
-      timeoutMs: 1000,
-      fetchFn,
     });
 
     expect(result).toEqual({ text: "proxied", model: "gemini-2.5-flash" });

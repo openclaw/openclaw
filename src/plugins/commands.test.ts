@@ -393,6 +393,29 @@ describe("registerPluginCommand", () => {
     );
   });
 
+  it("lists plugin commands with the names and channels one chat app supports", () => {
+    const handler = async () => ({ text: "ok" });
+    registerPluginCommand("pairing", {
+      name: "pair",
+      nativeNames: { telegram: "pair_device" },
+      description: "Pair",
+      handler,
+    });
+    registerPluginCommand("voice", {
+      name: "voice",
+      channels: ["discord"],
+      description: "Voice",
+      handler,
+    });
+    const listed = (channel?: string) =>
+      listPluginCommands(channel)
+        .map(({ name }) => name)
+        .toSorted();
+    expect(listed("telegram")).toEqual(["pair_device"]);
+    expect(listed("discord")).toEqual(["pair", "voice"]);
+    expect(listed()).toEqual(["pair", "voice"]);
+  });
+
   it("normalizes command metadata for downstream consumers", () => {
     const result = registerPluginCommand("demo-plugin", {
       name: "  demo_cmd  ",
