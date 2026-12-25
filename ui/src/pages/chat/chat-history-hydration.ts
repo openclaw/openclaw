@@ -17,10 +17,7 @@ import {
 import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
-import {
-  assistantMessageCanOwnTurnActions,
-  hasTerminalRunOutcome,
-} from "./chat-assistant-reply.ts";
+import { isCompletedAssistantReply, hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
 import type { prepareHistoryStream as prepareLiveHistoryStream } from "./chat-history-live-stream.ts";
 import {
   type ChatHistoryRecovery,
@@ -85,14 +82,19 @@ import {
 } from "./terminal-message-identity.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
-type RejectedCursor = {
+type ResetRead = {
   client: NonNullable<ChatState["client"]>;
   connectionEpoch: number;
   projection: ReturnType<typeof getChatSessionProjection>;
   runId?: string;
   failure?: Extract<ReturnType<typeof chatHistoryRequests>["historyLoad"], { phase: "failed" }>;
 };
-const rejectedCursors = new WeakMap<NonNullable<ChatState["chatHistoryCursor"]>, RejectedCursor>();
+const resetReads = new WeakMap<
+  NonNullable<
+    ChatState["chatHistoryCursor"] | ReturnType<typeof chatHistoryRequests>["windowReset"]
+  >,
+  ResetRead
+>();
 
 function loadHeldHistoryGap() {
   return import("./chat-history-held-gap.ts");
@@ -106,14 +108,12 @@ function completedReply(messages: unknown[] | undefined, runId?: string, delta =
     return undefined;
   }
   if (runId === undefined) {
-    return (identity.id || identity.sequence !== null) &&
-      assistantMessageCanOwnTurnActions(message, true)
+    return (identity.id || identity.sequence !== null) && isCompletedAssistantReply(message)
       ? message
       : undefined;
   }
   return (identity.runId === runId || isLiveTerminalForRun(message, runId)) &&
-    hasTerminalRunOutcome(message, runId) &&
-    assistantMessageCanOwnTurnActions(message)
+    isCompletedAssistantReply(message, runId)
     ? message
     : undefined;
 }
@@ -146,50 +146,6 @@ function confirmsCompletedTurn(
     (last === runId && (displayed || (!delta && result.sessionInfo.silentReplyRunId === runId))) ||
     hasCompletedReply(result.messages, runId, delta)
   );
-}
-
-function acceptsHistoryReplacement(
-  page: ChatHistoryResult,
-  sessionId: string,
-  runId: string,
-  live: unknown,
-  settledAtDeadline: boolean,
-) {
-  if (confirmsCompletedTurn(page, sessionId, runId, true)) {
-    return true;
-  }
-  const info = page.sessionInfo;
-  const complete = !resolveChatHistoryPagination(page).hasMore;
-  return (
-    historySessionId(page) === sessionId &&
-    Array.isArray(page.messages) &&
-    !page.inFlightRun &&
-    !info?.hasActiveRun &&
-    !info?.activeRunIds?.length &&
-    (!info || !isSessionRunStateActive(info)) &&
-    (complete || replacesPersistedReply(page.messages, live)) &&
-    ((complete && settledAtDeadline) ||
-      !info?.lastRunId ||
-      info.lastRunId === runId ||
-      !hasCompletedReply(page.messages, runId))
-  );
-}
-
-function replacesPersistedReply(messages: unknown[], live: unknown) {
-  const prior = readSessionMessageIdentity(live);
-  if (!prior?.id || prior.isImported || prior.sequence === null) {
-    return false;
-  }
-  return messages.some((message) => {
-    const saved = readSessionMessageIdentity(message);
-    return (
-      saved?.role === "assistant" &&
-      !saved.isImported &&
-      saved.sequence === prior.sequence &&
-      saved.id &&
-      saved.id !== prior.id
-    );
-  });
 }
 
 function restoreMissingOwnInputs(
@@ -396,7 +352,7 @@ export async function hydrateChatHistory(
     state.chatHistoryCursor === originalCursor &&
     (turn.isCurrent() || (isCurrent() && endedHere()));
   let retainedHistory: ChatHistoryRecovery | undefined;
-  let rejection: RejectedCursor | undefined;
+  let rejection: ResetRead | undefined;
   let beforeReset = recovered?.beforeReset;
   let retriedRunId: string | undefined;
   let beforeCursorRead = recovered?.beforeCursorRead;
@@ -531,9 +487,15 @@ export async function hydrateChatHistory(
       inputRunIds = readChatInputRunIds(state);
     }
     let cursor = readChatHistoryCursor(state);
-    const receipt = state.chatHistoryCursor;
-    const prior = receipt && rejectedCursors.get(receipt);
-    if (prior?.client === client && prior.connectionEpoch === connectionEpoch) {
+    const resetOwner =
+      state.chatHistoryCursor ??
+      (requests.windowReset?.isCurrent() ? requests.windowReset : undefined);
+    const prior = resetOwner && resetReads.get(resetOwner);
+    if (
+      prior?.client === client &&
+      prior.connectionEpoch === connectionEpoch &&
+      prior.projection.scope.sessionId === atRead.scope.sessionId
+    ) {
       rejection = prior;
       if (retry && prior.failure === retry) {
         beforeReset ??= prior.projection;
@@ -541,8 +503,17 @@ export async function hydrateChatHistory(
         cursor = undefined;
       }
     }
+    const rememberReset = () => {
+      beforeReset ??= rejection?.projection ?? beforeCursorRead ?? atRead;
+      if (!rejection && resetOwner) {
+        rejection = { client, connectionEpoch, projection: beforeReset, runId: turn?.runId };
+        resetReads.set(resetOwner, rejection);
+      }
+    };
     if (cursor !== undefined) {
       beforeCursorRead ??= rejection?.projection ?? getChatSessionProjection(state);
+    } else if (resetOwner) {
+      rememberReset();
     }
     const compactReceipt = matchesOpeningReceipt(true);
     const compactOpening = shouldRequestCompactOpening(state, compactReceipt);
@@ -578,11 +549,7 @@ export async function hydrateChatHistory(
     }
     if (isHistoryCursor(response) && response.kind === "reset") {
       delete requests.sendTarget;
-      beforeReset = rejection?.projection ?? beforeCursorRead;
-      if (!rejection && receipt && beforeReset) {
-        rejection = { client, connectionEpoch, projection: beforeReset, runId: turn?.runId };
-        rejectedCursors.set(receipt, rejection);
-      }
+      rememberReset();
       if (!resumedLookup && !inputSnapshot.view?.ownOnly) {
         inputSnapshot = captureInputs(state);
       }
@@ -621,6 +588,7 @@ export async function hydrateChatHistory(
     const heldSession = state.currentSessionId;
     const {
       fillHeldHistoryGap,
+      historyReplacement,
       prepareHeldHistory,
       pruneReplacedHistoryTools,
     }: Partial<typeof import("./chat-history-held-gap.ts")> = (
@@ -660,6 +628,28 @@ export async function hydrateChatHistory(
       }
     }
     const nextSessionId = historySessionId(response);
+    const resetRunId = retriedRunId ?? turn?.runId;
+    const resetBoundary =
+      beforeReset ??
+      (!isHistoryCursor(response) && (response.windowReset || requests.windowReset?.isCurrent())
+        ? atRead
+        : undefined);
+    const displayed = resetRunId && resetBoundary && completedReply(state.chatMessages, resetRunId);
+    const decision =
+      displayed && resetRunId && heldSession && !isHistoryCursor(response)
+        ? historyReplacement?.(
+            state,
+            response,
+            resetRunId,
+            displayed,
+            atRead.messages.includes(displayed),
+            hasCompletedReply(response.messages, resetRunId),
+          )
+        : undefined;
+    if (retry && retriedRunId && decision === "incomplete") {
+      setChatHistoryLoad(state, retry);
+      return undefined;
+    }
     if (
       !nextSessionId ||
       nextSessionId !== state.chatInputRecall?.sessionId ||
@@ -832,8 +822,6 @@ export async function hydrateChatHistory(
     const nextDisplayedLeafEntryId = hasActiveLeafEntryId
       ? res.sessionInfo?.activeLeafEntryId?.trim() || null
       : (previousDisplayedLeafEntryId ?? null);
-    const resetBoundary =
-      beforeReset ?? (res.windowReset || requests.windowReset?.isCurrent() ? atRead : undefined);
     const held = prepareHeldHistory?.(state, res, {
       heldSession,
       beforeReset: resetBoundary,
@@ -852,24 +840,11 @@ export async function hydrateChatHistory(
       ...(hasActiveLeafEntryId ? { activeLeafEntryId: nextDisplayedLeafEntryId } : {}),
     });
     state.chatSubmissions?.observeInitialSession(sessionKey, client, nextSessionId);
-    const resetRunId = retriedRunId ?? turn?.runId;
-    const displayed = resetRunId && resetBoundary && completedReply(previousMessages, resetRunId);
     const adoptsFinal =
-      resetRunId &&
       displayed &&
       !authoritativeMessages.includes(displayed) &&
-      (!retriedRunId ||
-        (previousSessionId &&
-          acceptsHistoryReplacement(
-            res,
-            previousSessionId,
-            retriedRunId,
-            displayed,
-            atRead.messages.includes(displayed),
-          ))) &&
-      (hasCompletedReply(messages, resetRunId) ||
-        replacesPersistedReply(visibleMessages, displayed) ||
-        (held?.replacesPrompt() && completedReply(visibleMessages)));
+      (decision === "replace" ||
+        (decision === "keep" && held?.replacesPrompt() && completedReply(visibleMessages)));
     const historyProjection = reduceChatSessionProjection(
       state,
       {
@@ -1023,6 +998,12 @@ export async function hydrateChatHistory(
           }
           const page = isHistoryCursor(result) && result.kind === "reset" ? undefined : result;
           const replacement = page && !isHistoryCursor(page) && (page.windowReset || requiredReset);
+          const assessment = replacement
+            ? await loadHeldHistoryGap().catch(() => undefined)
+            : undefined;
+          if (replacement && (!assessment || !ownsResult())) {
+            return;
+          }
           const { sessionId, runId } = timedOutTurn;
           const current = timedOutTurn.isCurrent();
           const displayed = !current && settled();
@@ -1033,11 +1014,19 @@ export async function hydrateChatHistory(
             if (beforeReset && isHistoryCursor(page)) {
               return;
             }
-            const accepted =
-              !current && replacement
-                ? acceptsHistoryReplacement(page, sessionId, runId, displayed, settledAtDeadline)
-                : confirmsCompletedTurn(page, sessionId, runId, !current);
-            if (!accepted) {
+            if (!current && replacement) {
+              const decision = assessment?.historyReplacement(
+                state,
+                page,
+                runId,
+                displayed,
+                settledAtDeadline,
+                hasCompletedReply(page.messages, runId),
+              );
+              if (decision !== "replace" && decision !== "keep") {
+                return;
+              }
+            } else if (!confirmsCompletedTurn(page, sessionId, runId, !current)) {
               return;
             }
           } else if (!beforeCursorRead || beforeReset) {

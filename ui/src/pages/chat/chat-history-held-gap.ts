@@ -18,6 +18,8 @@ import {
   isVisibleChatHistoryMessage,
   visibleChatHistoryMessages,
 } from "../../lib/chat/message-visibility.ts";
+import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import { isCompletedAssistantReply } from "./chat-assistant-reply.ts";
 import { retainPersistedStreamPrefix } from "./chat-history-live-stream.ts";
 import {
   nativeHistoryMessagePosition,
@@ -63,6 +65,74 @@ export function pruneReplacedHistoryTools(state: ChatHistoryHost) {
     (id) => state.toolStreamById.get(id)?.retainedAfterSend,
   );
   prunePersistedToolStreamMessages(state, new Set(retained));
+}
+
+function savedReplyAtPosition(messages: unknown[], live: unknown) {
+  const prior = readSessionMessageIdentity(live);
+  if (!prior?.id || prior.isImported || prior.sequence === null) {
+    return undefined;
+  }
+  for (const message of messages) {
+    const saved = readSessionMessageIdentity(message);
+    if (
+      saved?.role === "assistant" &&
+      saved.sequence === prior.sequence &&
+      !saved.isImported &&
+      saved.id &&
+      isCompletedAssistantReply(message, saved.runId ?? undefined)
+    ) {
+      return saved.id === prior.id ? "keep" : "replace";
+    }
+  }
+  return undefined;
+}
+
+export function historyReplacement(
+  state: ChatState,
+  page: ChatHistoryResult,
+  runId: string,
+  live: unknown,
+  settledAtDeadline: boolean,
+  matchesRun: boolean,
+) {
+  const info = page.sessionInfo;
+  if (
+    !state.currentSessionId ||
+    historySessionId(page) !== state.currentSessionId ||
+    !Array.isArray(page.messages)
+  ) {
+    return undefined;
+  }
+  const complete = !resolveChatHistoryPagination(page).hasMore;
+  if (
+    page.inFlightRun ||
+    info?.hasActiveRun ||
+    info?.activeRunIds?.length ||
+    (info && isSessionRunStateActive(info))
+  ) {
+    return complete ? undefined : "incomplete";
+  }
+  if (matchesRun) {
+    return !info?.lastRunId || info.lastRunId === runId || (complete && settledAtDeadline)
+      ? "replace"
+      : undefined;
+  }
+  const saved = savedReplyAtPosition(page.messages, live);
+  if (saved || complete) {
+    return saved ?? "keep";
+  }
+  const prompt = state.chatMessages[lastUserMessageIndex(state.chatMessages)];
+  const tail = page.messages.at(-1);
+  const savedPrompt = readSessionMessageIdentity(tail);
+  return savedPrompt?.role === "user" &&
+    !savedPrompt.isImported &&
+    savedPrompt.id &&
+    sameTranscriptIdentity(savedPrompt, readSessionMessageIdentity(prompt)) &&
+    extractText(prompt) === extractText(tail) &&
+    (!Object.hasOwn(info ?? {}, "activeLeafEntryId") ||
+      info?.activeLeafEntryId === state.chatDisplayedLeafEntryId)
+    ? "omitted"
+    : "incomplete";
 }
 
 export function prepareHeldHistory(

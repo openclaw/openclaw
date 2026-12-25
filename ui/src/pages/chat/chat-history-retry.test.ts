@@ -2088,6 +2088,188 @@ describe("shared chat history transient recovery", () => {
   );
 
   it.each([
+    ["late", "tool"],
+    ["late", "same run tool"],
+    ["late", "mixed activity"],
+    ["late", "same run mixed"],
+    ["late", "commentary"],
+    ["late", "interrupted"],
+    ["late", "error"],
+    ["late", "no terminal"],
+    ["late", "thinking"],
+    ["late", "activity before unrelated reply"],
+    ["manual", "tool"],
+    ["manual", "same run tool"],
+    ["manual", "mixed activity"],
+    ["manual", "unkeyed final"],
+    ["manual", "other prompt"],
+    ["manual", "changed prompt"],
+    ["manual", "commentary"],
+    ["manual", "interrupted"],
+    ["manual", "empty"],
+    ["manual", "other leaf"],
+    ["window", "tool"],
+    ["window", "commentary"],
+  ] as const)(
+    "keeps the live answer and Retry until a real replacement arrives (%s, %s)",
+    async (path, kind) => {
+      const { state, history, reply, socket, reads } = await activeHistory();
+      const prompt = { role: "user", content: "Friday?", __openclaw: { id: "friday", seq: 3 } };
+      const live = {
+        role: "assistant",
+        content: "7:30",
+        stopReason: "stop",
+        __openclaw: { id: "friday-time", seq: 4, runId: "run" },
+      };
+      state.chatMessages = [prompt];
+      const window = path === "window";
+      if (window) {
+        chatHistoryRequests(state).windowReset = { isCurrent: () => true };
+      } else {
+        setChatHistoryCursor(state, "prior");
+      }
+      const reload = () => loadChatHistory(state, { deferBranches: true });
+      const attempt = reload();
+      if (!window) {
+        socket.emitMessage(gatewaySuccessFrame(history()[0].id, { kind: "reset" }));
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      await vi.advanceTimersByTimeAsync(31_000);
+      reply(history()[window ? 0 : 1].id, []);
+      handleChatGatewayEvent(state, {
+        sessionKey: "main",
+        runId: "run",
+        state: "final",
+        seq: 1,
+        message:
+          kind === "unkeyed final"
+            ? { role: "assistant", content: "7:30", stopReason: "stop" }
+            : live,
+      });
+      await vi.advanceTimersByTimeAsync(29_000);
+      await attempt;
+      const failed = getChatHistoryLoadState(state);
+      expect(failed).toMatchObject({ phase: "failed", retryable: true });
+      const before = state.chatMessages;
+      const prior = state.chatHistoryCursor;
+      const manual = path === "manual" ? reload() : undefined;
+      const pending = history().at(-1)!;
+      const other = kind.startsWith("same run") ? "run" : "weekend";
+      const partial = {
+        sessionInfo: {
+          key: "main",
+          sessionId: "s",
+          lastRunId: other,
+          status: "done",
+          hasActiveRun: false,
+          ...(kind === "other leaf" || kind === "same run tool"
+            ? { activeLeafEntryId: "activity" }
+            : {}),
+        },
+        hasMore: true,
+        olderCursor: "older",
+        deltaCursor: "unfinished",
+      };
+      const tool = { type: "toolCall", id: "lookup", name: "timetable", arguments: {} };
+      const mixed = { stopReason: "stop", content: [{ type: "text", text: "Checking" }, tool] };
+      const activity = {
+        role: "assistant",
+        __openclaw: { id: "activity", seq: 4, runId: other },
+        ...{
+          tool: { stopReason: "toolUse", content: [tool] },
+          "mixed activity": mixed,
+          "same run mixed": mixed,
+          "unkeyed final": { stopReason: "toolUse", content: [tool] },
+          "other prompt": {
+            role: "user",
+            content: "Sunday?",
+            __openclaw: { id: "sunday", seq: 3 },
+          },
+          "changed prompt": {
+            role: "user",
+            content: "Sunday?",
+            __openclaw: { id: "friday", seq: 3 },
+          },
+          "same run tool": {
+            stopReason: "toolUse",
+            content: [{ type: "text", text: "Checking" }, tool],
+          },
+          commentary: { phase: "commentary", stopReason: "stop", content: "Checking" },
+          interrupted: { stopReason: "aborted", content: "Not finished" },
+          error: { stopReason: "error", content: "Unavailable" },
+          "no terminal": { content: "Checking" },
+          thinking: { stopReason: "stop", content: [{ type: "thinking", thinking: "Checking" }] },
+          empty: { stopReason: "stop", content: [] },
+          "other leaf": { stopReason: "toolUse", content: [tool] },
+          "activity before unrelated reply": { stopReason: "toolUse", content: [tool] },
+        }[kind],
+      };
+      const later = {
+        role: "assistant",
+        content: "Another reply",
+        stopReason: "stop",
+        __openclaw: { id: "later", seq: 6, runId: "unrelated" },
+      };
+      socket.emitMessage(
+        gatewaySuccessFrame(pending.id, {
+          ...partial,
+          messages: kind === "activity before unrelated reply" ? [activity, later] : [activity],
+        }),
+      );
+      await manual;
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.dynamicImportSettled();
+      expect(state.chatMessages).toBe(before);
+      expect(state.chatHistoryCursor).toBe(prior);
+      expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
+      const final = reload();
+      const corrected = {
+        role: "assistant",
+        content: "8:15",
+        stopReason: "stop",
+        __openclaw: { id: "corrected", seq: 4, runId: other },
+      };
+      const replacement = [
+        { ...prompt, content: "Saturday?", __openclaw: { id: "saturday", seq: 3 } },
+        corrected,
+      ];
+      const target = history().at(-1)!;
+      expect(target.params.cursor).toBeUndefined();
+      socket.emitMessage(
+        gatewaySuccessFrame(target.id, {
+          ...partial,
+          sessionInfo: { ...partial.sessionInfo, activeLeafEntryId: "corrected" },
+          messages: replacement,
+          deltaCursor: "corrected",
+        }),
+      );
+      await final;
+      if (kind === "unkeyed final") {
+        expect(state.chatMessages).toBe(before);
+        expect(state.chatHistoryCursor).toBe(prior);
+        expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
+        const complete = reload();
+        socket.emitMessage(
+          gatewaySuccessFrame(history().at(-1)!.id, {
+            sessionInfo: partial.sessionInfo,
+            messages: replacement,
+            hasMore: false,
+            completeSnapshot: true,
+            deltaCursor: "corrected",
+          }),
+        );
+        await complete;
+      }
+      expect(state.chatMessages).toEqual(replacement);
+      expect(state.chatHistoryCursor?.cursor).toBe("corrected");
+      expect(getChatHistoryLoadState(state).phase).toBe("committed");
+      expect(reads().some(({ method }) => method === "chat.send" || method === "chat.abort")).toBe(
+        false,
+      );
+    },
+  );
+
+  it.each([
     "immediate",
     "changed run",
     "missing run",
@@ -2104,6 +2286,9 @@ describe("shared chat history transient recovery", () => {
     "manual paged replacement",
     "manual paged omission",
     "manual repeated",
+    "manual local omission",
+    "manual local correction",
+    "manual local repeated",
     "manual active",
     "manual in flight",
     "manual active ids",
@@ -2156,14 +2341,15 @@ describe("shared chat history transient recovery", () => {
       kind === "paged cursor replacement" ||
       kind === "paged cursor omission" ||
       kind.startsWith("manual paged ");
+    const local = kind === "local correction" || kind.startsWith("manual local ");
     const cursor =
-      same ||
-      matchingBusy ||
-      manual ||
-      kind === "cursor replacement" ||
-      kind === "cursor correction" ||
-      pagedCursor;
-    const local = kind === "local correction";
+      !local &&
+      (same ||
+        matchingBusy ||
+        manual ||
+        kind === "cursor replacement" ||
+        kind === "cursor correction" ||
+        pagedCursor);
     if (cursor) {
       setChatHistoryCursor(state, "old");
     } else if (local) {
@@ -2202,7 +2388,7 @@ describe("shared chat history transient recovery", () => {
       state.chatDisplayedLeafEntryId = "another";
     }
     const retry = () => loadChatHistory(state, { deferBranches: true });
-    if (kind === "manual repeated") {
+    if (kind.endsWith("repeated")) {
       const superseded = history().at(-1)!;
       const failed = retry();
       const next = history().at(-1)!;
@@ -2212,7 +2398,7 @@ describe("shared chat history transient recovery", () => {
       await vi.advanceTimersByTimeAsync(31_000);
       expect(state.client?.connected).toBe(true);
       expect(getChatHistoryLoadState(state).phase).toBe("in-flight");
-      expect(history()).toHaveLength(5);
+      expect(history()).toHaveLength(cursor ? 5 : 4);
       reply(next.id, []);
       await vi.advanceTimersByTimeAsync(29_000);
       await failed;
@@ -2228,7 +2414,8 @@ describe("shared chat history transient recovery", () => {
       kind === "paged cursor omission" ||
       kind === "manual paged omission";
     const paged = pagedCursor || kind === "paged" || kind === "ordinary partial" || pagedOmission;
-    const omitted = kind === "omitted" || kind === "manual omission";
+    const omitted =
+      kind === "omitted" || kind === "manual omission" || kind === "manual local omission";
     const messages = same
       ? [...(paged ? [] : prefix), friday, live]
       : busy
@@ -2309,7 +2496,7 @@ describe("shared chat history transient recovery", () => {
         Number(cursor) +
         Number(!immediate) +
         Number(manual) +
-        (kind === "manual repeated" ? 2 : 0),
+        (kind.endsWith("repeated") ? 2 : 0),
     );
     expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
   });
