@@ -87,6 +87,7 @@ const observerFailure = new Error("observer retirement failed");
 describe("MemoryIndexManager observation close lifecycle", () => {
   let state: Awaited<ReturnType<typeof createOpenClawTestState>>;
   const managers: MemoryIndexManager[] = [];
+  let opened = 0;
   beforeAll(async () => {
     state = await createOpenClawTestState({ label: "memory-manager-observation-close" });
     await configureMemoryCoreStateForTests();
@@ -100,19 +101,19 @@ describe("MemoryIndexManager observation close lifecycle", () => {
     embedding.embedBatch.mockReset().mockImplementation(async (inputs) => inputs.map(() => [1, 0]));
     vi.stubEnv("CHOKIDAR_USEPOLLING", "false");
   });
-  afterEach(() => {
+  afterEach(async () => {
     getMemoryManagerLifecycle().gatewaySignal = undefined;
+    await Promise.allSettled(managers.splice(0).map((manager) => manager.close()));
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
   });
   afterAll(async () => {
-    await Promise.allSettled(managers.map((manager) => manager.close()));
     resetMemoryCoreStateForTests();
     await state.cleanup();
   });
 
   async function open(beforeWorkerClose: (fields: CloseFields) => void | Promise<void>) {
-    const agentId = `observation-close-${managers.length}`;
+    const agentId = `observation-close-${opened++}`;
     const cfg: OpenClawConfig = {
       plugins: { enabled: false },
       agents: { defaults: { workspace: state.workspaceDir }, entries: { [agentId]: {} } },
@@ -355,16 +356,26 @@ describe("MemoryIndexManager observation close lifecycle", () => {
     const note = path.join(state.workspaceDir, "memory", "note.md");
     const gateway = new AbortController();
     getMemoryManagerLifecycle().gatewaySignal = gateway.signal;
-    vi.mocked(withMemoryIndexGeneration).mockClear();
+    const writeQueued = createDeferred<void>();
+    const generation = vi.mocked(withMemoryIndexGeneration);
+    const requestGeneration = generation.getMockImplementation()!;
+    generation.mockImplementation((databasePath, access, run) => {
+      const pending = requestGeneration(databasePath, access, run);
+      if (typeof access === "object") {
+        writeQueued.resolve();
+      }
+      return pending;
+    });
     await fs.writeFile(note, "Replacement memory.");
     const releaseReader = await acquireMemoryIndexReadGeneration(dbPath);
     const outcome = Promise.allSettled([manager.sync({ reason: "explicit-sync", force: true })]);
     try {
-      await vi.waitFor(() =>
-        expect(vi.mocked(withMemoryIndexGeneration).mock.calls.flat()).toContainEqual(
-          expect.objectContaining({ kind: "write" }),
-        ),
-      );
+      await Promise.race([
+        writeQueued.promise,
+        outcome.then(() => {
+          throw new Error("Expected the rebuild to wait for the reader");
+        }),
+      ]);
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const closing = manager.close();
       gateway.abort();
@@ -382,6 +393,7 @@ describe("MemoryIndexManager observation close lifecycle", () => {
       ]);
     } finally {
       vi.useRealTimers();
+      generation.mockImplementation(requestGeneration);
       await releaseReader();
       await outcome;
       await fs.writeFile(note, "Alpha memory.");
