@@ -175,7 +175,11 @@ describe.skipIf(process.platform === "win32")("Gateway terminal installation", (
     f.env.PATH = (await f.operator(directory, "operator")) + ":/usr/bin:/bin";
     await f.install();
     expect(f.execute("/bin/bash", ["-ic", "openclaw qr"]).trim()).toBe("operator");
-    expect(f.warnings.join("\n")).toContain("Terminal default unchanged");
+    if (profile === "default") {
+      expect(f.warnings).toEqual([]);
+    } else {
+      expect(f.warnings.join("\n")).toContain("Terminal default unchanged");
+    }
     await expectMissing(f.launcher);
   });
 
@@ -213,7 +217,7 @@ describe.skipIf(process.platform === "win32")("Gateway terminal installation", (
     const operatorBin = await f.operator(".local/bin", "operator");
     f.env.PATH = [runnerBin, operatorBin, "/usr/bin", "/bin"].join(path.delimiter);
     await f.install();
-    expect(f.warnings.join("\n")).toContain("keeping " + path.join(operatorBin, "openclaw"));
+    expect(f.warnings).toEqual([]);
     await expectMissing(f.launcher);
   });
 

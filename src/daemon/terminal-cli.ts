@@ -275,12 +275,11 @@ export async function installGatewayTerminalCli(params: {
       }
     }
     if (!previous && launcher === terminal && (selectedOther || otherConfigured)) {
-      warn(
-        "Terminal default unchanged" +
-          (otherConfigured ? ": another profile is configured" : ": keeping " + selected) +
-          "; this Gateway: " +
-          contextual,
-      );
+      if (!selectedOther) {
+        warn(
+          "Terminal default unchanged: another profile is configured; this Gateway: " + contextual,
+        );
+      }
       return;
     }
     const sqlite = command.environment?.OPENCLAW_SQLITE_LIBRARY?.trim();
@@ -303,12 +302,14 @@ export async function installGatewayTerminalCli(params: {
       await publish(launcher, home, previous, content, 0o755);
     }
     if (selectedOther || otherConfigured) {
-      warn(
-        "Terminal default unchanged" +
-          (otherConfigured ? ": another profile is configured" : ": keeping " + selected) +
-          "; this Gateway: " +
-          launcherCommand,
-      );
+      if (launcher !== terminal) {
+        warn(
+          "Terminal default unchanged" +
+            (otherConfigured ? ": another profile is configured" : ": keeping " + selected) +
+            "; this Gateway: " +
+            launcherCommand,
+        );
+      }
       return;
     }
     if (launcher !== terminal) {
