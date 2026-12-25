@@ -33,12 +33,10 @@ import { transcriptEventJsonSql } from "./transcript-payload.js";
 
 type CustomTranscriptSelection = { type: string; candidates: Set<number> };
 
-export function readIndexedTranscriptReport(
+function readIndexedTranscriptHeader(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
-  selection: Extract<TranscriptReportSelection, { kind: "custom" }>,
-  readEvent: (seq: number) => Record<string, unknown> | undefined,
-): PreparedTranscriptReport | undefined {
+) {
   if (isPostgresSqlConnection(database.db)) {
     return undefined;
   }
@@ -70,7 +68,196 @@ export function readIndexedTranscriptReport(
     return undefined;
   }
   assertCurrentSessionTranscriptHeader(header);
-  const prepared = { appendParentId: index.leaf_event_id, suppressed: false };
+  return { db, leafEventId: index.leaf_event_id };
+}
+
+export function readIndexedCustomBranchSequences(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+  leafEntryId: string | null,
+  customType: string,
+  beforeEventSeq?: number,
+): number[] | undefined {
+  const indexed = readIndexedTranscriptHeader(database, sessionId);
+  if (!indexed) {
+    return undefined;
+  }
+  if (leafEntryId === null) {
+    return [];
+  }
+  const { db } = indexed;
+  const leaf = executeSqliteQueryTakeFirstSync(
+    database.db,
+    db
+      .selectFrom("transcript_event_identities as identity")
+      .innerJoin("session_transcript_active_events as active", (join) =>
+        join
+          .onRef("active.session_id", "=", "identity.session_id")
+          .onRef("active.event_seq", "=", "identity.seq"),
+      )
+      .innerJoin("transcript_events as event", (join) =>
+        join
+          .onRef("event.session_id", "=", "identity.session_id")
+          .onRef("event.seq", "=", "identity.seq"),
+      )
+      .select(["identity.seq", "active.active_position", "event.event_json"])
+      .select((eb) =>
+        jsonExtractText(database.db, eb.ref("event.navigation_json"), "report").as("report_json"),
+      )
+      .where("identity.session_id", "=", sessionId)
+      .where("identity.event_id", "=", leafEntryId)
+      .$if(beforeEventSeq !== undefined, (query) =>
+        query.where("identity.seq", "<", beforeEventSeq!),
+      ),
+  );
+  if (!leaf) {
+    return undefined;
+  }
+  if (readPayloadFacts(leaf).facts.kind !== "canonical") {
+    return undefined;
+  }
+  // Only use the active-event index when the prefix through leaf.seq is a single
+  // unbroken raw parent_id chain (e0 <- e1 <- ... <- leaf) with strictly increasing
+  // seq and no off-path entries, leaf controls, or labels. That guarantees exact
+  // ancestry parity with SessionEntryNavigation even across opaque links and resets.
+  const prefixCheck = executeSqliteQueryTakeFirstSync(
+    database.db,
+    db
+      .selectFrom("transcript_event_identities")
+      .select((eb) => [
+        eb.fn.countAll<number>().as("identity_count"),
+        eb
+          .exists(
+            db
+              .selectFrom("transcript_event_identities")
+              .select("seq")
+              .where("session_id", "=", sessionId)
+              .where("seq", "<=", leaf.seq)
+              .where("event_type", "in", ["leaf", "label"]),
+          )
+          .as("has_control_or_label"),
+        eb
+          .exists(
+            db
+              .selectFrom("session_transcript_active_events as cur")
+              .innerJoin("transcript_event_identities as cur_id", (join) =>
+                join
+                  .onRef("cur_id.session_id", "=", "cur.session_id")
+                  .onRef("cur_id.seq", "=", "cur.event_seq"),
+              )
+              .leftJoin("session_transcript_active_events as prev", (join) =>
+                join
+                  .onRef("prev.session_id", "=", "cur.session_id")
+                  .on("prev.active_position", "=", (joinEb) =>
+                    joinEb(joinEb.ref("cur.active_position"), "-", 1),
+                  ),
+              )
+              .leftJoin("transcript_event_identities as prev_id", (join) =>
+                join
+                  .onRef("prev_id.session_id", "=", "prev.session_id")
+                  .onRef("prev_id.seq", "=", "prev.event_seq"),
+              )
+              .select("cur.active_position")
+              .where("cur.session_id", "=", sessionId)
+              .where("cur.active_position", "<=", leaf.active_position)
+              .where((inner) =>
+                inner.or([
+                  inner("cur.event_seq", ">", leaf.seq),
+                  inner.and([
+                    inner("cur.active_position", "=", 0),
+                    inner("cur_id.parent_id", "is not", null),
+                  ]),
+                  inner.and([
+                    inner("cur.active_position", ">", 0),
+                    inner.or([
+                      inner("prev_id.event_id", "is", null),
+                      inner("cur_id.parent_id", "is", null),
+                      inner("cur_id.parent_id", "!=", inner.ref("prev_id.event_id")),
+                      inner("cur_id.seq", "<=", inner.ref("prev_id.seq")),
+                    ]),
+                  ]),
+                ]),
+              ),
+          )
+          .as("has_non_linear_parent"),
+      ])
+      .where("session_id", "=", sessionId)
+      .where("seq", "<=", leaf.seq)
+      .where("event_type", "!=", "session"),
+  );
+  if (
+    !prefixCheck ||
+    prefixCheck.identity_count !== leaf.active_position + 1 ||
+    prefixCheck.has_control_or_label ||
+    prefixCheck.has_non_linear_parent
+  ) {
+    return undefined;
+  }
+  const rows = iterateSqliteQuerySync(
+    database.db,
+    db
+      .selectFrom("transcript_event_identities as identity")
+      .innerJoin("session_transcript_active_events as active", (join) =>
+        join
+          .onRef("active.session_id", "=", "identity.session_id")
+          .onRef("active.event_seq", "=", "identity.seq"),
+      )
+      .innerJoin("transcript_events as event", (join) =>
+        join
+          .onRef("event.session_id", "=", "identity.session_id")
+          .onRef("event.seq", "=", "identity.seq"),
+      )
+      .select(["identity.seq", "event.event_json"])
+      .select((eb) => [
+        jsonExtractText(database.db, eb.ref("event.navigation_json"), "report").as("report_json"),
+        jsonExtractText(database.db, eb.ref("event.navigation_json"), "navigation").as(
+          "navigation_hint_json",
+        ),
+      ])
+      .where("identity.session_id", "=", sessionId)
+      .where("identity.event_type", "=", "custom")
+      .where("active.active_position", "<=", leaf.active_position)
+      .$if(beforeEventSeq !== undefined, (query) =>
+        query.where("identity.seq", "<", beforeEventSeq!),
+      )
+      .orderBy("active.active_position", "asc"),
+  );
+  const sequences: number[] = [];
+  for (const row of rows) {
+    const { facts, identity } = readPayloadFacts(row);
+    if (facts.kind !== "canonical" || facts.entry.type !== "custom") {
+      continue;
+    }
+    if (facts.entry.appendMode === "side" && row.seq < leaf.seq) {
+      return undefined;
+    }
+    const hint = asOptionalRecord(
+      row.event_json !== null
+        ? identity
+        : row.navigation_hint_json == null
+          ? undefined
+          : JSON.parse(row.navigation_hint_json),
+    );
+    const storedType = hint?.customType;
+    if (storedType === customType || typeof storedType !== "string") {
+      sequences.push(row.seq);
+    }
+  }
+  return sequences;
+}
+
+export function readIndexedTranscriptReport(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+  selection: Extract<TranscriptReportSelection, { kind: "custom" }>,
+  readEvent: (seq: number) => Record<string, unknown> | undefined,
+): PreparedTranscriptReport | undefined {
+  const indexed = readIndexedTranscriptHeader(database, sessionId);
+  if (!indexed) {
+    return undefined;
+  }
+  const { db, leafEventId } = indexed;
+  const prepared = { appendParentId: leafEventId, suppressed: false };
   if (selection.customTypes.length === 0) {
     return { ...prepared, latest: undefined };
   }
