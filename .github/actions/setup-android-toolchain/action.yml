@@ -183,7 +183,7 @@ runs:
         yes | sdkmanager --sdk_root="${ANDROID_SDK_ROOT}" --licenses >/dev/null || [[ "${PIPESTATUS[1]}" -eq 0 ]]
         packages=(
           "platform-tools"
-          "platforms;android-37.0"
+          "platforms;android-37.1"
           "build-tools;37.0.0"
         )
         if [[ "${INSTALL_SCREENSHOT_EMULATORS}" == "true" ]]; then
