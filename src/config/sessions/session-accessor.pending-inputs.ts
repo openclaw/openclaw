@@ -439,9 +439,14 @@ async function stagePreparedPendingInput(
       return undefined;
     }
     const recovery = options.recoverQueuedInput;
+    const retriesCancelled =
+      options.retryCancelled === true &&
+      existing?.state === "cancelled" &&
+      existing.end_cause !== "user-stop";
     if (
       recovery &&
-      (existing?.state !== "queued" ||
+      (!existing ||
+        (existing.state !== "queued" && !retriesCancelled) ||
         existing.input_id !== recovery.input_id ||
         existing.request_hash !== recovery.request_hash ||
         existing.message_json !== recovery.message_json ||
@@ -535,10 +540,7 @@ async function stagePreparedPendingInput(
       }
     }
     const reclaimsCancelledSourceTurn = cancelledSourceTurn?.request_hash === requestHash;
-    const reopensCancelled =
-      existing?.state === "cancelled" &&
-      ((options.retryCancelled === true && existing.end_cause !== "user-stop") ||
-        reclaimsCancelledSourceTurn);
+    const reopensCancelled = retriesCancelled || reclaimsCancelledSourceTurn;
     if (existing) {
       if (
         !matchesSessionPendingInputRequest(existing, stableMessage, requestHash) ||

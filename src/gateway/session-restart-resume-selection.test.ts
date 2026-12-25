@@ -9,7 +9,11 @@ import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sql
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_TURN } from "../cron/scheduled-occurrence.test-support.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
-import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
+import {
+  claimAgentRunContext,
+  clearAgentRunContext,
+  releaseAgentRunContext,
+} from "../infra/agent-run-registry.js";
 import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
@@ -96,6 +100,43 @@ it.for([
       releaseAgentRunContext(runId, claim);
       subagentRuns.delete(runId);
       resetGatewayWorkAdmission();
+    }
+  }),
+);
+
+it.for([
+  { name: "not started", startedAt: undefined, killed: false, marked: true },
+  { name: "started", startedAt: 1, killed: false, marked: false },
+  { name: "stopped", startedAt: undefined, killed: true, marked: false },
+])("saves an accepted subagent that nothing owns yet ($name)", ({ startedAt, killed, marked }) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:subagent:accepted-helper",
+      sessionId: "accepted-helper",
+    };
+    const runId = "accepted-helper-run";
+    replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: 1 });
+    subagentRuns.set(
+      runId,
+      createSubagentRunRecord({
+        runId,
+        childSessionKey: target.sessionKey,
+        childAgentId: target.agentId,
+        childSessionIdentity: { sessionId: target.sessionId },
+        ...(killed ? { killIntent: { requestedAt: 1, reason: "killed" } } : {}),
+      }),
+    );
+    claimAgentRunContext(runId, { ...target, lifecycleStartedAt: startedAt });
+    try {
+      await persistRunningSessionsForRestart({ cfg: {} });
+      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(
+        marked ? expect.any(Object) : undefined,
+      );
+    } finally {
+      clearAgentRunContext(runId);
+      subagentRuns.delete(runId);
     }
   }),
 );

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
@@ -14,6 +15,7 @@ import {
   restartProviderServer,
   restartToolNames,
   writeRestartJsonText,
+  writeRestartPlugin,
   writeRestartToolCall,
 } from "./gateway-restart.test-support.js";
 import { writeOpenAiResponsesText } from "./helpers/openai-responses-sse.js";
@@ -29,10 +31,13 @@ const TASKS = [
   "VISIBLE_WAITING",
 ];
 
-it.skipIf(process.platform === "win32")(
-  "gives waiting subagents their task after a restart and keeps a stopped one stopped",
+it.skipIf(process.platform === "win32").for([
+  { name: "without a run hook", hook: false },
+  { name: "with a run hook", hook: true },
+])(
+  "gives waiting subagents their task after a restart and keeps a stopped one stopped $name",
   { timeout: 180_000 },
-  async ({ signal, onTestFailed }) => {
+  async ({ hook }, { signal, onTestFailed }) => {
     const rootKey = "agent:main:dashboard:waiting-helpers";
     const failed = createDeferred<never>();
     void failed.promise.catch(() => {});
@@ -144,6 +149,31 @@ it.skipIf(process.platform === "win32")(
       },
       env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1" },
     });
+    if (hook) {
+      const id = "run-hook";
+      const pluginDir = instance.state.path(id);
+      await writeRestartPlugin(
+        pluginDir,
+        {
+          id,
+          activation: { onStartup: true },
+          configSchema: { type: "object", properties: {} },
+        },
+        `export default { id: "${id}", register(api) { api.on("before_agent_run", () => undefined); } };`,
+      );
+      const config: unknown = JSON.parse(await readFile(instance.configPath, "utf8"));
+      assert(isRecord(config));
+      await instance.state.writeConfig({
+        ...config,
+        plugins: {
+          enabled: true,
+          load: { paths: [pluginDir] },
+          allow: [id, "openai"],
+          slots: { memory: "none" },
+          entries: { [id]: { enabled: true, hooks: { allowConversationAccess: true } } },
+        },
+      });
+    }
     const queuedTasks = () => {
       const db = openNodeSqliteDatabase(
         path.join(instance.stateDir, "agents", "main", "agent", "openclaw-agent.sqlite"),
@@ -168,6 +198,7 @@ it.skipIf(process.platform === "win32")(
     });
     await runQaGatewayFixture(
       async () => {
+        const queuedVisible = () => (hook ? [children[4]] : []);
         await instance.startGateway();
         client = await connect();
         await client.call("sessions.create", { key: rootKey, agentId: "main" });
@@ -183,21 +214,21 @@ it.skipIf(process.platform === "win32")(
             expect(new Set(requests.map((request) => request.task))).toEqual(
               new Set(["HIDDEN_RUNNING", "VISIBLE_RUNNING"]),
             );
-            expect(queuedTasks()).toEqual([children[1], children[2], children[4]]);
+            expect(queuedTasks()).toEqual([children[1], children[2], ...queuedVisible()]);
           },
           { timeout: 30_000 },
         );
         const stopped = children[2];
         assert(stopped);
         await client.call("sessions.abort", { key: stopped });
-        await vi.waitFor(() => expect(queuedTasks()).toEqual([children[1], children[4]]), {
+        await vi.waitFor(() => expect(queuedTasks()).toEqual([children[1], ...queuedVisible()]), {
           timeout: 10_000,
         });
         const survivors = TASKS.filter((task) => task !== "HIDDEN_STOPPED");
         await instance.stopGateway();
         await client.close();
         client = undefined;
-        expect(queuedTasks()).toEqual([children[1], children[4]]);
+        expect(queuedTasks()).toEqual([children[1], ...queuedVisible()]);
         restarted = true;
         await instance.startGateway();
         client = await connect();
@@ -205,7 +236,10 @@ it.skipIf(process.platform === "win32")(
           async () => {
             await Promise.race([failed.promise, Promise.resolve()]);
             for (const task of survivors) {
-              expect(parentInput).toContain(`RESULT_FOR_${task}`);
+              expect(requests).toContainEqual({ restarted: true, task });
+              if (task.startsWith("HIDDEN")) {
+                expect(parentInput).toContain(`RESULT_FOR_${task}`);
+              }
             }
           },
           { timeout: 30_000 },

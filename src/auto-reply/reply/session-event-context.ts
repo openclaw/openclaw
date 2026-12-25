@@ -464,8 +464,7 @@ export function buildSessionEventContext(params: {
   }
   setChannelSourceTurnId(
     ctx,
-    options.recoverScriptWake?.row.idempotency_key ??
-      (params.readmissionAttempt ? undefined : options.recoverQueuedInput?.idempotency_key) ??
+    (options.recoverScriptWake?.row ?? options.recoverQueuedInput)?.idempotency_key ??
       options.sourceTurnId,
   );
   return ctx;

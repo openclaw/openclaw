@@ -185,7 +185,11 @@ export async function readUnreadSubagentTask(scope: PendingInputScope, taskRunId
     return undefined;
   }
   const { content, provenance } = parseSessionPendingInputMessage(row.message_json);
-  if (provenance ? provenance.sourceTool !== "sessions_spawn" : row.origin_source_json !== null) {
+  if (
+    provenance?.sourceTool
+      ? provenance.sourceTool !== "sessions_spawn"
+      : row.origin_source_json !== null
+  ) {
     return undefined;
   }
   const text = extractTextFromChatContent(content, {

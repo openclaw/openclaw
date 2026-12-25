@@ -1,4 +1,8 @@
-import { hasLiveAgentRunContext } from "../../../infra/agent-run-registry.js";
+import {
+  getAgentRunContext,
+  getAgentRunLifecycleGeneration,
+  hasLiveAgentRunContext,
+} from "../../../infra/agent-run-registry.js";
 import { ownsSwarmRunReservation } from "../swarm/swarm-scheduler.js";
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
@@ -34,6 +38,18 @@ export function isSubagentRunLive(
     typeof current.execution.endedAt !== "number" &&
     isSameSubagentRunOwner(current, entry) &&
     hasLiveAgentRunContext(entry.runId),
+  );
+}
+
+export function isSubagentRunAwaitingStart(entry: SubagentRunRecord): boolean {
+  const context = getAgentRunContext(entry.runId);
+  return Boolean(
+    context &&
+    context.lifecycleGeneration === getAgentRunLifecycleGeneration() &&
+    context.lifecycleStartedAt === undefined &&
+    !entry.collect &&
+    !hasSubagentKill(entry) &&
+    typeof entry.execution.endedAt !== "number",
   );
 }
 
