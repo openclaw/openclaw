@@ -4,7 +4,10 @@ import { page } from "vitest/browser";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import "../../styles.css";
 import "../../styles/chat.ts";
+import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
+import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
+import { stopChatRealtimeTalk } from "./chat-realtime.ts";
 import { nativeMessage, toolResult } from "./chat-thread-fixtures.test-support.ts";
 import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 import { createChatProps, disposeChatView, renderChatPropsInto } from "./chat-view.test-helpers.ts";
@@ -18,6 +21,7 @@ import {
   orderRealtimeTalkConversation,
   updateRealtimeTalkConversation,
 } from "./talk/conversation.ts";
+import { RealtimeTalkSession } from "./talk/session.ts";
 
 let fixture: HTMLElement | undefined;
 afterEach(() => {
@@ -998,7 +1002,7 @@ it("keeps an interrupting voice caption below the reply it interrupted", async (
   ]);
 });
 
-it.each(["typed", "heartbeat", "activity"] as const)(
+it.each(["typed", "heartbeat", "activity", "late search", "trailing heartbeat"] as const)(
   "keeps a recorded tool at its dispatch position when a voice caption saves after %s",
   async (later) => {
     await page.viewport(390, 844);
@@ -1022,6 +1026,7 @@ it.each(["typed", "heartbeat", "activity"] as const)(
           },
         },
       });
+    const hasLinks = later !== "late search" && later !== "trailing heartbeat";
     const earlier = [
       nativeMessage("user", "Fetch the news.", 1, meta(1, "first")),
       nativeMessage("assistant", "Here are the headlines.", 2, meta(2, "second")),
@@ -1029,24 +1034,35 @@ it.each(["typed", "heartbeat", "activity"] as const)(
         ? [nativeMessage("assistant", "HEARTBEAT_OK", 2, { id: "quiet" })]
         : []),
       search("news", 3, 1),
-      nativeMessage("user", "Show the links.", 4, meta(4, "links")),
+      ...(hasLinks ? [nativeMessage("user", "Show the links.", 4, meta(4, "links"))] : []),
+      ...(later === "trailing heartbeat"
+        ? [nativeMessage("assistant", "HEARTBEAT_OK", 4, { id: "quiet" })]
+        : []),
     ];
+    const { state } = createRefreshChatPane(createGatewayBrowserClientFixture());
+    const start = vi.spyOn(RealtimeTalkSession.prototype, "start").mockResolvedValue(undefined);
+    onTestFinished(() => {
+      start.mockRestore();
+      stopChatRealtimeTalk(state);
+    });
+    state.chatMessages = earlier;
+    await state.toggleRealtimeTalk();
+    const { onTranscript } = state.realtimeTalk.snapshot.realtimeTalkSession!["callbacks"];
+    const caption = {
+      role: "user",
+      text: "Which story?",
+      itemId: "question",
+      transcriptId: "voice:call:1",
+    } as const;
+    onTranscript?.({ ...caption, final: false });
     const props = createChatProps({
       transcript: createChatTranscript(() => paneId, { canFollowEnd: () => true }),
       paneId,
       realtimeTalkActive: true,
       showToolCalls: true,
       messages: earlier,
-      readRealtimeTalkConversation: () => [
-        {
-          id: "rt-1",
-          role: "user",
-          text: "Which story?",
-          isStreaming: false,
-          afterMessageId: "links",
-          transcriptId: "voice:call:1",
-        },
-      ],
+      readRealtimeTalkConversation: () =>
+        state.realtimeTalk.snapshot.realtimeTalkConversationState.entries,
     });
     const order = () =>
       [
@@ -1055,15 +1071,14 @@ it.each(["typed", "heartbeat", "activity"] as const)(
         ),
       ].map((el) => (el.matches(".chat-activity-group") ? "Search" : el.textContent?.trim()));
     renderChatPropsInto(fixture, props);
-    await expect
-      .poll(() => order())
-      .toEqual([
-        "Fetch the news.",
-        "Search",
-        "Here are the headlines.",
-        "Show the links.",
-        "Which story?",
-      ]);
+    const expected = [
+      "Fetch the news.",
+      "Search",
+      "Here are the headlines.",
+      ...(hasLinks ? ["Show the links."] : []),
+      "Which story?",
+    ];
+    await expect.poll(order).toEqual(expected);
     props.messages = [
       ...earlier,
       later === "activity"
@@ -1071,8 +1086,10 @@ it.each(["typed", "heartbeat", "activity"] as const)(
         : nativeMessage("user", "Summarize it.", 5, meta(5, "typed")),
     ];
     renderChatPropsInto(fixture, props);
-    await expect.poll(() => order().length).toBe(6);
+    await expect.poll(() => order().length).toBe(expected.length + 1);
     const live = order();
+    state.chatMessages = props.messages;
+    onTranscript?.({ ...caption, final: true });
     props.messages = [
       ...props.messages,
       nativeMessage("user", "Which story?", 6, meta(6, "voice:call:1")),
