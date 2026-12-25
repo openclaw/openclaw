@@ -13,6 +13,7 @@ const enTerminal = {
     cursorDown: "Move cursor down",
     paste: "Paste",
     returnKey: "Return",
+    pasteRequiresHttps: "Paste requires a secure connection. Open the Control UI over HTTPS.",
     pasteFailed: "Couldn’t read the clipboard. Check clipboard access and try again.",
     closeSessionTitle: "Close this terminal session?",
     closeSessionMessage: "Its running process will end.",

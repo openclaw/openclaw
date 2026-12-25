@@ -107,17 +107,13 @@ function UploadLayer(props: { state: TerminalPanelViewState }) {
   );
 }
 
-const cursorKeyCodes = { up: "A", down: "B", right: "C", left: "D" };
-
 function TerminalTouchControls(props: { state: TerminalPanelViewState }) {
   const [readingClipboard, setReadingClipboard] = createSignal(false);
 
-  function move(direction: keyof typeof cursorKeyCodes) {
-    const terminal = props.state.inputTerminal();
-    if (terminal) {
-      const prefix = terminal.getMode(1) ? "\x1bO" : "\x1b[";
-      terminal.input(prefix + cursorKeyCodes[direction], true);
-    }
+  function press(key: "ArrowLeft" | "ArrowUp" | "ArrowDown" | "ArrowRight" | "Enter") {
+    props.state
+      .inputTerminal()
+      ?.element?.dispatchEvent(new KeyboardEvent("keydown", { key, code: key, cancelable: true }));
   }
 
   async function paste() {
@@ -132,7 +128,12 @@ function TerminalTouchControls(props: { state: TerminalPanelViewState }) {
       return;
     }
     if (text === undefined) {
-      showToast({ severity: "warning", message: t("terminal.pasteFailed") });
+      showToast({
+        severity: "warning",
+        message: window.isSecureContext
+          ? t("terminal.pasteFailed")
+          : t("terminal.pasteRequiresHttps"),
+      });
     } else if (text) {
       terminal.paste(text);
     }
@@ -140,16 +141,28 @@ function TerminalTouchControls(props: { state: TerminalPanelViewState }) {
 
   return (
     <div class="tp-touch-controls" onPointerDown={(event) => event.preventDefault()}>
-      <button type="button" aria-label={t("terminal.cursorLeft")} onClick={() => move("left")}>
+      <button
+        type="button"
+        aria-label={t("terminal.cursorLeft")}
+        onClick={() => press("ArrowLeft")}
+      >
         <Icon name="arrowLeft" />
       </button>
-      <button type="button" aria-label={t("terminal.cursorUp")} onClick={() => move("up")}>
+      <button type="button" aria-label={t("terminal.cursorUp")} onClick={() => press("ArrowUp")}>
         <Icon name="arrowUp" />
       </button>
-      <button type="button" aria-label={t("terminal.cursorDown")} onClick={() => move("down")}>
+      <button
+        type="button"
+        aria-label={t("terminal.cursorDown")}
+        onClick={() => press("ArrowDown")}
+      >
         <Icon name="arrowDown" />
       </button>
-      <button type="button" aria-label={t("terminal.cursorRight")} onClick={() => move("right")}>
+      <button
+        type="button"
+        aria-label={t("terminal.cursorRight")}
+        onClick={() => press("ArrowRight")}
+      >
         <Icon name="arrowRight" />
       </button>
       <button type="button" disabled={readingClipboard()} onClick={paste}>
@@ -159,7 +172,7 @@ function TerminalTouchControls(props: { state: TerminalPanelViewState }) {
         type="button"
         aria-label={t("terminal.returnKey")}
         disabled={readingClipboard()}
-        onClick={() => props.state.inputTerminal()?.input("\r", true)}
+        onClick={() => press("Enter")}
       >
         <Icon name="cornerDownLeft" />
       </button>

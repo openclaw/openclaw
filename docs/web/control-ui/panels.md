@@ -130,7 +130,8 @@ A Gateway running on Bun may need Node on its `PATH` for terminals. See
 - `/terminal` opens a full page. See [terminal URLs](/web/urls#terminal-urls). The
   iOS and Android apps use the focused view at `/focus/terminal`.
 - In the focused view on a touchscreen, tap **Paste** to insert text at the
-  prompt. Allow clipboard access if prompted.
+  prompt. For remote access, open the Control UI over HTTPS so the browser can
+  read the clipboard. Allow clipboard access if prompted.
   With bracketed paste enabled, Bash waits for **Return**. Otherwise, each
   pasted newline can run a command immediately, including a final newline.
   Use the up and down arrows to browse command history and the left and right

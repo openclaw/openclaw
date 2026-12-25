@@ -55,19 +55,25 @@ suite.define(() => {
         expect(await terminalFocused()).toBe(true);
         await page.setViewportSize({ width: 402, height: 390 });
         await page.locator("html[data-shell-keyboard]").waitFor();
-        const enableBracketedPaste = "\x1b[?2004h";
+        const enableModes = "\x1b[?2004h\x1b[?1h";
         await gateway.emitGatewayEvent("terminal.data", {
           sessionId,
-          seq: enableBracketedPaste.length,
-          data: enableBracketedPaste,
+          seq: enableModes.length,
+          data: enableModes,
         });
         await paste.tap();
         await returnKey.tap();
+        await page.getByRole("button", { name: "Move cursor up" }).tap();
         await page.evaluate(() => {
           Object.defineProperty(navigator, "clipboard", { value: undefined });
         });
         await paste.tap();
         await page.getByText(/Check clipboard access/).waitFor();
+        await page.evaluate(() => {
+          Object.defineProperty(window, "isSecureContext", { value: false });
+        });
+        await paste.tap();
+        await page.getByText(/Open the Control UI over HTTPS/).waitFor();
         await expect
           .poll(async () =>
             (await gateway.getRequests("terminal.input")).map((request) => request.params),
@@ -82,6 +88,7 @@ suite.define(() => {
               "\r",
               `\x1b[200~${block}\x1b[201~`,
               "\r",
+              "\x1bOA",
             ].map((data) => ({
               sessionId,
               data,
