@@ -153,7 +153,7 @@ When a local Gateway is running, or a remote Gateway is selected by configuratio
 
 Without a reachable Gateway, the command says it is showing the local cached catalog and starts model discovery only with `--refresh`. Local refresh uses the configured managed proxy.
 
-When a provider's saved inventory expires, the Gateway returns saved rows and refreshes that provider in the background; a later request shows new models. Failed refreshes keep saved rows; use `--refresh` to retry. A failed `--refresh` warns and shows available rows; a successful empty result stays empty. If the catalog is not ready, retry after Gateway startup or the current refresh finishes.
+Without `--refresh` you see saved results, which the Gateway refreshes in the background when they expire. With `--refresh`, the command waits for providers to answer, for up to 210 seconds. If a refresh fails or takes longer, the command warns you and lists the saved models. If the Gateway cannot return those either, the command fails with the refresh error. A successful empty result stays empty.
 
 Shared model-list HTTP requests honor `models.providers.<id>.timeoutSeconds`, within the overall catalog deadline.
 

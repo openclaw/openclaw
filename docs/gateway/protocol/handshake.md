@@ -344,6 +344,8 @@ infer support from the protocol version or method list. Examples:
 
 Older Gateways ignore unknown `connect.params.caps`.
 
+- `model-catalog-refresh-wait`: `models.list` with `refresh: true` answers only after discovery finishes, or returns an error. Set a long request timeout. Without this capability, the reply can come sooner and list unfinished providers in `pendingProviders`.
+
 - `chat-history-compact-delta-v1` omits repeated session snapshots from cursor deltas.
 - `chat-cursor-commands-on-demand` lets Control UI fetch uncached cursor commands via `chat.metadata`.
 - `chat-history-silent-reply` lets history identify a saved silent reply at the active leaf via `sessionInfo.silentReplyRunId`. Never infer silence from `done`.
