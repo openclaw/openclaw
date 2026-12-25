@@ -6,13 +6,15 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
-import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { createFixtureLifetime } from "openclaw/plugin-sdk/test-env";
 import { afterEach } from "vitest";
 import { featurePrincipal, pinPrincipal, type Partition, type VaultAccess } from "./access.js";
 import { sdkUrls } from "./storage-client.js";
 import { StoreRegistry } from "./store-registry.js";
 
 type Cleanup = () => unknown;
+
+const lifetime = createFixtureLifetime();
 const pendingCleanups: Cleanup[] = [];
 
 /** Run `cleanup` after the current test, in registration order, before its temp dirs are removed. */
@@ -26,25 +28,28 @@ export function stopAtTestEnd(service: { stop?: () => unknown }): void {
   afterTest(() => service.stop?.());
 }
 
-/** Install per-test cleanup for a suite: deferred `afterTest` work first, then temp-dir removal. */
+async function closeTestResources() {
+  const failures: unknown[] = [];
+  for (const cleanup of pendingCleanups.splice(0)) {
+    try {
+      await cleanup();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length) {
+    throw failures[0];
+  }
+}
+
 export function useTestTempDirs() {
-  return useAutoCleanupTempDirTracker((removeDirs) =>
-    afterEach(async () => {
-      // Every cleanup runs even when an earlier one fails; the first failure is reported.
-      const failures: unknown[] = [];
-      for (const cleanup of pendingCleanups.splice(0)) {
-        try {
-          await cleanup();
-        } catch (error) {
-          failures.push(error);
-        }
-      }
-      removeDirs();
-      if (failures.length) {
-        throw failures[0];
-      }
-    }),
-  );
+  afterEach(async () => {
+    if (pendingCleanups.length) {
+      void lifetime.verifyCleanup(closeTestResources);
+    }
+    await lifetime.cleanup();
+  });
+  return { make: lifetime.createTempDir };
 }
 
 /** A test store configuration: the registry row plus the plugin-wide test gates. */
