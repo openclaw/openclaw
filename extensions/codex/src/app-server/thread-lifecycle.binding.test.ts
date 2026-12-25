@@ -2702,20 +2702,8 @@ describe("Codex app-server thread lifecycle bindings", () => {
       nativeAudioPolicyFingerprint: fingerprintNativeAudioPolicy(audio("all")),
     });
     params.config = { ...params.config, ...audio(testCase.native) };
-    const request = createLifecycleRequest(async (method: string) => {
-      if (method === "thread/start") {
-        return threadStartResult("thread-new");
-      }
-      if (method === "thread/resume") {
-        return threadStartResult("thread-existing");
-      }
-      throw new Error(`unexpected method: ${method}`);
-    });
-    const binding = await startOrResumeThread({
-      client: { request } as never,
-      params,
-      dynamicTools: [],
-    });
+    const { client } = await createBoundThreadHarness("thread-new");
+    const binding = await startOrResumeThread({ client, params, dynamicTools: [] });
     expect(binding.threadId).toBe(testCase.threadId);
   });
 

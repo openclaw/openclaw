@@ -631,4 +631,31 @@ describe("prepareChatSendUserTurn audio", () => {
     expect(input?.media?.[0]).toMatchObject({ nativeAudio: true, audioUpload: true });
     expect(input?.media?.[0]?.transcribed === true).toBe(kept);
   });
+
+  it("marks only the native upload that was transcribed", async () => {
+    const refs = ["first.mp3", "second.mp3"].map((id, sourceIndex) => ({
+      ...voiceRef(id),
+      sourceIndex,
+      mimeType: "audio/mpeg",
+      nativeAudio: true as const,
+      audioUpload: true as const,
+    }));
+    mockTranscript("only the first");
+    const prepared = prepareVoice({
+      text: "typed",
+      cfg: { tools: { media: { audio: { native: "all", echoTranscript: true } } } },
+      attachments: {
+        offloadedRefs: refs,
+        mediaPathOffloads: refs.map((ref) => ({
+          path: ref.path,
+          url: ref.mediaRef,
+          contentType: ref.mimeType,
+          nativeAudio: true as const,
+          audioUpload: true as const,
+        })),
+      },
+    });
+    const input = await prepared.readInput();
+    expect(input?.media?.map((fact) => fact.transcribed === true)).toEqual([true, false]);
+  });
 });
