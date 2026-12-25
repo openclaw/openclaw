@@ -387,6 +387,9 @@ export const sendHandlers: GatewayRequestHandlers = {
                   ...sourceReplyMirror,
                   deliveredPayload: payload,
                   ...(deliveredPayloads ? { deliveredPayloads } : {}),
+                  // Pass the same policy-scoped reader the delivery used so the mirror can
+                  // prepare managed display attachments; never delegate the agent's host reader.
+                  mediaAccess,
                 },
               });
               return request.action === "download-file"
