@@ -29,7 +29,6 @@ import {
   floorRaisingDatabases,
   isUpgradeRestorePath,
   outdatedDatabases,
-  databaseOwnershipRefusal,
   stateUpgradeRefusal,
   type DatabaseTarget,
 } from "./state-upgrade-databases.js";
@@ -331,10 +330,6 @@ export async function upgradeStateDirectory(params: {
   const result = await withDatabaseEngineSelection(
     selection,
     async (): Promise<StateUpgradeResult> => {
-      const ownershipRefusal = databaseOwnershipRefusal(inventory.targets);
-      if (ownershipRefusal) {
-        return { status: "refused", reason: ownershipRefusal };
-      }
       const outdated = outdatedDatabases(inventory.targets);
       const protectedTargets = floorRaisingDatabases(inventory.targets);
       let dataMigrations: readonly DoctorStartupMigration[] = [];

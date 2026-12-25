@@ -16,8 +16,7 @@ type LegacyMainSessionMigrationOutcomeKind =
   | "divergent-canonical"
   | "divergent-aliases"
   | "legacy-json-store"
-  | "store-unreadable"
-  | "unused-folder";
+  | "store-unreadable";
 
 export type LegacyMainSessionMigrationOutcome = {
   kind: LegacyMainSessionMigrationOutcomeKind;

@@ -102,30 +102,3 @@ it("migrates active legacy-main rows without admitting retained retired database
     },
   });
 });
-
-it("keeps old main chats in an unused agent folder pending until the folder is moved", async () => {
-  const { cfg, env, stateDir } = createFixture({ agents: { entries: { scribe: {} } } });
-  const unusedPath = databasePath(stateDir, "former");
-  seedClaim({ databaseAgentId: "scribe", databasePath: unusedPath, key: "agent:main:chat" });
-  await closeOpenClawAgentDatabasesAsync();
-  const bytes = fs.readFileSync(unusedPath);
-  const detect = () => migrateLegacyMainSessionKeys({ cfg, env, forceScan: true, mode: "detect" });
-
-  const repaired = await migrateLegacyMainSessionKeys({ cfg, env, mode: "doctor-fix" });
-
-  expect(repaired).toMatchObject({
-    complete: true,
-    ledgerComplete: false,
-    outcomes: [{ kind: "unused-folder", paths: [unusedPath] }],
-  });
-  expect(repaired.warnings.join("\n")).toContain(unusedPath);
-  expect(await detect()).toMatchObject({
-    ledgerComplete: false,
-    outcomes: [{ kind: "unused-folder", paths: [unusedPath] }],
-  });
-  expect(fs.readFileSync(unusedPath)).toEqual(bytes);
-
-  fs.renameSync(path.join(stateDir, "agents", "former"), path.join(stateDir, "former-kept"));
-  await migrateLegacyMainSessionKeys({ cfg, env, mode: "doctor-fix" });
-  expect(await detect()).toMatchObject({ ledgerComplete: true });
-});

@@ -188,8 +188,6 @@ function describeLegacySessionOutcome(outcome: LegacyMainSessionMigrationOutcome
       return outcome.detail === "owner-unresolved"
         ? "legacy main sessions have no unambiguous configured owner; set agents.defaults.sessionStore.agentId to the intended live owner"
         : `legacy main session migration is not armed (${outcome.detail ?? "unknown reason"})`;
-    case "unused-folder":
-      return `${outcome.detail}; stop the Gateway and move that agent folder out of the agents directory to keep its chats`;
     case "no-legacy-rows":
       return "the current session-store layout has no matching completed migration ledger";
   }

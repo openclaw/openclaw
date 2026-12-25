@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { repairLegacySessionEntryStates } from "../../commands/doctor-session-delivery-state.js";
 import {
@@ -9,6 +9,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { assertOpenClawDatabasesReady } from "../../state/openclaw-database-preflight.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
+import { readClaim, seedClaim } from "./legacy-main-session-migration.test-support.js";
 import { runSessionStartupMigration } from "./startup-migration-runtime.js";
 import {
   resolveAllAgentSessionStoreCandidateTargetsSync,
@@ -52,7 +53,8 @@ it.each<{ owner: string; entries: AgentEntries }>([
 
   expect(warnings).toHaveLength(1);
   expect(warnings[0]).toContain(`Agent folder ${folder} belongs to agent "scribe"`);
-  expect(warnings[0]).not.toContain("config set");
+  expect(warnings[0]).toContain(`then set agentDir for agent "scribe" to ${folder}.`);
+  expect(warnings[0]).toContain("If both folders stay in the agents directory");
   expect(warnings[0]).toContain("kept but hidden, and new messages are not saved there.");
   expect(fs.readFileSync(database)).toEqual(bytes);
 });
@@ -75,12 +77,29 @@ it("starts and repairs without a warning once the folder is set again", async ()
   expect(await startAndRepair(config({ scribe: { agentDir: folder } }), env)).toEqual([]);
 });
 
-it("does not warn about a folder that its owner uses through a link", async () => {
-  const { env, folder } = await formerFolder();
-  const link = path.resolve(folder, "../../../linked");
-  fs.symlinkSync(folder, link, "junction");
+it("returns to the old chats when the current folder is moved out first", async () => {
+  const { env, folder, database } = await formerFolder();
+  vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
+  onTestFinished(() => void vi.unstubAllEnvs());
+  const key = "agent:scribe:chat";
+  const agents = path.resolve(folder, "../..");
+  const current = path.join(agents, "scribe", "agent", "openclaw-agent.sqlite");
+  for (const [databasePath, sessionId] of [
+    [database, "old"],
+    [current, "new"],
+  ] as const) {
+    const entry = { sessionId, updatedAt: 1 };
+    seedClaim({ databaseAgentId: "scribe", databasePath, key, entry });
+  }
+  await closeOpenClawAgentDatabasesAsync();
+  fs.renameSync(path.join(agents, "scribe"), path.join(agents, "../scribe-kept"));
+  const cfg = config({ scribe: { agentDir: folder } });
 
-  expect(await startAndRepair(config({ scribe: { agentDir: link } }), env)).toEqual([]);
+  expect(await startAndRepair(cfg, env)).toEqual([]);
+  expect(await startAndRepair(cfg, env)).toEqual([]);
+
+  const chat = readClaim({ databaseAgentId: "scribe", databasePath: database, key });
+  expect(chat?.entry.sessionId).toBe("old");
 });
 
 it("repairs beside an old session index once the folder is set again", async () => {
@@ -160,35 +179,10 @@ it("reports a broken agent folder instead of hiding every other folder", () => {
   }
   fs.writeFileSync(path.join(stateDir, "agents", "broken", "agent"), "");
 
-  const onUnreadableTarget = vi.fn();
-  const targets = resolveAllAgentSessionStoreTargetsSync(config({}), { env, onUnreadableTarget });
-  expect(onUnreadableTarget).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ agentId: "broken" }),
-    expect.objectContaining({ code: "ENOTDIR" }),
+  expect(() => resolveAllAgentSessionStoreTargetsSync(config({}), { env })).toThrow("ENOTDIR");
+  expect(() => resolveAllAgentSessionStoreCandidateTargetsSync(config({}), { env })).toThrow(
+    "ENOTDIR",
   );
-  expect(targets.map(({ agentId }) => agentId)).toEqual(["healthy"]);
-});
-
-it.each(["database", "folder"])("does not read an owner through a linked %s", async (linked) => {
-  const outside = await formerFolder();
-  const stateDir = fs.realpathSync.native(tempDirs.make("openclaw-former-folder-"));
-  const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
-  const agent = path.join(stateDir, "agents", "local");
-  const sessions = path.join(agent, "sessions");
-  fs.mkdirSync(sessions, { recursive: true });
-  fs.writeFileSync(path.join(sessions, "sessions.json"), "{}");
-  if (linked === "folder") {
-    fs.symlinkSync(outside.folder, path.join(agent, "agent"), "junction");
-  } else {
-    fs.mkdirSync(path.join(agent, "agent"));
-    fs.symlinkSync(outside.database, path.join(agent, "agent", "openclaw-agent.sqlite"));
-  }
-  const onForeignTarget = vi.fn();
-
-  const targets = resolveAllAgentSessionStoreTargetsSync(config({}), { env, onForeignTarget });
-
-  expect(onForeignTarget).not.toHaveBeenCalled();
-  expect(targets.map(({ agentId }) => agentId)).toEqual(["local"]);
 });
 
 it("checks a folder that is set again once, as its owner, when Doctor finishes", async () => {

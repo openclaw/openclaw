@@ -13,11 +13,10 @@ import { resolveAgentSessionDirs } from "../agents/session-dirs.js";
 import { listUnreferencedJsonlFiles } from "../commands/doctor-session-sqlite-discovery.js";
 import { createConfigRuntimeEnv } from "../config/config-env-vars.js";
 import { resolveOAuthDir, resolveStateDir } from "../config/paths.js";
-import { createAgentDatabaseClaimantLookup } from "../config/sessions/agent-folder-ownership.js";
 import {
   resolveConfiguredAgentDatabaseTargets,
-  resolveConfiguredSessionStoreTargets,
   selectConfiguredAgentDatabaseOwner,
+  resolveConfiguredSessionStoreTargets,
 } from "../config/sessions/targets.js";
 import { inspectWorkspaceMigrationSessions } from "../config/sessions/workspace-migration-inspection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -34,10 +33,7 @@ import {
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
-import {
-  formatAgentDatabaseCorruptionRepairHint,
-  formatAgentDatabaseOwnershipRepairHint,
-} from "../infra/state-migrations.agent-owner-guidance.js";
+import { formatAgentDatabaseCorruptionRepairHint } from "../infra/state-migrations.agent-owner-guidance.js";
 import { detectLegacyApnsRegistrations } from "../infra/state-migrations.apns.js";
 import { detectLegacyAuditLogs } from "../infra/state-migrations.audit-checkpoints.js";
 import { detectLegacyChannelPairingState } from "../infra/state-migrations.channel-pairing.js";
@@ -76,7 +72,6 @@ import {
   readPluginMetadataStateRowsInDatabase,
   type PluginMetadataStateRow,
 } from "../plugins/plugin-metadata-state.kernel.js";
-import { normalizeAgentId } from "../routing/session-key.js";
 import { inspectPostgresUpgrade, preflightPostgresUpgrade } from "../snapshot/database-backup.js";
 import {
   AgentDatabaseAdmissionError,
@@ -107,7 +102,6 @@ export type DatabaseTarget = {
   version: number;
   minReader: number;
   engine: "sqlite" | "postgres";
-  ownershipRefusal?: string;
 };
 
 export type StateUpgradeInventory = {
@@ -154,6 +148,7 @@ export async function discoverDatabases(
   let stateAppVersion: string | undefined;
   let retainedAgentIds = new Set<string>();
   let registeredAgents: Array<{ agentId: string; path: string }> = [];
+  let configuredAgents: ReturnType<typeof resolveConfiguredAgentDatabaseTargets> = [];
   const add = async (
     kind: DatabaseTarget["kind"],
     inputPath: string,
@@ -278,50 +273,26 @@ export async function discoverDatabases(
       }));
     }
     const { version, minReader } = physical ?? image;
-    let owner = agentId;
-    let ownershipRefusal: string | undefined;
-    if (kind === "agent" && image.storedOwner) {
-      const storedOwner = normalizeAgentId(image.storedOwner);
-      const isConflicting = (claimant: string) => claimant !== storedOwner;
-      const claims = claimants.configured(pathname);
-      const configured = claims.find(isConflicting);
-      const registered = claimants.registered(pathname).find(isConflicting);
-      const namedOwner = agentId ? normalizeAgentId(agentId) : storedOwner;
-      const settledByConfig = namedOwner === storedOwner && claims.length > 0;
-      const recorded =
-        inferredFromFolder || namedOwner === storedOwner
-          ? settledByConfig
-            ? undefined
-            : registered
-          : namedOwner;
-      const conflicting = configured ?? recorded;
-      if (conflicting) {
-        owner = conflicting;
-        const repair = configured
-          ? `In the config, let only agent ${storedOwner} use this folder (agentDir and session.store), or give agent ${conflicting} a different folder, then retry.`
-          : formatAgentDatabaseOwnershipRepairHint(pathname);
-        ownershipRefusal = `Refused agent ${conflicting}: database ${pathname} belongs to agent ${storedOwner}; requested agent ${conflicting}. The database was not changed. ${repair}`;
-      } else if (inferredFromFolder) {
-        owner = storedOwner;
-      }
-    }
+    const isLinked =
+      inferredFromFolder &&
+      fs.realpathSync(pathname) !==
+        path.join(fs.realpathSync(stateDir), path.relative(stateDir, pathname));
+    const owner = inferredFromFolder
+      ? (selectConfiguredAgentDatabaseOwner(configuredAgents, pathname, undefined) ??
+        (isLinked ? undefined : image.storedOwner) ??
+        agentId)
+      : agentId;
     if (owner && retainedAgentIds.has(owner)) {
       return;
     }
     const target = { kind, agentId: owner, path: pathname, engine: anchor.engine };
-    targets.push({
-      ...target,
-      version,
-      minReader,
-      ...(ownershipRefusal ? { ownershipRefusal } : {}),
-    });
+    targets.push({ ...target, version, minReader });
   };
   await add("state", path.join(stateDir, "state", "openclaw.sqlite"));
-  const configuredAgents = resolveConfiguredAgentDatabaseTargets(config, {
+  configuredAgents = resolveConfiguredAgentDatabaseTargets(config, {
     env,
     registeredDatabases: registeredAgents,
   });
-  const claimants = createAgentDatabaseClaimantLookup(config, env, registeredAgents);
   let agents: string[] = [];
   try {
     agents = fs.readdirSync(path.join(stateDir, "agents"));
@@ -523,10 +494,6 @@ export async function hasLegacyStateSources(
 export const expectedVersion = (target: Pick<DatabaseTarget, "kind">) =>
   target.kind === "state" ? OPENCLAW_STATE_SCHEMA_VERSION : OPENCLAW_AGENT_SCHEMA_VERSION;
 
-export function databaseOwnershipRefusal(targets: readonly DatabaseTarget[]): string | undefined {
-  return outdatedDatabases(targets).find((target) => target.ownershipRefusal)?.ownershipRefusal;
-}
-
 export function outdatedDatabases(targets: readonly DatabaseTarget[]): DatabaseTarget[] {
   return targets.filter((target) => target.version > 0 && target.version < expectedVersion(target));
 }
@@ -574,8 +541,7 @@ export async function preflightStateUpgrade(
       );
     }
   }
-  const refusal =
-    databaseOwnershipRefusal(inventory.targets) ?? stateUpgradeRefusal(inventory, stateDir);
+  const refusal = stateUpgradeRefusal(inventory, stateDir);
   if (refusal) {
     throw new Error(refusal);
   }

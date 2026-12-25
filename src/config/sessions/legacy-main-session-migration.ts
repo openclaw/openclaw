@@ -42,14 +42,12 @@ import type {
   SessionComparisonClaim,
 } from "./legacy-main-session-migration.contract.js";
 import { resolveSessionArtifactDirectory, resolveSessionStorePathCore } from "./paths.js";
-import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import { selectSessionStoreMaintenanceTargets } from "./targets-maintenance.js";
 import {
   resolveAllAgentSessionStoreCandidateTargetsSync,
   resolveAgentSessionStoreTargetsSync,
   resolveSessionStoreCompatibilityAgentId,
-  type SessionStoreTarget,
 } from "./targets.js";
 
 const SOURCE_KEY = "legacy-main-session-keys";
@@ -94,7 +92,6 @@ function resolveArmingDecision(cfg: OpenClawConfig, legacyAgentId: string): Armi
 type ResolvedPhysicalStores = {
   jsonPaths: string[];
   stores: PhysicalStore[];
-  unusedStores: PhysicalStore[];
   unreadable: LegacyMainSessionMigrationOutcome[];
   warnings: string[];
 };
@@ -106,15 +103,8 @@ function resolvePhysicalStores(params: {
   mode: LegacyMainSessionMigrationMode;
   ownerAgentId?: string;
 }): ResolvedPhysicalStores {
-  const unused: Array<{ target: SessionStoreTarget; sqlitePath: string; owner: string }> = [];
   const logicalTargets = [
-    ...resolveAllAgentSessionStoreCandidateTargetsSync(params.cfg, {
-      env: params.env,
-      onForeignTarget: (target, _warning, owner) => {
-        const sqlitePath = resolveUnsuffixedSqliteTargetFromSessionStorePath(target.storePath).path;
-        unused.push({ target, sqlitePath, owner });
-      },
-    }),
+    ...resolveAllAgentSessionStoreCandidateTargetsSync(params.cfg, { env: params.env }),
     ...resolveAgentSessionStoreTargetsSync(params.cfg, params.legacyAgentId, { env: params.env }),
     {
       agentId: params.legacyAgentId,
@@ -200,37 +190,9 @@ function resolvePhysicalStores(params: {
   return {
     jsonPaths: [...jsonPaths],
     stores: [...stores.values()],
-    unusedStores: selectSessionStoreMaintenanceTargets(unused, params).map((entry) => ({
-      databaseAgentId: entry.owner,
-      ownerStorePath: entry.target.storePath,
-      path: entry.sqlitePath,
-    })),
     unreadable,
     warnings: [...new Set(warnings)],
   };
-}
-
-async function inspectUnusedStores(params: {
-  env: NodeJS.ProcessEnv;
-  legacyAgentId: string;
-  stores: PhysicalStore[];
-}): Promise<LegacyMainSessionMigrationOutcome[]> {
-  const outcomes: LegacyMainSessionMigrationOutcome[] = [];
-  for (const store of params.stores) {
-    const location = `${store.path}, which no configured agent uses`;
-    let detail: string | undefined;
-    try {
-      if (await storesHaveLegacyAgentSessionKey({ ...params, stores: [store] })) {
-        detail = `old ${params.legacyAgentId} chats remain in ${location}`;
-      }
-    } catch (error) {
-      detail = `could not check for old ${params.legacyAgentId} chats in ${location} (${String(error)})`;
-    }
-    if (detail) {
-      outcomes.push({ kind: "unused-folder", detail, paths: [store.path] });
-    }
-  }
-  return outcomes;
 }
 
 async function readLedger(
@@ -410,7 +372,6 @@ async function migrateLegacyMainSessionKeysInternal(
   const legacyAgentId = normalizeAgentId(params.legacyAgentId ?? "main");
   const mainKey = normalizeMainKey(params.cfg.session?.mainKey);
   const arming = resolveArmingDecision(params.cfg, legacyAgentId);
-  const inspectUnused = mode === "doctor-fix" || params.forceScan === true;
   const base = {
     changes: [] as string[],
     legacyAgentId,
@@ -439,9 +400,6 @@ async function migrateLegacyMainSessionKeysInternal(
         rowsMayExist =
           resolved.unreadable.length > 0 ||
           resolved.jsonPaths.length > 0 ||
-          (inspectUnused &&
-            (await inspectUnusedStores({ env, legacyAgentId, stores: resolved.unusedStores }))
-              .length > 0) ||
           (await storesHaveLegacyAgentSessionKey({ env, legacyAgentId, stores: resolved.stores }));
       } catch {
         rowsMayExist = true;
@@ -494,15 +452,6 @@ async function migrateLegacyMainSessionKeysInternal(
       `session: deferred legacy-main session migration for JSON store ${pathname}; run openclaw doctor --fix`,
     );
   }
-  const unusedFolders = inspectUnused
-    ? await inspectUnusedStores({ env, legacyAgentId, stores: resolved.unusedStores })
-    : [];
-  warnings.push(
-    ...unusedFolders.map(
-      ({ detail }) =>
-        `session: ${detail}; they are kept, but agent ${legacyAgentId} cannot be created until that agent folder is moved out of the agents directory`,
-    ),
-  );
   const scanParams = {
     env,
     legacyAgentId,
@@ -606,7 +555,7 @@ async function migrateLegacyMainSessionKeysInternal(
         );
       }
     }
-    if (legacy.length === 0 && outcomes.length === 0 && unusedFolders.length === 0) {
+    if (legacy.length === 0 && outcomes.length === 0) {
       outcomes.push({ kind: "no-legacy-rows" });
     }
     const complete = !outcomes.some(isBlockingOutcome);
@@ -614,9 +563,8 @@ async function migrateLegacyMainSessionKeysInternal(
       ...base,
       armed: true,
       complete,
-      ledgerComplete:
-        complete && matchingCompletedLedger && legacy.length === 0 && unusedFolders.length === 0,
-      outcomes: [...outcomes, ...unusedFolders],
+      ledgerComplete: complete && matchingCompletedLedger && legacy.length === 0,
+      outcomes,
       ownerAgentId,
       warnings,
     };
@@ -690,7 +638,7 @@ async function migrateLegacyMainSessionKeysInternal(
     }
   }
 
-  if (allLegacy.length === 0 && outcomes.length === 0 && unusedFolders.length === 0) {
+  if (allLegacy.length === 0 && outcomes.length === 0) {
     outcomes.push({ kind: "no-legacy-rows" });
   }
   const blocking = outcomes.some(isBlockingOutcome);
@@ -709,7 +657,7 @@ async function migrateLegacyMainSessionKeysInternal(
                 ]
               : [],
         );
-  if (complete && params.mode === "doctor-fix" && unusedFolders.length === 0) {
+  if (complete && params.mode === "doctor-fix") {
     writeLedger({
       beforePersistentApply: params.beforePersistentApply,
       env,
@@ -725,11 +673,10 @@ async function migrateLegacyMainSessionKeysInternal(
     complete,
     ledgerComplete:
       complete &&
-      unusedFolders.length === 0 &&
       (params.mode === "doctor-fix" || (matchingCompletedLedger && allLegacy.length === 0)),
     legacyAgentId,
     mainKey,
-    outcomes: [...outcomes, ...unusedFolders],
+    outcomes,
     ownerAgentId,
     warnings,
   };

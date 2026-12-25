@@ -61,7 +61,7 @@ function shouldSkipDiscoveredAgentDirName(dirName: string, agentId: string): boo
   );
 }
 
-export function resolveValidatedManagedFilePathSync(params: {
+function resolveValidatedManagedFilePathSync(params: {
   agentsRoot: string;
   filePath: string;
   realAgentsRoot?: string;
