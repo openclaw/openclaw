@@ -15,7 +15,7 @@ enum MacGatewayProfileError: LocalizedError, Equatable {
     case invalidURL
     case insecureRemoteURL
     case profileNotFound
-    case signInRequired(RemoteGatewayAuthIssue)
+    case signInRequired(String)
     case connectionFailed(String)
     case unsupportedRegistryVersion(Int)
     case keychain(OSStatus)
@@ -26,19 +26,7 @@ enum MacGatewayProfileError: LocalizedError, Equatable {
             "Enter a Gateway hostname or an HTTPS, ws://, or wss:// URL."
         case .insecureRemoteURL:
             "Public Gateway hosts require wss://. Use ws:// only on loopback, a trusted private network, or Tailnet."
-        case .signInRequired(.tokenRequired):
-            "This Gateway requires sign-in. Enter the details from the other computer."
-        case .signInRequired(.tokenMismatch):
-            "Those sign-in details didn’t work. Check them and try again."
-        case .signInRequired(.passwordRequired):
-            "Check your Gateway password and try again."
-        case .signInRequired(.pairingRequired):
-            "Approve this Mac on the other computer, then try again."
-        case .signInRequired(.gatewayTokenNotConfigured):
-            "Finish setting up sign-in on the other computer, then try again."
-        case .signInRequired(.setupCodeExpired):
-            "This setup code has expired. Get a new code and try again."
-        case let .connectionFailed(reason):
+        case let .signInRequired(reason), let .connectionFailed(reason):
             reason
         case .profileNotFound:
             "That Gateway profile no longer exists."
@@ -93,6 +81,7 @@ actor MacGatewayProfileStore {
         let profileID: String
         let url: URL
         let verifyConnection: Bool
+        let usesPersonalTailscale: Bool
         fileprivate let liveness = LockIsolated(true)
 
         var isCurrent: Bool {
@@ -227,8 +216,14 @@ actor MacGatewayProfileStore {
     }
 
     private func makeBrowserSignInAttempt(url: URL, verifyConnection: Bool) -> BrowserSignInAttempt {
+        let profileID = Self.profileID(url: url)
+        let saved = self.cachedRegistry?.profiles.first { $0.profile.id == profileID }
         let attempt = BrowserSignInAttempt(
-            id: UUID(), profileID: Self.profileID(url: url), url: url, verifyConnection: verifyConnection)
+            id: UUID(),
+            profileID: profileID,
+            url: url,
+            verifyConnection: verifyConnection,
+            usesPersonalTailscale: saved?.credentials.personalTailscaleAuthentication == true)
         if let previous = self.browserSignInAttempts[attempt.profileID] {
             previous.revoke()
             self.finishCommit(previous.id)
@@ -287,14 +282,18 @@ actor MacGatewayProfileStore {
                     return try Self.endpoint(for: candidate)
                 },
                 supportsSharedEndpointRecovery: false)
-            let result = await RemoteGatewayProbe.probeGateway(connection: connection)
+            do {
+                let endpoint = try Self.endpoint(for: candidate)
+                if let identity = try await connection.controlUiBrowserIdentityURL(config: endpoint.config) {
+                    try endpoint.browserSession?.validate(for: identity)
+                }
+            } catch {
+                await connection.shutdown()
+                try self.requireCurrentAttempt(attempt)
+                throw Self.connectionError(error, credentials: candidate.credentials)
+            }
             await connection.shutdown()
             try self.requireCurrentAttempt(attempt)
-            switch result {
-            case .ready: break
-            case let .authIssue(issue): throw MacGatewayProfileError.signInRequired(issue)
-            case let .failed(reason): throw MacGatewayProfileError.connectionFailed(reason)
-            }
         }
         let isCurrent: @Sendable () -> Bool = { attempt.isCurrent && !Task.isCancelled }
         let old = try self.loadRegistry().profiles.first { $0.profile.id == attempt.profileID }
@@ -574,6 +573,35 @@ actor MacGatewayProfileStore {
             throw GatewayBrowserSessionError.superseded
         }
         return try Self.endpoint(for: self.storedProfile(profileID: profileID))
+    }
+
+    private static func connectionError(_ error: Error, credentials: Credentials) -> MacGatewayProfileError {
+        if let issue = GatewayCompatibilityIssue(error: error) { return .connectionFailed(issue.message) }
+        guard let auth = error as? GatewayConnectAuthError else { return .connectionFailed(error.localizedDescription) }
+        switch auth.detail {
+        case .authPasswordNotConfigured, .authTokenNotConfigured:
+            return .connectionFailed(String(localized: "Gateway not configured"))
+        case .pairingRequired:
+            return .connectionFailed(String(localized: "This device needs pairing approval"))
+        case .authBootstrapTokenInvalid:
+            return .connectionFailed(String(localized: "This setup code is no longer valid"))
+        case .authRateLimited:
+            return .connectionFailed(error.localizedDescription)
+        case _ where credentials.personalTailscaleAuthentication == true:
+            return .connectionFailed(String(localized: """
+            Sign in to Tailscale again or turn off “Sign in with my Tailscale account” in Gateways.
+            """))
+        case _ where credentials.browserSession != nil:
+            return .connectionFailed(String(localized: "Sign in again in Connection → Gateways."))
+        case .authTokenMissing:
+            return .signInRequired(String(localized: "Gateway sign-in required"))
+        case .authTokenMismatch:
+            return .signInRequired(String(localized: "Sign-in failed"))
+        case .authPasswordMissing, .authPasswordMismatch:
+            return .signInRequired(String(localized: "Check this gateway's password"))
+        default:
+            return .connectionFailed(error.localizedDescription)
+        }
     }
 
     private static func endpoint(for stored: StoredProfile) throws -> GatewayConnection.EndpointSnapshot {

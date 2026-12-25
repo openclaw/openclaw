@@ -65,7 +65,8 @@ struct GatewaySettings: View {
             GatewayProfileEditor(
                 name: presentation.name,
                 address: presentation.address,
-                isReconnecting: presentation.isReconnecting)
+                isReconnecting: presentation.isReconnecting,
+                personalProfileIDs: self.tailscaleSignInProfileIDs)
             { profile in
                 self.profiles.removeAll { $0.id == profile.id }
                 self.profiles.append(profile)
@@ -234,6 +235,19 @@ struct GatewayProfileEditor: View {
     @State private var connectionTask: Task<Void, Never>?
     @State private var signInProgress = GatewayBrowserSignInProgress()
     private let isReconnecting: Bool
+    private let personalProfileIDs: Set<String>
+
+    private var savesForLater: Bool {
+        guard self.isReconnecting, self.token.nonEmpty != nil || self.password.nonEmpty != nil,
+              let url = try? GatewayBrowserSignInCoordinator.gatewayURL(from: self.url)
+        else { return false }
+        return self.personalProfileIDs.contains(MacGatewayProfileStore.profileID(url: url))
+    }
+
+    private var actionTitle: String {
+        if self.savesForLater { return String(localized: "Save") }
+        return self.isReconnecting ? String(localized: "Reconnect") : String(localized: "Connect")
+    }
 
     let onSaved: (MacGatewayProfile) -> Void
     let onCancel: (() -> Void)?
@@ -242,12 +256,14 @@ struct GatewayProfileEditor: View {
         name: String = "",
         address: String = "",
         isReconnecting: Bool = false,
+        personalProfileIDs: Set<String> = [],
         onCancel: (() -> Void)? = nil,
         onSaved: @escaping (MacGatewayProfile) -> Void)
     {
         _name = State(initialValue: name)
         _url = State(initialValue: address)
         self.isReconnecting = isReconnecting
+        self.personalProfileIDs = personalProfileIDs
         self.onCancel = onCancel
         self.onSaved = onSaved
     }
@@ -320,7 +336,7 @@ struct GatewayProfileEditor: View {
                     self.dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
-                Button(self.isReconnecting ? String(localized: "Reconnect") : String(localized: "Connect")) {
+                Button(self.actionTitle) {
                     self.connectionTask = Task { await self.save() }
                 }
                 .keyboardShortcut(.defaultAction)
@@ -337,22 +353,22 @@ struct GatewayProfileEditor: View {
         self.errorMessage = nil
         defer { self.isSaving = false }
         do {
+            let saveForLater = self.savesForLater
             let profile = try await GatewayBrowserSignInCoordinator.connect(
                 name: self.name,
                 address: self.url,
                 token: self.token,
                 password: self.password,
-                progress: self.signInProgress)
+                progress: self.signInProgress,
+                verifyConnection: !saveForLater)
             WebChatManager.shared.gatewayProfileDidSave(profileID: profile.id)
             self.onSaved(profile)
-            AppNavigationActions.openGateway(.profile(profile.id))
+            if !saveForLater { AppNavigationActions.openGateway(.profile(profile.id)) }
             self.dismiss()
         } catch is CancellationError {
             return
         } catch {
-            if case let MacGatewayProfileError.signInRequired(issue) = error,
-               issue == .tokenRequired || issue == .tokenMismatch || issue == .passwordRequired
-            {
+            if case MacGatewayProfileError.signInRequired = error {
                 self.showSignIn = true
             }
             self.errorMessage = error.localizedDescription

@@ -146,7 +146,7 @@ final class GatewayBrowserSignInCoordinator {
             do {
                 try Task.checkCancellation()
                 let hasCredentials = token.nonEmpty != nil || password.nonEmpty != nil
-                if !hasCredentials, url.scheme == "wss" {
+                if !hasCredentials, url.scheme == "wss", !(attempt.verifyConnection && attempt.usesPersonalTailscale) {
                     guard var browserURL = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
                         throw MacGatewayProfileError.invalidURL
                     }

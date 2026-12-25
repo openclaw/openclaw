@@ -245,7 +245,54 @@ struct GatewayConnectionBrowserSessionTests {
 @Suite(.serialized, .gatewayTLSStoreIsolated, .testWaitLimit)
 struct MacGatewayBrowserSessionStoreTests {
     @Test @MainActor
-    func refusedConnectionPreservesSavedSignIn() async throws {
+    func `accepts a delayed Dashboard handshake`() async throws {
+        try await self.withIsolatedStore { store in
+            let server = try await NativeGatewayWebSocketFixture.start(
+                issuedDeviceTokens: [], helloDelay: .seconds(12))
+            defer { server.stop() }
+            server.acceptedOperatorScopes = ["operator.read"]
+            server.requestHandler = { _, method, _ in method == "health" ? ["ok": true] : nil }
+            let profile = try await GatewayBrowserSignInCoordinator.connect(
+                name: "Studio",
+                address: server.url().absoluteString,
+                token: "owner",
+                password: "",
+                progress: GatewayBrowserSignInProgress())
+            #expect(try await store.endpoint(profileID: profile.id).config.token == "owner")
+            try await store.remove(profileID: profile.id)
+        }
+    }
+
+    @Test @MainActor
+    func `personal reconnect does not request shared sign-in`() async throws {
+        try await self.withIsolatedStore { store in
+            let failure = NativeGatewayWebSocketFixture.ConnectFailure(
+                message: "token missing", detailCode: "AUTH_TOKEN_MISSING", requestId: "personal")
+            let server = try await NativeGatewayWebSocketFixture.start(
+                issuedDeviceTokens: [], connectFailures: [0: failure])
+            defer { server.stop() }
+            let profile = try await store.saveConnection(
+                name: "Serve", token: "owner", password: nil, attempt: store.beginBrowserSignIn(url: server.url()))
+            try await store.setPersonalTailscaleAuthentication(profileID: profile.id, enabled: true)
+            await #expect {
+                try await GatewayBrowserSignInCoordinator.connect(
+                    name: "Serve",
+                    address: profile.url.absoluteString,
+                    token: "",
+                    password: "",
+                    progress: GatewayBrowserSignInProgress())
+            } throws: { error in
+                guard case let MacGatewayProfileError.connectionFailed(reason) = error else { return false }
+                return reason.contains("Tailscale")
+            }
+            let auth = try #require(server.capturedAuth(at: 0))
+            #expect(auth.token == nil)
+            try await store.remove(profileID: profile.id)
+        }
+    }
+
+    @Test @MainActor
+    func `refused connection preserves saved sign-in`() async throws {
         try await self.withIsolatedStore { store in
             let server = try await DashboardHTTPFixture.start()
             defer { server.stop() }
@@ -633,7 +680,8 @@ struct MacGatewayBrowserSessionStoreTests {
                 name: "Serve", token: "owner", password: nil, attempt: store.beginBrowserSignIn(url: url))
             // Off is the absent key: the row older apps write and read.
             let offRow = try JSONEncoder().encode(MacGatewayProfileStore.Credentials(token: "owner"))
-            #expect(!String(decoding: offRow, as: UTF8.self).contains("personalTailscaleAuthentication"))
+            let encoded = try #require(String(data: offRow, encoding: .utf8))
+            #expect(!encoded.contains("personalTailscaleAuthentication"))
             try #require(GatewayTLSStoreFixture.current != nil)
             let fingerprint = String(repeating: "a", count: 64)
             GatewayTLSStore.saveFingerprint(fingerprint, stableID: "profile:\(profile.id)")
@@ -648,8 +696,13 @@ struct MacGatewayBrowserSessionStoreTests {
             // The paired device grant stays available to the operator connection and Dashboard.
             #expect(personal.deviceAuthGatewayID == profile.id)
             // Reconnect with a new secret does not own the sign-in choice.
-            _ = try await store.saveConnection(
-                name: "Serve", token: "rotated", password: nil, attempt: store.beginBrowserSignIn(url: url))
+            _ = try await GatewayBrowserSignInCoordinator.connect(
+                name: "Serve",
+                address: url.absoluteString,
+                token: "rotated",
+                password: "",
+                progress: GatewayBrowserSignInProgress(),
+                verifyConnection: false)
             #expect(try await store.endpoint(profileID: profile.id).config.token == nil)
 
             try await store.setPersonalTailscaleAuthentication(profileID: profile.id, enabled: false)

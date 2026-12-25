@@ -202,12 +202,14 @@ enum RemoteGatewayProbe {
         }
 
         await GatewayEndpointStore.shared.retryRemoteSignIn()
-        return await self.probeGateway(connection: GatewayConnection.shared)
+        return await self.probeGateway(
+            connection: GatewayConnection.shared,
+            timeoutMs: self.gatewayProbeTimeoutMs)
     }
 
     static func probeGateway(
         connection: GatewayConnection,
-        timeoutMs: Double = gatewayProbeTimeoutMs) async -> RemoteGatewayProbeResult
+        timeoutMs: Double) async -> RemoteGatewayProbeResult
     {
         do {
             let authSource = try await AsyncTimeout.withTimeout(

@@ -2982,6 +2982,7 @@
     "native.apple.4a0db164493085b9": "명령 실행 완료",
     "native.apple.4a31f6de0e139184": "동기화되지 않음",
     "native.apple.4a3294a199c86706": "Gateway 연결 안 됨",
+    "native.apple.4a4326250b16a91a": "Tailscale에 다시 로그인하거나 ‘Gateway 목록’에서 ‘내 Tailscale 계정으로 로그인’을 끄세요.",
     "native.apple.4a4aa0337c84a800": "아직 네트워크에서 Gateway를 찾지 못했습니다.",
     "native.apple.4a4b8153aa43d9a8": "명령 실행됨",
     "native.apple.4a847c17d6385303": "Thread 목록을 요청하기 위한 구성 데이터가 비어 있습니다.",
