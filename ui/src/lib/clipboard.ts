@@ -7,6 +7,15 @@ export function beginClipboardCopy(): number {
   return ++clipboardWriteAttempt;
 }
 
+export function copySelection(): boolean {
+  beginClipboardCopy();
+  try {
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  }
+}
+
 export async function copyToClipboard(
   text: string,
   shouldFallback?: () => boolean,

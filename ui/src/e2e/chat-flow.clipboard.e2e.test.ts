@@ -294,7 +294,7 @@ suite.define(() => {
         }
         expect(await copy.isDisabled()).toBe(false);
         await resolveClipboard(page, failed);
-        await expectClipboard(page, 1, 0, text);
+        await expectClipboard(page, 1, 1, text);
         expect(await copy.count()).toBe(1);
         expect(await copy.isDisabled()).toBe(false);
         expect(

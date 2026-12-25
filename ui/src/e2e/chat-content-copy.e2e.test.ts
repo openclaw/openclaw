@@ -224,6 +224,23 @@ suite.define(() => {
         });
         expect(richCopy).toEqual({ text, href });
       }
+      await sentence.evaluate((element) => window.getSelection()?.selectAllChildren(element));
+      await page.evaluate(() => navigator.clipboard.writeText("Before menu copy."));
+      await fraction.click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Copy", exact: true }).click();
+      await polledClipboard(page).toBe(fractionSentence);
+      const menuRichCopy = await page.evaluate(async () => {
+        const item = (await navigator.clipboard.read())[0]!;
+        const html = item.types.includes("text/html")
+          ? await (await item.getType("text/html")).text()
+          : "";
+        const content = new DOMParser().parseFromString(html, "text/html");
+        return { text: content.body.textContent, href: content.querySelector("a")?.href };
+      });
+      expect(menuRichCopy).toEqual({
+        text: fractionSentence,
+        href: "https://example.com/probability",
+      });
       await sentence.evaluate((element) => {
         const label = document
           .createTreeWalker(element.querySelector("a")!, NodeFilter.SHOW_TEXT)

@@ -30,6 +30,7 @@ import type {
   MessageGroup,
   ChatRunError,
 } from "../../../lib/chat/chat-types.ts";
+import { copySelection } from "../../../lib/clipboard.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import type { ModelProviderSettingsAction } from "../../model-providers/settings-action.ts";
@@ -656,7 +657,12 @@ export function handleTranscriptContextMenu(
   event.stopPropagation();
   removeReplyContextMenu();
   const actions: ThreadMenuAction[] = [];
-  const appendCopyAction = (label: string, text: string, resolveText?: () => string) => {
+  const appendCopyAction = (
+    label: string,
+    text: string,
+    resolveText?: () => string,
+    copy?: () => boolean,
+  ) => {
     if (!text) {
       return;
     }
@@ -665,7 +671,7 @@ export function handleTranscriptContextMenu(
       tooltip: label,
       onClick: (copyEvent, labelElement) => {
         const copyText = resolveText?.() || text;
-        void handleCopyButton(copyEvent, copyText, label, { label: labelElement }).then(
+        void handleCopyButton(copyEvent, copyText, label, { label: labelElement, copy }).then(
           (copied) => {
             if (copied && activeReplyContextMenu?.element === menu) {
               removeReplyContextMenu(props.paneId);
@@ -676,7 +682,12 @@ export function handleTranscriptContextMenu(
     });
   };
   if (selectedText) {
-    appendCopyAction(t("chat.messages.copySelection"), selectedText, readSelectedText);
+    appendCopyAction(
+      t("chat.messages.copySelection"),
+      selectedText,
+      readSelectedText,
+      () => Boolean(readSelectedText()) && copySelection(),
+    );
   }
   if (contentCopy) {
     appendCopyAction(contentCopy.label, contentCopy.text);
