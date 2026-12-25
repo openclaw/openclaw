@@ -1,29 +1,47 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { resolveStateDir } from "../config/state-dir.js";
+import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { formatRecoveryCommand } from "./command-format.js";
 import { isValidProfileName } from "./profile-name.js";
 
 type DoctorSelection = {
+  explicitProfile?: string | null;
+  inheritedOverrides: string[];
   profile?: string;
   stateDir: string;
   configPath?: string;
   gatewayPort?: string;
 };
 
-const recovery = new AsyncLocalStorage<DoctorSelection | undefined>();
+const recovery = new AsyncLocalStorage<DoctorSelection>();
 
-export function withDoctorRecoveryContext<T>(run: () => T, explicitProfile?: string | null): T {
-  // An explicit flag already pinned its target. Otherwise compare the original shell
-  // with the inspected target after both CLI and config-directory dotenv loading.
-  const initial = explicitProfile
-    ? undefined
-    : {
-        profile: process.env.OPENCLAW_PROFILE?.trim(),
-        stateDir: resolveStateDir(),
-        configPath: process.env.OPENCLAW_CONFIG_PATH,
-        gatewayPort: process.env.OPENCLAW_GATEWAY_PORT,
-      };
-  return recovery.run(initial, run);
+export function withDoctorRecoveryContext<T>(
+  run: () => T,
+  explicitProfile: string | null | undefined,
+  shellEnv: NodeJS.ProcessEnv,
+): T {
+  // CLI profile flags may have replaced inherited selectors or filled in defaults.
+  // Only name overrides the invocation actually kept. Never print their values.
+  const inheritedOverrides = [
+    "OPENCLAW_HOME",
+    "OPENCLAW_STATE_DIR",
+    "OPENCLAW_CONFIG_PATH",
+    "OPENCLAW_GATEWAY_PORT",
+  ].filter((key) => {
+    const inherited = resolveEnvironmentValue(shellEnv, key);
+    return inherited?.trim() && inherited === process.env[key];
+  });
+  return recovery.run(
+    {
+      explicitProfile,
+      inheritedOverrides,
+      profile: process.env.OPENCLAW_PROFILE?.trim(),
+      stateDir: resolveStateDir(),
+      configPath: process.env.OPENCLAW_CONFIG_PATH,
+      gatewayPort: process.env.OPENCLAW_GATEWAY_PORT,
+    },
+    run,
+  );
 }
 
 export function formatDoctorRecoveryCommand(
@@ -34,6 +52,7 @@ export function formatDoctorRecoveryCommand(
   const initial = recovery.getStore();
   const fromDotEnv =
     initial &&
+    !initial.explicitProfile &&
     profile &&
     isValidProfileName(profile) &&
     (!initial.profile ||
@@ -41,14 +60,18 @@ export function formatDoctorRecoveryCommand(
       initial.configPath !== env.OPENCLAW_CONFIG_PATH ||
       (profile === "dev" && initial.gatewayPort !== env.OPENCLAW_GATEWAY_PORT));
   const inheritedDev = profile === "dev" && !env.OPENCLAW_GATEWAY_PORT?.trim();
-  if (!fromDotEnv && !inheritedDev) {
-    return formatRecoveryCommand(command, env);
-  }
   const targeted = formatRecoveryCommand(command, {
     OPENCLAW_CONTAINER_HINT: env.OPENCLAW_CONTAINER_HINT,
   });
   if (targeted !== command) {
     return targeted;
+  }
+  if (!fromDotEnv && !inheritedDev) {
+    const scoped = formatRecoveryCommand(command, env);
+    const overrides = initial?.inheritedOverrides;
+    return overrides?.length
+      ? `${scoped} (only in the same shell and directory with ${overrides.join(" and ")} unchanged)`
+      : scoped;
   }
   const port = inheritedDev ? " and OPENCLAW_GATEWAY_PORT unchanged" : "";
   const selection = fromDotEnv && !initial.profile ? " unset" : `=${profile}`;

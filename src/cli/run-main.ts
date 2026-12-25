@@ -616,18 +616,22 @@ export async function runCli(
             }
             const invokeCommand = () =>
               withGatewayServiceInstallation(serviceInstallation, () =>
-                withCliStateReadScope(originalInvocation.primary, explicitProfile, () =>
-                  runCliWithPreparedOutputMode(originalArgv, {
-                    ...options,
-                    runtimeRecoveryEnv,
-                    builtInMachineOutput,
-                    harnessCleanup,
-                    resumeCapture,
-                    serviceInstallation,
-                    onGatewayResourcesSettled: (outcome) => {
-                      gatewayCleanup = outcome;
-                    },
-                  }),
+                withCliStateReadScope(
+                  originalInvocation.primary,
+                  explicitProfile,
+                  runtimeRecoveryEnv,
+                  () =>
+                    runCliWithPreparedOutputMode(originalArgv, {
+                      ...options,
+                      runtimeRecoveryEnv,
+                      builtInMachineOutput,
+                      harnessCleanup,
+                      resumeCapture,
+                      serviceInstallation,
+                      onGatewayResourcesSettled: (outcome) => {
+                        gatewayCleanup = outcome;
+                      },
+                    }),
                 ),
               );
             const resources = harnessCleanup?.pluginResources;
@@ -670,6 +674,7 @@ export async function runCli(
 async function withCliStateReadScope<T>(
   primary: string | null | undefined,
   explicitProfile: string | null | undefined,
+  shellEnv: NodeJS.ProcessEnv,
   run: () => Promise<T>,
 ): Promise<T> {
   if (primary === "status") {
@@ -682,7 +687,7 @@ async function withCliStateReadScope<T>(
   const { withSqliteSnapshotReuse } = await import("../infra/sqlite-snapshot-reuse.js");
   if (primary === "doctor") {
     const { withDoctorRecoveryContext } = await import("./doctor-recovery-command.js");
-    return withDoctorRecoveryContext(() => withSqliteSnapshotReuse(run), explicitProfile);
+    return withDoctorRecoveryContext(() => withSqliteSnapshotReuse(run), explicitProfile, shellEnv);
   }
   return withSqliteSnapshotReuse(run);
 }

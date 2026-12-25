@@ -23,6 +23,7 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     vi.stubEnv("HOME", path.join(root, "home"));
     vi.stubEnv("OPENCLAW_HOME", "");
     vi.stubEnv("OPENCLAW_PROFILE", undefined);
+    vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
     vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
     vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
     vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
@@ -53,14 +54,19 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
   });
 
   function doctorHint(explicitProfile?: string) {
+    const shellEnv = { ...process.env };
     if (explicitProfile) {
       applyCliProfileEnv({ profile: explicitProfile });
     }
-    return withDoctorRecoveryContext(() => {
-      loadCliDotEnv();
-      loadDotEnv();
-      return formatDoctorRecoveryCommand("openclaw doctor --fix", { ...process.env });
-    }, explicitProfile);
+    return withDoctorRecoveryContext(
+      () => {
+        loadCliDotEnv();
+        loadDotEnv();
+        return formatDoctorRecoveryCommand("openclaw doctor --fix", { ...process.env });
+      },
+      explicitProfile,
+      shellEnv,
+    );
   }
 
   it("keeps the profile unset when the original state's .env selects it", () => {
@@ -98,8 +104,29 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     expect(resolveStateDir()).toBe(redirected);
 
     vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
-    expect(doctorHint("work")).toBe("openclaw --profile work doctor --fix");
+    expect(doctorHint("work")).toBe(
+      "openclaw --profile work doctor --fix (only in the same shell and directory with OPENCLAW_CONFIG_PATH unchanged)",
+    );
     expect(resolveStateDir()).toBe(path.join(root, "home", ".openclaw-work"));
+  });
+
+  it.each([undefined, "work"])(
+    "keeps inherited state when the explicit profile is %s",
+    (explicit) => {
+      vi.stubEnv("OPENCLAW_PROFILE", "work");
+      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "private state"));
+      expect(doctorHint(explicit)).toBe(
+        "openclaw --profile work doctor --fix (only in the same shell and directory with OPENCLAW_STATE_DIR unchanged)",
+      );
+    },
+  );
+
+  it("omits inherited selectors replaced by the requested profile", () => {
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    const work = path.join(root, "home", ".openclaw-work");
+    vi.stubEnv("OPENCLAW_STATE_DIR", work);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(work, "openclaw.json"));
+    expect(doctorHint("default")).toBe("openclaw --profile default doctor --fix");
   });
 
   it("keeps the explicit dev port when dotenv redirects a home-relative state directory", () => {
@@ -110,7 +137,9 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     const alternate = path.join(root, "alternate");
     writeHomeFile("dev-state/.env", `OPENCLAW_HOME=${alternate}\n`);
 
-    expect(doctorHint("dev")).toBe("openclaw --profile dev doctor --fix");
+    expect(doctorHint("dev")).toBe(
+      "openclaw --profile dev doctor --fix (only in the same shell and directory with OPENCLAW_STATE_DIR unchanged)",
+    );
     expect(resolveStateDir()).toBe(path.join(alternate, "dev-state"));
     expect(resolveGatewayPort({ gateway: { port: 19901 } })).toBe(19001);
   });
@@ -140,7 +169,9 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     );
     expect(process.env[key]).toBe(value);
 
-    expect(doctorHint()).toBe(`openclaw --profile ${profile} doctor --fix`);
+    expect(doctorHint()).toBe(
+      `openclaw --profile ${profile} doctor --fix (only in the same shell and directory with ${key} unchanged)`,
+    );
     vi.stubEnv(key, undefined);
     expect(doctorHint(profile)).toBe(`openclaw --profile ${profile} doctor --fix`);
     expect(process.env[key]).not.toBe(value);
