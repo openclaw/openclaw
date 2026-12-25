@@ -61,10 +61,11 @@ What changes:
 
 To upgrade:
 
-1. Open the Control UI in Chrome 160 or later, on the Gateway computer or as an admin
+1. Open the Control UI in an up-to-date browser, on the Gateway computer or as an admin
    through a [personal sign-in](/concepts/experimental-features#turn-on-remote-access)
-   such as Tailscale.
-2. Choose **Upgrade remote access** in the sidebar or account menu.
+   such as Tailscale. On another device, including a phone, the page must use HTTPS.
+2. Choose **Upgrade remote access** in the sidebar or account menu. On a phone, open the
+   sidebar first.
 3. Choose the members to invite back, and check their roles.
 4. Sign in with the OpenClaw ID that owns the claw, and save the new recovery kit.
 5. Compare the address and kit ID with the downloaded file name. If either differs,

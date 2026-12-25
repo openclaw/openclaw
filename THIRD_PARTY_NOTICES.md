@@ -108,6 +108,14 @@ from the source archive pinned in `scripts/lib/sqlite-macos.json`.
 SQLite's source code is in the public domain. No copyright license is required
 to use, copy, modify, or distribute it.
 
+## libcrux
+
+The Control UI bundles an unmodified `libcrux-ml-dsa` 0.0.13, compiled to WebAssembly from
+`packages/openclaw-id-protocol/libcrux`.
+
+- Upstream: https://github.com/celabshq/libcrux
+- License: Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)
+
 ## Pi / pi-mono
 
 Portions of OpenClaw were adapted from Pi / pi-mono, and OpenClaw also depends

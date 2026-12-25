@@ -7,6 +7,7 @@ import * as clipboard from "../../lib/clipboard.ts";
 import * as downloads from "../../lib/download.ts";
 import * as account from "../../lib/openclaw-id/account.ts";
 import { startOpenClawIdFeatureLifetime } from "../../lib/openclaw-id/feature-lifetime.ts";
+import * as ownerKit from "../../lib/openclaw-id/owner-kit-provider.ts";
 import * as setup from "../../lib/openclaw-id/remote-setup.ts";
 import type { OpenClawIdStatusResult } from "../../lib/openclaw-id/types.ts";
 import * as toast from "../../lib/toast.ts";
@@ -99,7 +100,9 @@ beforeEach(() => {
   });
   vi.spyOn(account, "requestOpenClawIdLinkCode").mockResolvedValue("new-code");
   vi.spyOn(account, "guardOpenClawIdAccount").mockReturnValue(() => {});
-  vi.spyOn(setup, "supportsOwnerKit").mockResolvedValue(true);
+  vi.spyOn(ownerKit, "openOwnerKitProvider").mockResolvedValue({
+    provider: { derive: vi.fn() },
+  });
 });
 afterEach(() => {
   finish();
@@ -384,11 +387,15 @@ it("explains an expired attempt", async () => {
   await click("Start again");
   await shows("Upgrade remote access");
 });
-it("stops unsupported browsers before sign-in or setup", async () => {
-  vi.mocked(setup.supportsOwnerKit).mockResolvedValue(false);
+it.each([
+  ["insecure", "Open this page over HTTPS"],
+  ["browser", "This browser is too old"],
+  ["module", "Reload the page"],
+] as const)("stops before sign-in or setup when the problem is %s", async (problem, message) => {
+  vi.mocked(ownerKit.openOwnerKitProvider).mockResolvedValue({ problem });
   const { request } = open(first);
   await click("Continue");
-  await shows("Chrome 160");
+  await shows(message);
   expect(request).not.toHaveBeenCalled();
   expect(account.signInWithOpenClawId).not.toHaveBeenCalled();
 });
@@ -1137,8 +1144,8 @@ it("makes an unmatched OpenClaw ID the owner only after the admin confirms it", 
   expect(ask.mock.calls[0]?.[0].message).toMatch(/isn’t verified.*account ID other/);
   expect(ask.mock.calls[1]?.[0].message).toMatch(/pat@example.test\..*account ID owner/);
   await shows("Save your recovery kit");
-  expect(prepare.mock.calls.map((call) => call[4]?.())).toHaveLength(3);
-  expect(prepare.mock.lastCall?.[4]?.()).toEqual({ idToken: "held", ownerAccountId: "owner" });
+  expect(prepare.mock.calls.map((call) => call[5]?.())).toHaveLength(3);
+  expect(prepare.mock.lastCall?.[5]?.()).toEqual({ idToken: "held", ownerAccountId: "owner" });
   const respond = request.getMockImplementation()!;
   request.mockImplementation(async (method, params) =>
     params.action === "setup_commit"
