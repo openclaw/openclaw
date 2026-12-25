@@ -928,7 +928,7 @@ export function registerMcpCli(program: Command) {
         failUnknownMcpServer(name, result.path, opts);
       }
       if (opts.json) {
-        defaultRuntime.writeJson({ ok: true, name, path: result.path, removed: true });
+        defaultRuntime.writeJson({ ok: true, name: name.trim(), path: result.path, removed: true });
         return;
       }
       defaultRuntime.log(terminalText`Removed MCP server "${name}" from ${result.path}.`);

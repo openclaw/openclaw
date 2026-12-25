@@ -884,6 +884,19 @@ it("prints one JSON object when unsetting a server with --json", async () => {
   expect(await readJson("list")).not.toHaveProperty("docs");
 });
 
+it("reports the trimmed stored name when unsetting a padded name with --json", async () => {
+  await setServer({ command: "node", args: ["server.mjs"] }, "docs");
+  mockLog.mockClear();
+  await mcp("unset", "  docs  ", "--json");
+  expect(JSON.parse(lastLogLine())).toEqual({
+    ok: true,
+    name: "docs",
+    path: configPath,
+    removed: true,
+  });
+  expect(await readJson("list")).not.toHaveProperty("docs");
+});
+
 it("routes unset --json failures to the JSON envelope", async () => {
   const failure = await readJsonFailure("unset", "missing");
   expect(failure).toMatchObject({
