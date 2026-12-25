@@ -1,4 +1,5 @@
 import {
+  GatewaySecretChangedRefusal,
   OperatorRefusalError,
   operatorRefusalHashInput,
   operatorRefusalText,
@@ -13,9 +14,12 @@ export class CronOperatorSourceError extends Error {
   constructor(cause: unknown) {
     const reason = cause instanceof Error ? cause.message : String(cause);
     super(
-      cause instanceof OperatorRefusalError && cause.refusal === "automation-host-sandbox-required"
-        ? reason
-        : CRON_OPERATOR_SOURCE_REFUSAL_PREFIX + reason,
+      cause instanceof GatewaySecretChangedRefusal
+        ? operatorRefusalText("automation-gateway-secret-changed", "run this automation")
+        : cause instanceof OperatorRefusalError &&
+            cause.refusal === "automation-host-sandbox-required"
+          ? reason
+          : CRON_OPERATOR_SOURCE_REFUSAL_PREFIX + reason,
       { cause },
     );
   }

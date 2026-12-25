@@ -42,6 +42,7 @@ export const SCHEMA_MIGRATION_BACKUP_TABLES: Record<
     46: [],
     47: [],
     48: ["trajectory_archive_runs", "trajectory_archive_state"],
+    49: [],
   },
   state: {
     [CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION]: [

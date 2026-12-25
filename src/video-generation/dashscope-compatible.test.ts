@@ -129,26 +129,6 @@ it.each<[string, Partial<VideoRequest>, Record<string, unknown>]>([
 it("rejects an empty video body", async () => {
   await expect(downloadVideo(vi.fn(async () => videoResponse("")))).rejects.toThrow(malformed);
 });
-it.each([
-  [" UNKNOWN ", undefined],
-  ["UNKNOWN", "task was deleted"],
-])("rejects %s tasks immediately", async (task_status, message) => {
-  const taskId = "missing-task";
-  const fetchFn = vi.fn(async () => Response.json({ output: { task_status, message } }));
-  await expect(
-    pollTask({
-      providerLabel: "Qwen",
-      taskId,
-      headers: new Headers(),
-      timeoutMs: 80,
-      fetchFn,
-      baseUrl: "https://example.com",
-    }),
-  ).rejects.toThrow(
-    `Qwen video generation task ${taskId} is unknown or expired${message ? `: ${message}` : ""}`,
-  );
-  expect(fetchFn).toHaveBeenCalledOnce();
-});
 
 async function rejectsInput(patch: Partial<VideoRequest>, error: RegExp) {
   const fetchFn = vi.fn<typeof fetch>();
@@ -188,6 +168,27 @@ describe("DashScope operation deadlines", () => {
     vi.useFakeTimers();
   });
   afterEach(clearAndRestoreTimers);
+
+  it.each([
+    [" UNKNOWN ", undefined],
+    ["UNKNOWN", "task was deleted"],
+  ])("rejects %s tasks immediately", async (task_status, message) => {
+    const taskId = "missing-task";
+    const fetchFn = vi.fn(async () => Response.json({ output: { task_status, message } }));
+    await expect(
+      pollTask({
+        providerLabel: "Qwen",
+        taskId,
+        headers: new Headers(),
+        timeoutMs: 80,
+        fetchFn,
+        baseUrl: "https://example.com",
+      }),
+    ).rejects.toThrow(
+      `Qwen video generation task ${taskId} is unknown or expired${message ? `: ${message}` : ""}`,
+    );
+    expect(fetchFn).toHaveBeenCalledOnce();
+  });
 
   const timeoutPattern = /timed out|budget exhausted/;
   async function timesOut(operation: Promise<unknown>, ms: number, pattern = timeoutPattern) {

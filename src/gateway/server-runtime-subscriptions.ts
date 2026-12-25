@@ -42,6 +42,7 @@ import {
   setRpcSourceTerminalProjection,
   type RpcSourceRef,
 } from "../sessions/session-controller.rpc-sources.js";
+import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import {
   onSessionIdentityMutation,
   onSessionLifecycleEvent,
@@ -745,11 +746,27 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
   });
   const unsubscribeProcesses = onBackgroundProcessesChanged((target) => {
     if (!params.signal.aborted) {
+      const { sessionKey: key, agentId } = target;
       params.broadcast("sessions.processes.changed", target, {
-        sessionKeys: [target.sessionKey],
-        agentId: target.agentId,
+        sessionKeys: [key],
+        agentId,
         dropIfSlow: true,
       });
+      const { baseSessionKey, runId } = parseCronRunScopeSuffix(key);
+      if (baseSessionKey && runId) {
+        const unrecorded =
+          agentId !== undefined &&
+          params.getSessionRowProjection?.()?.isConfirmedAbsent({ key, agentId });
+        params.broadcast(
+          "sessions.processes.changed",
+          { ...target, sessionKey: baseSessionKey },
+          {
+            sessionKeys: unrecorded ? [baseSessionKey] : [key, baseSessionKey],
+            agentId,
+            dropIfSlow: true,
+          },
+        );
+      }
       const dispatch = dispatchEventHandler({
         loadHandler: getLifecycleEventHandler,
         event: { ...target, reason: "background-processes", scope: "runtime" },

@@ -91,7 +91,7 @@ Or use one of these flags. `edit` accepts the same flags.
 | `--on-exit <shell>`       | Once, when this command exits. Option: `--on-exit-cwd <path>`.                                                                                                                                                 |
 | `--stream-command <json>` | Each time this long-running command prints output. Options: `--stream-cwd`, `--stream-mode line\|match`, `--stream-match <regex>`, `--stream-batch-ms`, `--stream-max-batch-bytes`.                            |
 
-See [Automation schedules](/automation/cron-jobs/schedules#schedule-types) for time zones and streams. To run a job only when a condition is met, add `--trigger-script <path>` (`-` reads stdin). Add `--trigger-once` to disable the job after the first successful run. `edit --clear-trigger` removes the condition.
+See [Automation schedules](/automation/cron-jobs/schedules#schedule-types) for time zones, streams, and catch-up after downtime. To run a job only when a condition is met, add `--trigger-script <path>` (`-` reads stdin). Add `--trigger-once` to disable the job after the first successful run. `edit --clear-trigger` removes the condition.
 
 ### Monitoring policies
 
@@ -202,12 +202,12 @@ openclaw automations runs --all --status error --limit 20
 
 `run` starts the job now, even if it is disabled, and returns a `runId`. It does not enable the schedule. Interrupting the CLI does not stop the run.
 
-| Flag                         | Effect                                                                                               |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `--wait`                     | Wait for the result. Exits `0` only for `completionStatus: "succeeded"`.                             |
-| `--wait-timeout <duration>`  | Default: `10m`.                                                                                      |
-| `--poll-interval <duration>` | Default: `2s`.                                                                                       |
-| `--due`                      | Run only if the job is due, and check its condition trigger. Without this, the condition is skipped. |
+| Flag                         | Effect                                                                    |
+| ---------------------------- | ------------------------------------------------------------------------- |
+| `--wait`                     | Wait for the result. Exits `0` only for `completionStatus: "succeeded"`.  |
+| `--wait-timeout <duration>`  | Default: `10m`.                                                           |
+| `--poll-interval <duration>` | Default: `2s`.                                                            |
+| `--due`                      | Run only if the job is due. Both modes check the condition trigger first. |
 
 ### Run history
 

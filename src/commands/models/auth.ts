@@ -1,6 +1,7 @@
 import { cancel } from "@clack/prompts";
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { removeProviderAuthProfilesWithLock } from "../../agents/auth-profiles.js";
 import { resolveDefaultTokenProfileId } from "../../agents/auth-profiles/identity.js";
 import { upsertAuthProfileWithLockOrThrow } from "../../agents/auth-profiles/profiles.js";
@@ -38,6 +39,7 @@ import type {
   ProviderAuthResult,
   ProviderPlugin,
 } from "../../plugins/types.js";
+import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { ExitError, type RuntimeEnv } from "../../runtime.js";
 import {
   ProviderAuthConfigApplyError,
@@ -343,13 +345,27 @@ async function runProviderAuthMethod(
   return { result, profiles: persistedProfiles, authRefresh, modelAccess };
 }
 
+function resolvePasteTokenAgentFlag(rawAgent: string | undefined): string {
+  if (rawAgent === undefined) {
+    return "";
+  }
+  const selector = normalizeAgentIdSelectorStrict(rawAgent);
+  if (!selector.ok) {
+    throw new Error(
+      `--agent "${sanitizeTerminalText(rawAgent)}" is not a usable agent id. Run ${formatCliCommand("openclaw agents list")} to pick a configured agent, then retry.`,
+    );
+  }
+  return ` --agent ${selector.value}`;
+}
+
 export async function modelsAuthSetupTokenCommand(
   opts: { provider?: string; yes?: boolean; agent?: string },
   runtime: RuntimeEnv,
 ) {
   if (!process.stdin.isTTY) {
+    const agentFlag = resolvePasteTokenAgentFlag(opts.agent);
     throw new Error(
-      `setup-token requires an interactive TTY. In automation, use ${formatCliCommand("openclaw models auth paste-token --provider <provider>")} instead.`,
+      `setup-token requires an interactive TTY. In automation, use ${formatCliCommand(`openclaw models auth paste-token --provider <provider>${agentFlag}`)} instead.`,
     );
   }
 
@@ -489,8 +505,9 @@ async function pasteManualAuthCredential(
 
 export async function modelsAuthAddCommand(opts: { agent?: string }, runtime: RuntimeEnv) {
   if (!process.stdin.isTTY) {
+    const agentFlag = resolvePasteTokenAgentFlag(opts.agent);
     throw new Error(
-      `models auth add requires an interactive TTY. In automation, use ${formatCliCommand("openclaw models auth paste-token --provider <provider>")} when token auth is available.`,
+      `models auth add requires an interactive TTY. In automation, use ${formatCliCommand(`openclaw models auth paste-token --provider <provider>${agentFlag}`)} when token auth is available.`,
     );
   }
 
@@ -796,8 +813,9 @@ export async function modelsAuthLoginCommand(
   surface: "cli" | "tui" = "cli",
 ) {
   if (!process.stdin.isTTY) {
+    const agentFlag = resolvePasteTokenAgentFlag(opts.agent);
     throw new Error(
-      `models auth login requires an interactive TTY. In automation, use ${formatCliCommand("openclaw models auth paste-token --provider <provider>")} when token auth is available.`,
+      `models auth login requires an interactive TTY. In automation, use ${formatCliCommand(`openclaw models auth paste-token --provider <provider>${agentFlag}`)} when token auth is available.`,
     );
   }
 

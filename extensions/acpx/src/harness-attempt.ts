@@ -2162,6 +2162,7 @@ export async function runAcpHarnessAttempt(params: {
       await SessionManager.openModelContextAsync(transcript, {
         cwd: input.workspaceDir,
         through: terminalAnchor,
+        forkRead: "history",
       })
     ).buildSessionContext().messages;
   } catch (error) {

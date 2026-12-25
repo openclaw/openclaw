@@ -86,9 +86,9 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
     }: { schedulerEnabled?: boolean; existingState?: boolean } = {},
   ) {
     const nodeExecutable = resolveTestNodeExecPath();
-    const applicationName = `gateway-cron-stop-${randomUUID()}`;
+    const label = `cron-${randomUUID()}`;
     const gatewayConnection = new URL(connection!);
-    gatewayConnection.searchParams.set("application_name", applicationName);
+    gatewayConnection.searchParams.set("application_name", label);
     const instance = await createOpenClawTestInstance({
       name: "postgres-retained-cron",
       signal,
@@ -169,15 +169,15 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
     }
     const ownedBackends = () =>
       queryRows<{ pid: number }>(
-        "SELECT pid FROM pg_stat_activity WHERE application_name = $1 ORDER BY pid",
-        [applicationName],
+        "SELECT pid FROM pg_stat_activity WHERE split_part(application_name, ':', 1) = $1 ORDER BY pid",
+        [label],
       );
     return {
       instance,
       current,
       gateway,
       anchor,
-      applicationName,
+      applicationName: `${label}:state:${instance.child!.pid}`,
       ownedBackends,
       bootId: await firstBoot.promise,
       closed: closed.promise,

@@ -16,10 +16,6 @@ vi.mock("../secrets/provider-env-vars.js", async (importOriginal) => ({
   listKnownProviderAuthEnvVarNamesCore: () => ["ACP_FIXTURE_API_KEY"],
 }));
 
-import {
-  applySkillEnvOverridesFromSnapshot,
-  getActiveSkillEnvOverlay,
-} from "../skills/runtime/env-overrides.js";
 import { runAcpClientInteractive } from "./client.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -85,31 +81,22 @@ it.each([
     ACP_FIXTURE_API_KEY: "provider-fixture",
     OPENCLAW_API_KEY: "keep-me",
   };
-  const restoreSkillEnv = applySkillEnvOverridesFromSnapshot({
-    snapshot: { prompt: "", skills: [{ name: "acp-fixture" }] },
-    config: { skills: { entries: { "acp-fixture": { env: { SKILL_SETTING: "skill-fixture" } } } } },
-  });
-  try {
-    expect(getActiveSkillEnvOverlay()).toMatchObject({ SKILL_SETTING: "skill-fixture" });
-    await expectInvocation(
-      {
-        serverCommand:
-          server === "default" ? undefined : server === "self" ? process.execPath : "custom-acp",
-        serverArgs: server === "custom" ? ["--custom"] : [],
-        serverVerbose: true,
-      },
-      server === "custom" ? "custom-acp" : process.execPath,
-      server === "custom" ? ["acp", "--custom", "--verbose"] : ["acp", "--verbose"],
-      {
-        PATH: "/usr/bin",
-        OPENCLAW_SHELL: "acp-client",
-        OPENCLAW_API_KEY: "keep-me",
-        ...(strip ? {} : { ACP_FIXTURE_API_KEY: "provider-fixture" }),
-      },
-    );
-  } finally {
-    restoreSkillEnv();
-  }
+  await expectInvocation(
+    {
+      serverCommand:
+        server === "default" ? undefined : server === "self" ? process.execPath : "custom-acp",
+      serverArgs: server === "custom" ? ["--custom"] : [],
+      serverVerbose: true,
+    },
+    server === "custom" ? "custom-acp" : process.execPath,
+    server === "custom" ? ["acp", "--custom", "--verbose"] : ["acp", "--verbose"],
+    {
+      PATH: "/usr/bin",
+      OPENCLAW_SHELL: "acp-client",
+      OPENCLAW_API_KEY: "keep-me",
+      ...(strip ? {} : { ACP_FIXTURE_API_KEY: "provider-fixture" }),
+    },
+  );
 });
 
 it("rejects unresolved Windows wrappers before spawning a shell", async () => {

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { withSessionManagerWrite } from "../../agents/sessions/session-manager-write-admission.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import * as sessionAccess from "../../config/sessions/session-accessor.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
@@ -15,20 +14,34 @@ import * as resultStaging from "./workspace-result-staging.js";
 
 afterAll(closeStateDatabaseForTest);
 
-vi.mock("../../agents/sessions/session-manager-write-admission.js", () => ({
-  withSessionManagerWrite: vi.fn(),
+const reports = vi.hoisted(() => ({
+  append:
+    vi.fn<
+      typeof import("../../config/sessions/session-accessor.sqlite-transcript-reports.js").appendSessionTranscriptReport
+    >(),
 }));
+vi.mock(
+  import("../../config/sessions/session-accessor.sqlite-transcript-reports.js"),
+  async (importOriginal) => {
+    const actual = await importOriginal();
+    reports.append.mockImplementation(actual.appendSessionTranscriptReport);
+    return { ...actual, appendSessionTranscriptReport: reports.append };
+  },
+);
 
 type Effect = { mock: { calls: unknown[][] } };
 
-function deferTranscriptWrite(beforeWrite?: () => Promise<unknown>) {
+function deferTranscriptWrite(afterWrite?: () => void) {
   const entered = createDeferred();
   const release = createDeferred();
-  vi.mocked(withSessionManagerWrite).mockImplementation(async (_manager, write) => {
+  const append = reports.append.getMockImplementation();
+  assert(append, "expected the real report append");
+  reports.append.mockImplementationOnce(async (...args) => {
     entered.resolve();
     await release.promise;
-    await beforeWrite?.();
-    return write();
+    const result = await append(...args);
+    afterWrite?.();
+    return result;
   });
   return {
     release,
@@ -44,7 +57,7 @@ function expectUnwritten(...effects: Effect[]) {
   expect(effects.map((effect) => effect.mock.calls)).toEqual(effects.map(() => []));
 }
 
-function patchEntry(patch: { activeWriterRunId?: string; lifecycleRevision?: string }) {
+function patchEntry(patch: { activeWriterRunId?: string; sessionId?: string }) {
   return sessionAccess.patchSessionEntryCore(sessionTarget, () => patch);
 }
 
@@ -61,7 +74,6 @@ describe("cloud transcript write admission", () => {
   beforeEach(launcher.setupWorkerTurnLauncherTest);
   afterEach(async () => {
     vi.restoreAllMocks();
-    vi.mocked(withSessionManagerWrite).mockReset();
     await launcher.cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true });
   });
 
@@ -70,6 +82,8 @@ describe("cloud transcript write admission", () => {
     ["draining", false],
     ["claim", false],
     ["missing", false],
+    ["session", false],
+    ["claim after the write", false],
     ["writer", false],
     ["current", true],
   ] as const)(
@@ -97,7 +111,10 @@ describe("cloud transcript write admission", () => {
       await patchEntry({ activeWriterRunId: turnClaim.runId });
       const entry = sessionAccess.loadSessionEntry(sessionTarget);
       assert(entry, "expected current session entry");
-      const gate = deferTranscriptWrite();
+      const loseClaim = () =>
+        vi.spyOn(placements, "validateWorkspaceResultClaim").mockReturnValue(false);
+      const written = change === "claim after the write";
+      const gate = deferTranscriptWrite(written ? loseClaim : undefined);
       const publish = vi.fn();
       const tunnel = createRemoteExecTunnel({
         reconcileWorkspace: async (request) => {
@@ -140,8 +157,10 @@ describe("cloud transcript write admission", () => {
         await {
           current: () => {},
           draining: () => placements.startWorkspaceResultDrain(turnClaim),
-          claim: () => vi.spyOn(placements, "validateWorkspaceResultClaim").mockReturnValue(false),
+          claim: loseClaim,
+          "claim after the write": () => {},
           missing: () => deleteEntry(entry.sessionId),
+          session: () => patchEntry({ sessionId: "replacement-session" }),
           writer: () => patchEntry({ activeWriterRunId: "replacement-run" }),
         }[change]();
         gate.release.resolve();
@@ -158,7 +177,12 @@ describe("cloud transcript write admission", () => {
           expect(placements.get(launcher.SESSION_ID)?.turnClaim).toBeNull();
         } else {
           expect(outcome).toBeInstanceOf(Error);
-          expectUnwritten(publish);
+          if (written) {
+            expect(SessionManager.open(sessionTarget).getBranch()).toHaveLength(1);
+            expect(publish).not.toHaveBeenCalled();
+          } else {
+            expectUnwritten(publish);
+          }
           expect(await placements.listPendingWorkspaceResultsAsync()).toHaveLength(1);
         }
       } finally {
