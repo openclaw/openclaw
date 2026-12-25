@@ -75,7 +75,9 @@ export async function rememberGeneratedAuthOrders(snapshot: ConfigFileSnapshot) 
         if (changesOrder(paths, provider)) {
           return (
             paths.includes("auth.profiles." + ids[0]) &&
-            record.argv.some((arg) => ["gateway", "paste-api-key", "onboard", "setup"].includes(arg))
+            record.argv.some((arg) =>
+              ["gateway", "paste-api-key", "onboard", "setup"].includes(arg),
+            )
           );
         }
       }
