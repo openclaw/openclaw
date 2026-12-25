@@ -10,6 +10,7 @@ import type {
   OpenClawPluginHttpRouteHandler,
   OpenClawPluginServiceContext,
 } from "../api.js";
+import type { AuditHealthListener } from "./service-audit.js";
 import { createDiagnosticsPrometheusExporter } from "./service.js";
 
 export const trusted: DiagnosticEventMetadata = Object.freeze({ trusted: true });
@@ -27,9 +28,8 @@ export function expectMetrics(actual: string | readonly string[]) {
 export function expectExcludes(actual: string, ...samples: string[]) {
   samples.forEach((sample) => expect(actual).not.toContain(sample));
 }
-type EventInput<T = DiagnosticEventPayload> = T extends DiagnosticEventPayload
-  ? Omit<T, "seq" | "ts">
-  : never;
+type ExporterEvent = DiagnosticEventPayload | Parameters<AuditHealthListener>[0];
+type EventInput<T = ExporterEvent> = T extends ExporterEvent ? Omit<T, "seq" | "ts"> : never;
 export type ExporterHealthReport = {
   signal: "metrics";
   transport: "prometheus-scrape";
@@ -63,8 +63,11 @@ export function createMetricsHarness(
   >["getRuntimeIdentity"],
   config: OpenClawPluginServiceContext["config"] = {},
   onGatewayWorkMetrics?: TrustedExporterInternalDiagnostics["onGatewayWorkMetrics"],
+  collectAgentRunRegistryMetrics?: TrustedExporterInternalDiagnostics["collectAgentRunRegistryMetrics"],
+  collectAgentCleanupMetrics?: TrustedExporterInternalDiagnostics["collectAgentCleanupMetrics"],
 ) {
   const exporter = createDiagnosticsPrometheusExporter();
+  let auditListener: AuditHealthListener | undefined;
   let listener:
     | ((
         event: DiagnosticEventPayload,
@@ -82,6 +85,8 @@ export function createMetricsHarness(
     | Parameters<NonNullable<TrustedExporterInternalDiagnostics["onPluginMetrics"]>>[0]
     | undefined;
   const internalDiagnostics: TrustedExporterInternalDiagnostics = {
+    ...(collectAgentCleanupMetrics ? { collectAgentCleanupMetrics } : {}),
+    ...(collectAgentRunRegistryMetrics ? { collectAgentRunRegistryMetrics } : {}),
     ...(getRuntimeIdentity ? { getRuntimeIdentity } : {}),
     ...(onGatewayWorkMetrics ? { onGatewayWorkMetrics } : {}),
     emit() {},
@@ -103,10 +108,12 @@ export function createMetricsHarness(
         pluginListener = undefined;
       };
     },
-    onEvent(nextListener) {
+    onEvent(nextListener, _filter, options) {
+      auditListener = options?.onAuditHealth;
       listener = nextListener;
       return () => {
         listener = undefined;
+        auditListener = undefined;
       };
     },
     reportExporterHealth() {},
@@ -168,6 +175,13 @@ export function createMetricsHarness(
           event.queueWaitMs,
           event.durationMs,
           event.timing,
+        );
+        return;
+      }
+      if (event.type === "audit.health") {
+        expectDefined(auditListener, "Prometheus audit listener")(
+          { ...baseEvent(), ...event },
+          metadata,
         );
         return;
       }

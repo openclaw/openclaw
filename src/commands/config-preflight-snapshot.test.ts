@@ -5,11 +5,8 @@ import { expectDefined } from "@openclaw/normalization-core";
 import * as retry from "@openclaw/retry";
 import { expect, it, vi } from "vitest";
 import { expectBytesEqual, expectFilesEqual } from "../../test/helpers/file-snapshots.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { writeFixtureJsonSync } from "../cli/cli-fixtures.test-support.js";
 import { resolveDeferredPluginMigrationConfigPaths } from "../config/deferred-plugin-migration-config.js";
 import { createConfigIO } from "../config/io.factory.js";
@@ -22,6 +19,7 @@ import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.j
 import { resolveGatewayStateOwnerPath } from "../infra/gateway-state-owner.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
 import { createSqliteReadOnlyWorkerError } from "../infra/sqlite-readonly-worker-protocol.js";
+import * as snapshotStaging from "../infra/sqlite-snapshot-staging.js";
 import { readBundledDiscoveryMode } from "../plugins/bundled-discovery-state.js";
 import {
   createInstalledPluginIndex,
@@ -32,6 +30,7 @@ import {
   createAgentDatabaseInspectionRefusal,
   inspectAgentDatabaseAdmission,
 } from "../state/agent-database-admission.js";
+import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
 import * as databasePreflight from "../state/openclaw-database-preflight.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import {
@@ -126,6 +125,51 @@ it("reports plugin metadata work and state upgrade timing in startup admission t
         stderr.mockRestore();
       }
     });
+  });
+});
+
+it("plans a new build's automations without staging a copy of the current state database", async () => {
+  await withDoctorConfigPreflightHome(async (home) => {
+    writeConfig(home, { gateway: { mode: "local" }, plugins: { enabled: false } });
+    await retiredDatabase(true);
+    const stage = vi.spyOn(snapshotStaging, "createSqliteSnapshotStagingDirectory");
+    try {
+      await using snapshots = createConfigPreflightSnapshotReader();
+      const result = await readAdmittedConfigSnapshot({
+        env: process.env,
+        readSnapshot: () => snapshots.read({ ...metadataOptions, purpose: "startup" }),
+      });
+      expect(result.snapshot.valid).toBe(true);
+      expect(stage).not.toHaveBeenCalled();
+    } finally {
+      stage.mockRestore();
+    }
+  });
+});
+
+it("projects included legacy config for startup without rewriting source", async () => {
+  await withDoctorConfigPreflightHome(async (home) => {
+    const configPath = writeConfig(home, {
+      gateway: { $include: "gateway.json" },
+      plugins: { enabled: false },
+    });
+    const includePath = path.join(path.dirname(configPath), "gateway.json");
+    const includedRaw = '{ "mode": "local", "bind": "localhost" }\n';
+    fs.writeFileSync(includePath, includedRaw);
+    const initial = await readCore();
+    expect(initial.valid).toBe(false);
+    await using snapshots = createConfigPreflightSnapshotReader();
+    const result = await withLiveStateReads(
+      () => snapshots.read({ ...metadataOptions, purpose: "startup" }),
+      { startupConfig: true },
+    );
+    expect(result.snapshot).toMatchObject({ valid: true, issues: [] });
+    expect(result.snapshot.config.gateway?.bind).toBe("loopback");
+    expect(result.snapshot.hash).toBe(initial.hash);
+    expect(result.snapshot.raw).toBe(initial.raw);
+    expect(fs.readFileSync(configPath, "utf8")).toBe(initial.raw);
+    expect(fs.readFileSync(includePath, "utf8")).toBe(includedRaw);
+    expect(fs.existsSync(`${configPath}.bak`)).toBe(false);
   });
 });
 
@@ -362,7 +406,7 @@ it.for(["config", "schema"] as const)(
         beforeStatePreparation: guard,
       });
       const waitFor = (gate: Promise<void>, message: string) =>
-        withinTest(awaitGateBeforeSettlement(gate, admission, message), signal);
+        waitForGate(gate, admission, message, signal);
       try {
         await waitFor(configEntered.promise, "Config discovery never began");
         expect(inspect).not.toHaveBeenCalled();
@@ -533,7 +577,6 @@ it.each([
     expect(fs.readFileSync(configPath, "utf8")).toBe(activeRaw);
     expect(fs.readFileSync(`${configPath}.bak`, "utf8")).toBe(backupRaw);
     if (legacyIdentity) {
-      // No schema step ran for this current store, so refusal needs no recovery image.
       using database = new DatabaseSync(databasePath, { readOnly: true });
       expect(database.prepare("PRAGMA user_version").get()?.user_version).toBe(
         OPENCLAW_STATE_SCHEMA_VERSION,

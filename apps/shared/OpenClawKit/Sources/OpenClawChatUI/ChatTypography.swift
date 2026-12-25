@@ -22,12 +22,50 @@ public enum OpenClawChatTypography {
     static let composerAttachmentGlyph = Font.system(size: 17, weight: .medium)
     static let composerPrimaryGlyph = Font.system(size: 17, weight: .semibold)
 
+    #if os(iOS)
+    static let phoneSlashCommand = mono(size: 14, weight: .medium, relativeTo: .subheadline)
+    #endif
+
     /// Chat text reads at the system text styles, like Messages: body is 17 pt at the default Dynamic
     /// Type size and follows every setting, up and down. Each role names its style; `readable` keeps a
     /// size from rendering under 11 pt at the smallest setting.
     static let bodySize: CGFloat = 17
     /// Messages and tool rows share a reading size without changing the composer or sheets.
     static let transcriptBodySize: CGFloat = 15
+
+    /// The iPhone transcript's reading scale: every ratio and gap a rendered message uses, in one place.
+    /// Ratios are multiples of the prose point size; gaps are points at `transcriptBodySize` and grow
+    /// with the prose.
+    enum Reading {
+        /// Baseline to baseline for message prose. A phone line holds about 46 characters, which
+        /// reads best near 1.5; Inter alone sets 1.21.
+        static let lineHeight: CGFloat = 1.47
+        static let proseNaturalLineHeight: CGFloat = 1.21
+        /// JetBrains Mono at this size matches Inter's x-height and natural line height, so a line
+        /// holding code is no taller than the lines around it.
+        static let inlineCode: CGFloat = 0.92
+        /// Block code sits a step under the prose; its glyphs are half again as wide.
+        static func codeBlock(isAnswer: Bool) -> (scale: CGFloat, lineSpacing: CGFloat) {
+            isAnswer ? (14 / transcriptBodySize, 0.11) : (0.8, 0.18)
+        }
+
+        static let paragraphGap: CGFloat = 12
+        /// A heading belongs to what follows it: more space above than below.
+        static let aboveMajorHeading: CGFloat = 24
+        static let belowMajorHeading: CGFloat = 8
+        static let aboveMinorHeading: CGFloat = 20
+        static let belowMinorHeading: CGFloat = 6
+        static let ruleGap: CGFloat = 16
+        static let cardPadding: CGFloat = 12
+        /// Bullets, numbers and struck text step back so the rest of the line leads.
+        static let quietInkOpacity = 0.62
+        static let linkUnderlineOpacity = 0.35
+        /// Inline code sits on a fill that reaches this far past its glyphs, in prose ems.
+        static let inlineCodeInset: CGFloat = 0.27
+        static let inlineCodeRadius: CGFloat = 5
+        static let quoteRuleWidth: CGFloat = 3
+        static let disclosureRuleWidth: CGFloat = 1.5
+    }
 
     static var transcriptBody: Font {
         body(size: self.transcriptBodySize, weight: .regular, relativeTo: .body)
@@ -71,25 +109,55 @@ public enum OpenClawChatTypography {
     }
 
     static func heading(level: Int, transcript: Bool = false) -> Font {
-        if transcript, level >= 4 {
-            return self.body(size: self.transcriptBodySize, weight: .semibold, relativeTo: .body)
+        let spec = self.headingSpec(level: level, transcript: transcript)
+        return spec.isDisplay
+            ? self.display(size: spec.size, weight: spec.weight, relativeTo: spec.relativeTo)
+            : self.body(size: spec.size, weight: spec.weight, relativeTo: spec.relativeTo)
+    }
+
+    struct HeadingSpec {
+        let size: CGFloat
+        let weight: Font.Weight
+        let relativeTo: Font.TextStyle
+        let isDisplay: Bool
+    }
+
+    static func headingSpec(level: Int, transcript: Bool = false) -> HeadingSpec {
+        if transcript {
+            let scale = self.transcriptBodySize / self.bodySize
+            return switch level {
+            case 1: HeadingSpec(size: 28 * scale, weight: .heavy, relativeTo: .title2, isDisplay: true)
+            case 2: HeadingSpec(size: 22 * scale, weight: .bold, relativeTo: .title3, isDisplay: true)
+            case 3: HeadingSpec(size: 17 * scale, weight: .semibold, relativeTo: .headline, isDisplay: true)
+            default: HeadingSpec(size: self.transcriptBodySize, weight: .semibold, relativeTo: .body, isDisplay: false)
+            }
         }
-        let reduction = transcript ? self.bodySize - self.transcriptBodySize : 0
         return switch level {
         case 1:
-            self.display(size: 24 - reduction, weight: .bold, relativeTo: .title2)
+            HeadingSpec(size: 24, weight: .bold, relativeTo: .title2, isDisplay: true)
         case 2:
-            self.display(size: 21 - reduction, weight: .bold, relativeTo: .title3)
+            HeadingSpec(size: 21, weight: .bold, relativeTo: .title3, isDisplay: true)
         case 3:
-            self.display(size: 19 - reduction, weight: .semibold, relativeTo: .headline)
+            HeadingSpec(size: 19, weight: .semibold, relativeTo: .headline, isDisplay: true)
         case 4:
-            self.body(size: 17, weight: .semibold, relativeTo: .body)
+            HeadingSpec(size: 17, weight: .semibold, relativeTo: .body, isDisplay: false)
         case 5:
-            self.body(size: 16, weight: .semibold, relativeTo: .callout)
+            HeadingSpec(size: 16, weight: .semibold, relativeTo: .callout, isDisplay: false)
         default:
-            self.body(size: 15, weight: .semibold, relativeTo: .subheadline)
+            HeadingSpec(size: 15, weight: .semibold, relativeTo: .subheadline, isDisplay: false)
         }
     }
+
+    #if os(iOS)
+    /// Code inside a sentence set at `size`.
+    static func inlineCode(
+        inTextOfSize size: CGFloat,
+        weight: Font.Weight = .regular,
+        relativeTo textStyle: Font.TextStyle) -> Font
+    {
+        self.mono(size: size * Reading.inlineCode, weight: weight, relativeTo: textStyle)
+    }
+    #endif
 
     static var callout: Font {
         body(size: 16, weight: .regular, relativeTo: .callout)
@@ -108,6 +176,14 @@ public enum OpenClawChatTypography {
     }
 
     #if os(iOS)
+    static var mentionUIFont: UIFont {
+        let body = self.bodyUIFont
+        let descriptor = body.fontDescriptor.addingAttributes([
+            kCTFontVariationAttribute as UIFontDescriptor.AttributeName: [NSNumber(value: 2_003_265_652): 600],
+        ])
+        return UIFont(descriptor: descriptor, size: body.pointSize)
+    }
+
     static var bodyUIFont: UIFont {
         let base = UIFont(name: self.bodyPostScriptName, size: self.bodySize) ??
             UIFont.systemFont(ofSize: self.bodySize)
@@ -165,8 +241,20 @@ public enum OpenClawChatTypography {
         settings(size: 17, weight: 400, relativeTo: .body)
     }
 
+    static var settingsSubhead: Font {
+        settings(size: 15, weight: 400, relativeTo: .subheadline)
+    }
+
     static var settingsFootnote: Font {
         settings(size: 13, weight: 400, relativeTo: .footnote)
+    }
+
+    static var settingsBodyEmphasized: Font {
+        settings(size: 17, weight: 500, relativeTo: .body)
+    }
+
+    static var settingsControl: Font {
+        settings(size: 15, weight: 500, relativeTo: .subheadline)
     }
 
     static var settingsSectionHeader: Font {

@@ -46,7 +46,6 @@ import { activateExistingMemoryWikiVault, initializeMemoryWikiVault } from "./va
 import { buildMemoryWikiOverview } from "./wiki-overview.js";
 
 const { createTempDir, createVault } = createMemoryWikiTestHarness();
-// Publication fixtures below have no vault source pages.
 const EMPTY_SOURCE_GENERATION = hashMemoryWikiVaultSources([]);
 let blobStateDir = "";
 let blobStoreEnv: NodeJS.ProcessEnv = {};
@@ -63,8 +62,6 @@ async function createPersistentVault(
   options: Parameters<typeof createVault>[0] = { initialize: true },
 ) {
   const vault = await createVault(options);
-  // The shared unit harness installs its in-memory cache store. These lifecycle
-  // tests deliberately switch back to the SQLite-backed plugin Blob test store.
   configureMemoryWikiCompiledCacheStore(createCacheStore());
   return vault;
 }
@@ -280,8 +277,6 @@ describe("Memory Wiki compiled cache lifecycle", () => {
       restartCache();
       await activateExistingMemoryWikiVault(config);
 
-      // A separate compiler replaces the durable publication without updating
-      // this process's activated owner or warming its snapshot.
       const publicationId = randomUUID();
       const reservationId = randomUUID();
       const externalStore = createCacheStore();

@@ -12,6 +12,7 @@ import {
 import * as supervision from "../../infra/gateway-supervision.js";
 import { writePackageRoot } from "../../infra/package-update-steps.test-support.js";
 import { CONTROL_PLANE_UPDATE_SENTINEL_META_ENV } from "../../infra/update-control-plane-sentinel.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import * as shared from "./shared.js";
 import {
@@ -23,10 +24,7 @@ import { withServiceHome } from "./update-command-service-home.test-support.js";
 import { maybeStopManagedServiceBeforeMutableUpdate } from "./update-command-service-maintenance.js";
 import { resolveManagedServicePackageUpdatePlan } from "./update-command-service-plan.js";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 type Scenario = {
   platform: NodeJS.Platform;
   fault?: string;

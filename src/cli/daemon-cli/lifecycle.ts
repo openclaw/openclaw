@@ -1,4 +1,3 @@
-// Gateway service lifecycle runners, including unmanaged-process fallbacks and restart health checks.
 import path from "node:path";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { resolveGatewayStartupTiming } from "../../commands/gateway-startup-timing.js";
@@ -29,6 +28,7 @@ import {
   formatGatewayPidList,
   signalVerifiedGatewayPidSync,
 } from "../../infra/gateway-processes.js";
+import { getGatewayServiceInstallationContext } from "../../infra/gateway-service-installation-context.js";
 import { captureStalledGatewayStartup } from "../../infra/gateway-startup-owner.js";
 import {
   isGatewayExternallySupervised,
@@ -159,9 +159,6 @@ async function stopGatewayWithoutServiceManager(
     };
   }
   const listenerPids = findVerifiedGatewayListenerPidsOnPortSync(port, { env });
-  // Listener discovery needs lsof, which minimal containers omit. The gateway
-  // lock already names the verified owner of this port, so signal it instead of
-  // reporting the gateway as not running while it keeps serving.
   const pids = listenerPids.length > 0 ? listenerPids : lockOwnerPid ? [lockOwnerPid] : [];
   if (pids.length === 0) {
     const probeHosts = await resolveGatewayServiceProbeHosts(serviceContext ?? {});
@@ -209,7 +206,6 @@ function isGatewaySignalRestartResult(
   return result !== null && "pid" in result && typeof result.pid === "number";
 }
 
-/** Uninstall the managed Gateway service after stopping it. */
 export async function runDaemonUninstall(opts: DaemonLifecycleOptions = {}) {
   assertGatewayServiceActionAllowed("uninstall", "uninstall the gateway service");
   return await runServiceUninstall({
@@ -217,12 +213,12 @@ export async function runDaemonUninstall(opts: DaemonLifecycleOptions = {}) {
     service: resolveGatewayService(),
     renderFailureHints: renderGatewayServiceUninstallHints,
     opts,
-    stopBeforeUninstall: true,
+    stopBeforeUninstall: process.platform !== "darwin",
     assertNotLoadedAfterUninstall: true,
   });
 }
 
-async function tryAdoptManagedGatewayPackage(
+export async function tryAdoptManagedGatewayPackage(
   service: GatewayService,
   action: "start" | "restart",
   json: boolean,
@@ -247,7 +243,6 @@ async function tryAdoptManagedGatewayPackage(
   return await tryAdoptInstalledPackageForGateway({ json, action });
 }
 
-/** Start the managed Gateway service, repairing stale service definitions when possible. */
 export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
   assertGatewayServiceActionAllowed("start", "start the gateway");
   const service = resolveGatewayService();
@@ -296,33 +291,54 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
       }
       return result;
     },
-    postStartCheck: async ({ fail, warnings }) => {
+    postStartCheck: async ({ fail, warnings, runningPid, target }) => {
+      const start = getGatewayServiceInstallationContext()?.start;
+      const preflight =
+        target === "already-running" && start?.maintenancePid === runningPid ? start : undefined;
+      const watchReplacedPid = target === "missing-entrypoint" ? runningPid : undefined;
+      let waitingForStartupProbe = preflight !== undefined;
       const { deadlineMs } = resolveGatewayStartupTiming();
       const { port } = context;
-      const deadlineAt = performance.now() + deadlineMs;
+      const deadlineAt = preflight?.deadlineAt ?? performance.now() + deadlineMs;
       const attempts = Math.ceil(deadlineMs / DEFAULT_RESTART_HEALTH_DELAY_MS);
       const healthDeadline = createGatewayRestartDeadline({
-        timeoutMs: deadlineMs,
+        timeoutMs: Math.max(0, deadlineAt - performance.now()),
         signal: getAsyncWorkSignal(),
       });
+      const healthCheck = withCommandProcessScope(
+        () =>
+          waitForGatewayHealthyRestart({
+            service: context.probeService,
+            port,
+            attempts,
+            delayMs: DEFAULT_RESTART_HEALTH_DELAY_MS,
+            timeoutMs: deadlineMs,
+            deadline: healthDeadline,
+            deadlineOutcome: "snapshot",
+            watchReplacedPid,
+            requireOwnedListener: Boolean(watchReplacedPid),
+            requireRunningService: Boolean(watchReplacedPid),
+            onObservation: () => {
+              waitingForStartupProbe = false;
+            },
+            env: context.env,
+            config: context.config ?? {},
+            supervisorKeepsAlive: process.platform === "darwin",
+            signal: getAsyncWorkSignal(),
+          }),
+        healthDeadline.signal,
+      ).finally(() => healthDeadline.dispose());
+      if (watchReplacedPid) {
+        const observed = await healthCheck;
+        if (
+          observed.waitOutcome === "stopped-free" &&
+          observed.staleConnection === "installation-replaced"
+        ) {
+          return { exitedPort: port };
+        }
+      }
       const [health, readiness] = await Promise.all([
-        withCommandProcessScope(
-          () =>
-            waitForGatewayHealthyRestart({
-              service: context.probeService,
-              port,
-              attempts,
-              delayMs: DEFAULT_RESTART_HEALTH_DELAY_MS,
-              timeoutMs: deadlineMs,
-              deadline: healthDeadline,
-              deadlineOutcome: "snapshot",
-              env: context.env,
-              config: context.config ?? {},
-              supervisorKeepsAlive: process.platform === "darwin",
-              signal: getAsyncWorkSignal(),
-            }),
-          healthDeadline.signal,
-        ).finally(() => healthDeadline.dispose()),
+        healthCheck,
         waitForGatewayHttpReadiness({
           config: context.config,
           port,
@@ -340,14 +356,26 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
           const trial = await readTrial();
           if (trial?.phase === "pending") {
             warnings.push(`OpenClaw ${trial.version} is prepared. Run: openclaw gateway restart`);
-            return;
+            return undefined;
           }
           const failure = await waitForReleaseUpdateFailure();
           if (failure) {
-            fail(failure);
+            return fail(failure);
           }
         }
-        return;
+        return { pid: health.runtime?.pid };
+      }
+      if (
+        waitingForStartupProbe &&
+        health.waitOutcome === "timeout" &&
+        healthDeadline.timeout &&
+        readiness.readyz === null
+      ) {
+        return fail(
+          "The Gateway is still starting.",
+          [formatCliCommand("openclaw gateway status --deep")],
+          "still-starting",
+        );
       }
       warnings.push(...renderRestartDiagnostics(health));
       warnings.push(
@@ -355,7 +383,7 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
           `/readyz=${readiness.readyz ?? "unreachable"}.`,
       );
       if (health.waitOutcome === "still-starting") {
-        fail(
+        return fail(
           formatGatewayRestartFailure({
             health,
             port,
@@ -364,11 +392,9 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
           [formatCliCommand("openclaw gateway status --deep")],
           "still-starting",
         );
-        return;
       }
-      // Health can fail well before the deadline; only a spent deadline is a timeout.
       const timedOut = health.healthy || health.waitOutcome === "timeout";
-      fail(
+      return fail(
         timedOut
           ? `Gateway start timed out after ${Math.round(deadlineMs / 1000)}s waiting for /healthz and /readyz.`
           : formatGatewayRestartFailure({
@@ -385,7 +411,6 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
   });
 }
 
-/** Stop the managed Gateway service or verified unmanaged listener fallback. */
 export async function runDaemonStop(opts: DaemonLifecycleOptions = {}) {
   if (!isTerminalInteractive() && !opts.force) {
     const { fail } = createDaemonActionContext({ action: "stop", json: Boolean(opts.json) });
@@ -401,24 +426,8 @@ export async function runDaemonStop(opts: DaemonLifecycleOptions = {}) {
     renderFailureHints: renderGatewayServiceStopHints,
     opts,
     stopWhenNotLoaded: process.platform === "darwin" && Boolean(opts.disable),
-    onNotLoaded: async ({ stdout }) => {
-      if (process.platform === "linux") {
-        const runtime = await service.readRuntime(process.env).catch(ignoreNonCleanupCommandError);
-        if (runtime?.status === "running") {
-          // systemd can run a disabled unit with Restart=always. Stop it through
-          // systemctl so a process-level SIGTERM cannot trigger a respawn.
-          await service.stop({
-            env: process.env,
-            stdout,
-            onMutation: createGatewayLifecycleMutationAudit({ action: "stop" }),
-          });
-          return { result: "stopped" };
-        }
-      }
+    onNotLoaded: async () => {
       assertGatewayServiceFallbackAllowed("unmanaged stop");
-      // An unmanaged run loop keeps its lock port across config edits, so use it
-      // for discovery the way restart already does; otherwise a valid port
-      // override makes the running gateway look like it is already stopped.
       const lock = await readActiveGatewayLockIdentity().catch(() => undefined);
       const ctx = lock
         ? null
@@ -429,7 +438,6 @@ export async function runDaemonStop(opts: DaemonLifecycleOptions = {}) {
   });
 }
 
-/** Restart the Gateway service or a verified unmanaged listener, then prove health. */
 export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promise<boolean> {
   let preserveDefinition = Boolean(opts.preserveDefinition);
   if (preserveDefinition) {
@@ -457,14 +465,10 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
   if (typeof preparedRunId === "boolean") {
     return false;
   }
-  let managedRestartPort = preserveDefinition
-    ? restartContext.port
-    : (configuredPort ?? restartContext.port);
-  // An unmanaged run loop keeps its lock port across in-process restarts, even
-  // when config changes underneath it. Use that port for both the signal and
-  // health proof or a valid CLI/env override looks like a failed restart.
   let unmanagedPort =
-    (await readActiveGatewayLockPort().catch(() => undefined)) ?? managedRestartPort;
+    (await readActiveGatewayLockPort().catch(() => undefined)) ??
+    configuredPort ??
+    restartContext.port;
   const restartHealthAttempts = postRestartHealthAttempts();
   const restartWaitMs = restartHealthAttempts * DEFAULT_RESTART_HEALTH_DELAY_MS;
   const restartWaitSeconds = Math.round(restartWaitMs / 1000);
@@ -488,7 +492,12 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
     restartOwnedProcess: preserveDefinition
       ? undefined
       : async () => {
-          const owner = readGatewayOwnerLease();
+          const owner =
+            process.env.OPENCLAW_UPDATE_IN_PROGRESS === "1"
+              ? await (
+                  await import("./service-start-maintenance.js")
+                ).readServiceStartupState(readGatewayOwnerLease, "repair")
+              : readGatewayOwnerLease();
           if (!owner || owner.state === "dead" || owner.mode !== "foreground") {
             return null;
           }
@@ -542,11 +551,9 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
             issues,
             beforeServiceMutation,
           });
-          // Repair publishes its replacement definition and auth before native activation.
           if (result) {
             restartContext = createGatewayLifecycleContext(service, result.lifecycle);
             callerConfig = result.lifecycle.config;
-            managedRestartPort = configuredPort ?? restartContext.port;
           }
           return result;
         },
@@ -591,7 +598,6 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
     }) => {
       if (preserved) {
         preserveDefinition = true;
-        managedRestartPort = restartContext.port;
       }
       let activationAccepted = accepted;
       const reportHealthFailure = (statusLines: string[], diagnostics: string[]) => {
@@ -607,8 +613,6 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
         }
       };
       if (restartedWithoutServiceManager) {
-        // Unmanaged restarts have no service-manager state to watch; prove
-        // listener health and replacement of the previous lock owner.
         const health = await waitForGatewayHealthyListener({
           port: unmanagedPort,
           env: process.env,
@@ -650,7 +654,7 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
       const waitForHealthy = async () =>
         await waitForGatewayHealthyRestart({
           service: restartContext.probeService,
-          port: managedRestartPort,
+          port: restartContext.port,
           attempts: restartHealthAttempts,
           delayMs: DEFAULT_RESTART_HEALTH_DELAY_MS,
           ...(process.platform === "win32" ? { timeoutMs: restartWaitMs } : {}),
@@ -664,8 +668,6 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
       let health = await waitForHealthy();
 
       if (!health.healthy && health.staleGatewayPids.length > 0) {
-        // On Windows service restarts can leave stale listeners behind; kill verified stale
-        // Gateway pids once, restart again, then re-run the same health proof.
         const staleMsg = `Found stale gateway process(es): ${health.staleGatewayPids.join(", ")}.`;
         warnings.push(staleMsg);
         if (!jsonOutput) {
@@ -705,14 +707,14 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
       const diagnostics = renderRestartDiagnostics(health);
       const failure = formatGatewayRestartFailure({
         health,
-        port: managedRestartPort,
+        port: restartContext.port,
         defaultTimeoutSeconds: restartWaitSeconds,
       });
       const runningNoPortLine =
         health.waitOutcome !== "still-starting" &&
         health.runtime.status === "running" &&
         health.portUsage.status === "free"
-          ? `Gateway process is running but port ${managedRestartPort} is still free (startup hang/crash loop or very slow VM startup).`
+          ? `Gateway process is running but port ${restartContext.port} is still free (startup hang/crash loop or very slow VM startup).`
           : null;
       reportHealthFailure(
         [failure.statusLine, ...(runningNoPortLine ? [runningNoPortLine] : [])],
@@ -723,8 +725,7 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
         failure.failMessage,
         [formatCliCommand("openclaw gateway status --deep"), formatCliCommand("openclaw doctor")],
         health.waitOutcome === "still-starting"
-          ? // Published updater parents recognize this envelope and continue readiness verification.
-            restartContext.env.OPENCLAW_UPDATE_IN_PROGRESS === "1"
+          ? restartContext.env.OPENCLAW_UPDATE_IN_PROGRESS === "1"
             ? "restart-health-failed"
             : "still-starting"
           : activationAccepted

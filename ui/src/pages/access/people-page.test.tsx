@@ -19,7 +19,6 @@ vi.mock("../../components/solid/select-picker.tsx", async () => ({
   Picker: (await import("./role-picker.test-support.tsx")).TestPicker,
 }));
 
-// Signing needs this browser's owner key from IndexedDB; the tests stand in for it.
 // mock-isolation: the owner device key lives in IndexedDB, which these page tests replace with a fixed signer.
 vi.mock("./owner-signing.ts", () => ({
   thisOwnerDevice: vi.fn(async (link: { ownerDevices?: Array<{ devicePub: string }> }) =>
@@ -54,6 +53,7 @@ describe("Access page", () => {
     const container = document.createElement("div");
     document.body.append(container);
     const onCreate = vi.fn(async () => ({
+      inviteId: "invite-friend",
       email: "friend@example.test",
       url: "https://example.test/#synthetic-invite",
       expiresAt: 1_800_600_000,
@@ -93,12 +93,47 @@ describe("Access page", () => {
     expect(onCreate).toHaveBeenCalledWith("friend@example.test", "viewer", false, undefined);
     expect(container.querySelector("form")).toBeNull();
     expect(container.textContent).toContain("Viewer invite · expires");
+    expect(document.activeElement).toBe(button(container, "Invite someone"));
     button(container, "Invite someone")!.click();
     flush();
     expect(container.querySelector("input")?.value).toBe("");
     expect(document.activeElement).toBe(container.querySelector("input"));
     expect(rolePicker(container)?.value).toBe("operator");
     expect(container.textContent).not.toContain("https://example.test/#synthetic-invite");
+  });
+
+  it("does not move focus when an invite finishes after leaving the page", async () => {
+    const container = document.createElement("div");
+    const next = document.createElement("button");
+    document.body.append(container, next);
+    const onCreate = vi.fn(async (email: string) => ({
+      inviteId: "invite-friend",
+      email,
+      url: "https://example.test/#synthetic-invite",
+      expiresAt: 1_800_600_000,
+    }));
+    const dispose = render(
+      () => (
+        <InviteForm
+          motion={createPeopleMotion()}
+          roles={linked().link.roles!}
+          disabled={false}
+          onCreate={onCreate}
+        />
+      ),
+      container,
+    );
+    const input = container.querySelector("input")!;
+    input.value = "friend@example.test";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    flush();
+    button(container, "Create invite link")!.click();
+    expect(onCreate).toHaveBeenCalledOnce();
+    dispose();
+    next.focus();
+    await Promise.resolve();
+    flush();
+    expect(document.activeElement).toBe(next);
   });
 
   it("keeps the existing-person selection local to invite registration", async () => {
@@ -338,7 +373,6 @@ describe("Access page", () => {
       container.querySelector('[aria-labelledby="ocid-access-people"] #ocid-nodes'),
     ).toBeNull();
     expect(button(container, "Refresh")).toBeUndefined();
-    // Owner devices live in the account menu, not on the Access page.
     expect(container.textContent).not.toContain("Old laptop");
   });
 
@@ -492,9 +526,10 @@ describe("Access page", () => {
         },
       ],
     };
-    const { container, request } = await mountPage(
+    const { container, request, host, emit } = await mountPage(
       [
         linked({ invites: [{ ...pendingInvite, status: "open" }], members: [member] }),
+        linked({ invites: [], members: [member] }),
         linked({ invites: [], members: [] }),
       ],
       { removal: { devices: 1, connectionsClosed: 1, runsCancelled: 1 } },
@@ -514,6 +549,17 @@ describe("Access page", () => {
     ]);
     expect(rows.map((row) => row.querySelectorAll(".chip").length)).toEqual([1, 1, 1]);
     expect(rows[1]?.textContent).toContain("Not accepted yet · expires");
+    const hint = rows[2]!.querySelector<HTMLElement>(".ocid-access__hint")!;
+    const readTitle = vi.fn(() => "Itinerary");
+    Object.defineProperty(host.sessions.rows[0]!, "derivedTitle", { get: readTitle });
+    vi.useFakeTimers();
+    emit();
+    await vi.advanceTimersByTimeAsync(250);
+    flush();
+    vi.useRealTimers();
+    expect(hint.textContent).toContain("running “Itinerary”");
+    expect(hint.title).toBe(hint.textContent);
+    expect(readTitle).toHaveBeenCalledOnce();
     await vi.waitFor(() => expect(button(container, "Remove")?.disabled).toBe(false));
     button(container, "Remove")!.click();
     await vi.waitFor(() => expect(button(container, "Remove Bob")).toBeDefined());
@@ -637,7 +683,6 @@ describe("Access page", () => {
       linked({ invites: [], members: [member], seq: 4 }),
     ]);
     await vi.waitFor(() => expect(button(container, "Remove")?.disabled).toBe(false));
-    // Something else changed the claw after the page read it (seq 4 -> 6).
     request.mockImplementation(async (method: string) =>
       method === "openclawId.people"
         ? { link: linked({ invites: [], members: [member], seq: 6 }).link }

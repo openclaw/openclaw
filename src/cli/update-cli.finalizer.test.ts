@@ -198,8 +198,6 @@ describe("update-cli", () => {
 
       await runCli(["repair", "--json", "--yes"]);
 
-      // Repair runs full Doctor and then completes plugin convergence, which settles both
-      // plugin steps whatever happens to the completion cache and the service definition.
       const repair = update.listUpdateRuns({ limit: 1 })[0];
       expect(repair, getErrorOutput()).toMatchObject({ status: "succeeded" });
       const owed = code
@@ -216,7 +214,7 @@ describe("update-cli", () => {
       expect(output.owedSteps).toEqual(code ? owed : undefined);
       if (code) {
         expect(getErrorOutput()).toContain(
-          "Warning: Gateway service definition refresh is owed: install failed. Settled when `openclaw update` next refreshes the service definition; `openclaw update repair` rechecks it.",
+          "Warning: Gateway service definition refresh is owed: install failed. Settled once the service starts the updated install; the next update to a new version rechecks it, and `openclaw update repair` rechecks it when it runs finalization.",
         );
       }
       expect(update.defaultRuntime.exit).not.toHaveBeenCalledWith(1);
@@ -268,7 +266,6 @@ describe("update-cli", () => {
       });
       if (!requestedChannel) {
         mocks.loadInstalledPluginIndexInstallRecords.mockResolvedValueOnce(postDoctorRecords);
-        // A real config change: publication writes config only then, against post-Doctor state.
         mocks.syncPluginsForUpdateChannel.mockImplementationOnce(async ({ config }) =>
           pluginSyncResult(
             { ...config, plugins: { ...config?.plugins, allow: ["post-plugin"] } },

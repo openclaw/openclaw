@@ -13,14 +13,15 @@ import {
 import { operatorRefusalText } from "../operator-refusal.js";
 import {
   cronJobMatchesCallerScope,
+  cronPersonalJobMatches,
   cronPatchSessionRefsMatchCaller,
   cronTrustedJobOwnedByCaller,
   readCronCallerScope,
   type CronCallerScope,
 } from "./cron-caller-scope.js";
 import {
-  canHumanManageCronJob,
-  isHumanCronJobOwner,
+  captureHumanCronAccess,
+  type HumanCronAccess,
   isHumanCronMutation,
 } from "./cron-human-owner.js";
 import { requiresExplicitAgentRuntimeToolsAllow } from "./cron-input-validation.js";
@@ -31,8 +32,6 @@ import { defineValidatedGatewayHandler, type Validator } from "./validation.js";
 type CronJobIdParams = { id?: string; jobId?: string };
 
 function isLegacyCreatorPromptUpdate(job: CronJob, patch: CronJobPatch): boolean {
-  // A prompt edit keeps the legacy execution policy; it cannot establish new
-  // authority or transfer management to another session/account.
   return (
     job.scheduledToolPolicy === undefined &&
     job.payload.kind === "agentTurn" &&
@@ -43,7 +42,6 @@ function isLegacyCreatorPromptUpdate(job: CronJob, patch: CronJobPatch): boolean
   );
 }
 
-/** Plain refusal a scoped model caller can act on when a tool-runtime edit needs ownership. */
 export function resolveCronScopedToolEditRefusal(params: {
   job: CronJob;
   nextJob: CronJob;
@@ -58,9 +56,7 @@ export function resolveCronScopedToolEditRefusal(params: {
     callerScope.sessionKey !== undefined &&
     job.owner?.sessionKey === callerScope.sessionKey &&
     job.owner?.accountId === callerScope.accountId;
-  // A payload or trigger edit runs with the job's tool authority, so only the
-  // recorded owner may make it; other jobs need a Gateway owner or operator.
-  if (!ownedByCaller) {
+  if (!ownedByCaller && !cronPersonalJobMatches(job, callerScope)) {
     return job.owner?.sessionKey
       ? "This automation belongs to another conversation or account. Only its owner, a Gateway " +
           "owner or an operator can change its prompt or tools; you can create a new automation here instead."
@@ -72,8 +68,6 @@ export function resolveCronScopedToolEditRefusal(params: {
     : undefined;
 }
 
-// Only these fields keep a trusted job's operator authority when a scoped conversation edits it.
-// `name` is excluded: the run prompt includes it.
 const TRUSTED_LIFECYCLE_PATCH_KEYS: ReadonlySet<string> = new Set([
   "enabled",
   "schedule",
@@ -86,7 +80,6 @@ const TRUSTED_LIFECYCLE_PATCH_KEYS: ReadonlySet<string> = new Set([
   "idleOnly",
 ]);
 
-/** Any other edit (prompt, tools, routes, failure alerts, future fields) narrows the job to the caller. */
 export function cronUpdateNarrowsTrustedJob(
   job: CronJob,
   patch: CronJobPatch,
@@ -100,7 +93,6 @@ export function cronUpdateNarrowsTrustedJob(
   );
 }
 
-/** Narrowing needs the owner's proven account; legacy owner records keep lifecycle edits only. */
 export function assertTrustedJobNarrowingOwner(
   job: CronJob,
   callerScope: CronCallerScope | undefined,
@@ -134,7 +126,6 @@ export function assertCronReadCurrent(
 }
 
 export function resolveCronJobId(params: CronJobIdParams): string | undefined {
-  // Exact store lookups; clipboard/UI padding must not fake "id not found".
   return normalizeOptionalString(params.id ?? params.jobId);
 }
 
@@ -150,7 +141,6 @@ export function respondMissingCronJobId(respond: RespondFn, method: string): voi
   respondInvalidCronParams(respond, method, "missing id");
 }
 
-/** Refuses an update that leaves the caller's scope: another agent or another conversation. */
 export function respondCronPatchOutsideCallerScope(
   patch: CronJobPatch,
   callerScope: CronCallerScope | undefined,
@@ -204,7 +194,12 @@ export function scopedCronJobHandler<P extends CronJobIdParams>(
     options: Omit<GatewayRequestHandlerOptions, "params"> & {
       params: P;
     },
-    loaded: { jobId: string; callerScope: CronCallerScope | undefined; job: CronJob },
+    loaded: {
+      human: HumanCronAccess;
+      jobId: string;
+      callerScope: CronCallerScope | undefined;
+      job: CronJob;
+    },
   ) => ReturnType<GatewayRequestHandler>,
   scope: {
     allowCurrentJob?: boolean;
@@ -219,6 +214,11 @@ export function scopedCronJobHandler<P extends CronJobIdParams>(
       respondMissingCronJobId(respond, method);
       return;
     }
+    const readAccess = () => ({
+      human: captureHumanCronAccess(client),
+      callerScope: readCronCallerScope(client),
+    });
+    const admitted = isHumanCronMutation(method) ? readAccess() : undefined;
     const visibilityRead = createCronSessionVisibility(client, context);
     const loaded = await context.cron.readJob(jobId);
     const prepareVisibility = scope.checkVisibility && visibilityRead.resolve() !== undefined;
@@ -228,29 +228,30 @@ export function scopedCronJobHandler<P extends CronJobIdParams>(
     if (scope.checkVisibility) {
       assertCronReadCurrent(options);
     }
-    const callerScope = readCronCallerScope(client);
+    const { human, callerScope } = admitted ?? readAccess();
     const job = prepareVisibility ? context.cron.getJob(jobId) : loaded;
     const visibility = scope.checkVisibility ? visibilityRead.resolve() : undefined;
+    const personalRead = method === "cron.get" && job && cronPersonalJobMatches(job, callerScope);
     if (
       !job ||
-      (isHumanCronMutation(method) && !canHumanManageCronJob(client, job)) ||
+      (admitted && !human.canManage(job)) ||
       (scope.checkVisibility &&
-        !(
-          (method === "cron.get" || method === "cron.acknowledgeFailure") &&
-          isHumanCronJobOwner(client, job)
-        ) &&
+        !personalRead &&
+        !(method === "cron.get" && human.transferRecipient(job)) &&
+        !((method === "cron.get" || method === "cron.acknowledgeFailure") && human.owns(job)) &&
         !cronJobIsVisible(job, visibility, context.cron.getDefaultAgentId())) ||
-      !cronJobMatchesCallerScope({
-        job,
-        callerScope,
-        defaultAgentId: context.cron.getDefaultAgentId(),
-        allowCurrentJob: scope.allowCurrentJob,
-      })
+      (!personalRead &&
+        !cronJobMatchesCallerScope({
+          job,
+          callerScope,
+          defaultAgentId: context.cron.getDefaultAgentId(),
+          allowCurrentJob: scope.allowCurrentJob,
+          allowPersonalRun: method === "cron.run",
+        }))
     ) {
       respondCronJobNotFound(respond, jobId, scope);
       return;
     }
-    // Consume authorized reads in this frame; mutations retain their lock-time commit guards.
-    return await run(options, { jobId, callerScope, job });
+    return await run(options, { human, jobId, callerScope, job });
   });
 }

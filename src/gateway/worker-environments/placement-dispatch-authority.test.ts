@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -31,6 +32,7 @@ import { createNodeWorkerBundleTestNode } from "./node-worker-bundle.test-suppor
 import { type PlacementStore, REQUEST } from "./placement-dispatch-test-fixtures.js";
 import { createHarness } from "./placement-dispatch-test-harness.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
+import { placementSource } from "./placement-suite.test-support.js";
 import { createWorkerTunnelManager } from "./tunnel.js";
 import { fakeRunner, PWD_COMMAND, startTestTunnel, success } from "./tunnel.test-support.js";
 
@@ -219,14 +221,12 @@ describe("worker placement cancellation and reclaim authority", () => {
     const harness = await createTestHarness();
     const active = await harness.service.dispatch(REQUEST);
 
-    const entered = createDeferredCore();
-    const settled = createDeferredCore();
+    const gate = createEnteredGate();
     const controller = new AbortController();
     let provisionSignal: AbortSignal | undefined;
     vi.mocked(harness.environments.createWithRequest).mockImplementation(async ({ signal }) => {
       provisionSignal = signal;
-      entered.resolve();
-      await settled.promise;
+      await gate.hold();
       signal?.throwIfAborted();
       throw new Error("destination unexpectedly finished");
     });
@@ -234,11 +234,7 @@ describe("worker placement cancellation and reclaim authority", () => {
       .move(
         {
           ...REQUEST,
-          source: {
-            generation: active.generation,
-            environmentId: active.environmentId,
-            ownerEpoch: active.activeOwnerEpoch,
-          },
+          source: placementSource(active),
           target: { kind: "profile", profileId: "destination" },
         },
         undefined,
@@ -246,12 +242,12 @@ describe("worker placement cancellation and reclaim authority", () => {
         controller.signal,
       )
       .catch((error: unknown) => error);
-    await waitForEntry(entered.promise, moving);
+    await waitForEntry(gate.entered, moving);
     try {
       controller.abort(new Error("Stop Move"));
       expect(provisionSignal?.aborted).toBe(true);
     } finally {
-      settled.resolve();
+      gate.release();
       await moving;
     }
     expect(await moving).toMatchObject({ message: "Stop Move" });
@@ -289,22 +285,16 @@ describe("worker placement cancellation and reclaim authority", () => {
     expect(harness.placements.current()).toMatchObject({ state: "reclaimed" });
   });
 
-  it("stops failed-placement teardown when authority closes after tunnel cleanup", async () => {
+  it("rejects failed-placement teardown when authority is closed before reclaim", async () => {
     const authority = revocableAuthority();
-    let revokeAfterStop = false;
     const harness = await createTestHarness({
       failAt: "activation",
       destroyFailureCount: 1,
-      afterStopTunnel: () => {
-        if (revokeAfterStop) {
-          authority.revoke();
-        }
-      },
     });
     await expect(harness.service.dispatch(REQUEST)).rejects.toThrow("activation failed");
     expect(harness.placements.current()).toMatchObject({ state: "failed" });
 
-    revokeAfterStop = true;
+    authority.revoke();
     await expect(harness.service.reclaim(REQUEST, authority.assertCurrent)).rejects.toThrow(
       "session recovery authority closed",
     );

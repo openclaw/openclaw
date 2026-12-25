@@ -72,7 +72,6 @@ async function createInteractiveMigrationPlanWithAuthPrompt(
     migratePlanCommand(runtime, { ...opts, includeSecrets, suppressPlanLog: true }, provider);
   let plan = await scan(false);
   if (plan.items.some(isAuthCredentialItem)) {
-    // Rescan with secrets only after explicit consent.
     const includeSecrets = await confirm({
       message: stylePromptMessage("Do you want to migrate your auth credentials as well?"),
       initialValue: true,
@@ -92,7 +91,10 @@ async function createInteractiveMigrationPlanWithAuthPrompt(
   return plan;
 }
 
-function assertVerifyPluginAppsProvider(providerId: string, opts: MigrateCommonOptions): void {
+function assertMigrationOptions(providerId: string, opts: MigrateCommonOptions): void {
+  if (opts.source !== undefined && !opts.source.trim()) {
+    throw new Error("--from must not be blank");
+  }
   if (opts.verifyPluginApps && providerId !== "codex") {
     throw new Error("--verify-plugin-apps is only supported for Codex migrations.");
   }
@@ -232,7 +234,6 @@ function logNoCodexSelection(runtime: RuntimeEnv, plan: MigrationPlan): void {
   runtime.log("No Codex skills or native Codex plugins selected for migration.");
 }
 
-/** Lists available migration providers as JSON or terse terminal rows. */
 export async function migrateListCommand(runtime: RuntimeEnv, opts: { json?: boolean } = {}) {
   return await withPluginMigrationProviders({}, async (registered) => {
     const providers = registered.map((provider) => ({
@@ -262,7 +263,6 @@ export async function migrateListCommand(runtime: RuntimeEnv, opts: { json?: boo
   });
 }
 
-/** Creates and prints a migration plan without applying it. */
 export async function migratePlanCommand(
   runtime: RuntimeEnv,
   opts: MigrateCommonOptions,
@@ -275,7 +275,7 @@ export async function migratePlanCommand(
     );
   }
   const resolvedOpts = resolveDefaultIncludeSecrets(opts);
-  assertVerifyPluginAppsProvider(providerId, resolvedOpts);
+  assertMigrationOptions(providerId, resolvedOpts);
   if (!provider) {
     return await withMigrationProvider(
       providerId,
@@ -307,13 +307,11 @@ export async function migratePlanCommand(
   return plan;
 }
 
-/** Applies a migration non-interactively when `yes` is true. */
 export async function migrateApplyCommand(
   runtime: RuntimeEnv,
   opts: MigrateApplyOptions & { yes: true },
   provider?: MigrationProviderPlugin,
 ): Promise<MigrationApplyResult>;
-/** Plans interactively when needed, prompts, then applies the selected migration. */
 export async function migrateApplyCommand(
   runtime: RuntimeEnv,
   opts: MigrateApplyOptions,
@@ -330,7 +328,7 @@ export async function migrateApplyCommand(
       `Migration provider is required. Run ${formatCliCommand("openclaw migrate list")} to choose one.`,
     );
   }
-  assertVerifyPluginAppsProvider(providerId, opts);
+  assertMigrationOptions(providerId, opts);
   if (opts.noBackup && !opts.force) {
     throw new Error("--no-backup requires --force because it skips the automatic rollback copy.");
   }
@@ -373,7 +371,6 @@ export async function migrateApplyCommand(
   });
 }
 
-/** Default migrate command: list providers, plan, dry-run, or apply based on flags. */
 export async function migrateDefaultCommand(
   runtime: RuntimeEnv,
   opts: MigrateDefaultOptions,
@@ -389,7 +386,7 @@ export async function migrateDefaultCommand(
       items: [],
     };
   }
-  assertVerifyPluginAppsProvider(providerId, opts);
+  assertMigrationOptions(providerId, opts);
   if (!provider) {
     return await withMigrationProvider(
       providerId,

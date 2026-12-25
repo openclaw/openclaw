@@ -9,7 +9,6 @@ import type {
   SessionEntryReplacementSnapshot,
 } from "./session-accessor.types.js";
 
-// Kept apart from the shared replacement types: only the projection owner needs the execution contract.
 export type ReplacementProjectionOptions = {
   includeArchiveUndoMarkers?: boolean;
   memberSourceRoleImport?: SessionEntryReplacementCommit["memberSourceRoleImport"];
@@ -30,6 +29,8 @@ export type ReplacementProjectionOptions = {
   agentId?: string;
   consumePendingReset?: boolean;
   requireWriteSuccess?: boolean;
+  skipChangedExactRows?: true;
+  signal?: AbortSignal;
   sessionKeys?: readonly string[];
   includeSessionWindowOwner?: string;
   includeLabelOwners?: string;

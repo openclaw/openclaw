@@ -1,10 +1,12 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { DEFAULT_MAX_TEXT_LENGTH } from "../../../src/tts/tts-limits.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { listen } from "./reactive/listener.ts";
 
 const AUDIO_PRIMER_TIMEOUT_MS = 1_000;
 
+const pendingPlayback = new WeakMap<GatewayBrowserClient, GatewaySpeechPlayback>();
 const activePlayback = new WeakMap<GatewayBrowserClient, GatewaySpeechPlayback>();
 
 export function resolveSpeechTextLimit(config: unknown): number {
@@ -12,10 +14,8 @@ export function resolveSpeechTextLimit(config: unknown): number {
   return typeof limit === "number" ? limit : DEFAULT_MAX_TEXT_LENGTH;
 }
 
-/** A streamed speech segment; aborting its signal withdraws it if it has not started playing. */
 export type SpeechSegment = { text: string; signal: AbortSignal };
 
-/** Browser playback only; the Gateway owns provider selection and synthesis. */
 export class GatewaySpeechPlayback {
   private generation = 0;
   private finish: (() => void) | undefined;
@@ -25,9 +25,28 @@ export class GatewaySpeechPlayback {
   private superseded: (() => void) | undefined;
   private cancel: (() => void) | undefined;
 
+  reserve(client: GatewayBrowserClient, superseded: () => void): void {
+    this.clearPending(client);
+    this.client = client;
+    this.superseded = superseded;
+    pendingPlayback.set(client, this);
+    this.prepare();
+  }
+
+  private clearPending(client: GatewayBrowserClient): void {
+    const pending = pendingPlayback.get(client);
+    pendingPlayback.delete(client);
+    if (pending && pending !== this) {
+      pending.superseded?.();
+    }
+  }
+
   prepare(client?: GatewayBrowserClient, superseded?: () => void): HTMLAudioElement {
     if (client) {
       const previous = activePlayback.get(client);
+      if (previous !== this || pendingPlayback.get(client) === this) {
+        this.clearPending(client);
+      }
       if (previous !== this) {
         const onSuperseded = previous?.superseded;
         previous?.stop();
@@ -40,7 +59,6 @@ export class GatewaySpeechPlayback {
     if (this.audio) {
       return this.audio;
     }
-    // Safari grants playback to an element during a gesture, before synthesis awaits.
     const audio = new Audio(
       "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YQIAAAAAAA==",
     );
@@ -50,7 +68,6 @@ export class GatewaySpeechPlayback {
       let expired = false;
       const timeout = setTimeout(() => {
         expired = true;
-        // Retire the primer before a reply reuses this element.
         audio.pause();
         audio.removeAttribute("src");
         audio.load();
@@ -75,6 +92,9 @@ export class GatewaySpeechPlayback {
 
   stop(): void {
     this.cancelPlayback();
+    if (this.client && pendingPlayback.get(this.client) === this) {
+      pendingPlayback.delete(this.client);
+    }
     if (this.client && activePlayback.get(this.client) === this) {
       activePlayback.delete(this.client);
     }
@@ -106,8 +126,9 @@ export class GatewaySpeechPlayback {
       };
     });
     try {
-      // Lazy so the synthesis loop stays out of the boot bundle; this class is imported at boot.
-      const { synthesizeAndPlay } = await import("./speech-playback-queue.ts");
+      const { synthesizeAndPlay } = await retryControlUiImport(
+        () => import("./speech-playback-queue.ts"),
+      );
       await synthesizeAndPlay({
         client,
         method,

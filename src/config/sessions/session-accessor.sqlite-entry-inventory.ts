@@ -41,8 +41,6 @@ export function readSessionEntryStore(
   );
   const store: Record<string, SessionEntry> = {};
   for (const row of rows) {
-    // Doctor lifecycle projection supplies its separately hydrated expected entry for rejected
-    // raw rows; ordinary exact reads still fail loud before a write can replace one.
     const entry = parseSessionEntryJson(row);
     if (entry) {
       store[row.session_key] = entry;
@@ -74,7 +72,6 @@ export function readSessionEntryCount(
     const totalCount = db
       .selectFrom("session_nodes")
       .select((eb) => eb.fn.countAll<number>().as("count"));
-    // Count compact indexes, then subtract unreadable rows in the same statement snapshot.
     compiled = db
       .selectNoFrom((eb) => [
         (includeArchived
@@ -85,7 +82,7 @@ export function readSessionEntryCount(
       ])
       .unionAll(
         query
-          .where("entry_valid", "!=", 1)
+          .where((eb) => eb("entry_valid", "!=", eb.lit(1)))
           .select((eb) => eb.val(0).as("count"))
           .select(sessionEntryInventoryJson),
       )
@@ -97,7 +94,6 @@ export function readSessionEntryCount(
     queries.set(includeArchived, compiled);
   }
   let count = 0;
-  // Eager execution reuses the shared statement cache without retaining a reader.
   for (const row of executeSqliteQuerySync(database.db, { compile: () => compiled }).rows) {
     count +=
       row.entry_json === null

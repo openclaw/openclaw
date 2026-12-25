@@ -1,10 +1,9 @@
-import { probeGatewayReachability } from "../api/gateway-browser-socket.ts";
+import { startGatewayProbe } from "../api/gateway-browser-socket.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import type { ApplicationGatewaySnapshot } from "./gateway.ts";
 import { refreshControlUiServiceWorker } from "./sw-refresh.ts";
 
-/** Revalidates suspended tabs and lost transports through the application owner. */
 export function startGatewayPageActivation(
   gateway: {
     readonly snapshot: Pick<
@@ -26,93 +25,93 @@ export function startGatewayPageActivation(
   let queued = false;
   let forceRecovery = false;
   let refreshWorker = false;
-  let wasHidden = documentTarget.visibilityState === "hidden";
+  const visible = () => documentTarget.visibilityState === "visible";
+  let wasVisible = visible();
   let probeTimer: ReturnType<typeof setTimeout> | undefined;
-  let probe: AbortController | null = null;
+  let probe: ReturnType<typeof startGatewayProbe> | null = null;
   let failedProbes = 0;
+  let owner: typeof gateway.snapshot.client = null;
+  let reconnectAt: number | undefined;
+  let openingProtected = false;
 
-  const recoveryAllowed = () => {
-    const { phase, restartPending, suspensionPhase } = gateway.snapshot;
+  const recoveryAllowed = (poll = false) => {
+    const { phase, restartPending, suspensionPhase, lastErrorCode } = gateway.snapshot;
+    if (
+      disposed ||
+      !visible() ||
+      restartPending ||
+      (suspensionPhase && suspensionPhase !== "accepting")
+    ) {
+      return false;
+    }
+    if (phase !== "connecting" && phase !== "reconnecting") {
+      return !poll && phase === "connected";
+    }
     return (
-      !disposed &&
-      documentTarget.visibilityState === "visible" &&
-      !["stopped", "offline", "reload-required", "starting"].includes(phase) &&
-      !restartPending &&
-      (!suspensionPhase || suspensionPhase === "accepting")
+      !poll ||
+      (!openingProtected &&
+        owner !== null &&
+        (lastErrorCode !== "GATEWAY_BUSY" || failedProbes > 0))
     );
   };
-  const shouldProbe = () =>
-    recoveryAllowed() &&
-    ["connecting", "reconnecting"].includes(gateway.snapshot.phase) &&
-    // A failed upgrade's health probe can straddle link restoration and infer
-    // busy from the now-live endpoint. Prior unreachable evidence allows one retry.
-    (gateway.snapshot.lastErrorCode !== "GATEWAY_BUSY" || failedProbes > 0) &&
-    gateway.snapshot.client !== null;
   const clearProbe = () => {
     clearTimeout(probeTimer);
     probeTimer = undefined;
     probe?.abort();
     probe = null;
   };
-  // Short interruptions get a fast recovery window. Sustained failures back off
-  // to one health check per 4–5 seconds without resetting transport backoff.
   const probeDelay = () =>
     failedProbes < 8
       ? 750 + Math.random() * 250
       : (failedProbes === 8 ? 2_000 : 4_000) + Math.random() * 1_000;
   const syncProbe = (delayMs = probeDelay()) => {
-    if (gateway.snapshot.phase === "connected") {
+    const { client, phase, reconnectAt: nextRetry } = gateway.snapshot;
+    const reset = owner !== client || phase === "connected";
+    if (reset) {
       failedProbes = 0;
     }
-    if (!shouldProbe()) {
+    if (reset || reconnectAt !== nextRetry) {
+      owner = client;
+      reconnectAt = nextRetry;
+      openingProtected = false;
+      clearProbe();
+    }
+    if (!recoveryAllowed(true)) {
       clearProbe();
     } else if (probeTimer === undefined && !probe) {
-      // Independent tabs and each retry draw a new interval; no shared restore edge.
       probeTimer = setTimeout(() => void checkReachability(), delayMs);
     }
   };
   const checkReachability = async () => {
     probeTimer = undefined;
-    const client = gateway.snapshot.client;
-    if (!shouldProbe() || !client) {
-      return;
-    }
+    const client = owner;
     const checkedAtMs = Date.now();
-    if (client.needsReachabilityReconnect) {
-      const controller = new AbortController();
-      probe = controller;
-      const timeout = setTimeout(() => controller.abort(), 1_500);
-      try {
-        const reachable =
-          (await probeGatewayReachability(client.gatewayUrl, controller.signal)) === "live";
-        if (!reachable && probe === controller) {
-          failedProbes = Math.min(9, failedProbes + 1);
-        }
-        if (
-          reachable &&
-          (failedProbes > 0 || gateway.snapshot.reconnectAt === undefined) &&
-          !controller.signal.aborted &&
-          shouldProbe() &&
-          gateway.snapshot.client === client &&
-          client.needsReachabilityReconnect
-        ) {
-          // A stale opening can recover; only restored reachability may cut short backoff.
-          failedProbes = 0;
+    if (recoveryAllowed(true) && client?.needsReachabilityReconnect) {
+      const check = startGatewayProbe(client.gatewayUrl, 1_500);
+      probe = check;
+      const reachable = (await check.result) === "live";
+      if (probe !== check) {
+        return;
+      }
+      probe = null;
+      if (
+        client === gateway.snapshot.client &&
+        recoveryAllowed(true) &&
+        client.needsReachabilityReconnect
+      ) {
+        if (reachable && (failedProbes > 0 || reconnectAt === undefined)) {
           gateway.connect();
-        }
-      } finally {
-        clearTimeout(timeout);
-        if (probe === controller) {
-          probe = null;
+          openingProtected = true;
+        } else if (!reachable) {
+          failedProbes = Math.min(9, failedProbes + 1);
         }
       }
     }
-    // Fetch time belongs inside the interval, including an outage's abort timeout.
     syncProbe(Math.max(0, probeDelay() - (Date.now() - checkedAtMs)));
   };
 
   const schedule = (force: boolean, refreshesWorker = true) => {
-    if (documentTarget.visibilityState === "hidden") {
+    if (!visible()) {
       return;
     }
     forceRecovery ||= force;
@@ -127,7 +126,7 @@ export function startGatewayPageActivation(
       forceRecovery = false;
       const refreshQueuedWorker = refreshWorker;
       refreshWorker = false;
-      if (disposed || documentTarget.visibilityState === "hidden") {
+      if (disposed || !visible()) {
         return;
       }
       const { client } = gateway.snapshot;
@@ -135,12 +134,9 @@ export function startGatewayPageActivation(
       clearTimeout(probeTimer);
       probeTimer = undefined;
       if (client && recoveryAllowed()) {
-        if (forceQueuedRecovery || client.needsWakeReconnect) {
-          // Replacing the client retires Safari's ghost socket synchronously. A
-          // socket close would depend on the suspended transport firing `close`.
+        if (forceQueuedRecovery || (client.needsWakeReconnect && reconnectAt === undefined)) {
           gateway.connect();
         } else {
-          // A socket that died while the app was away still looks open until it fails to answer.
           client.checkInboundSilence(true);
         }
       }
@@ -155,12 +151,9 @@ export function startGatewayPageActivation(
   };
   const onVisibilityChange = () => {
     syncProbe();
-    if (documentTarget.visibilityState === "hidden") {
-      wasHidden = true;
-      return;
-    }
-    if (wasHidden) {
-      wasHidden = false;
+    const previous = wasVisible;
+    wasVisible = visible();
+    if (!previous && wasVisible) {
       schedule(false);
     }
   };
@@ -169,16 +162,11 @@ export function startGatewayPageActivation(
       schedule(true);
     }
   };
-  const onOnline = () => schedule(false);
-  // Returning from another app leaves the window "visible", so focus is the
-  // only return signal. Skip the service-worker update fetch on app switches.
-  const onFocus = () => schedule(false, false);
-
   const stops = [
     listen(documentTarget, "visibilitychange", onVisibilityChange),
     listen(windowTarget, "pageshow", onPageShow),
-    listen(windowTarget, "online", onOnline),
-    listen(windowTarget, "focus", onFocus),
+    listen(windowTarget, "online", () => schedule(false)),
+    listen(windowTarget, "focus", () => schedule(false, false)),
     gateway.subscribe(() => syncProbe()),
   ];
   syncProbe();

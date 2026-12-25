@@ -11,12 +11,12 @@ import {
   splitSystemdLogicalLines,
 } from "./systemd-unit.js";
 
-/** Which launcher and environment directives loaded drop-ins own over the managed base. */
 export async function readSystemdDropInOverrides(
   dropInPaths: string[],
   managedUnsetEnvironment: string[],
   env: GatewayServiceEnv,
   effectiveFiles: SystemdEnvironmentFileSpec[],
+  checkDeadline?: () => void,
 ): Promise<GatewayServiceManagedOverrides> {
   const inlineEnvironmentKeys = new Set<string>();
   const fileEnvironmentKeys = new Set<string>();
@@ -25,9 +25,9 @@ export async function readSystemdDropInOverrides(
   let resetInline = false;
   let resetFiles = false;
   for (const pathname of dropInPaths) {
+    checkDeadline?.();
     const content = await fs.readFile(pathname, "utf8");
     let inService = false;
-    // Loaded drop-ins own directives even when their current values equal the managed base.
     for (const rawLine of splitSystemdLogicalLines(content)) {
       const line = rawLine.trim();
       if (!line || line.startsWith("#") || line.startsWith(";")) {
@@ -84,8 +84,6 @@ export async function readSystemdDropInOverrides(
           }
         } else {
           try {
-            // Resolve the user runtime directory only when the manager confirms
-            // that exact file. Other specifiers remain operator-owned/unknown.
             const runtimeDir = env.XDG_RUNTIME_DIR?.trim();
             const fileValue = runtimeDir
               ? value.replace(/%%|%t/gu, (token) => (token === "%t" ? runtimeDir : token))
@@ -104,6 +102,7 @@ export async function readSystemdDropInOverrides(
             }
             const fileEnvironment = await resolveSystemdEnvironmentFiles({
               environmentFileSpecs: spec ? [spec] : [],
+              checkDeadline,
               failOnUnavailable: true,
             });
             for (const key of Object.keys(fileEnvironment)) {
@@ -128,7 +127,5 @@ export async function readSystemdDropInOverrides(
       };
     }
   }
-  // A known-empty set preserves the authored definition without mistaking native
-  // defaults (such as a user service's home cwd) for operator-owned overrides.
   return overrides;
 }

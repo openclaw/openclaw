@@ -5,7 +5,8 @@ import { resolveOperatorMcpOAuthConnection } from "../plugins/mcp-auth-status.js
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { resolveSessionMcpOAuthTransport } from "./mcp-oauth-client-secret.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
-import { configuredMcpOAuthClient, McpOAuthClientConfigError } from "./mcp-oauth-provider.js";
+import { configuredMcpOAuthClient } from "./mcp-oauth-provider.js";
+import { createMcpOAuthSignInError } from "./mcp-oauth-sign-in-failure.js";
 import { isMcpOAuthStoreBoundToClient } from "./mcp-oauth-status.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "./mcp-oauth-store.js";
 import {
@@ -64,7 +65,6 @@ function resolveConnection(params: ConnectionParams, resolved?: SharedConnection
   );
 }
 
-/** Start or reuse a shared sign-in. The existing OAuth owner holds the credential lease. */
 export async function startOperatorMcpOAuthLink(
   params: ConnectionParams & { assertCurrent?: () => void },
   connection?: SharedConnection,
@@ -103,15 +103,13 @@ export async function startOperatorMcpOAuthLink(
           usesPublicOrigin: Boolean(resolveGatewayPublicOrigin(params.cfg)),
         };
   } catch (error) {
-    // Only operator-fixable client errors may cross this boundary. Discard provider text and its cause.
-    if (error instanceof McpOAuthClientConfigError) {
-      throw error;
-    }
+    throw await createMcpOAuthSignInError(
+      error,
+      "MCP sign-in could not be started. Check the MCP server settings and Gateway logs.",
+    );
   }
-  throw new Error("MCP sign-in could not be started. Try connecting again.");
 }
 
-/** Complete only a link-flow callback for this shared identity, never a Settings attempt. */
 export async function completeOperatorMcpOAuthLink(
   params: ConnectionParams & { callbackUrl: string },
   connection?: SharedConnection,
@@ -156,7 +154,10 @@ export async function completeOperatorMcpOAuthLink(
         ...(iss === null ? {} : { iss }),
       },
     );
-  } catch {
-    throw new Error("MCP sign-in could not be completed. Try connecting again.");
+  } catch (error) {
+    throw await createMcpOAuthSignInError(
+      error,
+      "MCP sign-in could not be completed. Start a new sign-in.",
+    );
   }
 }

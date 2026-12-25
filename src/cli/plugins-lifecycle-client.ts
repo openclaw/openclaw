@@ -7,6 +7,7 @@ import type {
   PluginsInspectResult,
   PluginsReloadResult,
 } from "../../packages/gateway-protocol/src/schema/plugins.js";
+import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import type { PluginCapabilityConsentHandler } from "../plugins/capability-consent.js";
 import type { PluginInstallBatchReload } from "../plugins/install-runtime-batch.js";
@@ -14,7 +15,6 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { waitForPluginMutationAdmission } from "../shared/plugin-lifecycle-admission.js";
 import { registerSignalExitGate } from "./signal-exit-barrier.js";
 
-/** Capture the local client before a Template batch takes any package or plugin lease. */
 export async function resolvePluginBatchReload(): Promise<PluginInstallBatchReload | undefined> {
   const gateway = await resolvePluginLifecycleGateway();
   return gateway
@@ -43,7 +43,6 @@ export type PluginLifecycleGateway = <T>(
   onCapabilityConsent?: PluginCapabilityConsentHandler,
 ) => Promise<T>;
 
-/** Select the local runtime owner before acquiring a lease the Gateway also needs. */
 export async function resolvePluginLifecycleGateway(): Promise<PluginLifecycleGateway | null> {
   const owner = await readActiveGatewayLockIdentity({ requireInspection: true });
   if (!owner) {
@@ -54,6 +53,7 @@ export async function resolvePluginLifecycleGateway(): Promise<PluginLifecycleGa
     const waitForDrain = method === "plugins.reload" && params.waitForDrain === true;
     const controller = new AbortController();
     const finished = createDeferredCore();
+    const dispatchParams = { ...params };
     const releaseExitGate = registerSignalExitGate(finished.promise, () => controller.abort());
     try {
       return await waitForPluginMutationAdmission(
@@ -61,7 +61,15 @@ export async function resolvePluginLifecycleGateway(): Promise<PluginLifecycleGa
         (remaining) =>
           callGateway<T>({
             method,
-            params,
+            params: dispatchParams,
+            // Older Gateways reject unknown plugins.list params; ask only when advertised.
+            onHelloOk: (hello) => {
+              if (
+                !hello.features?.capabilities?.includes(GATEWAY_SERVER_CAPS.PLUGIN_RUNTIME_VERSION)
+              ) {
+                delete dispatchParams.runtimeVersion;
+              }
+            },
             localPortOverride: owner.port,
             ignoreEnvUrlOverride: true,
             requiredMethods: [...new Set([method, "plugins.reload"])],
@@ -115,8 +123,6 @@ export async function resolvePluginLifecycleGateway(): Promise<PluginLifecycleGa
         if (!acknowledgeCapabilities) {
           throw error;
         }
-        // A batch can need consent for each package. Never retry a transport failure
-        // or a repeated rejection after acknowledging the same plugin.
         reviewedPluginIds.add(consent.pluginId);
         requestParams = { ...params, acknowledgeCapabilities };
       }

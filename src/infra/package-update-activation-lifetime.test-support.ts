@@ -44,7 +44,6 @@ export function snapshotActivationFiles(directory: string) {
     });
 }
 
-/** Journals record the built sealed helper; source tests seal inert bytes written under root. */
 export function mockInertSealedHelper(root: string) {
   const resolveRuntimeWorkerUrl = runtimeWorker.resolveRuntimeWorkerUrl;
   const helper = path.join(root, "sealed.mjs");

@@ -1,6 +1,6 @@
 import type { MemoryEntryOrigin } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 
-export type MemoryOriginRecord = {
+type MemoryOriginRecord = {
   agentId: string;
   origins: readonly MemoryEntryOrigin[];
   entryKey?: string;
@@ -33,7 +33,6 @@ export function selectedMemoryLineageIdentity(
   sessionIds: ReadonlySet<string>,
   entryKeys: ReadonlySet<string>,
 ): string {
-  // Selected sessions and every contributor to their entries determine the purge.
   return JSON.stringify(
     origins
       .filter((origin) => sessionIds.has(origin.sessionId) || entryKeys.has(origin.entryKey))

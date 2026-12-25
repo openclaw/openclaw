@@ -82,7 +82,7 @@ describe("registered mcp.authLogin shared links", () => {
     seedMcpOAuthStoreForTest(identity().storeKey, {
       preRegisteredClient: true,
       clientInformation: { client_id: oauth.clientId, issuer: oauth.issuer },
-      tokens: { access_token: "fixture-access", token_type: "Bearer" },
+      tokens: { access_token: "fixture-access", token_type: "Bearer", issuer: oauth.issuer },
       tokenExpiresAt: expiresAt,
     });
     try {
@@ -99,7 +99,12 @@ describe("registered mcp.authLogin shared links", () => {
   });
 
   it("can sign in again while a nonrenewable bearer is inside the request safety window", async () => {
-    const tokens = { access_token: "old-access", token_type: "Bearer", expires_in: 3600 };
+    const tokens = {
+      access_token: "old-access",
+      token_type: "Bearer",
+      expires_in: 3600,
+      issuer: "https://auth.example.test",
+    };
     const tokenExpiresAt = Date.now() + 15_000;
     seedMcpOAuthStoreForTest(identity().storeKey, { tokens, tokenExpiresAt });
     await expect(resolveMcpOAuthAccessToken({ identity: identity() })).rejects.toThrow(
@@ -116,6 +121,33 @@ describe("registered mcp.authLogin shared links", () => {
       expect((await callback(started.state)).status).toBe(200);
       expect(await terminal(started.sessionId)).toMatchObject({ status: "done" });
       expect((await store()).tokens?.access_token).toBe("fixture-access");
+    } finally {
+      await rpcReq(owner, "wizard.cancel", { sessionId: started.sessionId });
+    }
+  });
+
+  it("replaces refreshable credentials saved without an issuer through sign-in", async () => {
+    // Saved before the SDK stamped issuers: unexpired and refreshable, but unbound.
+    seedMcpOAuthStoreForTest(identity().storeKey, {
+      tokens: {
+        access_token: "legacy-access",
+        refresh_token: "legacy-refresh",
+        token_type: "Bearer",
+      },
+      tokenExpiresAt: Date.now() + 600_000,
+      clientInformation: { client_id: "legacy-client" },
+    });
+    expect((await rpcReq(readOnly, "mcp.authStatus", {})).payload).toEqual({
+      servers: [{ serverName: "docs", state: "requires-authorization" }],
+    });
+    const started = await begin();
+    try {
+      expect((await callback(started.state)).status).toBe(200);
+      expect(await terminal(started.sessionId)).toMatchObject({ status: "done" });
+      expect((await store()).tokens).toMatchObject({
+        access_token: "fixture-access",
+        issuer: expect.any(String),
+      });
     } finally {
       await rpcReq(owner, "wizard.cancel", { sessionId: started.sessionId });
     }

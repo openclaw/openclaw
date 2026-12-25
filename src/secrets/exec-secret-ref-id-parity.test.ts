@@ -16,8 +16,11 @@ import { listSecretTargetRegistryEntries } from "./target-registry.js";
 it.each([
   "tools.github.app.privateKey",
   "agents.entries.*.tools.github.app.privateKey",
+  "gateway.controlUi.github.token",
+  "gateway.remote.edgeAuth.*",
   "mcp.servers.*.oauth.clientSecret",
-])("rejects traversal exec refs on the registered SecretRef surface %s", (targetType) => {
+  "storage.locations.*.encryption.passphrase",
+])("rejects traversal exec refs on the registered credential surface %s", (targetType) => {
   const entry = listSecretTargetRegistryEntries().find((t) => t.targetType === targetType);
   expect(entry?.includeInPlan).toBe(true);
   const pathSegments = targetType.split(".").map((part) => (part === "*" ? "main" : part));

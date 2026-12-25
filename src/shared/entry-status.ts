@@ -6,7 +6,6 @@ import {
   type RequirementsMetadata,
 } from "./requirements.js";
 
-/** Evaluates skill and hook presentation metadata and requirements on the current platform. */
 export function evaluateEntryRequirementsForCurrentPlatform(params: {
   always: boolean;
   entry: {
@@ -26,7 +25,6 @@ export function evaluateEntryRequirementsForCurrentPlatform(params: {
 }) {
   const { metadata, frontmatter } = params.entry;
   const emoji = metadata?.emoji ?? frontmatter?.emoji;
-  // Explicit blank values suppress lower-priority aliases; normalize only after selection.
   const homepage = normalizeOptionalString(
     metadata?.homepage ?? frontmatter?.homepage ?? frontmatter?.website ?? frontmatter?.url,
   );
@@ -64,7 +62,6 @@ export function evaluateEntryRequirementsForCurrentPlatform(params: {
   }));
   const missingConfig = configChecks.filter((check) => !check.satisfied).map((check) => check.path);
 
-  // `always` bypasses runtime requirements, but OS remains a hard compatibility boundary.
   const missing = {
     bins: always ? [] : missingBins,
     anyBins: always ? [] : missingAnyBins,

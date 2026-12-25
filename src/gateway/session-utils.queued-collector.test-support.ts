@@ -163,9 +163,7 @@ export function useQueuedCollectorFixture() {
   });
 
   afterEach(async () => {
-    // Settle synthetic lifecycle requests before cleanup joins their producers.
     lifecycleRequests.controller.abort(new Error("Queued collector fixture closed"));
-    // Keep dispatch dependencies and session state alive until owned launch cleanup settles.
     await schedulerWork.close();
     await flushPendingSessionsChangedEvents();
     launchedRunIds.splice(0).forEach((runId) => clearAgentRunContext(runId));
@@ -188,7 +186,13 @@ export function useQueuedCollectorFixture() {
       ...bindSessionRowProjection({}, () => projection),
       loadGatewayModelCatalog: async () => [],
       addChatRun: vi.fn(),
-      logGateway: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      logGateway: {
+        debug: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+        isEnabled: () => false,
+      },
       getSessionEventSubscriberConnIds: () => new Set(["observer"]),
       broadcastToConnIds: vi.fn(),
     }) as unknown as Context;

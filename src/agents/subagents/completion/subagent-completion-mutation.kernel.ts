@@ -53,7 +53,6 @@ const noMutation = (applied: boolean | null): SubagentCompletionMutationResult =
   retiredRunIds: [],
 });
 
-/** Decode the committed row on the worker. */
 export function decodeSubagentCompletionRecord(
   row: SubagentRunSqliteRow,
   cleanupHandled?: boolean,
@@ -128,7 +127,6 @@ function markDelivered(subagent: SubagentRunRecord, deliveredAt: number): void {
   clearSubagentPendingDelivery(subagent);
 }
 
-/** A batch member still owed its result has it in requester history: delivered. */
 export function settleRequesterBatchMemberDelivery(subagent: SubagentRunRecord, at: number): void {
   if (
     !isSubagentPausedByYield(subagent) &&
@@ -141,7 +139,6 @@ export function settleRequesterBatchMemberDelivery(subagent: SubagentRunRecord, 
   }
 }
 
-/** The store appended the child's status to requester history; settle the owed delivery. */
 function prepareHistorySettledCompletion(
   expected: SubagentRunRecord,
   now: number,
@@ -160,6 +157,8 @@ function prepareHistorySettledCompletion(
   markDelivered(subagent, now);
   Object.assign(ensureDeliveryState(subagent), { queueId: undefined });
   subagent.wakeOnDescendantSettle = undefined;
+  // Disk decoding resets this flag, but the caller still owns its active cleanup.
+  subagent.cleanupHandled = expected.cleanupHandled;
   return { subagent };
 }
 
@@ -204,7 +203,6 @@ function prepareRequesterBatch(
   return entries.map(({ subagent: expected }) => {
     const changedOwner = () =>
       new Error("subagent completion owner changed before settlement: " + expected.runId);
-    // The registry FIFO supplies the current committed postimage; keep its input immutable.
     const subagent = structuredClone(expected);
     if (
       !subagent.requesterSettleWake ||
@@ -216,7 +214,6 @@ function prepareRequesterBatch(
     ) {
       throw changedOwner();
     }
-    // Admission owns the selected partition. Unselected siblings retain their outcomes.
     return { expected, subagent };
   });
 }
@@ -258,7 +255,6 @@ function mutateRequesterBatch(
       return { subagent };
     }
     const now = params.now;
-    // A notice is one paused member's input, not settlement of its frozen cohort.
     if (consumeSubagentPauseNotice(subagent)) {
       return { subagent };
     }
@@ -334,14 +330,11 @@ function reconcileRequesterWake(
     ) {
       throw new Error("Requester wake committed state no longer owns reconciliation");
     }
-    // The completed write is not replayed. Publish current canonical fields so
-    // independent cleanup cannot be overwritten by the older acknowledgement.
     result.records.push(decodeSubagentCompletionRecord(row, expected.cleanupHandled));
   }
   return result;
 }
 
-/** Worker transaction owner supplies the handle and live admission before/after this mutation. */
 export function mutateSubagentCompletionInDatabase(
   database: OpenClawStateDatabase,
   mutation: SubagentCompletionMutation,
@@ -381,8 +374,6 @@ export function mutateSubagentCompletionInDatabase(
         );
       }
       if (delivery.status === "delivered" && delivery.queueId === undefined) {
-        // A marked queue retains producer cleanup after a committed write. Reconcile
-        // the current native row without replaying its write or terminal timestamps.
         return {
           applied: true,
           records: [decodeSubagentCompletionRecord(row, mutation.expected.cleanupHandled)],
@@ -412,8 +403,6 @@ export function mutateSubagentCompletionInDatabase(
       if (!Number.isFinite(marker.killedAt)) {
         return noMutation(false);
       }
-      // A cleanup kill may arrive after execution ended. The current generation,
-      // not timestamp ordering, owns reconciliation of that retired cancellation.
       const current = readSubagentRun(database, expected.runId);
       if (
         !current ||

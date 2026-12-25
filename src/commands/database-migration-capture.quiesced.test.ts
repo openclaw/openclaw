@@ -125,11 +125,11 @@ describe("externally quiesced exact capture", () => {
           let workspaceContents = "";
           await tar.t({
             file: path.join(capture.directory, "filesystem.tar.gz"),
-            onReadEntry(entry) {
+            async onEntry(entry) {
               if (entry.path.endsWith("/relative-workspace/witness.txt")) {
-                entry.on("data", (chunk) => {
-                  workspaceContents += chunk.toString();
-                });
+                for await (const chunk of entry.body) {
+                  workspaceContents += Buffer.from(chunk).toString();
+                }
               }
             },
           });

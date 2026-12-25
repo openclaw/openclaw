@@ -126,7 +126,7 @@ describe("live person presence timing", () => {
     if (!options.deferAdmission) {
       expect(handler.setClient(client)).toBe(true);
     }
-    return { client, handler, socket, email };
+    return { client, handler, socket };
   }
 
   function personTimes(entry: ReturnType<typeof listSystemPresence>[number] | undefined) {
@@ -268,7 +268,6 @@ describe("live person presence timing", () => {
       qualified.client.authenticatedUserProfile = profile;
       const [first, second] =
         firstNamespace === "profile" ? ([qualified, raw] as const) : ([raw, qualified] as const);
-      // Activity can be the first presence operation after the profile snapshot changes.
       expect(activity(first, t + 3_000)).toBe(firstNamespace === "profile");
       refreshClientPresence(clients, second.client);
       expect.soft(personTimes(liveRows(firstNamespace !== "profile")[0])).toEqual([t, t + 2_000]);
@@ -319,7 +318,6 @@ describe("live person presence timing", () => {
       roles: ["operator"],
       scopes: ["operator.read"],
     };
-    // Seed the accepted metadata normally published by the connect handshake.
     upsertPresence(first.client.presenceKey!, metadata);
     const declarations = createSessionViewerPresenceDeclarations({
       clients,

@@ -123,7 +123,6 @@ export async function writeRestartSentinel(
   );
 }
 
-/** Publish an outcome only while its producer and the captured notification are unchanged. */
 export async function writeRestartSentinelIfUnchanged(params: {
   payload: RestartSentinelPayload;
   expectedRevision: number | null;
@@ -185,8 +184,6 @@ export async function finalizeUpdateRestartSentinelRunningVersion(
         argv1: process.argv[1],
       })))
     : null;
-  // A restarted Gateway finds its root by real path; on a release link that is
-  // the release the link selects, which is the same installation.
   const actualRoot = discoveredRoot
     ? expectedRoot && updateInstallRootsMatch(expectedRoot, discoveredRoot)
       ? expectedRoot
@@ -202,8 +199,6 @@ export async function finalizeUpdateRestartSentinelRunningVersion(
   );
   if (finalized.installReceipt) {
     try {
-      // History is optional; a fresh admitted write cannot undo the committed
-      // outcome, and its revision fence preserves any newer update.
       await runRestartSentinelOperation(
         { type: "restartSentinel.recordInstall", input: finalized.installReceipt },
         context,
@@ -270,6 +265,7 @@ async function readCurrentRestartSentinel(
   resolveContext: () => OpenClawStateWorkerContext,
   existingOnly: boolean,
   action: "read" | "check" = "read",
+  onUnavailable?: () => void,
 ): Promise<RestartSentinel | null> {
   try {
     const reply = await readSentinelState(
@@ -277,8 +273,12 @@ async function readCurrentRestartSentinel(
       resolveContext(),
       existingOnly,
     );
+    if (reply?.state.kind === "invalid") {
+      onUnavailable?.();
+    }
     return currentSentinel(reply?.state);
   } catch (err) {
+    onUnavailable?.();
     sentinelLog.warn(`Failed to ${action} restart sentinel: ${formatErrorMessage(err)}`);
     return null;
   }
@@ -290,11 +290,16 @@ export function readRestartSentinel(
   return readCurrentRestartSentinel(() => captureOpenClawStateWorkerContext({ env }), false);
 }
 
-/** Read the restart sentinel without creating or mutating shared state. */
 export function readRestartSentinelReadOnly(
   env: NodeJS.ProcessEnv = process.env,
+  onUnavailable?: () => void,
 ): Promise<RestartSentinel | null> {
-  return readCurrentRestartSentinel(() => captureOpenClawStateWorkerContext({ env }), true);
+  return readCurrentRestartSentinel(
+    () => captureOpenClawStateWorkerContext({ env }),
+    true,
+    "read",
+    onUnavailable,
+  );
 }
 
 async function readUpdateInstallReceiptPayload(
@@ -316,8 +321,6 @@ export async function readVerifiedGitUpdateReceipt(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<VerifiedGitUpdateReceipt | null> {
   const payload = await readUpdateInstallReceiptPayload(env);
-  // Receipt rows are only written after the running install verifies root and revision.
-  // An error status records a post-install failure, not an untrusted install.
   if (payload?.kind !== "update" || payload.stats?.mode !== "git" || !payload.stats.after) {
     return null;
   }

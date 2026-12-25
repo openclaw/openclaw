@@ -95,6 +95,7 @@ export function createInlineDirectiveParams(params: MixedDirectiveParams) {
     sessionEntry,
     sessionStore,
     sessionKey,
+    runtimePolicySessionKey: sessionKey,
     storePath: params.storePath,
     sessionScope: undefined,
     isGroup: false,

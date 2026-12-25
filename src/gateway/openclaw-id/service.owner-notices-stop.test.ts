@@ -4,9 +4,9 @@ import {
   randomBytes,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
+import { memberAddition } from "./member-addition.test-support.js";
 import { linkedClaw, serviceFor } from "./openclaw-id.test-support.js";
 
-// Lets a test hold the notice sender's import, the first step of owner-notice preparation.
 const noticeImport = vi.hoisted(() => {
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
@@ -27,22 +27,16 @@ describe("OpenClaw ID owner notices", () => {
     const { service } = serviceFor(claw.authority, config);
     const added = await service.submitStatement(
       "local_operator",
-      await claw.sign({
-        op: "add",
-        account_id: "acct-bob",
-        role: "operator",
-        peer_keys: [formatIrohEndpointKey(randomBytes(32))],
-        invite_id: null,
-      }),
+      await claw.sign(
+        memberAddition("acct-bob", "operator", [formatIrohEndpointKey(randomBytes(32))], null),
+      ),
     );
     expect(added).toMatchObject({ ok: true });
 
-    // The notice is now waiting on its import; the operator turns remote access off.
     config.enabled = false;
     await service.reconcileRuntimePolicy();
     noticeImport.release();
     await import("./owner-notices.js");
-    // Let the resumed notice reach its next step.
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 0);
     });

@@ -3,6 +3,7 @@ import Darwin
 import Dispatch
 import Foundation
 import OpenClawKit
+import OpenClawNativeState
 import OSLog
 import SwiftUI
 
@@ -186,6 +187,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var terminationCleanupTask: Task<Void, Never>?
     private var terminationDeadlineTask: Task<Void, Never>?
     private var credentialStartupTask: Task<Void, Never>?
+    /// Non-modal so termination can dismiss it and settle the startup task it suspends.
+    private let credentialMaintenanceAlerts = DashboardAlertPresenter()
     private var credentialsReady = false
     private var pendingOpenURLs: [URL] = []
     private var pendingDashboardOpen = false
@@ -365,7 +368,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 try Task.checkCancellation()
                 // Independent native identities retain their native import owner.
                 // The shared execution root is prepared by its matching CLI first.
-                try await ClientCredentialStartup.admitAppRoots(identityRoot: root, executionRoot: executionRoot)
+                while true {
+                    do {
+                        try await ClientCredentialStartup.admitAppRoots(
+                            identityRoot: root, executionRoot: executionRoot)
+                        break
+                    } catch let busy as OpenClawNativeStateError where busy.isStateOwnerBusy {
+                        guard Self.shouldPresentCredentialAlert(for: busy, launchPlan: launchPlan) else { throw busy }
+                        try Task.checkCancellation()
+                        let (title, message) = Self.credentialMaintenanceRetryPrompt
+                        self.credentialLogger.error(
+                            "\(title, privacy: .public): \(busy.message, privacy: .public)")
+                        let alert = NSAlert()
+                        alert.alertStyle = .warning
+                        alert.messageText = title
+                        alert.informativeText = message
+                        alert.addButton(withTitle: String(localized: "Retry"))
+                        alert.addButton(withTitle: String(localized: "Quit"))
+                        // applicationShouldTerminate dismisses this panel, which answers .cancel.
+                        let response = await withCheckedContinuation { continuation in
+                            self.credentialMaintenanceAlerts.present(alert, over: nil) {
+                                continuation.resume(returning: $0)
+                            }
+                        }
+                        try Task.checkCancellation()
+                        guard response == .alertFirstButtonReturn else {
+                            Self.requestTermination()
+                            return
+                        }
+                    }
+                }
                 guard await MacControlServer.shared.startAndWait() else {
                     throw GatewayHostingError(message: "The local credential control server could not start.")
                 }
@@ -392,10 +424,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 DeviceCredentialAccess.close()
                 guard !Task.isCancelled else { return }
                 self.credentialLogger
-                    .error("Credential startup failed: \(error.localizedDescription, privacy: .public)")
+                    .error("Credential startup failed: \(error.localizedDescription, privacy: .private)")
                 self.showCredentialStartupFailure(error, installedService: installedService)
             }
         }
+    }
+
+    static func shouldPresentCredentialAlert(for error: Error, launchPlan: AppLaunchRuntimePlan) -> Bool {
+        // The CLI can pass --background-only without --no-activate. Waiting for a
+        // choice there would leave the control socket unavailable indefinitely.
+        let busy = (error as? OpenClawNativeStateError)?.code == .busy
+        return launchPlan.allowsActivation && (!busy || launchPlan.allowsAutomaticPresentation)
+    }
+
+    /// Interactive launches offer Retry/Quit once the bounded maintenance wait expires.
+    static var credentialMaintenanceRetryPrompt: (title: String, message: String) {
+        (
+            String(localized: "OpenClaw is waiting for state maintenance"),
+            String(localized: "Choose Retry when maintenance finishes."))
     }
 
     static func credentialStartupAlert(
@@ -403,10 +449,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installedService: GatewayLaunchAgentManager.InstalledServiceCLI?) -> (title: String, message: String)
     {
         if let update = error as? StaleGatewayServiceReplacement.Failure {
+            if update.helpURL != nil {
+                return (String(localized: "Update incomplete"), update.message)
+            }
             return (String(localized: "OpenClaw could not update its Gateway"), update.message)
         }
         if let mismatch = error as? NewerStateSchemaError {
             return (String(localized: "OpenClaw app update required"), mismatch.localizedDescription)
+        }
+        if let invalidConfig = error as? InvalidStartupConfigError {
+            return (
+                String(localized: "OpenClaw configuration could not be read"),
+                invalidConfig.localizedDescription)
+        }
+        if let state = error as? OpenClawNativeStateError, state.code == .busy {
+            if !state.isStateOwnerBusy {
+                return (
+                    String(localized: "OpenClaw client credentials are in use"),
+                    String(localized: "Reopen OpenClaw when the other operation finishes."))
+            }
+            // Background launches cannot offer Retry, so name the next step instead of implying a wait.
+            return (
+                String(localized: "OpenClaw state maintenance is still running"),
+                String(localized: "Reopen OpenClaw after maintenance finishes."))
         }
         if error is ClientCredentialStartup.GatewayServiceSchemaRefusal, let installedService,
            !installedService.usesAppManagedCLI
@@ -425,21 +490,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ error: Error, installedService: GatewayLaunchAgentManager.InstalledServiceCLI?)
     {
         let (title, message) = Self.credentialStartupAlert(for: error, installedService: installedService)
-        self.credentialLogger.error("\(title, privacy: .public). \(message, privacy: .public)")
-        if AppLaunchRuntimePlan.current.allowsActivation {
+        let helpURL = (error as? StaleGatewayServiceReplacement.Failure)?.helpURL
+        self.credentialLogger.error("\(title, privacy: .public). \(message, privacy: .private)")
+        if Self.shouldPresentCredentialAlert(for: error, launchPlan: .current) {
             let alert = NSAlert()
             alert.alertStyle = .critical
             alert.messageText = title
             alert.informativeText = message
-            if error is NewerStateSchemaError,
-               let releases = URL(string: "https://github.com/openclaw/openclaw/releases")
-            {
+            let releases = URL(string: "https://github.com/openclaw/openclaw/releases")
+            let opensReleases = error is NewerStateSchemaError || error is InvalidStartupConfigError
+            if let url = helpURL ?? (opensReleases ? releases : nil) {
                 // This path cannot depend on Sparkle or Gateway credentials having started.
-                alert.addButton(withTitle: "Open Downloads")
+                alert.addButton(withTitle: helpURL == nil ? "Open Downloads" : String(localized: "Learn more"))
                 alert.addButton(withTitle: "Quit")
                 AppActivation.shared.presentAlert(alert) { response in
                     if response == .alertFirstButtonReturn {
-                        AppActivation.shared.open(releases)
+                        AppActivation.shared.open(url)
                     }
                 }
             } else {
@@ -447,6 +513,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         } else {
             fputs("\(title). \(message)\n", stderr)
+            if let helpURL { fputs("\(helpURL.absoluteString)\n", stderr) }
         }
         Self.requestTermination()
     }
@@ -580,15 +647,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             operationTimeout: GatewayProcessManager.shared.gatewayOperationShutdownTimeout)
         let credentialStartup = self.credentialStartupTask
         credentialStartup?.cancel()
+        // The maintenance panel suspends credential startup; dismiss it so the await below settles.
+        self.credentialMaintenanceAlerts.dismissAll()
         self.terminationCleanupTask = Task { @MainActor [weak self] in
             // Settle the migration child before releasing credentials; a late
             // startup completion must not reacquire custody during shutdown.
             await credentialStartup?.value
             async let hostedGatewayCleanup: Void = GatewayProcessManager.shared.shutdownAppHostedGateway()
             async let composerDraftSave: Void = WebChatManager.shared.persistComposerDrafts()
+            async let quickChatDraftSave: Void = QuickChatController.shared.model.persistDrafts()
             async let processCleanupResult: Void = Self.cleanUpProcesses()
             async let bridgeCleanupResult: Void = PeekabooBridgeHostCoordinator.shared.shutdown()
-            _ = await (hostedGatewayCleanup, processCleanupResult, bridgeCleanupResult, composerDraftSave)
+            _ = await (
+                hostedGatewayCleanup,
+                processCleanupResult,
+                bridgeCleanupResult,
+                composerDraftSave,
+                quickChatDraftSave)
             self?.finishTerminationCleanup(for: sender)
         }
         self.terminationDeadlineTask = Task { @MainActor [weak self] in

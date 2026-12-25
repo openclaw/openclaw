@@ -80,9 +80,8 @@ async function connectWithFakeTime(
     throw new Error("gateway client defaults server did not get a TCP address");
   }
   server?.once("connection", (socket) => {
-    // Establish the real transport before timers become deterministic.
     vi.useFakeTimers({
-      toFake: ["Date", "clearInterval", "clearTimeout", "setInterval", "setTimeout"],
+      toFake: ["Date", "performance", "clearInterval", "clearTimeout", "setInterval", "setTimeout"],
     });
     socketReady.resolve(socket);
   });
@@ -185,7 +184,6 @@ describe("GatewayClient transport defaults", () => {
     });
     initialSocket.close(1012, "retry");
 
-    // A midpoint draw observes jitter, including its shifted interval at the cap.
     const expectedDelays = [1_100, 2_200, 4_400, 8_800, 17_600, 27_500, 27_500];
     for (const [index, delayMs] of expectedDelays.entries()) {
       await waitForCondition(() => closeEvents.length >= index + 1, `close event ${index + 1}`);
@@ -219,6 +217,26 @@ describe("GatewayClient transport defaults", () => {
     await expect(serverClose).resolves.toEqual({ code: 4000, reason: "tick timeout" });
     await waitForCondition(() => closeEvents.length === 1, "client tick-timeout close callback");
     expect(closeEvents[0]).toEqual({ code: 4000, reason: "tick timeout" });
+  });
+
+  it.each([
+    { scenario: "a backward clock step", shift: -3_600_000, closeAt: 150 },
+    { scenario: "sleep with a paused monotonic clock", shift: 3_600_000, closeAt: 50 },
+    { scenario: "both clocks starting at zero", shift: 0, closeAt: 150 },
+  ])("closes a silent connection after $scenario", async ({ shift, closeAt }) => {
+    const { client, socket } = await connectWithFakeTime({
+      tickIntervalMs: 50,
+      clientOptions: { tickWatchMinIntervalMs: 1 },
+      onConnection: () => vi.setSystemTime(shift === 0 ? 0 : 10_000_000),
+    });
+    const closed = waitForClose(socket);
+    vi.setSystemTime(Date.now() + shift);
+    expect(performance.now()).toBe(0);
+    await vi.advanceTimersByTimeAsync(closeAt - 1);
+    expect(client.connected).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(client.connected).toBe(false);
+    await expect(closed).resolves.toEqual({ code: 4000, reason: "tick timeout" });
   });
 
   it("keeps an unbounded request alive while inbound ticks continue", async () => {

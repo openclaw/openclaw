@@ -2,11 +2,14 @@ import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { bundledDistPluginFile } from "openclaw/plugin-sdk/test-fixtures";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { collectBundledExtensionManifestErrors } from "../scripts/lib/bundled-extension-manifest.ts";
 import { listBundledPluginPackArtifacts } from "../scripts/lib/bundled-plugin-build-entries.mjs";
 import { resolveNpmJsonEntries } from "../scripts/lib/npm-json-output.mts";
-import { createWorkspaceBootstrapSmokeEnv } from "../scripts/lib/workspace-bootstrap-smoke.mts";
+import {
+  createWorkspaceBootstrapSmokeEnv,
+  runInstalledWorkspaceBootstrapSmoke,
+} from "../scripts/lib/workspace-bootstrap-smoke.mts";
 import {
   collectAppcastSparkleVersionErrors,
   collectForbiddenPackContentPaths,
@@ -63,7 +66,6 @@ const isolatedEnv = (home: string) => ({
   AWS_CONFIG_FILE: join(home, ".aws", "config"),
 });
 
-// Prepare the public SDK graph through the test runner before the consumer test deadline.
 await import("openclaw/plugin-sdk/channel-outbound");
 
 it("requires lane-floor appcast builds on and after lane-floor cutover", () => {
@@ -176,6 +178,22 @@ describe("runReleaseCheckCommand", () => {
   });
 });
 
+it("reports the workspace child exit separately from clean-close output and cleanup", () => {
+  const packageRoot = fixture({
+    "openclaw.mjs": 'console.error("clean-close receipt: clean"); process.exitCode = 23;',
+  });
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    expect(() => runInstalledWorkspaceBootstrapSmoke({ packageRoot })).toThrow(
+      /clean-close receipt/,
+    );
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/childMs=\d+ status=23 signal=none/));
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/cleanupMs=\d+/));
+  } finally {
+    log.mockRestore();
+  }
+});
+
 it("runs workspace bootstrap with a sterile env instead of maintainer credentials", () => {
   expect(
     createWorkspaceBootstrapSmokeEnv(
@@ -207,7 +225,6 @@ it.each([
   ).toStrictEqual(errors);
 });
 
-// Windows does not support Unix executable permission bits.
 it.skipIf(process.platform === "win32")("flags non-executable skill shell scripts", () => {
   const script = "skills/openai-whisper-api/scripts/transcribe.sh";
   const root = fixture({ [script]: "#!/usr/bin/env bash\necho test\n" });

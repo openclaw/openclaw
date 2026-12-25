@@ -39,7 +39,6 @@ describe.skipIf(process.platform === "win32")("POSIX anchor preparation", () => 
     withPreparation(async (fixture) => {
       const first = await fixture.firstFact();
       if (first.type === "spawn") {
-        // Prove that the real late import is held before reporting the ordering failure.
         fixture.send({ type: "cancel", signal: "SIGTERM" });
         await fixture.loading();
       }

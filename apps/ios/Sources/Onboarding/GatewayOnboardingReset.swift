@@ -160,6 +160,7 @@ enum GatewayOnboardingReset {
 
     private static func clearOnboardingState(defaults: UserDefaults) {
         OnboardingStateStore.reset(defaults: defaults)
+        ChatEndPullShortcut.resetPreview(defaults: defaults)
 
         defaults.set(false, forKey: "gateway.onboardingComplete")
         defaults.set(false, forKey: "gateway.hasConnectedOnce")

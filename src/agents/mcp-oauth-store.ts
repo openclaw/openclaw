@@ -1,4 +1,3 @@
-// Canonical MCP OAuth session state. Legacy JSON import belongs to doctor only.
 import type { SqliteWorkerCommand } from "../infra/sqlite-worker-contract.js";
 import {
   createSqliteWorkerWriteAdmission,
@@ -47,7 +46,6 @@ function readExisting<Command extends SqliteWorkerCommand<McpOAuthReadOnlyOperat
   );
 }
 
-/** Read canonical state, opening the writable lifecycle when runtime owns it. */
 export async function readMcpOAuthStore(
   storeKey: string,
   context: OpenClawStateWorkerContext = captureOpenClawStateWorkerContext(),
@@ -55,7 +53,6 @@ export async function readMcpOAuthStore(
   return executeOpenClawStateWorker(context, { type: "mcpOAuth.read", input: storeKey });
 }
 
-/** Read status state without creating or repairing the shared database. */
 export async function readMcpOAuthStoreReadOnly(
   storeKey: string,
   context: OpenClawStateWorkerContext = captureOpenClawStateWorkerContext(),
@@ -75,7 +72,6 @@ export async function readMcpOAuthStoreStatuses(
   return result?.value ?? queries.map(() => projectMcpOAuthCredentialsStatus({}));
 }
 
-/** List canonical store keys matching one server/principal prefix without creating state. */
 export async function listMcpOAuthStoreKeysByPrefix(
   prefix: string,
   context: OpenClawStateWorkerContext = captureOpenClawStateWorkerContext(),
@@ -90,7 +86,6 @@ export async function countMcpOAuthStorePrincipals(prefix: string): Promise<numb
   return result?.value ?? 0;
 }
 
-/** Resolve one unexpired callback state without creating state or scanning credential JSON. */
 export async function readMcpOAuthPendingAuthorization(
   state: string,
   context: OpenClawStateWorkerContext = captureOpenClawStateWorkerContext(),
@@ -99,13 +94,11 @@ export async function readMcpOAuthPendingAuthorization(
   return result?.value;
 }
 
-/** Apply a bounded mutation under its original live store lease. */
 export function mutateMcpOAuthStore(
   { storeKey, lease, context }: McpOAuthStoreWriteOptions,
   mutation: McpOAuthMutation,
   authority?: OpenClawStateLeaseWorkerAuthority,
 ): Promise<{ store: McpOAuthStore; applied: boolean }> {
-  // Capture caller-owned values before worker opening can yield.
   const captured = structuredClone(mutation);
   return runMcpOAuthCredentialWrite(
     { storeKey, lease, context },
@@ -118,7 +111,6 @@ export function mutateMcpOAuthStore(
   );
 }
 
-/** Claim one exact unexpired callback state while its store lease is still owned. */
 export function consumeOAuthState(
   { storeKey, lease, context }: McpOAuthStoreWriteOptions,
   state: string,
@@ -136,7 +128,6 @@ export function consumeOAuthState(
   );
 }
 
-/** Replace one store's callback state after OAuth persisted its session. */
 export function writeMcpOAuthPendingAuthorization(
   { storeKey, lease, context }: McpOAuthStoreWriteOptions,
   state: string,
@@ -154,7 +145,6 @@ export function writeMcpOAuthPendingAuthorization(
   );
 }
 
-/** Delete callback correlation for one settled or cleared OAuth store. */
 export function deleteMcpOAuthPendingAuthorization(
   { storeKey, lease, context }: McpOAuthStoreWriteOptions,
   authority?: OpenClawStateLeaseWorkerAuthority,
@@ -171,7 +161,6 @@ export function deleteMcpOAuthPendingAuthorization(
   );
 }
 
-/** Clear one OAuth session while retaining explicit logout provenance. */
 export function clearMcpOAuthStore(
   { storeKey, lease, context }: McpOAuthStoreWriteOptions,
   authority?: OpenClawStateLeaseWorkerAuthority,
@@ -187,7 +176,6 @@ export function clearMcpOAuthStore(
   );
 }
 
-/** The lease owns admission; the credential owner fences and publishes its authorization fact. */
 async function runMcpOAuthCredentialWrite<T>(
   { storeKey, lease, context }: McpOAuthStoreWriteOptions,
   operation: (
@@ -244,7 +232,6 @@ async function runMcpOAuthCredentialWrite<T>(
     );
   } finally {
     try {
-      // Result delivery or caller revocation cannot reopen a still-pending native commit.
       await publicationSettled;
     } finally {
       owner?.release();
@@ -252,7 +239,6 @@ async function runMcpOAuthCredentialWrite<T>(
   }
 }
 
-/** Remove orphan callback rows for a removed server's requester prefix. */
 export function deleteMcpOAuthPendingAuthorizationsByPrefix(
   prefix: string,
   context: OpenClawStateWorkerContext = captureOpenClawStateWorkerContext(),

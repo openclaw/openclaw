@@ -27,7 +27,10 @@ import {
   type DatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
 import type { DeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
-import { withDeferredPluginDoctorMigrations } from "../plugins/doctor-contract-registry.js";
+import {
+  readPluginDoctorContracts,
+  withDeferredPluginDoctorMigrations,
+} from "../plugins/doctor-contract-registry.js";
 import {
   createPluginCache,
   getPluginCache,
@@ -66,13 +69,11 @@ export type ConfigPreflightSnapshotRead = {
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
 };
 
-// Match the five-minute startup migration lease budget, including slow cold starts.
 const STARTUP_STATE_ADMISSION_TIMEOUT_MS = 5 * 60_000;
 let doctorIssuesModule:
   | Promise<typeof import("./doctor/shared/legacy-config-issues.js")>
   | undefined;
 
-/** Own executable inspection caches until a final snapshot transfers to its caller. */
 export function createConfigPreflightSnapshotReader() {
   const caches = new Set<PluginCache>();
   return {
@@ -113,7 +114,6 @@ async function readConfigPreflightSnapshot(
     measure?: ConfigSnapshotReadMeasure;
     observe?: boolean;
     skipPluginValidation: boolean;
-    /** Complete a private update snapshot before Doctor contract modules are inspected. */
     prepareSnapshot?: (snapshot: ConfigFileSnapshot) => Promise<void>;
     preparePluginMigrations?: (
       snapshot: ConfigFileSnapshot,
@@ -122,8 +122,6 @@ async function readConfigPreflightSnapshot(
   },
   cache: PluginCache,
 ): Promise<ConfigPreflightSnapshotRead> {
-  // Explicit management rereads cross a lease or mutation boundary. A resolver's
-  // allowCurrent:false still reuses facts within an existing operation generation.
   return withPluginCache(cache, async () => {
     const sharedOptions = {
       ...(params.isolateEnv ? { isolateEnv: true } : {}),
@@ -150,7 +148,6 @@ async function readConfigPreflightSnapshot(
       async () => {
         if (params.includePluginMetadata && !params.skipPluginValidation) {
           let result = await readConfigFileSnapshotWithPluginMetadata(readOptions);
-          // Optional repair imports keep ordinary config reads outside Doctor's module graph.
           const automaticRepair =
             params.purpose === "startup" &&
             isStartupConfigStateRead() &&
@@ -162,7 +159,7 @@ async function readConfigPreflightSnapshot(
             const [
               { normalizeHeartbeatRepairSource },
               { tryProjectRetiredHeartbeatConfig },
-              { planLegacyConfigForUpdateChannel },
+              { planLegacyConfigWithPluginContracts },
             ] = await Promise.all([
               import("./doctor-automatic-heartbeat-repair.js"),
               import("./doctor-heartbeat-legacy.js"),
@@ -188,7 +185,7 @@ async function readConfigPreflightSnapshot(
               projectedHeartbeat && !isDeepStrictEqual(projectedHeartbeat, heartbeat.sourceConfig)
                 ? {
                     config: projectedHeartbeat,
-                    changes: heartbeat.changes,
+                    changes: [...heartbeat.changes, ...heartbeat.warnings],
                     pendingStateMigration: true as const,
                   }
                 : undefined;
@@ -199,7 +196,17 @@ async function readConfigPreflightSnapshot(
             );
             const includeRepair =
               !repair && !heartbeatMigration && captured.snapshot.includedPaths?.length
-                ? planLegacyConfigForUpdateChannel(captured.snapshot, captured.writeOptions)
+                ? planLegacyConfigWithPluginContracts(
+                    await readPluginDoctorContracts({
+                      config: captured.snapshot.sourceConfig,
+                      env,
+                      surface: "configRepair",
+                      manifestRegistry: result.pluginMetadataSnapshot?.manifestRegistry,
+                      deferredPluginMigrations: deferred,
+                    }),
+                    captured.snapshot,
+                    captured.writeOptions,
+                  )
                 : undefined;
             const projected =
               repair?.snapshot ??
@@ -286,7 +293,6 @@ async function readConfigPreflightSnapshot(
   });
 }
 
-/** Select storage and retain its routed environment for subsequent config and state reads. */
 export async function readConfigSnapshotForEngineSelection(
   env: NodeJS.ProcessEnv = process.env,
   options: Pick<ConfigSnapshotReadOptions, "isolateEnv" | "onSourceEnvApplied"> = {},
@@ -308,13 +314,11 @@ export async function readConfigSnapshotForEngineSelection(
   return snapshot;
 }
 
-/** Spawned helper processes skip CLI boot; select storage before their first config or state read. */
 export async function selectStandaloneProcessDatabaseEngine(): Promise<void> {
   installDatabaseProcessRole("cli-oneshot");
   await readConfigSnapshotForEngineSelection();
 }
 
-/** Admit the same config and state before the lease and again before persistent writes. */
 export async function readAdmittedConfigSnapshot(params: {
   env: NodeJS.ProcessEnv;
   readSnapshot: (
@@ -322,192 +326,196 @@ export async function readAdmittedConfigSnapshot(params: {
   ) => Promise<ConfigPreflightSnapshotRead>;
   validateConfig?: (snapshot: ConfigFileSnapshot) => void | Promise<void>;
   beforeStatePreparation?: (snapshot: ConfigFileSnapshot) => Promise<boolean>;
-  /** Startup alone migrates credentials after read admission releases its snapshot. */
   prepareClientCredentials?: (snapshot: ConfigFileSnapshot) => Promise<void>;
 }): Promise<ConfigPreflightSnapshotRead & { recovery?: PreparedConfigRecovery }> {
   let env = params.env;
+  let stateReader:
+    | ReturnType<
+        typeof import("../state/openclaw-agent-schema-inspection-worker.js").prestartGatewayStateSchemaReader
+      >
+    | undefined;
   const readIdentity = () =>
     measureDoctorConfigPreflightStep("admission.device-identity", async () => {
       const { loadDeviceIdentityIfPresentAsync } =
         await import("../infra/device-identity-async.js");
       await loadDeviceIdentityIfPresentAsync({ env });
     });
-  let admitted = await withLiveStateReads(() =>
-    withArtifactPreservingStateReads(async () => {
-      await measureDoctorConfigPreflightStep("admission.live-owner", () =>
-        refuseStartupMigrationsForLiveGatewayOwner(params.env),
-      );
-      try {
-        let restoreSelectedSourceEnv: (() => void) | undefined;
-        const selected = await measureDoctorConfigPreflightStep("admission.core-config", () =>
-          readConfigSnapshotForEngineSelection(params.env, {
-            onSourceEnvApplied: (restore) => {
-              restoreSelectedSourceEnv = restore;
-            },
-          }),
+  try {
+    let admitted = await withLiveStateReads(() =>
+      withArtifactPreservingStateReads(async () => {
+        await measureDoctorConfigPreflightStep("admission.live-owner", () =>
+          refuseStartupMigrationsForLiveGatewayOwner(params.env),
         );
-        // Retain definitive source failures before storage admission. Provisional
-        // plugin migration issues still need the full snapshot's validation below.
-        if (
-          isConfigReadFailure(selected) ||
-          selected.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")
-        ) {
-          return { snapshot: selected };
-        }
-        // Startup normally reads committed live state. A hot journal keeps one private
-        // source until validated startup can safely recover the canonical database.
-        const selection =
-          getDatabaseEngineSelection() ??
-          (await resolveDatabaseEngineSelection(selected.config, params.env));
-        installDatabaseEngineSelection(selection);
-        // Later config discovery cannot redirect the admitted state preparation.
-        env = cloneEnvWithPlatformSemantics(params.env);
-        const admittedRead = await measureDoctorConfigPreflightStep(
-          "admission.state-snapshot",
-          () =>
-            withOpenClawStateDatabaseReadSnapshot(
-              async () => {
-                const recoveryOptions = {
-                  configPath: selected.path,
-                  observe: false,
-                  env: params.env,
-                };
-                const coreRecovery = await measureDoctorConfigPreflightStep(
-                  "admission.core-recovery",
-                  () =>
-                    createConfigIO({
-                      ...recoveryOptions,
-                      pluginValidation: "core-only",
-                    }).prepareConfigRecovery(selected),
-                );
-                if (coreRecovery) {
-                  // Discard only the final JSON source; accepted redirect and dotenv layers remain.
-                  restoreSelectedSourceEnv?.();
-                }
-                const candidate = coreRecovery?.snapshot ?? selected;
-                if (candidate.valid) {
-                  await params.validateConfig?.(candidate);
-                }
-                let metadataMetrics: Readonly<Record<string, number>> = {};
-                let read = await measureDoctorConfigPreflightStep(
-                  "admission.plugin-config",
-                  async () => {
-                    const result = await withLiveStateReads(
-                      () => params.readSnapshot(coreRecovery ? { isolateEnv: true } : undefined),
-                      { startupConfig: true },
-                    );
-                    metadataMetrics = result.pluginMetadataSnapshot?.metrics ?? {};
-                    return result;
-                  },
-                  undefined,
-                  () => metadataMetrics,
-                );
-                if (isConfigReadFailure(read.snapshot)) {
-                  throw createConfigReadError(read.snapshot);
-                }
-                // A repair projection is not an already-authored recovery candidate.
-                const recovery =
-                  !candidate.valid && read.snapshot.valid
-                    ? null
-                    : await measureDoctorConfigPreflightStep("admission.config-recovery", () =>
-                        createConfigIO(recoveryOptions).prepareConfigRecovery(read.snapshot),
-                      );
-                if (recovery) {
-                  read = {
-                    snapshot: recovery.snapshot,
-                    pluginMetadataSnapshot: recovery.pluginMetadataSnapshot,
+        try {
+          let restoreSelectedSourceEnv: (() => void) | undefined;
+          const selected = await measureDoctorConfigPreflightStep("admission.core-config", () =>
+            readConfigSnapshotForEngineSelection(params.env, {
+              onSourceEnvApplied: (restore) => {
+                restoreSelectedSourceEnv = restore;
+              },
+            }),
+          );
+          if (
+            isConfigReadFailure(selected) ||
+            selected.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")
+          ) {
+            return { snapshot: selected };
+          }
+          const selection =
+            getDatabaseEngineSelection() ??
+            (await resolveDatabaseEngineSelection(selected.config, params.env));
+          installDatabaseEngineSelection(selection);
+          env = cloneEnvWithPlatformSemantics(params.env);
+          if (selected.valid) {
+            const { prestartGatewayStateSchemaReader } =
+              await import("../state/openclaw-agent-schema-inspection-worker.js");
+            stateReader = prestartGatewayStateSchemaReader(env);
+          }
+          const admittedRead = await measureDoctorConfigPreflightStep(
+            "admission.state-snapshot",
+            () =>
+              withOpenClawStateDatabaseReadSnapshot(
+                async () => {
+                  const recoveryOptions = {
+                    configPath: selected.path,
+                    observe: false,
+                    env: params.env,
                   };
-                }
-                if (read.snapshot.valid) {
-                  await params.validateConfig?.(read.snapshot);
-                }
-                if (
-                  params.beforeStatePreparation &&
-                  !(await measureDoctorConfigPreflightStep("admission.config-guard", () =>
-                    withCurrentOpenClawStateReadScope({ env: params.env }, () =>
-                      params.beforeStatePreparation?.(read.snapshot),
-                    ),
-                  ))
-                ) {
-                  throwStartupMigrationGuardRejected();
-                }
-                if (read.snapshot.valid) {
-                  recoverOpenClawStateRollbackJournalForStartup({ env: params.env });
-                }
-                return { ...read, ...(recovery ? { recovery } : {}) };
-              },
-              {
-                env: params.env,
-                admissionTimeoutMs: STARTUP_STATE_ADMISSION_TIMEOUT_MS,
-                allowStartupRollbackRecovery: true,
-              },
-            ),
-        );
-        return {
-          ...admittedRead,
-          databaseEngineSelection: selection,
-        };
+                  const coreRecovery = await measureDoctorConfigPreflightStep(
+                    "admission.core-recovery",
+                    () =>
+                      createConfigIO({
+                        ...recoveryOptions,
+                        pluginValidation: "core-only",
+                      }).prepareConfigRecovery(selected),
+                  );
+                  if (coreRecovery) {
+                    restoreSelectedSourceEnv?.();
+                  }
+                  const candidate = coreRecovery?.snapshot ?? selected;
+                  if (candidate.valid) {
+                    await params.validateConfig?.(candidate);
+                  }
+                  let metadataMetrics: Readonly<Record<string, number>> = {};
+                  let read = await measureDoctorConfigPreflightStep(
+                    "admission.plugin-config",
+                    async () => {
+                      const result = await withLiveStateReads(
+                        () => params.readSnapshot(coreRecovery ? { isolateEnv: true } : undefined),
+                        { startupConfig: true },
+                      );
+                      metadataMetrics = result.pluginMetadataSnapshot?.metrics ?? {};
+                      return result;
+                    },
+                    undefined,
+                    () => metadataMetrics,
+                  );
+                  if (isConfigReadFailure(read.snapshot)) {
+                    throw createConfigReadError(read.snapshot);
+                  }
+                  const recovery =
+                    !candidate.valid && read.snapshot.valid
+                      ? null
+                      : await measureDoctorConfigPreflightStep("admission.config-recovery", () =>
+                          createConfigIO(recoveryOptions).prepareConfigRecovery(read.snapshot),
+                        );
+                  if (recovery) {
+                    read = {
+                      snapshot: recovery.snapshot,
+                      pluginMetadataSnapshot: recovery.pluginMetadataSnapshot,
+                    };
+                  }
+                  if (read.snapshot.valid) {
+                    await params.validateConfig?.(read.snapshot);
+                  }
+                  if (
+                    params.beforeStatePreparation &&
+                    !(await measureDoctorConfigPreflightStep("admission.config-guard", () =>
+                      withCurrentOpenClawStateReadScope({ env: params.env }, () =>
+                        params.beforeStatePreparation?.(read.snapshot),
+                      ),
+                    ))
+                  ) {
+                    throwStartupMigrationGuardRejected();
+                  }
+                  if (read.snapshot.valid) {
+                    recoverOpenClawStateRollbackJournalForStartup({ env: params.env });
+                  }
+                  return { ...read, ...(recovery ? { recovery } : {}) };
+                },
+                {
+                  env: params.env,
+                  admissionTimeoutMs: STARTUP_STATE_ADMISSION_TIMEOUT_MS,
+                  allowStartupRollbackRecovery: true,
+                },
+              ),
+          );
+          return {
+            ...admittedRead,
+            databaseEngineSelection: selection,
+          };
+        } catch (error) {
+          return rethrowStartupConfigFailure(error);
+        }
+      }),
+    );
+    if (admitted.snapshot.valid) {
+      try {
+        await withLiveStateReads(async () => {
+          if (!stateReader) {
+            const { prestartGatewayStateSchemaReader } =
+              await import("../state/openclaw-agent-schema-inspection-worker.js");
+            stateReader = prestartGatewayStateSchemaReader(env);
+          }
+          if (!("recovery" in admitted && admitted.recovery)) {
+            const {
+              getGatewayStartGuardErrors,
+              publishGatewayRunConfigMigration,
+              deferGatewayRunRecoveryCleanup,
+            } = await import("../cli/gateway-cli/pre-bootstrap.js");
+            const { upgradeStateOnGatewayStart } =
+              await import("../state/state-upgrade-startup.js");
+            const upgrade = await measureDoctorConfigPreflightStep("state-upgrade", () =>
+              upgradeStateOnGatewayStart(
+                env,
+                () =>
+                  getGatewayStartGuardErrors({
+                    configExists: admitted.snapshot.exists,
+                    mode: admitted.snapshot.config.gateway?.mode,
+                  }).length === 0,
+                deferGatewayRunRecoveryCleanup,
+              ),
+            );
+            if (upgrade?.status === "upgraded") {
+              admitted = { ...admitted, ...(await params.readSnapshot({ isolateEnv: true })) };
+              if (!admitted.snapshot.valid) {
+                return;
+              }
+              await params.validateConfig?.(admitted.snapshot);
+              publishGatewayRunConfigMigration(admitted.snapshot);
+            }
+            if (env.OPENCLAW_LAUNCHER_IPC === "1" && process.connected && process.send) {
+              process.send({ type: "openclaw.trial", phase: "trial" }, () => {});
+            }
+          }
+          await assertStartupStateReady({
+            cfg: admitted.snapshot.sourceConfig,
+            env,
+            takeStateSchemaReader: stateReader?.take,
+          });
+          await params.prepareClientCredentials?.(admitted.snapshot);
+          await withArtifactPreservingStateReads(readIdentity);
+        });
       } catch (error) {
         return rethrowStartupConfigFailure(error);
       }
-    }),
-  );
-  if (admitted.snapshot.valid) {
-    try {
-      await withLiveStateReads(async () => {
-        const { prestartGatewayStateSchemaReader } =
-          await import("../state/openclaw-agent-schema-inspection-worker.js");
-        await using stateReader = prestartGatewayStateSchemaReader(env);
-        // Recovery has not authored its selected config yet. Migrating the live
-        // clobbered source under the recovered config's guard would mutate the
-        // wrong owners before readiness can refuse. The recovery owner applies
-        // that candidate only after the unchanged readiness checks below admit it.
-        if (!("recovery" in admitted && admitted.recovery)) {
-          // Ordinary config reads must not load Gateway bootstrap or schema maintenance.
-          const { getGatewayStartGuardErrors, publishGatewayRunConfigMigration } =
-            await import("../cli/gateway-cli/pre-bootstrap.js");
-          const { upgradeStateOnGatewayStart } = await import("../state/state-upgrade-startup.js");
-          const upgrade = await measureDoctorConfigPreflightStep("state-upgrade", () =>
-            upgradeStateOnGatewayStart(
-              env,
-              () =>
-                getGatewayStartGuardErrors({
-                  configExists: admitted.snapshot.exists,
-                  mode: admitted.snapshot.config.gateway?.mode,
-                }).length === 0,
-            ),
-          );
-          if (upgrade?.status === "upgraded") {
-            // The migration owner changed the live file after admission read it.
-            // Refresh only on that published fact, never on an ordinary restart.
-            admitted = { ...admitted, ...(await params.readSnapshot({ isolateEnv: true })) };
-            if (!admitted.snapshot.valid) {
-              return;
-            }
-            await params.validateConfig?.(admitted.snapshot);
-            publishGatewayRunConfigMigration(admitted.snapshot);
-          }
-          // Only completed maintenance shortens the launcher's preparation trial.
-          if (env.OPENCLAW_LAUNCHER_IPC === "1" && process.connected && process.send) {
-            process.send({ type: "openclaw.trial", phase: "trial" }, () => {});
-          }
-        }
-        await assertStartupStateReady({
-          cfg: admitted.snapshot.sourceConfig,
-          env,
-          takeStateSchemaReader: stateReader?.take,
-        });
-        await params.prepareClientCredentials?.(admitted.snapshot);
-        await withArtifactPreservingStateReads(readIdentity);
-      });
-    } catch (error) {
-      return rethrowStartupConfigFailure(error);
     }
+    return admitted;
+  } finally {
+    await stateReader?.[Symbol.asyncDispose]();
   }
-  return admitted;
 }
 
-/** Admission runs before lease acquisition: even acquiring a lease commits SQLite writes. */
 async function assertStartupStateReady(params: {
   takeStateSchemaReader?: StartupStateSchemaReader;
   cfg: OpenClawConfig;
@@ -561,7 +569,6 @@ async function assertStartupStateReady(params: {
   await measureDoctorConfigPreflightStep(
     "admission.session-readiness",
     async () => {
-      // Clean profiles do not need the legacy source inspector and its schema graph.
       if (!targets.some(({ storePath }) => isExistingLegacySessionStore(storePath))) {
         return;
       }

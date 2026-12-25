@@ -2,7 +2,7 @@
 import { createSignal } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
-import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { makeCapabilities, makeMenu } from "./chat-composer-menu.test-support.ts";
 import { ChatComposerPlusMenu } from "./chat-composer-plus-menu.tsx";
 
@@ -34,7 +34,13 @@ it("keeps root actions available after a capability chunk fails and retries the 
   const rootToggle = () =>
     view.getByRole("menuitemcheckbox", { name: "Root toggle", hidden: true });
   const openSkills = () => view.getByRole("menuitem", { name: "Skills", hidden: true }).click();
+  const settleLazyMenu = async () => {
+    // Start the lazy import before waiting for it, then assert the rendered controls.
+    flush();
+    await vi.dynamicImportSettled();
+  };
   trigger.click();
+  await settleLazyMenu();
   await waitForSolid(() => expect(rootToggle()).toBeTruthy());
   openSkills();
   await waitForSolid(() => expect(view.getByRole("alert")).toBeTruthy());
@@ -46,6 +52,7 @@ it("keeps root actions available after a capability chunk fails and retries the 
     );
   await waitForSolid(() => expect(panel.matches(":popover-open")).toBe(false));
   trigger.click();
+  await settleLazyMenu();
   await waitForSolid(() => expect(rootToggle()).toBeTruthy());
   rootToggle().click();
   expect(onChange).toHaveBeenCalledExactlyOnceWith(true);
@@ -53,6 +60,7 @@ it("keeps root actions available after a capability chunk fails and retries the 
   await waitForSolid(() => expect(view.getByRole("alert")).toBeTruthy());
   vi.doUnmock("./chat-composer-plus-menu-subview.tsx");
   view.getByRole("button", { name: "Retry" }).click();
+  await settleLazyMenu();
   await waitForSolid(() =>
     expect(view.getByRole("menuitem", { name: "Manage skills", hidden: true })).toBeTruthy(),
   );

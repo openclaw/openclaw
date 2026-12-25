@@ -57,7 +57,6 @@ async function openSkill(page: Page, missing: string[], install = false) {
   const inventoryReads = (await gateway.getRequests("skills.status")).length;
   await opener.focus();
   await page.keyboard.press("Enter");
-  // A skill opens as its own page at its own address.
   await page.waitForURL(/\/settings\/skills\/coding-agent(?:\?|$)/u);
   const dialog = page.locator(".skill-page", { hasText: "Coding Agent" });
   await expect.poll(() => dialog.count()).toBe(1);
@@ -91,7 +90,6 @@ suite.define(() => {
         expect(await dialog.locator(".skill-requirement .settings-status--warn").count()).toBe(0);
         expect(await installer.count()).toBe(0);
         expect(await gateway.getRequests("skills.install")).toHaveLength(0);
-        // Keyboard entry identifies the skill, with the Back link immediately before the heading.
         const heading = dialog.getByRole("heading", { name: "Coding Agent", exact: true });
         await expect
           .poll(() => heading.evaluate((node) => node.matches(":focus-visible")))
@@ -117,7 +115,6 @@ suite.define(() => {
 
         await opener.press("Enter");
         await dialog.waitFor();
-        // Reload stays on the page; Back returns to the list it came from.
         await page.reload();
         await expect.poll(() => heading.evaluate((node) => node.matches(":focus"))).toBe(true);
         await page.goBack();

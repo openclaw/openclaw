@@ -13,7 +13,6 @@ import {
   isPrivateNodeInvokeCommand,
   NODE_SYSTEM_NOTIFY_COMMAND,
   NODE_SYSTEM_RUN_COMMANDS,
-  NODE_WORKER_PRIVATE_COMMANDS,
 } from "../infra/node-commands.js";
 import {
   isReservedCommandName,
@@ -191,7 +190,6 @@ export function createOperationRegistrars(state: PluginRegistryState) {
     ...NODE_SYSTEM_RUN_COMMANDS,
     ...NODE_EXEC_APPROVALS_COMMANDS,
     NODE_SYSTEM_NOTIFY_COMMAND,
-    ...NODE_WORKER_PRIVATE_COMMANDS,
   ]);
 
   const registerNodeHostCommand = (
@@ -203,11 +201,12 @@ export function createOperationRegistrars(state: PluginRegistryState) {
       reportRegistrationError(record, "node host command registration missing command");
       return;
     }
-    // Native nodes already own system.notify. A bundled node-host plugin may
-    // supply it on platforms without a native app, while external plugins stay blocked.
     const bundledSystemNotify =
       record.origin === "bundled" && command === NODE_SYSTEM_NOTIFY_COMMAND;
-    if (reservedNodeHostCommands.has(command) && !bundledSystemNotify) {
+    if (
+      isPrivateNodeInvokeCommand(command) ||
+      (reservedNodeHostCommands.has(command) && !bundledSystemNotify)
+    ) {
       reportRegistrationError(record, `node host command reserved by core: ${command}`);
       return;
     }
@@ -332,8 +331,6 @@ export function createOperationRegistrars(state: PluginRegistryState) {
       version: 1,
       preparedCapacity: bound.preparedCapacity,
       resolveConnectionIdentity: bound.resolveConnectionIdentity,
-      // Callback arguments are plugin values too; bind their retained callables
-      // before the native credential owner can keep them past this invocation.
       withIdentity: (context, run) =>
         bound.withIdentity(context, (scope) => run(instance.wrap(scope))),
     };
@@ -363,7 +360,6 @@ export function createOperationRegistrars(state: PluginRegistryState) {
       if (id && !existing) {
         return id;
       }
-      // Snapshot and activating loads can both register the same owner; keep the first.
       if (existing?.pluginId !== record.id) {
         reportRegistrationError(
           record,
@@ -373,7 +369,6 @@ export function createOperationRegistrars(state: PluginRegistryState) {
         );
       }
     } catch {
-      // Plugin accessors can throw sensitive values; report only the boundary failure.
       reportRegistrationError(record, `${kind} registration id cannot be normalized`);
     }
     return undefined;
@@ -411,7 +406,6 @@ export function createOperationRegistrars(state: PluginRegistryState) {
     record.gatewayDiscoveryServiceIds.push(id);
     registry.gatewayDiscoveryServices.push({
       ...createRegistration(record, { id, service }),
-      // The advertiser can be native data; its registration still owns execution and cleanup.
       instance: getPluginInstance(record),
     });
   };
@@ -491,7 +485,6 @@ export function createOperationRegistrars(state: PluginRegistryState) {
       reportRegistrationError(record, "learn contribution missing toolNames or buildGuidance");
       return;
     }
-    // Memory lessons go to the selected provider only, like its recall grant.
     if (
       contribution.medium === "memory" &&
       !(hasKind(record.kind, "memory") && record.memorySlotSelected === true)
@@ -502,9 +495,6 @@ export function createOperationRegistrars(state: PluginRegistryState) {
       );
       return;
     }
-    // The dispatcher calls these callbacks after registration and runs plugin code (skill
-    // writes, state reads), so each one enters the registering instance's call scope. Bind each
-    // callable: values read back out of a wrapped array (e.g. by `find`) are the raw originals.
     const instance = getPluginInstance(record);
     const bind = <T>(callback: T): T => (instance ? instance.wrap(callback) : callback);
     registry.learnContributions.push({

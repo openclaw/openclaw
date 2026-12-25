@@ -1,6 +1,7 @@
 import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ExitError } from "../runtime.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { runCommandWithRuntime } from "./cli-utils.js";
 import { registerDnsCli } from "./dns-cli.js";
 import {
@@ -17,10 +18,7 @@ import { parseDurationMs } from "./parse-duration.js";
 import { shouldSkipStartupEnvironmentRespawnForArgv } from "./respawn-policy.js";
 import { waitForever } from "./wait.js";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 const rejectWith = (error: Error) => () => Promise.reject(error);
 
 it("waitForever keeps the event loop alive with a ref'd interval and pending promise", () => {
@@ -29,7 +27,6 @@ it("waitForever keeps the event loop alive with a ref'd interval and pending pro
   const setIntervalSpy = vi.spyOn(global, "setInterval").mockReturnValue(interval);
   const promise = waitForever();
   expect(setIntervalSpy.mock.calls).toEqual([[expect.any(Function), 1_000_000]]);
-  // An unref'd interval exited with code 13 (unsettled top-level await).
   expect(unref).not.toHaveBeenCalled();
   expect(promise).toBeInstanceOf(Promise);
 });

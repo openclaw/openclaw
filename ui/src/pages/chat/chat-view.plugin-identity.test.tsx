@@ -1,11 +1,13 @@
 /* @vitest-environment jsdom */
 
 import type { BoardGetParams } from "@openclaw/gateway-protocol";
+import { createSignal } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type {
   ControlUiSurface,
   ControlUiViewContext,
 } from "../../../../src/plugin-sdk/control-ui.js";
+import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import { createChatSubmissions } from "../../app/chat-submissions.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
@@ -29,6 +31,8 @@ afterEach(() => resetComposerFixture());
 it("passes the pane's raw global owner to transcript and tool replacements", async () => {
   const lifetime = new AbortController();
   const host = createInertViewHost(lifetime.signal);
+  const summary = "Refresh to recover this reply.";
+  const [messages, setMessages] = createSignal<unknown[]>([]);
   const replacements = (["transcript", "tool-result"] as const).map((surface) => ({
     key: `identity/${surface}`,
     pluginId: "identity",
@@ -38,13 +42,27 @@ it("passes the pane's raw global owner to transcript and tool replacements", asy
       id: surface,
       label: surface,
       surface,
-      mount(container: HTMLElement, view: ControlUiViewContext<BoardGetParams>) {
+      mount(
+        container: HTMLElement,
+        view: ControlUiViewContext<BoardGetParams & { messages?: unknown[] }>,
+      ) {
         container.dataset.nativeOwner = surface;
         container.textContent = `${view.props.agentId}/${view.props.sessionKey}`;
+        return {
+          update(next: typeof view) {
+            const receipt = next.props.messages
+              ?.map((message) => readRunFailureNotice(message))
+              .find(Boolean);
+            if (receipt) {
+              container.textContent = receipt.summary;
+            }
+          },
+        };
       },
     },
   }));
   const reportError = vi.fn();
+  const onRefresh = vi.fn();
   const context = {
     gateway: createApplicationGateway().gateway,
     chatSubmissions: createChatSubmissions(),
@@ -63,15 +81,24 @@ it("passes the pane's raw global owner to transcript and tool replacements", asy
     currentAgentId: "writer",
     showToolCalls: false,
     assistantName: "OpenClaw",
+    runError: { kind: "stop", runId: "fixture-run", summary },
+    onRefresh,
   });
-  // ChatView still contains registered bridges that request their application through the DOM.
   const container = document.body.appendChild(createApplicationContextProvider(context));
   const view = mountSolid(
     () => {
       const questions = createComposerQuestions(props.paneId, () => props);
       return (
         <>
-          <ChatView props={props} questions={questions} />
+          <ChatView
+            props={{
+              ...props,
+              get messages() {
+                return messages();
+              },
+            }}
+            questions={questions}
+          />
           <GroupedMessage
             preparation={prepareChatMessageRender({
               role: "toolResult",
@@ -105,5 +132,15 @@ it("passes the pane's raw global owner to transcript and tool replacements", asy
   expect(
     Object.fromEntries(owners().map((el) => [el.dataset.nativeOwner, el.textContent])),
   ).toEqual({ transcript: "writer/global", "tool-result": "writer/global" });
+  await vi.waitFor(() => {
+    expect(view.getAllByText(summary, { exact: true })).toHaveLength(1);
+  });
+  (await view.findByRole("button", { name: "Refresh" })).click();
+  expect(onRefresh).toHaveBeenCalledOnce();
+  setMessages([{ role: "custom", openclawRunError: { runId: "fixture-run", summary } }]);
+  await vi.waitFor(() => {
+    expect(view.getAllByText(summary, { exact: true })).toHaveLength(1);
+    expect(view.queryByRole("button", { name: "Refresh" })).toBeNull();
+  });
   expect(reportError).not.toHaveBeenCalled();
 });

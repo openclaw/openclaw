@@ -1,6 +1,3 @@
-// Server chat agent-event tests protect event fanout, visibility,
-// session lifecycle persistence, and subscriber registry behavior.
-
 import { expectDefined } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { Value } from "typebox/value";
@@ -37,6 +34,7 @@ import {
   releaseAgentRunContext,
 } from "../infra/agent-run-registry.js";
 import { subscribePluginSessionsChanged } from "../plugins/services.test-support.js";
+import { internalTurnRunProjection } from "../sessions/input-provenance.js";
 import { GatewayClientRegistry } from "./server/client-registry.js";
 
 const persistGatewaySessionLifecycleEventMock = vi.fn();
@@ -71,6 +69,10 @@ vi.mock("./session-utils-store-worker.js", () => ({
 
 import { waitForFast } from "../../test/helpers/vitest-wait.js";
 import { getRuntimeConfig } from "../config/io.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { makeClient, registerNodeSession } from "./node-registry.test-helpers.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
 import { createGatewayBroadcaster } from "./server-broadcast.js";
@@ -168,7 +170,6 @@ describe("agent event handler", () => {
     });
     await h.emitMany("run-widgets", [
       ["tool", { phase: "result", name: "show_widget", result: widgetResult("alpha") }],
-      // Claude CLI reports the raw MCP content-block array.
       ["tool", { phase: "result", name: "show_widget", result: widgetResult("beta").content }],
       ["tool", { phase: "result", name: "show_widget", result: widgetResult("alpha") }],
       ["assistant", { text: "" }],
@@ -581,7 +582,6 @@ describe("agent event handler", () => {
       await emitStep(0);
       now += 1;
       await emitStep(1);
-      // Advance wall time without servicing timers, as when ingress occupies the event loop.
       now += 100;
       await emitStep(2);
       for (const run of runs) {
@@ -596,7 +596,6 @@ describe("agent event handler", () => {
         );
       }
 
-      // A fresh post-idle batch must also wait for a wake, even with no previous tail queued.
       now += 200;
       await emitStep(3);
       now += 100;
@@ -1018,6 +1017,60 @@ describe("agent event handler", () => {
     h.nowSpy?.mockRestore();
   });
 
+  it("keeps chat frames identical for native appends, item switches, and corrections", async () => {
+    const rows = [
+      { itemId: "one", text: "Start\n", delta: "Start\n" },
+      { itemId: "one", text: "Start\nMore", delta: "More", base: "Start\n" },
+      { itemId: "two", text: "\nSecond \uD83D", delta: "\nSecond \uD83D" },
+      { itemId: "two", text: "\nSecond 🚀", delta: "\uDE80", base: "\nSecond \uD83D" },
+      {
+        itemId: "two",
+        text: "\nSecond 🚀\nMEDIA:./plot.png\n",
+        delta: "\nMEDIA:./plot.png\n",
+        base: "\nSecond 🚀",
+        managedMediaUrls: ["./plot.png"],
+      },
+      { itemId: "one", text: "Start\nMore again", delta: " again", base: "Start\nMore" },
+      { itemId: "draft", text: "Draft.", replace: true, replaceable: true },
+      { itemId: "draft", text: "Draft. More", delta: " More", base: "Draft." },
+      { itemId: "draft", text: "Final.", replace: true },
+    ];
+    async function replay(useAppendBase: boolean) {
+      resetAgentEventsForTest({ preserveListeners: true });
+      const runId = "run-native-append-parity";
+      const h = createHarness({ now: 20_000 });
+      h.register(runId, "session-native-append-parity", runId);
+      const unsubscribe = subscribeAgentEvents(h.handler);
+      try {
+        for (const [index, { base, ...data }] of rows.entries()) {
+          h.nowSpy?.mockReturnValue(20_000 + index * 100);
+          emitRuntimeAgentEvent({
+            runId,
+            stream: "assistant",
+            data,
+            assistantAppendBase: useAppendBase ? base : undefined,
+          });
+          h.chatRunState.flushPendingText(runId);
+        }
+        emitRuntimeAgentEvent({ runId, stream: "lifecycle", data: { phase: "end" } });
+        await unsubscribe.drain();
+        expect(h.chat().at(-1)?.[1]).toMatchObject({
+          state: "final",
+          message: { content: [{ text: "Final." }] },
+        });
+        expect(h.deltas()).toContain("More");
+        expect(JSON.stringify(h.agent())).not.toContain("assistantAppendBase");
+        return JSON.stringify(h.chat());
+      } finally {
+        await unsubscribe();
+        await h.handler.dispose();
+        h.chatRunState.clear();
+        h.nowSpy?.mockRestore();
+      }
+    }
+    expect(await replay(true)).toBe(await replay(false));
+  });
+
   it("flushes buffered chat delta before tool start events", async () => {
     let now = 12_000;
     const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -1034,7 +1087,6 @@ describe("agent event handler", () => {
 
     await h.emit("run-tool-flush", "assistant", { text: "Before tool" });
 
-    // Keep the second update inside the live-text pacing window.
     now = 12_050;
     await h.emit("run-tool-flush", "assistant", { text: "Before tool expanded" }, { seq: 2 });
 
@@ -1158,11 +1210,11 @@ describe("agent event handler", () => {
       { ts: 1_234 },
     );
     expect(
-      h.broadcastToConnIds.mock.calls.map(([event, payload, recipients]) => [
+      h.broadcastToConnIds.mock.calls.map(([event, payload, recipients, options]) => [
         event,
         payload.runId,
         payload.agentId,
-        recipients,
+        new Set([...recipients].filter((id) => !options?.excludeConnIds?.has(id))),
       ]),
     ).toEqual([
       ["agent", "client-tool", "work", new Set(["conn-overlap", "conn-run-only"])],
@@ -1176,7 +1228,6 @@ describe("agent event handler", () => {
       stream: "tool",
       data: { phase: "start", args: { command: "echo hi" } },
     });
-    // Roster publications own metadata; live tool mirrors carry only tool activity.
     expect(mirror).not.toHaveProperty("session");
     expect(mirror).not.toHaveProperty("label");
     expect(mirror).not.toHaveProperty("lastAssistantMessage");
@@ -1231,7 +1282,6 @@ describe("agent event handler", () => {
               : result.details,
         });
       }
-      // Internal consumers and transcript publication retain the original envelope.
       expect(result.details.result).toBe(rawResult);
       expect(result.details.tool.id).toBe("mcp_report");
     },
@@ -1438,6 +1488,71 @@ describe("agent event handler", () => {
       } finally {
         persistence.resolve();
         await h.handler.dispose();
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "keeps a failure terminal behind transcript publication after persistence settles (owned=%s)",
+    async (owned) => {
+      const runId = "run-held-transcript-failure";
+      const sessionKey = "session-held-transcript-failure";
+      const lifecycleGeneration = getAgentEventLifecycleGeneration();
+      const claimId = owned ? claimOwnedRun(runId, { sessionKey, lifecycleGeneration }) : undefined;
+      const persistence = createDeferred();
+      const publication = createDeferred<boolean>();
+      persistGatewaySessionLifecycleEventMock.mockReturnValueOnce(persistence.promise);
+      const h = createHarness({ resolveSessionKeyForRun: () => sessionKey });
+      h.clearAgentRunContext.mockImplementation(clearRegisteredAgentRunContext);
+      h.register(runId, sessionKey, runId, { chatSend: true, senderConnId: "sender" });
+      h.handler.retireTranscript(
+        {
+          sessionKey,
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Saved partial reply" }],
+            __openclaw: { runId, idempotencyKey: "saved-partial" },
+            idempotencyKey: "saved-partial",
+          },
+        },
+        publication.promise,
+      );
+      const event = {
+        runId,
+        sessionKey,
+        lifecycleGeneration,
+        ...(claimId ? { contextClaimId: claimId } : {}),
+        seq: 1,
+        ts: Date.now(),
+        stream: "lifecycle" as const,
+        data: { phase: "error", error: "Synthetic settled failure", executionSettled: true },
+      };
+      try {
+        await h.handler(event);
+        persistence.resolve();
+        await waitForFast(() => expect(h.clearAgentRunContext).toHaveBeenCalled());
+        expect(h.chat()).toEqual([]);
+        expect(h.targetedChat()).toEqual([]);
+        expect(h.targetedAgent()).toHaveLength(owned ? 0 : 1);
+        if (!owned) {
+          expect(h.targetedAgent()[0]?.[1]).toMatchObject({
+            stream: "notice",
+            data: { phase: "chat_error", message: "Synthetic settled failure" },
+          });
+        }
+        publication.resolve(true);
+        await h.handler.dispose();
+        await waitForFast(() => expect(h.chat()).toHaveLength(1));
+        expect(h.chat()[0]?.[1]).toMatchObject({ runId, state: "error" });
+        expect(h.chat()[0]?.[2]).not.toHaveProperty("excludeConnIds");
+        expect(h.targetedChat()).toEqual([]);
+      } finally {
+        persistence.resolve();
+        publication.resolve(true);
+        await h.handler.dispose();
+        if (claimId) {
+          releaseAgentRunContext(runId, claimId);
+        }
       }
     },
   );
@@ -1791,9 +1906,14 @@ describe("agent event handler", () => {
     expect(h.agentRunSeq.has("run-terminal-late-lifecycle")).toBe(false);
   });
 
-  it.each(["command", "reply"] as const)(
-    "projects subscribed provider errors through %s ownership",
-    async (owner) => {
+  it.each(
+    (["command", "reply"] as const).flatMap((owner) =>
+      [true, false].map((direct) => ({ owner, direct })),
+    ),
+  )(
+    "projects subscribed provider errors through $owner ownership with direct=$direct",
+    async ({ owner, direct }) => {
+      setRuntimeConfigSnapshot({ messages: { providerErrorDetails: { direct } } });
       const runId = "run-provider-error";
       const h = createHarness();
       const chatTerminals = () =>
@@ -1872,7 +1992,7 @@ describe("agent event handler", () => {
           providerRuntimeFailureKind: "timeout",
           providerErrorType: "server_error",
           httpStatus: 502,
-          providerErrorMessagePreview: "Upstream unavailable x-api-key: ***",
+          ...(direct ? { providerErrorMessagePreview: "Upstream unavailable x-api-key: ***" } : {}),
         });
         const callbackTerminal = onAgentEvent.mock.calls.find(
           ([event]) => event.stream === "lifecycle" && event.data.error,
@@ -1881,14 +2001,16 @@ describe("agent event handler", () => {
           provider: "openai",
           model: "gpt-5.6-luna",
           httpStatus: 502,
-          providerErrorMessagePreview: wire.errorDetail.providerErrorMessagePreview,
+          providerErrorMessagePreview: "Upstream unavailable x-api-key: ***",
         });
-        expect(runtimeTerminal.data.errorObservation).toEqual(
-          callbackTerminal.data.errorObservation,
-        );
+        expect(runtimeTerminal.data.errorObservation).toEqual(wire.errorDetail);
+        if (!direct) {
+          expect(JSON.stringify([wire, runtimeTerminal])).not.toContain("Upstream unavailable");
+        }
         expect(serialized).not.toContain("synthetic-provider-credential");
         expect(JSON.stringify(callbackTerminal.data.errorObservation)).not.toContain("rawError");
       } finally {
+        clearRuntimeConfigSnapshot();
         subscription.unsubscribe();
         await unlisten();
         await h.handler.dispose();
@@ -1934,6 +2056,66 @@ describe("agent event handler", () => {
     } finally {
       await h.handler.dispose();
     }
+  });
+
+  it.each([
+    { stopReason: "aborted", delegated: false },
+    { stopReason: "timeout", delegated: true },
+  ])(
+    "keeps one chat terminal owner for an unlinked $stopReason event",
+    async ({ stopReason, delegated }) => {
+      const runId = "unlinked-terminal";
+      const sessionKey = "agent:main:unlinked-terminal";
+      const delegateChatError = vi.fn(() => true);
+      const h = createHarness({ delegateChatError, resolveSessionKeyForRun: () => sessionKey });
+      onTestFinished(() => h.handler.dispose());
+      registerAgentRunContext(runId, { sessionKey });
+      await h.emit(runId, "lifecycle", {
+        phase: "error",
+        aborted: true,
+        stopReason,
+        executionSettled: true,
+      });
+      expect(h.chat().map(([, payload]) => payload.state)).toEqual(delegated ? [] : ["aborted"]);
+      expect(delegateChatError).toHaveBeenCalledTimes(delegated ? 1 : 0);
+    },
+  );
+
+  it("publishes the settled rewrite without the original error preview", async () => {
+    const runId = "plugin-rewrite";
+    const sessionKey = "agent:main:rewrite";
+    const notice = createDeferred<string>();
+    const h = createHarness({
+      lifecycleErrorRetryGraceMs: 0,
+      delegateChatError: () => notice.promise,
+    });
+    onTestFinished(() => h.handler.dispose());
+    h.register(runId, sessionKey, runId);
+    await h.emit(runId, "lifecycle", {
+      phase: "error",
+      error: "Fixture private error",
+      errorObservation: {
+        provider: "openai",
+        failoverReason: "server_error",
+        providerErrorMessagePreview: "Fixture private error",
+      },
+    });
+    const errors = () => h.chat().filter(([, payload]) => payload.state === "error");
+    expect(errors()).toHaveLength(0);
+    const title = "Please try this request again later.";
+    notice.resolve(title);
+    await expect.poll(errors).toEqual([
+      expect.arrayContaining([
+        "chat",
+        expect.objectContaining({
+          runId,
+          state: "error",
+          errorMessage: title,
+          errorDetail: { provider: "openai", failoverReason: "server_error" },
+        }),
+      ]),
+    ]);
+    expect(JSON.stringify(errors())).not.toContain("Fixture private error");
   });
 
   it.each([false, true])(
@@ -2027,6 +2209,7 @@ describe("agent event handler", () => {
     const pairing = createDeferred();
     let delayed = false;
     const runtime = createGatewayNodeSessionRuntime({
+      captureNodeSessionRead: () => () => true,
       broadcast: vi.fn(),
       resolveCurrentPairingState: async () => {
         if (delayed) {
@@ -2220,7 +2403,7 @@ describe("agent event handler", () => {
             sessionKey: "agent:work:shared",
           }),
           new Set(["conn-session"]),
-          { dropIfSlow: true, sessionEventSubscriptionKeys: ["agent:work:shared"] },
+          { dropIfSlow: false, sessionEventSubscriptionKeys: ["agent:work:shared"] },
         );
       });
     },
@@ -2361,7 +2544,6 @@ describe("agent event handler", () => {
         expect(call[2]).toEqual(new Set(["conn-selected"]));
       }
       const completedCalls = h.broadcastToConnIds.mock.calls.length;
-      // Terminal plugin hooks clear their safety deadline after their promises settle.
       await vi.advanceTimersByTimeAsync(1_000);
       expect(h.broadcastToConnIds).toHaveBeenCalledTimes(completedCalls);
       expect(vi.getTimerCount()).toBe(0);
@@ -2443,6 +2625,38 @@ describe("agent event handler", () => {
       }
     },
   );
+
+  it("shows only the permission notice from an internal plugin turn in chat", async () => {
+    const h = createHarness();
+    const sessionKey = "agent:main:shipping";
+    const runId = "plugin-check";
+    registerAgentRunContext(runId, {
+      sessionKey,
+      ...internalTurnRunProjection({
+        kind: "internal_system",
+        sourceTool: "plugin",
+        internalPluginId: "fixture",
+      }),
+    });
+    h.sessionMessageSubscribers.subscribe("conn-selected", sessionKey);
+    const permissionMissing = {
+      nodeId: "paired-node",
+      command: "screen.capture",
+      capabilities: ["screenRecording"],
+      state: "denied",
+    };
+    await h.emitMany(runId, [
+      ["notice", { phase: "warning", message: "Background check" }],
+      ["notice", { phase: "warning", kind: "permission_missing", permissionMissing }],
+      ["assistant", { text: "Checked." }],
+    ]);
+    await h.handler.dispose();
+    expect(h.agent().map(([, event]) => event)).toMatchObject([
+      { sessionKey, stream: "notice", data: { permissionMissing } },
+    ]);
+    expect(h.chat()).toHaveLength(0);
+    expect(h.broadcastToConnIds).not.toHaveBeenCalled();
+  });
 
   it("does not project maintenance child events onto its selected parent session", async () => {
     const runId = "run-maintenance-child";

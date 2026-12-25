@@ -1,4 +1,3 @@
-/** Shared Vitest mocks for get-reply tests that need agent/session/runtime isolation. */
 import { vi } from "vitest";
 import { createMockTypingController } from "./reply.test-helpers.js";
 import type { StageSandboxMediaResult } from "./stage-sandbox-media.js";
@@ -33,10 +32,6 @@ vi.mock("../../agents/workspace.js", () => ({
   ensureAgentWorkspace: vi.fn(async (params?: { dir?: string }) => ({
     dir: params?.dir ?? "/tmp/workspace",
   })),
-}));
-
-vi.mock("../../channels/model-overrides.js", () => ({
-  resolveChannelModelOverride: vi.fn(() => undefined),
 }));
 
 vi.mock("../../config/config.js", () => ({

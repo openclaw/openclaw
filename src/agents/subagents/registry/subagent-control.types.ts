@@ -1,18 +1,21 @@
+import type { LimitFunction } from "p-limit";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { SessionControllerInput } from "../../../sessions/session-controller.contracts.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { captureSubagentCommands } from "./subagent-control-commands.js";
 import type { SubagentKillSession } from "./subagent-control-session.js";
+import type { SubagentRetirementBatch } from "./subagent-registry-persistence.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 export type KillScope = {
+  limitClaim: LimitFunction;
+  limitSettlement: LimitFunction;
   cancellationControl: SubagentCancellationControl;
   refresh: () => Promise<number>;
   sealRootSelection: () => void;
   stateContext: OpenClawStateWorkerContext;
 };
 
-/** Exact source/target references retained across a kill's admission cleanup. */
 export type SubagentKillInputSnapshot = {
   input: SessionControllerInput;
   source: SessionControllerInput["source"];
@@ -48,6 +51,7 @@ export type SubagentAdminKillResult =
   | {
       found: true;
       killed: boolean;
+      continuationRetired?: true;
       runId: string;
       sessionKey: string;
       cascadeKilled: number;
@@ -64,15 +68,14 @@ export type SubagentAdminKillParams = {
   expectedTaskRunId?: string;
   expectedGeneration?: number;
   expectedOwnerKey?: string;
+  suppressTaskDelivery?: boolean;
   onResult?: (result: SubagentAdminKillResult) => undefined;
 };
 
-/** Outcome of one exact-run kill mutation, including cleanup and supersession results. */
 export type SubagentRunKillResult = {
   killed: boolean;
   continuationRetired?: true;
   cleanupPending?: true;
-  /** No controller turn or input was present; only registry state settled. */
   reason?: "no_controller_record";
   superseded?: boolean;
   declined?: true;
@@ -81,12 +84,12 @@ export type SubagentRunKillResult = {
   completedCleanupError?: string;
 };
 
-export type SubagentRunKillParams = {
+export type SubagentRunKillParams = Pick<KillScope, "limitClaim" | "limitSettlement"> & {
+  retirementBatch?: SubagentRetirementBatch;
   entry: SubagentRunRecord;
   session: SubagentKillSession;
   stateContext: OpenClawStateWorkerContext;
   cancellationControl: SubagentCancellationControl;
-  /** A requester-wide Stop or reset, or a cascade below a cancelled root: nothing is owed. */
   suppressTaskDelivery?: boolean;
   onCancelled?: (entry: SubagentRunRecord) => void;
   exactRunSelection?: boolean;

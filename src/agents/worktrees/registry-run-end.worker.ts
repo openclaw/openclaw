@@ -6,6 +6,7 @@ import {
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
+import { retryBusyWorkerBegin } from "../../infra/sqlite-worker-admission-retry.js";
 import { requestSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
@@ -184,7 +185,6 @@ export function updateRegistryWorktreeInDatabase(
     .where((eb) =>
       eb.or(changedColumns.map((column) => eb(column, "is distinct from", values[column]!))),
     );
-  // Retained/failed outcomes belong only to the observed live lifecycle.
   if (input.onlyIfLive) {
     update = update.where("removed_at", "is", null);
   }
@@ -368,7 +368,6 @@ export function assertWorktreeRegistryPredicates(
   }
 }
 
-/** Git equality cannot release provisioned bytes or a live lifecycle's recovery custody. */
 function assertSnapshotRetirementInDatabase(
   db: EngineConnection,
   observed: ManagedWorktreeRecord,
@@ -445,39 +444,43 @@ export function worktreeRunEndMutation<Input>(
     input: Input,
     leases?: readonly OpenClawStateLeaseIdentity[],
   ) => void,
+  options?: { retryBusyBegin: true },
 ) {
   return (input: WorktreeRunEndInput<Input>, context: WorkerOperationContext) => {
     const database = context.open();
-    return runOpenClawStateWriteTransaction(
-      ({ db }) => {
-        const admit = (stage: "transaction" | "commit") => {
-          for (const evidence of input.workspaceEvidence ?? []) {
-            assertWorkspaceFilesystemEvidence(evidence);
-          }
-          if (input.stateOwnerPath) {
-            assertSandboxStateOwnerPathCurrent(input.stateOwnerPath);
-          }
-          if (input.leases) {
-            assertOpenClawStateLeasesWorkerOwnedInTransaction(db, input.leases, stage);
-          } else {
-            requestSqliteWorkerOperationAdmission({ stage, facts: undefined });
-          }
-        };
-        admit("transaction");
-        assertWorktreeRegistryPredicates(db, input.predicates);
-        return withWorktreeRegistryWorkerReceipt(
-          db,
-          () => {
-            mutate(db, input.value, input.leases);
-            admit("commit");
-            return input.workspaceEvidence;
-          },
-          input.receipt,
-        );
-      },
-      { ...context.stateOptions(), database },
-      { operationLabel },
-    );
+    const write = ({ db }: typeof database) => {
+      const admit = (stage: "transaction" | "commit") => {
+        for (const evidence of input.workspaceEvidence ?? []) {
+          assertWorkspaceFilesystemEvidence(evidence);
+        }
+        if (input.stateOwnerPath) {
+          assertSandboxStateOwnerPathCurrent(input.stateOwnerPath);
+        }
+        if (input.leases) {
+          assertOpenClawStateLeasesWorkerOwnedInTransaction(db, input.leases, stage);
+        } else {
+          requestSqliteWorkerOperationAdmission({ stage, facts: undefined });
+        }
+      };
+      admit("transaction");
+      assertWorktreeRegistryPredicates(db, input.predicates);
+      return withWorktreeRegistryWorkerReceipt(
+        db,
+        () => {
+          mutate(db, input.value, input.leases);
+          admit("commit");
+          return input.workspaceEvidence;
+        },
+        input.receipt,
+      );
+    };
+    const run = (operation: typeof write, busyTimeoutMs?: number) =>
+      runOpenClawStateWriteTransaction(
+        operation,
+        { ...context.stateOptions(), database },
+        { operationLabel, busyTimeoutMs },
+      );
+    return options?.retryBusyBegin ? retryBusyWorkerBegin(database, write, run) : run(write);
   };
 }
 

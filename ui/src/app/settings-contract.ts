@@ -15,7 +15,6 @@ import type { ImportedCustomTheme } from "./custom-theme.ts";
 import type { ThemeMode, ThemeName } from "./theme.ts";
 import type { TypefaceId } from "./typography.ts";
 
-// Shared settings shape and primitive normalization never depend on storage or profile ownership.
 export const TEXT_SCALE_STOPS = [90, 100, 110, 125, 140] as const;
 export type TextScaleStop = (typeof TEXT_SCALE_STOPS)[number];
 
@@ -62,7 +61,6 @@ export const DASHBOARDS_DISPLAY_DEFAULTS: DashboardsDisplay = {
   group: "none",
 };
 
-/** Browser-local gallery display; the defaults are not stored. */
 export function normalizeDashboardsDisplay(value: unknown): DashboardsDisplay | undefined {
   if (!isRecord(value)) {
     return undefined;
@@ -88,7 +86,6 @@ export const SESSION_FILES_DISPLAY_DEFAULTS: SessionFilesDisplay = {
   sort: "default",
 };
 
-/** Browser-local Files panel display for session files and attachments; the defaults are not stored. */
 export function normalizeSessionFilesDisplay(value: unknown): SessionFilesDisplay | undefined {
   if (!isRecord(value)) {
     return undefined;
@@ -181,7 +178,6 @@ export const UI_APPEARANCE_DEFAULTS = {
 
 export type UiSettings = {
   gatewayUrl: string;
-  // In-memory Gateway secret; only token-mode hello may persist it.
   token: string;
   sessionKey: string;
   lastActiveSessionKey: string;
@@ -189,66 +185,58 @@ export type UiSettings = {
   theme: ThemeName;
   themeMode: ThemeMode;
   accent?: string;
-  // Browser typeface overrides; undefined = theme default.
   fontUi?: TypefaceId;
   fontChat?: TypefaceId;
   tabIcon?: TabIconPreference;
-  // Device-local: custom terminal faces must be installed on the browser computer.
   terminalFontFamily?: string;
-  // Personal metadata uses its identity-scoped mirror, never the general settings record.
   background?: BackgroundPreference;
   chatShowThinking: boolean;
   chatShowToolCalls: boolean;
-  // Browser-local opt-in; grouped command activity remains the default.
   chatInlineCommands?: boolean;
   chatPersistCommentary?: boolean;
-  // Browser-local composer visibility; saved progress and other placements are unchanged.
   chatShowTaskProgress?: boolean;
-  // Browser-local presentation preference; false preserves active-card auto-expand.
   chatCollapseTaskProgress?: boolean;
   chatSendShortcut?: ChatSendShortcut;
-  chatFollowUpMode?: ChatFollowUpMode; // Default handling for messages sent while a run is active
+  chatFollowUpMode?: ChatFollowUpMode;
   catalogOpenTarget?: CatalogOpenTarget;
   realtimeTalkInputDeviceId?: string;
   realtimeTalkVideoDeviceId?: string;
-  // Camera intent is device-local, not per-agent or synced through config ui.prefs.
   talkCameraAutoEnable?: boolean;
+  talkChimeStart?: boolean;
+  talkChimeEnd?: boolean;
+  talkChimeReply?: boolean;
   chatSplitLayout?: ChatSplitLayout;
-  chatWorkspaceDock?: ChatWorkspaceDock; // Session workspace rail dock edge (default "right")
-  boardSessionViews?: BoardSessionViews; // Per-device active dashboard tab and dock state
-  dashboardsDisplay?: DashboardsDisplay; // Dashboards gallery view, ordering and grouping
-  sessionFilesDisplay?: SessionFilesDisplay; // Files panel session files view and ordering
-  sidebarSessionLayouts?: SidebarSessionLayouts; // Sidebar columns and widths per session
-  sidebarSessionActivePanels?: SidebarSessionActivePanels; // Collapsed active panel per session
-  navCollapsed: boolean; // Collapsible sidebar state
-  navWidth: number; // Sidebar width when expanded (240–400px)
+  chatWorkspaceDock?: ChatWorkspaceDock;
+  boardSessionViews?: BoardSessionViews;
+  dashboardsDisplay?: DashboardsDisplay;
+  activityProfileUsageCollapsed?: boolean; // Usage block on every Activity person profile
+  sessionFilesDisplay?: SessionFilesDisplay;
+  sidebarSessionLayouts?: SidebarSessionLayouts;
+  sidebarSessionActivePanels?: SidebarSessionActivePanels;
+  navCollapsed: boolean;
+  navWidth: number;
   sidebarAgentsMode?: "chip" | "roster";
-  sidebarPreTeamScope?: string | null; // null remembers All agents; undefined means unset.
+  sidebarPreTeamScope?: string | null;
   sidebarCollapsedAgentIds?: string[];
   sidebarRecentlyCreatedAgentId?: string;
-  sidebarEntries: string[]; // Ordered personal navigation references
-  sidebarLiveActivity?: boolean; // Latest activity under running sidebar sessions (default true)
-  chatMessageMaxWidth?: string; // Browser-local centered chat transcript max width
-  chatBubbleDisabledSessionKeys?: string[]; // Explicit per-session opt-outs, retained when the lab is off
-  chatBubbleSessionKeys?: string[]; // Browser-local speech bubbles per canonical session, scoped to this Gateway
-  showAdvancedSettings?: boolean; // Expand advanced schema settings (default false)
-  pinnedAgentIds?: string[]; // Agents surfaced first in the agent-chip quick switcher
-  textScale?: TextScaleStop; // Browser-local text scale percentage
+  sidebarEntries: string[];
+  sidebarLiveActivity?: boolean;
+  chatMessageMaxWidth?: string;
+  chatBubbleDisabledSessionKeys?: string[];
+  chatBubbleSessionKeys?: string[];
+  showAdvancedSettings?: boolean;
+  pinnedAgentIds?: string[];
+  textScale?: TextScaleStop;
   customTheme?: ImportedCustomTheme;
   locale?: string;
-  lobsterPetVisits?: boolean; // Whether critters visit the new composer (default true)
-  lobsterPetSounds?: boolean; // Opt-in poke/pet chirps from the lobster (default false)
-  // Confirm before deleting sessions (default true). Device-local on purpose:
-  // opting out on one browser must not lower the bar on the operator's others,
-  // so this stays out of the synced ui.prefs set in server-prefs-state.ts.
+  lobsterPetVisits?: boolean;
+  lobsterPetSounds?: boolean;
   sessionDeleteConfirm?: boolean;
   chatModelChangeConfirm?: boolean;
-  // Browser-local, Gateway-scoped acknowledgement; changed notices become visible again.
   dismissedReadOnlyConfigNotice?: string;
-  // Device-local opt-in: route eligible external links into the Gateway browser panel.
   openLinksInControlUiBrowser?: boolean;
-  // Browser-local opt-in; absence preserves native panels and plugin readers.
   openLinksExternally?: boolean;
+  openGitHubLinksExternally?: boolean;
 };
 
 export type UiPreferences = Omit<UiSettings, "token">;

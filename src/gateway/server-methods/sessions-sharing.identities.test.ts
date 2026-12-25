@@ -7,6 +7,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { SessionMemberPermissionLevel } from "../../../packages/gateway-protocol/src/schema/sessions-sharing.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import * as combinedStore from "../../config/sessions/combined-store-gateway.native.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -32,12 +33,14 @@ import * as userProfileReads from "../../state/user-profile-reads.js";
 import { setDisplayName, setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createBoardViewTicket } from "../board-view-ticket.js";
+import * as memberProfiles from "../session-member-profile.js";
 import {
   bindSessionRowProjection,
   getSessionRowProjection,
 } from "../session-row-projection-access.js";
 import { createSessionRowProjection } from "../session-row-projection.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
+import * as sharingPreparation from "../session-sharing-preparation.js";
 import { SessionMutationFactsUnavailableError } from "../session-sharing-preparation.js";
 import { authorizeResolvedSessionMutationAsync } from "../session-sharing.js";
 import { createWorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
@@ -45,6 +48,7 @@ import {
   initializeSessionReadContext,
   identifiedClient as preparedClient,
 } from "./sessions-read-cache.test-support.js";
+import * as sharingIdentities from "./sessions-sharing-identities.js";
 import {
   createSharingState,
   seedSharingSession as seed,
@@ -81,6 +85,47 @@ async function sharingSession(sessionKey: string, manager = preparedClient("owne
 const withState = createSharingState(() => setRuntimeConfigSnapshot({}));
 const seedOwned = (key: string, owner = "owner") =>
   seed(key, key, { createdActor: { type: "human", source: "profile", id: owner } });
+
+it("indexes known identities once and appends each missing member once", () =>
+  withState(async () => {
+    const sessionKey = "agent:main:sharing-identity-index";
+    await seedOwned(sessionKey);
+    const { invoke } = await sharingSession(sessionKey);
+    const ids = Array.from({ length: 64 }, (_, index) => `profile-${index}`);
+    let reads = 0;
+    vi.spyOn(sharingIdentities, "knownSessionIdentities").mockReturnValueOnce(
+      ids.map((id) => ({
+        type: "human",
+        get id() {
+          reads++;
+          return id;
+        },
+        identity: { type: "profile", id },
+        label: `User ${id}`,
+      })),
+    );
+    vi.spyOn(memberProfiles, "projectSessionMemberProfiles").mockReturnValueOnce(
+      [...ids, "former", "former"].map((identityId) => ({
+        identityId,
+        addedBy: "owner",
+        addedAt: 1,
+      })),
+    );
+    const response = await invoke("session.members.listEvidence");
+    expect(reads).toBeLessThanOrEqual(ids.length * 6);
+    const listed = Value.Decode(SessionMembersListEvidenceResultSchema, response[0]?.[1]);
+    expect(listed.identities).toEqual([
+      { type: "human", id: "former" },
+      ...ids
+        .toSorted((a, b) => a.localeCompare(b))
+        .map((id) => ({
+          type: "human",
+          id,
+          identity: { type: "profile", id },
+          label: `User ${id}`,
+        })),
+    ]);
+  }));
 
 it("admits current profiles and non-human creators, rejecting orphan human provenance", () =>
   withState(async () => {
@@ -153,7 +198,6 @@ it("admits current profiles and non-human creators, rejecting orphan human prove
         [true, { ok: true, sessionKey, identityId, workStop: "stopped" }, undefined],
       ]);
     }
-    // Listing historical rows is cleanup evidence, never admission authority.
     const legacyId = rejected[1]!;
     addSessionMember({ agentId: "main", sessionKey }, { identityId: legacyId, addedBy: owner.id });
     expect((await invoke("session.members.listEvidence"))[0]?.[1]).toMatchObject({
@@ -373,7 +417,6 @@ it("adds, lists, and removes session members without caller-thread SQL after col
   withState(async () => {
     const sessionKey = "agent:main:sharing-authority";
     await seedOwned(sessionKey);
-    // Collaboration owns its cold admission; the worker-only entry seed does not admit it.
     await sharingStore.removeSessionMember(
       { agentId: "main", sessionKey },
       "absent-admission-fixture-member",
@@ -391,7 +434,9 @@ it("adds, lists, and removes session members without caller-thread SQL after col
     expect(exec).not.toHaveBeenCalled();
   }));
 
-it("refuses membership evidence after a published foreign ownership change", async ({ signal }) => {
+it("applies a foreign ownership change published during a read to the next request", async ({
+  signal,
+}) => {
   await withState(async () => {
     const sessionKey = "agent:main:sharing-snapshot-owner";
     const scope = { agentId: "main", sessionKey };
@@ -404,7 +449,6 @@ it("refuses membership evidence after a published foreign ownership change", asy
     const snapshotRead = createDeferredCore();
     const waitForGate = (...args: Parameters<typeof awaitGateBeforeSettlement>) =>
       withinTest(awaitGateBeforeSettlement(...args), signal);
-    // Retain a real SQLite writer lock until the membership read returns.
     const reservation = runOpenClawAgentWorkerWrite(
       database,
       async () => {
@@ -420,7 +464,6 @@ it("refuses membership evidence after a published foreign ownership change", asy
     vi.spyOn(sharingStore, "readSessionMembersInWorker").mockImplementationOnce(async (input) => {
       const snapshot = await readMembers(input);
       snapshotRead.resolve();
-      // Bypass cache receipts for this fixture, but honor the native writer queue.
       await runOpenClawAgentWriteAdmission(
         database,
         () => {
@@ -449,16 +492,17 @@ it("refuses membership evidence after a published foreign ownership change", asy
         reservation,
         "fixture writer did not retain its native reservation",
       );
-      const denied = expect(invoke("session.members.listEvidence")).rejects.toThrow(
-        "session ownership changed before sharing read",
-      );
+      const started = invoke("session.members.listEvidence");
       await waitForGate(
         snapshotRead.promise,
-        denied,
+        started,
         "sharing read did not reach the foreign ownership change",
       );
       releaseWriter.resolve();
-      await withinTest(denied, signal);
+      await withinTest(started, signal);
+      await expect(invoke("session.members.listEvidence")).rejects.toThrow(
+        "session ownership changed before sharing read",
+      );
     } finally {
       releaseWriter.resolve();
       await reservation;
@@ -502,7 +546,6 @@ it("refuses revoked managers and dirty membership at the worker commit grant", (
         return admit(request, grant);
       });
       try {
-        // Add a new member or remove an existing one so rollback has an observable result.
         await expect(
           invoke(method, { identityId: method === "session.members.add" ? guest.id : "owner" }),
         ).rejects.toThrow(
@@ -519,7 +562,7 @@ it("refuses revoked managers and dirty membership at the worker commit grant", (
     }
   }));
 
-it("keeps the original session bound while membership preparation yields", () =>
+it("keeps the original session bound after its membership read", () =>
   withState(async () => {
     const sessionKey = "agent:main:sharing-preparation";
     const scope = { agentId: "main", sessionKey };
@@ -527,24 +570,22 @@ it("keeps the original session bound while membership preparation yields", () =>
     addSessionMember(scope, { identityId: "guest", addedBy: "owner" });
     const manager = preparedClient("admin");
     manager.connect.scopes = ["operator.admin"];
-    const { invoke, requestContext, projection } = await sharingSession(sessionKey, manager);
-    const entered = createDeferredCore();
+    const { invoke, requestContext } = await sharingSession(sessionKey, manager);
+    const entered = createTestCheckpoint();
     const release = createDeferredCore();
-    const prepare = projection.prepareMembership.bind(projection);
-    vi.spyOn(projection, "prepareMembership").mockImplementationOnce(async () => {
-      entered.resolve();
-      await release.promise;
-      await prepare();
-    });
-    sessionChanges.emit({ agentId: "main", sessionKey, factsInvalidated: "category" });
+    const prepare = sharingPreparation.prepareSessionMutationFacts;
+    vi.spyOn(sharingPreparation, "prepareSessionMutationFacts").mockImplementationOnce(
+      async (params) => {
+        const facts = await prepare(params);
+        entered.resolve();
+        await release.promise;
+        return facts;
+      },
+    );
     const pending = invoke("session.members.remove", { identityId: "guest" });
     const outcome = pending.catch((error: unknown) => error);
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        pending,
-        "sharing skipped membership preparation",
-      );
+      await entered.waitBefore(pending, "sharing skipped its membership read");
       replaceSessionEntrySync(scope, { sessionId: "replacement", updatedAt: Date.now() });
       addSessionMember(scope, { identityId: "guest", addedBy: "replacement-owner" });
     } finally {

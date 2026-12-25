@@ -1,6 +1,11 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient, GatewayEventFrame, GatewayHelloOk } from "../../api/gateway.ts";
-import type { CronCompactJob, CronJob, CronJobsListResult } from "../../api/types.ts";
+import type {
+  CronCompactJob,
+  CronJob,
+  CronJobsListResult,
+  CronRunLogEntry,
+} from "../../api/types.ts";
 
 const INVENTORY_CHANGED = "cron.inventory.changed";
 const inventories = new WeakMap<GatewayBrowserClient, Inventory>();
@@ -11,6 +16,10 @@ export type Runtime = {
   job: Pick<CronJob, "id" | "name" | "agentId" | "enabled" | "updatedAtMs" | "state">;
   error?: string;
   durationMs?: number;
+  lastDelivery?: Pick<
+    CronJob["state"],
+    "lastDelivered" | "lastDeliveryStatus" | "lastDeliveryError" | "deliverySuppressionReason"
+  >;
 };
 type Subscriber = { canRead: () => boolean };
 export type Entry<Row> = {
@@ -23,7 +32,18 @@ export type Entry<Row> = {
     subscribers: Set<Subscriber>;
   };
 };
+export type CardJob = Pick<
+  CronJob,
+  "id" | "name" | "enabled" | "ownerProfileId" | "configRevision" | "displayName" | "updatedAtMs"
+> & {
+  schedule?: CronJob["schedule"];
+  payload?: Pick<CronJob["payload"], "kind">;
+  streamExecutionHost?: CronJob["streamExecutionHost"];
+  payloadSource?: Pick<NonNullable<CronJob["payloadSource"]>, "kind">;
+};
+
 export type Inventory = {
+  cardJobs?: { version: number; jobs: Map<string, CardJob> };
   hello: GatewayHelloOk | null;
   version: number;
   compact: Map<string, Entry<CronCompactJob>>;
@@ -45,7 +65,6 @@ export function isCronInventoryInvalidation(event: GatewayEventFrame): boolean {
   );
 }
 
-/** Hello and disconnect publications retire data before any consumer can reuse it. */
 export function bindCronInventory(client: GatewayBrowserClient, hello: GatewayHelloOk | null) {
   if (inventories.get(client)?.hello === hello) {
     return;
@@ -90,7 +109,6 @@ function invalidateCronInventory(client: GatewayBrowserClient): void {
   }
 }
 
-/** Only the authenticated cron publisher supplies runtime state; it cannot change membership. */
 function readCronRuntimeEvent(payload: unknown): Omit<Runtime, "revision"> | undefined {
   if (
     !isRecord(payload) ||
@@ -104,15 +122,34 @@ function readCronRuntimeEvent(payload: unknown): Omit<Runtime, "revision"> | und
     return undefined;
   }
   // SAFETY: The authenticated cron publisher owns these bounded runtime fields.
-  const event = payload as Omit<Runtime, "revision">;
+  const event = payload as Omit<Runtime, "revision" | "lastDelivery"> &
+    Pick<
+      CronRunLogEntry,
+      "runAtMs" | "delivered" | "deliveryStatus" | "deliveryError" | "deliverySuppressionReason"
+    >;
+  const lastDelivery =
+    event.action === "finished" &&
+    event.deliveryStatus !== undefined &&
+    typeof event.runAtMs === "number" &&
+    event.runAtMs === event.job.state.lastRunAtMs
+      ? {
+          lastDelivered: event.delivered,
+          lastDeliveryStatus: event.deliveryStatus,
+          lastDeliveryError:
+            typeof event.deliveryError === "string" ? event.deliveryError : undefined,
+          deliverySuppressionReason: event.deliverySuppressionReason,
+        }
+      : undefined;
   return {
-    ...event,
+    jobId: event.jobId,
+    action: event.action,
+    job: event.job,
+    lastDelivery,
     error: typeof event.error === "string" ? event.error : undefined,
     durationMs: typeof event.durationMs === "number" ? event.durationMs : undefined,
   };
 }
 
-/** Called once by the Gateway event owner, before events reach view subscribers. */
 export function receiveCronInventoryEvent(client: GatewayBrowserClient, event: GatewayEventFrame) {
   const owner = inventories.get(client);
   if (!owner) {
@@ -125,10 +162,17 @@ export function receiveCronInventoryEvent(client: GatewayBrowserClient, event: G
     if (!parsed) {
       return;
     }
+    const previous = owner.runtime.get(parsed.jobId);
+    if (
+      !parsed.lastDelivery &&
+      previous?.lastDelivery &&
+      previous.job.state.lastRunAtMs === parsed.job.state.lastRunAtMs
+    ) {
+      parsed.lastDelivery = previous.lastDelivery;
+    }
     const runtime = { ...parsed, revision: ++owner.runtimeRevision };
     owner.runtime.delete(runtime.jobId);
     owner.runtime.set(runtime.jobId, runtime);
-    // Keep only recent run facts for responses crossing an event; definitions retire them.
     if (owner.runtime.size > 512) {
       owner.runtime.delete(owner.runtime.keys().next().value!);
     }

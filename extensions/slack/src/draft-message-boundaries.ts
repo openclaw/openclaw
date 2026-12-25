@@ -1,3 +1,7 @@
+import type { SlackMessageEvent } from "./types.js";
+
+export const draftReplySession = Symbol("slack.draftReplySession");
+
 type SlackDraftConversation = {
   accountId?: string;
   teamId?: string;
@@ -9,6 +13,7 @@ type ActiveSlackDraft = {
   messageTs?: string;
   latestHumanMessageTs?: string;
   onInterveningMessage: () => void;
+  onThreadReply?: () => string | undefined;
 };
 
 type SlackDraftMessageTracker = {
@@ -37,7 +42,6 @@ function isLaterSlackMessage(candidate: string, current: string): boolean {
   );
 }
 
-/** Keeps a live preview attached to its actual place in the Slack conversation. */
 export function trackSlackDraftMessage(
   conversation: SlackDraftConversation & ActiveSlackDraft & { deliveryThreadTs?: string },
 ): SlackDraftMessageTracker {
@@ -45,10 +49,7 @@ export function trackSlackDraftMessage(
   if (conversation.deliveryThreadTs && conversation.deliveryThreadTs !== conversation.threadTs) {
     keys.push(conversationKey({ ...conversation, threadTs: conversation.deliveryThreadTs }));
   }
-  const activeDraft: ActiveSlackDraft = {
-    messageTs: conversation.messageTs,
-    onInterveningMessage: conversation.onInterveningMessage,
-  };
+  const activeDraft: ActiveSlackDraft = conversation;
   for (const key of keys) {
     const drafts = activeDraftsByConversation.get(key) ?? new Set<ActiveSlackDraft>();
     drafts.add(activeDraft);
@@ -77,7 +78,23 @@ export function trackSlackDraftMessage(
   };
 }
 
-/** A later human message means subsequent assistant output belongs below it. */
+export function noteSlackDraftReply(
+  { accountId, botUserId }: { accountId: string; botUserId: string },
+  { channel: channelId, thread_ts: threadTs, user, ts }: SlackMessageEvent,
+  teamId?: string,
+): string | undefined {
+  if (!threadTs || threadTs === ts || user === botUserId) {
+    return undefined;
+  }
+  const drafts = activeDraftsByConversation.get(conversationKey({ accountId, teamId, channelId }));
+  for (const draft of drafts ?? []) {
+    if (draft.messageTs === threadTs) {
+      return draft.onThreadReply?.();
+    }
+  }
+  return undefined;
+}
+
 export function noteSlackDraftConversationMessage(
   conversation: SlackDraftConversation & {
     messageTs?: string;
@@ -108,7 +125,6 @@ export function noteSlackDraftConversationMessage(
         !draft.latestHumanMessageTs ||
         isLaterSlackMessage(conversation.messageTs, draft.latestHumanMessageTs)
       ) {
-        // Slack can deliver the next message before chat.postMessage returns its timestamp.
         draft.latestHumanMessageTs = conversation.messageTs;
       }
       continue;

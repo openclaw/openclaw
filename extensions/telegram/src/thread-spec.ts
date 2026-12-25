@@ -3,9 +3,46 @@ import { TELEGRAM_INVALID_TOPIC_ID_MESSAGE } from "./targets.js";
 
 export type TelegramThreadSpec = {
   id?: number;
-  /** dm is the historical bot-private topic scope. */
   scope: "direct-messages" | "dm" | "forum" | "none";
 };
+
+export const TELEGRAM_GENERAL_TOPIC_ID = 1;
+
+type TelegramThreadParams = {
+  direct_messages_topic_id?: number;
+  message_thread_id?: number;
+};
+
+export function buildTelegramThreadParams(
+  thread?: TelegramThreadSpec | null,
+): TelegramThreadParams | undefined {
+  if (thread?.id == null) {
+    return undefined;
+  }
+  const normalized = Math.trunc(thread.id);
+
+  if (!Number.isFinite(normalized)) {
+    return undefined;
+  }
+
+  if (thread.scope === "dm") {
+    return normalized > 0 ? { message_thread_id: normalized } : undefined;
+  }
+
+  if (thread.scope === "direct-messages") {
+    return normalized > 0 ? { direct_messages_topic_id: normalized } : undefined;
+  }
+
+  if (thread.scope === "none") {
+    return undefined;
+  }
+
+  if (normalized === TELEGRAM_GENERAL_TOPIC_ID) {
+    return undefined;
+  }
+
+  return { message_thread_id: normalized };
+}
 
 export function resolveTelegramSendThreadSpec(params: {
   targetMessageThreadId?: number;
@@ -24,9 +61,6 @@ export function resolveTelegramSendThreadSpec(params: {
   if (topicId === undefined) {
     throw new Error(TELEGRAM_INVALID_TOPIC_ID_MESSAGE);
   }
-  // Bot-private topics retain the historical dm scope. A :topic: marker on a
-  // group remains forum semantics; channel Direct Messages require their
-  // distinct :direct-topic: marker and never infer from a negative chat id.
   return {
     id: topicId,
     scope: params.chatType === "direct" ? "dm" : "forum",

@@ -11,7 +11,6 @@ import {
   type ResolvedHttpMcpTransportConfig,
 } from "./mcp-transport-config.js";
 
-/** Materialize just one selected server's client registration, never its siblings. */
 export async function resolveMcpOAuthClientSecret<Server extends Record<string, unknown>>(
   config: OpenClawConfig,
   name: string,
@@ -42,7 +41,6 @@ export async function resolveMcpOAuthClientSecret<Server extends Record<string, 
   return { ...server, oauth: { ...oauth, clientSecret } };
 }
 
-/** Global startup materializes enabled definitions, but not a session's opt-in server. */
 export async function resolveSessionMcpOAuthTransport(
   cfg: OpenClawConfig | undefined,
   name: string,
@@ -52,7 +50,6 @@ export async function resolveSessionMcpOAuthTransport(
   if (!cfg || declared?.enabled !== false || !selected.oauth?.clientSecret) {
     return selected;
   }
-  // Native CLI file overlays cannot borrow a secret for a different endpoint or registration.
   return isDeepStrictEqual(
     selected,
     resolveMcpTransportConfig(name, declared, { logWarnings: false }),

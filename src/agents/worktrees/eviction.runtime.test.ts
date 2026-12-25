@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as gitExec from "../../infra/git-exec.js";
 import * as workerContext from "../../infra/git-worker-context.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import {
   classifyWorktreeEvictions,
   prepareWorktreeEvictionRepositories,
@@ -22,10 +23,7 @@ import { gitIdentity, initializeGitFixture } from "./git-fixture.test-support.js
 import { listGitWorktrees, requireGit as git, runGit } from "./git.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 const commitOptions = [...gitIdentity, "-c", "commit.gpgSign=false", "commit"];
 const commitFixture = (repo: string, message: string, allowEmpty = false) =>

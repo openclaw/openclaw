@@ -55,7 +55,6 @@ const BLOCK_TYPE_NAMES: Record<number, string> = {
   32: "TableCell",
 };
 
-// Block types that cannot be created via documentBlockChildren.create API
 const UNSUPPORTED_CREATE_TYPES = new Set([31, 32]);
 
 const MAX_CONVERT_RETRY_DEPTH = 8;
@@ -81,9 +80,6 @@ type DocxChildrenCreatePayload = NonNullable<
 type DocxChildrenCreateChild = NonNullable<
   NonNullable<DocxChildrenCreatePayload["data"]>["children"]
 >[number];
-// Convert API may return `blocks` in a non-render order.
-// Reconstruct the document tree using first_level_block_ids plus children/parent links,
-// then emit blocks in pre-order so Descendant/Children APIs receive one normalized tree contract.
 function normalizeConvertedBlockTree(
   blocks: FeishuDocxBlock[],
   firstLevelIds: string[],
@@ -144,7 +140,6 @@ function normalizeConvertedBlockTree(
     visit(rootId);
   }
 
-  // Fallback for malformed/partial trees from Convert API: keep any leftovers in original order.
   for (const block of blocks) {
     if (typeof block?.block_id === "string") {
       visit(block.block_id);
@@ -162,7 +157,6 @@ type ConvertedMarkdown = {
   images: DocxMarkdownImage[];
 };
 
-/** Convert markdown in chunks to avoid document.convert content size limits. */
 async function chunkedConvertMarkdown(
   client: Lark.Client,
   chunks: readonly DocxMarkdownChunk[],
@@ -187,7 +181,6 @@ async function chunkedConvertMarkdown(
       converted = await chunkedConvertMarkdown(client, fallbackChunks, depth + 1);
     }
     const { blocks, firstLevelBlockIds, images } = converted;
-    // Normalize once per original chunk, after combining its fallback conversions.
     const { orderedBlocks, rootIds } =
       depth === 0
         ? normalizeConvertedBlockTree(blocks, firstLevelBlockIds)
@@ -230,13 +223,7 @@ async function uploadDocxMedia(
       parent_type: kind === "image" ? "docx_image" : "docx_file",
       parent_node: parentNode,
       size: upload.buffer.length,
-      // Pass Buffer directly so form-data can calculate Content-Length correctly.
-      // Readable.from() produces a stream with unknown length, causing Content-Length
-      // mismatch that silently truncates uploads for images larger than ~1KB.
       file: upload.buffer,
-      // Required when the document block belongs to a non-default datacenter:
-      // tells the drive service which document the block belongs to for routing.
-      // Per API docs: certain upload scenarios require the cloud document token.
       ...(docToken ? { extra: JSON.stringify({ drive_route_token: docToken }) } : {}),
     },
   });
@@ -281,7 +268,6 @@ async function editDoc(
     client,
     createDocxMarkdownPlan(params.content).chunks,
   );
-  // Complete fallible conversion before deleting existing content.
   let deleted = 0;
   if (params.action === "write") {
     const existing = await client.docx.documentBlock.list({
@@ -462,9 +448,6 @@ async function resolveInsertTarget(client: Lark.Client, docToken: string, afterB
   const { block } = await getBlock(client, docToken, afterBlockId);
   const parentId = block?.parent_id ?? docToken;
 
-  // Paginate through all children to reliably locate after_block_id.
-  // documentBlockChildren.get returns up to 200 children per page; large
-  // parents require multiple requests.
   const items: FeishuDocxBlock[] = [];
   let pageToken: string | undefined;
   const seenPageTokens = new Set<string>();
@@ -506,6 +489,18 @@ async function resolveInsertTarget(client: Lark.Client, docToken: string, afterB
   };
 }
 
+function checkNonemptyTableValues(values: string[][]) {
+  if (!values.length || !values[0]?.length) {
+    throw new Error("values must be a non-empty 2D array");
+  }
+}
+
+function checkTableFit(values: string[][], rows: number, cols: number, id = "requested") {
+  if (values.length > rows || values.some((row) => row.length > cols)) {
+    throw new Error(`values exceed ${rows}x${cols} for table ${id}. Supply fewer values.`);
+  }
+}
+
 async function createTable(
   client: Lark.Client,
   params: Extract<FeishuDocParams, { action: "create_table" | "create_table_with_values" }>,
@@ -519,6 +514,11 @@ async function createTable(
   } = params;
   if (columnWidth && columnWidth.length !== columnSize) {
     throw new Error("column_width length must equal column_size");
+  }
+
+  if (params.action === "create_table_with_values") {
+    checkNonemptyTableValues(params.values);
+    checkTableFit(params.values, rowSize, columnSize);
   }
 
   const blockId = parentBlockId ?? docToken;
@@ -568,7 +568,6 @@ async function createTable(
     table_block_id: tableBlock?.block_id,
     row_size: rowSize,
     column_size: columnSize,
-    // row-major cell ids, if API returns them directly
     table_cell_block_ids: normalizeChildIds(cells).filter(Boolean),
     raw_children_count: res.data?.children?.length ?? 0,
   };
@@ -580,10 +579,7 @@ async function writeTableCells(
   tableBlockId: string,
   values: string[][],
 ) {
-  if (!values.length || !values[0]?.length) {
-    throw new Error("values must be a non-empty 2D array");
-  }
-
+  checkNonemptyTableValues(values);
   const { block: tableBlock } = await getBlock(client, docToken, tableBlockId);
   if (tableBlock?.block_type !== 31) {
     throw new Error("table_block_id is not a table block");
@@ -594,32 +590,32 @@ async function writeTableCells(
   const cols = tableData?.property?.column_size;
   const cellIds = tableData?.cells ?? [];
 
-  if (!rows || !cols || !cellIds.length) {
-    throw new Error(
-      "Table cell IDs unavailable from table block. Use list_blocks/get_block and pass explicit cell block IDs if needed.",
-    );
+  if (!rows || !cols) {
+    throw new Error(`Table dimensions unavailable. Use get_block on ${tableBlockId}.`);
   }
 
-  const writeRows = Math.min(values.length, rows);
-  let written = 0;
-
-  for (let r = 0; r < writeRows; r++) {
-    const rowValues = values[r] ?? [];
-    const writeCols = Math.min(rowValues.length, cols);
-
-    for (let c = 0; c < writeCols; c++) {
+  checkTableFit(values, rows, cols, tableBlockId);
+  const targets = values.map((row, r) =>
+    row.map((value, c) => {
       const cellId = cellIds[r * cols + c];
       if (!cellId) {
-        continue;
+        throw new Error(
+          `Missing cell ID at row ${r + 1}, column ${c + 1}. Use get_block on ${tableBlockId}.`,
+        );
       }
+      return { cellId, value };
+    }),
+  );
 
-      const converted = await convertMarkdown(client, rowValues[c] ?? "");
+  let written = 0;
+  for (const row of targets) {
+    for (const { cellId, value } of row) {
+      const converted = await convertMarkdown(client, value);
       const { orderedBlocks } = normalizeConvertedBlockTree(
         converted.blocks,
         converted.firstLevelBlockIds,
       );
 
-      // table cell is a container block: clear existing children, then create text child blocks
       const childrenRes = await client.docx.documentBlockChildren.get({
         path: { document_id: docToken, block_id: cellId },
       });
@@ -635,10 +631,6 @@ async function writeTableCells(
           (block) => !UNSUPPORTED_CREATE_TYPES.has(block.block_type),
         );
 
-        // Insert blocks one at a time to preserve document order.
-        // The batch API (sending all children at once) does not guarantee ordering
-        // because Feishu processes the batch asynchronously.  Sequential single-block
-        // inserts (each appended to the end) produce deterministic results.
         for (const block of cleaned) {
           const res = await client.docx.documentBlockChildren.create({
             path: { document_id: docToken, block_id: cellId },
@@ -691,8 +683,6 @@ export function registerFeishuDocTools(api: OpenClawPluginApi) {
           ? normalizeOptionalString(ctx.requesterSenderId)
           : undefined;
       return async (p) => {
-        // Feishu creates title-only docs; flattened tool schemas can still expose
-        // sibling `content`, so reject it before creating an empty document.
         if (p.action === "create" && Object.hasOwn(p, "content")) {
           return json({
             error:
@@ -763,7 +753,6 @@ export function registerFeishuDocTools(api: OpenClawPluginApi) {
             return json(await writeTableCells(client, p.doc_token, p.table_block_id, p.values));
           case "upload_image":
           case "upload_file": {
-            // Resolve input before either upload path can create a document block.
             const upload = await resolveDocxUploadInput({
               url: p.url,
               filePath: p.file_path,
@@ -777,7 +766,6 @@ export function registerFeishuDocTools(api: OpenClawPluginApi) {
             });
             const docToken = p.doc_token;
             if (p.action === "upload_image") {
-              // Per Feishu FAQ: image token cannot be set at block creation time.
               const insertRes = await client.docx.documentBlockChildren.create({
                 path: { document_id: docToken, block_id: p.parent_block_id ?? docToken },
                 params: { document_revision_id: -1 },

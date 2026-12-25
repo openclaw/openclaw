@@ -15,6 +15,7 @@ const TOOL_TEXT_PREFILTER_RE =
 const MAX_SCAN_CHARS = 20_000;
 const MAX_JSON_CANDIDATES = 20;
 const MAX_JSON_CANDIDATE_CHARS = 8_000;
+const MAX_ATTEMPT_CHARS = 256_000;
 
 function readToolName(record: Record<string, unknown>): string | undefined {
   return (
@@ -27,7 +28,6 @@ function readToolName(record: Record<string, unknown>): string | undefined {
 
 function hasToolArgs(record: Record<string, unknown>): boolean {
   const parameters = asOptionalRecord(record.parameters);
-  // Keep tool-definition schemas literal.
   return (
     "arguments" in record ||
     "args" in record ||
@@ -104,7 +104,6 @@ function classifyJsonValue(
 }
 
 function* iterateJsonCandidates(text: string): Generator<string> {
-  // Fenced candidates take precedence even when balanced JSON appears earlier.
   const fenceRe = /```(?:json|tool|tool_call|function_call)?[^\n\r]*[\r\n]([\s\S]*?)```/gi;
   for (const match of text.matchAll(fenceRe)) {
     const candidate = match[1]?.trim();
@@ -119,7 +118,6 @@ function* iterateJsonCandidates(text: string): Generator<string> {
     if (ch !== "{" && ch !== "[") {
       continue;
     }
-    // Bound each diagnostic scan even when prose contains many unmatched braces.
     const fragment = extractBalancedJsonPrefix(
       text.slice(index, index + MAX_JSON_CANDIDATE_CHARS + 1),
     );
@@ -142,9 +140,7 @@ function detectJsonToolCall(text: string): ToolCallShapedTextDetection | null {
       if (detection) {
         return detection;
       }
-    } catch {
-      // Text only needs to be diagnostic-grade; malformed JSON stays text.
-    }
+    } catch {}
   }
   return null;
 }
@@ -167,9 +163,6 @@ const LEGACY_TOOL_NAME_RE = /\btool\s*=>\s*["']([A-Za-z_][A-Za-z0-9_.:-]{0,119})
 const LEGACY_ARGS_RE = /\bargs\s*=>/gi;
 const LEGACY_FIELD_GAP_CHARS = 8_000;
 
-// `[TOOL_CALL] { tool => "name", args => ... }`: the leftmost opener whose first
-// `tool =>` within 8,000 characters is followed by `args =>` within another 8,000.
-// Matches of each part never overlap, so both passes only move forward.
 function findLegacyBracketedToolName(text: string): string | undefined {
   const argsStarts = Array.from(text.matchAll(LEGACY_ARGS_RE), (match) => match.index);
   const callable: Array<{ start: number; name: string }> = [];
@@ -200,10 +193,14 @@ function findLegacyBracketedToolName(text: string): string | undefined {
   return undefined;
 }
 
+const REPLAY_TOOL_CALL_OPEN = String.raw`\[tool call id=[^\s\]]{0,256} name=([A-Za-z_][A-Za-z0-9_.:-]{0,119})\][ \t]*(?=\{)`;
+const REPLAY_TOOL_CALL_OPEN_RE = new RegExp(REPLAY_TOOL_CALL_OPEN);
+const REPLAY_TOOL_CALL_NEXT_RE = new RegExp(String.raw`\s*${REPLAY_TOOL_CALL_OPEN}`, "y");
+
 function detectBracketedToolCall(text: string): ToolCallShapedTextDetection | null {
-  const legacyToolName = findLegacyBracketedToolName(text);
-  if (legacyToolName) {
-    return { kind: "bracketed_tool_call", toolName: legacyToolName };
+  const toolName = findLegacyBracketedToolName(text) ?? REPLAY_TOOL_CALL_OPEN_RE.exec(text)?.[1];
+  if (toolName) {
+    return { kind: "bracketed_tool_call", toolName };
   }
 
   const match =
@@ -225,7 +222,6 @@ function detectReactAction(text: string): ToolCallShapedTextDetection | null {
   return { kind: "react_action", toolName: match[1] };
 }
 
-/** Detects assistant-visible text that looks like an unexecuted tool call instead of prose. */
 export function detectToolCallShapedText(text: string): ToolCallShapedTextDetection | null {
   const trimmed = text.slice(0, MAX_SCAN_CHARS).trim();
   if (!trimmed || !TOOL_TEXT_PREFILTER_RE.test(trimmed)) {
@@ -239,9 +235,6 @@ export function detectToolCallShapedText(text: string): ToolCallShapedTextDetect
   );
 }
 
-// `<tool_call>body</tool_call>` (also `tool_calls`, `function_call`), closing tag in
-// any case, body trimmed. A `\s*([\s\S]*?)\s*` body lets all three parts split one
-// whitespace run, so the tags are checked directly.
 function unwrapToolCallTag(text: string): string | undefined {
   const open = /^<(tool_calls?|function_call)>/i.exec(text);
   if (!open) {
@@ -257,11 +250,34 @@ function unwrapToolCallTag(text: string): string | undefined {
   return text.slice(open[0].length, text.length - close.length).trim();
 }
 
+function findReplayNotationCallName(
+  text: string,
+  hasToolName: PlainTextToolCallNameMatcher["hasExactName"],
+): string | undefined {
+  let offered: string | undefined;
+  for (let offset = 0; offset < text.length;) {
+    REPLAY_TOOL_CALL_NEXT_RE.lastIndex = offset;
+    const open = REPLAY_TOOL_CALL_NEXT_RE.exec(text);
+    const argsStart = REPLAY_TOOL_CALL_NEXT_RE.lastIndex;
+    const args = open && extractBalancedJsonPrefix(text.slice(argsStart));
+    if (!open || !args || !asOptionalRecord(safeParseJson(args.json))) {
+      return undefined;
+    }
+    offered ??= hasToolName(open[1]!) ? open[1] : undefined;
+    offset = argsStart + args.endIndex + 1;
+  }
+  return offered;
+}
+
 function findStructuredCallName(
   text: string,
   hasToolName: PlainTextToolCallNameMatcher["hasExactName"],
 ): string | undefined {
   const body = unwrapToolCallTag(text) ?? text;
+  const replayed = findReplayNotationCallName(body, hasToolName);
+  if (replayed) {
+    return replayed;
+  }
   const detection = classifyJsonValue(safeParseJson(body), hasToolName);
   if (detection?.toolName) {
     return detection.toolName;
@@ -283,7 +299,6 @@ function findStructuredCallName(
     );
   if (action) {
     const input = action[2]?.trim() ?? "";
-    // JSON-shaped input must be complete; multiline prose is not a ReAct call.
     return hasToolName(action[1] ?? "") &&
       Boolean(input) &&
       (!/^[{["]|[\r\n]/.test(input) || safeParseJson(input) !== undefined)
@@ -299,9 +314,6 @@ function findStructuredCallName(
     : undefined;
 }
 
-// Text ending in a fenced block: `prefix`, then the earliest opening fence line whose
-// marker matches the final closing line, then `body` up to that closing line. The
-// closing line is fixed by the end of the text, so each line start is tried once.
 function splitTrailingFence(text: string): { prefix: string; body: string } | undefined {
   const marker = text.slice(-3);
   if (marker !== "```" && marker !== "~~~") {
@@ -342,13 +354,12 @@ function splitTrailingFence(text: string): { prefix: string; body: string } | un
   return undefined;
 }
 
-/** Identifies a non-executable near miss; this must never be used to dispatch a tool. */
 export function findPlainTextToolCallName(
   text: string,
   hasToolName: PlainTextToolCallNameMatcher["hasExactName"],
 ): string | undefined {
   const trimmed = text.trim();
-  if (!trimmed || trimmed.length > 256_000) {
+  if (!trimmed || trimmed.length > MAX_ATTEMPT_CHARS) {
     return undefined;
   }
   const toolName = findStructuredCallName(trimmed, hasToolName);
@@ -370,9 +381,39 @@ export function findPlainTextToolCallName(
     announcement ?? "",
   );
   const toolLabel = /^[A-Za-z_][A-Za-z0-9_.:-]*$/.test(prefix) && hasToolName(prefix);
-  // Accept only a tool label or complete action announcement, not explanatory prose.
   if (!body || (prefix && !toolLabel && !hasToolName(announcedTool ?? "") && !fileAnnouncement)) {
     return undefined;
   }
   return findStructuredCallName(body.trim(), hasToolName);
+}
+
+export function classifyPlainTextToolCall(
+  text: string,
+  offeredNames: ReadonlySet<string>,
+  resolveName: (name: string) => string | null,
+): { name?: string } | undefined {
+  const body = text.trim();
+  if (!body || body.length > MAX_ATTEMPT_CHARS) {
+    return undefined;
+  }
+  const header = /^\[tool call id=([^\s\]]{1,256}) name=([\w.:-]{1,120})\][ \t]*(?=\{)/.exec(body);
+  if (header) {
+    const args = body.slice(header[0].length);
+    const json = extractBalancedJsonPrefix(args);
+    if (!json || !asOptionalRecord(safeParseJson(json.json))) {
+      return undefined;
+    }
+    const tail = args.slice(json.endIndex + 1).trimStart();
+    const [, id, name] = header;
+    const resultHeader = `[tool result id=${id} name=${name}]`;
+    const paired = tail.startsWith(resultHeader) && /^\s/.test(tail.slice(resultHeader.length));
+    if (!tail || paired) {
+      return name && offeredNames.has(name) ? { name } : paired ? {} : undefined;
+    }
+  }
+  const raw = offeredNames.size
+    ? findPlainTextToolCallName(body, (name) => Boolean(resolveName(name)))
+    : undefined;
+  const name = raw && resolveName(raw);
+  return name ? { name } : undefined;
 }

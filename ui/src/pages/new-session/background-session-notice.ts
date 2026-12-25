@@ -17,12 +17,16 @@ import {
   areUiSessionKeysEquivalent,
   uiSessionEventMatches,
 } from "../../lib/sessions/session-key.ts";
+import { parseSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
 import { showToast } from "../../lib/toast.ts";
 import { captureSessionNoticeOwner, openSessionNoticeTarget } from "./session-notice-owner.ts";
 
 const RETRY_DELAY_MS = 1_000;
 
-/** Both launchers use the same accepted-session notice and recovery destination. */
+function isRetryingConnection(phase: ApplicationContext["gateway"]["snapshot"]["phase"]) {
+  return phase === "connecting" || phase === "starting" || phase === "reconnecting";
+}
+
 export function showBackgroundSessionCreated(
   readContext: () => ApplicationContext | undefined,
   result: SessionCreateOutcome & { agentId: string },
@@ -57,6 +61,90 @@ export function showBackgroundSessionCreated(
   });
 }
 
+async function waitForResumedSessionRun(
+  context: ApplicationContext,
+  client: GatewayBrowserClient,
+  key: string,
+  agentId: string,
+  yieldedRunId: string,
+  yieldedAt: number | undefined,
+): Promise<string | undefined> {
+  const terminal = Promise.withResolvers<string | undefined>();
+  const stopEvents = context.gateway.subscribeEvents((event) => {
+    if (event.event !== "sessions.changed") {
+      return;
+    }
+    const parsed = parseSessionChangedEvent(event.payload);
+    if (!parsed) {
+      return;
+    }
+    const [row, envelope] = parsed;
+    if (
+      (envelope.phase !== "end" && envelope.phase !== "error") ||
+      !areUiSessionKeysEquivalent(row.key, key) ||
+      (row.agentId && row.agentId !== agentId)
+    ) {
+      return;
+    }
+    const runId = row.clientRunId ?? row.runId;
+    if (runId && (runId !== yieldedRunId || row.status === "killed")) {
+      terminal.resolve(runId);
+    }
+  });
+  let connected = false;
+  let currentRead: ReturnType<typeof context.sessions.describe> | undefined;
+  const observeConnection = (snapshot: ApplicationContext["gateway"]["snapshot"]) => {
+    if (
+      snapshot.client !== client ||
+      (!isRetryingConnection(snapshot.phase) && snapshot.phase !== "connected")
+    ) {
+      terminal.resolve(undefined);
+      return;
+    }
+    if (snapshot.phase !== "connected") {
+      connected = false;
+      currentRead = undefined;
+      return;
+    }
+    if (connected) {
+      return;
+    }
+    connected = true;
+    const request = context.sessions.describe({ key, agentId }, { client, refresh: true });
+    currentRead = request;
+    void request.then(
+      ({ session }) => {
+        if (currentRead !== request) {
+          return;
+        }
+        if (!session) {
+          terminal.resolve(undefined);
+        } else if (
+          session.lastRunId &&
+          session.endedAt !== undefined &&
+          (yieldedAt === undefined || session.endedAt >= yieldedAt) &&
+          (session.lastRunId !== yieldedRunId || session.status === "killed")
+        ) {
+          terminal.resolve(session.lastRunId);
+        }
+      },
+      () => {
+        if (currentRead === request) {
+          terminal.resolve(undefined);
+        }
+      },
+    );
+  };
+  const stopConnection = context.gateway.subscribe(observeConnection);
+  try {
+    observeConnection(context.gateway.snapshot);
+    return await terminal.promise;
+  } finally {
+    stopEvents();
+    stopConnection();
+  }
+}
+
 export function prepareBackgroundSessionCompletion(params: {
   enabled: boolean;
   agentId: string;
@@ -69,18 +157,18 @@ export function prepareBackgroundSessionCompletion(params: {
     if (!params.enabled) {
       return false;
     }
-    // Creation disposition is independent of whether the Gateway returned a watchable run.
     if (!normalizedRunId) {
       return true;
     }
     const { agentId, client, context } = params;
     void (async () => {
+      let watchedRunId = normalizedRunId;
       let result: Partial<AgentWaitResult> | undefined;
       while (!result) {
         try {
           const observed = await client.request<Partial<AgentWaitResult>>(
             "agent.wait",
-            { runId: normalizedRunId, timeoutMs: 30_000 },
+            { runId: watchedRunId, timeoutMs: 30_000 },
             { timeoutMs: null },
           );
           if (context.gateway.snapshot.client !== client) {
@@ -94,13 +182,24 @@ export function prepareBackgroundSessionCompletion(params: {
             observed.providerStarted !== true;
           if (observed.status === "pending" || observed.pendingError === true) {
             await sleepWithAbort(RETRY_DELAY_MS);
+          } else if (observed.status === "ok" && observed.yielded) {
+            const resumed = await waitForResumedSessionRun(
+              context,
+              client,
+              key,
+              agentId,
+              watchedRunId,
+              observed.endedAt,
+            );
+            if (!resumed) {
+              return;
+            }
+            watchedRunId = resumed;
           } else if (observationalTimeout) {
-            // Pending startup delivery is not a failed run.
             const initialTurn = context.placementStartup.get(key)?.initialTurn;
-            if (initialTurn?.sendState === "failed" && initialTurn.sendRunId === normalizedRunId) {
+            if (initialTurn?.sendState === "failed" && initialTurn.sendRunId === watchedRunId) {
               result = { status: "error", error: initialTurn.sendError };
             } else {
-              // A wait deadline is not a run outcome, even after startup custody retires.
               await sleepWithAbort(RETRY_DELAY_MS);
             }
           } else {
@@ -108,11 +207,7 @@ export function prepareBackgroundSessionCompletion(params: {
           }
         } catch {
           const gateway = context.gateway.snapshot;
-          const reconnecting =
-            gateway.phase === "connecting" ||
-            gateway.phase === "starting" ||
-            gateway.phase === "reconnecting";
-          if (gateway.client !== client || !reconnecting) {
+          if (gateway.client !== client || !isRetryingConnection(gateway.phase)) {
             return;
           }
           await sleepWithAbort(RETRY_DELAY_MS);
@@ -129,7 +224,6 @@ export function prepareBackgroundSessionCompletion(params: {
       const row = context.sessions.state.result?.sessions.find((session) =>
         areUiSessionKeysEquivalent(session.key, key),
       );
-      // A finished run needs no label; any other outcome names itself in one muted word.
       const status =
         result.status === "ok"
           ? undefined
@@ -145,7 +239,7 @@ export function prepareBackgroundSessionCompletion(params: {
         exactKey: true,
       });
       context.nativeNotifications?.backgroundSessionCompleted({
-        runId: normalizedRunId,
+        runId: watchedRunId,
         path: nativeTarget.options.pathname,
         ...(nativeTarget.options.search ? { search: nativeTarget.options.search } : {}),
       });
@@ -192,7 +286,6 @@ export function prepareBackgroundSessionCompletion(params: {
   };
 }
 
-/** Browser and background prompts stay on the input event; the new foreground run is server-assigned. */
 export function promptNewSessionNotifications(
   context: ApplicationContext,
   input: {

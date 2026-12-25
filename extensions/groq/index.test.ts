@@ -1,8 +1,9 @@
+import { createOpenAICompletionsTransportStreamFn } from "@openclaw/ai/transports";
 import { streamSimple, resolveOpenAIRequestReasoning, type Model } from "openclaw/plugin-sdk/llm";
 import { capturePluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { buildManifestModelProviderConfig } from "openclaw/plugin-sdk/provider-model-metadata";
 import { buildOpenAICompletionsParams } from "openclaw/plugin-sdk/provider-transport-runtime";
-import { assert, expect, it } from "vitest";
+import { assert, expect, it, onTestFinished, vi } from "vitest";
 import plugin from "./index.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
@@ -44,7 +45,6 @@ it("clamps GPT OSS thinking levels to Groq's low, medium, and high efforts", () 
   ]);
   for (const row of rows) {
     const model = makeModel(row);
-    // Groq rejects `minimal` for GPT OSS with a 400.
     expect(
       (["minimal", "medium", "xhigh"] as const).map(
         (reasoning) => buildOpenAICompletionsParams(model, context, { reasoning }).reasoning_effort,
@@ -99,6 +99,54 @@ it("maps Groq reasoning to its wire contract on both completion paths", async ()
     }
   }
 });
+
+it.each([
+  { reasoning: undefined, managed: "default", simple: "none" },
+  { reasoning: "off", managed: "none", simple: "none" },
+  { reasoning: "high", managed: "default", simple: "default" },
+] as const)(
+  "sends Groq Qwen effort for $reasoning on each transport",
+  async ({ reasoning, managed, simple }) => {
+    const model = makeModel(qwen);
+    const [provider] = capturePluginRegistration(plugin).providers;
+    const requests: Request[] = [];
+    const capture = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      requests.push(new Request(input, init));
+      return new Response(
+        'data: {"id":"groq-test","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    });
+    onTestFinished(() => {
+      capture.mockRestore();
+    });
+    for (const [wrap, streamFn, effort] of [
+      [provider?.wrapStreamFn, createOpenAICompletionsTransportStreamFn(), managed],
+      [provider?.wrapSimpleCompletionStreamFn, streamSimple, simple],
+    ] as const) {
+      const wrapped = wrap?.({ provider: "groq", modelId: model.id, model, streamFn });
+      assert(wrapped, "Expected registered Groq stream wrapper");
+      const stream = await wrapped(
+        model,
+        { messages: [{ role: "user", content: "Hello", timestamp: 1 }] },
+        { apiKey: "synthetic-unused-key", ...(reasoning === undefined ? {} : { reasoning }) },
+      );
+      const result = await stream.result();
+      expect(result.stopReason, result.errorMessage).toBe("stop");
+      expect(requests).toHaveLength(1);
+      const request = requests.pop();
+      assert(request);
+      expect(request.url).toBe("https://api.groq.com/openai/v1/chat/completions");
+      const body = await request.json();
+      expect(body).toMatchObject({ model: model.id, reasoning_effort: effort });
+      if (effort === "none") {
+        expect(body).not.toHaveProperty("reasoning_format");
+      } else {
+        expect(body).toHaveProperty("reasoning_format", "parsed");
+      }
+    }
+  },
+);
 
 it("registers Groq model and media providers", async () => {
   const captured = capturePluginRegistration(plugin);

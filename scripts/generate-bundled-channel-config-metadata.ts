@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Generate Bundled Channel Config Metadata script supports OpenClaw repository automation.
 import fs from "node:fs";
 import path from "node:path";
 import { asFiniteNumber } from "../packages/normalization-core/src/number-coercion.ts";
@@ -9,6 +8,7 @@ import {
   normalizeUniqueTrimmedStringList,
   uniqueStrings,
 } from "../packages/normalization-core/src/string-normalization.ts";
+import { normalizeChannelAccountKeyPolicies } from "../src/plugins/manifest-setup-normalizers.js";
 import { loadBundledPluginPublicArtifactModuleSync } from "../src/plugins/public-surface-loader.js";
 import { collectBundledPluginSources } from "./lib/bundled-plugin-source-utils.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
@@ -129,6 +129,7 @@ function resolveChannelUnsupportedSecretRefSurfacePatterns(
 async function collectBundledChannelConfigMetadata(repoRoot: string) {
   const sources = collectBundledPluginSources({ repoRoot, requirePackageJson: true });
   const entries = [];
+  const canonicalAccountKeyChannels: string[] = [];
 
   for (const source of sources) {
     const manifest = asOptionalRecord(source.manifest);
@@ -139,6 +140,15 @@ async function collectBundledChannelConfigMetadata(repoRoot: string) {
       : [];
     if (channelIds.length === 0) {
       continue;
+    }
+    const policies = normalizeChannelAccountKeyPolicies(
+      manifest?.channelAccountKeyPolicies,
+      channelIds,
+    );
+    for (const [channel, policy] of Object.entries(policies ?? {})) {
+      if (policy.canonicalAliases === "always") {
+        canonicalAccountKeyChannels.push(channel);
+      }
     }
     const modulePath = resolveChannelConfigSchemaModulePath(source.pluginDir);
     if (!modulePath) {
@@ -179,14 +189,17 @@ async function collectBundledChannelConfigMetadata(repoRoot: string) {
     }
   }
 
-  return entries.toSorted((left, right) => left.channelId.localeCompare(right.channelId));
+  return {
+    entries: entries.toSorted((left, right) => left.channelId.localeCompare(right.channelId)),
+    canonicalAccountKeyChannels: canonicalAccountKeyChannels.toSorted(),
+  };
 }
 
 async function writeBundledChannelConfigMetadataModule(check: boolean) {
   const repoRoot = process.cwd();
   const outputPath = DEFAULT_OUTPUT_PATH;
-  const entries = await collectBundledChannelConfigMetadata(repoRoot);
-  // The package publisher reads these JSON rows without executing repository code.
+  const { entries, canonicalAccountKeyChannels } =
+    await collectBundledChannelConfigMetadata(repoRoot);
   const packedRows = entries.map((entry) => `[${formatJsonStringChunks(entry).join(",\n")}]`);
   const metadataRows = entries.map((entry, index) => {
     const fields = Object.entries(entry)
@@ -255,13 +268,13 @@ type BundledChannelIdMetadata = {
   label?: string;
 };
 
+export const BUNDLED_CANONICAL_ACCOUNT_KEY_CHANNELS: readonly string[] = ${JSON.stringify(canonicalAccountKeyChannels)};
+
 export const GENERATED_BUNDLED_CHANNEL_IDS: readonly BundledChannelIdMetadata[] = ${JSON.stringify(ids, null, 2)};
 `,
     IDS_OUTPUT_PATH,
     repoRoot,
   );
-  // Registration needs descriptions even when an installed catalog is unavailable.
-  // A separate projection keeps worker-side channel ID lookups free of registration text.
   const registration = entries.map(({ channelId, configurable, label, description }) => ({
     channelId,
     configurable,

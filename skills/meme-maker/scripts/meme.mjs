@@ -195,8 +195,19 @@ function escapeXml(value) {
     .replaceAll('"', "&quot;");
 }
 
+// oxlint-disable-next-line eslint/no-control-regex -- OSC strings end with BEL or ST.
+const OSC = /(?:\u001b\]|\u009d)[^\u0007\u001b\u009c\u009d]*(?:\u0007|\u001b\\|\u009c)/u;
+// oxlint-disable-next-line eslint/no-control-regex -- ECMA-48 CSI sequences start with ESC [ or CSI.
+const CSI = /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]/u;
+// oxlint-disable-next-line eslint/no-control-regex -- ECMA-48 escape sequences and C1 controls.
+const ESCAPE = /\u001b[ -/]*[0-~]|[\u0080-\u009f]/u;
+const TERMINAL_CONTROL = new RegExp([OSC.source, CSI.source, ESCAPE.source].join("|"), "gu");
+// oxlint-disable-next-line eslint/no-control-regex -- XML 1.0 excludes these control characters.
+const INVALID_XML = /[\u0000-\u0008\u000e-\u001f\ud800-\udfff\ufffe\uffff]/gu;
+
 function wrapText(text, maxChars) {
-  const words = String(text).trim().split(/\s+/).filter(Boolean);
+  const caption = text.replace(TERMINAL_CONTROL, "").replace(INVALID_XML, "");
+  const words = caption.trim().split(/\s+/).filter(Boolean);
   const lines = [];
   let current = "";
   for (const word of words) {

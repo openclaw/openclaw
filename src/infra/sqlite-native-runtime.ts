@@ -1,4 +1,3 @@
-// Owns the loaded native library and its process/worker admission facts.
 import { createRequire } from "node:module";
 import { isDeepStrictEqual } from "node:util";
 import { getEnvironmentData, setEnvironmentData } from "node:worker_threads";
@@ -26,7 +25,7 @@ function assertSqliteWalResetSafeVersion(version: string, nodeVersion: string): 
   const wording = isShared ? "uses shared system" : "embeds";
   const remediation = isShared
     ? "Upgrade the system SQLite library to one of those safe versions, or use a Node build embedding a safe version."
-    : "Upgrade to Node 24.22.1+ or 26.12.1+ before retrying.";
+    : "Upgrade to Node 24.24.0+ or 26.15.1+ before retrying.";
   throw new Error(
     `OpenClaw requires SQLite 3.51.3+, 3.50.7+ within 3.50.x, or 3.44.6+ within 3.44.x for WAL safety; ` +
       `Node ${nodeVersion} ${wording} SQLite ${version}, which is affected by the upstream WAL-reset ` +
@@ -89,23 +88,19 @@ function safeSqliteNativeRuntimeAdmission(value: unknown) {
     const admission = parseSqliteNativeRuntimeAdmission(value);
     return admission && isSqliteWalResetSafeVersion(admission.version) ? admission : undefined;
   } catch {
-    // Optional transport facts must not replace an already completed database outcome.
     return undefined;
   }
 }
 
-/** Reuse a validated isolate fact without opening SQLite or probing the native library. */
 export function captureSqliteNativeRuntimeAdmission(): SqliteNativeRuntimeAdmission | undefined {
   return safeSqliteNativeRuntimeAdmission(getEnvironmentData(SQLITE_NATIVE_RUNTIME_ADMISSION_KEY));
 }
 
-/** SQLite 3.47 can reuse a matching subquery order without sorting the outer result again. */
 export function supportsSqliteSubqueryOrderReuse(): boolean {
   const version = captureSqliteNativeRuntimeAdmission()?.version;
   return version !== undefined && (compareValidSemver(version, "3.47.0") ?? -1) >= 0;
 }
 
-/** Publish to later sibling workers; database authority remains with its existing owners. */
 export function installSqliteNativeRuntimeAdmission(value: unknown): void {
   const admission = safeSqliteNativeRuntimeAdmission(value);
   if (admission) {
@@ -120,7 +115,6 @@ function assertSafeSqliteRuntime(sqlite: typeof import("node:sqlite")): void {
   const inherited = parseSqliteNativeRuntimeAdmission(
     getEnvironmentData(SQLITE_NATIVE_RUNTIME_ADMISSION_KEY),
   );
-  // Worker isolates share the selected native library; another process must probe its own load.
   if (inherited) {
     assertSqliteWalResetSafeVersion(inherited.version, process.versions.node);
     jsonbSupported = (compareValidSemver(inherited.version, "3.45.0") ?? -1) >= 0;
@@ -128,8 +122,6 @@ function assertSafeSqliteRuntime(sqlite: typeof import("node:sqlite")): void {
     validatedSqliteModule = sqlite;
     return;
   }
-  // Shared-SQLite Node builds can load a different library than process.versions
-  // reports, so query the loaded library before callers open real state databases.
   const database = new sqlite.DatabaseSync(":memory:");
   let version: string;
   let storageIdentity: SqliteNativeRuntimeAdmission["storageIdentity"];
@@ -143,8 +135,6 @@ function assertSafeSqliteRuntime(sqlite: typeof import("node:sqlite")): void {
     const row = statement.get();
     version = typeof row?.version === "string" ? row.version : "unknown";
     assertSqliteWalResetSafeVersion(version, process.versions.node);
-    // Bind restart proof to the library actually loaded, including custom builds.
-    // Missing introspection disables seals, not ordinary full validation.
     if (
       typeof row?.sourceId === "string" &&
       row.sourceId &&
@@ -168,9 +158,6 @@ function assertSafeSqliteRuntime(sqlite: typeof import("node:sqlite")): void {
   });
 }
 
-// node:sqlite is optional across Node versions, so callers get a clear runtime
-// error instead of a low-level module resolution failure.
-/** Load node:sqlite after installing the process warning filter. */
 export function requireNodeSqlite(): typeof import("node:sqlite") {
   installProcessWarningFilter();
   try {
@@ -187,13 +174,11 @@ export function requireNodeSqlite(): typeof import("node:sqlite") {
   }
 }
 
-/** Whether the loaded SQLite library supports native extensions. */
 export function supportsNodeSqliteExtensionLoading(): boolean {
   requireNodeSqlite();
   return extensionLoadingSupported;
 }
 
-/** JSONB is absent from the supported SQLite 3.44 maintenance line. */
 export function supportsNodeSqliteJsonb(): boolean {
   requireNodeSqlite();
   return jsonbSupported;

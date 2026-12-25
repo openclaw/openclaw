@@ -6,10 +6,8 @@ read_when:
 title: "Z.AI"
 ---
 
-Z.AI is the API platform for **GLM** models. It provides REST APIs for GLM and
-uses API keys for authentication. Create your API key in the
+Z.AI is the API platform for **GLM** models. Create your API key in the
 [Z.AI console](https://z.ai/manage-apikey/apikey-list).
-OpenClaw uses the `zai` provider with a Z.AI API key.
 
 | Property | Value                                        |
 | -------- | -------------------------------------------- |
@@ -88,59 +86,39 @@ openclaw plugins install @openclaw/zai-provider
 | `zai-coding-global` | `https://api.z.ai/api/coding/paas/v4`         | `glm-5.4`     |
 | `zai-coding-cn`     | `https://open.bigmodel.cn/api/coding/paas/v4` | `glm-5.4`     |
 
-Z.AI also publishes the Anthropic-compatible Coding Plan base URL
-`https://api.z.ai/api/anthropic`. OpenClaw's Z.AI choices use the documented
-OpenAI Chat Completions endpoints above; the Anthropic URL is for clients that
-speak Anthropic Messages directly.
+`zai-api-key` checks your key against these endpoints and picks one, Coding Plan
+first. If your Coding Plan key cannot use `glm-5.4`, it selects `glm-5.1` or
+`glm-4.7` instead. Use an explicit choice to force an endpoint.
 
-`zai-api-key` auto-detects one of these four by checking your key against each
-endpoint's chat-completions API, checking Coding Plan `glm-5.4`
-(`zai-coding-global`, then `zai-coding-cn`) before general endpoints
-(`zai-global`, then `zai-cn`), and falling back to older Coding Plan models
-(`glm-5.1`, then `glm-4.7`) if `glm-5.4` is unavailable. Coding Plan keys can
-also receive `200` on `/api/paas/v4`, whereas Standard API keys receive
-`403`/`1220` for `glm-5.4` and fall through to the general endpoint. Use an
-explicit `--auth-choice` when you want to force a specific endpoint.
+Do not use Z.AI's Anthropic-compatible URL, `https://api.z.ai/api/anthropic`, with
+the `zai` provider.
 
 ## Rate limits and overloads
 
-Z.AI documents the Coding Plan and general-purpose agent tools as capacity
-managed services. In Z.AI's own docs:
+Z.AI serves [agent tools such as OpenClaw](https://docs.z.ai/devpack/tool/others)
+on a best-effort basis. Requests can hit temporary limits at busy times,
+typically around 2-6 PM Singapore time.
+[Coding Plan limits](https://docs.z.ai/devpack/usage-policy) depend on your plan
+tier.
 
-- [General-purpose agent tools](https://docs.z.ai/devpack/tool/others),
-  including OpenClaw, are served on a best-effort basis. During high inference
-  load, typically around 2-6 PM Singapore time, some requests may face temporary
-  rate limits.
-- [Coding Plan rate and concurrency limits](https://docs.z.ai/devpack/usage-policy)
-  are tied to the plan tier and can be adjusted dynamically based on resource
-  availability. Off-peak hours may have higher concurrency.
-- [API error code `1302`](https://docs.z.ai/api-reference/api-code) means "Rate
-  limit reached for requests". API error code `1305` means "The service may be
-  temporarily overloaded, please try again later".
+| [Error code](https://docs.z.ai/api-reference/api-code) | Meaning                        |
+| ------------------------------------------------------ | ------------------------------ |
+| `1302`                                                 | Rate limit reached             |
+| `1305`                                                 | Service temporarily overloaded |
 
-If you see a temporary `429` or `1305` response during a busy period, wait and
-retry the request. If failures are repeatable outside peak periods, or only
-occur for one endpoint, model, or request shape, check the configured endpoint
-and model first:
+For a temporary `429` or `1305`, wait and retry. If failures continue outside busy
+times, or affect only one model or endpoint, check your configuration:
 
 ```bash
 openclaw models list --all --provider zai
 openclaw config get models.providers.zai.baseUrl
 ```
 
-Coding Plan keys should use a Coding Plan endpoint such as
-`https://api.z.ai/api/coding/paas/v4`; general API keys should use a general API
-endpoint such as `https://api.z.ai/api/paas/v4`. Persistent failures with the
-same key and endpoint can indicate a provider-side rejection or plan limitation,
-not ordinary peak-load throttling.
+Use a Coding Plan endpoint with a Coding Plan key, and a general API endpoint
+with a general API key. If the pairing is right and failures persist, check your
+plan with Z.AI.
 
 ## Config example
-
-<Tip>
-`zai-api-key` lets OpenClaw detect the matching Z.AI endpoint from the key and
-apply the correct base URL automatically. Use the explicit regional choices when
-you want to force a specific Coding Plan or general API surface.
-</Tip>
 
 ```json5
 {
@@ -159,14 +137,8 @@ you want to force a specific Coding Plan or general API surface.
 
 ## Built-in catalog
 
-The `zai` provider plugin ships its catalog in the plugin manifest, so read-only
-listing can show known GLM rows without loading provider runtime:
-
-```bash
-openclaw models list --all --provider zai
-```
-
-The manifest-backed catalog includes:
+Run `openclaw models list --all --provider zai` to see the models your installed
+version knows:
 
 | Model ref                  | Notes                                                              |
 | -------------------------- | ------------------------------------------------------------------ |
@@ -180,48 +152,30 @@ The manifest-backed catalog includes:
 | `zai/glm-5v-turbo`         | Multimodal coding model; 200K context                              |
 | `zai/glm-5.1`              | Deprecated; hidden unless configured; use GLM-5.2                  |
 
-Z.AI also accepts video and file input for GLM-5.4. OpenClaw sends text and
-images to this model.
+GLM-5.4 also accepts video and files, but OpenClaw sends it only text and images.
 
-Pay-as-you-go catalog rows follow Z.AI's current
-[API pricing](https://docs.z.ai/guides/overview/pricing). GLM-5.3 Flash uses
-its pay-as-you-go list prices even when temporary discounts are available.
-GLM-5.4 is currently a Coding Plan model, so its local catalog cost is zero;
-Coding Plan subscriptions use plan quota instead of per-token billing.
-See the live [subscription page](https://z.ai/subscribe) for plan pricing and availability.
+Cost estimates use Z.AI's [API pricing](https://docs.z.ai/guides/overview/pricing)
+without temporary discounts. GLM-5.4 shows zero cost because it uses Coding Plan
+quota. See the [subscription page](https://z.ai/subscribe) for plan pricing.
 
-<Tip>
-GLM models are available as `zai/<model>` (example: `zai/glm-5.4`).
-</Tip>
-
-<Note>
-Fresh Coding Plan setup defaults to `zai/glm-5.4`; general API setup remains on
-`zai/glm-5.2`. On Coding Plan endpoints, auto-detection falls back through
-`glm-5.1` and `glm-4.7` when a key or regional endpoint does not expose GLM-5.4
-directly. Z.AI currently routes Coding Plan requests for GLM-5.2 and GLM-5.1 to
-GLM-5.3. Run
-`openclaw models list --all --provider zai` to see the catalog known to your
-installed version.
-</Note>
+Z.AI currently routes Coding Plan requests for GLM-5.2 and GLM-5.1 to GLM-5.3.
 
 ## Video generation
 
-The same plugin and `ZAI_API_KEY` (or `Z_AI_API_KEY`) support the
+The same plugin and key support the
 [video generation tool](/tools/video-generation) with `zai/cogvideox-3` by default.
-Other Z.AI video model ids go out unchanged; Z.AI's own error reaches you if it
-does not serve one. It accepts text prompts or one PNG/JPEG image, including
-local files sent as data URIs (maximum 5 MB). Video references are unsupported.
 
-Durations normalize to 5 or 10 seconds. Size and aspect-ratio hints map to
-the nearest supported size: `1280x720`, `720x1280`, `1024x1024`,
-`1920x1080`, `1080x1920`, `2048x1080`, or `3840x2160`.
-Output defaults to 720P landscape without audio; `audio: true` enables sound.
-Use `providerOptions.quality` (`speed` or `quality`) and `providerOptions.fps`
-(`30` or `60`) for further control.
+| Setting                   | Values                                                                                                                                |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Input                     | Text, or one PNG/JPEG image up to 5 MB, local or remote. No video references                                                          |
+| Duration                  | 5 or 10 seconds                                                                                                                       |
+| Size                      | `1280x720` (default), `720x1280`, `1024x1024`, `1920x1080`, `1080x1920`, `2048x1080`, `3840x2160`; other hints map to the nearest one |
+| `audio`                   | Off by default; `true` enables sound                                                                                                  |
+| `providerOptions.quality` | `speed` or `quality`                                                                                                                  |
+| `providerOptions.fps`     | `30` or `60`                                                                                                                          |
 
-Video uses the configured global or China region's general `/api/paas/v4`
-endpoint. Coding Plan chat endpoints map to the general video endpoint in
-the same region; video requires API access and billing for that endpoint.
+Video always uses the general API endpoint in your configured region. With a
+Coding Plan setup, you also need API access and billing for that endpoint.
 
 ```json5
 {
@@ -237,48 +191,19 @@ the same region; video requires API access and billing for that endpoint.
 
 ## Thinking levels
 
-<Tabs>
-  <Tab title="GLM-5.4">
-    GLM-5.4 offers `off`, `low`, `high`, and `max` (default `max`). For `off`,
-    OpenClaw sends `thinking: { type: "disabled" }`, which GLM-5.4 accepts.
-    `low` sends Z.AI's `reasoning_effort: "medium"`: in live probes GLM-5.4's
-    own `low` effort behaved like thinking off, while `medium` still reasons
-    briefly. `high` and `max` send `"high"` and `"max"`.
-  </Tab>
-  <Tab title="GLM-5.3 and Flash">
-    Levels: `low`, `high`, and `max` (default `max`). OpenClaw maps these to
-    Z.AI's `reasoning_effort` request field. An explicit `off` setting maps to
-    `reasoning_effort: "low"` because GLM-5.3 models do not support disabling
-    reasoning entirely.
-  </Tab>
-  <Tab title="GLM-5.2">
-    Full range: `off`, `low`, `high`, `max` (default `off`). OpenClaw maps
-    `low` and `high` to Z.AI's `high` reasoning effort, and `max` to Z.AI's
-    `max` effort, via `reasoning_effort` on the request payload.
-  </Tab>
-  <Tab title="Other GLM models">
-    Binary toggle only: `off` and `low` (shown as `on` in pickers), default
-    `off`. Setting thinking to `off` sends `thinking: { type: "disabled" }`;
-    any other level leaves the request payload untouched (Z.AI's own default
-    reasoning behavior applies).
-  </Tab>
-</Tabs>
+| Model             | Levels                       | Default | Notes                                               |
+| ----------------- | ---------------------------- | ------- | --------------------------------------------------- |
+| GLM-5.4           | `off`, `low`, `high`, `max`  | `max`   |                                                     |
+| GLM-5.3 and Flash | `low`, `high`, `max`         | `max`   | Reasoning cannot be turned off; `off` acts as `low` |
+| GLM-5.2           | `off`, `low`, `high`, `max`  | `off`   | `low` behaves as `high`                             |
+| Other GLM models  | `off`, `low` (shown as `on`) | `off`   |                                                     |
 
-Setting thinking to `off` avoids responses that spend the output budget on
-`reasoning_content` before visible text.
+If responses run out of output budget before any visible text, set thinking to
+`off`.
 
 ## Advanced configuration
 
 <AccordionGroup>
-  <Accordion title="Forward-resolving unknown GLM-5 models">
-    Unknown `glm-5*` ids still forward-resolve on the provider path by
-    synthesizing provider-owned metadata from the `glm-4.7` template when the id
-    matches the current GLM-5 family shape.
-    If live discovery is unavailable, retained catalog metadata still uses your
-    selected Coding Plan, regional, or custom endpoint; model-level endpoint
-    overrides remain authoritative.
-  </Accordion>
-
   <Accordion title="Tool-call streaming">
     `tool_stream` is enabled by default for Z.AI tool-call streaming. To disable it:
 
@@ -299,9 +224,8 @@ Setting thinking to `off` avoids responses that spend the output budget on
   </Accordion>
 
   <Accordion title="Preserved thinking">
-    Preserved thinking is opt-in because Z.AI requires the full historical
-    `reasoning_content` to be replayed, which increases prompt tokens. Enable it
-    per model:
+    Z.AI can reuse earlier reasoning when OpenClaw sends it back, which increases
+    prompt tokens. This is off by default. Enable it per model:
 
     ```json5
     {
@@ -317,35 +241,16 @@ Setting thinking to `off` avoids responses that spend the output budget on
     }
     ```
 
-    When enabled and thinking is on, OpenClaw sends
-    `thinking: { type: "enabled", clear_thinking: false }` and replays prior
-    `reasoning_content` for the same OpenAI-compatible transcript. The snake_case
-    `preserve_thinking` param key works as an alias.
-
-    Advanced users can still override the exact provider payload with
-    `params.extra_body.thinking`.
+    It applies only while thinking is on. The key `preserve_thinking` also works.
+    To set the exact provider payload yourself, use `params.extra_body.thinking`.
 
   </Accordion>
 
   <Accordion title="Image understanding">
-    The Z.AI plugin registers image understanding.
-
-    | Property      | Value       |
-    | ------------- | ----------- |
-    | Model         | `glm-4.6v`  |
-
-    Image understanding is auto-resolved from the configured Z.AI auth — no
-    additional config is needed.
+    Image understanding uses `glm-4.6v` with your Z.AI key. No extra config is needed.
 
   </Accordion>
 
-  <Accordion title="Auth details">
-    - Z.AI uses Bearer auth with your API key.
-    - The `zai-api-key` onboarding choice auto-detects the matching Z.AI endpoint by checking supported endpoints with your key.
-    - Use the explicit regional choices (`zai-coding-global`, `zai-coding-cn`, `zai-global`, `zai-cn`) when you want to force a specific API surface.
-    - The legacy env var `Z_AI_API_KEY` is still accepted; OpenClaw copies it to `ZAI_API_KEY` at startup if `ZAI_API_KEY` is unset.
-
-  </Accordion>
 </AccordionGroup>
 
 ## Related

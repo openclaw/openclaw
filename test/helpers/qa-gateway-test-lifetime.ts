@@ -8,7 +8,6 @@ type QaGatewayTestLifetime = {
   createTempDir: (prefix: string) => string;
 };
 
-/** Retain the original fixture and its cleanup after Vitest cancels its test wrapper. */
 export function runQaGatewayTestFixture<T>(
   context: Pick<TestContext, "signal" | "onTestFinished">,
   body: (lifetime: QaGatewayTestLifetime) => Promise<T>,

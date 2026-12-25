@@ -5,6 +5,7 @@ import type { AgentMessage } from "../../runtime/index.js";
 import { sessionManagerReleaseTranscript } from "../../sessions/session-manager-core.js";
 import { sessionManagerReadInitialContext } from "../../sessions/session-manager-current-turn.js";
 import {
+  sessionManagerReadPromptHistory,
   sessionManagerReadToolResultProjectionEntries,
   sessionManagerReadTranscriptBranch,
 } from "../../sessions/session-manager-view-types.js";
@@ -92,11 +93,14 @@ export function resetSessionManagerMocks(
   sessionManager.resetLeafAsync.mockReset();
   sessionManager.setNextUserMessagePersistence.mockReset();
   sessionManager.buildSessionContext.mockReset().mockReturnValue({ messages });
-  // Orphan repair reads the model window; it follows per-test buildSessionContext overrides.
   Object.assign(sessionManager, {
     [sessionManagerReleaseTranscript]: vi.fn(),
     [sessionManagerReadInitialContext]: async () => sessionManager.buildSessionContext(),
     [sessionManagerReadTranscriptBranch]: () => sessionManager.getBranch(),
+    [sessionManagerReadPromptHistory]: () => ({
+      entries: sessionManager.getBranch(),
+      historyBoundaryCount: sessionManager.getBoundaryCount(),
+    }),
     [sessionManagerReadToolResultProjectionEntries]: () =>
       sessionManager.getToolResultProjectionEntries(),
   });

@@ -30,20 +30,28 @@ export function mcpDiscoveryNotice(
   return notice ? formatUiExternalText(notice.message) || undefined : undefined;
 }
 
+export function mcpServerDiagnostic(result: ToolsEffectiveResult | null, serverName: string) {
+  const diagnostic = result?.notices?.find(
+    (entry) => entry.id === `mcp-server-diagnostic:${serverName}`,
+  );
+  if (!diagnostic) {
+    return undefined;
+  }
+  const prefix = `MCP server "${serverName}": `;
+  return formatUiExternalText(
+    diagnostic.message.startsWith(prefix)
+      ? diagnostic.message.slice(prefix.length)
+      : diagnostic.message,
+  );
+}
+
 export type McpServerRuntime =
-  /** Nothing to report: the read is pending, unavailable, or the session is unknown. */
   | { kind: "unknown"; tools: McpToolEntry[] }
-  /** Connections open on first use, so a quiet server is not a failing one. */
   | { kind: "pending"; tools: McpToolEntry[] }
   | { kind: "connected"; tools: McpToolEntry[] }
-  /** The session's catalog is current and this server contributed nothing to it. */
   | { kind: "no-tools"; tools: McpToolEntry[] }
   | { kind: "failing"; tools: McpToolEntry[]; message: string };
 
-/**
- * Project one server's state from a session's effective tools. This read never
- * opens a connection: it reports what the session's runtime already knows.
- */
 function resolveMcpServerRuntime(
   result: ToolsEffectiveResult | null,
   serverName: string,
@@ -52,15 +60,9 @@ function resolveMcpServerRuntime(
     return { kind: "unknown", tools: [] };
   }
   const tools = toolsForServer(result, serverName);
-  const diagnostic = result.notices?.find(
-    (entry) => entry.id === `mcp-server-diagnostic:${serverName}`,
-  );
-  if (diagnostic) {
-    const prefix = `MCP server "${serverName}": `;
-    const message = diagnostic.message.startsWith(prefix)
-      ? diagnostic.message.slice(prefix.length)
-      : diagnostic.message;
-    return { kind: "failing", tools, message: formatUiExternalText(message) };
+  const diagnostic = mcpServerDiagnostic(result, serverName);
+  if (diagnostic !== undefined) {
+    return { kind: "failing", tools, message: diagnostic };
   }
   if (tools.length > 0) {
     return { kind: "connected", tools };
@@ -68,13 +70,11 @@ function resolveMcpServerRuntime(
   return { kind: mcpDiscoveryNotice(result, serverName) ? "pending" : "no-tools", tools };
 }
 
-/** One read of the session's tools, with each server's saved config at that moment. */
 export type McpToolsRead = {
   result: ToolsEffectiveResult;
   servers: Readonly<Record<string, unknown>>;
 };
 
-/** The read says nothing about a server saved differently since, so that server has no status. */
 export function resolveReadMcpServerRuntime(
   read: McpToolsRead | null,
   serverName: string,

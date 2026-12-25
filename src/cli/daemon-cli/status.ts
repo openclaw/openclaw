@@ -2,7 +2,11 @@ import { colorize, isRich, theme } from "../../../packages/terminal-core/src/the
 import { formatErrorMessage } from "../../infra/errors.js";
 import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { withLiveStateReads } from "../../state/artifact-preserving-state-reads.js";
 import { formatCliJsonFailure } from "../failure-output.js";
+import { resolveGatewayLocalPortOverride } from "../gateway-port-option.js";
+import { parseTimeoutMsWithFallback } from "../parse-timeout.js";
+import { DEFAULT_RESTART_HEALTH_TIMEOUT_MS } from "./restart-health.constants.js";
 import type { gatherDaemonStatus } from "./status.gather.js";
 import type { DaemonStatusOptions } from "./types.js";
 
@@ -15,7 +19,6 @@ function failDaemonStatus(opts: DaemonStatusOptions, message: string): void {
   defaultRuntime.exit(1);
 }
 
-/** Run Gateway status diagnostics and apply --require-rpc exit behavior. */
 export async function runDaemonStatus(opts: DaemonStatusOptions) {
   if (opts.runtimeIntentOnly && opts.requireRpc) {
     failDaemonStatus(
@@ -51,13 +54,41 @@ export async function runDaemonStatus(opts: DaemonStatusOptions) {
       import("./status.gather.js"),
       import("./status.print.js"),
     ]);
-    status = await gatherDaemonStatus({
+    const deadlineMs = opts.requireRpc
+      ? performance.now() +
+        parseTimeoutMsWithFallback(opts.rpc.timeout, DEFAULT_RESTART_HEALTH_TIMEOUT_MS, {
+          invalidType: "error",
+        })
+      : undefined;
+    const statusOptions = {
       rpc: opts.rpc,
       probe: opts.probe,
       requireRpc: opts.requireRpc,
       signal,
       deep: opts.deep === true,
-    });
+    };
+    status = await gatherDaemonStatus(statusOptions);
+    if (deadlineMs !== undefined && !status.rpc?.ok && deadlineMs > performance.now()) {
+      const { waitForGatewayDiagnosticReadiness } = await import("./diagnostic-readiness.js");
+      const localPortOverride = status.gateway?.port ?? resolveGatewayLocalPortOverride(opts.rpc);
+      const readiness = await withLiveStateReads(() =>
+        waitForGatewayDiagnosticReadiness({
+          ...opts.rpc,
+          localPortOverride,
+          timeoutMs: Math.ceil(deadlineMs - performance.now()),
+          deadlineMs,
+          signal,
+        }),
+      );
+      signal?.throwIfAborted();
+      const remainingMs = Math.ceil(deadlineMs - performance.now());
+      if (readiness && remainingMs > 0) {
+        status = await gatherDaemonStatus({
+          ...statusOptions,
+          rpc: { ...opts.rpc, timeout: String(remainingMs) },
+        });
+      }
+    }
     if (opts.deep && status.pluginVersionDrift) {
       const { resolvePluginVersionDriftTargets } =
         await import("../../plugins/plugin-version-drift.js");

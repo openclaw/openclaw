@@ -1,11 +1,10 @@
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
+import { useAgentDatabaseDirectories } from "../../state/openclaw-agent-db-lifecycle.test-support.js";
 import {
-  closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
@@ -45,14 +44,12 @@ import {
 } from "./store-maintenance.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const DAY_MS = 24 * 60 * 60 * 1000;
 const key = (index: number) => `agent:main:cadence-${index}`;
 
-afterEach(() => {
+const tempDirs = useAgentDatabaseDirectories(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
-  closeOpenClawAgentDatabasesForTest();
 });
 
 function createStore(entryCount: number, updatedAt = Date.now()) {
@@ -195,7 +192,6 @@ function renameEntry(storePath: string, index: number, label: string) {
   return replaceEntryInDatabase(storePath, index, (entry) => ({ ...entry, label }));
 }
 
-// Observe the same SQL owner used by the worker, with its clock and connection in this isolate.
 async function replaceEntryInDatabase(
   storePath: string,
   index: number,
@@ -255,7 +251,6 @@ it.each(["participant", "owner"] as const)(
     const { database, storePath } = createStore(24);
     writeMetadata(storePath, kind, 0);
     const factReads = vi.spyOn(ageFacts, "recordSessionEntryMaintenanceAgeFact");
-    // One fact combines dashboard and pending rows; metadata writes must not repeat either probe.
     const queries = trackSqliteStatementExecutions(
       requireNativeSqliteDatabase(database.db),
       ["after", "dashboards", "pending", "unexpected"],
@@ -343,7 +338,6 @@ it("reports a maintenance deadline without an unused revision snapshot", () => {
       },
       {
         beforeMutation() {
-          // The transaction's freshness probe remains; the deadline needs no second snapshot.
           admittedReads = reads.counts.revision;
         },
       },
@@ -807,14 +801,12 @@ it.each([
       if (entryChanged) {
         expect(database.db.isTransaction).toBe(false);
       }
-      // A write can finish after preparation and before maintenance enters its writer.
       if (writer) {
         writer
           .prepare(
             "UPDATE session_nodes SET entry_json = json_set(entry_json, '$.label', 'newer') WHERE session_key = ?",
           )
           .run(key(0));
-        // The foreign writer certifies its valid postimage, like the ordinary entry owner.
         writer
           .prepare("UPDATE session_nodes SET entry_valid = 1 WHERE session_key = ?")
           .run(key(0));

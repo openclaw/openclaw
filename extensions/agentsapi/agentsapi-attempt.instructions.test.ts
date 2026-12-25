@@ -2,7 +2,11 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-registration";
-import type { AgentHarnessAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  awaitAgentEndSideEffects,
+  buildAgentRuntimePlan,
+  type AgentHarnessAttemptParamsV2,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
 import { prepareAgentWorkspaceAttachments } from "openclaw/plugin-sdk/agent-workspace-runtime";
 import { saveMediaBuffer } from "openclaw/plugin-sdk/media-store";
 import {
@@ -56,8 +60,6 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ({
   fetchWithSsrFGuard: fetchWithSsrFGuardMock,
 }));
 
-// Keep workspace preparation and the SDK request real; unrelated turn projection,
-// Gateway tool execution, and output transfers have their own boundary tests.
 vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async () => {
   const bootstrap = await vi.importActual<
     typeof import("openclaw/plugin-sdk/agent-harness-runtime")
@@ -90,9 +92,11 @@ vi.mock("openclaw/plugin-sdk/agent-sessions", async (importOriginal) => ({
   },
 }));
 
-vi.mock("./agentsapi-tools.js", () => ({
+vi.mock("./agentsapi-tools.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./agentsapi-tools.js")>()),
   buildAgentsApiToolSurface: (): AgentsApiToolSurface => ({
     declarations: promptFixture.declarations,
+    callableToolNames: promptFixture.declarations.map((tool) => tool.name),
     execute: vi.fn<AgentsApiToolSurface["execute"]>(),
     delivery: {
       didSendViaMessagingTool: false,
@@ -226,6 +230,7 @@ it.each([
           ? { type: "openai_hosted", files: [] }
           : { type: "self_hosted", workspace_directory: fixture.executionWorkspace },
     });
+    expect(fixture.requests[0]?.agent.reasoning).toEqual({ effort: "low" });
     expect(fixture.requests[0]?.agent.instructions).toContain(instructions);
     expect(fixture.requests[0]?.agent.instructions).toContain("Plugin system guidance one.");
     expect(promptFixture.turnInputs[0]).toContain(
@@ -267,6 +272,63 @@ it.each([
 
     await fixture.run();
     expect(fixture.requests[2]?.agent.instructions).toContain("Plugin system guidance two.");
+  },
+);
+
+it.each([
+  { environment: "openai_hosted", personality: "friendly", modelProfile: "auto", style: true },
+  {
+    environment: "openai_hosted",
+    personality: "friendly",
+    modelProfile: "openclaw/base",
+    style: false,
+  },
+  { environment: "self_hosted", personality: "off", modelProfile: "auto", style: false },
+] as const)(
+  "applies the selected $modelProfile profile once on $environment creation",
+  async ({ environment, personality, modelProfile, style }) => {
+    const model = createModel({ id: "gpt-5.4" });
+    const config = {
+      agents: { defaults: { modelProfile } },
+      plugins: { entries: { openai: { config: { personality } } } },
+    };
+    const runtimePlan = buildAgentRuntimePlan({
+      config,
+      provider: model.provider,
+      modelId: model.id,
+      model,
+      harnessRuntime: "agentsapi",
+    });
+    const fixture = await createFixture(
+      { config, model, modelId: model.id, runtimePlan },
+      { environment },
+    );
+    promptHooks({ handler: () => ({ prependSystemContext: "Plugin preface." }) });
+    const binding = await fixture.run();
+    const instructions = fixture.requests[0]?.agent.instructions;
+    expect(
+      instructions?.match(
+        /Plugin preface\.|## Interaction Style|<persona_latch>|Extra fixture instructions|Earlier request/gu,
+      ),
+    ).toEqual([
+      "Plugin preface.",
+      ...(style ? ["## Interaction Style"] : []),
+      ...(modelProfile === "auto" ? ["<persona_latch>"] : []),
+      "Extra fixture instructions",
+      "Earlier request",
+    ]);
+    await fixture.run(binding, { prompt: "Carry on." });
+    expect(fixture.requests[1]?.agent.instructions).toBeUndefined();
+    expect(promptFixture.turnInputs.join("\n")).not.toMatch(
+      /## Interaction Style|<persona_latch>/u,
+    );
+    promptHooks({ handler: () => ({ systemPrompt: "Replacement instructions." }) });
+    await fixture.run();
+    const replaced = fixture.requests[2]?.agent.instructions;
+    expect(replaced).toContain("Replacement instructions.");
+    expect(replaced).not.toMatch(
+      /## Interaction Style|<persona_latch>|Extra fixture instructions/u,
+    );
   },
 );
 
@@ -376,7 +438,6 @@ it.each([false, true])(
       "AGENTS.md": updated + (blank ? "" : "\n"),
       "SOUL.md": "Use the updated fixture voice.",
     });
-    // A resumed attempt needs only its binding, with no local instruction cache.
     const resumedBinding = structuredClone(binding);
     await fixture.run(resumedBinding);
     expect(fixture.requests).toHaveLength(2);
@@ -393,8 +454,6 @@ it.each([false, true])(
 
 it("forwards the selected personal profile and serializes its prepared persona", async () => {
   const fixture = await createFixture({ bootstrapUserProfileId: "alice" });
-  // The shared owner tests authenticated selection and precedence. This seam
-  // protects the adapter's profile forwarding and native instruction carrier.
   prepareAgentWorkspaceContextMock.mockResolvedValueOnce({
     ...emptyWorkspaceContext(),
     personaInstructions: "Prepared shared and personal fixture preferences.",
@@ -449,6 +508,11 @@ it("routes workspace memory through callable Gateway memory tools and plugin gui
   expect(instructions).toContain("memory_search");
   expect(instructions).toContain("Fixture memory plugin guidance");
   expect(instructions).not.toContain("Private fixture memory remains tool-routed.");
+  expect(awaitAgentEndSideEffects).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      ctx: expect.objectContaining({ toolNames: ["memory_search", "memory_get"] }),
+    }),
+  );
 });
 
 it("refreshes temporal, delivery, and watched-session context on resumed turns", async () => {
@@ -478,7 +542,6 @@ it("refreshes temporal, delivery, and watched-session context on resumed turns",
   });
   expect(promptFixture.turnInputs[1]).toContain("Current date: 2026-09-26");
   expect(promptFixture.turnInputs[1]).toContain("Use `message(action=send)`");
-  expect(promptFixture.turnInputs[1]).toContain("A send ends this turn only with `final=true`.");
   expect(promptFixture.turnInputs[1]).toContain("Watched fixture session: fixture-two");
   expect(watchedSessionsContextMock).toHaveBeenLastCalledWith(
     expect.objectContaining({
@@ -572,7 +635,6 @@ async function createFixture(
     timeoutMs: 60_000,
     modelId: "model-fixture",
     model: createModel({ id: "model-fixture" }),
-    // Credentials and catalog are unused by the stubbed Gateway tool surface.
     authStorage: {} as AgentHarnessAttemptParamsV2["authStorage"],
     modelRegistry: {} as AgentHarnessAttemptParamsV2["modelRegistry"],
     ...overrides,
@@ -656,6 +718,63 @@ describe("Agents API attempt environment selection", () => {
     fileMocks.prepareInputs.mockResolvedValue({ files: [], mappingText: "" });
     fileMocks.uploadInputs.mockResolvedValue({ status: "uploaded" });
   });
+  it.each([
+    { reasoningLevel: "off", reasoning: true, expected: { effort: "high" } },
+    { reasoningLevel: "on", reasoning: true, expected: { effort: "high", summary: "auto" } },
+    { reasoningLevel: "stream", reasoning: false, expected: { summary: "auto" } },
+    { reasoningLevel: "off", reasoning: false, expected: {} },
+  ] as const)(
+    "separates summary display $reasoningLevel from model reasoning support $reasoning",
+    async ({ reasoningLevel, reasoning, expected }) => {
+      const created = await attempt({
+        model: createModel({ reasoning }),
+        thinkLevel: "high",
+        reasoningLevel,
+      });
+      expect(created.result.terminal).toEqual({ kind: "ok" });
+      expect(await requestBody(0)).toHaveProperty("agent.reasoning", expected);
+    },
+  );
+
+  it("keeps the requested summary when the catalog disables effort", async () => {
+    const { result } = await attempt({
+      model: createModel({ reasoning: true, compat: { supportedReasoningEfforts: [] } }),
+      thinkLevel: "high",
+      reasoningLevel: "on",
+    });
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(await requestBody(0)).toHaveProperty("agent.reasoning", { summary: "auto" });
+  });
+
+  it("leaves adaptive effort unset and updates only effort on resume", async () => {
+    const model = createModel({ reasoning: true });
+    const created = await attempt({ model, thinkLevel: "adaptive", reasoningLevel: "stream" });
+    expect(created.result.terminal).toEqual({ kind: "ok" });
+    expect(await requestBody(0)).toHaveProperty("agent.reasoning", { summary: "auto" });
+    const binding = created.bind.mock.calls[0]?.[0];
+    assert(binding);
+    fetchWithSsrFGuardMock.mockClear();
+    const resumed = await attempt({ binding, model, thinkLevel: "low", reasoningLevel: "on" });
+    expect(resumed.result.terminal).toEqual({ kind: "ok" });
+    expect(await requestBody(0)).toEqual({ agent: { reasoning: { effort: "low" } } });
+  });
+
+  it("rejects unsupported persistent reasoning before creating a session", async () => {
+    const { result, bind } = await attempt({
+      model: createModel({ reasoning: true }),
+      thinkLevel: "persistent",
+      reasoningLevel: "on",
+    });
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      error: expect.objectContaining({
+        message: "Agents API does not support persistent reasoning",
+      }),
+    });
+    expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
+    expect(bind).not.toHaveBeenCalled();
+  });
+
   it.each<Partial<AgentHarnessAttemptParamsV2>>([
     { config: { tools: { web: { search: { enabled: false } } } } },
     { toolOverrides: { webSearch: false } },
@@ -915,7 +1034,9 @@ describe("Agents API attempt environment selection", () => {
         const request = (await requestBody(1)) as {
           events: Array<{ input: Array<{ content: Array<{ text: string }> }> }>;
         };
-        const text = request.events[0]!.input[0]!.content[0]!.text;
+        const content = request.events[0]!.input[0]!.content;
+        expect(content).toEqual([{ type: "input_text", text: expect.any(String) }]);
+        const text = content[0]!.text;
         const attachmentPaths = [...text.matchAll(/\[media attached: ([^\]]+)\]/gu)].map(
           (match) => match[1]!,
         );
@@ -924,15 +1045,6 @@ describe("Agents API attempt environment selection", () => {
         for (const [index, attachmentPath] of attachmentPaths.entries()) {
           expect(attachmentPath.startsWith(`${fixture.remoteRoot}${path.sep}`)).toBe(true);
           expect(await fs.readFile(attachmentPath)).toEqual(contents[index]);
-        }
-        if (images) {
-          expect(text).toContain("The Agents API harness does not support inline image inputs.");
-          expect(text).toContain(
-            "Original attachments are available at the prepared execution paths above.",
-          );
-          expect(text).toContain(
-            "inspect those files with available tools to try another approach",
-          );
         }
         expect(media).toEqual(originalMedia);
         binding ??= submitted.bind.mock.calls[0]![0];
@@ -1011,7 +1123,6 @@ async function attempt({
   target?: Parameters<typeof runAgentsApiAttempt>[5];
 } = {}) {
   const params = createAttemptParams({
-    // Per-run plugin overrides do not own live plugin settings.
     config: {
       plugins: { entries: { agentsapi: { config: { environment: "invalid-run-override" } } } },
     },

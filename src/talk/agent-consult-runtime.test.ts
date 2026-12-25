@@ -8,6 +8,13 @@ import {
   emitTrustedDiagnosticEvent,
   waitForDiagnosticEventsDrained,
 } from "../infra/diagnostic-events.js";
+import {
+  GatewayDrainingError,
+  getActiveGatewayRootWorkCount,
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+  tryBeginGatewayRootWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { MODEL_SELECTION_LOCKED_MESSAGE } from "../sessions/model-overrides.js";
 import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
 import {
@@ -40,6 +47,20 @@ vi.mock("../auto-reply/reply/session-fork.js", async (importOriginal) => {
 });
 
 let state: OpenClawTestState;
+
+async function setupConsultTestState() {
+  const actual = await vi.importActual<typeof import("../auto-reply/reply/session-fork.js")>(
+    "../auto-reply/reply/session-fork.js",
+  );
+  forkSessionEntryFromParent.mockImplementation(actual.forkSessionEntryFromParent);
+  state = await createOpenClawTestState({ label: "talk-consult", layout: "state-only" });
+}
+
+async function teardownConsultTestState() {
+  forkSessionEntryFromParent.mockReset();
+  clientVoiceSessionTesting.reset();
+  await state.cleanup();
+}
 
 function createAgentRuntime(payloads: unknown[] = [{ text: "Speak this." }]) {
   const sessionStore: Record<string, SessionEntry> = {};
@@ -157,19 +178,8 @@ function expectForkTarget(call: RunEmbeddedAgentParams, sessionId = call.session
 }
 
 describe("realtime voice agent consult runtime", () => {
-  beforeEach(async () => {
-    const actual = await vi.importActual<typeof import("../auto-reply/reply/session-fork.js")>(
-      "../auto-reply/reply/session-fork.js",
-    );
-    forkSessionEntryFromParent.mockImplementation(actual.forkSessionEntryFromParent);
-    state = await createOpenClawTestState({ label: "talk-consult", layout: "state-only" });
-  });
-
-  afterEach(async () => {
-    forkSessionEntryFromParent.mockReset();
-    clientVoiceSessionTesting.reset();
-    await state.cleanup();
-  });
+  beforeEach(setupConsultTestState);
+  afterEach(teardownConsultTestState);
 
   it("does not start a consult after its caller has closed", async () => {
     const { runtime, runEmbeddedAgent } = createAgentRuntime();
@@ -356,6 +366,7 @@ describe("realtime voice agent consult runtime", () => {
       senderId: "+15550001234",
       toolsAllow: ["read", "voice_call"],
       toolBindings,
+      toolPolicyCeilingSessionKey: "agent:main:telegram:group:-100500",
       fastMode: true,
       timeoutMs: 9_500,
       args: { question: "Tell the engineer the slab is poured." },
@@ -363,7 +374,6 @@ describe("realtime voice agent consult runtime", () => {
 
     expect(result).toEqual({ text: "Passed it on." });
     expect(runEmbeddedAgent).not.toHaveBeenCalled();
-    // The turn prepares its own workspace with the typed-turn bootstrap policy.
     expect(runtime.ensureAgentWorkspace).not.toHaveBeenCalled();
     const voiceSession = expectDefined(
       sessionStore["agent:estimator:voice:15550001234"],
@@ -397,6 +407,7 @@ describe("realtime voice agent consult runtime", () => {
       extraSystemPrompt: expect.stringContaining("live voice bridge"),
       toolsAllow: ["read", "voice_call"],
       toolBindings,
+      toolPolicyCeilingSessionKey: "agent:main:telegram:group:-100500",
       deliver: false,
       abortSignal: expect.any(AbortSignal),
     });
@@ -434,7 +445,6 @@ describe("realtime voice agent consult runtime", () => {
       verboseOnce: "off",
       deliver: false,
     });
-    // `verbose` would save the level to the session the consult shares.
     expect(turn).not.toHaveProperty("verbose");
   });
 
@@ -574,6 +584,14 @@ describe("realtime voice agent consult runtime", () => {
     );
   });
 
+  it("tells the caller there is no answer when no fallback is configured", async () => {
+    const { runtime } = createAgentRuntime([{ text: "hidden", isReasoning: true }]);
+
+    await expect(runConsult(runtime, { logger: { warn: vi.fn() } })).resolves.toEqual({
+      text: "I couldn't find an answer to that.",
+    });
+  });
+
   it("returns a yielded acknowledgement immediately without waiting for a visible final", async () => {
     const warn = vi.fn();
     const { runtime, runEmbeddedAgent } = createAgentRuntime();
@@ -701,7 +719,6 @@ describe("realtime voice agent consult runtime", () => {
   });
 
   it("keeps the high voice default for plugin bridges even when the parent chat sets thinking", async () => {
-    // Bridges run the embedded owner, which does not read session thinking.
     const bridge = createAgentRuntime();
     const sessionKey = "agent:main:bridge-thinking";
     bridge.sessionStore[sessionKey] = {
@@ -717,8 +734,6 @@ describe("realtime voice agent consult runtime", () => {
     const sessionKey = "agent:main:session-runtime";
     const bridge = createAgentRuntime();
     bridge.sessionStore[sessionKey] = { ...lockedEntry, sessionId: "locked-bridge" };
-    // Bridges without the session runtime still refuse to cross a locked native transcript.
-    // An old untyped caller cannot opt the public helper out of its model lock.
     const legacyOptions = { dispatchesInSessionRuntime: true, agentId: "main", sessionKey };
     await expect(runConsult(bridge.runtime, legacyOptions)).rejects.toThrow(/locked/i);
     expect(bridge.runEmbeddedAgent).not.toHaveBeenCalled();
@@ -735,7 +750,6 @@ describe("realtime voice agent consult runtime", () => {
         true,
       ),
     ).resolves.toEqual({ text: "Speak this." });
-    // Voice retains its high default; the command owner normalizes runtime support.
     expect(requireEmbeddedAgentCall(session.runEmbeddedAgent).thinkLevel).toBe("high");
 
     const plain = createAgentRuntime();
@@ -770,5 +784,100 @@ describe("realtime voice agent consult runtime", () => {
       senderId,
       senderIsOwner: owner,
     });
+  });
+});
+
+describe("realtime voice agent consult root admission", () => {
+  beforeEach(async () => {
+    await setupConsultTestState();
+    resetGatewayWorkAdmission();
+  });
+  afterEach(async () => {
+    resetGatewayWorkAdmission();
+    await teardownConsultTestState();
+  });
+
+  it("consults under a fresh root after the calling bridge's root released", async () => {
+    const { runtime, runEmbeddedAgent } = createAgentRuntime();
+    const bridgeRoot = tryBeginGatewayRootWorkAdmission("facetime:plugin-service");
+    expect(bridgeRoot).not.toBeNull();
+    const start = createDeferred();
+    let consult: ReturnType<typeof runConsult> | undefined;
+    await bridgeRoot!.run(async () => {
+      consult = (async () => {
+        await start.promise;
+        return runConsult(runtime);
+      })();
+    });
+    bridgeRoot!.release();
+    start.resolve();
+
+    await expect(consult).resolves.toEqual({ text: "Speak this." });
+    expect(runEmbeddedAgent).toHaveBeenCalledOnce();
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
+  });
+
+  it("counts once under a live caller root", async () => {
+    const { runtime, runEmbeddedAgent } = createAgentRuntime();
+    const started = createDeferred();
+    const release = createDeferred();
+    runEmbeddedAgent.mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      return { payloads: [{ text: "Done." }], meta: {} };
+    });
+    const talkRoot = tryBeginGatewayRootWorkAdmission("talk-agent-consult");
+    expect(talkRoot).not.toBeNull();
+    let consult: ReturnType<typeof runConsult> | undefined;
+    await talkRoot!.run(async () => {
+      consult = runConsult(runtime);
+      await started.promise;
+      expect(getActiveGatewayRootWorkCount()).toBe(1);
+    });
+    release.resolve();
+    await expect(consult).resolves.toEqual({ text: "Done." });
+    talkRoot!.release();
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
+  });
+
+  it("refuses a consult while the gateway is genuinely draining", async () => {
+    const { runtime, runEmbeddedAgent } = createAgentRuntime();
+    markGatewayRestartDraining();
+    try {
+      await expect(runConsult(runtime)).rejects.toThrowError(GatewayDrainingError);
+      expect(getActiveGatewayRootWorkCount()).toBe(0);
+    } finally {
+      resetGatewayWorkAdmission();
+    }
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+  });
+
+  it("releases the consultation root after a failed run", async () => {
+    const { runtime, runEmbeddedAgent } = createAgentRuntime();
+    runEmbeddedAgent.mockImplementationOnce(async () => {
+      throw new Error("provider exploded");
+    });
+    await expect(runConsult(runtime)).rejects.toThrow("provider exploded");
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
+  });
+
+  it("releases the consultation root after cancellation", async () => {
+    const { runtime } = createAgentRuntime();
+    const controller = new AbortController();
+    const entered = createDeferred();
+    const release = createDeferred();
+    const consult = runConsult(runtime, {
+      abortSignal: controller.signal,
+      onRunStarted: async () => {
+        entered.resolve();
+        await release.promise;
+        return { cleanup: () => {} };
+      },
+    });
+    await entered.promise;
+    controller.abort(new Error("voice session closed"));
+    release.resolve();
+    await expect(consult).rejects.toThrow("voice session closed");
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
   });
 });

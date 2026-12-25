@@ -130,6 +130,19 @@ it("replies with known models while acquisition is held and includes newly publi
   }
 });
 
+it.each(["/models", "/models ollama"])(
+  "offers a retry for an empty failed refresh on %s",
+  async (command) => {
+    catalogMocks.readSnapshot.mockReturnValue({ ...catalog(), refreshFailed: true });
+    const reply = await browse(command, {
+      agents: { defaults: { modelPolicy: { allow: ["unlisted/*"] } } },
+    });
+    expect(reply?.text).toBe(
+      "The model catalog could not be refreshed. No models are visible to this agent. Try /models again shortly.",
+    );
+  },
+);
+
 it("keeps usable choices and clears the refresh warning after recovery for /models", async () => {
   const snapshot = { ...catalog("claude-opus-4-5"), refreshFailed: true };
   catalogMocks.readSnapshot.mockReturnValue(snapshot);
@@ -203,7 +216,6 @@ it("rechecks a Claude CLI sign-in made after Gateway start for channel model pic
       "anthropic",
       "claude-sonnet-4-6",
     )?.map((choice) => choice.id);
-  // Discord's picker reads the same data; unknown choices disable its Submit button.
   expect(await pickerChoices()).toBeUndefined();
   expect(recheckNativeLogin).toHaveBeenCalledOnce();
   expect((await browse("/models anthropic", cfg))?.text).not.toContain("Sign-in needed");

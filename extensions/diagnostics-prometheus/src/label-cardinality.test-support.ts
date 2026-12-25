@@ -1,7 +1,5 @@
 import type { DiagnosticEventPayload } from "../api.js";
 
-// Payload-free observations from thousands of independent sessions, jobs and catalogs.
-// Storage size and workspace files do not participate in metric label construction.
 export function cardinalityEvents(sessions = 10_800): DiagnosticEventPayload[] {
   const events: DiagnosticEventPayload[] = [];
   for (let index = 0; index < sessions; index++) {
@@ -10,7 +8,7 @@ export function cardinalityEvents(sessions = 10_800): DiagnosticEventPayload[] {
       `subagent:swarm:run-${index}`,
       `cron:agent-${index}`,
       `background:plugin-${index}`,
-      `dreaming-narrative:session-${index}`,
+      `active-memory:session-${index}`,
       `custom-run-${index}`,
     ]) {
       events.push(

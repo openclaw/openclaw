@@ -196,7 +196,6 @@ function expectCollectAdvertised(tool: { parameters: unknown }, advertised: bool
 }
 
 describe("Code Mode Access", () => {
-  // Positive Access proof lives in subagent-spawn.production-boundary.test.ts, through final I/O.
   it("rejects invalid Access before creating a child", async () => {
     const harness = createSwarmHarness();
     const result = await runSwarmCode(
@@ -422,8 +421,6 @@ describe("Code Mode swarm host bridge", () => {
         };
         applyCodeModeCatalog(catalogParams);
         const baselineEntries = harness.catalogRef.current!.entries;
-        // The collector definition follows the offered reader, so an execution-denied
-        // reader keeps it stable; raw collection is refused by the spawn guard below.
         const assertCollectorOffered = (offered = true) =>
           expectCollectAdvertised(harness.spawnTool, offered);
         assertCollectorOffered();
@@ -448,7 +445,6 @@ describe("Code Mode swarm host bridge", () => {
         ...restoredCollector,
         structured: { answer: "restored" },
       });
-      // Only a missing reader hides the fields; an offered reader keeps them stable.
       const advertised = reader === "execution-denied";
       expectCollectAdvertised(harness.spawnTool, advertised);
       const result = await runSwarmCode(
@@ -564,6 +560,31 @@ describe("Code Mode swarm host bridge", () => {
     });
   });
 
+  it("keeps cached guidance usable as the guest gains and loses swarm access", async () => {
+    const h = createSwarmHarness();
+    const entries = h.catalogRef.current?.entries ?? [];
+    const render = () => buildCodeModeCatalogPrompt(h.ctx, entries);
+    const prompt = render();
+    const check = '(await API.list("agents.d.ts")).files.length';
+    expect(prompt).toContain(check);
+    const code = `
+      if (!${check}) return [typeof agents, typeof phase, typeof log];
+      const file = await API.read("agents.d.ts");
+      return [typeof agents.run, typeof phase, typeof log, file.content.length > 0];
+    `;
+    for (const enabled of [true, false, true]) {
+      Object.assign(h.ctx, { toolExecutionAllow: enabled ? undefined : ["skill_workshop"] });
+      expect(render()).toBe(prompt);
+      expect(await runSwarmCode(h, code)).toMatchObject({
+        status: "completed",
+        value: enabled
+          ? ["function", "function", "function", true]
+          : ["undefined", "undefined", "undefined"],
+      });
+    }
+    expectCollectorCalls(0, h);
+  });
+
   it.each([
     { name: "explicit opt-out", swarm: false, catalog: "native", allow: undefined },
     { name: "missing spawn", swarm: true, catalog: "empty", allow: undefined },
@@ -659,7 +680,7 @@ describe("Code Mode swarm host bridge", () => {
     },
   );
 
-  it("reuses a registered collector for the same invocation without double-spawn", async () => {
+  it.each([true, false])("reuses a collector once (return result: %s)", async (visible) => {
     let persisted:
       | {
           status: "accepted";
@@ -685,13 +706,17 @@ describe("Code Mode swarm host bridge", () => {
     swarmMocks.resolveSwarmLaunchReplay.mockImplementation(
       async () => persisted ?? { status: "missing" },
     );
-    const code = 'return await agents.run("Research");';
+    const code = `${visible ? "return" : ""} await agents.run("Research");`;
 
     const first = await runSwarmCode(harness, code);
     const replayed = await runSwarmCode(harness, code);
 
-    expect(first).toMatchObject({ status: "completed", value: "restored" });
-    expect(replayed).toMatchObject({ status: "completed", value: "restored" });
+    const expected = visible
+      ? { value: "restored" }
+      : { warnings: [expect.stringContaining("Check for effects before retrying")] };
+    for (const result of [first, replayed]) {
+      expect(result).toMatchObject({ status: "completed", ...expected });
+    }
     expect(harness.spawnTool.execute).toHaveBeenCalledTimes(1);
     expect(swarmMocks.resolveSwarmLaunchReplay).toHaveBeenCalledTimes(2);
     expect(swarmMocks.waitForCollectorCompletion).toHaveBeenCalledTimes(2);

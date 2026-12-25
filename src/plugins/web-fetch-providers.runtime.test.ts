@@ -1,8 +1,8 @@
-// Covers web fetch provider runtime hooks supplied by plugins.
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.js";
 
 type LoaderModule = typeof import("./loader.js");
 type ManifestRegistryModule = typeof import("./manifest-registry.js");
@@ -17,10 +17,9 @@ let setActivePluginRegistry: RuntimeModule["setActivePluginRegistry"];
 let resetPluginRuntimeStateForTest: RuntimeModule["resetPluginRuntimeStateForTest"];
 let resolvePluginWebFetchProviders: WebFetchProvidersRuntimeModule["resolvePluginWebFetchProviders"];
 
-function createWebFetchEnv(overrides?: Partial<NodeJS.ProcessEnv>) {
+function createWebFetchEnv() {
   return {
     OPENCLAW_HOME: "/tmp/openclaw-home",
-    ...overrides,
   } as NodeJS.ProcessEnv;
 }
 
@@ -102,7 +101,6 @@ describe("resolvePluginWebFetchProviders", () => {
         }),
       };
     });
-    // The snapshot-backed fixture must load after the discovery mock is registered.
     ({ createPluginManifestRecordFixture } = await import("./plugin-metadata.test-support.js"));
     loaderModule = await import("./loader.js");
     manifestRegistryModule = await import("./manifest-registry.js");
@@ -140,6 +138,16 @@ describe("resolvePluginWebFetchProviders", () => {
       "firecrawl:firecrawl",
     ]);
     expect(loadOpenClawPluginsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("discovers an undeclared provider missing from the request registry", () => {
+    const providers = withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), () =>
+      resolvePluginWebFetchProviders({
+        config: {},
+        manifestRecords: [createPluginManifestRecordFixture({ id: "firecrawl", origin: "global" })],
+      }),
+    );
+    expect(providers.map(({ id }) => id)).toEqual(["firecrawl"]);
   });
 
   it("loads manifest-declared web-fetch providers in setup mode without the plugin loader", () => {

@@ -1,17 +1,20 @@
-// PostgreSQL agent schema steps. Each step's floor is content-checked by
-// `check:schema-reader-floor`; the publishers that write floors live in guarded owners.
 import { MEMORY_PATH_POSTGRES_INDEX_SQL } from "../../packages/memory-host-sdk/src/host/memory-path-postgres.js";
 import type { StoreSchema } from "../infra/database-engine/contract.js";
 import {
   postgresIndexOrderingMigration,
   withLegacyPostgresIndexOrdering,
 } from "../infra/database-engine/postgres-index-ordering.js";
+import { postgresTranscriptSearchFunctionSql } from "../infra/database-engine/postgres-search-schema.js";
 import { VERSION } from "../version.js";
 import {
   AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION,
   agentActiveEventFactsPostgresMigration,
   withoutAgentPostgresActiveEventFacts,
 } from "./openclaw-agent-active-event-facts-schema.js";
+import {
+  agentCacheProjectionMigrationSql,
+  withLegacyAgentCacheIndexes,
+} from "./openclaw-agent-cache-projection.js";
 import {
   agentColdArchiveChunksPostgresMigration,
   withoutAgentPostgresColdArchiveChunks,
@@ -55,12 +58,19 @@ import {
   AGENT_PENDING_INPUT_ENDINGS_POSTGRES_MIGRATION_SQL,
   withoutAgentPostgresPendingInputEndings,
 } from "./openclaw-agent-pending-input-endings-schema.js";
-import { AGENT_TEXT_SEARCH_POSTGRES_SQL } from "./openclaw-agent-text-search-migration.js";
+import {
+  AGENT_SEARCH_CASE_POSTGRES_SQL,
+  AGENT_TEXT_SEARCH_POSTGRES_SQL,
+} from "./openclaw-agent-text-search-migration.js";
 import {
   AGENT_TOOL_USAGE_SCHEMA_VERSION,
   agentToolUsagePostgresMigration,
   withoutAgentPostgresToolUsage,
 } from "./openclaw-agent-tool-usage-schema.js";
+import {
+  agentTrajectoryArchivePostgresMigration,
+  withoutAgentPostgresTrajectoryArchive,
+} from "./openclaw-agent-trajectory-archive-schema.js";
 import {
   AGENT_TRAJECTORY_STORAGE_POSTGRES_MIGRATION_SQL,
   withLegacyAgentPostgresTrajectoryStorage,
@@ -73,18 +83,33 @@ import {
 } from "./openclaw-agent-write-layout-migration.js";
 import {
   AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
+  AGENT_CACHE_PROJECTION_SCHEMA_VERSION,
+  AGENT_SEARCH_CASE_SCHEMA_VERSION,
   AGENT_STRICT_READER_FLOOR,
+  AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
+  AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
+import { agentPostgresRuntime } from "./postgres-schema.generated/agent-runtime.js";
 
 export function withoutAgentPostgresArchiveUndo(schema: string): string {
   return schema.replace('  "archive_undo_marker" text COLLATE "C",\n', "");
 }
 
-/** Steps from the oldest supported PostgreSQL schema to `agentPostgresSql`, in version order. */
 export function createAgentPostgresMigrations(
   agentPostgresSql: string,
 ): StoreSchema["postgresMigrations"] {
-  const agentPostgresV44Sql = withoutAgentPostgresArchiveUndo(agentPostgresSql);
+  const agentPostgresV48Sql = withLegacyAgentCacheIndexes(
+    agentPostgresSql,
+    agentPostgresRuntime.v48CacheIndexes,
+  );
+  const agentPostgresV47Sql = withoutAgentPostgresTrajectoryArchive(agentPostgresV48Sql);
+  const transcriptTriggerSchema = {
+    postgres: agentPostgresV47Sql,
+    postgresVectorDecoderVersion: 2,
+    postgresVectorSearchVersion: 2,
+    postgresTextSearchVersion: 2,
+  } as const;
+  const agentPostgresV44Sql = withoutAgentPostgresArchiveUndo(agentPostgresV47Sql);
   const agentPostgresV43Sql = withoutAgentPostgresMemberAccess(agentPostgresV44Sql);
   const agentPostgresV42Sql = withoutAgentPostgresPendingInputEndings(agentPostgresV43Sql);
   const agentPostgresV41Sql = withoutAgentPostgresToolUsage(agentPostgresV42Sql);
@@ -398,7 +423,6 @@ export function createAgentPostgresMigrations(
     },
     {
       version: AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
-      // PostgreSQL never issues the marker; the nullable column keeps the v44 reader floor.
       minReader: AGENT_STRICT_READER_FLOOR,
       fromSchema: {
         postgres: agentPostgresV44Sql,
@@ -406,14 +430,65 @@ export function createAgentPostgresMigrations(
         postgresVectorSearchVersion: 2,
         postgresTextSearchVersion: 2,
       },
-      schema: {
-        postgres: agentPostgresSql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-        postgresTextSearchVersion: 2,
-      },
+      schema: transcriptTriggerSchema,
       sql: `ALTER TABLE session_nodes ADD COLUMN archive_undo_marker TEXT COLLATE "C";
         UPDATE schema_meta SET schema_version = ${AGENT_ARCHIVE_UNDO_SCHEMA_VERSION},
+          app_version = '${VERSION.replaceAll("'", "''")}',
+          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
+        WHERE meta_key = 'primary';`,
+    },
+    {
+      version: AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION,
+      minReader: AGENT_STRICT_READER_FLOOR,
+      fromSchema: transcriptTriggerSchema,
+      schema: transcriptTriggerSchema,
+      sql: `${postgresTranscriptSearchFunctionSql}
+        UPDATE schema_meta SET schema_version = ${AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION},
+          app_version = '${VERSION.replaceAll("'", "''")}',
+          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
+        WHERE meta_key = 'primary';`,
+    },
+    {
+      version: AGENT_SEARCH_CASE_SCHEMA_VERSION,
+      minReader: AGENT_STRICT_READER_FLOOR,
+      fromSchema: transcriptTriggerSchema,
+      schema: { ...transcriptTriggerSchema, postgresTextSearchVersion: 3 },
+      sql: `${AGENT_SEARCH_CASE_POSTGRES_SQL}
+        UPDATE schema_meta SET schema_version = ${AGENT_SEARCH_CASE_SCHEMA_VERSION},
+          app_version = '${VERSION.replaceAll("'", "''")}',
+          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
+        WHERE meta_key = 'primary';`,
+    },
+    {
+      version: AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
+      minReader: AGENT_STRICT_READER_FLOOR,
+      fromSchema: { ...transcriptTriggerSchema, postgresTextSearchVersion: 3 },
+      schema: {
+        ...transcriptTriggerSchema,
+        postgres: agentPostgresV48Sql,
+        postgresTextSearchVersion: 3,
+      },
+      sql: `${agentTrajectoryArchivePostgresMigration(agentPostgresV48Sql)}
+        UPDATE schema_meta SET schema_version = ${AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION},
+          app_version = '${VERSION.replaceAll("'", "''")}',
+          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
+        WHERE meta_key = 'primary';`,
+    },
+    {
+      version: AGENT_CACHE_PROJECTION_SCHEMA_VERSION,
+      minReader: AGENT_STRICT_READER_FLOOR,
+      fromSchema: {
+        ...transcriptTriggerSchema,
+        postgres: agentPostgresV48Sql,
+        postgresTextSearchVersion: 3,
+      },
+      schema: {
+        ...transcriptTriggerSchema,
+        postgres: agentPostgresSql,
+        postgresTextSearchVersion: 3,
+      },
+      sql: `${agentCacheProjectionMigrationSql(agentPostgresRuntime.v48CacheIndexes)}
+        UPDATE schema_meta SET schema_version = ${AGENT_CACHE_PROJECTION_SCHEMA_VERSION},
           app_version = '${VERSION.replaceAll("'", "''")}',
           updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
         WHERE meta_key = 'primary';`,

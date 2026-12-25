@@ -30,7 +30,6 @@ type ChildEvent = {
 export type KillSweepTools = "missing" | undefined;
 export type KillSweepChildEnv = (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv;
 
-/** Run one installation in a child on the prefix under `root`; `cut` says where it is killed. */
 export async function runSwitch(
   root: string,
   cut: string,
@@ -40,7 +39,6 @@ export async function runSwitch(
   const packagePath = path.join(root, "prefix", "lib", "node_modules", "openclaw");
   let authority = "";
   if (layout === "journal") {
-    // The child publishes under an executor that uses this test's private lease database.
     fs.mkdirSync(packagePath, { recursive: true });
     authority = JSON.stringify(
       await withUpdateCommandExecutor(randomUUID(), async (executor) =>
@@ -75,7 +73,6 @@ export async function runSwitch(
     .trim()
     .split("\n")
     .map((line) => JSON.parse(line) as ChildEvent);
-  // The child reports the cut it reached last, then dies there or exits.
   expect({ signal, stderr, cut: events.at(-1)?.cut }).toMatchObject({
     signal: cut === "complete" ? null : "SIGKILL",
     cut,
@@ -98,11 +95,6 @@ export async function runSwitch(
 export const packageVersion = (root: string) =>
   JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
 
-/**
- * Replace a plain package directory once to the end, then once per boundary of
- * that run with the updater killed there. `installed` is the version the
- * package path serves afterwards, or null when it serves nothing.
- */
 export async function killAtEveryBoundary(
   base: string,
   layout: "plain" | "swap" | "journal",
@@ -117,12 +109,9 @@ export async function killAtEveryBoundary(
     let installed: string | null = null;
     try {
       installed = packageVersion(state.slot);
-    } catch {
-      // The package path resolves to no package.
-    }
+    } catch {}
     return { label, state, installed };
   };
-  // Journaled runs share one lease database, whose file lock refuses a crowd.
   const killed: Array<Awaited<ReturnType<typeof kill>>> = [];
   if (layout === "journal") {
     for (const [index, label] of labels.entries()) {
@@ -131,7 +120,6 @@ export async function killAtEveryBoundary(
   } else {
     killed.push(...(await Promise.all(labels.map(kill))));
   }
-  // Every killed run died right after the boundary the completed run names at that position.
   expect(killed.map((run) => run.state.events.at(-2)?.label)).toEqual(labels);
   expect(complete.events.at(-1)?.status).toBe("committed");
   return { labels, killed, complete, detail: complete.events.at(-1)?.detail ?? "" };

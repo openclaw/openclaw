@@ -6,10 +6,8 @@ import { formatUiExternalText } from "../../lib/format-error.ts";
 import { createMsFormatter } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 
-/** Saved-job diagnostics remain available even when the run is no longer retained. */
 export function AttentionDetails(props: { job: CronJob; onReviewRun?: () => void }) {
   const causeId = createUniqueId();
-  // Raw errors are diagnostics: collapsed unless the reader asks for them.
   const [open, setOpen] = createSignal(false);
   const attention = () => resolveCronJobAttention(props.job);
   const executionFailed = () => attention() === "error";
@@ -19,7 +17,6 @@ export function AttentionDetails(props: { job: CronJob; onReviewRun?: () => void
     const diagnostic = formatUiExternalText(props.job.state.lastDiagnosticSummary);
     return diagnostic && diagnostic !== error ? `${error} — ${diagnostic}` : error;
   };
-  // A stopped job shows that state in its header; caution about repeated effects matters more here.
   const outcome = () => {
     if (props.job.state.autoDisabled) {
       return t("cron.attention.effectsUnknown");

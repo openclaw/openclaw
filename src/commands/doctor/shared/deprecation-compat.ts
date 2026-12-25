@@ -13,13 +13,9 @@ type DoctorDeprecationCompatOwner =
   | "tts";
 
 export type DoctorDeprecationCompatRecord = {
-  /** Stable inventory code for a doctor compatibility surface. */
   code: string;
-  /** Current lifecycle state for the compatibility surface. */
   status: DoctorDeprecationCompatStatus;
-  /** Area that owns the deprecated input or migration. */
   owner: DoctorDeprecationCompatOwner;
-  /** Date or release window when the compatibility surface first shipped. */
   introduced: string;
   deprecated?: string;
   warningStarts?: string;
@@ -59,7 +55,7 @@ function compatRecord(
 }
 
 const DIRECT_UPGRADE_REMOVAL_BLOCKER =
-  "Removal blocker: direct upgrades from 2026.6.33–6.35 and 2026.7.33–7.35 are supported (docs/install/updating.md:2230), and those releases accept this input without running this migration. Removable once the update contract routes those releases through a bridge release.";
+  "Removal blocker: releases in the 2026.6.33–6.35 and 2026.7.33–7.35 lines accept this input without running this migration. Under /gateway/doctor/config-migrations#retention-policy, keep the migration while a supported release can write or preserve the input on a direct upgrade.";
 
 function julyDeprecatedCompatRecord(
   code: string,
@@ -72,12 +68,7 @@ function julyDeprecatedCompatRecord(
   });
 }
 
-// Doctor migrations and repair shims can outlive the runtime/config compatibility
-// path they repair. Release removals must check this inventory before deleting
-// doctor fixes, and replacement notes should be revalidated against the current
-// architecture because ownership and config footprint can shift during rollout.
 const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
-  // Keep this repair until a bridge release can import the 2026.5.26 state.
   {
     code: "doctor-pre-july-retired-state",
     status: "removal-pending",
@@ -170,10 +161,11 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
   julyDeprecatedCompatRecord("doctor-phase2-channel-dm-aliases", {
     owner: "channel",
     introduced: "2026-07-18",
-    source: "Discord, Slack, and Google Chat dm.policy and dm.allowFrom",
+    source:
+      "Discord, Slack and Google Chat dm.policy and dm.allowFrom at channel and account scope",
     migration: "src/config/channel-alias-migration.ts",
     replacement: "dmPolicy and allowFrom at the same channel or account level",
-    docsPath: "/cli/doctor",
+    docsPath: "/gateway/doctor/config-migrations#checks-0-2",
   }),
   julyDeprecatedCompatRecord("doctor-phase1-retired-runtime-config", {
     owner: "config",
@@ -206,10 +198,12 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
   julyDeprecatedCompatRecord("doctor-mcp-timeout-aliases", {
     owner: "config",
     introduced: "2026-07-18",
-    source: "mcp.servers.*.connectTimeout; connect_timeout; timeout",
+    source:
+      "connectTimeout, connect_timeout and timeout in mcp.servers.* and nodeHost.mcp.servers.*",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.mcp.ts",
-    replacement: "connectionTimeoutMs; requestTimeoutMs",
-    docsPath: "/cli/mcp",
+    replacement:
+      "Convert connection and request timeouts from seconds to connectionTimeoutMs and requestTimeoutMs. Existing millisecond values win.",
+    docsPath: "/gateway/doctor/config-migrations#checks-0-2",
   }),
   julyDeprecatedCompatRecord("doctor-cron-webhook-fallback", {
     owner: "config",
@@ -225,7 +219,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     source: "canvasHost",
     migration: "extensions/canvas/setup-api.ts",
     replacement: "plugins.entries.canvas.config.host",
-    docsPath: "/plugins",
+    docsPath: "/plugins/reference/canvas",
   }),
   julyDeprecatedCompatRecord("doctor-phase1-channel-noops-aliases", {
     owner: "channel",
@@ -250,7 +244,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     introduced: "2026-07-19",
     source: "memorySearch; agents.defaults.memorySearch; agents.list[].memorySearch",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.agents.ts",
-    replacement: "memory.search; agents.list[].memory.search",
+    replacement: "memory.search; agents.entries.<id>.memory.search",
     docsPath: "/reference/memory-config",
   }),
   julyDeprecatedCompatRecord("doctor-session-typing-mode-owner", {
@@ -258,7 +252,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     introduced: "2026-07-19",
     source: "session.typingMode",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.agents.ts",
-    replacement: "agents.defaults.typingMode or agents.list[].typingMode",
+    replacement: "agents.defaults.typingMode or agents.entries.<id>.typingMode",
     docsPath: "/concepts/typing-indicators",
   }),
   compatRecord("doctor-top-level-heartbeat", "removed", {
@@ -274,19 +268,20 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
   compatRecord("doctor-mcp-server-type-alias", "removal-pending", {
     owner: "config",
     introduced: "2026-04-27",
-    source: "mcp.servers.*.type",
+    source: "mcp.servers.*.type and nodeHost.mcp.servers.*.type",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.mcp.ts",
-    replacement: "mcp.servers.*.transport",
-    docsPath: "/cli/mcp",
+    replacement:
+      "Keep an explicit transport. Map http to streamable-http, preserve streamable-http and sse, and drop the stdio type on command servers.",
+    docsPath: "/gateway/doctor/config-migrations#checks-0-2",
     notes:
-      "OpenClaw stores transport names; CLI backends receive their own type fields through runtime adapters.",
+      "Preserve the repair for supported upgrades with CLI-native server types. Runtime adapters supply the backend-specific type fields.",
   }),
   compatRecord("doctor-gateway-bind-host-aliases", "removal-pending", {
     owner: "gateway",
     introduced: "2026-04-26",
     source: "gateway.bind host aliases such as 0.0.0.0 and localhost",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.gateway.ts",
-    replacement: "gateway.bind.mode values such as lan, loopback, custom, tailnet, and auto",
+    replacement: "Set gateway.bind to loopback for localhost or lan for 0.0.0.0",
     docsPath: "/gateway/configuration",
   }),
   compatRecord("doctor-audio-transcription-command", "removal-pending", {
@@ -294,24 +289,33 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     introduced: "2026-04-26",
     source: "audio.transcription",
     migration: "src/commands/doctor/shared/legacy-config-migrations.audio.ts",
-    replacement: "capability-tagged tools.media.models",
+    replacement:
+      "Add the CLI command to tools.media.models with the audio capability unless an audio model is already configured.",
     docsPath: "/tools/media-overview",
+    notes:
+      "The 2026.6.35 and 2026.7.35 config schemas still accept audio.transcription. Keep the repair while supported upgrades can preserve the command, its arguments and timeout.",
   }),
-  compatRecord("doctor-channel-thread-binding-ttl", "removal-pending", {
+  compatRecord("doctor-channel-thread-binding-ttl", "removed", {
     owner: "channel",
     introduced: "2026-04-26",
-    source: "threadBindings.ttlHours",
-    migration: "src/commands/doctor/shared/legacy-config-migrations.channels.ts",
+    source:
+      "threadBindings.ttlHours in session and Discord, LINE, Matrix and Telegram channel and account settings",
+    migration: "src/commands/doctor/shared/retired-config-formats.ts",
     replacement: "threadBindings.idleHours",
-    docsPath: "/channels/channel-routing",
+    docsPath: "/gateway/doctor/config-migrations#retired-state-and-config-formats",
+    notes:
+      "Current Doctor refuses these inputs. Run OpenClaw 2026.9.5 Doctor with --fix before upgrading. Other plugins own their thread binding settings.",
   }),
   compatRecord("doctor-channel-dm-aliases", "removal-pending", {
     owner: "channel",
     introduced: "2026-04-26",
-    source: "channels.<id>.dm.policy and channels.<id>.dm.allowFrom",
-    migration: "src/config/channel-compat-normalization.ts",
-    replacement: "channels.<id>.dmPolicy and channels.<id>.allowFrom",
-    docsPath: "/channels/channel-routing",
+    source: "Nested dm.policy and dm.allowFrom for scopes opted in by the channel plugin",
+    migration: "src/channels/plugins/dm-access.ts",
+    replacement:
+      "Promote to dmPolicy and allowFrom in the same scope. Leave conflicting values for review.",
+    docsPath: "/gateway/doctor/config-migrations#checks-0-2",
+    notes:
+      "Keep the shared normalizer while supported upgrades need the Discord, Google Chat or Slack repairs. Telegram dm objects and Matrix dm.policy set to trusted require an intermediate upgrade.",
   }),
   compatRecord("doctor-channel-streaming-aliases", "removal-pending", {
     owner: "channel",
@@ -356,11 +360,12 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     owner: "tts",
     introduced: "2026-04-29",
     source:
-      "messages.tts.enabled, agents.list[].tts.enabled, supported channel TTS enabled fields, and voice-call plugin tts.enabled",
+      "tts.enabled (formerly messages.tts.enabled), agent entries, supported channel or account TTS blocks and Voice Call defaults",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.tts.ts",
-    replacement:
-      'supported top-level/agents/channels/plugins TTS auto mode, for example auto: "always" or auto: "off"',
+    replacement: 'tts.auto in the same block ("always" for true, "off" for false)',
     docsPath: "/tools/tts",
+    notes:
+      "2026.12.12 still accepts enabled. Keep this repair while supported versions can write the toggle. An explicit auto in the same block wins. Review inherited modes before upgrading.",
   }),
   compatRecord("doctor-tts-speaker-selection-fields", "removal-pending", {
     owner: "tts",
@@ -368,6 +373,8 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     source: "TTS provider speaker selection fields named voice, voiceName, and voiceId",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.tts.ts",
     replacement: "speakerVoice and speakerVoiceId",
+    notes:
+      "v2026.5.7 supported provider and persona voice fields. Voice Call v2026.12.12 accepts voice and voiceId for defaults and numbers. Its Doctor contract leaves ambiguous or layered speakers for review.",
     docsPath: "/tools/tts",
   }),
   compatRecord("doctor-bundled-plugin-load-paths", "removal-pending", {
@@ -379,6 +386,8 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/bundled-plugin-load-paths.ts",
     replacement: "packaged bundled plugins and the persisted plugin registry",
     docsPath: "/cli/plugins#registry",
+    notes:
+      "The v2026.6.35 updater wrote bundled paths for explicit path installs. Keep the repair while direct upgrades can carry these aliases. Preserve unrelated paths from plugins install --link.",
   }),
   compatRecord("doctor-bundled-provider-discovery-allowlist", "removal-pending", {
     owner: "plugin",
@@ -421,34 +430,42 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/legacy-web-tools-migrate.ts",
     replacement: "plugins.entries.firecrawl.config.webFetch",
     docsPath: "/tools/web-fetch",
+    notes:
+      "The retired fetch opt-out cannot be mapped to plugin enablement without also affecting search and scrape. Verify the fallback selection and explicit plugin settings before retiring this migration.",
   }),
   compatRecord("doctor-x-search-plugin-config", "removal-pending", {
     owner: "provider",
     introduced: "2026-04-26",
-    source: "tools.web.x_search.apiKey",
+    source: "tools.web.x_search",
     migration: "src/commands/doctor/shared/legacy-web-tools-migrate.ts",
-    replacement: "plugins.entries.xai.config.webSearch.apiKey",
+    replacement:
+      "plugins.entries.xai.config.xSearch for settings, plugins.entries.xai.config.webSearch.apiKey for the API key",
+    notes:
+      "v2026.6.35 accepted six X Search options. Preserve them on upgrade and keep explicit plugin values.",
     docsPath: "/tools/grok-search",
   }),
   compatRecord("doctor-talk-provider-shape", "removal-pending", {
     owner: "tts",
     introduced: "2026-04-26",
-    source: "legacy talk provider scalar fields and provider/provider ids",
+    source: "legacy talk speech fields and unnormalized provider ids",
     migration: "src/commands/doctor/shared/legacy-talk-config-normalizer.ts",
-    replacement: "talk.providers.<provider>",
-    docsPath: "/tools/tts",
+    replacement: "talk.providers.<provider> for speech settings and talk.provider to select one",
+    docsPath: "/gateway/doctor/config-migrations",
+    notes:
+      "v2026.4.2 could persist the five speech fields directly under talk. Preserve them until the ElevenLabs plugin can fill missing provider values. Ambiguous maps require a provider choice.",
   }),
   compatRecord("doctor-legacy-tools-by-sender", "removal-pending", {
     owner: "tools",
     introduced: "2026-04-26",
     source: "untyped toolsBySender keys",
     migration: "src/commands/doctor/shared/legacy-tools-by-sender.ts",
-    replacement: "typed id:, e164:, username:, or name: sender keys",
-    docsPath: "/tools/exec-approvals",
+    replacement: "Convert untyped sender IDs to id: keys. Preserve typed keys and the * wildcard.",
+    docsPath: "/gateway/doctor/config-migrations#sender-tool-policies",
+    notes:
+      "OpenClaw 2026.9.35 accepted unprefixed keys as sender IDs. Keep the repair for upgrades from that format. Strip a leading @ and preserve the first policy when IDs match without regard to case.",
   }),
 ] as const satisfies readonly DoctorDeprecationCompatRecord[];
 
-/** List every doctor compatibility record, including removed or still-active entries. */
 export function listDoctorDeprecationCompatRecords(): readonly DoctorDeprecationCompatRecord[] {
   return DOCTOR_DEPRECATION_COMPAT_RECORDS;
 }

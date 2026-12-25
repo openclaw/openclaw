@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Normalizes package-acceptance inputs into the tarball shape consumed by Docker E2E.
 import { Buffer } from "node:buffer";
 import { spawn } from "node:child_process";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
@@ -286,8 +285,6 @@ export function resolveNpmPackageCandidatePackRunner(
     env: params.env,
     execPath: params.execPath,
     existsSync: params.existsSync,
-    // Acceptance must inspect a just-published candidate. Exempt only this root
-    // package download, not dependencies or any later install.
     npmArgs: [
       "pack",
       packageSpec,
@@ -604,18 +601,8 @@ async function revParseTrustedInputRef(ref: string) {
   throw new Error(`package_ref does not resolve to a commit: ${ref}`);
 }
 
-async function resolveTrustedRepoRef(ref: string) {
-  if (!ref || ref.trim() === "" || ref.startsWith("-")) {
-    throw new Error(
-      `package_ref must be a branch, tag, or full commit SHA; got: ${ref || "<empty>"}`,
-    );
-  }
-
-  await run("git", ["fetch", "--no-tags", "origin", "+refs/heads/*:refs/remotes/origin/*"]);
-  await run("git", ["fetch", "--tags", "origin", "+refs/tags/*:refs/tags/*"]);
-
-  const selectedSha = await revParseTrustedInputRef(ref);
-  const isMainAncestor = await run("git", [
+async function isMainAncestor(selectedSha: string) {
+  return await run("git", [
     "merge-base",
     "--is-ancestor",
     selectedSha,
@@ -624,7 +611,26 @@ async function resolveTrustedRepoRef(ref: string) {
     () => true,
     () => false,
   );
-  if (isMainAncestor) {
+}
+
+async function resolveTrustedRepoRef(ref: string) {
+  if (!ref || ref.trim() === "" || ref.startsWith("-")) {
+    throw new Error(
+      `package_ref must be a branch, tag, or full commit SHA; got: ${ref || "<empty>"}`,
+    );
+  }
+
+  await run("git", ["fetch", "--no-tags", "origin", "+refs/heads/*:refs/remotes/origin/*"]);
+  if (/^[a-f0-9]{40}$/iu.test(ref)) {
+    const pinnedSha = await revParseTrustedInputRef(ref).catch(() => "");
+    if (pinnedSha === ref.toLowerCase() && (await isMainAncestor(pinnedSha))) {
+      return { selectedSha: pinnedSha, trustedReason: "main-ancestor" };
+    }
+  }
+  await run("git", ["fetch", "--tags", "origin", "+refs/tags/*:refs/tags/*"]);
+
+  const selectedSha = await revParseTrustedInputRef(ref);
+  if (await isMainAncestor(selectedSha)) {
     return { selectedSha, trustedReason: "main-ancestor" };
   }
 
@@ -1197,7 +1203,6 @@ function createPinnedLookup(hostname: string, addresses: string[]): LookupFuncti
       ? records.filter((record) => record.family === opts.family)
       : records;
     const usable = filtered.length > 0 ? filtered : records;
-    // Keep custom lookup delivery asynchronous so HTTPS owns immediate socket errors.
     if (opts.all) {
       process.nextTick(() => {
         cb(null, usable);

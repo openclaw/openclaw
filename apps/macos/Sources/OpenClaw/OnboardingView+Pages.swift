@@ -40,22 +40,15 @@ extension OnboardingView {
     /// Introduces OpenClaw and asks where it runs. "On this Mac" is preselected, so
     /// the navigation button commits local setup in one action.
     func welcomePage() -> some View {
-        onboardingPage {
+        // Keep the shorter welcome copy anchored under the mascot in taller windows.
+        onboardingPage(centeringBottomInset: 48) {
             VStack(spacing: 8) {
                 Text("Welcome to OpenClaw")
                     .font(.largeTitle.weight(.semibold))
-                Text("Your personal AI assistant, living on your own Mac.")
+                Text("Your own AI assistant, running on your computer.")
                     .font(.title3)
                     .foregroundStyle(.secondary)
             }
-            Text(
-                "It answers questions, works with your files and apps, and can chat with you " +
-                    "on WhatsApp or Telegram. Setup takes about two minutes.")
-                .font(.body)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 520)
-                .fixedSize(horizontal: false, vertical: true)
             self.onboardingCard(spacing: 12, padding: 14) {
                 self.connectionChoiceButton(
                     title: "On this Mac",
@@ -158,10 +151,7 @@ extension OnboardingView {
             }
         }
         .sheet(isPresented: self.$showBrowserGateway) {
-            GatewayProfileEditor { profile in
-                self.savedBrowserGatewayName = profile.name
-                self.currentPage = self.pageOrder.firstIndex(of: self.readyPageIndex) ?? 0
-            }
+            GatewayProfileEditor(onSaved: self.didSaveBrowserGateway)
         }
         .sheet(isPresented: self.$showConnectionEditor) {
             PrimaryGatewayConnectionEditor(state: self.state, onSave: self.didSaveRemoteConnection)
@@ -176,6 +166,15 @@ extension OnboardingView {
         .onChange(of: state.remoteUrl) { _, _ in self.retireGatewayStateForRemoteEndpointEdit() }
         .onChange(of: state.remoteToken) { _, _ in self.retireGatewayStateForRemoteEndpointEdit() }
         .onChange(of: state.remoteIdentity) { _, _ in self.retireGatewayStateForRemoteEndpointEdit() }
+    }
+
+    func didSaveBrowserGateway(_ profile: MacGatewayProfile) {
+        self.savedBrowserGatewayName = profile.name
+        if self.state.connectionMode == .unconfigured {
+            AppDefaults.standard.set(self.state.connectionMode.rawValue, forKey: connectionModeKey)
+        }
+        OnboardingController.markComplete()
+        self.currentPage = self.pageOrder.firstIndex(of: self.readyPageIndex) ?? 0
     }
 
     func reachabilityPage() -> some View {

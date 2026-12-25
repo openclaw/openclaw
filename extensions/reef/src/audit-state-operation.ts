@@ -2,7 +2,10 @@ import type {
   PluginStateOperationCommand,
   PluginStateOperationTransaction,
 } from "openclaw/plugin-sdk/plugin-state-runtime";
-import { createAuditEntry, type AuditEntry } from "../protocol/audit.js";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { createAuditEntry, verifyChainSegment, type AuditEntry } from "../protocol/audit.js";
+import { REEF_ENVELOPE_MAX_AGE_SECONDS } from "../protocol/envelope.js";
+import { verifyReceipt } from "../protocol/receipts.js";
 import {
   REEF_AUDIT_HEAD_KEY,
   REEF_AUDIT_MIGRATION_KEY,
@@ -90,8 +93,6 @@ export function appendReefAuditEvents(
     }
     return rows.get(key);
   };
-  // Released writers can leave an expired staged append or retention orphan.
-  // Their cleanup commits with the replacement chain, never on its own.
   for (const key of [staleEntryKey, head.garbageEntryKey]) {
     if (key) {
       changes.set(key, undefined);
@@ -129,8 +130,6 @@ export function appendReefAuditEvents(
     changes.set(entryKey, { kind: "entry", entry });
     head = { kind: "head", hash: entry.entryHash, seq: entry.event.seq, oldestHash };
   }
-  // Free capacity before inserting the final suffix. Intermediate pruned events
-  // still contribute to the hash chain and returned receipts.
   for (const [key, value] of changes) {
     if (value === undefined && (!rows.has(key) || rows.get(key) !== undefined)) {
       tx.delete(config.entries, key);
@@ -143,6 +142,62 @@ export function appendReefAuditEvents(
   }
   tx.set(config.head, REEF_AUDIT_HEAD_KEY, head);
   return appended;
+}
+
+const PROPOSAL_PAGE_SIZE = 64;
+export type ReefAuditCursor = { hash: string; seq: number };
+
+export function findReefProposal(
+  tx: PluginStateOperationTransaction,
+  config: ReefAuditOperationConfig,
+  digests: ReadonlySet<string>,
+  cursor?: ReefAuditCursor,
+  confirmation?: { id: string; bodyHash: string; signingKey: string },
+) {
+  const head = readAuditHead(tx, config);
+  let { hash, seq } = cursor ?? head;
+  const oldest = Math.max(1, head.seq - config.maxEntries + 1);
+  for (let remaining = PROPOSAL_PAGE_SIZE; seq >= oldest; remaining--) {
+    if (!remaining) {
+      return { kind: "continue" as const, cursor: { hash, seq } };
+    }
+    const entry = parseAuditEntryRecord(tx.lookup(config.entries, reefAuditEntryKey(hash)));
+    if (
+      !verifyChainSegment([entry], {
+        previousHash: entry.prevHash,
+        previousSeq: seq - 1,
+        head: hash,
+      })
+    ) {
+      throw new Error("invalid Reef audit chain state");
+    }
+    const { type, payload, ts } = entry.event;
+    if (
+      confirmation &&
+      type === "confirm_delivery" &&
+      isRecord(payload) &&
+      isRecord(payload.receipt) &&
+      payload.receipt.id === confirmation.id &&
+      verifyReceipt(payload.receipt, confirmation.signingKey) &&
+      payload.receipt.bodyHash === confirmation.bodyHash
+    ) {
+      return { kind: payload.receipt.status };
+    }
+    if (
+      type === "proposal" &&
+      isRecord(payload) &&
+      typeof payload.approvalDigest === "string" &&
+      digests.has(payload.approvalDigest)
+    ) {
+      const expiresAt = (ts + REEF_ENVELOPE_MAX_AGE_SECONDS) * 1000;
+      if (Date.now() < expiresAt) {
+        return { kind: "found" as const, entry, expiresAt, digest: payload.approvalDigest };
+      }
+    }
+    hash = entry.prevHash;
+    seq--;
+  }
+  return undefined;
 }
 
 function readReefAuditEntries(

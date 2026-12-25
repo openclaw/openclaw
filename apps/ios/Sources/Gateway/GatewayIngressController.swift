@@ -6,7 +6,7 @@ import os
 struct GatewayIngressAuthorization: Sendable {
     typealias Request = @Sendable (URLRequest) async throws -> (Data, URLResponse)
     let origin: CloudflareAccessOrigin
-    let principal: CloudflareAccessPrincipal
+    let principal: CloudflareAccessPrincipal?
     let revision: UInt64
     let registrationID: UUID
     let headers: @Sendable (URL) async throws -> [String: String]
@@ -14,6 +14,35 @@ struct GatewayIngressAuthorization: Sendable {
     let dashboardCookie: @MainActor @Sendable (URL) -> HTTPCookie?
     let checkResponse: @Sendable (HTTPURLResponse) async throws -> Void
     let load: @Sendable (URLRequest, @escaping Request) async throws -> (Data, URLResponse)
+    let basicLogin: GatewayBasicProxyLogin?
+
+    var requiresForegroundSignIn: Bool {
+        self.basicLogin == nil
+    }
+
+    init(
+        origin: CloudflareAccessOrigin,
+        principal: CloudflareAccessPrincipal?,
+        revision: UInt64,
+        registrationID: UUID,
+        headers: @escaping @Sendable (URL) async throws -> [String: String],
+        isCurrent: @escaping @MainActor @Sendable () -> Bool,
+        dashboardCookie: @escaping @MainActor @Sendable (URL) -> HTTPCookie?,
+        checkResponse: @escaping @Sendable (HTTPURLResponse) async throws -> Void,
+        load: @escaping @Sendable (URLRequest, @escaping Request) async throws -> (Data, URLResponse),
+        basicLogin: GatewayBasicProxyLogin? = nil)
+    {
+        self.origin = origin
+        self.principal = principal
+        self.revision = revision
+        self.registrationID = registrationID
+        self.headers = headers
+        self.isCurrent = isCurrent
+        self.dashboardCookie = dashboardCookie
+        self.checkResponse = checkResponse
+        self.load = load
+        self.basicLogin = basicLogin
+    }
 }
 
 /// Owns browser interaction and ingress lifetime across node, operator, fleet and native media.
@@ -165,6 +194,14 @@ final class GatewayIngressController {
         admissionCheckpoint: UInt64) async throws -> GatewayIngressAuthorization?
     {
         try Task.checkCancellation()
+        let savedLogin = GatewaySettingsStore.loadGatewayBasicProxyLogin(gatewayStableID: route.stableID)
+        let basicLogin = savedLogin?.password == nil ? nil : savedLogin
+        let route = Route(
+            url: route.url,
+            stableID: route.stableID,
+            tls: basicLogin == nil ? route.tls : (route.tls ?? GatewayTLSParams(
+                required: true, expectedFingerprint: nil, allowTOFU: false, storeKey: route.stableID))
+                .requiringSystemTrust())
         let key = GatewayStableIdentifier.Key(route.stableID)
         guard let origin = try? CloudflareAccessOrigin(route.url) else {
             try await self.forget(stableID: route.stableID)
@@ -198,17 +235,23 @@ final class GatewayIngressController {
         let preCommitOrdinary = self.routes[key]?.ordinaryAdmission
         // A cached host grant must not make an independently admitted profile depend
         // on browser sign-out or expiry. Existing service headers and WARP go first.
+        let customHeaders = self.customHeaders(route.stableID)
         let ordinaryChallenge = try await client.discover(
             gatewayURL: route.url,
-            customHeaders: self.customHeaders(route.stableID))
+            gatewayDirectory: basicLogin != nil,
+            customHeaders: basicLogin?.headers(for: route.url, customHeaders: customHeaders) ?? customHeaders)
         try self.checkRegistration(registration)
         guard let ordinaryChallenge else {
             try await self.admitOrdinary(
                 registration,
                 previousRevision: preCommitRevision,
                 previousOrdinary: preCommitOrdinary)
+            if let basicLogin, let admitted = self.routes[key] {
+                return self.basicAuthorization(registration: admitted, origin: origin, login: basicLogin)
+            }
             return nil
         }
+        if basicLogin != nil { throw GatewayProxyLoginError.unsupported }
         self.routes[key]?.ordinaryAdmission = false
         try checkManagedAdmission()
         var snapshot = self.sessions.snapshot(for: origin)
@@ -716,6 +759,55 @@ final class GatewayIngressController {
         }
         if participant == nil, self.signingIn {
             Task { await self.browser.dismiss(intentID: intentID) }
+        }
+    }
+
+    private func basicAuthorization(
+        registration: Registration, origin: CloudflareAccessOrigin, login: GatewayBasicProxyLogin)
+        -> GatewayIngressAuthorization
+    {
+        GatewayIngressAuthorization(
+            origin: origin,
+            principal: nil,
+            revision: 0,
+            registrationID: registration.id,
+            headers: { [weak self] url in
+                guard let self else { throw CancellationError() }
+                return try await self.basicHeaders(for: url, registration: registration, login: login)
+            },
+            isCurrent: { [weak self] in
+                self?.routes[GatewayStableIdentifier.Key(registration.route.stableID)]?.id == registration.id
+            },
+            dashboardCookie: { _ in nil },
+            checkResponse: { [weak self] response in
+                guard let self else { throw CancellationError() }
+                try await self.checkBasicResponse(response, registration: registration, login: login)
+            },
+            load: { [weak self] request, operation in
+                guard let self, let url = request.url else { throw CancellationError() }
+                _ = try await self.basicHeaders(for: url, registration: registration, login: login)
+                return try await operation(request)
+            },
+            basicLogin: login)
+    }
+
+    private func basicHeaders(
+        for url: URL, registration: Registration, login: GatewayBasicProxyLogin) throws -> [String: String]
+    {
+        try self.checkRegistration(registration)
+        return try login.headers(for: url, customHeaders: self.customHeaders(registration.route.stableID))
+    }
+
+    private func checkBasicResponse(
+        _ response: HTTPURLResponse, registration: Registration, login: GatewayBasicProxyLogin) throws
+    {
+        try self.checkRegistration(registration)
+        guard let url = response.url, login.contains(url) else { throw GatewayProxyLoginError.invalidDestination }
+        if let error = GatewayProxyLoginError.rejection(response, hasLogin: true) {
+            // HTTP resources have their own Gateway credential verifier. Only an
+            // explicit Basic challenge belongs to the proxy-login owner.
+            if case .httpRejected = error { return }
+            throw error
         }
     }
 

@@ -1,8 +1,14 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import syncFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  LEGACY_PACKAGE_INSTALL_GUARD_RELATIVE_PATH,
+  PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH,
+} from "../../scripts/lib/package-lifecycle-marker.mjs";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   resetGatewayWorkAdmission,
@@ -43,6 +49,41 @@ async function writeIdentity(version = "2026.9.5", buildId = "build-after"): Pro
     path.join(fixture.root, "dist", "build-info.json"),
     JSON.stringify({ version, buildId }),
   );
+}
+
+const settleObservation = () =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, 50);
+  });
+
+async function writeManifest(): Promise<void> {
+  await fs.writeFile(path.join(fixture.root, "package.json"), JSON.stringify({ name: "openclaw" }));
+}
+
+async function countSyncFsCalls(run: () => unknown): Promise<Record<string, number>> {
+  const counts: Record<string, number> = {};
+  const restore: Array<() => void> = [];
+  try {
+    for (const key of Object.keys(syncFs).filter(
+      (name) => name.endsWith("Sync") && typeof Reflect.get(syncFs, name) === "function",
+    )) {
+      const descriptor = Object.getOwnPropertyDescriptor(syncFs, key)!;
+      Object.defineProperty(syncFs, key, {
+        ...descriptor,
+        value: new Proxy(descriptor.value, {
+          apply(fn, receiver, args) {
+            counts[key] = (counts[key] ?? 0) + 1;
+            return Reflect.apply(fn, receiver, args);
+          },
+        }),
+      });
+      restore.push(() => Object.defineProperty(syncFs, key, descriptor));
+    }
+    await run();
+  } finally {
+    restore.toReversed().forEach((undo) => undo());
+  }
+  return counts;
 }
 
 function registerReplacement() {
@@ -97,6 +138,56 @@ afterEach(() => {
   resetGatewayWorkAdmission();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+});
+
+describe("launcher stop before readiness", () => {
+  it("names the open startup phases and failing readiness, then stops", async () => {
+    const child = spawn(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "--input-type=module",
+        "--eval",
+        `const stale = await import(${JSON.stringify(new URL("./stale-install.ts", import.meta.url).href)});
+         const { withDiagnosticPhase } = await import(${JSON.stringify(new URL("../logging/diagnostic-phase.ts", import.meta.url).href)});
+         stale.registerGatewayInstallationReplacementHandler(() => {});
+         const read = () => ({ ready: false, coreReady: false, failing: ["startup-sidecars"], uptimeMs: 1 });
+         await stale.captureGatewayInstallationTrial(Object.assign(read, { prepare: async () => ({ publish: read }) }));
+         void withDiagnosticPhase("gateway.request-runtime", () =>
+           withDiagnosticPhase("sessions.materialize", () => new Promise(() => setInterval(() => {}, 1000))),
+         );
+         process.send("waiting");`,
+      ],
+      {
+        env: {
+          ...Object.fromEntries(
+            Object.entries(process.env).filter(([key]) => !key.startsWith("OPENCLAW_")),
+          ),
+          NODE_OPTIONS: "",
+          OPENCLAW_LAUNCHER_IPC: "1",
+        },
+        stdio: ["ignore", "ignore", "pipe", "ipc"],
+      },
+    );
+    let stderr = "";
+    child.stderr!.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    const exited = once(child, "exit");
+    try {
+      expect((await once(child, "message"))[0]).toBe("waiting");
+      child.send({ type: "openclaw.stop" });
+      expect(await exited, stderr).toEqual([null, "SIGTERM"]);
+      expect(stderr).toMatch(
+        /\[gateway\] startup phase: sessions\.materialize starting total=[\d.]+ms; stopped before ready; failing: startup-sidecars; open phases: gateway\.request-runtime > sessions\.materialize/,
+      );
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGKILL");
+      }
+    }
+  }, 15_000);
 });
 
 describe("running installation replacement", () => {
@@ -159,34 +250,56 @@ describe("running installation replacement", () => {
     expect(trial.residentReady).toHaveBeenCalledExactlyOnceWith("build-before");
   });
 
+  it("defers the first database open until legacy readiness removes the trial", async () => {
+    const { pendingReleaseTrial, assertReleaseTrialSettledForMigration } =
+      await import("../infra/update-release-trial-migration.js");
+    const state = directories.make("legacy-first-boot-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", state);
+    vi.stubEnv("OPENCLAW_LAUNCHER_IPC", undefined);
+    const releases = path.join(state, "git-install", "releases");
+    await fs.mkdir(releases, { recursive: true });
+    const file = path.join(releases, ".trial");
+    await fs.writeFile(
+      file,
+      JSON.stringify({
+        target: "releases/candidate/openclaw",
+        previous: "previous",
+        version: "2026.9.4",
+        buildId: "build-before",
+        attempts: 1,
+        createdAt: 1,
+      }),
+    );
+    registerReplacement();
+    const stop = new AbortController();
+    const closing = await pendingReleaseTrial(stop.signal);
+    const opening = await pendingReleaseTrial(new AbortController().signal);
+    expect(opening).toBeDefined();
+    expect(() => assertReleaseTrialSettledForMigration(state)).toThrow(/not settled/);
+    stop.abort();
+    await expect(closing?.committed).rejects.toThrow();
+    const opened = vi.fn();
+    const read = opening?.committed.then(opened);
+    trial.ready.mockImplementationOnce(async () => {
+      expect(opened).not.toHaveBeenCalled();
+      await fs.unlink(file);
+      return async () => true;
+    });
+    await owner.announceGatewayInstallationReady(createPreparedReadinessFixture());
+    await read;
+    expect(opened).toHaveBeenCalledOnce();
+    expect(() => assertReleaseTrialSettledForMigration(state)).not.toThrow();
+  });
+
   it("keeps periodic installation observations free of synchronous filesystem calls", async () => {
     const handoff = registerReplacement();
     await writeIdentity("2026.9.4", "build-before");
-    const counts: Record<string, number> = {};
-    const restore: Array<() => void> = [];
-    try {
-      // Linux exposes unsupported methods such as lchmodSync as undefined.
-      for (const key of Object.keys(syncFs).filter(
-        (name) => name.endsWith("Sync") && typeof Reflect.get(syncFs, name) === "function",
-      )) {
-        const descriptor = Object.getOwnPropertyDescriptor(syncFs, key)!;
-        Object.defineProperty(syncFs, key, {
-          ...descriptor,
-          value: new Proxy(descriptor.value, {
-            apply(fn, receiver, args) {
-              counts[key] = (counts[key] ?? 0) + 1;
-              return Reflect.apply(fn, receiver, args);
-            },
-          }),
-        });
-        restore.push(() => Object.defineProperty(syncFs, key, descriptor));
-      }
-      await owner.checkGatewayInstallationReplacement();
-      await owner.checkGatewayInstallationReplacement();
-    } finally {
-      restore.toReversed().forEach((undo) => undo());
-    }
-    expect(counts).toEqual({});
+    expect(
+      await countSyncFsCalls(async () => {
+        await owner.checkGatewayInstallationReplacement();
+        await owner.checkGatewayInstallationReplacement();
+      }),
+    ).toEqual({});
     expectPending(handoff);
   });
 
@@ -294,7 +407,6 @@ describe("running installation replacement", () => {
   });
 
   it("leaves a replaced installation to the update run that holds it", async () => {
-    // The handoff worker resolves the same coordination store from TMPDIR.
     vi.stubEnv("TMPDIR", directories.make("openclaw-update-lease-"));
     const [{ createManagedHandoffLeaseStore }, { resolveUpdateInstallRoot }] = await Promise.all([
       import("../infra/update-managed-service-handoff-lease.js"),
@@ -307,7 +419,7 @@ describe("running installation replacement", () => {
     }
     const handoff = registerReplacement();
     await writeIdentity();
-    await owner.checkGatewayInstallationReplacement();
+    expect(await owner.checkGatewayInstallationReplacement()).toBe(true);
     expectPending(handoff);
     expect(store.release(run.lease)).toBe(true);
     await owner.checkGatewayInstallationReplacement();
@@ -379,24 +491,88 @@ describe("running installation replacement", () => {
     }
   });
 
-  it("reports missing runtime chunks without taking over a held suspension", () => {
+  it.each([PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH, LEGACY_PACKAGE_INSTALL_GUARD_RELATIVE_PATH])(
+    "keeps the running Gateway until the package lifecycle marker %s is gone",
+    async (relative) => {
+      const handoff = registerReplacement();
+      const marker = path.join(fixture.root, relative);
+      await fs.writeFile(marker, "");
+      await writeIdentity();
+      await owner.checkGatewayInstallationReplacement();
+      await owner.checkGatewayInstallationReplacement();
+      expectPending(handoff);
+      await fs.rm(marker);
+      await owner.checkGatewayInstallationReplacement();
+      expect(handoff).toHaveBeenCalledOnce();
+      expect(owner.getGatewayInstallationReplacement()).toMatchObject({
+        onDisk: { version: "2026.9.5", buildId: "build-after" },
+      });
+    },
+  );
+
+  it("answers a missing chunk during an unfinished install without restarting the Gateway", async () => {
+    const handoff = registerReplacement();
+    const marker = path.join(fixture.root, PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH);
+    await fs.writeFile(marker, "");
+    await writeManifest();
+    await writeIdentity();
+    const missing = missingChunk("dist/runtime.js");
+    expect(owner.classifyGatewayStaleInstall(missing)?.error.details).toMatchObject({
+      code: "STALE_INSTALL",
+    });
+    await settleObservation();
+    expectPending(handoff);
+    await fs.rm(marker);
+    expect(owner.classifyGatewayStaleInstall(missing)).not.toBeNull();
+    await vi.waitFor(() => expect(handoff).toHaveBeenCalledOnce());
+    expect(owner.getGatewayInstallationReplacement()).toMatchObject({
+      onDisk: { version: "2026.9.5", buildId: "build-after" },
+    });
+  });
+
+  it("answers a missing chunk without restarting while the replaced package has no manifest yet", async () => {
+    const handoff = registerReplacement();
+    const missing = missingChunk("dist/runtime.js");
+    expect(owner.classifyGatewayStaleInstall(missing)).not.toBeNull();
+    await settleObservation();
+    expectPending(handoff);
+    await writeManifest();
+    expect(owner.classifyGatewayStaleInstall(missing)).not.toBeNull();
+    await vi.waitFor(() => expect(handoff).toHaveBeenCalledOnce());
+  });
+
+  it("does not read the installation filesystem synchronously for a missing chunk", async () => {
+    const handoff = registerReplacement();
+    await writeManifest();
+    expect(
+      await countSyncFsCalls(() => {
+        expect(owner.classifyGatewayStaleInstall(missingChunk("dist/runtime.js"))).not.toBeNull();
+      }),
+    ).toEqual({});
+    await vi.waitFor(() => expect(handoff).toHaveBeenCalledOnce());
+  });
+
+  it("reports missing runtime chunks without taking over a held suspension", async () => {
     const restart = registerReplacement();
+    await writeManifest();
     const suspension = tryBeginGatewaySuspendAdmission(vi.fn());
     expect(suspension?.drain()).toBe(true);
     const missing = missingChunk("dist/runtime.js");
     expect(owner.classifyGatewayStaleInstall(missing)?.error.details).toMatchObject({
       code: "STALE_INSTALL",
     });
+    await settleObservation();
     expectPending(restart);
     expect(suspension?.release()).toBe(true);
     expect(owner.classifyGatewayStaleInstall(missing)).not.toBeNull();
-    expect(restart).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(restart).toHaveBeenCalledOnce());
   });
 
   it.each(["ENOENT", "ERR_MODULE_NOT_FOUND"])(
     "uses the same handoff for a missing own chunk (%s), excluding dependencies and data",
-    (code) => {
+    async (code) => {
       const handoff = registerReplacement();
+      await writeManifest();
       const missing = (relative: string) => missingChunk(relative, code);
       expect(owner.classifyGatewayStaleInstall(missing("dist/data.json"))).toBeNull();
       expect(owner.classifyGatewayStaleInstall(missing("node_modules/other/index.js"))).toBeNull();
@@ -407,7 +583,7 @@ describe("running installation replacement", () => {
         ),
       ).not.toBeNull();
       owner.classifyGatewayStaleInstall(missing("dist/cron-old.js"));
-      expect(handoff).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(handoff).toHaveBeenCalledOnce());
     },
   );
 });

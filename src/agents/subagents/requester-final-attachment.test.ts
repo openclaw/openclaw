@@ -87,7 +87,7 @@ describe("requester final attachment", () => {
         finalize({ batchRunIds: ["run-b"], delivered: false });
       }
       finalize({ batchRunIds: ["run-c"], finalAssistantVisibleText: "another final" });
-      expect(append.mock.calls).toEqual([["final"], ["another final"]]);
+      expect(append.mock.calls).toEqual([["final", true], ["another final"]]);
     },
   );
 

@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import type { ApplicationContext } from "./context.ts";
 
@@ -14,24 +15,18 @@ type NotificationsAutoPromptCandidate = {
 };
 
 function markAutoPrompted(storage: Storage): void {
-  // Persist the one-shot contract before asking so re-entrant sends cannot prompt twice.
   try {
     storage.setItem(NOTIFICATIONS_AUTO_PROMPT_KEY, "1");
-  } catch {
-    // Permission state still prevents repeat prompts after a completed decision.
-  }
+  } catch {}
 }
 
 type SubmittedRun = { sessionKey: string; runId: string };
 
-/** Browser and background prompts use the gesture. A foreground Mac send binds its admitted run. */
 export function promptComposerNotifications(
   context: NotificationsContext,
   candidate: NotificationsAutoPromptCandidate,
   afterReply: boolean,
 ): ((run: SubmittedRun | Promise<SubmittedRun | null>) => void) | undefined {
-  // User activation can survive awaited work. window.event exists only while
-  // the originating input event is dispatching, so deferred sends stay out.
   if (
     typeof window === "undefined" ||
     window.event === undefined ||
@@ -55,7 +50,6 @@ export function promptComposerNotifications(
 
   const nativeNotifications = context.nativeNotifications;
   if (nativeNotifications) {
-    // Denied is terminal for auto-asks; the manual path may open System Settings.
     if (nativeNotifications.snapshot.permission !== "notDetermined") {
       return undefined;
     }
@@ -63,28 +57,27 @@ export function promptComposerNotifications(
     const request = () => {
       try {
         nativeNotifications.requestPermission();
-      } catch {
-        // Notification prompting must never interrupt chat sending.
-      }
+      } catch {}
     };
     if (!afterReply) {
       request();
       return undefined;
     }
     return (admission) => {
-      // sessions.create assigns the run on the Gateway. Its final can cross the create reply,
-      // so subscribe now and compare terminal identities once admission settles.
       const submitted = Promise.resolve(admission);
       let asked = false;
       const stop = context.gateway.subscribeEvents((event) => {
         if (event.event !== "chat") {
           return;
         }
-        const chat = event.payload as Partial<SubmittedRun & { state: string }> | undefined;
+        const chat = asOptionalRecord(event.payload);
         if (chat?.state !== "final" && chat?.state !== "aborted" && chat?.state !== "error") {
           return;
         }
         const { sessionKey, runId } = chat;
+        if (typeof sessionKey !== "string" || typeof runId !== "string") {
+          return;
+        }
         void submitted.then(
           (run) => {
             if (
@@ -120,23 +113,18 @@ export function promptComposerNotifications(
     snapshot.subscription === "vapid-mismatch" ||
     snapshot.loading
   ) {
-    // Denied and granted permissions are terminal for automatic prompts.
     return undefined;
   }
   markAutoPrompted(storage);
   try {
-    // Invoke the browser prompt before leaving the user-gesture tick. Web-push
-    // subscription can continue asynchronously after permission is granted.
     const permission = Notification.requestPermission();
     void permission
       .then((next) => {
         if (next === "granted") {
-          void context.webPush.run({ kind: "enable" }).catch(() => {});
+          void context.webPush.run({ kind: "enable", origin: "composer" }).catch(() => {});
         }
       })
       .catch(() => {});
-  } catch {
-    // Notification prompting must never interrupt chat sending.
-  }
+  } catch {}
   return undefined;
 }

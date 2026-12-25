@@ -78,7 +78,6 @@ export async function probeMcpServers(
 ) {
   const { recoverMcpDockerServers } = await import("../agents/mcp-docker-recovery.js");
   await recoverMcpDockerServers(Object.values(servers));
-  // An unresolvable client secret fails only its own server; the others are still checked.
   const resolvedServers: Record<string, Record<string, unknown>> = {};
   const secretDiagnostics: McpToolCatalogDiagnostic[] = [];
   for (const [name, server] of Object.entries(servers)) {
@@ -107,7 +106,6 @@ export async function probeMcpServers(
   } finally {
     try {
       await runtime.dispose();
-      // Disposal is best effort; joining exposes any unconfirmed closure.
       await runtime.joinCleanup?.();
     } catch (err) {
       cleanupError = `${formatErrorMessage(err)}. Rerun this command; if local cleanup still fails, restart the process that owns the MCP connection.`;
@@ -143,7 +141,6 @@ export function resolveMcpProbeIssue(params: {
   return [probeIssue, cleanupIssue].filter((line) => line !== undefined);
 }
 
-/** Sanitize each issue as its own value: only this formatter supplies the line breaks. */
 export function formatMcpProbeIssues(lines: readonly string[]): string {
   return lines.map((line) => terminalText`${line}`).join("\n");
 }

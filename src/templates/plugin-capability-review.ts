@@ -6,12 +6,11 @@ import {
 import { TemplatePluginGrantsByIdSchema } from "../../packages/gateway-protocol/src/schema/templates.js";
 import type { TemplatePluginReview } from "../../packages/gateway-protocol/src/schema/templates.js";
 import { normalizeClawHubSha256Integrity } from "../infra/clawhub-integrity.js";
-import { computeDeclaredSurfaceHash } from "../plugins/capability-summary.js";
+import { computeDeclaredSurfaceHash } from "../plugins/declared-surface-hash.js";
 import type { TemplateAddPlan } from "./types.js";
 
 export type TemplatePluginCapabilityPlanReview = TemplatePluginReview;
 
-/** Project only facts already bound to the Add plan's integrity digest. */
 export function projectTemplatePluginCapabilityReviews(
   plan: TemplateAddPlan,
 ): TemplatePluginCapabilityPlanReview[] {

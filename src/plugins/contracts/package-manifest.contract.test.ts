@@ -10,7 +10,6 @@ import {
   type PackageManifest,
 } from "../package-manifest.js";
 
-// Package manifest contract tests cover plugin package manifest requirements.
 type PackageManifestContractParams = Parameters<typeof describePackageManifestContract>[0];
 
 const packageManifestContractTests: PackageManifestContractParams[] = [
@@ -51,7 +50,6 @@ const packageManifestContractTests: PackageManifestContractParams[] = [
       "@matrix-org/matrix-sdk-crypto-wasm",
       "fake-indexeddb",
       "matrix-js-sdk",
-      "music-metadata",
     ],
     minHostVersionBaseline: "2026.3.22",
   },
@@ -104,7 +102,6 @@ it("bundles LanceDB JavaScript while installing matching native bindings per pla
   const lancedbManifest = JSON.parse(
     fs.readFileSync(path.resolve(path.dirname(entry), "../package.json"), "utf8"),
   ) as PackageManifest;
-  // LanceDB's loader and native ABI must stay at the same version on every supported platform.
   const nativeBindings = Object.fromEntries(
     Object.entries(lancedbManifest.optionalDependencies ?? {}).filter(([name]) =>
       name.startsWith(`${dependencyName}-`),

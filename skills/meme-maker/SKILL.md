@@ -10,11 +10,11 @@ Create meme drafts from a curated template registry without bundling copyrighted
 
 Quick start
 
-- Search: `{baseDir}/scripts/meme.mjs search "bad choice"`
-- Suggest: `{baseDir}/scripts/meme.mjs suggest "slow python image scripts"`
-- Local SVG: `{baseDir}/scripts/meme.mjs render drake --text "Repeated downloads" --text "Cached templates" --out /tmp/meme.svg`
-- Local PNG: `{baseDir}/scripts/meme.mjs render drake --text "Maybe API" --text "Local render" --out /tmp/meme.png`
-- Imgflip hosted: `{baseDir}/scripts/meme.mjs render drake --service imgflip --text "before" --text "after"`
+- Search: `"{baseDir}/scripts/meme.mjs" search "bad choice"`
+- Suggest: `"{baseDir}/scripts/meme.mjs" suggest "distracted by a shiny new project"`
+- Local SVG: `"{baseDir}/scripts/meme.mjs" render drake --text "Repeated downloads" --text "Cached templates" --out /tmp/meme.svg`
+- Local PNG: `"{baseDir}/scripts/meme.mjs" render drake --text "Maybe API" --text "Local render" --out /tmp/meme.png`
+- Imgflip hosted: `"{baseDir}/scripts/meme.mjs" render drake --service imgflip --text "before" --text "after"`
 
 Modes
 

@@ -245,7 +245,6 @@ test(
         getConfig: () => ({}),
         loadPublishedPreparedModelCatalogOwnerSnapshot: (params) => {
           const pending = loadPublishedPreparedModelCatalogOwnerSnapshot(params);
-          // The real owner captures the replacement gate synchronously before returning.
           entered.resolve();
           return pending;
         },
@@ -278,7 +277,6 @@ test(
         patch({ key: catalogKey, color: "purple" }, successorResponse),
       );
       metadataPatch = patch({ key: metadataKey, color: "purple" }, metadataResponse);
-      // Join independent work before advancing the diagnostic clock or releasing the catalog.
       await metadataPatch;
       expectSuccess(metadataResponse);
       expect(catalogResponse).not.toHaveBeenCalled();
@@ -303,7 +301,6 @@ test(
     expect(records.find((record) => record.traceId === catalogTrace.traceId)?.message).toContain(
       "catalog=1500ms",
     );
-    // The successor may wait in preflight or lifecycle admission before the catalog is released.
     expect(records.find((record) => record.traceId === successorTrace.traceId)?.message).toContain(
       "slow session patch 1500ms method=sessions.patch targets=1 fields=color",
     );
@@ -504,8 +501,6 @@ test(
   inState(async () => {
     const member = await ensureCanonicalUserProfileForEmail("member@example.com");
     const sessionKey = "agent:main:commit-bound-authorization";
-    // A write-scoped model reset revalidates the retained context window. Admin scope would
-    // bypass the session-instance authorization this request must exercise.
     await seedEntry(sessionKey, "main", {
       sessionId: "session-shared",
       visibility: "shared",
@@ -595,7 +590,6 @@ test(
     const response = vi.fn();
     const params = { targets, patch: { model: "openai/gpt-5.6-sol" } };
     await expect(fs.stat(physicalFile)).rejects.toMatchObject({ code: "ENOENT" });
-    // The existing direct method harness uses null only for a trusted internal caller.
     const batch = patchRequest(context, "sessions.patchMany");
     await batch(params, response);
     const outcomes = targets.map((target) => ({ ...target, ok: true }));

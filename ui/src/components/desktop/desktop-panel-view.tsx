@@ -5,6 +5,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { registerDesktopEnglish } from "../../i18n/locales/en-desktop.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { Icon } from "../solid/icon.tsx";
+import { MiddleTruncated, splitEnd } from "../solid/middle-truncated.tsx";
 import { PanelEmptyState } from "../solid/panel-empty-state.tsx";
 import { PanelIconButton } from "../solid/panel-icon-button.tsx";
 import { PanelLoadingSkeleton } from "../solid/panel-loading-skeleton.tsx";
@@ -32,6 +33,12 @@ export { DesktopSizing } from "./desktop-panel-rail.tsx";
 export type { DesktopSizingOptions } from "./desktop-panel-rail.tsx";
 
 registerEnglishCatalog(registerDesktopEnglish);
+
+function retainDesktopContentFocus(button: HTMLButtonElement): void {
+  if (button.ownerDocument.activeElement === button) {
+    button.closest<HTMLElement>(".desktop-content")?.focus({ preventScroll: true });
+  }
+}
 
 export function DesktopPanelView(props: {
   embedded: boolean;
@@ -168,14 +175,14 @@ export function DesktopPanelContent(props: {
 }) {
   const Notice = () => props.notice();
   return (
-    <div class="desktop-content">
+    <div class="desktop-content" role="group" aria-label={t("desktop.title")} tabindex={-1}>
       <Notice />
       <Show when={props.state === "picker"}>{(shown) => shown() && props.picker()}</Show>
       <Show when={props.state === "inventory-error" || props.state === "disconnected"}>
         {(shown) => shown() && props.recovery()}
       </Show>
       <Show when={props.state === "credentials"}>{(shown) => shown() && props.credentials()}</Show>
-      {/* Connection transitions update siblings without remounting noVNC's island. */}
+      {}
       <Show when={props.state === "connecting" || props.state === "connected"}>
         {(shown) => shown() && props.connection()}
       </Show>
@@ -219,38 +226,34 @@ export function DesktopPicker(props: {
   });
   return (
     <>
-      {props.automatic ? (
-        <>
-          {props.openWindowHref && (
-            <div class="desktop-toolbar session-panel-rail" data-presentation="desktop">
-              <span class="desktop-toolbar__spacer" />
-              <DesktopOpenWindow href={props.openWindowHref} />
-            </div>
-          )}
-          {props.hostSetup ? (
-            <DesktopHostSetupNotice setup={props.hostSetup} loading={props.loading} />
-          ) : (
-            (props.loading || props.notice) && (
-              <PanelEmptyState
-                presentation={props.presentation}
-                icon={<Icon name="monitor" />}
-                heading={t("desktop.title")}
-                description={props.loading ? t("desktop.loading") : (props.notice ?? "")}
-                action={
-                  <button
-                    class="desktop-button desktop-source-retry"
-                    type="button"
-                    aria-label={props.loading ? t("desktop.disconnect") : undefined}
-                    onClick={() => (props.loading ? props.onDisconnect() : props.onRefresh())}
-                  >
-                    {t(props.loading ? "desktop.disconnect" : "common.retry")}
-                  </button>
-                }
-              />
-            )
-          )}
-        </>
-      ) : (
+      {props.automatic && props.openWindowHref && (
+        <div class="desktop-toolbar session-panel-rail" data-presentation="desktop">
+          <span class="desktop-toolbar__spacer" />
+          <DesktopOpenWindow href={props.openWindowHref} />
+        </div>
+      )}
+      {props.hostSetup && (
+        <DesktopHostSetupNotice setup={props.hostSetup} loading={props.loading} />
+      )}
+      {props.automatic && !props.hostSetup && (props.loading || props.notice) && (
+        <PanelEmptyState
+          presentation={props.presentation}
+          icon={<Icon name="monitor" />}
+          heading={t("desktop.title")}
+          description={props.loading ? t("desktop.loading") : (props.notice ?? "")}
+          action={
+            <button
+              class="desktop-button desktop-source-retry"
+              type="button"
+              aria-label={props.loading ? t("desktop.disconnect") : undefined}
+              onClick={() => (props.loading ? props.onDisconnect() : props.onRefresh())}
+            >
+              {t(props.loading ? "desktop.disconnect" : "common.retry")}
+            </button>
+          }
+        />
+      )}
+      {!props.automatic && (!props.hostSetup || props.environments.length > 0) && (
         <>
           <div
             class={["desktop-toolbar", { "session-panel-rail": props.presentation === "desktop" }]}
@@ -329,17 +332,12 @@ function DesktopEnvironment(props: {
     <div class="desktop-environment">
       <div class="desktop-environment__details">
         <div id={nameId} class="desktop-environment__id">
-          <span
-            class="desktop-environment__label"
-            data-identifier={props.name === props.environment.id ? "true" : undefined}
-            title={props.name}
-          >
-            <bdi>{props.name}</bdi>
-          </span>
+          <MiddleTruncated class="desktop-environment__label" {...splitEnd(props.name)} />
           {props.showId && props.name !== props.environment.id && (
-            <span class="desktop-environment__qualifier" title={props.environment.id}>
-              <bdi dir="ltr">{props.environment.id}</bdi>
-            </span>
+            <MiddleTruncated
+              class="desktop-environment__qualifier"
+              {...splitEnd(props.environment.id)}
+            />
           )}
         </div>
         <div class="desktop-environment__meta">
@@ -356,7 +354,10 @@ function DesktopEnvironment(props: {
         class="desktop-button desktop-button--primary"
         type="button"
         aria-describedby={nameId}
-        onClick={() => props.onConnect(props.environment.id)}
+        onClick={(event) => {
+          retainDesktopContentFocus(event.currentTarget);
+          props.onConnect(props.environment.id);
+        }}
       >
         {t("desktop.connect")}
       </button>
@@ -506,7 +507,10 @@ function DesktopConnection(
             type="button"
             title={t("desktop.disconnect")}
             aria-label={t("desktop.disconnect")}
-            onClick={() => props.onDisconnect()}
+            onClick={(event) => {
+              retainDesktopContentFocus(event.currentTarget);
+              props.onDisconnect();
+            }}
           >
             {t("desktop.disconnect")}
           </button>
@@ -523,7 +527,7 @@ function DesktopConnection(
           stage = element;
         }}
       >
-        {/* noVNC owns this island's children for the entire connection. */}
+        {}
         <DesktopSurface bind={props.surfaceRef} />
         {!props.controlling && (
           <button
@@ -603,9 +607,26 @@ export function DesktopPanelRecovery(props: {
   onRetry: () => void;
   presentation?: "desktop" | "mobile";
   kind?: "error" | "lost" | "closed" | null;
+  reconnectRef?: (button: HTMLButtonElement) => void;
 }) {
+  const onRetry = (button: HTMLButtonElement) => {
+    if (!props.inventoryError) {
+      retainDesktopContentFocus(button);
+    }
+    props.onRetry();
+  };
+  const reconnectRef = (button: HTMLButtonElement) => {
+    if (!props.inventoryError && props.kind === "closed") {
+      props.reconnectRef?.(button);
+    }
+  };
   const retry = () => (
-    <button class="desktop-button" type="button" onClick={() => props.onRetry()}>
+    <button
+      ref={reconnectRef}
+      class="desktop-button"
+      type="button"
+      onClick={(event) => onRetry(event.currentTarget)}
+    >
       <Icon name="refresh" />
       {t(props.inventoryError ? "common.retry" : "desktop.reconnect")}
     </button>
@@ -623,9 +644,10 @@ export function DesktopPanelRecovery(props: {
             </div>
           )}
           <button
+            ref={reconnectRef}
             class="desktop-button desktop-button--primary"
             type="button"
-            onClick={() => props.onRetry()}
+            onClick={(event) => onRetry(event.currentTarget)}
           >
             {t(props.inventoryError ? "common.retry" : "desktop.reconnect")}
           </button>
@@ -649,7 +671,6 @@ export function DesktopPanelRecovery(props: {
   );
 }
 
-/** Solid owns the target; noVNC owns its children for the whole connection. */
 export function DesktopSurface(props: { bind: (element: HTMLElement | undefined) => void }) {
   onSettled(() => {
     const bind = props.bind;

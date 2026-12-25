@@ -25,7 +25,6 @@ function parsePositiveInteger(value: string): number | undefined {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 
-/** Parses the legacy structured command block used by isolated agent prompts. */
 export function parseCronAgentTurnCommandPrompt(value: unknown): CronAgentTurnCommandPrompt | null {
   const message = normalizeOptionalString(value);
   if (!message || !COMMAND_MARKER_RE.test(message)) {
@@ -55,7 +54,6 @@ export function parseCronAgentTurnCommandPrompt(value: unknown): CronAgentTurnCo
     : null;
 }
 
-/** Returns whether an agent-turn cap explicitly permits a shell/process tool. */
 export function hasCronShellToolAccess(toolsAllow: unknown): boolean {
   if (toolsAllow === undefined) {
     return true;
@@ -72,7 +70,6 @@ export function hasCronShellToolAccess(toolsAllow: unknown): boolean {
   return isRuntimeToolAllowed("exec", toolsAllow) || isRuntimeToolAllowed("process", toolsAllow);
 }
 
-/** Classifies only command-like agent turns that need cron operator attention. */
 export function classifyCronAgentTurnShellPrompt(
   payload: UnknownRecord,
 ): CronAgentTurnShellPromptKind | null {
