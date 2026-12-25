@@ -109,6 +109,9 @@ export function prepareClaudeCliTransportArgs(context: CliBackendExecuteContextV
   if (approvedTools.length) {
     args.push("--allowedTools", approvedTools.join(","));
   }
+  if (!args.some((arg) => arg.split("=")[0] === "--thinking-display")) {
+    args.push("--thinking-display", "summarized");
+  }
   if (context.sessionId) {
     args.push(context.useResume ? "--resume" : "--session-id", context.sessionId);
   }
