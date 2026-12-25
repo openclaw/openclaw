@@ -7,6 +7,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isStandaloneRuntimeExecutable } from "../../cli-invocation.mjs";
 import { normalizeProfileName, resolveProfileStateDir } from "../cli/profile-utils.js";
 import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
+import { resolveSelectedProfile } from "../cli/selected-profile.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { ignoreMissingPath, isMissingPathError } from "../infra/errno.js";
@@ -35,7 +36,11 @@ import { parseCmdScriptCommandLine, quoteCmdScriptArg } from "./cmd-argv.js";
 import { renderCmdSetAssignment } from "./cmd-set.js";
 import { isDisposableInstallPath, resolveDurableLayout } from "./durable-service-entrypoint.js";
 import { isBunRuntime, isNodeRuntime } from "./runtime-binary.js";
-import { resolveServiceEntrypointIndex, summarizeGatewayServiceLayout } from "./service-layout.js";
+import {
+  resolveServiceEntrypointIndex,
+  resolveServiceProfile,
+  summarizeGatewayServiceLayout,
+} from "./service-layout.js";
 import type { GatewayServiceInstallArgs } from "./service-types.js";
 
 const signature =
@@ -84,10 +89,11 @@ export async function resolveWindowsGatewayTerminalCliInstallationPaths(
     delayedExpansion: false,
   });
   const paths = [launcher, ...words.filter((word) => path.isAbsolute(word))];
+  const profile = resolveSelectedProfile(["node", "openclaw"], env);
   const { isManagedReleaseLauncher } = await import("../update/launcher.js");
   for (const argument of paths.slice()) {
     const entrypoint =
-      resolveGitReleaseEntrypointForForwardingTree(argument) ??
+      resolveGitReleaseEntrypointForForwardingTree(argument, profile) ??
       resolveGitReleaseEntrypointForLauncher(argument);
     const releaseLauncher = entrypoint && resolveGitReleaseLauncherForEntrypoint(entrypoint);
     if (entrypoint && releaseLauncher && (await isManagedReleaseLauncher(releaseLauncher, env))) {
@@ -170,7 +176,11 @@ export async function installGatewayTerminalCli(params: {
     const runtime = command.programArguments[0] ?? "";
     const commandEntrypoint = index === undefined ? undefined : command.programArguments[index];
     const forwardedEntrypoint =
-      commandEntrypoint && resolveGitReleaseEntrypointForForwardingTree(commandEntrypoint);
+      commandEntrypoint &&
+      resolveGitReleaseEntrypointForForwardingTree(
+        commandEntrypoint,
+        resolveServiceProfile(command),
+      );
     const candidateLauncher =
       (forwardedEntrypoint && resolveGitReleaseLauncherForEntrypoint(forwardedEntrypoint)) ??
       commandEntrypoint;
