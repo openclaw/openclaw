@@ -329,13 +329,20 @@ describe("RealtimeTalkSession consult handoff", () => {
     });
   });
 
-  it("submits the no-text fallback after an empty final and completed Gateway run", async () => {
+  it.each([
+    { terminalReply: undefined, result: "OpenClaw finished with no text." },
+    { terminalReply: { disposition: "silent" }, result: "OpenClaw finished with no text." },
+    {
+      terminalReply: { disposition: "visible", text: "The answer from the run." },
+      result: "The answer from the run.",
+    },
+  ])("submits $result after an empty final (%#)", async ({ terminalReply, result }) => {
     vi.useFakeTimers();
     const { request, submit, start } = consultFixture(
       (events) => {
         window.setTimeout(() => events.final(), 0);
       },
-      () => ({ runId: "run-1", status: "ok" }),
+      () => ({ runId: "run-1", status: "ok", terminalReply }),
     );
 
     const consult = start();
@@ -349,9 +356,7 @@ describe("RealtimeTalkSession consult handoff", () => {
       runId: "run-1",
       timeoutMs: 120_000,
     });
-    expect(submit).toHaveBeenCalledWith("call-1", {
-      result: "OpenClaw finished with no text.",
-    });
+    expect(submit).toHaveBeenCalledWith("call-1", { result });
   });
 
   it.each([
