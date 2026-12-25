@@ -1,5 +1,9 @@
 import { createMemo } from "solid-js";
-import { resolveMessageRole } from "../../../lib/chat/message-normalizer.ts";
+import {
+  isRealUserInput,
+  normalizeRoleForGrouping,
+  resolveMessageRole,
+} from "../../../lib/chat/message-normalizer.ts";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
 import type { ChatAvatarProps } from "../chat-avatar-view.tsx";
@@ -22,20 +26,26 @@ function beforeTypedFollowUp(
   anchors: ReadonlyMap<string, string | null>,
 ) {
   let to = from;
-  while (to > 0 && resolveMessageRole(result[to - 1]) === "user") {
-    const previous = persistedMessageEntryId(result[to - 1]);
-    if (
-      !previous ||
-      previous === anchor ||
-      previous.startsWith("voice:") ||
-      anchors.has(previous)
-    ) {
+  while (to > 0) {
+    const row = result[to - 1];
+    const previous = persistedMessageEntryId(row);
+    if (!previous) {
+      return from;
+    }
+    if (previous === anchor || anchors.get(previous) === anchor) {
       break;
+    }
+    if (previous.startsWith("voice:") || anchors.has(previous)) {
+      return from;
+    }
+    const role = normalizeRoleForGrouping(resolveMessageRole(row));
+    if (role !== "assistant" && role !== "tool" && !isRealUserInput(row)) {
+      return from;
     }
     to--;
   }
-  const before = to ? persistedMessageEntryId(result[to - 1]) : null;
-  return before === anchor || (before && anchors.get(before) === anchor) ? to : from;
+  // Cross replies and tool results only when the exchange starts with typed input.
+  return (to > 0 || anchor === null) && to < from && isRealUserInput(result[to]) ? to : from;
 }
 
 export function placeTalkCaptions(props: ChatThreadProps, state: ChatThreadState) {

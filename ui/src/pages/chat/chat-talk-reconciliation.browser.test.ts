@@ -368,7 +368,7 @@ it.each(["direct", "idle gap", "readback only", "during consult", "standalone"])
   },
 );
 
-it.each(["none", "typed", "compaction"])(
+it.each(["none", "typed", "reply", "tool", "compaction"])(
   "advances speech only across saved captions (intervening row: %s)",
   async (intervening) => {
     await page.viewport(1440, 900);
@@ -409,20 +409,35 @@ it.each(["none", "typed", "compaction"])(
         element.textContent?.trim(),
       );
     await expect.poll(() => order().length).toBe(3);
-    if (intervening !== "none") {
-      const row =
-        intervening === "typed"
-          ? { role: "user", content: "Typed follow-up.", __openclaw: { id: "typed-later" } }
-          : { role: "system", __openclaw: { kind: "compaction", id: "boundary" } };
-      props.messages = [typed, row];
-      renderChatPropsInto(fixture, props);
-      if (intervening === "typed") {
-        await expect
-          .poll(order)
-          .toEqual(["Typed answer.", "Spoken question.", "Spoken answer.", "Typed follow-up."]);
-      } else {
-        await expect.poll(() => fixture!.querySelector(".chat-compaction-activity")).not.toBeNull();
+    const expected = ["Typed answer.", "Spoken question.", "Spoken answer."];
+    const followUp = intervening !== "none" && intervening !== "compaction";
+    if (followUp) {
+      const rows: unknown[] = [
+        typed,
+        { role: "user", content: "Typed follow-up.", __openclaw: { id: "typed-later" } },
+      ];
+      expected.push("Typed follow-up.");
+      if (intervening === "tool") {
+        rows.push(
+          toolResult("news", "web_search", "Latest headlines.", Date.now(), {
+            __openclaw: { id: "tool" },
+          }),
+        );
       }
+      if (intervening !== "typed") {
+        rows.push({ role: "assistant", content: "Typed reply.", __openclaw: { id: "reply" } });
+        expected.push("Typed reply.");
+      }
+      props.messages = rows;
+      renderChatPropsInto(fixture, props);
+      await expect.poll(order).toEqual(expected);
+    } else if (intervening === "compaction") {
+      props.messages = [
+        typed,
+        { role: "system", __openclaw: { kind: "compaction", id: "boundary" } },
+      ];
+      renderChatPropsInto(fixture, props);
+      await expect.poll(() => fixture!.querySelector(".chat-compaction-activity")).not.toBeNull();
     }
     props.messages = [
       ...props.messages,
@@ -431,32 +446,22 @@ it.each(["none", "typed", "compaction"])(
     renderChatPropsInto(fixture, props);
     await expect
       .poll(() => fixture!.querySelectorAll(".chat-text").length)
-      .toBe(intervening === "typed" ? 3 : 2);
+      .toBe(expected.length - 1);
     await expect
       .poll(order)
       .toEqual(
         intervening === "compaction"
           ? ["Typed answer.", "Spoken answer.", "Spoken question."]
-          : [
-              "Typed answer.",
-              "Spoken question.",
-              "Spoken answer.",
-              ...(intervening === "typed" ? ["Typed follow-up."] : []),
-            ],
+          : expected,
       );
-    if (intervening === "typed") {
+    if (followUp) {
       props.messages = [
         ...props.messages,
         { role: "assistant", content: "Spoken answer.", __openclaw: { id: "voice:call:2" } },
       ];
       renderChatPropsInto(fixture, props);
-      await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(4);
-      expect(order()).toEqual([
-        "Typed answer.",
-        "Spoken question.",
-        "Spoken answer.",
-        "Typed follow-up.",
-      ]);
+      await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(expected.length);
+      expect(order()).toEqual(expected);
     }
   },
 );
