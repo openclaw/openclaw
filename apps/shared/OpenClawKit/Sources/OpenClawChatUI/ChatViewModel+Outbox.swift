@@ -1713,9 +1713,12 @@ extension OpenClawChatViewModel {
     }
 
     private func clearOutboxState(forCommandID commandID: String) {
-        self.outboxDispatchedCommandIDs.remove(commandID)
-        guard let messageID = self.outboxMessageIDsByCommandID[commandID] else { return }
+        guard let messageID = self.outboxMessageIDsByCommandID[commandID] else {
+            self.outboxDispatchedCommandIDs.remove(commandID)
+            return
+        }
         self.keepReleasedPlace(of: messageID)
+        self.outboxDispatchedCommandIDs.remove(commandID)
         self.outboxMessageIDsByCommandID.removeValue(forKey: commandID)
         self.outboxCommandIDsByMessageID.removeValue(forKey: messageID)
         self.outboxStatesByMessageID.removeValue(forKey: messageID)

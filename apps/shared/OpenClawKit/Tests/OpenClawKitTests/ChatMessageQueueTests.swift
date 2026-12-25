@@ -280,6 +280,16 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.messageQueue.transcript(model.messages).map(\.id) == order)
         model.handleOutboxChange(.confirmed(gatewayID: "gateway", id: "b"))
         #expect(model.messageQueue.transcript(model.messages).map(\.id) == order)
+
+        model.replaceMessages([question, followUp, answer])
+        model.outboxCommandIDsByMessageID[followUp.id] = "b"
+        model.outboxMessageIDsByCommandID["b"] = followUp.id
+        model.outboxStatesByMessageID = [followUp.id: .sending]
+        model.outboxSendContextByMessageID[followUp.id] = (mode: .followup, waitsForReply: true)
+        model.outboxDispatchedCommandIDs = ["b"]
+        #expect(model.messageQueue.transcript(model.messages).map(\.id) == order)
+        model.handleOutboxChange(.confirmed(gatewayID: "gateway", id: "b"))
+        #expect(model.messageQueue.transcript(model.messages).map(\.id) == order)
     }
 
     @Test func `a send behind a running reply waits above the composer until that reply ends`() async throws {
