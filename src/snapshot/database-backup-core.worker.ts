@@ -573,6 +573,71 @@ async function commitReplicatedRetirement(
   }
 }
 
+export async function listDoctorPostgresCaptures(
+  client: Client,
+  directoryPrefixes: readonly string[],
+) {
+  const marked = await client.query<{ schema: string; note: string }>(
+    "SELECT nspname AS schema, obj_description(oid, 'pg_namespace') AS note FROM pg_namespace WHERE nspname ~ '^restore_[a-f0-9]{32}$' AND pg_has_role(nspowner, 'USAGE') AND obj_description(oid, 'pg_namespace') IS NOT NULL",
+  );
+  const entries = [];
+  const prefixes = new Map(
+    directoryPrefixes.map((prefix) => [createHash("sha256").update(prefix).digest("hex"), prefix]),
+  );
+  for (const { schema, note } of marked.rows) {
+    let marker: unknown;
+    try {
+      marker = JSON.parse(note);
+    } catch {
+      continue;
+    }
+    if (!isRecord(marker)) {
+      continue;
+    }
+    const capture = marker.openclawCapture;
+    if (
+      !isRecord(capture) ||
+      typeof capture.prefixHash !== "string" ||
+      typeof capture.captureId !== "string" ||
+      !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(capture.captureId)
+    ) {
+      continue;
+    }
+    const directoryPrefix = prefixes.get(capture.prefixHash);
+    if (!directoryPrefix) {
+      continue;
+    }
+    const directory = `${directoryPrefix}${capture.captureId}.postgres.bak`;
+    const legacy = Object.keys(capture).length === 2 && Object.keys(marker).length === 1;
+    entries.push({
+      schema,
+      note,
+      marker,
+      capture,
+      captureId: capture.captureId,
+      directoryPrefix,
+      directory,
+      legacy,
+    });
+  }
+  return entries;
+}
+
+export async function inspectDoctorPostgresCapture(
+  client: Client,
+  schema: string,
+  directory: string,
+) {
+  await assertRetirementEntries(directory, true);
+  await assertCaptureHasNoExternalDependents(client, schema);
+  const { rows } = await client.query<{ bytes: string }>(
+    `SELECT coalesce(sum(pg_catalog.pg_total_relation_size(oid)), 0)::text AS bytes
+       FROM pg_catalog.pg_class WHERE relnamespace = pg_catalog.to_regnamespace($1) AND relkind IN ('r','m')`,
+    [schema],
+  );
+  return Number(rows[0]!.bytes);
+}
+
 export async function pruneOrphanedPostgresCaptures(
   client: Client,
   params: {
@@ -584,6 +649,7 @@ export async function pruneOrphanedPostgresCaptures(
     manualOnly?: RetirementDeferral | "startup";
     pendingOnly?: boolean;
     selected?: ReadonlyMap<string, string>;
+    legacySelection?: ReadonlyMap<string, string>;
     dropped?: string[];
     retired?: string[];
     retained?: Map<string, { schema: string; excluded: boolean }>;
@@ -643,46 +709,25 @@ export async function pruneOrphanedPostgresCaptures(
       throw error;
     }
   };
-  const marked = await client.query<{ schema: string; note: string }>(
-    "SELECT nspname AS schema, obj_description(oid, 'pg_namespace') AS note FROM pg_namespace WHERE nspname ~ '^restore_[a-f0-9]{32}$' AND pg_has_role(nspowner, 'USAGE') AND obj_description(oid, 'pg_namespace') IS NOT NULL",
-  );
+  const marked = await listDoctorPostgresCaptures(client, [params.directoryPrefix]);
   const dropped = params.dropped ?? [];
   const deferred = new Map<string, "capture" | "retirement">();
-  const prefixHash = createHash("sha256").update(params.directoryPrefix).digest("hex");
-  for (const { schema, note } of marked.rows) {
+  const selected = params.legacySelection ?? params.selected;
+  for (const { schema, note, marker, capture, directory, legacy } of marked) {
     params.signal?.throwIfAborted();
-    if (schema === params.namespace) {
+    if (schema === params.namespace || (params.legacySelection && !legacy)) {
       continue;
     }
-    let marker: unknown;
-    try {
-      marker = JSON.parse(note);
-    } catch {
-      continue;
-    }
-    if (!isRecord(marker)) {
-      continue;
-    }
-    const capture = marker.openclawCapture;
-    if (
-      !isRecord(capture) ||
-      capture.prefixHash !== prefixHash ||
-      typeof capture.captureId !== "string" ||
-      !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(capture.captureId)
-    ) {
-      continue;
-    }
-    const directory = `${params.directoryPrefix}${capture.captureId}.postgres.bak`;
-    if (params.selected && params.selected.get(directory) !== schema) {
+    if (selected && selected.get(directory) !== schema) {
       continue;
     }
     let cleanupTarget = directory;
     try {
       const existing = await fs.lstat(directory).catch(ignoreMissingPath);
-      if (params.selected ? !existing?.isDirectory() : existing && !params.retained) {
+      if (selected ? !existing?.isDirectory() : existing && !params.retained) {
         continue;
       }
-      if ((!existing || params.selected) && params.protectedSchemas?.includes(schema)) {
+      if ((!existing || selected) && params.protectedSchemas?.includes(schema)) {
         continue;
       }
       const retired = `${directory}.retiring-${schema}`;
@@ -690,11 +735,14 @@ export async function pruneOrphanedPostgresCaptures(
       if (pending) {
         cleanupTarget = retired;
       }
-      const automatic = Boolean(params.selected || pending) || capture.retiring === true;
+      const automatic = Boolean(selected || pending) || capture.retiring === true;
       if (params.pendingOnly && !automatic) {
         continue;
       }
-      if ((existing && capture.update !== false) || (automatic && capture.update === true)) {
+      if (
+        (existing && !params.legacySelection && capture.update !== false) ||
+        (automatic && capture.update === true)
+      ) {
         if (existing) {
           params.retained?.set(directory, { schema, excluded: true });
         }
@@ -746,7 +794,13 @@ export async function pruneOrphanedPostgresCaptures(
           throw new PostgresRetirementDeferredError();
         }
         const parent = path.dirname(directory);
-        if (params.selected) {
+        if (selected) {
+          if (params.legacySelection) {
+            await assertRetirementEntries(directory, true);
+            if (await fs.lstat(retired).catch(ignoreMissingPath)) {
+              throw new Error("A staged retirement already exists for this PostgreSQL capture.");
+            }
+          }
           await assertCaptureHasNoExternalDependents(client, schema);
           await assertCurrent();
           await fs.rename(directory, retired);
@@ -754,7 +808,7 @@ export async function pruneOrphanedPostgresCaptures(
         }
         const anchor = { engine: "postgres" as const, namespace: schema, storeId: params.storeId };
         let captureFingerprint = capture.retirementGeneration;
-        if (params.selected || pending) {
+        if (selected || pending) {
           if (pending && !pending.isDirectory()) {
             throw new Error(`Unexpected PostgreSQL retirement path: ${retired}`);
           }
@@ -814,7 +868,7 @@ export async function pruneOrphanedPostgresCaptures(
                 "Cannot verify the retiring PostgreSQL capture against its saved generation",
               );
             }
-            if (params.selected || pending) {
+            if (selected || pending) {
               const files = await fs.readdir(retired);
               if (
                 files.includes("manifest.json") &&
@@ -825,7 +879,7 @@ export async function pruneOrphanedPostgresCaptures(
               }
             }
           });
-          if (params.selected || pending) {
+          if (selected || pending) {
             await assertRetirementEntries(retired, false);
             for (const file of retirementFiles) {
               await assertCurrent();

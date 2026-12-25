@@ -1,0 +1,423 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { throwExpectedCliError } from "../cli/expected-cli-error.js";
+import { createConfigIO, resolveStateDir } from "../config/config.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveAgentPortRoots } from "../infra/database-engine/agent-port.js";
+import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
+import {
+  getDatabaseEngineInput,
+  withDatabaseEngineSelection,
+} from "../infra/database-engine/context.js";
+import { readBackupEngineInProcess } from "../infra/database-engine/physical-store-inspection.js";
+import {
+  assertDatabasePortNamespaceOwner,
+  withDatabasePortConnection,
+} from "../infra/database-engine/port-provider.js";
+import { readPostgresStoreMetadata } from "../infra/database-engine/postgres-store-metadata.js";
+import type { BackupEngine } from "../infra/database-engine/types.js";
+import { ignoreMissingPath } from "../infra/errno.js";
+import { formatDurationHuman } from "../infra/format-time/format-duration.js";
+import { isPathInside } from "../infra/path-guards.js";
+import { getUpdateRunHistoryStatusAsync } from "../infra/update-run-reader.js";
+import {
+  assertUpdateRecoveryAdmission,
+  readUpdateRecoveryAdmissionFactsAsync,
+} from "../infra/update-run-recovery-admission.js";
+import { isUpdateRecoveryPending } from "../infra/update-run-recovery-schema.js";
+import { isUpdateRunVerificationConfirmed } from "../infra/update-run-verification.js";
+import { resolveCommandProcessSignal } from "../process/exec-spawn.js";
+import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
+import {
+  inspectDoctorPostgresCapture,
+  listDoctorPostgresCaptures,
+  verifyPostgresCaptureOnConnection,
+} from "../snapshot/database-backup-core.worker.js";
+import {
+  PostgresRetirementDeferredError,
+  prunePostgresSchemaCaptures,
+  verifyMatchedPostgresBackup,
+} from "../snapshot/database-backup.js";
+import { withArtifactPreservingStateReads } from "../state/openclaw-state-db-readonly.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { assertOpenClawStateWriteAllowedAtPath } from "../state/openclaw-state-ownership-preflight.js";
+import { assertDoctorAgentLeaseAdmission } from "./doctor-agent-lease-refusal.js";
+import {
+  assertDoctorSqliteMaintenancePathsNotAliased,
+  withDoctorSqliteMaintenanceLock,
+} from "./doctor-sqlite-maintenance-lock.js";
+import { isUpdateDoctorLintPass } from "./doctor/shared/update-phase.js";
+
+type Store = Extract<BackupEngine, { engine: "postgres" }> & {
+  path: string;
+  directoryPrefix: string;
+  family: "state" | "agent";
+};
+type Copy = {
+  captureId: string;
+  schema: string;
+  directory: string;
+  store: string;
+  createdAt?: string;
+  ageMs?: number;
+  bytes?: number;
+  status: "protected" | "candidate" | "removed" | "pending";
+  reason: string;
+};
+
+async function readStores(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
+  const stateDir = resolveStateDir(env);
+  const paths = new Set<string>();
+  if (getDatabaseEngineInput("state")) {
+    paths.add(resolveOpenClawStateSqlitePath(env));
+  }
+  if (getDatabaseEngineInput("agent")) {
+    for (const file of await resolveAgentPortRoots({ config, env, stateDir })) {
+      paths.add(file);
+    }
+  }
+  const stores: Store[] = [];
+  for (const file of paths) {
+    if (!(await fs.lstat(file).catch(ignoreMissingPath))) {
+      continue;
+    }
+    if (!isPathInside(stateDir, file)) {
+      throw new Error("Cannot manage PostgreSQL recovery outside the selected state directory.");
+    }
+    assertDoctorSqliteMaintenancePathsNotAliased("PostgreSQL recovery cleanup", [file], [stateDir]);
+    const anchor = await readBackupEngineInProcess(file, true);
+    if (anchor.engine !== "postgres") {
+      throw new Error("Configured PostgreSQL store has no matching anchor.");
+    }
+    stores.push({
+      ...anchor,
+      path: file,
+      directoryPrefix: file + ".pre-startup-migration-",
+      family: file === resolveOpenClawStateSqlitePath(env) ? "state" : "agent",
+    });
+  }
+  return stores;
+}
+
+async function recoveryBlock(env: NodeJS.ProcessEnv) {
+  await assertUpdateRecoveryAdmission({ env });
+  const facts = await readUpdateRecoveryAdmissionFactsAsync({ env });
+  if (!facts) {
+    return "unreadable-update-history";
+  }
+  const { activeRun, lastRun } = await getUpdateRunHistoryStatusAsync({ env }, { current: true });
+  if (
+    facts.recoveries.some(({ record }) => isUpdateRecoveryPending(record)) ||
+    activeRun ||
+    lastRun?.finishedAtMs === null ||
+    isUpdateDoctorLintPass(env)
+  ) {
+    return "update-or-recovery-pending";
+  }
+  if (
+    lastRun?.status === "failed" ||
+    lastRun?.status === "rolled-back" ||
+    (lastRun?.status === "succeeded" && !isUpdateRunVerificationConfirmed(lastRun.verification))
+  ) {
+    return "unverified-update";
+  }
+  return undefined;
+}
+
+async function inventory(
+  config: OpenClawConfig,
+  stores: Store[],
+  block: string | undefined,
+  signal: AbortSignal,
+) {
+  if (!stores.length) {
+    return [];
+  }
+  const live = new Set(stores.map((store) => store.namespace));
+  return withDatabasePortConnection(
+    config,
+    async (client, reserveControl) => {
+      const copies: Copy[] = [];
+      const marked = await listDoctorPostgresCaptures(
+        client,
+        stores.map((store) => store.directoryPrefix),
+      );
+      if (!marked.length) {
+        return copies;
+      }
+      if (!(await reserveControl())) {
+        throwExpectedCliError("PostgreSQL recovery verification requires a second connection.");
+      }
+      const groups = Map.groupBy(marked, (entry) => entry.directoryPrefix);
+      for (const store of stores) {
+        const entries = groups.get(store.directoryPrefix);
+        if (!entries) {
+          continue;
+        }
+        const metadata = await readPostgresStoreMetadata(client, store);
+        if (metadata.store !== store.family) {
+          throwExpectedCliError("PostgreSQL store type does not match the active anchor.");
+        }
+        const verified: { copy: Copy; created: number; legacy: boolean }[] = [];
+        let newest = -Infinity;
+        for (const entry of entries) {
+          signal.throwIfAborted();
+          const { schema, directory, captureId, capture, legacy } = entry;
+          const copy: Copy = {
+            captureId,
+            schema,
+            directory,
+            store: store.path,
+            status: "protected",
+            reason: "unverifiable",
+          };
+          copies.push(copy);
+          if (live.has(schema)) {
+            copy.reason = "live-store";
+            continue;
+          }
+          if (
+            capture.retiring === true ||
+            (await fs.lstat(directory + ".retiring-" + schema).catch(ignoreMissingPath))
+          ) {
+            copy.reason = "pending-retirement";
+            continue;
+          }
+          try {
+            assertDoctorSqliteMaintenancePathsNotAliased(
+              "PostgreSQL recovery cleanup",
+              [
+                directory,
+                path.join(directory, "manifest.json"),
+                path.join(directory, "anchor.sqlite"),
+              ],
+              [path.dirname(store.path)],
+            );
+            await assertDatabasePortNamespaceOwner(client, schema);
+            const manifest = await verifyMatchedPostgresBackup(directory, "exact", store);
+            if (
+              manifest.schema !== schema ||
+              manifest.carrier !== "postgres-schema" ||
+              manifest.source.owner !== metadata.store
+            ) {
+              continue;
+            }
+            copy.createdAt = manifest.createdAt;
+            const created = Date.parse(manifest.createdAt);
+            copy.ageMs = Date.now() - created;
+            if (!Number.isFinite(created) || copy.ageMs < 0) {
+              copy.reason = "invalid-timestamp";
+              continue;
+            }
+            copy.bytes = await inspectDoctorPostgresCapture(client, schema, directory);
+            if (capture.update === true) {
+              copy.reason = "update-capture";
+              continue;
+            }
+            if (!legacy && capture.update !== false) {
+              continue;
+            }
+            await verifyPostgresCaptureOnConnection(client, manifest, config, signal);
+            copy.reason = legacy ? "newest-verified-copy" : "standalone-doctor";
+            newest = Math.max(newest, created);
+            verified.push({ copy, created, legacy });
+          } catch {
+            signal.throwIfAborted();
+          }
+        }
+        for (const { copy, created, legacy } of verified) {
+          if (!legacy || created >= newest) {
+            continue;
+          }
+          copy.status = block ? "protected" : "candidate";
+          copy.reason = block ?? "legacy-origin-unknown";
+        }
+      }
+      return copies;
+    },
+    undefined,
+    { signal, deferControl: true },
+  );
+}
+
+async function removeSelected(
+  config: OpenClawConfig,
+  stores: Store[],
+  selected: Copy[],
+  authority: { assertCurrent(): void },
+  signal: AbortSignal,
+  env: NodeJS.ProcessEnv,
+) {
+  await assertDoctorAgentLeaseAdmission(env, signal);
+  const protectedSchemas = stores.map((store) => store.namespace);
+  for (const store of stores) {
+    const targets = selected.filter((copy) => copy.store === store.path);
+    if (!targets.length) {
+      continue;
+    }
+    if (await recoveryBlock(env)) {
+      throwExpectedCliError("Update recovery must be settled before removing historical copies.");
+    }
+    const assertCurrent = async () => {
+      authority.assertCurrent();
+      signal.throwIfAborted();
+      const current = await readBackupEngineInProcess(store.path, true);
+      if (
+        current.engine !== "postgres" ||
+        current.storeId !== store.storeId ||
+        current.namespace !== store.namespace
+      ) {
+        throw new Error("PostgreSQL anchor changed during cleanup.");
+      }
+      authority.assertCurrent();
+      signal.throwIfAborted();
+    };
+    await assertCurrent();
+    const retired: string[] = [];
+    try {
+      await prunePostgresSchemaCaptures(config, {
+        storeId: store.storeId,
+        namespace: store.namespace,
+        directoryPrefix: store.directoryPrefix,
+        signal,
+        assertCurrent,
+        legacySelection: new Map(targets.map((copy) => [copy.directory, copy.schema])),
+        protectedSchemas,
+        retired,
+      });
+    } catch (error) {
+      signal.throwIfAborted();
+      authority.assertCurrent();
+      if (!(error instanceof PostgresRetirementDeferredError)) {
+        throw error;
+      }
+    }
+    for (const copy of targets) {
+      copy.status = retired.includes(copy.directory) ? "removed" : "pending";
+      copy.reason = copy.status === "removed" ? "explicitly-selected" : "not-retired";
+    }
+    if (retired.length !== targets.length) {
+      break;
+    }
+  }
+}
+
+export async function backupPostgresCleanupCommand(
+  runtime: RuntimeEnv,
+  options: { dryRun?: boolean; yes?: boolean; remove?: string[]; json?: boolean },
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const ids = new Set(options.remove);
+  if (options.yes && (options.dryRun || !ids.size)) {
+    throwExpectedCliError("Use --yes only with --remove <capture-id> and without --dry-run.");
+  }
+  if (ids.size && !options.yes && !options.dryRun) {
+    throwExpectedCliError(
+      "Preview with --dry-run. Removing selected historical copies requires --yes.",
+    );
+  }
+  const signal = resolveCommandProcessSignal() ?? new AbortController().signal;
+  const stateDir = resolveStateDir(env);
+  const snapshot = await createConfigIO({
+    env: { ...env },
+    observe: false,
+    pluginValidation: "core-only",
+  }).readConfigFileSnapshot();
+  if (!snapshot.valid) {
+    throwExpectedCliError(
+      "Resolve configuration errors before inspecting PostgreSQL recovery copies.",
+    );
+  }
+  const config = snapshot.config;
+  const selection = await resolveDatabaseEngineSelection(config, env);
+  if (!selection.postgres) {
+    throwExpectedCliError("No PostgreSQL stores are configured.");
+  }
+  if (options.yes && !selection.postgres.serverRecoveryCaptures) {
+    throwExpectedCliError(
+      "Enable server recovery captures so interrupted cleanup can be retried with Doctor.",
+    );
+  }
+  return withDatabaseEngineSelection(selection, async () => {
+    const run = async (authority?: { assertCurrent(): void }) => {
+      authority?.assertCurrent();
+      const stores = await readStores(config, env);
+      const block = selection.postgres?.serverRecoveryCaptures
+        ? await recoveryBlock(env)
+        : "server-captures-disabled";
+      const copies = await inventory(config, stores, block, signal);
+      const selected = copies.filter((copy) => ids.has(copy.captureId));
+      for (const id of ids) {
+        const matches = selected.filter((copy) => copy.captureId === id);
+        if (matches.length !== 1 || matches[0]?.status !== "candidate") {
+          throwExpectedCliError(
+            "Selection is protected, ambiguous or missing. Preview with --dry-run before retrying.",
+          );
+        }
+      }
+      const reclaimableBytes = copies.reduce(
+        (sum, item) =>
+          sum +
+          (item.status === "candidate" && (!ids.size || ids.has(item.captureId))
+            ? (item.bytes ?? 0)
+            : 0),
+        0,
+      );
+      if (authority) {
+        await removeSelected(config, stores, selected, authority, signal, env);
+      }
+      const removedBytes = selected.reduce(
+        (sum, copy) => sum + (copy.status === "removed" ? (copy.bytes ?? 0) : 0),
+        0,
+      );
+      const report = { stateDir, dryRun: !authority, reclaimableBytes, removedBytes, copies };
+      if (options.json) {
+        writeRuntimeJson(runtime, report);
+      } else {
+        runtime.log(terminalText("PostgreSQL recovery copies: " + stateDir));
+        for (const copy of copies) {
+          runtime.log(
+            terminalText(
+              [
+                copy.status,
+                copy.captureId,
+                copy.store,
+                copy.ageMs === undefined ? "age unknown" : formatDurationHuman(copy.ageMs) + " ago",
+                copy.bytes === undefined ? "size unknown" : copy.bytes + " bytes",
+                copy.reason,
+              ].join("  "),
+            ),
+          );
+        }
+        runtime.log(
+          (authority
+            ? "Removed copies: " + removedBytes
+            : "Estimated reclaimable space: " + reclaimableBytes) +
+            " bytes. Actual space can differ.",
+        );
+        if (!authority) {
+          runtime.log(
+            "Nothing removed. Legacy copies may be rollback points. Keep an independent backup. To permanently remove a reviewed copy, stop the Gateway and use --remove <capture-id> --yes.",
+          );
+        }
+      }
+      if (copies.some((copy) => copy.status === "pending")) {
+        throwExpectedCliError(
+          "Some copies could not be retired. Review the inventory and run openclaw doctor --fix to finish pending cleanup.",
+        );
+      }
+      return report;
+    };
+    if (!options.yes) {
+      return withArtifactPreservingStateReads(() => run());
+    }
+    await assertOpenClawStateWriteAllowedAtPath({
+      databasePath: resolveOpenClawStateSqlitePath(env),
+      env,
+      recoverOrphanedSidecars: false,
+      signal,
+    });
+    return withDoctorSqliteMaintenanceLock({ env, operation: "PostgreSQL recovery cleanup", run });
+  });
+}

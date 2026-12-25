@@ -14,11 +14,13 @@ import {
   updateFinishCommand,
   updateMigrateCommand,
 } from "../../cli/update-cli/update-command-migrate.js";
+import { backupPostgresCleanupCommand } from "../../commands/backup-postgres-cleanup.js";
 import {
   backupDoctorMigrationDatabases,
   captureFreshDoctorMigrationTables,
 } from "../../commands/doctor-migration-backup.js";
 import { backupDoctorPostgresMigration } from "../../commands/doctor-postgres-migration.js";
+import { createTestRuntime } from "../../commands/test-runtime-config-helpers.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as doctor from "../../flows/doctor-health.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -1129,13 +1131,7 @@ it.skipIf(!connection)(
     withSeededWorkboard(async (seeded) => {
       const old = await captureDoctorServer(seeded);
       await dateCapture(old.directory, "2000-01-01T00:00:00.000Z");
-      const { rows } = await seeded.client.query<{ note: string }>(
-        "SELECT (obj_description(to_regnamespace($1), 'pg_namespace')::jsonb #- '{openclawCapture,update}')::text AS note",
-        [old.schema],
-      );
-      await seeded.client.query(
-        `COMMENT ON SCHEMA "${old.schema}" IS ${seeded.client.escapeLiteral(rows[0]!.note)}`,
-      );
+      await omitCaptureOrigin(seeded.client, old.schema);
       const saved = await withDoctorRetention({ maxAgeDays: 1 }, () => captureDoctorServer(seeded));
       expect(saved.cleanupWarnings).toEqual([]);
       expect(await present(old.directory)).toBe(true);
@@ -2511,44 +2507,69 @@ function readBackupEngineNamespace(anchorPath: string) {
   return anchor.namespace;
 }
 
+async function omitCaptureOrigin(client: Client, schema: string) {
+  const { rows } = await client.query<{ note: string; id: string }>(
+    "SELECT (note #- '{openclawCapture,update}')::text AS note, note #>> '{openclawCapture,captureId}' AS id FROM (SELECT obj_description(to_regnamespace($1),'pg_namespace')::jsonb AS note) AS marker",
+    [schema],
+  );
+  await client.query(`COMMENT ON SCHEMA "${schema}" IS ${client.escapeLiteral(rows[0]!.note)}`);
+  return rows[0]!.id;
+}
+
+async function withSeededAgent(
+  run: (seeded: Omit<Seeded, "anchorPath" | "descriptor"> & { agentPath: string }) => Promise<void>,
+) {
+  assert(connection);
+  await withOpenClawTestState({ scenario: "minimal", prefix: "pg-mixed-" }, async (state) => {
+    const client = new Client({ connectionString: connection });
+    const namespace = `agent_${randomUUID().replaceAll("-", "")}`;
+    const namespaces = new Set([namespace]);
+    const storeId = randomUUID();
+    const agentPath = path.join(state.agentDir("main"), "openclaw-agent.sqlite");
+    const config: OpenClawConfig = {
+      database: {
+        families: { agent: { engine: "postgres" } },
+        postgres: { connection, schemaPrefix: "mixed" },
+      },
+    };
+    await state.writeConfig(config);
+    await fs.mkdir(path.dirname(agentPath), { recursive: true });
+    await client.connect();
+    try {
+      const descriptor = await agentPortProvider.loadDescriptor();
+      {
+        using source = openNodeSqliteDatabase(":memory:", { readBigInts: true });
+        source.exec(descriptor.sqlite);
+        source.exec(`INSERT INTO schema_meta VALUES ('primary', 'agent', ${OPENCLAW_AGENT_SCHEMA_VERSION}, 'main', NULL, 1, 1);
+            INSERT INTO session_key_contract (id, main_key, updated_at) VALUES (1, 'main', 0);`);
+        await portWorker.materializeDatabasePort({
+          source: { engine: "sqlite", db: source },
+          destination: { engine: "postgres", db: client, namespace },
+          descriptor,
+          storeId,
+          assertCurrent() {},
+        });
+      }
+      writePortAnchor(agentPath, storeId, namespace);
+      await descriptor.admit?.(agentPath, { connection, schemaPrefix: "mixed" });
+      openOpenClawStateDatabase({ env: state.env });
+      await closeOpenClawStateDatabaseAsync();
+      await run({ state, client, namespace, namespaces, storeId, agentPath, config });
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      for (const owned of namespaces) {
+        await client.query(`DROP SCHEMA IF EXISTS "${owned}" CASCADE`);
+      }
+      await client.end();
+    }
+  });
+}
+
 it.skipIf(!connection)(
   "captures an agent store on PostgreSQL in a schema while state stays on SQLite",
-  async () => {
-    assert(connection);
-    await withOpenClawTestState({ scenario: "minimal", prefix: "pg-mixed-" }, async (state) => {
-      const client = new Client({ connectionString: connection });
-      const namespace = `agent_${randomUUID().replaceAll("-", "")}`;
-      const namespaces = new Set([namespace]);
-      const storeId = randomUUID();
-      const agentPath = path.join(state.agentDir("main"), "openclaw-agent.sqlite");
-      const config: OpenClawConfig = {
-        database: {
-          families: { agent: { engine: "postgres" } },
-          postgres: { connection, schemaPrefix: "mixed" },
-        },
-      };
-      await state.writeConfig(config);
-      await fs.mkdir(path.dirname(agentPath), { recursive: true });
-      await client.connect();
-      try {
-        const descriptor = await agentPortProvider.loadDescriptor();
-        {
-          using source = openNodeSqliteDatabase(":memory:", { readBigInts: true });
-          source.exec(descriptor.sqlite);
-          source.exec(`INSERT INTO schema_meta VALUES ('primary', 'agent', ${OPENCLAW_AGENT_SCHEMA_VERSION}, 'main', NULL, 1, 1);
-            INSERT INTO session_key_contract (id, main_key, updated_at) VALUES (1, 'main', 0);`);
-          await portWorker.materializeDatabasePort({
-            source: { engine: "sqlite", db: source },
-            destination: { engine: "postgres", db: client, namespace },
-            descriptor,
-            storeId,
-            assertCurrent() {},
-          });
-        }
-        writePortAnchor(agentPath, storeId, namespace);
-        await descriptor.admit?.(agentPath, { connection, schemaPrefix: "mixed" });
-        openOpenClawStateDatabase({ env: state.env });
-        await closeOpenClawStateDatabaseAsync();
+  () =>
+    withSeededAgent(
+      async ({ state, client, namespace, namespaces, storeId, agentPath, config }) => {
         const backup = await createUpdateDatabaseBackupWithFixtureTransport({
           backupRoot: state.path("update"),
           stateDir: state.stateDir,
@@ -2674,15 +2695,93 @@ it.skipIf(!connection)(
         } finally {
           await maintenance.close();
         }
-      } finally {
-        await closeOpenClawStateDatabaseAsync();
-        for (const owned of namespaces) {
-          await client.query(`DROP SCHEMA IF EXISTS "${owned}" CASCADE`);
-        }
-        await client.end();
+      },
+    ),
+);
+
+it.skipIf(!connection)(
+  "previews legacy PostgreSQL copies and retires only confirmed, verified IDs",
+  () =>
+    withSeededAgent(async ({ state, client, namespace, namespaces, agentPath, config }) => {
+      await state.writeConfig({
+        database: {
+          ...config.database,
+          postgres: { ...config.database?.postgres, recoveryCaptures: "server" },
+        },
+      });
+      const capture = () => captureDoctorServer({ anchorPath: agentPath, namespaces });
+      const legacy = async (date: string) => {
+        const saved = await capture();
+        await dateCapture(saved.directory, date);
+        const id = await omitCaptureOrigin(client, saved.schema);
+        return { ...saved, id };
+      };
+      const old = await legacy("2000-01-01T00:00:00.000Z");
+      const keep = await legacy("2001-01-01T00:00:00.000Z");
+      const broken = await legacy("2000-02-01T00:00:00.000Z");
+      await fs.writeFile(path.join(broken.directory, ".pending"), "");
+      const update = await withEnvAsync({ OPENCLAW_UPDATE_IN_PROGRESS: "1" }, capture);
+      const runtime = createTestRuntime();
+      const cleanup = (options: Parameters<typeof backupPostgresCleanupCommand>[1]) =>
+        backupPostgresCleanupCommand(runtime, { json: true, ...options }, state.env);
+      const preview = await cleanup({ dryRun: true });
+      const selected = preview.copies.find((item) => item.captureId === old.id);
+      expect(selected).toMatchObject({
+        status: "candidate",
+        reason: "legacy-origin-unknown",
+        bytes: expect.any(Number),
+        ageMs: expect.any(Number),
+      });
+      expect(preview.reclaimableBytes).toBeGreaterThan(0);
+      expect(preview.reclaimableBytes).toBe(selected?.bytes);
+      expect(preview.copies.find((item) => item.captureId === keep.id)?.reason).toBe(
+        "newest-verified-copy",
+      );
+      expect(preview.copies.find((item) => item.captureId === broken.id)?.status).toBe("protected");
+      expect(preview.copies.find((item) => item.schema === update.schema)?.reason).toBe(
+        "update-capture",
+      );
+      expect(await present(old.directory)).toBe(true);
+      expect(await schemaExists(client, old.schema)).toBe(true);
+      await expect(cleanup({ yes: true })).rejects.toThrow("--remove");
+      await expect(cleanup({ remove: [old.id] })).rejects.toThrow("--yes");
+      await expect(cleanup({ yes: true, remove: [old.id, keep.id] })).rejects.toThrow("protected");
+      const ledger = { env: state.env };
+      const { runId } = createUpdateRun({ trigger: "cli" }, ledger);
+      await closeOpenClawStateDatabaseAsync();
+      await expect(cleanup({ yes: true, remove: [old.id] })).rejects.toThrow("protected");
+      expect(await present(old.directory)).toBe(true);
+      recordUpdateRunVerification(
+        runId,
+        {
+          serviceRunning: true,
+          versionMatch: true,
+          settled: true,
+          coreReady: true,
+          pluginErrors: [],
+        },
+        ledger,
+      );
+      finishUpdateRun(runId, { status: "succeeded" }, ledger);
+      await closeOpenClawStateDatabaseAsync();
+      const pending = path.join(old.directory, ".pending");
+      await fs.writeFile(pending, "");
+      await expect(cleanup({ yes: true, remove: [old.id] })).rejects.toThrow("protected");
+      expect(await schemaExists(client, old.schema)).toBe(true);
+      await fs.unlink(pending);
+      const result = await cleanup({ yes: true, remove: [old.id] });
+      expect(
+        result.copies.filter((copy) => copy.status === "removed").map((copy) => copy.captureId),
+      ).toEqual([old.id]);
+      expect(await present(old.directory)).toBe(false);
+      expect(await schemaExists(client, old.schema)).toBe(false);
+      for (const copy of [keep, broken, update]) {
+        expect(await present(copy.directory)).toBe(true);
+        expect(await schemaExists(client, copy.schema)).toBe(true);
       }
-    });
-  },
+      expect(await schemaExists(client, namespace)).toBe(true);
+      expect((await cleanup({})).reclaimableBytes).toBe(0);
+    }),
 );
 
 it.skipIf(!connection)(

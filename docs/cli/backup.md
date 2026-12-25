@@ -32,7 +32,28 @@ openclaw backup disable
 openclaw backup record --status ok --target host-restic --bytes 1048576
 ```
 
-`create`, `list`, `verify`, `restore`, `record`, and the `sqlite` commands accept `--json`.
+`create`, `list`, `verify`, `restore`, `record`, `cleanup-postgres` and the `sqlite` commands accept `--json`.
+
+## Review historical PostgreSQL copies
+
+With [server recovery captures](/gateway/postgresql#doctor-capture-retention), older Doctor copies don’t say whether an update created them. The automatic limits leave them alone. Review them separately:
+
+```bash
+openclaw backup cleanup-postgres --dry-run
+openclaw backup cleanup-postgres --dry-run --json
+```
+
+Preview is the default. It lists capture IDs, stores, ages, sizes and protection reasons. Estimated reclaimable bytes include table and index space, not a guarantee of disk space returned. Verification reads the copies and can take time. It doesn’t retire anything.
+
+Before removing a copy, verify an independent backup and stop the Gateway and other writers. Use the same profile and state directory. Keep server captures enabled. Replace the ID below with one from the preview:
+
+```bash
+openclaw backup cleanup-postgres --remove <capture-id> --yes
+```
+
+Repeat `--remove` for each reviewed ID. Neither `--yes` alone nor an ID alone deletes anything. Removal permanently loses those rollback points. Only older verified legacy copies with a newer verified copy of the same store qualify. Live stores, known update copies, pending retirements and unverifiable copies stay protected. Resolve unfinished updates and recovery first.
+
+Preview again after cleanup. If retirement was interrupted, follow [Doctor capture recovery](/gateway/postgresql#doctor-capture-retention). Never drop schemas by name.
 
 ## Create an archive
 
