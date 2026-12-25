@@ -373,17 +373,17 @@ when `appServer.approvalPolicy` is `"never"`. This does not enable shell approva
 | `"auto"`                    | Destructive actions are eligible. Approval requests become OpenClaw plugin approvals.                                                                                                                                                                       |
 | `"ask"`                     | Like `"auto"`, but replaces saved approval settings for non-read-only tools with native `"auto"` and a human reviewer for the thread, and offers only one-shot approval or denial. Saved native settings do not change. Reads do not always prompt.         |
 
-OpenClaw declines approvals that name an unknown or ambiguous plugin or app,
-identify a different turn, or use an unsafe schema. Plugin and app policy also
-requires the active turn ID.
+OpenClaw declines unknown or ambiguous app and plugin identities, mismatched
+turn IDs, and unsafe schemas. Plugin and app policy requires the active turn ID.
 
-Native MCP approvals require a registered, active plugin and declared server.
-Codex controls native calls that skip approval.
-Unattributed hosted-app approvals and other unverified requests require one-time
-chat consent. Custom forms must offer a single-use choice. One-time responses
-omit unrelated fields and decline incompatible
-required fields. Configured MCP servers and Computer Use keep separate policies.
-`/btw` uses the parent’s and current approval limits. Use a normal turn for new access.
+Native plugin policy requires a verified standalone server or an active plugin
+and declared server. Codex controls calls that skip approval. Unattributed
+hosted-app approvals require one-time chat consent. Other unverified MCP requests
+get one-time consent only without native plugin policy. Custom forms require a
+single-use choice. One-time responses omit unrelated fields and decline
+incompatible required fields. Configured MCP servers and Computer Use keep
+separate policies. `/btw` combines parent and current limits. New access requires
+a normal turn.
 
 Set `read_only: true` on a plugin entry to limit its connected apps to actions
 that both `app/read` and the hosted MCP server mark read-only. Missing or
