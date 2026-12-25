@@ -1,9 +1,4 @@
 import { createMemo } from "solid-js";
-import {
-  isRealUserInput,
-  normalizeRoleForGrouping,
-  resolveMessageRole,
-} from "../../../lib/chat/message-normalizer.ts";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
 import type { ChatAvatarProps } from "../chat-avatar-view.tsx";
@@ -20,9 +15,9 @@ const orderedTalkHistory = createTranscriptMemo<{
   displayedTails?: ReadonlyMap<string, string>;
 }>();
 
-// A typed follow-up can reach history before a caption already visible above it.
-// Preserve that position in this pane without rewriting storage or crossing a divider.
-function beforeTypedFollowUp(
+// Keep a caption ahead of later messages and notices, including when its
+// saved copy arrives after them. Stop at a different voice turn or a gap.
+function savedCaptionPosition(
   result: readonly unknown[],
   from: number,
   anchor: string | null,
@@ -39,10 +34,6 @@ function beforeTypedFollowUp(
       break;
     }
     if (previous.startsWith("voice:") || anchors.has(previous)) {
-      return from;
-    }
-    const role = normalizeRoleForGrouping(resolveMessageRole(row));
-    if (role !== "assistant" && role !== "tool" && !isRealUserInput(row)) {
       return from;
     }
     to--;
@@ -104,7 +95,7 @@ export function placeTalkCaptions(
       if (anchor === undefined) {
         continue;
       }
-      const to = beforeTypedFollowUp(result, from, anchor, anchors);
+      const to = savedCaptionPosition(result, from, anchor, anchors);
       if (to < from) {
         if (result === messages) {
           result = messages.slice();

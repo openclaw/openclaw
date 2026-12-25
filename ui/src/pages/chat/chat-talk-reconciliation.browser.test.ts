@@ -368,7 +368,15 @@ it.each(["direct", "idle gap", "readback only", "during consult", "standalone"])
   },
 );
 
-it.each(["none", "typed", "reply", "tool", "compaction"])(
+const modelChange = {
+  role: "custom",
+  customType: "session-model-change",
+  details: { from: "primary/one", to: "secondary/two" },
+  content: "Model changed",
+  __openclaw: { id: "boundary" },
+};
+
+it.each(["none", "typed", "reply", "tool", "compaction", "model-change", "reset", "notice"])(
   "advances speech only across saved captions (intervening row: %s)",
   async (intervening) => {
     await page.viewport(1440, 900);
@@ -405,12 +413,18 @@ it.each(["none", "typed", "reply", "tool", "compaction"])(
     });
     renderChatPropsInto(fixture, props);
     const order = () =>
-      [...fixture!.querySelectorAll(".chat-text, .agent-chat__voice-turn-text")].map((element) =>
-        element.textContent?.trim(),
+      [
+        ...fixture!.querySelectorAll(
+          ".chat-text:not(.chat-notice__body), .agent-chat__voice-turn-text, .chat-compaction-activity, .chat-notice, .chat-divider",
+        ),
+      ].map((element) =>
+        element.matches(".chat-compaction-activity, .chat-notice, .chat-divider")
+          ? "Notice"
+          : element.textContent?.trim(),
       );
     await expect.poll(() => order().length).toBe(3);
     const expected = ["Typed answer.", "Spoken question.", "Spoken answer."];
-    const followUp = intervening !== "none" && intervening !== "compaction";
+    const followUp = ["typed", "reply", "tool"].includes(intervening);
     if (followUp) {
       const rows: unknown[] = [
         typed,
@@ -431,13 +445,19 @@ it.each(["none", "typed", "reply", "tool", "compaction"])(
       props.messages = rows;
       renderChatPropsInto(fixture, props);
       await expect.poll(order).toEqual(expected);
-    } else if (intervening === "compaction") {
-      props.messages = [
-        typed,
-        { role: "system", __openclaw: { kind: "compaction", id: "boundary" } },
-      ];
+    } else if (intervening !== "none") {
+      const notice =
+        intervening === "model-change"
+          ? { ...modelChange, __openclaw: { id: "later" } }
+          : {
+              role: "system",
+              content: "Updated settings",
+              __openclaw: { kind: intervening, id: "later" },
+            };
+      props.messages = [typed, notice];
+      expected.push("Notice");
       renderChatPropsInto(fixture, props);
-      await expect.poll(() => fixture!.querySelector(".chat-compaction-activity")).not.toBeNull();
+      await expect.poll(order).toEqual(expected);
     }
     props.messages = [
       ...props.messages,
@@ -445,24 +465,18 @@ it.each(["none", "typed", "reply", "tool", "compaction"])(
     ];
     renderChatPropsInto(fixture, props);
     await expect
-      .poll(() => fixture!.querySelectorAll(".chat-text").length)
-      .toBe(expected.length - 1);
+      .poll(() => fixture!.querySelectorAll(".agent-chat__voice-turn-text").length)
+      .toBe(1);
+    expect(order()).toEqual(expected);
+    props.messages = [
+      ...props.messages,
+      { role: "assistant", content: "Spoken answer.", __openclaw: { id: "voice:call:2" } },
+    ];
+    renderChatPropsInto(fixture, props);
     await expect
-      .poll(order)
-      .toEqual(
-        intervening === "compaction"
-          ? ["Typed answer.", "Spoken answer.", "Spoken question."]
-          : expected,
-      );
-    if (followUp) {
-      props.messages = [
-        ...props.messages,
-        { role: "assistant", content: "Spoken answer.", __openclaw: { id: "voice:call:2" } },
-      ];
-      renderChatPropsInto(fixture, props);
-      await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(expected.length);
-      expect(order()).toEqual(expected);
-    }
+      .poll(() => fixture!.querySelectorAll(".agent-chat__voice-turn-text").length)
+      .toBe(0);
+    expect(order()).toEqual(expected);
   },
 );
 
@@ -624,18 +638,7 @@ it.each([
       modelFallback,
     ],
   },
-  {
-    kind: "model-change",
-    history: [
-      {
-        role: "custom",
-        customType: "session-model-change",
-        details: { from: "primary/one", to: "secondary/two" },
-        content: "Model changed",
-        __openclaw: { id: "boundary" },
-      },
-    ],
-  },
+  { kind: "model-change", history: [modelChange] },
   { kind: "compaction" },
   { kind: "compaction", idle: true },
   {
