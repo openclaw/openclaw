@@ -278,11 +278,9 @@ export function readActiveResetPlanningEntries(
       database.db,
       getActiveTranscriptKysely(database)
         .selectFrom("session_transcript_active_events as active")
-        .innerJoin("transcript_events", (join) =>
-          join
-            .onRef("transcript_events.session_id", "=", "active.session_id")
-            .onRef("transcript_events.seq", "=", "active.event_seq"),
-        )
+        .crossJoin("transcript_events")
+        .whereRef("transcript_events.session_id", "=", "active.session_id")
+        .whereRef("transcript_events.seq", "=", "active.event_seq")
         .select([
           transcriptEventResetNavigationSql(database.db).as("event_json"),
           selectResetPlacementFactsSql(database, resolved.sessionId).as("placement_json"),
