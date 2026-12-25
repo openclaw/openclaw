@@ -32,6 +32,7 @@ import {
 } from "../../sessions/session-controller.lifecycle.js";
 import { retireSessionControllerInput } from "../../sessions/session-controller.mailbox-source.js";
 import { reserveSessionControllerSource } from "../../sessions/session-controller.mailbox.js";
+import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { getGatewayLifecycleRuntime } from "../server-lifecycle-runtime-context.js";
 import {
   dispatchInboundMessageMock,
@@ -162,6 +163,7 @@ async function seedActiveTurn(params: { sourceTurnId?: string }) {
 afterAll(async () => {
   clearLiveOperation();
   if (sessionStoreDir) {
+    await cleanupSessionStateForTest({ stateDir: sessionStoreDir, rootPath: sessionStoreDir });
     await fs.rm(sessionStoreDir, { recursive: true, force: true }).catch(() => undefined);
     sessionStoreDir = undefined;
   }

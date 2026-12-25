@@ -7,6 +7,7 @@ import {
   createPluginStateKeyedStoreForTests,
   resetPluginStateStoreForTests,
 } from "../plugin-sdk/plugin-state-test-runtime.js";
+import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import {
   finalizeRetiredPhoneControlCleanup,
   prepareRetiredPhoneControlCleanup,
@@ -87,6 +88,7 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks();
   resetPluginStateStoreForTests();
+  await cleanupSessionStateForTest({ stateDir, rootPath: stateDir });
   await fs.rm(stateDir, { recursive: true, force: true });
 });
 

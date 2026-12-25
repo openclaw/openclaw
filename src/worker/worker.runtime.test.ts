@@ -54,6 +54,7 @@ import {
   withinTest,
   withTestTimeout,
 } from "../../test/helpers/promise.js";
+import { cleanupTempDirs } from "../../test/helpers/temp-dir.js";
 import { createOperationalRunInstanceRef } from "../agents/admitted-run-context.js";
 import { listRunningSessions, waitForExecScope } from "../agents/bash-process-registry.js";
 import { runExecProcess } from "../agents/bash-tools.exec-runtime.js";
@@ -901,9 +902,7 @@ afterEach(async () => {
   for (const gateway of gateways.splice(0)) {
     await gateway.stop();
   }
-  for (const tempDir of tempDirs.splice(0)) {
-    await rm(tempDir, { recursive: true, force: true });
-  }
+  cleanupTempDirs(tempDirs);
 });
 
 it("settles a real image above 64 KiB through input and a tool result", async () => {

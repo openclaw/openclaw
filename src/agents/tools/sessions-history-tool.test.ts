@@ -10,6 +10,7 @@ import {
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import { createSessionVisibilityChecker } from "../../plugin-sdk/session-visibility.js";
 import { deleteTestEnvValue, setTestEnvValue } from "../../test-utils/env.js";
+import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { describeSessionLinkRule } from "../tool-description-presets.js";
 import { compactToolOutputHint } from "../tool-schema-hints.js";
 import {
@@ -154,13 +155,14 @@ beforeAll(() => {
   useLoggingConfig("redaction-off.json", { redactSensitive: "off" });
 });
 
-afterAll(() => {
+afterAll(async () => {
   if (previousConfigPath === undefined) {
     deleteTestEnvValue("OPENCLAW_CONFIG_PATH");
   } else {
     setTestEnvValue("OPENCLAW_CONFIG_PATH", previousConfigPath);
   }
   if (tempDir) {
+    await cleanupSessionStateForTest({ stateDir: tempDir, rootPath: tempDir });
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });

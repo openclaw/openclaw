@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { holdsOpenDatabase } from "../../test/helpers/temp-dir.js";
 import { resetDiagnosticEventsForTest } from "../infra/diagnostic-events.js";
 import { withEnv } from "../test-utils/env.js";
 import { loadOpenClawPlugins } from "./loader.js";
@@ -214,7 +215,9 @@ export function clearPluginLoaderCache(): void {
 
 export function cleanupPluginLoaderFixturesForTest() {
   try {
-    fs.rmSync(fixtureRoot, { recursive: true, force: true });
+    if (!holdsOpenDatabase(fixtureRoot)) {
+      fs.rmSync(fixtureRoot, { recursive: true, force: true });
+    }
   } catch {}
   if (prevDisableBundledPlugins === undefined) {
     delete process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS;

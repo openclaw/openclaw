@@ -11,6 +11,7 @@ import {
 } from "../config/runtime-snapshot.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import type { TuiAgentsList, TuiBackend } from "./tui-backend.js";
 import { createTuiLastSessionRestore } from "./tui-last-session-restore.js";
 import * as tuiLastSession from "./tui-last-session.js";
@@ -788,6 +789,7 @@ describe("runTui progressive non-blocking startup", () => {
       });
     } finally {
       clearRuntimeConfigSnapshot();
+      await cleanupSessionStateForTest({ stateDir: dir, rootPath: dir });
       await fs.rm(dir, { recursive: true, force: true });
     }
   });

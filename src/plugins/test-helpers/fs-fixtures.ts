@@ -2,6 +2,7 @@ import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { holdsOpenDatabase } from "../../../test/helpers/temp-dir.js";
 
 function chmodSafeDir(dir: string) {
   if (process.platform === "win32") {
@@ -32,7 +33,9 @@ export async function makeTrackedTempDirAsync(prefix: string, trackedDirs: strin
 export function cleanupTrackedTempDirs(trackedDirs: string[]) {
   for (const dir of trackedDirs.splice(0)) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      if (!holdsOpenDatabase(dir)) {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     } catch {}
   }
 }
@@ -41,7 +44,9 @@ export async function cleanupTrackedTempDirsAsync(trackedDirs: string[]) {
   await Promise.all(
     trackedDirs.splice(0).map(async (dir) => {
       try {
-        await fsPromises.rm(dir, { recursive: true, force: true });
+        if (!holdsOpenDatabase(dir)) {
+          await fsPromises.rm(dir, { recursive: true, force: true });
+        }
       } catch {}
     }),
   );
@@ -85,7 +90,9 @@ export function createSyncSuiteTempRootTracker(prefix: string, baseDir = os.tmpd
       return;
     }
     try {
-      fs.rmSync(suiteTempRoot, { recursive: true, force: true });
+      if (!holdsOpenDatabase(suiteTempRoot)) {
+        fs.rmSync(suiteTempRoot, { recursive: true, force: true });
+      }
     } finally {
       suiteTempRoot = "";
       tempDirCounter = 0;

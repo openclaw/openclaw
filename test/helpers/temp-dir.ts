@@ -40,12 +40,38 @@ export function makeTempDir(tempDirs: TempDirCollection, prefix: string, root?: 
   return dir;
 }
 
+/**
+ * The SQLite WAL guard stops a process that deletes the log of a database it still has open.
+ * Synchronous cleanup cannot close database workers, so such a folder stays for the run's
+ * temp root, which a process without open databases removes. Like the guard, Linux only.
+ */
+export function holdsOpenDatabase(dir: string): boolean {
+  let root: string;
+  let descriptors: string[];
+  try {
+    root = fs.realpathSync(dir) + path.sep;
+    descriptors = fs.readdirSync("/proc/self/fd");
+  } catch {
+    return false;
+  }
+  return descriptors.some((descriptor) => {
+    try {
+      const file = fs.readlinkSync(`/proc/self/fd/${descriptor}`);
+      return file.startsWith(root) && /-(?:wal|shm)$/u.test(file);
+    } catch {
+      return false;
+    }
+  });
+}
+
 export function cleanupTempDirs(tempDirs: TempDirCollection): void {
   const dirs = [...tempDirs];
   const errors: unknown[] = [];
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+      if (!holdsOpenDatabase(dir)) {
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+      }
       if (Array.isArray(tempDirs)) {
         tempDirs.splice(tempDirs.indexOf(dir), 1);
       } else {

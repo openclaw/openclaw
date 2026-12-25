@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { hasUnjoinedWork } from "../../scripts/lib/managed-child-process.mts";
 import { findVitestResourceOwner } from "../../scripts/lib/vitest-resource-ownership.mts";
-import { makeTempDir } from "./temp-dir.js";
+import { holdsOpenDatabase, makeTempDir } from "./temp-dir.js";
 
 export type FixtureAcquisitionRollback = (
   cause: unknown,
@@ -57,12 +57,14 @@ export function createFixtureLifetime(ownerRoot?: string) {
       }
       const removals = await Promise.allSettled(
         [...roots].map(async (root) => {
-          await fs.promises.rm(root, {
-            recursive: true,
-            force: true,
-            maxRetries: 5,
-            retryDelay: 20,
-          });
+          if (!holdsOpenDatabase(root)) {
+            await fs.promises.rm(root, {
+              recursive: true,
+              force: true,
+              maxRetries: 5,
+              retryDelay: 20,
+            });
+          }
           roots.delete(root);
         }),
       );

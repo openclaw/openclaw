@@ -2,11 +2,24 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { holdsOpenDatabase } from "../../test/helpers/temp-dir.js";
 
 type PrefixRootState = { path: string; activeCount: number };
 type RootOptions = { prefix: string; parentDir?: string };
 type DirOptions = RootOptions & { subdir?: string };
 const removeOptions = { recursive: true, force: true, maxRetries: 20, retryDelay: 25 };
+
+async function removeDir(dir: string): Promise<void> {
+  if (!holdsOpenDatabase(dir)) {
+    await fs.rm(dir, removeOptions);
+  }
+}
+
+function removeDirSync(dir: string): void {
+  if (!holdsOpenDatabase(dir)) {
+    fsSync.rmSync(dir, removeOptions);
+  }
+}
 
 const asyncPrefixRoots = new Map<string, PrefixRootState>();
 const pendingAsyncPrefixRoots = new Map<string, Promise<PrefixRootState>>();
@@ -61,10 +74,10 @@ export async function withTestDir<T>(options: DirOptions, run: (dir: string) => 
     await fs.mkdir(dir, { recursive: true, mode: 0o700 });
     return await run(dir);
   } finally {
-    await fs.rm(base, removeOptions);
+    await removeDir(base);
     const released = releasePrefixRoot(asyncPrefixRoots, options);
     if (released) {
-      await fs.rm(released.path, removeOptions);
+      await removeDir(released.path);
     }
   }
 }
@@ -93,7 +106,7 @@ export function createSuiteTempRootTracker(options: RootOptions) {
       const currentRoot = root;
       root = "";
       nextIndex = 0;
-      await fs.rm(currentRoot, removeOptions);
+      await removeDir(currentRoot);
     },
   };
 }
@@ -114,10 +127,10 @@ export function withTempDirSync<T>(options: DirOptions, run: (dir: string) => T)
     fsSync.mkdirSync(dir, { recursive: true, mode: 0o700 });
     return run(dir);
   } finally {
-    fsSync.rmSync(base, removeOptions);
+    removeDirSync(base);
     const released = releasePrefixRoot(syncPrefixRoots, options);
     if (released) {
-      fsSync.rmSync(released.path, removeOptions);
+      removeDirSync(released.path);
     }
   }
 }

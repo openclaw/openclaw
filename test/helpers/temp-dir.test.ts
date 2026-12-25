@@ -89,6 +89,26 @@ describe("temp-dir test helpers", () => {
     }
   });
 
+  it.runIf(process.platform === "linux")(
+    "keeps a folder while this process has a database log open in it",
+    () => {
+      const dirs = new Set<string>();
+      const dir = makeTempDir(dirs, "openclaw-temp-dir-open-database-");
+      tempDirs.add(dir);
+      const log = path.join(dir, "nested", "any-name.db-wal");
+      fs.mkdirSync(path.dirname(log));
+      const descriptor = fs.openSync(log, "w");
+      try {
+        cleanupTempDirs(dirs);
+        expect(fs.existsSync(log)).toBe(true);
+      } finally {
+        fs.closeSync(descriptor);
+      }
+      cleanupTempDirs(new Set([dir]));
+      expect(fs.existsSync(dir)).toBe(false);
+    },
+  );
+
   it.skipIf(process.platform !== "win32")(
     "expands short names in default temp roots",
     ({ skip }) => {

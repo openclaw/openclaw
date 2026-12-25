@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { cleanupSessionStateForTest } from "../../../test-utils/session-state-cleanup.js";
 import { resolveSubagentSessionAttachmentRootDir } from "../subagent-attachment-paths.js";
 import {
   cleanupMaterializedSubagentAttachments,
@@ -49,7 +50,8 @@ beforeEach(async () => {
   setupAcceptedSubagentGatewayMock(callGatewayMock);
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await cleanupSessionStateForTest({ stateDir: stateDirOverride, rootPath: stateDirOverride });
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }

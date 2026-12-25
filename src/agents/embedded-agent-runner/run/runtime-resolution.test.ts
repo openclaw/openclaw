@@ -28,6 +28,7 @@ import { sanitizeGoogleThinkingPayload } from "../../../llm/providers/stream-wra
 import { loadPluginManifest } from "../../../plugins/manifest.js";
 import { prepareProviderManifestModelDefaults } from "../../../plugins/provider-manifest-defaults.js";
 import * as providerThinking from "../../../plugins/provider-thinking.js";
+import { cleanupSessionStateForTest } from "../../../test-utils/session-state-cleanup.js";
 import { prepareCandidateModelProfile } from "../../model-profile-selection.js";
 import {
   prepareThinkingAttemptFixture,
@@ -698,7 +699,7 @@ describe("resolveAttemptThinkLevel", () => {
         );
       }
     } finally {
-      clearSessionStoreCacheForTest();
+      await cleanupSessionStateForTest({ stateDir: tempDir, rootPath: tempDir });
       await fs.rm(tempDir, { recursive: true, force: true });
     }
   });
