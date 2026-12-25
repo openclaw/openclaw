@@ -134,7 +134,11 @@ describe("node host version mismatch guard", () => {
       expect(identity.deviceId).not.toBe(localIdentity.deviceId);
       await pairNode(identity);
       clients.push(await connectNode());
-      clients.push(await connectNode({ deviceIdentity: identity, clientVersion: "2020.1.1" }));
+      const remoteClient = await connectNode({
+        deviceIdentity: identity,
+        clientVersion: "2020.1.1",
+      });
+      clients.push(remoteClient);
       const operator = await connectGatewayClient({
         url: `ws://127.0.0.1:${port}`,
         token: "secret",
@@ -160,6 +164,18 @@ describe("node host version mismatch guard", () => {
       const described = await operator.request("node.describe", { nodeId: identity.deviceId });
       expect(described).toMatchObject({ nodeId: identity.deviceId, paired: true, connected: true });
       expect(described).not.toHaveProperty("gatewayLocal");
+      clients.splice(clients.indexOf(remoteClient), 1);
+      await stopClient(remoteClient);
+      await vi.waitFor(
+        async () => {
+          const offline = await operator.request<{ nodes: NodeListNode[] }>("node.list", {});
+          expect(offline.nodes.find((node) => node.nodeId === identity.deviceId)).toMatchObject({
+            connected: false,
+            version: "2020.1.1",
+          });
+        },
+        { timeout: 5_000 },
+      );
     } finally {
       try {
         await Promise.all(clients.map(stopClient));

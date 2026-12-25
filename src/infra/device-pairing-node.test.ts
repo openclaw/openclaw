@@ -636,8 +636,12 @@ describe("node surface approvals", () => {
         firstConnection: false,
       });
       expect((await findPairedNode("node-1", baseDir))?.lastConnectedAtMs).toBe(2_000);
+      await recordPairedNodeConnection("node-1", 3_000, baseDir, undefined, {
+        version: "2026.12.19",
+        uiVersion: "2026.12.19",
+      });
       await expect(
-        recordPairedNodeConnection("node-1", 3_000, baseDir, undefined, {
+        recordPairedNodeConnection("node-1", 3_500, baseDir, undefined, {
           version: "2026.12.20",
           uiVersion: " ",
         }),
@@ -647,13 +651,17 @@ describe("node surface approvals", () => {
       });
       await recordPairedNodeConnection("node-1", 2_500, baseDir, undefined, {
         version: "2026.12.11",
+        uiVersion: "2026.12.11",
       });
       await expect(recordPairedNodeConnection("missing", 4_000, baseDir)).resolves.toEqual({
         recorded: false,
       });
       const node = await findPairedNode("node-1", baseDir);
-      expect(node).toMatchObject({ lastConnectedAtMs: 3_000, version: "2026.12.20" });
-      expect(node?.uiVersion).toBeUndefined();
+      expect(node).toMatchObject({
+        lastConnectedAtMs: 3_500,
+        version: "2026.12.20",
+        uiVersion: "2026.12.19",
+      });
     });
   });
 
