@@ -13,7 +13,7 @@ const MARKS = new Set([
 ]);
 const BEAT_MS = 400;
 
-export function installRunAnimationSync(): void {
+export function installRunAnimationSync(): () => void {
   const onScreen = new Set<Element>();
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -55,12 +55,18 @@ export function installRunAnimationSync(): void {
     }
     move(entries.map(({ target }) => target));
   });
-  listen(document, "visibilitychange", () => move(onScreen));
-  listen(document, "animationstart", ({ animationName, target }) => {
+  const stopVisibility = listen(document, "visibilitychange", () => move(onScreen));
+  const stopStarts = listen(document, "animationstart", ({ animationName, target }) => {
     if (MARKS.has(animationName) && target instanceof Element) {
       const mark = target.closest("svg") ?? target;
       observer.unobserve(mark);
       observer.observe(mark);
     }
   });
+  return () => {
+    stopVisibility();
+    stopStarts();
+    observer.disconnect();
+    clearTimeout(timer);
+  };
 }
