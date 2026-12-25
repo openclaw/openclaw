@@ -5,6 +5,7 @@ import ai.openclaw.app.SessionCatalog
 import ai.openclaw.app.SessionCatalogEntry
 import ai.openclaw.app.SessionCatalogHost
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatPlanStep
 import ai.openclaw.app.chat.ChatPlanStepStatus
@@ -204,16 +205,18 @@ class ChatScreenTest {
   fun healthyEmptyChatShowsStarterStateOnlyOnceItsHistoryLoaded() {
     fun state(
       loading: Boolean,
-      loaded: Boolean,
+      access: ChatHistoryAccess,
       healthOk: Boolean = true,
-    ) = emptyChatState(historyLoading = loading, historyLoaded = loaded, healthOk = healthOk, gatewayOffline = false)
+    ) = emptyChatState(historyLoading = loading, historyAccess = access, healthOk = healthOk, gatewayOffline = false)
 
-    assertEquals(EmptyChatState.Ready, state(loading = false, loaded = true))
-    assertEquals(EmptyChatState.Ready, state(loading = true, loaded = true))
-    assertEquals(EmptyChatState.Loading, state(loading = true, loaded = false))
-    assertEquals(EmptyChatState.Loading, state(loading = true, loaded = false, healthOk = false))
-    assertEquals(EmptyChatState.HistoryUnavailable, state(loading = false, loaded = false))
-    assertEquals(EmptyChatState.NotReady, state(loading = false, loaded = false, healthOk = false))
+    assertEquals(EmptyChatState.Ready, state(loading = false, ChatHistoryAccess.Loaded))
+    assertEquals(EmptyChatState.Ready, state(loading = true, ChatHistoryAccess.Loaded))
+    assertEquals(EmptyChatState.Loading, state(loading = true, ChatHistoryAccess.Unknown))
+    assertEquals(EmptyChatState.Loading, state(loading = true, ChatHistoryAccess.Refused, healthOk = false))
+    assertEquals(EmptyChatState.HistoryUnavailable, state(loading = false, ChatHistoryAccess.Unknown))
+    assertEquals(EmptyChatState.HistoryUnavailable, state(loading = false, ChatHistoryAccess.Refused, healthOk = false))
+    assertEquals(EmptyChatState.NotReady, state(loading = false, ChatHistoryAccess.Unknown, healthOk = false))
+    assertEquals(EmptyChatState.NotReady, state(loading = false, ChatHistoryAccess.Loaded, healthOk = false))
   }
 
   @Test

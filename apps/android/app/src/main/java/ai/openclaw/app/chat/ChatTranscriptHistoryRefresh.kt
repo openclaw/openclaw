@@ -10,6 +10,8 @@ import kotlinx.coroutines.launch
 private const val OPEN_HISTORY_MAX_RETRIES = 5
 private const val DEFAULT_REFUSAL_RETRY_DELAY_MS = 250
 
+internal enum class ChatHistoryAccess { Unknown, Loaded, Refused }
+
 private fun isRetryableRefusal(err: Throwable): Boolean =
   err is GatewayRequestRejected &&
     err.gatewayError.code == "UNAVAILABLE" &&

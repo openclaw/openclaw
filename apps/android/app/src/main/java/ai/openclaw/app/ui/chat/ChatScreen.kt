@@ -18,6 +18,7 @@ import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatDiffStat
 import ai.openclaw.app.chat.ChatFastMode
+import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
@@ -402,7 +403,7 @@ internal fun ChatScreen(
   val sourcePreviewConfig by viewModel.gatewaySourcePreviewConfig.collectAsState()
   val transcriptAnchor by viewModel.chatTranscriptAnchor.collectAsState()
   val historyLoading by viewModel.chatHistoryLoading.collectAsState()
-  val historyLoaded by viewModel.chatHistoryLoaded.collectAsState()
+  val historyAccess by viewModel.chatHistoryAccess.collectAsState()
   val historyPaging by viewModel.chatHistoryPaging.collectAsState()
   val sessionCreating by viewModel.chatSessionCreating.collectAsState()
   val errorText by viewModel.chatError.collectAsState()
@@ -1139,7 +1140,7 @@ internal fun ChatScreen(
       },
     transcriptAnchor = transcriptAnchor,
     historyLoading = historyLoading,
-    historyLoaded = historyLoaded,
+    historyAccess = historyAccess,
     historyPaging = historyPaging,
     onRefresh = refreshChat,
     onLoadHistoryPage = { older ->
@@ -1916,7 +1917,7 @@ private fun ChatMessageList(
   onReact: ((String, String, Boolean) -> Unit)?,
   transcriptAnchor: ChatTranscriptAnchorState?,
   historyLoading: Boolean,
-  historyLoaded: Boolean,
+  historyAccess: ChatHistoryAccess,
   historyPaging: ChatHistoryPaging,
   onRefresh: () -> Unit,
   onLoadHistoryPage: (Boolean) -> Unit,
@@ -2234,7 +2235,7 @@ private fun ChatMessageList(
 
             if (timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
               EmptyChatBody(
-                state = emptyChatState(historyLoading = historyLoading, historyLoaded = historyLoaded, healthOk = healthOk, gatewayOffline = gatewayOffline),
+                state = emptyChatState(historyLoading = historyLoading, historyAccess = historyAccess, healthOk = healthOk, gatewayOffline = gatewayOffline),
                 onStarterPrompt = onStarterPrompt,
                 onRefresh = onRefresh,
                 modifier = Modifier.align(Alignment.Center),
@@ -2323,15 +2324,15 @@ internal enum class EmptyChatState { Loading, Ready, HistoryUnavailable, Gateway
 
 internal fun emptyChatState(
   historyLoading: Boolean,
-  historyLoaded: Boolean,
+  historyAccess: ChatHistoryAccess,
   healthOk: Boolean,
   gatewayOffline: Boolean,
 ): EmptyChatState =
   when {
-    healthOk && historyLoaded -> EmptyChatState.Ready
+    healthOk && historyAccess == ChatHistoryAccess.Loaded -> EmptyChatState.Ready
     gatewayOffline -> EmptyChatState.GatewayOffline
     historyLoading -> EmptyChatState.Loading
-    healthOk -> EmptyChatState.HistoryUnavailable
+    healthOk || historyAccess == ChatHistoryAccess.Refused -> EmptyChatState.HistoryUnavailable
     else -> EmptyChatState.NotReady
   }
 

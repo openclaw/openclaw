@@ -562,7 +562,7 @@ class ChatController internal constructor(
   private var liveHistoryMarker: LiveHistoryMarker? = null
     set(value) {
       field = value
-      _historyLoaded.value = value != null
+      historyAccessMutable.value = if (value != null) ChatHistoryAccess.Loaded else ChatHistoryAccess.Unknown
     }
   private var lastVerifiedDefaultAgentId = currentDefaultAgentId()?.trim()?.ifEmpty { null }
   private var lastVerifiedDefaultAgentGatewayId = currentCacheScope()?.gatewayId
@@ -577,8 +577,8 @@ class ChatController internal constructor(
   private val _historyLoading = MutableStateFlow(false)
   val historyLoading: StateFlow<Boolean> = _historyLoading.asStateFlow()
 
-  private val _historyLoaded = MutableStateFlow(false)
-  val historyLoaded: StateFlow<Boolean> = _historyLoaded.asStateFlow()
+  private val historyAccessMutable = MutableStateFlow(ChatHistoryAccess.Unknown)
+  internal val historyAccess: StateFlow<ChatHistoryAccess> = historyAccessMutable.asStateFlow()
 
   private val _isCreatingSession = MutableStateFlow(false)
   val isCreatingSession: StateFlow<Boolean> = _isCreatingSession.asStateFlow()
@@ -4771,6 +4771,7 @@ class ChatController internal constructor(
           if (historyWindow?.needsDefaults == true) {
             historyPagingMutable.value = historyPagingMutable.value.copy(loading = false, failed = true)
           }
+          if (liveHistoryMarker == null) historyAccessMutable.value = if (err is GatewayRequestRejected) ChatHistoryAccess.Refused else ChatHistoryAccess.Unknown
           updateErrorText(err.message, historyGeneration = generation)
         }
       } finally {

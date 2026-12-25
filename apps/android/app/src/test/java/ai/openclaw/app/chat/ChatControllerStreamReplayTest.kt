@@ -2,9 +2,12 @@ package ai.openclaw.app.chat
 
 import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayErrorDetails
+import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.ui.chat.ChatTimelineItem
+import ai.openclaw.app.ui.chat.EmptyChatState
 import ai.openclaw.app.ui.chat.buildTimeline
+import ai.openclaw.app.ui.chat.emptyChatState
 import ai.openclaw.app.ui.chat.prepareChatHistory
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -1140,6 +1143,14 @@ class ChatControllerStreamReplayTest {
       assertEquals(listOf("assistant" to "main transcript"), transcript(controller))
     }
 
+  private fun emptyState(controller: ChatController) =
+    emptyChatState(
+      historyLoading = controller.historyLoading.value,
+      historyAccess = controller.historyAccess.value,
+      healthOk = controller.healthOk.value,
+      gatewayOffline = false,
+    )
+
   @Test
   @OptIn(ExperimentalCoroutinesApi::class)
   fun persistentHistoryRefusalLeavesChatUnloadedUntilRefreshSucceeds() =
@@ -1156,14 +1167,20 @@ class ChatControllerStreamReplayTest {
 
       assertEquals(6, gateway.callCount("chat.history"))
       assertFalse(controller.historyLoading.value)
-      assertFalse(controller.historyLoaded.value)
       assertEquals("UNAVAILABLE: history refused", controller.errorText.value)
+      assertFalse(controller.healthOk.value)
+      assertEquals(EmptyChatState.HistoryUnavailable, emptyState(controller))
+
+      gateway.respond("chat.history") { throw GatewayRequestOutcomeUnknown("request timeout") }
+      controller.refresh()
+      advanceUntilIdle()
+      assertEquals(EmptyChatState.NotReady, emptyState(controller))
 
       gateway.respondWith("chat.history", historyResponse(sessionId = "session-main", messages = emptyList()))
       controller.refresh()
       advanceUntilIdle()
 
-      assertTrue(controller.historyLoaded.value)
+      assertEquals(EmptyChatState.Ready, emptyState(controller))
       assertNull(controller.errorText.value)
     }
 

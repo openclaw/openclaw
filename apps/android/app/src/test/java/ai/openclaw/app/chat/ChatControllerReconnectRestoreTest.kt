@@ -559,7 +559,7 @@ class ChatControllerReconnectRestoreTest {
       ErrorShape(
         "UNAVAILABLE",
         "session history window changed; reload the conversation",
-        GatewayErrorDetails(null, false, null, retryable = true, retryAfterMs = 250),
+        GatewayErrorDetails(null, false, null, retryable = true, retryAfterMs = 400),
         retryable = true,
       ),
     )
@@ -576,11 +576,11 @@ class ChatControllerReconnectRestoreTest {
       assertTrue(controller.historyLoading.value)
       assertNull(controller.errorText.value)
 
-      advanceTimeBy(249)
+      advanceTimeBy(399)
       runCurrent()
       assertEquals(1, gateway.callCount("chat.history"))
 
-      advanceTimeBy(251)
+      advanceTimeBy(401)
       runCurrent()
       assertEquals(3, gateway.callCount("chat.history"))
       assertFalse(controller.historyLoading.value)
