@@ -1,5 +1,3 @@
-import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import * as preparedModelCatalog from "../agents/prepared-model-catalog.js";
@@ -21,7 +19,6 @@ import {
   withPluginRuntimeGatewayContextResolver,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { withLocalGatewayRequestScope } from "./local-request-context.js";
 import type { GatewayLifecycleRuntime } from "./server-instance-runtime.types.js";
@@ -276,17 +273,15 @@ describe("local gateway request context", () => {
   });
 
   it("commits agent deletion through the canonical cron store", async () => {
-    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-local-cron-delete-"));
-    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-    const cfg = {
-      cron: { store: path.join(stateDir, "cron", "jobs.json") },
-      agents: {
-        ownership: "explicit",
-        defaults: { systemAgent: { agentId: "main" } },
-        entries: { main: {}, worker: {} },
-      },
-    } as OpenClawConfig;
-    try {
+    await withOpenClawTestState({ layout: "state-only" }, async ({ stateDir }) => {
+      const cfg = {
+        cron: { store: path.join(stateDir, "cron", "jobs.json") },
+        agents: {
+          ownership: "explicit",
+          defaults: { systemAgent: { agentId: "main" } },
+          entries: { main: {}, worker: {} },
+        },
+      } as OpenClawConfig;
       const storePath = resolveCronJobsStorePath();
       const createJob = (id: string, agentId?: string) => makeCronJob({ id, name: id, agentId });
       await saveCronStore(storePath, {
@@ -301,11 +296,7 @@ describe("local gateway request context", () => {
       expect((await loadCronStore(storePath)).jobs.map((job) => job.id)).toEqual([
         "agentless-system-job",
       ]);
-    } finally {
-      closeOpenClawStateDatabaseForTest();
-      vi.unstubAllEnvs();
-      fs.rmSync(stateDir, { recursive: true, force: true });
-    }
+    });
   });
 });
 

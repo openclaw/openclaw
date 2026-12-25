@@ -400,11 +400,12 @@ class ChatControllerOutboxTest {
     scope: CoroutineScope,
     gateway: FakeGateway,
     outbox: ChatCommandOutbox,
+    requestGateway: suspend (String, String?) -> String = gateway::request,
   ): ChatController =
     ChatController(
       scope = scope,
       json = json,
-      requestGateway = gateway::request,
+      requestGateway = requestGateway,
       gatewayAdvertisesCapability = { it == "session-scoped-model-catalog" },
       captureRequestLease = gateway::captureRequestLease,
       cacheScope = { ChatCacheScope(gatewayId = "gateway-test", connectionGeneration = 1L) },
@@ -630,9 +631,18 @@ class ChatControllerOutboxTest {
       for (status in listOf("started", "in_flight", "ok")) {
         val gateway = FakeGateway()
         val outbox = TestCommandOutbox(this)
-        val chat = controller(this, gateway, outbox)
+        val historyAfterAck = CompletableDeferred<Unit>()
+        val releaseHistory = CompletableDeferred<Unit>()
+        val chat =
+          controller(backgroundScope, gateway, outbox) { method, params ->
+            if (method == "chat.history" && gateway.sentMessages.isNotEmpty()) {
+              historyAfterAck.complete(Unit)
+              releaseHistory.await()
+            }
+            gateway.request(method, params)
+          }
         chat.load("main")
-        advanceUntilIdle()
+        runCurrent()
         chat.sendMessageAwaitAcceptance(
           message = status,
           thinkingLevel = "off",
@@ -641,9 +651,19 @@ class ChatControllerOutboxTest {
 
         gateway.online = true
         gateway.sendResponse = { key -> """{"runId":"$key","status":"$status"}""" }
-        chat.handleGatewayEvent("health", null)
-        advanceUntilIdle()
-
+        val beforeAckTime = testScheduler.currentTime
+        try {
+          chat.handleGatewayEvent("health", null)
+          runCurrent()
+          historyAfterAck.await()
+          assertEquals("ACK settlement must not wait for recovery", beforeAckTime, testScheduler.currentTime)
+          assertEquals(if (status == "ok") 0 else 1, chat.pendingRunCount.value)
+          assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+        } finally {
+          releaseHistory.complete(Unit)
+        }
+        runCurrent()
+        chat.outboxItems.first { it.isEmpty() }
         assertEquals(listOf(status), gateway.sentMessages)
         assertTrue(chat.outboxItems.value.isEmpty())
       }

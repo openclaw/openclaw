@@ -121,6 +121,7 @@ function reader<Input extends object, Request extends SessionHistoryWorkerPrepar
     );
   };
 }
+
 const readers: Readers & ThisType<ReaderContext> = {
   discoverTranscriptFacts: reader(
     "transcript-facts-discover",
@@ -546,7 +547,7 @@ const readers: Readers & ThisType<ReaderContext> = {
   ),
   readPendingInputHistory: reader(
     "session-pending-input-history",
-    (input) => ({ kind: "session-pending-input-history", ...input }),
+    (input) => ({ ...input, kind: "session-pending-input-history" }),
     (value) => value.snapshot,
   ),
   readPendingInputOrphans: reader(
@@ -556,7 +557,7 @@ const readers: Readers & ThisType<ReaderContext> = {
   ),
   readPendingInputReceipts: reader(
     "session-pending-input-receipts",
-    (input) => ({ kind: "session-pending-input-receipts", ...input }),
+    (input) => ({ ...input, kind: "session-pending-input-receipts" }),
     (value) => value.receipts,
   ),
   readPendingInputSource: reader(
