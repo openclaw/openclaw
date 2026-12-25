@@ -160,6 +160,7 @@ export function createRelatedIndex(
     unreadable = new Set<string>();
     try {
       if (full) {
+        pending.clear();
         for (const id of cache.keys()) {
           if (!rows.has(id)) {
             cache.delete(id);
@@ -205,7 +206,6 @@ export function createRelatedIndex(
       }
     } finally {
       if (!signal.aborted) {
-        pending.clear();
         active = undefined;
         if (full || changed.size) {
           schedule(failure || unreadable.size ? 30_000 : 0);
@@ -242,6 +242,7 @@ export function createRelatedIndex(
   });
   function forget(key: string) {
     for (const id of byKey.get("key:" + key) ?? []) {
+      pending.delete(id);
       cache.delete(id);
     }
   }
@@ -258,6 +259,7 @@ export function createRelatedIndex(
   schedule(0);
   return {
     remove(id: string) {
+      pending.delete(id);
       cache.delete(id);
       const row = rows.get(id);
       if (row && enabled()) {
@@ -272,20 +274,22 @@ export function createRelatedIndex(
       clear();
     },
     async search(query: string, candidates: SelectionRow[], signal: AbortSignal) {
-      const indexing = () =>
-        !failure &&
-        (full ||
-          candidates.some(
-            (row) =>
-              eligible(row) &&
-              (pending.has(rowId(row)) || (changed.has(row.key) && !unreadable.has(row.key))),
-          ));
+      const unfinished = () =>
+        candidates.some(
+          (row) =>
+            eligible(row) &&
+            (pending.has(rowId(row)) || (changed.has(row.key) && !unreadable.has(row.key))),
+        );
+      const indexing = () => !failure && (full || unfinished());
       if (!enabled() || !localEmbeddingsEnabled() || !candidates.some(eligible)) {
         return { rows: [], indexing: false };
       }
       const miss = () => {
-        if (failure || candidates.some(({ key }) => unreadable.has(key))) {
-          throw new RelatedSearchError(failure ?? "documents");
+        if (failure && unfinished()) {
+          throw new RelatedSearchError(failure);
+        }
+        if (candidates.some(({ key }) => unreadable.has(key))) {
+          throw new RelatedSearchError("documents");
         }
         return { rows: [], indexing: indexing() };
       };

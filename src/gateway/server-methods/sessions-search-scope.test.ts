@@ -29,6 +29,7 @@ import * as transcriptSearch from "../../config/sessions/session-transcript-sear
 import * as sessionTargets from "../../config/sessions/targets-runtime.js";
 import { timedMessageEvent } from "../../config/sessions/transcript-message.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import * as hs from "../../embeddings/hs.js";
 import * as embeddings from "../../embeddings/local.js";
 import { getSessionRowSelectionMetrics } from "../../infra/gateway-work-metrics.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
@@ -825,6 +826,38 @@ test("a failed chat store only prevents a complete miss in searches that include
     expect((await find("plants", "empty")).payload).toEqual({ results: [], sessions: [] });
     expect((await find("plants", "blank")).payload).toEqual({ results: [], sessions: [] });
     expect(encode).not.toHaveBeenCalled();
+  });
+});
+
+test("a model download failure only affects chats that still need indexing", async () => {
+  await withSearchState(async () => {
+    const owner = ensureProfileForEmail("blank-reader@example.test").id;
+    const context = requestContext({
+      agents: {
+        entries: { main: {}, work: {} },
+        defaults: { experimental: { localEmbeddings: true } },
+      },
+    });
+    setRuntimeConfigSnapshot(context.getRuntimeConfig());
+    const client = identifiedClient(owner);
+    await seed("work", "flowers", owner, "Garden", { updatedAt: 1 });
+    await seed("main", "blank", owner, undefined, { updatedAt: Date.now() + 1000 });
+    const started = Promise.withResolvers<void>();
+    vi.spyOn(hs, "prepareModel").mockImplementation(async () => {
+      started.resolve();
+      throw new Error("Download interrupted");
+    });
+    const find = (agentId: string) =>
+      search(context, client, { query: "plants", scope: { agentId, relatedChats: true } });
+    await find("work");
+    await started.promise;
+    await expect
+      .poll(() => find("work"))
+      .toMatchObject({
+        ok: false,
+        error: { details: { relatedChats: "model" } },
+      });
+    expect((await find("main")).payload).toEqual({ results: [], sessions: [] });
   });
 });
 
