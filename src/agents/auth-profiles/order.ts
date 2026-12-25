@@ -4,6 +4,7 @@ import {
 } from "@openclaw/model-catalog-core/provider-id";
 import { resolveMergedModelProviderConfig } from "../../config/model-provider-config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveProviderEnvAuthEvidence } from "../model-auth-env.js";
 import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import {
   type ProviderAuthAliasLookupParams,
@@ -256,6 +257,19 @@ function resolveAuthProfileCandidateOrder(
         signIns = pendingKeyOrder.filter((id) => !store.profiles[id]);
       }
       const local = store.runtimeLocalProfileIds;
+      if (
+        !keyMode &&
+        !signIns.length &&
+        candidates.some((id) => store.profiles[id]?.type === "api_key") &&
+        resolveProviderEnvAuthEvidence(providerAuthKey, params.authAliasLookupParams?.env, {
+          config: cfg,
+          workspaceDir: params.authAliasLookupParams?.workspaceDir,
+        })?.mode === "oauth"
+      ) {
+        profileIds = candidates.filter(
+          (id) => id === params.inheritedProfile || store.profiles[id]?.type !== "api_key",
+        );
+      }
       if (signIns.length) {
         const pin = params.inheritedProfile;
         profileIds =

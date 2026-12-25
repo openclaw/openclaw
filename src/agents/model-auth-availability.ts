@@ -281,6 +281,7 @@ export function createModelAuthAvailabilityResolver(
       resolveAuthProfileOrderWithMetadata({
         cfg: params.cfg,
         store: runtimeCredentials.orderStore,
+        authAliasLookupParams: { env },
         provider: normalized,
         preferredProfile: preferredProfileId,
         inheritedProfile:

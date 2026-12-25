@@ -85,8 +85,8 @@ available credential in this order:
    Gateway process environment or `env.vars`.
 6. `models.providers.<id>.apiKey` without `auth: "api-key"`.
 
-For model requests, a saved sign-in keeps unlisted API keys out of automatic
-retries, including keys in the environment. To allow a paid backup,
+For model requests, a saved or environment sign-in keeps unlisted API keys out
+of automatic retries. Pasting a shared key leaves a working sign-in active. To allow a paid backup,
 [set the account order](/concepts/model-failover#rotation-order).
 
 Some provider paths check the environment variable first. For non-Azure endpoints,
@@ -96,7 +96,7 @@ is set, so update or unset it when rotating that key. For
 [Azure image endpoints](/providers/openai/azure), the configured
 `models.providers.openai.apiKey` takes precedence over `OPENAI_API_KEY`.
 
-A saved profile therefore wins over an environment variable for the same
+A saved API key therefore wins over an environment API key for the same
 provider. Putting a new key in an environment variable or `env.vars` does not
 replace an old saved key: requests still try the saved key first, so a stale
 saved key keeps failing. To rotate a key, update the saved profile as described
