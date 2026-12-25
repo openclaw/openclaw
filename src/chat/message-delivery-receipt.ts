@@ -75,8 +75,11 @@ function readTargetState(entry: Record<string, unknown>): DeliveryTargetState {
   if (entry.ok !== true) {
     return "failed";
   }
-  const evidence = readMessageDeliveryEvidence(entry, "message");
-  return evidence === "sent" || evidence === "identified" ? "sent" : "unknown";
+  const confirmed = receipts.some((receipt) => {
+    const evidence = readMessageDeliveryEvidence(receipt, "message");
+    return evidence === "sent" || evidence === "identified";
+  });
+  return confirmed ? "sent" : "unknown";
 }
 
 export function readBroadcastTargets(
