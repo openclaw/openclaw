@@ -382,8 +382,6 @@ private val notificationPlainTextRenderer: TextContentRenderer by lazy {
     .extensions(notificationMarkdownExtensions)
     .nodeRendererFactory { context: TextContentNodeRendererContext ->
       object : CoreTextContentNodeRenderer(context) {
-        // The stock renderer quotes inline code and link text; a notification
-        // preview should read like the reply itself, without formatting marks.
         override fun visit(code: Code) {
           context.writer.write(code.literal)
         }
@@ -409,8 +407,6 @@ internal class ConversationReplyNotifier(
     synchronized(publicationLock) {
       val target = ConversationNotificationTarget.from(owner, runId) ?: return@synchronized false
       val trimmed = assistantText.trim().takeIf(String::isNotEmpty) ?: return@synchronized false
-      // Both notification fields show this preview, so render Markdown to
-      // plain text once instead of leaking ** and backticks into the shade.
       val text = conversationNotificationPlainText(trimmed).takeIf(String::isNotEmpty) ?: trimmed
       if (!canPostNotifications()) return@synchronized false
       val generation = checkNotNull(publicationGeneration(target, PendingIntent.FLAG_CANCEL_CURRENT))
