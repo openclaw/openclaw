@@ -254,51 +254,6 @@ export async function runGatewayUpdateCheck(
   );
 }
 
-function formatRegistryFailureForLog(failure: string): string {
-  if (/^(?:selector_[a-z_]+|exact_package_mismatch|unsupported_git_channel)$/u.test(failure)) {
-    return failure;
-  }
-  if (
-    /^HTTP \d{3}$/u.test(failure) ||
-    failure === "TypeError: fetch failed" ||
-    failure === "TimeoutError: request timed out"
-  ) {
-    return failure;
-  }
-  const code =
-    /(?:^|\n)npm view failed:\s*([A-Z][A-Z0-9_]+)(?:\n|$)/u.exec(failure)?.[1] ??
-    /\bnpm (?:ERR!|error) code ([A-Z][A-Z0-9_]+)\b/u.exec(failure)?.[1];
-  if (code) {
-    if (code === "E401" || code === "E403") {
-      return `registry rejected the request (${code})`;
-    }
-    if (code === "E404" || code === "ETARGET") {
-      return `package metadata not found (${code})`;
-    }
-    return `registry lookup failed (${code})`;
-  }
-  const launchCode =
-    /Command failed during launch or output capture(?:\s*\(([A-Z][A-Z0-9_]*)\))?/u.exec(
-      failure,
-    )?.[1] ??
-    /\bspawn(?:Sync)?\b[^\n]*\b(ENOENT|EACCES|EPERM|EINVAL|UNKNOWN)\b/u.exec(failure)?.[1] ??
-    /\b(ENOENT|EACCES|EPERM|EINVAL)\b[^\n]*\bspawn(?:Sync)?\b/u.exec(failure)?.[1];
-  if (launchCode) {
-    return `npm launch failed (${launchCode})`;
-  }
-  if (failure.includes("Command failed during launch or output capture")) {
-    return "npm launch failed";
-  }
-  const status = /\bnpm (?:ERR!|error) (401|403|404|5\d\d)(?:\s|$)/u.exec(failure)?.[1];
-  if (status === "401" || status === "403") {
-    return `registry rejected the request (HTTP ${status})`;
-  }
-  if (status === "404") {
-    return `package metadata not found (HTTP ${status})`;
-  }
-  return status ? `registry unavailable (HTTP ${status})` : "registry lookup failed";
-}
-
 async function runGatewayUpdateCheckOwned(
   params: Parameters<typeof runGatewayUpdateCheck>[0] & { signal: AbortSignal },
   lifecycle: UpdateCheckLifecycle,
@@ -680,9 +635,7 @@ async function runGatewayUpdateCheckOwned(
       ? await resolveNpmChannelTag({
           channel,
           signal: params.signal,
-          ...(channel === "extended-stable"
-            ? {}
-            : { runCommand: createNpmMetadataCommandRunner() }),
+          runCommand: createNpmMetadataCommandRunner(),
         })
       : {
           tag: "latest",
@@ -698,9 +651,7 @@ async function runGatewayUpdateCheckOwned(
   const registryFailure =
     resolved.error ?? (resolved.reason === "selector_missing" ? undefined : resolved.reason);
   if (registryFailure) {
-    throw new Error(
-      `npm ${resolved.tag} update check failed: ${formatRegistryFailureForLog(registryFailure)}`,
-    );
+    throw new Error(`npm ${resolved.tag} update check failed: ${registryFailure}`);
   }
   const tag = resolved.tag;
   if (!resolved.version) {

@@ -216,10 +216,7 @@ export async function resolveTarget(params: {
         ? await readTarget(params.staging)
         : await withInstallWorkspace("openclaw-update-target-", readTarget);
     }
-    const runCommand = createNpmMetadataCommandRunner({
-      npm: params.npm,
-      requireBundledNpm: true,
-    });
+    const runCommand = createNpmMetadataCommandRunner(params.npm);
     const selected = params.tag
       ? await fetchNpmTagVersion({ tag: params.tag, timeoutMs, runCommand })
       : await resolveNpmChannelTag({ channel: params.channel, timeoutMs, runCommand });

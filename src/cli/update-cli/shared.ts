@@ -144,7 +144,7 @@ export { readPackageName, readPackageVersion };
 export async function resolveTargetVersion(
   tag: string,
   timeoutMs?: number,
-  options: { spec?: string; command?: string; cwd?: string; env?: NodeJS.ProcessEnv } = {},
+  options: Omit<Parameters<typeof fetchNpmTagVersion>[0], "tag" | "timeoutMs"> = {},
 ): Promise<Pick<Awaited<ReturnType<typeof fetchNpmTagVersion>>, "version" | "metadata">> {
   if (!canResolveRegistryVersionForPackageTarget(tag)) {
     return { version: null };
@@ -156,14 +156,7 @@ export async function resolveTargetVersion(
   if (direct) {
     return { version: direct };
   }
-  return await fetchNpmTagVersion({
-    tag,
-    timeoutMs,
-    spec: options.spec,
-    command: options.command,
-    cwd: options.cwd,
-    env: options.env,
-  });
+  return await fetchNpmTagVersion({ ...options, tag, timeoutMs });
 }
 
 export async function isGitCheckout(root: string): Promise<boolean> {

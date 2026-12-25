@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import { asNullableRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString as toOptionalTrimmedString } from "@openclaw/normalization-core/string-coerce";
@@ -10,10 +9,9 @@ import {
   type OpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
 import { buildTimeoutAbortSignal } from "../utils/fetch-timeout.js";
-import { isExecutableFile } from "./executable-path.js";
+import { resolveExecutablePath } from "./executable-path.js";
 import { cancelUnreadResponseBody } from "./http-body.js";
 import { tryReadJson } from "./json-files.js";
-import { resolveNodeNpm, type NodeNpm } from "./node-npm.js";
 import { resolveNpmCommand } from "./npm-command.js";
 import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
 
@@ -58,167 +56,21 @@ export type NpmMetadataCommandRunner = (
   stdout: string;
   stderr: string;
   code: number | null;
-  termination?: string;
-  killed?: boolean;
-  signal?: NodeJS.Signals | null;
 }>;
 
-type DirectNpmCommandOptions = {
-  cwd?: string;
-  env?: NodeJS.ProcessEnv;
-  baseEnv: NodeJS.ProcessEnv;
-  timeoutMs: number;
-  signal?: AbortSignal;
-};
-
-const GENERATED_SHIM_CLI_RE = /"(?:%dp0%|%~dp0)\\([^"\r\n]+\.(?:js|cjs|mjs))"/giu;
-
-function isStockNpmLauncher(npmCommand: string): boolean {
-  try {
-    return fs.readFileSync(npmCommand, "utf8").toLowerCase().includes("npm-prefix.js");
-  } catch {
-    return false;
-  }
-}
-
-function resolveLauncherNode(node: string, npmCommand: string): string {
-  const sibling = path.join(path.dirname(npmCommand), "node.exe");
-  return fs.existsSync(sibling) ? sibling : node;
-}
-
-function resolveGeneratedNpmShimCommand(node: string, npmCommand: string): string[] | undefined {
-  let source: string;
-  try {
-    source = fs.readFileSync(npmCommand, "utf8");
-  } catch {
+export function createNpmMetadataCommandRunner(npm?: {
+  command: string;
+  node: string;
+}): NpmMetadataCommandRunner | undefined {
+  if (!npm && !process.versions.bun && !resolveExecutablePath("npm")) {
     return undefined;
   }
-  let cli: string | undefined;
-  for (const match of source.matchAll(GENERATED_SHIM_CLI_RE)) {
-    if (match[1]) {
-      cli = path.resolve(path.dirname(npmCommand), match[1]);
-    }
-  }
-  if (!cli || !fs.existsSync(cli)) {
-    return undefined;
-  }
-  return [resolveLauncherNode(node, npmCommand), cli];
-}
-
-async function resolveStockNpmLauncherCommand(
-  node: string,
-  npmCommand: string,
-  options: DirectNpmCommandOptions,
-): Promise<string[] | "timeout" | undefined> {
-  const cliDir = path.join(path.dirname(npmCommand), "node_modules", "npm", "bin");
-  const launcherNode = resolveLauncherNode(node, npmCommand);
-  const prefixScript = path.join(cliDir, "npm-prefix.js");
-  if (fs.existsSync(prefixScript)) {
-    const result = await runCommandWithTimeout([launcherNode, prefixScript], {
-      ...(options.cwd ? { cwd: options.cwd } : {}),
-      ...(options.env ? { env: options.env } : {}),
-      baseEnv: options.baseEnv,
-      timeoutMs: Math.max(1, options.timeoutMs),
-      ...(options.signal ? { signal: options.signal } : {}),
-      maxOutputBytes: 64 * 1024,
-      killProcessTree: true,
-    }).catch(() => undefined);
-    if (result?.termination === "timeout" || result?.termination === "no-output-timeout") {
-      return "timeout";
-    }
-    if (result?.code === 0 && !result.killed && !result.signal && result.termination !== "signal") {
-      const prefix = result.stdout
-        .split(/\r?\n/u)
-        .map((line) => line.trim())
-        .find(Boolean);
-      if (prefix) {
-        const cli = path.join(prefix, "node_modules", "npm", "bin", "npm-cli.js");
-        if (fs.existsSync(cli)) {
-          return [launcherNode, cli];
-        }
-      }
-    }
-  }
-  const cli = path.join(cliDir, "npm-cli.js");
-  return fs.existsSync(cli) ? [launcherNode, cli] : undefined;
-}
-
-async function resolveDirectNpmCommand(
-  node: string,
-  npmCommand: string,
-  options: DirectNpmCommandOptions,
-): Promise<string[] | "timeout" | undefined> {
-  if (process.platform !== "win32") {
-    return undefined;
-  }
-  const basename = path.basename(npmCommand).toLowerCase();
-  if (basename === "npm-cli.js") {
-    return fs.existsSync(npmCommand) ? [node, npmCommand] : undefined;
-  }
-  if (basename !== "npm.cmd") {
-    return undefined;
-  }
-  return isStockNpmLauncher(npmCommand)
-    ? await resolveStockNpmLauncherCommand(node, npmCommand, options)
-    : resolveGeneratedNpmShimCommand(node, npmCommand);
-}
-
-export function createNpmMetadataCommandRunner(
-  params: {
-    npm?: NodeNpm;
-    node?: string;
-    env?: NodeJS.ProcessEnv;
-    requireBundledNpm?: boolean;
-  } = {},
-): NpmMetadataCommandRunner | undefined {
-  const node = params.node ?? process.execPath;
-  const baseEnv = withNodeRuntimePath(params.env ?? process.env, params.npm?.node ?? node);
-  let npmNode = node;
-  let npmCommand: string | undefined;
-  let bundled: string[] | undefined;
-  if (params.npm) {
-    npmNode = params.npm.node;
-    npmCommand = params.npm.command;
-  } else if (process.versions.bun) {
-    try {
-      bundled = resolveNpmCommand([]);
-    } catch (err) {
-      if (params.requireBundledNpm) {
-        throw err;
-      }
-      return undefined;
-    }
-  } else {
-    const resolved = resolveNodeNpm(node, baseEnv);
-    if (!isExecutableFile(resolved.command, { env: baseEnv })) {
-      return undefined;
-    }
-    npmNode = resolved.node;
-    npmCommand = resolved.command;
-  }
-  let directCommand: Promise<string[] | "timeout" | undefined> | undefined;
-  return async (argv, options) => {
-    const startedAt = Date.now();
-    const direct = bundled
-      ? bundled
-      : await (directCommand ??= resolveDirectNpmCommand(npmNode, npmCommand!, {
-          ...(options.cwd ? { cwd: options.cwd } : {}),
-          ...(options.env ? { env: options.env } : {}),
-          baseEnv,
-          timeoutMs: options.timeoutMs,
-          ...(options.signal ? { signal: options.signal } : {}),
-        }));
-    if (direct === "timeout") {
-      return { stdout: "", stderr: "", code: null, killed: true, termination: "timeout" };
-    }
-    const command = direct ?? [npmCommand!];
-    const timeoutMs = Math.max(1, options.timeoutMs - (Date.now() - startedAt));
-    return runCommandWithTimeout([...command, ...argv.slice(1)], {
+  const baseEnv = withNodeRuntimePath(process.env, npm?.node ?? process.execPath);
+  return async (argv, options) =>
+    runCommandWithTimeout([...(npm ? [npm.command] : resolveNpmCommand([])), ...argv.slice(1)], {
       ...options,
-      timeoutMs,
       baseEnv,
     });
-  };
 }
 
 function parseNpmPackageTargetMetadata(
@@ -389,9 +241,6 @@ export async function fetchNpmPackageTargetStatus(params: {
       },
     );
     if (res.code !== 0) {
-      if (res.termination === "timeout" || res.termination === "no-output-timeout") {
-        return { version: null, nodeEngine: null, error: "TimeoutError: request timed out" };
-      }
       return {
         version: null,
         nodeEngine: null,

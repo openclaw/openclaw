@@ -633,17 +633,13 @@ export async function checkUpdateStatus(params: {
   const timeoutMs = params.timeoutMs ?? UPDATE_NETWORK_TIMEOUT_MS;
   const fetchRegistry = async (
     channel: UpdateChannel | undefined,
-    useNpmTransport: boolean,
+    isGit = false,
   ): Promise<RegistryStatus> => {
-    const targetChannel = channel ?? "stable";
     const result = await resolveNpmChannelTag({
-      channel: targetChannel,
+      channel: channel ?? "stable",
       timeoutMs,
       signal: params.signal,
-      runCommand:
-        useNpmTransport && targetChannel !== "extended-stable"
-          ? createNpmMetadataCommandRunner()
-          : undefined,
+      runCommand: isGit ? undefined : createNpmMetadataCommandRunner(),
     });
     return {
       latestVersion: result.version,
@@ -655,9 +651,7 @@ export async function checkUpdateStatus(params: {
   const root = params.root ? path.resolve(params.root) : null;
   if (!root) {
     const registryChannel = params.resolveRegistryChannel?.({ installKind: "unknown" });
-    const registry = params.includeRegistry
-      ? await fetchRegistry(registryChannel, true)
-      : undefined;
+    const registry = params.includeRegistry ? await fetchRegistry(registryChannel) : undefined;
     params.signal?.throwIfAborted();
     return {
       root: null,
@@ -739,7 +733,7 @@ export async function checkUpdateStatus(params: {
             error: "unsupported_git_channel",
             reason: "unsupported_git_channel" as const,
           }
-        : fetchRegistry(registryChannel, !isGit)
+        : fetchRegistry(registryChannel, isGit)
       : undefined;
   });
   const [git, deps, registry] = await Promise.all([
