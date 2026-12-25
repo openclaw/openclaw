@@ -32,12 +32,13 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   abortDiagnosticReason?: ChatAbortDiagnosticReason;
   queuedChatAbort?: {
     ownsTerminal: () => boolean;
-    readPresentation?: () => {
+    presentation?: {
       message?: Record<string, unknown>;
       errorMessage?: string;
       localModelMayStillBeFinishing?: true;
     };
   };
+  sessionLifecycleState?: "queued-behind-writer" | "started" | "cancelled-while-queued";
   toolErrorSummary?: string;
   projectSessionTerminalPersisted?: boolean;
   terminalOutcomeObserved?: boolean;

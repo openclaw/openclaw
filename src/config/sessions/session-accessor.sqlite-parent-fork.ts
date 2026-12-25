@@ -75,8 +75,35 @@ export function planParentForkDecision(
   };
 }
 
+/** Context size recorded on an entry: 0 if unusable, null if it says the size is unknown. */
+export function readParentForkUsage(event: { id?: unknown; message?: unknown; usage?: unknown }) {
+  const message = isRecord(event.message) ? event.message : undefined;
+  const usageRaw = [message?.usage, event.usage].find(isRecord);
+  if (!usageRaw || message?.excludeFromContext === true) {
+    return undefined;
+  }
+  const contextUsage = readTranscriptContextUsage(usageRaw);
+  if (contextUsage) {
+    return contextUsage.state === "available" ? contextUsage.totalTokens : null;
+  }
+  if (message?.api === "cli") {
+    return null;
+  }
+  const usage = normalizeUsage(usageRaw);
+  const promptTokens = normalizePositiveTokenCount(
+    derivePromptTokens({
+      input: usage?.input,
+      cacheRead: usage?.cacheRead,
+      cacheWrite: usage?.cacheWrite,
+    }),
+  );
+  return promptTokens === undefined
+    ? 0
+    : promptTokens + (normalizePositiveTokenCount(usage?.output) ?? 0);
+}
+
 export function estimateParentForkPromptTokens(
-  source: ParentForkSourceTranscript | null,
+  source: Pick<ParentForkSourceTranscript, "branchEntries"> | null,
   readEvent: (event: TranscriptEvent) => TranscriptEvent = (event) => event,
 ): number | undefined {
   if (!source) {
@@ -119,47 +146,11 @@ export function estimateParentForkPromptTokens(
       }
       continue;
     }
-    const message = isRecord(event.message) ? event.message : undefined;
-    const usageRaw = isRecord(message?.usage)
-      ? message.usage
-      : isRecord(event.usage)
-        ? event.usage
-        : undefined;
-    if (!usageRaw) {
-      if (latestUsageEstimate !== undefined) {
-        trailingBytes += serializedBytes;
-      }
-      continue;
-    }
-    const contextUsage = readTranscriptContextUsage(usageRaw);
-    if (
-      (message?.api === "cli" && contextUsage === undefined) ||
-      contextUsage?.state === "unavailable"
-    ) {
-      latestUsageEstimate = undefined;
-      trailingBytes = 0;
-      continue;
-    }
-    if (contextUsage?.state === "available") {
-      latestUsageEstimate = normalizePositiveTokenCount(contextUsage.totalTokens);
-      trailingBytes = 0;
-      continue;
-    }
-    const usage = normalizeUsage(usageRaw);
-    const promptTokens = normalizePositiveTokenCount(
-      derivePromptTokens({
-        input: usage?.input,
-        cacheRead: usage?.cacheRead,
-        cacheWrite: usage?.cacheWrite,
-      }),
-    );
-    const outputTokens = normalizePositiveTokenCount(usage?.output) ?? 0;
-    const totalTokens =
-      promptTokens === undefined
-        ? undefined
-        : normalizePositiveTokenCount(promptTokens + outputTokens);
-    if (typeof totalTokens === "number") {
-      latestUsageEstimate = totalTokens;
+    const usage = readParentForkUsage(event);
+    if (usage === undefined) {
+      trailingBytes += serializedBytes;
+    } else if (usage !== 0) {
+      latestUsageEstimate = usage ?? undefined;
       trailingBytes = 0;
     }
   }
@@ -328,7 +319,7 @@ export function resolveParentForkSourceTranscript(
   };
 }
 
-function findLastCompletedForkIndex(entries: readonly TranscriptEvent[]): number {
+export function findLastCompletedForkIndex(entries: readonly TranscriptEvent[]): number {
   let index = entries.findLastIndex((entry) => {
     if (!isRecord(entry)) {
       return false;

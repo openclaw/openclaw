@@ -2,6 +2,7 @@ import type { Result } from "@openclaw/normalization-core/result";
 import { isGatewayRestartUnavailableError } from "../../packages/gateway-protocol/src/restart-unavailable.js";
 import type { AgentRunTerminalOutcome } from "../agents/agent-run-terminal-outcome.types.js";
 import {
+  isAgentRunResetAbortReason,
   isUserInitiatedAgentRunAbortReason,
   resolveAgentRunErrorLifecycleFields,
 } from "../agents/run-termination.js";
@@ -40,7 +41,8 @@ export function resolvePendingInputEndCause(
   awaitingChatAdmission = false,
 ): SessionPendingInputEndCause | undefined {
   const reason = resolveAgentRunErrorLifecycleFields(failure, signal).stopReason;
-  if (isUserInitiatedAgentRunAbortReason(signal?.aborted ? signal.reason : failure)) {
+  const abort = signal?.aborted ? signal.reason : failure;
+  if (isUserInitiatedAgentRunAbortReason(abort)) {
     return "user-stop";
   }
   if (defaultEndCause === "delete" || defaultEndCause === "user-stop") {
@@ -53,7 +55,7 @@ export function resolvePendingInputEndCause(
   ) {
     return "revoked";
   }
-  if (reason === "superseded") {
+  if (reason === "superseded" || isAgentRunResetAbortReason(abort)) {
     return "reset";
   }
   if (

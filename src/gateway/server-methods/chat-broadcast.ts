@@ -151,7 +151,7 @@ function broadcastChatFrame(
   const payloadAgentId = parseAgentSessionKey(params.sessionKey) ? undefined : params.agentId;
   const stopped =
     params.state === "aborted"
-      ? params.terminalEntry?.adapter.queuedChatAbort?.readPresentation?.()
+      ? params.terminalEntry?.adapter.queuedChatAbort?.presentation
       : undefined;
   const frame =
     params.state === "delta"

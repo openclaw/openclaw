@@ -74,7 +74,7 @@ it("keeps composer conflict recovery outside the durable transcript entry", asyn
     };
   };
   const hot = closure("transcript", "GroupedMessage");
-  const cold = closure("notices", "ChatComposerNoticesContent");
+  const cold = closure("notices", "ChatConversationNoticesContent");
   expect(hot.modules).toContain(normalizePath(entries.transcript));
   expect(hot.code).toContain("chat-workspace-conflict-event");
   expect(hot.code).toContain("OpenClaw kept the local versions where changes conflicted.");

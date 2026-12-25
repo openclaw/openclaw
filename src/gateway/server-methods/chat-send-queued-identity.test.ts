@@ -28,6 +28,7 @@ import { prepareAgentWaitForTurn } from "../agent-turn/agent-wait.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
 import { abortChatRunById, registerChatAbortController } from "../chat-abort.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { TINY_PNG_BASE64 } from "./chat-message.test-fixtures.js";
 import { readChatSendDedupeResponse } from "./chat-send-reservation.js";
 import { createChatSendTurnAdoptionLifecycle } from "./chat-send-turn-adoption.js";
 
@@ -227,43 +228,66 @@ it.each([1, 2])("waits for %i consumed inputs to settle after cancellation", asy
   expect(terminals()).toMatchObject([{ runId: `running-B-${count}`, state: "aborted" }]);
 });
 
-it("publishes a consumed input's Stop only when its queued completion settles", async () => {
-  const { context, enqueue, terminals, execution, waitResult } = fixture();
-  const runId = "consumed-stop";
-  const source = enqueue(runId);
-  const operation = await execution([source]);
-  await admitFollowupRunLifecycle(source.run);
-  source.adoption.onRunStarted("followup");
-  const partial = "First paragraph.";
-  context.chatRunState.getOrCreate(runId).buffer = partial;
-  const replay = () => readChatSendDedupeResponse(context.dedupe, runId)?.payload;
+it.each(["text", "tool media", "late provider completion"])(
+  "settles a stopped queued input once after %s progress",
+  async (progress) => {
+    const { context, enqueue, terminals, execution, waitResult } = fixture();
+    const runId = "consumed-stop";
+    const source = enqueue(runId);
+    const operation = await execution([source]);
+    await admitFollowupRunLifecycle(source.run);
+    source.adoption.onRunStarted("followup");
+    const partial = "First paragraph.";
+    if (progress === "tool media") {
+      await source.adoption.onQueuedFollowupReplyBatch(
+        replyBatch("followup", { kind: "progress", toolResult: true }, [
+          { mediaUrl: `data:image/png;base64,${TINY_PNG_BASE64}` },
+        ]),
+      );
+    }
+    await source.adoption.onQueuedFollowupReplyBatch(
+      replyBatch("followup", { kind: "progress" }, [{ text: partial }]),
+    );
+    expect(terminals().at(-1)).toMatchObject({ runId, state: "delta", deltaText: partial });
+    vi.mocked(context.broadcast).mockClear();
+    const replay = () => readChatSendDedupeResponse(context.dedupe, runId)?.payload;
 
-  expect(
-    abortChatRunById(createChatAbortOps(context), {
+    expect(
+      abortChatRunById(createChatAbortOps(context), {
+        runId,
+        stopReason: "rpc",
+        diagnosticReason: "user-stop",
+      }),
+    ).toEqual({ aborted: true });
+    expect(operation.abortSignal.aborted).toBe(true);
+    expect(terminals()).toEqual([]);
+    expect(replay()).toEqual({ runId, status: "accepted" });
+
+    await source.adoption.onQueuedFollowupReplyBatch(
+      progress === "late provider completion"
+        ? replyBatch("followup", { kind: "completed" }, [{ text: "Provider finished after Stop." }])
+        : replyBatch("followup", { kind: "aborted", stopReason: "aborted" }),
+    );
+    await source.adoption.lifecycle.onSettled?.();
+    await source.adoption.onQueuedFollowupReplyBatch(
+      replyBatch("followup", { kind: "completed" }, [{ text: "Too late." }]),
+    );
+    expect(terminals()).toMatchObject([
+      { runId, state: "aborted", message: { content: [{ type: "text", text: partial }] } },
+    ]);
+    expect(replay()).toMatchObject({
       runId,
-      stopReason: "rpc",
-      diagnosticReason: "user-stop",
-    }),
-  ).toEqual({ aborted: true });
-  expect(operation.abortSignal.aborted).toBe(true);
-  expect(terminals()).toEqual([]);
-  expect(replay()).toEqual({ runId, status: "accepted" });
-
-  await source.adoption.onQueuedFollowupReplyBatch(
-    replyBatch("followup", { kind: "aborted", stopReason: "aborted" }),
-  );
-  await source.adoption.lifecycle.onSettled?.();
-  expect(terminals()).toMatchObject([
-    { runId, state: "aborted", message: { content: [{ type: "text", text: partial }] } },
-  ]);
-  expect(replay()).toMatchObject({
-    runId,
-    status: "timeout",
-    summary: "aborted",
-    stopReason: "aborted",
-  });
-  expect(await waitResult(runId)).toMatchObject({ runId, status: "error" });
-});
+      status: "timeout",
+      summary: "aborted",
+      stopReason: "aborted",
+    });
+    expect(await waitResult(runId)).toMatchObject({ runId, status: "error" });
+    expect(context.chatRunState.hasAbortMarker(runId)).toBe(true);
+    expect(context.chatRunState.resolveBuffer(runId).text).toBe("");
+    expect(context.chatRunState.runs.get(runId)?.releaseBufferAuthority).toBeUndefined();
+    expect(context.agentRunSeq.has(runId)).toBe(false);
+  },
+);
 
 it("keeps external-channel streaming separate from the input terminal", async () => {
   const { context, enqueue, terminals } = fixture("discord");

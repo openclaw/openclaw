@@ -11,6 +11,7 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import { requireRecord, requireString } from "./chat-flow.test-support.ts";
 import { board } from "./chat-layout-fixtures.test-support.ts";
+import { expectTranscriptFailure } from "./chat-presentation.test-support.ts";
 import { focusChatSidePanel, restoreChatAsMain } from "./chat-side-panel.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import {
@@ -640,8 +641,7 @@ suite.define(() => {
         state: "error",
         errorMessage: "The fixture run failed. Please try again.",
       });
-      const notice = page.locator(".chat-footer__context .chat-error");
-      await notice.waitFor();
+      await expectTranscriptFailure(page, "The fixture run failed. Please try again.");
       await selectView(page, "Chat", "ui-fixture/failing-transcript");
       const transcriptError = page
         .getByRole("alert")

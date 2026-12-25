@@ -26,6 +26,7 @@ import {
 import {
   APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
   resolveMutableFileOperandSnapshot,
+  revalidateApprovedMutableFileOperand,
   revalidateSystemRunMutableFileBinding,
   type SystemRunMutableFileBinding,
 } from "../infra/system-run-approval-binding.js";
@@ -36,7 +37,6 @@ import {
   APPROVAL_CWD_DRIFT_DENIED_MESSAGE,
   revalidateApprovedCwdSnapshot,
 } from "../infra/system-run-cwd-binding.js";
-import { revalidateApprovedMutableFileOperand } from "../infra/system-run-file-snapshot.js";
 import {
   APPROVAL_UNBOUND_LAUNCHER_MESSAGE,
   type SystemRunBindingFailure,
@@ -70,7 +70,7 @@ export function buildEnvOverrideRejectionMessage(params: {
   return `SYSTEM_RUN_DENIED: environment override rejected (${details.join("; ")})`;
 }
 
-export function buildSystemRunPrepareCoverageEnv(params: {
+function buildSystemRunPrepareCoverageEnv(params: {
   argv: string[];
   env?: Record<string, string> | null;
 }): SystemRunPrepareEnv {
@@ -181,13 +181,16 @@ export async function buildSystemRunApprovalPlan(
   params: {
     command?: unknown;
     rawCommand?: unknown;
+    env?: Record<string, string> | null;
     cwd?: unknown;
     agentId?: unknown;
     sessionKey?: unknown;
   },
   bindApproval = true,
   allowlist: readonly ExecAllowlistEntry[] = [],
-): Promise<{ ok: true; plan: SystemRunApprovalPlan } | SystemRunBindingFailure> {
+): Promise<
+  { ok: true; plan: SystemRunApprovalPlan; env: Record<string, string> } | SystemRunBindingFailure
+> {
   const command = resolveSystemRunCommandRequest({
     command: params.command,
     rawCommand: params.rawCommand,
@@ -225,12 +228,17 @@ export async function buildSystemRunApprovalPlan(
   if (!hardening.ok) {
     return hardening;
   }
+  const preparedEnv = buildSystemRunPrepareCoverageEnv({ argv: hardening.argv, env: params.env });
+  if (!preparedEnv.ok) {
+    return preparedEnv;
+  }
   const commandText = formatExecCommand(hardening.argv);
   const commandPreview =
     command.previewText && command.previewText !== commandText ? command.previewText : null;
   const mutableFileOperand = bindApproval
     ? await resolveMutableFileOperandSnapshot({
         argv: hardening.argv,
+        env: preparedEnv.env,
         cwd: hardening.cwd,
         shellCommand: command.shellPayload,
       })
@@ -267,6 +275,7 @@ export async function buildSystemRunApprovalPlan(
   }
   return {
     ok: true,
+    env: preparedEnv.env,
     plan: {
       argv: hardening.argv,
       cwd: hardening.cwd ?? null,
@@ -283,6 +292,7 @@ export async function revalidateApprovedExecutionPaths(params: {
   argv: string[];
   cwd?: string;
   approvedCwdSnapshot?: ApprovedCwdSnapshot;
+  env?: NodeJS.ProcessEnv;
   mutableFileOperand?: SystemRunApprovalPlan["mutableFileOperand"];
   executableBinding?: SystemRunMutableFileBinding;
 }): Promise<{ kind: "cwd" | "script" | "executable"; message: string } | undefined> {
@@ -296,6 +306,7 @@ export async function revalidateApprovedExecutionPaths(params: {
     params.mutableFileOperand &&
     !(await revalidateApprovedMutableFileOperand({
       snapshot: params.mutableFileOperand,
+      env: params.env,
       argv: params.argv,
       cwd: params.cwd,
     }))

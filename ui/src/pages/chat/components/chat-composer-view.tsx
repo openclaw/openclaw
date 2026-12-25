@@ -35,7 +35,10 @@ import {
 } from "./chat-composer-controls.tsx";
 import "../../../styles/chat/emoji-menu.css";
 import "../../../styles/chat/mention-menu.css";
-import { ChatComposerDisabledBanner } from "./chat-composer-disabled-banner.tsx";
+import {
+  ChatComposerDisabledBanner,
+  ChatComposerGuidance,
+} from "./chat-composer-disabled-banner.tsx";
 import { focusComposerFromChrome, paneDomId } from "./chat-composer-dom.ts";
 import type { createChatComposerContext } from "./chat-composer-frame.ts";
 import { createComposerMobileInteraction } from "./chat-composer-mobile-interaction.tsx";
@@ -159,7 +162,13 @@ export function renderChatComposerView(
   );
   const slashMenuAnnouncementId = () => paneDomId(props.paneId, "slash-active-announcement");
   const disabledBanner = (
-    <Show when={props.disabledBanner?.presentation !== "hidden" ? props.disabledBanner : undefined}>
+    <Show
+      when={
+        props.disabledBanner?.kind === "composer-replacement" &&
+        props.disabledBanner.presentation !== "hidden" &&
+        props.disabledBanner
+      }
+    >
       {(banner) => (
         <ChatComposerDisabledBanner
           banner={banner()}
@@ -412,7 +421,7 @@ export function renderChatComposerView(
             </Show>
           </div>
           <ComposerQuestionDock panel={context().questionPanelProps} />
-          {props.disabledBanner?.kind === "above-composer" ? disabledBanner : undefined}
+          <ChatComposerGuidance banner={props.disabledBanner} />
           <regions.ComposerProgress composer={props} shown={context().showComposerProgress} />{" "}
           <Show when={!props.mobileComposer}>
             <regions.ComposerQueue composer={props} showAbortableUi={context().showAbortableUi} />

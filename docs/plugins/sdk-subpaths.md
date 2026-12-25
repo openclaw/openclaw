@@ -39,7 +39,7 @@ host and view types). The contract and Control UI subpaths are browser safe;
 
 ```typescript
 dock?: {
-  /** Dock a conversation beside the current page; replaces a conversation dock already open. */
+  /** Open a conversation over the page on iPad or beside it on desktop. */
   openSession: (params: {
     sessionKey: string;
     agentId: string;
@@ -54,7 +54,7 @@ dock?: {
 
 - Check `host.dock` before presenting a dock action. `label` is the dock tab title.
 - `openSession` replaces Home, Ask OpenClaw, or a previously docked conversation. `close()` does not restore it.
-- Navigation keeps the dock open. Chat and Dashboard hide it temporarily when they show the same session and agent. Full-screen Home also hides it in chat windows wider than 640 px and narrower than 840 px.
+- Switching pages or chats closes the iPad sheet. Desktop navigation keeps the dock open. Chat and Dashboard temporarily hide it for the same session and agent. Full-screen Home also hides it in desktop chat windows wider than 640 px and narrower than 840 px.
 - `openSessionKey` is the session key your plugin opened, or `null`, including while hidden. `host.subscribe(...)` listeners fire when it changes.
 - Docking grants no additional session access. Read-only viewers get the read-only composer, and a session the viewer cannot open shows an error.
 
@@ -340,7 +340,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | Subpath | Key exports |
     | --- | --- |
     | `plugin-sdk/browser-cdp` | `parseBrowserHttpUrl`, `redactCdpUrl` |
-    | `plugin-sdk/browser-config` | Browser profile/defaults, CDP URL parsing, and browser-control auth helpers |
+    | `plugin-sdk/browser-config` | Default-profile constants, CDP URL parsing/redaction, `movePathToTrash`, and browser config/auth types (no resolvers) |
     | `plugin-sdk/agent-harness-completion` | [Native completion delivery](/plugins/sdk-runtime/background-work#native-harness-completion-delivery) for official harness plugins |
     | `plugin-sdk/agent-harness-session-runtime` | Binding leases, generation admission, initialization rollback, transactional deletion, and switch history for official harness plugins |
     | `plugin-sdk/agent-harness-attempt-runtime` | Execution/settlement deadlines, cancellation, and event publication for official harness plugins |

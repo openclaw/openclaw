@@ -142,7 +142,7 @@ export function createChatSendTurnAdoptionLifecycle(params: {
     recordQueuedTerminal(result, publish);
   };
   const shouldPublishQueuedAbort = () =>
-    params.sourceRef.adapter.queuedChatAbort?.readPresentation !== undefined ||
+    params.sourceRef.adapter.queuedChatAbort?.presentation !== undefined ||
     params.sourceRef.adapter.projectSessionTerminalPending !== true;
   const recordQueuedAbort = () =>
     recordQueuedTerminal(
@@ -171,6 +171,22 @@ export function createChatSendTurnAdoptionLifecycle(params: {
     logGateway: params.context.logGateway,
     onTerminalDrop: (completion) => recordResult(completion, true),
     deliver: async (batch) => {
+      if (
+        batch.clientRunId === params.runId &&
+        params.sourceRef.adapter.queuedChatAbort?.presentation
+      ) {
+        if (batch.completion.kind === "progress") {
+          return { kind: "dropped", reason: "no-visible-content" };
+        }
+        batch = {
+          ...batch,
+          payloads: [],
+          completion:
+            batch.completion.kind === "aborted"
+              ? batch.completion
+              : { kind: "aborted", stopReason: "aborted" },
+        };
+      }
       if (
         batch.clientRunId === params.runId &&
         batch.completion.kind !== "progress" &&

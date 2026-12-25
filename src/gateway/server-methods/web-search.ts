@@ -94,7 +94,9 @@ function credentialSource(
 export function planInstalledWebSearch(
   status: WebSearchStatusResult,
   pluginId: string,
-): { select?: string; guidance: string } | undefined {
+  severalAgents = false,
+  shared?: readonly string[],
+): { select?: string; ready?: string; notice?: string; guidance: string } | undefined {
   const entries = status.providers.filter(
     (entry) => entry.pluginId === pluginId && entry.available,
   );
@@ -110,37 +112,46 @@ export function planInstalledWebSearch(
   if (route.kind === "disabled") {
     return { guidance: "The agent's policy disallows web search. Do not offer to switch it." };
   }
-  const ready = entries.filter((entry) => entry.configured);
+  const ready = entries.filter(
+    (entry) => entry.configured && (!shared || shared.includes(entry.id)),
+  );
   const next = ready.find((entry) => entry.requiresCredential) ?? ready[0];
   if (!next) {
-    return { guidance: "The plugin's web search requires setup. Do not claim that it is ready." };
+    return {
+      guidance: "The plugin's web search requires setup. Do not claim that it is ready.",
+      notice:
+        "Web search was not changed because this plugin's search needs setup. Finish the plugin's setup, then choose it in Settings → Search.",
+    };
   }
   const active = provider?.toLowerCase() ?? (route.kind === "managed" ? route.provider : undefined);
   const selected = ready.find((entry) => entry.id === active);
   if (selected) {
     return {
+      ready: selected.id,
       guidance: `Web search already uses ${selected.label} (${selected.id}). No switch is needed.`,
     };
   }
   const previous =
     provider ||
-    (route.kind === "native"
-      ? `${route.provider} native search`
-      : route.kind === "external"
-        ? `${status.model.runtimeLabel} native search`
-        : route.kind === "managed"
-          ? `the auto-detected ${route.label}`
-          : undefined);
+    (severalAgents
+      ? undefined
+      : route.kind === "native"
+        ? `${route.provider} native search`
+        : route.kind === "external"
+          ? `${status.model.runtimeLabel} native search`
+          : route.kind === "managed"
+            ? `the auto-detected ${route.label}`
+            : undefined);
   const others = ready.filter((entry) => entry !== next).map((entry) => entry.id);
+  const saved = status.providers.find((entry) => entry.id === provider?.toLowerCase());
   return {
     select: next.id,
+    ready: next.id,
     guidance: [
       `Web search now uses ${next.label} (${next.id})${previous ? ` instead of ${previous}` : ""}.`,
-      previous
-        ? provider
-          ? `To switch back, set tools.web.search.provider to ${provider}.`
-          : "To switch back, remove tools.web.search.provider."
-        : "",
+      provider
+        ? `To switch back, choose ${saved?.label ?? provider} in Settings → Search or set tools.web.search.provider to ${provider}.`
+        : `To ${previous || severalAgents ? "switch back" : "undo this"}, choose Automatic in Settings → Search or remove tools.web.search.provider.`,
       others.length ? `This plugin also offers ${others.join(", ")}.` : "",
     ]
       .filter(Boolean)
