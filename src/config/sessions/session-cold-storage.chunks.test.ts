@@ -395,6 +395,15 @@ it("finishes an interrupted text backfill below the rows of newer chats", async 
   expect(Math.max(...rowIds("= ?"))).toBeLessThan(Math.min(...rowIds("!= ?")));
 });
 
+it("leaves out text that index cleanup would drop until doctor migrates the chat's navigation", async () => {
+  await archive();
+  const database = fixture.database();
+  database.exec("DELETE FROM session_transcript_fts_rows; DELETE FROM transcript_events");
+  await runSessionColdStorageMaintenance({ config: maintenanceConfig(fixture.options.path) });
+  expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeDefined();
+  expect(fixture.snapshot().search).toEqual([]);
+});
+
 it("archives a window larger than the per-file bound and restores all bytes and metadata", async () => {
   expect((await archive()).archivedTranscripts).toBe(1);
   const descriptor = readSessionColdTranscript(fixture.database(), historicalId)!;

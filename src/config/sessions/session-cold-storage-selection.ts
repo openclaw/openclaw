@@ -409,6 +409,14 @@ function selectColdArchivesWithoutText(
       .select(sessionColdArchiveMetadataColumns.map((column) => `cold.${column}` as const))
       .where("cold.storage", "=", "file")
       .where((eb) => lacksSessionTranscriptText(database.db, eb.ref("cold.session_id")))
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom("transcript_events as event")
+            .select("event.seq")
+            .whereRef("event.session_id", "=", "cold.session_id"),
+        ),
+      )
       .$if(excluded.length > 0, (query) =>
         query.where("cold.session_id", "not in", sqliteStringSet(excluded)),
       )
