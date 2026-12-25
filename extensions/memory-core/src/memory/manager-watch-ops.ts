@@ -11,14 +11,57 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
   protected memoryWatcherReady: Promise<void> = Promise.resolve();
   private remoteWatchRetirement: Promise<void> | undefined;
   private remoteWatchCloseFailure: { error: unknown } | undefined;
+  private publishedDatabaseCloseUnsubscribe?: () => void;
+  private closedDatabaseWatchesRetired = false;
   protected get memoryWatcherHealth() {
     return this.fileWatcher?.health();
   }
 
-  protected ensureWatcher() {
-    if (!this.sources.has("memory") || this.closed) {
+  protected observePublishedDatabaseClose(): void {
+    if (this.publishedDatabaseCloseUnsubscribe || this.closing || this.closed) {
       return;
     }
+    this.publishedDatabaseCloseUnsubscribe = this.publishedDatabase.onClose(() => {
+      this.retireClosedDatabaseWatches();
+    });
+  }
+
+  protected isBackgroundWorkRetired(): boolean {
+    if (this.closing || this.closed) {
+      return true;
+    }
+    if (!this.publishedDatabase.isOpen) {
+      this.retireClosedDatabaseWatches();
+      return true;
+    }
+    return false;
+  }
+
+  private retireClosedDatabaseWatches(): void {
+    if (
+      this.closedDatabaseWatchesRetired ||
+      this.closing ||
+      this.closed ||
+      this.publishedDatabase.isOpen
+    ) {
+      return;
+    }
+    this.closedDatabaseWatchesRetired = true;
+    queueMicrotask(() => {
+      if (this.closed || this.closing) {
+        return;
+      }
+      void this.closeWatchResources().catch((error: unknown) => {
+        log.warn(`memory watch cleanup failed after database close: ${String(error)}`);
+      });
+    });
+  }
+
+  protected ensureWatcher() {
+    if (!this.sources.has("memory") || this.isBackgroundWorkRetired()) {
+      return;
+    }
+    this.observePublishedDatabaseClose();
     if (this.memoryFiles) {
       if (this.memoryWatchSubscription || this.memoryWatchUnavailable) {
         return;
@@ -26,7 +69,7 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
       const subscription = new AbortController();
       this.memoryWatchSubscription = subscription;
       const markDirty = (event: "change" | "unavailable") => {
-        if (subscription.signal.aborted || this.closed) {
+        if (subscription.signal.aborted || this.isBackgroundWorkRetired()) {
           return;
         }
         this.markMemoryWatchDirty();
@@ -52,7 +95,9 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
           (error: unknown) => {
             markDirty("unavailable");
             if (!subscription.signal.aborted) {
-              log.warn(`memory workspace watcher unavailable: ${String(error)}`);
+              if (!this.isBackgroundWorkRetired()) {
+                log.warn(`memory workspace watcher unavailable: ${String(error)}`);
+              }
             } else if (error !== subscription.signal.reason) {
               materializeErrorStack(error);
               this.remoteWatchCloseFailure = { error };
@@ -71,7 +116,7 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
       settings: this.settings,
       onDirty: () => this.markMemoryWatchDirty(),
       onChange: () => {
-        if (!this.dirty) {
+        if (!this.dirty || this.isBackgroundWorkRetired()) {
           return undefined;
         }
         return this.syncBackground({ reason: "watch" });
@@ -81,7 +126,7 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
       },
     });
     this.memoryWatcherReady = this.fileWatcher.start().catch((error: unknown) => {
-      if (!this.closed) {
+      if (!this.isBackgroundWorkRetired()) {
         this.dirty = true;
         log.warn(`memory workspace watcher unavailable: ${String(error)}`);
       }
@@ -89,6 +134,8 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
   }
 
   protected async closeWatchResources(): Promise<void> {
+    this.publishedDatabaseCloseUnsubscribe?.();
+    this.publishedDatabaseCloseUnsubscribe = undefined;
     if (this.sessionWatchTimer) {
       clearTimeout(this.sessionWatchTimer);
       this.sessionWatchTimer = null;
@@ -108,8 +155,9 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
         this.fileWatcher = undefined;
       })(),
       (async () => {
-        this.sessionUnsubscribe?.();
+        const unsubscribe = this.sessionUnsubscribe;
         this.sessionUnsubscribe = null;
+        unsubscribe?.();
       })(),
     ]);
     const errors = results.flatMap((result) =>
@@ -124,6 +172,9 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
   }
 
   protected syncInBackground(params: MemorySyncParams, failureReason = params.reason): void {
+    if (this.isBackgroundWorkRetired()) {
+      return;
+    }
     const failed = (err: unknown) => {
       log.warn(`memory sync failed (${failureReason}): ${String(err)}`);
     };
