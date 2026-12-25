@@ -184,22 +184,14 @@ export function ChatDetails(props: ChatDetailsViewProps) {
         : wantsPanel() &&
           (intent() === "open" || !props.chat?.realtimeTalkActive || wasOpen === true)),
   );
-  // Only suppress auto-docking after hang-up if Talk actually deferred a panel.
-  createEffect(
-    () =>
-      props.chat?.realtimeTalkActive &&
-      !props.mobileHost &&
-      isPresented() &&
-      intent() === "auto" &&
-      canDock() &&
-      available() &&
-      !opened(),
-    (hold) => {
-      if (hold) {
-        setIntent("closed");
-      }
-    },
-  );
+  const deferredByTalk = () =>
+    props.chat?.realtimeTalkActive &&
+    !props.mobileHost &&
+    isPresented() &&
+    intent() === "auto" &&
+    canDock() &&
+    available() &&
+    !opened();
   const cachedReady = () =>
     props.chat?.cachedDetails?.subagents !== undefined &&
     props.chat.cachedDetails.automations !== undefined;
@@ -283,6 +275,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       sessionOpened(),
       isDesktopWaitingForDetails(),
       available(),
+      deferredByTalk(),
     ] as const;
   const mountSurface = (layout: ReturnType<typeof readLayout>) => {
     const mobile = layout[3];
@@ -499,7 +492,14 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       elements,
       ,
       contentOpened,
+      waiting,
+      ,
+      deferred,
     ] = layout;
+    // A panel deferred during Talk should not resize the thread on hang-up.
+    if (deferred) {
+      setIntent("closed");
+    }
     const frame = elements?.frame;
     const manual =
       manualChange &&
@@ -510,7 +510,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     manualChange = false;
     const samePane = previous && identity === previous[0] && presented && previous[9];
     const liveArrival = samePane && open && previous[13];
-    const liveRemoval = samePane && previous[1] && layout[13];
+    const liveRemoval = samePane && previous[1] && waiting;
     const arriving = open && (liveArrival || (entrancePending && !props.chat?.cachedDetails));
     if (open && contentOpened) {
       entrancePending = false;
