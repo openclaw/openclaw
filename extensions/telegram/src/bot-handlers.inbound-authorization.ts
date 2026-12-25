@@ -70,7 +70,12 @@ export interface TelegramHandlerAuthorization {
     isGroup: boolean;
     senderId: string;
     context: TelegramEventAuthorizationContext;
-    asTypedCommand?: boolean;
+  }) => Promise<boolean>;
+  isTelegramAbortAuthorized: (params: {
+    chatId: number;
+    isGroup: boolean;
+    senderId: string;
+    gate: Extract<TelegramInboundGate, { allowed: true }>;
   }) => Promise<boolean>;
   authorizeInboundMessage: (params: {
     msg: Message;
@@ -216,17 +221,11 @@ export function createTelegramHandlerAuthorization({
       deniedDmReason,
       deniedGroupReason,
     } = authRules;
-    const commandAuthorized = context.commandAuthorizedByConfig;
-    if (
-      shouldSkipGroupMessage({ isGroup, chatId, chatTitle, senderId, commandAuthorized }, context)
-    ) {
+    if (shouldSkipGroupMessage({ isGroup, chatId, chatTitle, senderId }, context)) {
       return undefined;
     }
 
-    if (
-      !commandAuthorized &&
-      (isGroup ? enforceGroupAllowlistAuthorization : enforceDirectAuthorization)
-    ) {
+    if (isGroup ? enforceGroupAllowlistAuthorization : enforceDirectAuthorization) {
       const effectiveDmAllow = isGroup
         ? normalizeDmAllowFromWithStore({ allowFrom: [], dmPolicy })
         : await resolveEventDmAllow(context, senderId);
@@ -286,15 +285,38 @@ export function createTelegramHandlerAuthorization({
         senderId,
         effectiveDmAllow: dmAllow,
         effectiveGroupAllow: context.effectiveGroupAllow,
-        ...(params.asTypedCommand
-          ? {
-              eventKind: "message" as const,
-              allowTextCommands: true,
-              hasControlCommand: true,
-              modeWhenAccessGroupsOff: "allow" as const,
-              includeDmAllowForGroupCommands: false,
-            }
-          : { eventKind: "button" as const }),
+        eventKind: "button",
+      })
+    ).authorized;
+  };
+  const isTelegramAbortAuthorized = async ({
+    chatId,
+    isGroup,
+    senderId,
+    gate,
+  }: Parameters<
+    TelegramHandlerAuthorization["isTelegramAbortAuthorized"]
+  >[0]): Promise<boolean> => {
+    const { cfg, dmPolicy, effectiveGroupAllow, threadSpec } = gate.context;
+    return (
+      await resolveTelegramCommandIngressAuthorization({
+        accountId,
+        cfg,
+        dmPolicy,
+        isGroup,
+        chatId,
+        resolvedThreadId:
+          threadSpec.scope === "forum" || threadSpec.scope === "direct-messages"
+            ? threadSpec.id
+            : undefined,
+        senderId,
+        effectiveDmAllow: gate.effectiveDmAllow,
+        effectiveGroupAllow,
+        eventKind: "message",
+        allowTextCommands: true,
+        hasControlCommand: true,
+        modeWhenAccessGroupsOff: "allow",
+        includeDmAllowForGroupCommands: false,
       })
     ).authorized;
   };
@@ -416,6 +438,7 @@ export function createTelegramHandlerAuthorization({
     resolveTelegramEventAuthorizationContext,
     authorizeTelegramEventSender,
     isTelegramModelCallbackAuthorized,
+    isTelegramAbortAuthorized,
     authorizeInboundMessage,
   };
 }

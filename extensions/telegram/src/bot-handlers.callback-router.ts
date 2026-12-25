@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Context } from "grammy";
+import type { CallbackQuery } from "grammy/types";
 import { resolveAgentDir, resolveDefaultModelForAgent } from "openclaw/plugin-sdk/agent-runtime";
 import { parseExecApprovalCommandText } from "openclaw/plugin-sdk/approval-reply-runtime";
 import {
@@ -86,10 +87,10 @@ import {
 import {
   hasTelegramOpaqueCallbackPrefix,
   parseTelegramAgentCallbackData,
-  parseTelegramNativeCommandCallbackData,
   liveTelegramStopButtons,
-  TELEGRAM_STOP_CALLBACK_DATA,
+  parseTelegramNativeCommandCallbackData,
   parseTelegramOpaqueCallbackData,
+  TELEGRAM_STOP_CALLBACK_DATA,
 } from "./native-command-callback-data.js";
 import { isTelegramMessageNotModifiedError } from "./network-errors.js";
 import {
@@ -98,10 +99,6 @@ import {
 } from "./question-callback-data.js";
 import { buildInlineKeyboard } from "./send.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
-
-const STOP_REFUSED_TEXT = "You are not authorized to stop this run.";
-const STOP_ENTITIES = [{ type: "bot_command" as const, offset: 0, length: "/stop".length }];
-const STOP_ENDED_TEXT = "This task has already ended.";
 
 export function createTelegramCallbackRouter({
   params: { accountId, bot, runtime, shouldSkipUpdate, nativeCommandCallbackDispatcher },
@@ -119,8 +116,89 @@ export function createTelegramCallbackRouter({
     resolveTelegramEventAuthorizationContext,
     authorizeTelegramEventSender,
     isTelegramModelCallbackAuthorized,
+    isTelegramAbortAuthorized,
+    authorizeInboundMessage,
   } = authorizationRuntime;
   const getChat: TelegramGetChat = bot.api.getChat.bind(bot.api);
+
+  const handleStopTap = async (
+    ctx: Context,
+    callback: CallbackQuery,
+    base: CallbackQuery["message"],
+    answer: (text?: string) => Promise<void>,
+  ) => {
+    let answerText: string | undefined;
+    let stop: (() => Promise<unknown>) | undefined;
+    try {
+      if (!base) {
+        return;
+      }
+      const chatId = base.chat.id;
+      const isGroup = base.chat.type === "group" || base.chat.type === "supergroup";
+      const isForum = await resolveTelegramForumFlag({
+        chatId,
+        chatType: base.chat.type,
+        isGroup,
+        isForum: base.chat.is_forum,
+        isTopicMessage: base.is_topic_message,
+        getChat,
+      });
+      const senderId = String(callback.from.id);
+      const stamp = resolveTelegramCallbackMessageStamp({
+        callbackId: callback.id,
+        text: "/stop",
+        update: ctx.update,
+        botUsername: ctx.me?.username,
+      });
+      const msg = buildSyntheticTextMessage({
+        base: withResolvedTelegramForumFlag(base, isForum),
+        from: callback.from,
+        text: "/stop",
+        entities: [{ type: "bot_command", offset: 0, length: "/stop".length }],
+        date: stamp.date,
+      });
+      const gate = await authorizeInboundMessage({
+        msg,
+        chatId,
+        isGroup,
+        isForum,
+        senderId,
+        requireConfiguredGroup: callback.message?.chat.type === "channel",
+        dmAccess: "silent",
+      });
+      if (
+        !gate.allowed ||
+        !(await isTelegramAbortAuthorized({ chatId, isGroup, senderId, gate }))
+      ) {
+        answerText = "You are not authorized to stop this run.";
+        return;
+      }
+      if (!liveTelegramStopButtons.has(`${accountId}:${chatId}:${base.message_id}`)) {
+        answerText = "This Stop button is no longer active.";
+        return;
+      }
+      const { threadSpec, storeAllowFrom } = gate.context;
+      const cancelledQueuedCount = cancelPending({ chatId, threadSpec, senderId });
+      stop = () =>
+        processMessageWithReplyChain({
+          ctx: buildSyntheticContext(ctx, msg),
+          msg,
+          allMedia: [],
+          storeAllowFrom,
+          options: {
+            threadSpec,
+            commandSource: "native",
+            forceWasMentioned: true,
+            messageIdOverride: stamp.messageId,
+            channelIngressResolvers: [gate.resolveChannelIngress],
+            ...(cancelledQueuedCount > 0 ? { cancelledQueuedCount } : {}),
+          },
+        });
+    } finally {
+      await answer(answerText);
+    }
+    await stop?.();
+  };
 
   const handleCallback = async (ctx: Context) => {
     const callback = ctx.callbackQuery;
@@ -136,14 +214,12 @@ export function createTelegramCallbackRouter({
     };
     const skipUpdate = shouldSkipUpdate(ctx);
     const data = (callback.data ?? "").trim();
-    const isStopCallback = data === TELEGRAM_STOP_CALLBACK_DATA;
-    let stopAnswer: string | undefined;
-    let stopAnswerPending = isStopCallback;
+    const isStopTap = data === TELEGRAM_STOP_CALLBACK_DATA;
     const typedQuestionCallback = parseTelegramQuestionCallbackData(data);
     const earlyAnswerPromise = getTelegramCallbackQueryAnswerPromise(ctx);
     if (earlyAnswerPromise) {
       await earlyAnswerPromise.catch(() => answerCallbackQuery());
-    } else if (skipUpdate || !isStopCallback) {
+    } else if (skipUpdate || !isStopTap) {
       await answerCallbackQuery();
     }
     if (skipUpdate) {
@@ -158,15 +234,17 @@ export function createTelegramCallbackRouter({
               chat: { ...callback.message.chat, type: "supergroup" as const },
             }
           : callback.message;
+      if (isStopTap) {
+        await handleStopTap(ctx, callback, callbackMessage, answerCallbackQuery);
+        return;
+      }
       if (!data || !callbackMessage) {
         return;
       }
       const chatId = callbackMessage.chat.id;
       const isGroup =
         callbackMessage.chat.type === "group" || callbackMessage.chat.type === "supergroup";
-      const nativeCallbackCommand = isStopCallback
-        ? "/stop"
-        : parseTelegramNativeCommandCallbackData(data);
+      const nativeCallbackCommand = parseTelegramNativeCommandCallbackData(data);
       const hasReservedModelPrefix = data.startsWith("mdl1~");
       const hasReservedOpaquePrefix = hasTelegramOpaqueCallbackPrefix(data);
       const opaqueCallbackData = parseTelegramOpaqueCallbackData(callback.data?.trimStart());
@@ -222,16 +300,6 @@ export function createTelegramCallbackRouter({
         isGroup,
         senderId,
         threadSpec: resolveTelegramMessageThreadSpec(callbackMessage, isForum),
-        ...(isStopCallback
-          ? {
-              msg: buildSyntheticTextMessage({
-                base: callbackMessage,
-                from: callback.from,
-                text: "/stop",
-                entities: STOP_ENTITIES,
-              }),
-            }
-          : {}),
       });
       const threadSpec = eventAuthContext.threadSpec;
       const { dmThreadId, storeAllowFrom, groupConfig } = eventAuthContext;
@@ -305,7 +373,6 @@ export function createTelegramCallbackRouter({
         context: eventAuthContext,
       });
       if (!senderIngress) {
-        stopAnswer = STOP_REFUSED_TEXT;
         return;
       }
       if (unavailableTypedCallback) {
@@ -328,29 +395,7 @@ export function createTelegramCallbackRouter({
           isGroup,
           senderId,
           context: eventAuthContext,
-          asTypedCommand: isStopCallback,
         });
-      let cancelledQueuedCount = 0;
-      if (isStopCallback) {
-        if (!(await authorizeCallback())) {
-          stopAnswer = STOP_REFUSED_TEXT;
-          return;
-        }
-        const ended = !liveTelegramStopButtons.has(
-          `${accountId}:${chatId}:${callbackMessage.message_id}`,
-        );
-        if (!ended) {
-          cancelledQueuedCount = cancelPending({ chatId, threadSpec, senderId });
-        }
-        stopAnswerPending = false;
-        await answerCallbackQuery(ended ? STOP_ENDED_TEXT : undefined);
-        if (ended) {
-          await actions.clearCallbackButtons().catch((err: unknown) => {
-            logVerbose(`telegram: stop button cleanup failed: ${String(err)}`);
-          });
-          return;
-        }
-      }
       if (typedApprovalCallback) {
         await approvalRuntime.handleCanonical(typedApprovalCallback);
         return;
@@ -706,7 +751,7 @@ export function createTelegramCallbackRouter({
         return;
       }
 
-      if (callbackDataOnMessage && !isStopCallback) {
+      if (callbackDataOnMessage) {
         await clearRoutedCallbackButtons();
       }
       const stamp = resolveTelegramCallbackMessageStamp({
@@ -719,7 +764,6 @@ export function createTelegramCallbackRouter({
         base: withResolvedTelegramForumFlag(callbackMessage, isForum),
         from: callback.from,
         text: callbackCommandText,
-        ...(isStopCallback ? { entities: STOP_ENTITIES } : {}),
         date: stamp.date,
       });
       const syntheticCtx = buildSyntheticContext(ctx, syntheticMessage);
@@ -739,7 +783,6 @@ export function createTelegramCallbackRouter({
           ...(nativeCallbackCommand ? { commandSource: "native" as const } : {}),
           forceWasMentioned: true,
           messageIdOverride: stamp.messageId,
-          ...(cancelledQueuedCount > 0 ? { cancelledQueuedCount } : {}),
           channelIngressResolvers: [senderIngress],
         },
       });
@@ -756,10 +799,6 @@ export function createTelegramCallbackRouter({
       runtime.error?.(danger(`callback handler failed: ${String(err)}`));
       if (isTelegramSpooledReplayUpdate(ctx.update)) {
         recordTelegramMessageProcessingResult({ kind: "failed-retryable", error: err });
-      }
-    } finally {
-      if (stopAnswerPending) {
-        await answerCallbackQuery(stopAnswer);
       }
     }
   };

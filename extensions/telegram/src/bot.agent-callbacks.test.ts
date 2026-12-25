@@ -207,14 +207,22 @@ it("answers a Stop tap from someone who may not stop the run without posting", a
   expect(replySpy).not.toHaveBeenCalled();
 });
 
-it("only pops up and clears a Stop button whose run has ended", async () => {
+it.each([
+  ["a leftover Stop button", STOP_TAP.message.reply_markup.inline_keyboard],
+  ["a plugin button with the same data", [[{ text: "Halt", callback_data: "tgstop" }]]],
+])("stops nothing and keeps the buttons when %s is tapped", async (_name, inline_keyboard) => {
   useConfig({ groupPolicy: "allowlist", groupAllowFrom: ["9"], groups: { "*": {} } });
-  await tap(STOP_TAP.data, STOP_TAP.message, { id: 9 });
+  liveTelegramStopButtons.add("default:-100999:77");
+  await tap(
+    STOP_TAP.data,
+    { ...STOP_TAP.message, message_id: 76, reply_markup: { inline_keyboard } },
+    { id: 9 },
+  );
 
   expect(answerCallbackQuerySpy.mock.calls).toEqual([
-    ["cbq-agent-choice", { text: "This task has already ended." }],
+    ["cbq-agent-choice", { text: "This Stop button is no longer active." }],
   ]);
-  expect(editMessageReplyMarkupSpy).toHaveBeenCalledOnce();
+  expect(editMessageReplyMarkupSpy).not.toHaveBeenCalled();
   expect(sendMessageSpy).not.toHaveBeenCalled();
   expect(dispatchReplyWithBufferedBlockDispatcher).not.toHaveBeenCalled();
 });
