@@ -71,6 +71,7 @@ describe("steered realtime relay consults", () => {
     });
     relay.activeAgentToolCalls.set(callId, {
       run: { runId: `run-${callId}`, sessionKey: "agent:main:main" },
+      isCurrent: () => false,
     } as RelayAgentRunRegistration);
   }
 
@@ -106,9 +107,13 @@ describe("steered realtime relay consults", () => {
     });
   }
 
-  async function playResponse() {
+  function keepSpeaking() {
     request.onAudio(Buffer.alloc(48 * PLAYBACK_MS));
     request.onResponseDone?.({ status: "completed" });
+  }
+
+  async function playResponse() {
+    keepSpeaking();
     await vi.advanceTimersByTimeAsync(PLAYBACK_MS + 250);
   }
 
@@ -191,8 +196,7 @@ describe("steered realtime relay consults", () => {
 
   it("keeps a waiting answer with the consult it was written for", async () => {
     steer("second");
-    request.onAudio(Buffer.alloc(48 * PLAYBACK_MS));
-    request.onResponseDone?.({ status: "completed" });
+    keepSpeaking();
     reply("The answer");
     steer("third");
     await vi.advanceTimersByTimeAsync(PLAYBACK_MS + 250);
@@ -231,15 +235,45 @@ describe("steered realtime relay consults", () => {
     expect(results()).toEqual([["second", { error: RUN_FAILURE_FALLBACK_SUMMARY }]]);
   });
 
-  it("reports a failed run instead of an answer that was still waiting", async () => {
-    voiceBound(false);
+  it.each([
+    { bound: true, expected: [["second", { error: RUN_FAILURE_FALLBACK_SUMMARY }, silent]] },
+    { bound: false, expected: [["second", { error: RUN_FAILURE_FALLBACK_SUMMARY }]] },
+  ])("drops an answer that was still waiting when the run fails (%j)", async (testCase) => {
+    voiceBound(testCase.bound);
     steer("second");
-    request.onAudio(Buffer.alloc(48 * PLAYBACK_MS));
-    request.onResponseDone?.({ status: "completed" });
+    keepSpeaking();
     reply("The answer");
+    reply("Halfway done");
     await end({ phase: "error", error: "boom", executionSettled: true });
     await vi.advanceTimersByTimeAsync(PLAYBACK_MS + 250);
-    expect(results()).toEqual([["second", { error: RUN_FAILURE_FALLBACK_SUMMARY }]]);
+    expect(results()).toEqual(testCase.expected);
+    expect(laterTexts()).toEqual([]);
+  });
+
+  it("leaves out a waiting answer when its consult is cancelled", async () => {
+    steer("second");
+    keepSpeaking();
+    reply("The answer");
+    reply("Halfway done");
+    request.onEvent?.({ direction: "server", type: "tool.call.cancelled", itemId: "second" });
+    await vi.advanceTimersByTimeAsync(PLAYBACK_MS + 250);
+    expect(results()).toEqual([]);
+    expect(bridge.sendUserMessage.mock.calls.slice(1)).toEqual([
+      [expect.stringMatching(/\n\nHalfway done$/)],
+    ]);
+  });
+
+  it("gives the same answer to two separate questions", async () => {
+    steer("second");
+    reply("Yes.");
+    await playResponse();
+    steer("third");
+    emit("assistant", { text: "Yes.", delta: "Yes.", itemId: "other" });
+    emit("tool", { phase: "start", name: "exec" });
+    expect(results()).toEqual([
+      ["second", { result: "Yes." }],
+      ["third", { result: "Yes." }],
+    ]);
   });
 
   it("tells the client when a waiting closing message can't be submitted", async () => {
@@ -293,6 +327,33 @@ describe("steered realtime relay consults", () => {
     expect(texts).toEqual([
       expect.stringContaining("two\n\nthree\n\nfour"),
       expect.stringContaining(long),
+    ]);
+  });
+
+  it("limits the later replies that wait, but not answers or the closing message", async () => {
+    voiceBound(false);
+    steer("second");
+    reply("The answer");
+    const long = (index: number) => `${index} ${"word ".repeat(359).trim()}`;
+    for (let index = 1; index <= 9; index++) {
+      reply(long(index));
+    }
+    steer("third");
+    reply("The other answer");
+    emit("assistant", { text: "All done", delta: "All done", itemId: "closing" });
+    await end();
+    for (let index = 0; index < 8; index++) {
+      await playResponse();
+    }
+    expect(results()).toEqual([
+      ["second", { result: "The answer" }],
+      ["third", { result: "The other answer\n\nAll done" }],
+    ]);
+    expect(laterTexts()).toEqual([
+      expect.stringMatching(/^1 /),
+      expect.stringMatching(/^2 /),
+      expect.stringMatching(/^3 /),
+      "There are more messages in the chat.",
     ]);
   });
 

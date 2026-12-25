@@ -23,6 +23,9 @@ import {
   type SteeredReplies,
 } from "./state.js";
 
+const MAX_WAITING_LATER_ENTRIES = 4;
+const MORE_IN_CHAT_TEXT = "There are more messages in the chat.";
+
 type SubmitToolResult = (params: {
   callId: string;
   result: unknown;
@@ -43,6 +46,8 @@ export class SteeredReplyFollower implements SteeredReplies {
   private startedBeforeSteer = false;
   private lastReply: string | undefined;
   private waitingTexts: string[] | undefined;
+  private waitingLaterEntries = 0;
+  private ended = false;
 
   constructor(
     private readonly session: RelaySession,
@@ -145,22 +150,28 @@ export class SteeredReplyFollower implements SteeredReplies {
 
   private speak(rawText: string): void {
     const text = rawText.trim();
-    if (!text || text === this.lastReply || isSilentReplyText(text)) {
+    const isRepeat = text === this.lastReply && this.unanswered.length === 0;
+    if (!text || isRepeat || isSilentReplyText(text)) {
       return;
     }
     this.lastReply = text;
     const callIds = this.unanswered;
     this.unanswered = [];
+    const isLater = callIds.length === 0;
+    if (isLater && !this.ended && this.waitingLaterEntries >= MAX_WAITING_LATER_ENTRIES) {
+      return;
+    }
     const joined = [...(this.waitingTexts ?? []), text].join("\n\n");
-    if (
-      this.waitingTexts &&
-      callIds.length === 0 &&
-      joined.length <= FORCED_CONSULT_RESULT_MAX_CHARS
-    ) {
+    if (this.waitingTexts && isLater && joined.length <= FORCED_CONSULT_RESULT_MAX_CHARS) {
       this.waitingTexts.push(text);
       return;
     }
-    const texts = [text];
+    if (isLater) {
+      this.waitingLaterEntries += 1;
+    }
+    const isOverflow =
+      isLater && !this.ended && this.waitingLaterEntries === MAX_WAITING_LATER_ENTRIES;
+    const texts = [isOverflow ? MORE_IN_CHAT_TEXT : text];
     this.waitingTexts = texts;
     this.session.speech.enqueue({
       owner: this,
@@ -168,15 +179,23 @@ export class SteeredReplyFollower implements SteeredReplies {
         if (this.waitingTexts === texts) {
           this.waitingTexts = undefined;
         }
-        return this.deliver(texts.join("\n\n"), callIds);
+        if (isLater) {
+          this.waitingLaterEntries -= 1;
+        }
+        return this.deliver(texts, callIds);
       },
     });
   }
 
-  private deliver(text: string, callIds: string[]): Array<void | Promise<void>> {
-    this.session.speech.noteResponseExpected();
+  private deliver(texts: string[], callIds: string[]): Array<void | Promise<void>> {
     const open = this.stillOpen(callIds);
     const newest = open.pop();
+    const isWithdrawn = callIds.length > 0 && !newest;
+    const text = (isWithdrawn ? texts.slice(1) : texts).join("\n\n");
+    if (!text) {
+      return [];
+    }
+    this.session.speech.noteResponseExpected();
     const superseded = open.map((callId) =>
       this.settle(callId, buildAlreadyDeliveredToolResult(), true),
     );
@@ -189,6 +208,7 @@ export class SteeredReplyFollower implements SteeredReplies {
 
   private finish(job: Awaited<ReturnType<typeof waitForAgentJob>>): void {
     this.unsubscribe();
+    this.ended = true;
     if (!this.isCurrent) {
       this.stop();
       return;
@@ -209,7 +229,7 @@ export class SteeredReplyFollower implements SteeredReplies {
       result = silent
         ? buildAlreadyDeliveredToolResult()
         : { result: "OpenClaw finished with no text." };
-    } else if (!silent && this.stillOpen(this.callIds).length > 0) {
+    } else if (silent || this.stillOpen(this.callIds).length > 0) {
       this.session.speech.drop(this);
     }
     this.session.speech.enqueue({
