@@ -89,6 +89,7 @@ setupRunAttemptTestHooks();
 
 const responses = () => ({
   initialize: { userAgent: `openclaw/${CODEX_APP_SERVER_VERSION} (macOS; test)` },
+  "configRequirements/read": { requirements: null },
   "thread/start": threadStartResult(),
   "turn/start": turnStartResult(),
 });
@@ -171,7 +172,6 @@ describe("Codex one-shot cleanup receipts", () => {
   it("uses host-owned tools for strict one-shot Codex runs", async () => {
     const harness = respondingHarness({
       ...responses(),
-      "configRequirements/read": { requirements: null },
       "thread/backgroundTerminals/list": { data: [], nextCursor: null },
     });
     const params = createParams(
@@ -332,7 +332,6 @@ descendant.unref();
 const results = ${JSON.stringify({
           ...responses(),
           ...createCodexInferenceReadResponses(),
-          "configRequirements/read": { requirements: null },
           "thread/backgroundTerminals/list": { data: [], nextCursor: null },
         })};
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
