@@ -7,11 +7,6 @@ import { createGatewayMetadataCloseFixture } from "./server-close.metadata.test-
 import { createOperatorWsClient } from "./server/ws-connection/authenticated-request-dispatch.test-support.js";
 import { activate, createControlFixture } from "./talk/client-control-fixture.test-support.js";
 
-// ATL-3029 / openclaw#233008: Talk provider cleanup reads through state-DB admission. Shutdown
-// preparation (prepareGatewayClose) persists session markers and releases session admissions,
-// after which those reads are sealed ("state database read admission is closed"). Cleanup must
-// therefore START before preparation begins tearing state down; its join stays in the close
-// prelude's talk-persistence step.
 it("starts Talk provider cleanup before shutdown preparation finishes tearing down session state", async ({
   signal,
 }) => {
@@ -28,10 +23,7 @@ it("starts Talk provider cleanup before shutdown preparation finishes tearing do
       return prepareGatewayClose(
         {
           ...hooks,
-          // First state-teardown step of preparation: session restart markers are persisted
-          // and session admissions start releasing after it.
           persistRunningSessionsForRestart: async (...persistArgs) => {
-            // Session-marker persistence does real state I/O; model it with one macrotask.
             await new Promise<void>((resolve) => setImmediate(resolve));
             const result = await persist?.(...persistArgs);
             order.push("session-teardown-done");

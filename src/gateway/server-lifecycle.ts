@@ -531,8 +531,6 @@ export async function prepareGatewayLifecycle(params: {
     runtime.scheduler.fence();
     runtime.resolvePluginGatewayContext()?.scopeUpgradeCoordinator?.beginClose();
     cronReconciliation.invalidate();
-    // ATL-3029: start Talk provider cleanup while state-DB read admission is still open.
-    // Non-blocking and idempotent; the join stays in the close prelude's talk-persistence step.
     talkClose.beginClose();
     const preparation = await shutdownRuntime.prepareGatewayClose(
       {
