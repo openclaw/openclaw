@@ -36,7 +36,7 @@ read_when:
   </Accordion>
 
   <Accordion title="Why do I need a token on localhost now?">
-    Gateway authentication is on by default, so that other local processes cannot use the Gateway. If you set no token or password, the Gateway creates a temporary token at each start. Same-account CLI commands such as `openclaw health` can use device pairing. `openclaw logs` still needs a configured token or password. See [Logs when credentials are missing](/cli/logs#when-credentials-are-missing). Other clients need a token, password, or approved pairing.
+    Gateway authentication is on by default, so that other local processes cannot use the Gateway. If you set no token or password, the Gateway creates a temporary token at each start. Same-account CLI commands such as `openclaw health` can use device pairing. With a startup-generated token, `openclaw logs` still needs a configured token or password. See [Logs when credentials are missing](/cli/logs#when-credentials-are-missing). Other clients need a token, password, or approved pairing.
 
     For a permanent token, run `openclaw doctor --generate-gateway-token`, or set `gateway.auth.token` or `OPENCLAW_GATEWAY_TOKEN`. To turn authentication off on loopback, set `gateway.auth.mode: "none"`.
 
