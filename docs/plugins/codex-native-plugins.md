@@ -361,8 +361,9 @@ Unless OpenClaw policy is `"ask"`, admitted apps keep their native approval mode
 and reviewer, including in resumed threads and `/btw` side questions. Native
 `"prompt"` with the `"auto_review"` reviewer stays in Codex's automatic review.
 
-On turns with native plugin apps, plugin approval requests reach OpenClaw even
-when `appServer.approvalPolicy` is `"never"`. This does not enable shell approvals.
+Saved runs and explicit native plugin policy route MCP confirmations through
+OpenClaw even with `"never"`. Other full-access chats can approve directly.
+Shell approvals keep their settings.
 
 ## Destructive action policy
 
@@ -376,14 +377,13 @@ when `appServer.approvalPolicy` is `"never"`. This does not enable shell approva
 OpenClaw declines unknown or ambiguous app and plugin identities, mismatched
 turn IDs, and unsafe schemas. Plugin and app policy requires the active turn ID.
 
-Native plugin policy requires a verified standalone server or an active plugin
-and declared server. Codex controls calls that skip approval. Unattributed
-hosted-app approvals require one-time chat consent. Other unverified MCP requests
-get one-time consent only without native plugin policy. Custom forms require a
-single-use choice. One-time responses omit unrelated fields and decline
-incompatible required fields. Configured MCP servers and Computer Use keep
-separate policies. `/btw` combines parent and current limits. New access requires
-a normal turn.
+Native plugin policy requires a verified standalone server or active plugin and
+declared server. Codex controls approval-free calls. For delegated confirmations,
+unattributed hosted apps require one-time chat consent. Other unverified origins
+get one-time consent only without native plugin policy. Custom forms need a
+single-use choice and compatible required fields. One-time responses omit
+unrelated fields. Configured MCP and Computer Use keep separate policies.
+`/btw` combines parent and current limits. New access requires a normal turn.
 
 Set `read_only: true` on a plugin entry to limit its connected apps to actions
 that both `app/read` and the hosted MCP server mark read-only. Missing or
