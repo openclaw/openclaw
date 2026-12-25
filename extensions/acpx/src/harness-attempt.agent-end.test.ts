@@ -1758,7 +1758,14 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     },
     {
       name: "mixed text before a token after a blank chunk and a new tool",
-      events: [chunk("Visible."), taskDone, chunk(" "), toolStart, toolDone, chunk("NO_REPLY")],
+      events: [
+        chunk("Visible.", "a"),
+        taskDone,
+        chunk(" ", "b"),
+        toolStart,
+        toolDone,
+        chunk("NO_REPLY", "b"),
+      ],
       text: "NO_REPLY",
       visible: "Visible.",
     },
@@ -1773,6 +1780,39 @@ describe("runAcpHarnessAttempt assistant segments", () => {
         chunk("NO_REPLY"),
       ],
       text: "NO_REPLY",
+      visible: "Visible.",
+    },
+    {
+      name: "an identified short answer continued across a tool start",
+      events: [chunk("N", "a"), toolStart, chunk("o", "a"), toolDone, chunk("NO_REPLY", "b")],
+      text: "No",
+      visible: "No",
+    },
+    {
+      name: "narration streamed in pieces between two tools before a token",
+      events: [
+        toolStart,
+        toolDone,
+        chunk("N"),
+        chunk("ow checking."),
+        taskStart,
+        taskDone,
+        chunk("NO_REPLY"),
+      ],
+      text: "NO_REPLY",
+      visible: "Now checking.",
+    },
+    {
+      name: "an identified token continued across a later tool start",
+      events: [
+        chunk("Visible.", "a"),
+        taskDone,
+        chunk("NO_REPLY", "b"),
+        toolStart,
+        toolDone,
+        chunk("{% endraw %}", "b"),
+      ],
+      text: "Visible.",
       visible: "Visible.",
     },
     {
@@ -2219,59 +2259,75 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     expect(silentCommentary).not.toHaveBeenCalled();
     expect(silentBlockReply).not.toHaveBeenCalled();
   });
-  it("does not glue pre-tool commentary onto a recovered Antigravity retry answer", async () => {
-    let prompts = 0;
-    streamMock.consume.mockImplementation(
-      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
-        prompts += 1;
-        await params.onPromptStarted?.({ authoritative: true });
-        if (prompts === 1) {
-          await params.onOutputEvent?.({
-            type: "text_delta",
-            stream: "output",
-            text: "Checking reminders...",
-          });
-          await params.onOutputEvent?.({
-            type: "tool_call",
-            toolCallId: "read-1",
-            status: "completed",
-            text: "Read complete",
-          });
-          await params.onOutputEvent?.({
-            type: "text_delta",
-            stream: "output",
-            text: "\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n",
-          });
-        } else {
-          await params.onOutputEvent?.({
-            type: "text_delta",
-            stream: "output",
-            text: "Set for 8:00 AM.",
-          });
-        }
-        return { sawOutput: true, terminalStatus: "completed" };
-      },
-    );
-    const runtime = makeRuntime();
-    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
-    const onPartialReply = vi.fn();
-    const onCommentaryText = vi.fn();
-    const result = await runAttempt(
-      makeInput({ onPartialReply, onCommentaryText }),
-      runtime,
-      ["fixture"],
-      "antigravity",
-    );
-    expect(result.terminal.kind).toBe("ok");
-    expect(prompts).toBe(2);
-    expect(onCommentaryText).toHaveBeenCalledTimes(1);
-    expect(onCommentaryText).toHaveBeenCalledWith({
-      itemId: expect.stringContaining(":acp:commentary:1"),
-      text: "Checking reminders...",
-    });
-    expect(result.assistantTexts).toEqual(["Set for 8:00 AM."]);
-    expect(JSON.stringify(onPartialReply.mock.calls)).not.toContain("NOT_FOUND");
-  }, 10_000);
+  it.each([
+    ["an answer", "", ["Set for 8:00 AM."], "Set for 8:00 AM.", 1],
+    ["silence", "", ["NO_REPLY"], "NO_REPLY", 1],
+    ["a silent wake-up after a kept answer", "Done.", [null, "NO_REPLY"], "Done.", 2],
+  ] as const)(
+    "does not glue pre-tool commentary onto a recovered Antigravity retry with %s",
+    async (_, answer, retry, reply, commentaries) => {
+      let prompts = 0;
+      streamMock.consume.mockImplementation(
+        async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+          prompts += 1;
+          await params.onPromptStarted?.({ authoritative: true });
+          if (prompts === 1) {
+            await params.onOutputEvent?.({
+              type: "text_delta",
+              stream: "output",
+              text: "Checking reminders...",
+            });
+            await params.onOutputEvent?.({
+              type: "tool_call",
+              toolCallId: "read-1",
+              status: "completed",
+              text: "Read complete",
+            });
+            await params.onOutputEvent?.({
+              type: "text_delta",
+              stream: "output",
+              text: `${answer}\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n`,
+            });
+          } else {
+            for (const text of retry) {
+              await params.onOutputEvent?.(
+                text === null
+                  ? {
+                      type: "tool_call",
+                      tag: "tool_call_update",
+                      toolCallId: "task-1",
+                      status: "completed",
+                      text: "Task complete",
+                    }
+                  : { type: "text_delta", stream: "output", text },
+              );
+            }
+          }
+          return { sawOutput: true, terminalStatus: "completed" };
+        },
+      );
+      const runtime = makeRuntime();
+      vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+      const onPartialReply = vi.fn();
+      const onCommentaryText = vi.fn();
+      const result = await runAttempt(
+        makeInput({ onPartialReply, onCommentaryText }),
+        runtime,
+        ["fixture"],
+        "antigravity",
+      );
+      expect(result.terminal.kind).toBe("ok");
+      expect(prompts).toBe(2);
+      expect(onCommentaryText).toHaveBeenCalledTimes(commentaries);
+      expect(onCommentaryText).toHaveBeenNthCalledWith(1, {
+        itemId: expect.stringContaining(":acp:commentary:1"),
+        text: "Checking reminders...",
+      });
+      expect(result.assistantTexts).toEqual([reply]);
+      expect(JSON.stringify(onPartialReply.mock.calls)).not.toContain("NOT_FOUND");
+    },
+    10_000,
+  );
   it("does not flush a buffered prefix after Stop", async () => {
     const controller = new AbortController();
     const lateText: string[] = [];

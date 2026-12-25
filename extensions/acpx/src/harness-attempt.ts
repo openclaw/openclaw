@@ -595,6 +595,7 @@ export async function runAcpHarnessAttempt(params: {
   let sawSilentSegment = false;
   let toolStartedSinceText = false;
   let segmentAfterToolStart = false;
+  let segmentTextAfterToolStart = false;
   let silentAfterToolStartWins = false;
   let fallbackBoundary = false;
   let toolBoundaryPending = false;
@@ -632,10 +633,11 @@ export async function runAcpHarnessAttempt(params: {
       silentAfterToolStartWins = segmentAfterToolStart;
     } else if (segmentText.trim()) {
       text = joinedText();
-      if (segmentAfterToolStart) {
+      if (segmentAfterToolStart || segmentTextAfterToolStart) {
         toolStartedSinceText = false;
       }
     }
+    segmentTextAfterToolStart = false;
     segmentText = "";
     segmentMessageId = undefined;
     segmentMayBeSilent = true;
@@ -1863,8 +1865,10 @@ export async function runAcpHarnessAttempt(params: {
             }
             fallbackBoundary = false;
             segmentMessageId = event.messageId ?? segmentMessageId;
-            if (!segmentText) {
+            if (!segmentText.trim()) {
               segmentAfterToolStart = toolStartedSinceText;
+            } else if (toolStartedSinceText && event.text.trim()) {
+              segmentTextAfterToolStart = true;
             }
             segmentText += event.text;
             if (segmentMayBeSilent) {
@@ -1883,6 +1887,7 @@ export async function runAcpHarnessAttempt(params: {
           if (event.tag !== "tool_call_update") {
             toolStartedSinceText = true;
             segmentAfterToolStart = false;
+            segmentTextAfterToolStart = false;
             silentAfterToolStartWins = false;
           }
           const commentary = (!segmentText || !segmentMayBeSilent ? visibleText() : text).trim();
@@ -1949,6 +1954,9 @@ export async function runAcpHarnessAttempt(params: {
       if (isSilentReplyText(plainSilentLine(text))) {
         sawSilentSegment = true;
         text = "";
+      }
+      if (!text && segmentAfterToolStart) {
+        toolStartedSinceText = true;
       }
       if (!backend) {
         return {
