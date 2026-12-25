@@ -93,21 +93,31 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     expect(resolveStateDir()).toBe(path.join(root, "home", ".openclaw-work"));
   });
 
-  it("preserves the config directory's cron partition without a dotenv redirect", () => {
-    vi.stubEnv("OPENCLAW_PROFILE", "work");
-    const separate = path.join(root, "home", "separate");
-    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(separate, "openclaw.json"));
+  it.each([false, true])(
+    "preserves the separate config directory's cron partition and port (dotenv present: %s)",
+    (withDotEnv) => {
+      vi.stubEnv("OPENCLAW_PROFILE", "work");
+      const separate = path.join(root, "home", "separate");
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(separate, "openclaw.json"));
+      const config = { gateway: { port: 19901 } };
+      if (withDotEnv) {
+        writeHomeFile("separate/.env", "OPENCLAW_GATEWAY_PORT=19902\n");
+      }
 
-    expect(doctorHint()).toBe(
-      "openclaw doctor --fix (only in the same shell and directory with OPENCLAW_PROFILE=work)",
-    );
-    expect(resolveConfigDir()).toBe(separate);
+      expect(doctorHint()).toBe(
+        "openclaw doctor --fix (only in the same shell and directory with OPENCLAW_PROFILE=work)",
+      );
+      expect(resolveConfigDir()).toBe(separate);
+      expect(resolveGatewayPort(config)).toBe(withDotEnv ? 19902 : 19901);
 
-    expect(doctorHint("work")).toBe(
-      "openclaw --profile work doctor --fix (only in the same shell and directory with OPENCLAW_CONFIG_PATH unchanged)",
-    );
-    expect(resolveConfigDir()).toBe(path.join(root, "home", ".openclaw-work"));
-  });
+      vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
+      expect(doctorHint("work")).toBe(
+        "openclaw --profile work doctor --fix (only in the same shell and directory with OPENCLAW_CONFIG_PATH unchanged)",
+      );
+      expect(resolveConfigDir()).toBe(path.join(root, "home", ".openclaw-work"));
+      expect(resolveGatewayPort(config)).toBe(19901);
+    },
+  );
 
   it("replays a state redirect loaded later from the config directory only for inherited profiles", () => {
     vi.stubEnv("OPENCLAW_PROFILE", "work");
