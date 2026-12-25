@@ -241,6 +241,8 @@ export type SessionEventExecution = {
   execRequestOwners?: readonly ExecRequestOwner[];
   deliver?: false;
   restartRequester?: { replyToId?: string };
+  /** Another chat whose tool rules also limit this turn; it never allows more. */
+  toolPolicyCeilingOrigin?: RequesterOrigin;
   assertCurrent?: () => void;
   bindSessionCreation?: (operation: SessionEntryCreationOperation) => () => void;
   beforeStart?: () => Promise<void>;

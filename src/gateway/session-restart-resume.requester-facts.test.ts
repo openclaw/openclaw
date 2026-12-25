@@ -32,7 +32,10 @@ import { decideChannelOwnerPrincipal } from "./operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "./operator-run-authority.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
-import { withChannelRequesterFacts } from "./session-restart-requester-source.js";
+import {
+  captureSessionRestartOperatorSource,
+  withChannelRequesterFacts,
+} from "./session-restart-requester-source.js";
 import {
   persistRunningSessionsForRestart,
   resumeMarkedSessions,
@@ -93,14 +96,20 @@ type Row = {
   movedRoute?: true;
   // The Gateway crashed, so only that exec call's saved notice names the requester.
   crashed?: true;
+  // A group shares the direct session and took over its route, so the turn resumes in the group.
+  sharedGroup?: true;
   outcome: "ran" | "gated";
 };
 
-const externalDelivery = (route: { channel: string; to: string; accountId: string }) => ({
+const GROUP = "telegram:-100500";
+const externalDelivery = (
+  route: { channel: string; to: string; accountId: string },
+  chatType: "direct" | "group" = "direct",
+) => ({
   kind: "external" as const,
   route: { channel: route.channel, accountId: route.accountId, target: { to: route.to } },
   context: route,
-  origin: { provider: route.channel, chatType: "direct" as const, accountId: route.accountId },
+  origin: { provider: route.channel, chatType, accountId: route.accountId },
 });
 
 // Runs the requester's direct message once as an ordinary turn, or interrupts it with a real
@@ -114,11 +123,16 @@ async function runRequesterTurn(
   const { plugin, sender, chatId } = requesters[channel];
   const target = {
     agentId: "main",
-    sessionKey: row.movedRoute ? "agent:main:main" : `agent:main:${channel}:direct:${chatId}`,
+    sessionKey:
+      row.movedRoute || row.sharedGroup
+        ? "agent:main:main"
+        : `agent:main:${channel}:direct:${chatId}`,
     sessionId: `requester-facts-${arm}`,
   };
   const route = { channel, to: `${channel}:${chatId}`, accountId: ACCOUNT };
-  let result: { offered?: boolean; outcome?: string; ran: boolean; warn: number } | undefined;
+  let result:
+    | { offered?: boolean; outcome?: string; savedChat?: string; ran: boolean; warn: number }
+    | undefined;
   await runEventFixture(`requester-facts-${arm}`, onTestFinished, async (state) => {
     const registry = captureActivePluginRegistrySnapshot();
     onTestFinished(() => restoreActivePluginRegistrySnapshot(registry));
@@ -171,10 +185,15 @@ async function runRequesterTurn(
       isCurrent: () => true,
     });
     const marker = path.join(state.workspaceDir, `${arm}-exec.txt`);
-    const seen: { to?: string; offered?: boolean; outcome?: string } = {};
+    const seen: { to?: string; offered?: boolean; outcome?: string; savedChat?: string } = {};
     const ran = createDeferred();
     runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
       seen.to = params.messageTo;
+      if (row.sharedGroup) {
+        // What another restart would save for this turn.
+        const saved = captureSessionRestartOperatorSource(params.replyOperation);
+        seen.savedChat = saved && "conversationId" in saved ? saved.conversationId : undefined;
+      }
       const { tools, close } = await openEventToolHost(params, `${arm} turn`, {
         includeShellTools: true,
       });
@@ -215,6 +234,15 @@ async function runRequesterTurn(
         });
         await persistRunningSessionsForRestart({ cfg: config });
       });
+      if (row.sharedGroup) {
+        await applySessionEntryOperation(target, {
+          kind: "fields",
+          patch: {
+            chatType: "group",
+            delivery: externalDelivery({ ...route, to: GROUP }, "group"),
+          },
+        });
+      }
       if (row.movedRoute) {
         // A live turn's marker also names its run, which its shell calls are saved under.
         const runId = "interrupted-run";
@@ -361,5 +389,49 @@ it.for<Row>([
       warn: 0,
     };
     expect(results).toEqual({ ordinary: expected, resumed: expected });
+  },
+);
+
+const groupDeny = { groups: { "-100500": { tools: { deny: ["exec"] } } } };
+const dmDeny = { direct: { [TELEGRAM_SENDER]: { tools: { deny: ["exec"] } } } };
+it.for<Row>([
+  {
+    label: "denied by the group only",
+    channel: "telegram",
+    channels: { telegram: groupDeny },
+    outcome: "gated",
+  },
+  {
+    label: "denied by the direct chat only",
+    channel: "telegram",
+    channels: { telegram: dmDeny },
+    outcome: "gated",
+  },
+  { label: "allowed by both", channel: "telegram", outcome: "ran" },
+  {
+    label: "allowed by both, in the direct chat by the sender's own entry",
+    channel: "telegram",
+    channels: {
+      telegram: {
+        direct: {
+          [TELEGRAM_SENDER]: {
+            toolsBySender: { [`id:${TELEGRAM_SENDER}`]: {}, "*": { deny: ["exec"] } },
+          },
+        },
+      },
+    },
+    outcome: "ran",
+  },
+])(
+  "applies both chats' tool rules to a direct turn resumed in a group that shares its session: $label",
+  async (row, context) => {
+    expect(await runRequesterTurn({ ...row, sharedGroup: true }, "resumed", context)).toEqual({
+      to: GROUP,
+      offered: true,
+      outcome: row.outcome,
+      ran: row.outcome === "ran",
+      warn: 0,
+      savedChat: TELEGRAM_SENDER,
+    });
   },
 );

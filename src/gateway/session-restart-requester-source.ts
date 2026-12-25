@@ -1,6 +1,9 @@
 import type { RequesterOrigin } from "../agents/requester-origin.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
-import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
+import {
+  getSessionControllerEntryForOperation,
+  isCurrentSessionControllerOperation,
+} from "../sessions/session-controller.identity.js";
 import { readReplyOperationPermissionCeiling } from "../sessions/session-controller.message-injection.js";
 import {
   decodeQueuedOperatorRecoverySource,
@@ -68,7 +71,18 @@ export function captureSessionRestartOperatorSource(
       allowTurnOwner: () => true,
     });
     if (requester) {
-      return capture(requester.operatorAuthority, requester.requesterOrigin);
+      const active = isCurrentSessionControllerOperation(operation)
+        ? getSessionControllerEntryForOperation(operation).mailbox?.claim
+        : undefined;
+      const event =
+        active?.operation === operation && active.sources.length === 1
+          ? active.sources[0]?.run.internalEventExecution
+          : undefined;
+      // A turn that already resumed in another chat still belongs to its direct chat.
+      return capture(
+        requester.operatorAuthority,
+        event?.toolPolicyCeilingOrigin ?? requester.requesterOrigin,
+      );
     }
     const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
     if (claim?.operation !== operation || claim.released || claim.releaseRequested) {

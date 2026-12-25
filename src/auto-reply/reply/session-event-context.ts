@@ -1,5 +1,6 @@
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import { scheduledKnowledgeScribeBindings } from "../../agents/knowledge-scribe-scope.js";
+import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
@@ -464,11 +465,12 @@ export function buildSessionEventContext(params: {
     if (facts?.senderAliases) {
       ctx.SenderAliases = [...facts.senderAliases];
     }
-    if (facts?.conversationId) {
+    // Saved only for a direct chat. A turn resumed on its shell call's route, not the session's,
+    // gets no chat type from the session, and direct-chat policy needs one. In a group the direct
+    // chat's rules come from resolveRestartToolPolicyCeiling instead.
+    if (facts?.conversationId && (ctx.ChatType === undefined || ctx.ChatType === "direct")) {
       ctx.ChatId = facts.conversationId;
-      // Saved only for a direct chat. A turn resumed on its shell call's route, not the
-      // session's, gets no chat type from the session, and direct-chat policy needs one.
-      ctx.ChatType ??= "direct";
+      ctx.ChatType = "direct";
     }
   }
   setChannelSourceTurnId(
@@ -476,4 +478,35 @@ export function buildSessionEventContext(params: {
     options.recoverScriptWake?.row.idempotency_key ?? options.sourceTurnId,
   );
   return ctx;
+}
+
+/**
+ * The direct chat a resumed turn's requester wrote from, when the turn lands in another chat that
+ * shares its session. Both chats' tool rules then apply, and either can deny.
+ */
+export function resolveRestartToolPolicyCeiling(
+  ctx: Pick<MsgContext, "ChatId" | "ChatType" | "SessionKey">,
+  options: Pick<SessionEventOptions, "source" | "restartRequesterFacts">,
+  target: SessionEventTarget,
+): RequesterOrigin | undefined {
+  const facts = options.source === "restart" ? options.restartRequesterFacts : undefined;
+  const authority = readSessionEventTargetOperatorAuthority(target);
+  const sender = authority?.channelOwner ?? authority?.channelRecoverySource?.sender;
+  if (
+    !facts?.conversationId ||
+    !sender ||
+    isSubagentSessionKey(ctx.SessionKey) ||
+    (ctx.ChatType === "direct" && ctx.ChatId === facts.conversationId)
+  ) {
+    return undefined;
+  }
+  return captureRequesterOrigin({
+    sessionKey: ctx.SessionKey,
+    messageProvider: sender.channelId,
+    agentAccountId: sender.accountId,
+    chatType: "direct",
+    conversationId: facts.conversationId,
+    senderId: sender.senderId,
+    senderAliases: facts.senderAliases,
+  });
 }
