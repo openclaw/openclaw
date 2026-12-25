@@ -503,33 +503,40 @@ export async function executeUsageCostWorker(
           }
         } else {
           const currentSources = new Set<string>();
+          const hasEligibleJsonlSources = [...sourcesByPath.values()].some(
+            (source) =>
+              source.kind === "jsonl" && (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs),
+          );
           const nonSqliteUpdates = readNonSqliteSessionUsageUpdatesInDatabase(
             db,
             checkProgress,
-            (key, updatedAt, rollupFacts) => {
-              const source = sourcesByPath.get(key);
-              if (
-                source?.kind !== "jsonl" ||
-                (minMtimeMs !== undefined && source.mtimeMs < minMtimeMs)
-              ) {
-                return;
-              }
-              const facts = decodeUsageCostRollupFacts(
-                rollupFacts,
-                updatedAt,
-                operation.pricingFingerprint,
-              );
-              if (!facts) {
-                return;
-              }
-              const file = usageCostTranscriptSourceFile(source);
-              if (
-                isCarriedArchiveCurrent(facts.checkpoint, file) ||
-                isUsageCostRollupFresh({ checkpoint: facts.checkpoint, file })
-              ) {
-                currentSources.add(key);
-              }
-            },
+            hasEligibleJsonlSources
+              ? (key, updatedAt, rollupFacts) => {
+                  const source = sourcesByPath.get(key);
+                  if (
+                    source?.kind !== "jsonl" ||
+                    (minMtimeMs !== undefined && source.mtimeMs < minMtimeMs)
+                  ) {
+                    return;
+                  }
+                  const facts = decodeUsageCostRollupFacts(
+                    rollupFacts,
+                    updatedAt,
+                    operation.pricingFingerprint,
+                  );
+                  if (!facts) {
+                    return;
+                  }
+                  const file = usageCostTranscriptSourceFile(source);
+                  if (
+                    isCarriedArchiveCurrent(facts.checkpoint, file) ||
+                    (facts.includesTimedUsage &&
+                      isUsageCostRollupFresh({ checkpoint: facts.checkpoint, file }))
+                  ) {
+                    currentSources.add(key);
+                  }
+                }
+              : undefined,
           );
           if (nonSqliteUpdates !== undefined) {
             const missingSqlite = new Set<string>();
@@ -950,8 +957,7 @@ export async function executeUsageCostWorker(
           behindRebuild.has(filePath) ||
           !sqliteFacts ||
           (!isCarriedArchiveCurrent(checkpoint, file) &&
-            ((operation.sessionFiles !== undefined && !sqliteFacts.includesTimedUsage) ||
-              !isFreshRollup(checkpoint)))
+            (!sqliteFacts.includesTimedUsage || !isFreshRollup(checkpoint)))
         : rebuild ||
           (!isCarriedArchiveCurrent(checkpoint, file) &&
             (!envelope?.projection ||

@@ -1299,7 +1299,11 @@ describe("usage archive identity", () => {
 
     await expect(refreshCostUsageCacheForAgent(main)).resolves.toBe("refreshed");
     expect(runSpy).toHaveBeenCalledTimes(1);
-    await expectTotal("main", count * 17);
+    expect(readRollups("main")).toHaveLength(count);
+    await expectFreshTotal(
+      loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
+      count * 17,
+    );
 
     // Modifying one archive refreshes only that archive in a single worker pass.
     runSpy.mockClear();
@@ -1308,13 +1312,56 @@ describe("usage archive identity", () => {
     await writeArchive(target.manager, { mtime: archiveTime + 10_000 });
     await expect(refreshCostUsageCacheForAgent(main)).resolves.toBe("refreshed");
     expect(runSpy).toHaveBeenCalledTimes(1);
-    await expectTotal("main", count * 17 + 29);
+    expect(readRollups("main")).toHaveLength(count);
+    await expectFreshTotal(
+      loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
+      count * 17 + 29,
+    );
 
     // Deleting one archive prunes it in a single worker pass.
     runSpy.mockClear();
     await fs.rm(fixtures[1]!.sessionFile);
     await expect(refreshCostUsageCacheForAgent(main)).resolves.toBe("refreshed");
     expect(runSpy).toHaveBeenCalledTimes(1);
-    await expectTotal("main", (count - 1) * 17 + 29);
+    expect(readRollups("main")).toHaveLength(count - 1);
+    await expectFreshTotal(
+      loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
+      (count - 1) * 17 + 29,
+    );
+  });
+
+  it("rebuilds an unchanged archive past the batch cap when includesTimedUsage is missing", async () => {
+    const count = USAGE_COST_REFRESH_BATCH_SIZE + 12;
+    const files: string[] = [];
+    for (let index = 0; index < count; index++) {
+      files.push(await writeArchive(transcript(17), { mtime: archiveTime + index }));
+    }
+    await expect(refreshCostUsageCacheForAgent(main)).resolves.toBe("refreshed");
+
+    const targetFile = files.at(-1)!;
+    const targetKey = expectDefined(await resolveTranscript(targetFile), "target archive").filePath;
+    const { db } = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
+    const row = expectDefined(
+      readRollups("main").find((entry) => entry.key === targetKey),
+      "target rollup",
+    );
+    const untimedFacts = { ...JSON.parse(row.valueJson), includesTimedUsage: undefined };
+    expect(
+      db
+        .prepare(
+          "UPDATE session_usage_sources SET rollup_facts = ?, timed = 0 WHERE rollup_key = ?",
+        )
+        .run(JSON.stringify(untimedFacts), targetKey).changes,
+    ).toBe(1);
+
+    await expect(refreshCostUsageCacheForAgent(main)).resolves.toBe("refreshed");
+    const rebuilt = expectDefined(
+      readRollups("main").find((entry) => entry.key === targetKey),
+      "rebuilt rollup",
+    );
+    expect(JSON.parse(rebuilt.valueJson)).toMatchObject({ includesTimedUsage: true });
+    expect(
+      db.prepare("SELECT timed FROM session_usage_sources WHERE rollup_key = ?").get(targetKey),
+    ).toEqual({ timed: 1 });
   });
 });

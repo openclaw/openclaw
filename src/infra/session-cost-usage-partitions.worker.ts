@@ -891,28 +891,7 @@ export function readNonSqliteSessionUsageUpdatesInDatabase(
   ) {
     return undefined;
   }
-  if (!onFacts) {
-    return readSessionUsageArchiveUpdatesInDatabase(db, undefined, checkProgress);
-  }
-  const updates = new Map<string, number>();
-  const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
-    .selectFrom("session_usage_sources")
-    .select(["rollup_key", "rollup_updated_at", "rollup_facts"]);
-  checkProgress?.();
-  let scanned = 0;
-  for (const range of [
-    query.where("rollup_key", "<", "sqlite:"),
-    query.where("rollup_key", ">=", "sqlite;"),
-  ]) {
-    for (const row of iterateSqliteQuerySync(db, range)) {
-      if (++scanned % 256 === 0) {
-        checkProgress?.();
-      }
-      updates.set(row.rollup_key, row.rollup_updated_at);
-      onFacts(row.rollup_key, row.rollup_updated_at, row.rollup_facts);
-    }
-  }
-  return updates;
+  return readSessionUsageArchiveUpdatesInDatabase(db, undefined, checkProgress, onFacts);
 }
 
 export function readSessionUsageSourceCheckpointsInDatabase(
@@ -1052,14 +1031,17 @@ export function readSessionUsageArchiveUpdatesInDatabase(
     readonly exactKeys: readonly string[] | undefined;
   },
   checkProgress?: () => void,
+  onFacts?: (rollupKey: string, updatedAt: number, rollupFacts: string | null) => void,
 ): Map<string, number> {
   const updates = new Map<string, number>();
   if (isPostgresSqlConnection(db) || !hasSessionUsageTables(db)) {
     return updates;
   }
-  const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
-    .selectFrom("session_usage_sources")
-    .select(["rollup_key", "rollup_updated_at"]);
+  const baseQuery =
+    getNodeSqliteKysely<UsageTablesDatabase>(db).selectFrom("session_usage_sources");
+  const query = onFacts
+    ? baseQuery.select(["rollup_key", "rollup_updated_at", "rollup_facts"])
+    : baseQuery.select(["rollup_key", "rollup_updated_at"]);
   const keys = archive?.exactKeys;
   checkProgress?.();
   const ranges = keys
@@ -1073,6 +1055,13 @@ export function readSessionUsageArchiveUpdatesInDatabase(
       }
       if (!archive || archive.currentKey(row.rollup_key)) {
         updates.set(row.rollup_key, row.rollup_updated_at);
+        if (onFacts) {
+          onFacts(
+            row.rollup_key,
+            row.rollup_updated_at,
+            "rollup_facts" in row && typeof row.rollup_facts === "string" ? row.rollup_facts : null,
+          );
+        }
       }
     }
   }
