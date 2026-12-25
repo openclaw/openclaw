@@ -9,7 +9,7 @@ import {
 } from "../infra/package-update-utils.js";
 import { resolveUserPath } from "../utils.js";
 import { resolveCompatibilityHostVersion } from "../version.js";
-import { readInstalledBundleVersion } from "./bundle-manifest.js";
+import { detectBundleManifestFormat, loadBundleManifest } from "./bundle-manifest.js";
 import {
   resolveBundledPluginSources,
   resolveSourceCheckoutBundledPluginIds,
@@ -350,7 +350,11 @@ async function runInstalledPluginUpdate(
         record.source === "clawhub" &&
         record.clawhubFamily === "bundle-plugin"
       ) {
-        currentVersion = readInstalledBundleVersion(installPath, pluginId);
+        const bundleFormat = detectBundleManifestFormat(installPath);
+        const bundle = bundleFormat && loadBundleManifest({ rootDir: installPath, bundleFormat });
+        if (bundle?.ok && bundle.manifest.id === pluginId) {
+          currentVersion = bundle.manifest.version;
+        }
       }
     } catch (err) {
       recordFailure(
@@ -535,7 +539,12 @@ async function runInstalledPluginUpdate(
           expectedIntegrity,
           clawhubFallbackSpec: clawhubSpecs?.fallbackSpec,
           retainInstalled: canRetainInstalled ? { record, installPath } : undefined,
-          installedCopy: { installPath, recordedVersion: record.version },
+          installedCodePluginVersion:
+            extensionsDir &&
+            record.clawhubFamily === "code-plugin" &&
+            currentVersion === record.version
+              ? currentVersion
+              : undefined,
           officialNpmFallback,
           trustedSourceLinkedOfficialInstall,
           expectedReplacementPluginId: replacementPluginId,

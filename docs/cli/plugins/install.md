@@ -60,10 +60,8 @@ they have an official name.
 Local files must be on the Gateway host.
 
 Without a version, an official plugin gets the release that matches your OpenClaw version and update
-channel. If the `latest` release of a ClawHub package needs a newer OpenClaw, you get the
-[newest stable release that works](/cli/plugins/uninstall-and-update#which-version-an-update-installs).
-If there is none, upgrade OpenClaw. A specific version or tag such as `@beta` stays fixed for later
-updates.
+channel. If that release needs a newer OpenClaw, upgrade OpenClaw or choose an older plugin version. A
+specific version or tag such as `@beta` stays fixed for later updates.
 
 Official packages are also on npm: see the [plugin inventory](/plugins/plugin-inventory). For
 setup-time testing, see [Plugin install overrides](/plugins/install-overrides).

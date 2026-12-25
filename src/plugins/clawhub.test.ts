@@ -184,7 +184,6 @@ beforeEach(() => {
   mocks.latestVersion.mockReturnValue("2026.3.22");
   mocks.fetchVersion.mockResolvedValue(clawHubVersionMetadata({ sha256hash: DEMO_ARCHIVE_SHA256 }));
   mocks.fetchArtifact.mockImplementation((params) => mocks.fetchVersion(params));
-  mocks.listVersions.mockResolvedValue({ items: [], nextCursor: null });
   mocks.fetchSecurity.mockImplementation((params: { name?: string; version?: string }) =>
     Promise.resolve(clawHubSecurityResponse(params.name, params.version)),
   );
@@ -684,56 +683,62 @@ const incompatibleApi = { pluginApiRange: ">=2026.12.15" };
 
 it.each<{
   name: string;
+  options?: Partial<Parameters<typeof installPluginFromClawHub>[0]>;
   requested?: string;
   host?: string;
+  family?: string;
   latest?: { pluginApiRange: string; minGatewayVersion?: string };
   unreadable?: string;
-  unavailable?: string;
-  expectedIntegrity?: string;
-  installed?: string;
+  withoutClawPack?: string;
+  installs?: string;
   scans?: number;
 }>([
-  { name: "installs the newest compatible stable release", installed: "2026.12.12" },
+  { name: "installs the newest compatible stable release", installs: "2026.12.13" },
   {
-    name: "skips a compatible release without a downloadable artifact",
-    host: "2026.12.13",
-    unavailable: "2026.12.13",
-    installed: "2026.12.12",
+    name: "skips a compatible release without a ClawPack",
+    withoutClawPack: "2026.12.13",
+    installs: "2026.12.12",
   },
+  { name: "stops when a candidate cannot be read", unreadable: "2026.12.14" },
   {
-    name: "keeps the original error when no compatible release is downloadable",
-    unavailable: "2026.12.12",
-  },
-  {
-    name: "keeps the original error when a candidate cannot be read",
-    unreadable: "2026.12.14",
-  },
-  {
-    name: "keeps the original error when latest declares an invalid gateway version",
+    name: "needs a valid gateway version on latest",
     latest: { ...incompatibleApi, minGatewayVersion: "not-semver" },
     scans: 0,
   },
   {
-    name: "keeps the original error when latest declares an invalid plugin API range",
+    name: "needs a valid plugin API range on latest",
     latest: { pluginApiRange: ">=2026.12.15 || >=2027.1.1" },
     scans: 0,
   },
+  { name: "needs a known host version", host: "unknown", scans: 0 },
   {
-    name: "keeps the original error when the artifact is pinned by integrity",
-    expectedIntegrity: DEMO_ARCHIVE_INTEGRITY,
+    name: "respects an integrity pin",
+    options: { expectedIntegrity: DEMO_CLAWPACK_INTEGRITY },
     scans: 0,
   },
   { name: "keeps an explicit version strict", requested: "2026.12.15", scans: 0 },
-])("implicit latest fallback $name", async (scenario) => {
-  const { requested, host = "2026.12.12", latest = incompatibleApi, installed } = scenario;
+  { name: "excludes bundles", family: "bundle-plugin", scans: 0 },
+  {
+    name: "excludes installs",
+    options: { mode: "install", installedCodePluginVersion: undefined },
+    scans: 0,
+  },
+  {
+    name: "excludes forced replacements",
+    options: { mode: "update", installedCodePluginVersion: undefined },
+    scans: 0,
+  },
+])("compatible update fallback $name", async (scenario) => {
+  const { requested, host = "2026.12.13", latest = incompatibleApi, installs } = scenario;
   mocks.parseSpec.mockReturnValueOnce({ name: "demo", version: requested });
-  const firstPage = ["2026.12.15", "2026.12.18-beta.1", "2026.12.14"];
-  const secondPage = ["2026.12.13", "2026.12.12"];
   mocks.latestVersion.mockReturnValue("2026.12.15");
-  mockPackage({ latestVersion: "2026.12.15", compatibility: latest });
+  mockPackage({ family: scenario.family ?? "code-plugin", compatibility: latest });
   mocks.hostVersion.mockReturnValue(host);
   mocks.listVersions.mockImplementation(async ({ cursor }: { cursor?: string }) => ({
-    items: (cursor ? secondPage : firstPage).map((version) => ({ version })),
+    items: (cursor
+      ? ["2026.12.13", "2026.12.12"]
+      : ["2026.12.15", "2026.12.18-beta.1", "2026.12.14"]
+    ).map((version) => ({ version })),
     nextCursor: cursor ? null : "page-2",
   }));
   mocks.fetchVersion.mockImplementation(async ({ version }: { version: string }) => {
@@ -742,25 +747,28 @@ it.each<{
     }
     return clawHubVersionMetadata({
       version,
-      sha256hash: version === scenario.unavailable ? null : DEMO_ARCHIVE_SHA256,
+      ...(version === scenario.withoutClawPack
+        ? { sha256hash: DEMO_ARCHIVE_SHA256 }
+        : { artifact: npmArtifact }),
       compatibility:
         version === "2026.12.15"
           ? latest
           : { pluginApiRange: `>=${version}`, minGatewayVersion: "2026.6.8" },
     });
   });
+  mockDownload(npmDownload);
   const logger = createLoggerSpies();
   const result = await installDemo({
-    spec: requested ? `clawhub:demo@${requested}` : "clawhub:demo",
-    baseUrl: "https://clawhub.ai",
-    expectedIntegrity: scenario.expectedIntegrity,
+    mode: "update",
+    installedCodePluginVersion: "2026.12.12",
     logger,
+    ...scenario.options,
   });
-  if (installed) {
-    expectSuccessfulClawHubInstall(result);
-    expect(downloadCall().version).toBe(installed);
+  if (installs) {
+    expectInstallSuccess(result);
+    expect(downloadCall()).toMatchObject({ version: installs, artifact: "clawpack" });
     expect(logger.warn).toHaveBeenCalledWith(
-      `Resolved clawhub:demo to demo@2026.12.15, but that version is incompatible with this OpenClaw runtime (${host}); using newest compatible demo@${installed}.`,
+      `Resolved clawhub:demo to demo@2026.12.15, but that version is incompatible with this OpenClaw runtime (${host}); using newest compatible demo@${installs}.`,
     );
   } else {
     expectInstallFailureFields(
@@ -773,84 +781,10 @@ it.each<{
         `Could not inspect demo@${scenario.unreadable} while looking for a compatible plugin version: 503 Service Unavailable`,
       );
     }
-    expect(mocks.download).not.toHaveBeenCalled();
+    expectUnused(mocks.download);
   }
   expect(mocks.listVersions).toHaveBeenCalledTimes(scenario.scans ?? 2);
 });
-
-const newer = { name: "demo", version: "2026.3.22-beta.1" };
-const older = { name: "demo", version: "2026.3.20" };
-
-it.each<[string, Record<string, object>, string | undefined, string | undefined]>([
-  ["a newer package.json version", { "package.json": newer }, "demo", undefined],
-  ["a newer bundle version", { ".cursor-plugin/plugin.json": newer }, "demo", undefined],
-  [
-    "a newer bundle version next to an older package.json",
-    { ".cursor-plugin/plugin.json": newer, "package.json": older },
-    "demo",
-    undefined,
-  ],
-  [
-    "a newer native version next to an older bundle manifest",
-    {
-      ".cursor-plugin/plugin.json": older,
-      "package.json": { ...newer, openclaw: { extensions: ["./index.js"] } },
-    },
-    "demo",
-    undefined,
-  ],
-  ["a copy the registry does not identify", { "package.json": newer }, undefined, undefined],
-  [
-    "a copy without a comparable version",
-    { "package.json": { ...newer, version: "local" } },
-    "demo",
-    undefined,
-  ],
-  ["a copy without a version", { "package.json": { name: "demo" } }, "demo", undefined],
-  [
-    "a bundle without a version",
-    { ".cursor-plugin/plugin.json": { name: "demo" }, "package.json": older },
-    "demo",
-    undefined,
-  ],
-  ["nothing when the target is empty", {}, "demo", "2026.3.21"],
-])(
-  "keeps %s when a replacement install would fall back",
-  async (_name, files, runtimeId, installed) => {
-    const { archivePath } = await createClawHubArchive({});
-    const extensionsDir = path.dirname(archivePath);
-    for (const [name, contents] of Object.entries(files)) {
-      const file = path.join(extensionsDir, "demo", name);
-      await fs.mkdir(path.dirname(file), { recursive: true });
-      await fs.writeFile(file, JSON.stringify(contents));
-    }
-    mocks.latestVersion.mockReturnValue("2026.3.23");
-    mockPackage({ runtimeId });
-    mocks.fetchVersion.mockImplementation(async (request: { version: string }) =>
-      clawHubVersionMetadata({
-        version: request.version,
-        sha256hash: DEMO_ARCHIVE_SHA256,
-        compatibility: { pluginApiRange: `>=${request.version}` },
-      }),
-    );
-    mocks.listVersions.mockResolvedValue({
-      items: [{ version: "2026.3.23" }, { version: "2026.3.21" }],
-      nextCursor: null,
-    });
-    const result = await installDemo({ mode: "update", extensionsDir });
-    if (installed) {
-      expect(result.ok).toBe(true);
-      expect(downloadCall().version).toBe(installed);
-    } else {
-      expectInstallFailureFields(
-        result,
-        errors.INCOMPATIBLE_PLUGIN_API,
-        'Plugin "demo" requires plugin API >=2026.3.23, but this OpenClaw runtime exposes 2026.3.22. Upgrade OpenClaw or choose an explicit compatible plugin version.',
-      );
-      expectUnused(mocks.download);
-    }
-  },
-);
 
 it.each([
   ["beta API floor", "2026.5.27-beta.1", "2026.5.27", ">=2026.5.27", "2026.3.0"],
@@ -1186,7 +1120,7 @@ it.each<[(typeof errors)[keyof typeof errors], string, RejectedInstall]>([
     }
     const result = await installDemo({ spec });
     expectInstallFailureFields(result, code, error);
-    expectUnused(mocks.listVersions, mocks.download, mocks.installArchive, mocks.cleanup);
+    expectUnused(mocks.download, mocks.installArchive, mocks.cleanup);
   },
 );
 
