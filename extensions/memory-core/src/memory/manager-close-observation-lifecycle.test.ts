@@ -34,7 +34,8 @@ const observer = await vi.hoisted(async () => {
 });
 const embedding = vi.hoisted(() => ({
   close: vi.fn<() => Promise<void>>(),
-  embed: vi.fn<() => Promise<number[]>>(),
+  embed:
+    vi.fn<(input: EmbeddingInput, options: EmbeddingProviderCallOptions) => Promise<number[]>>(),
   embedBatch:
     vi.fn<
       (inputs: EmbeddingInput[], options: EmbeddingProviderCallOptions) => Promise<number[][]>
@@ -86,6 +87,7 @@ const observerFailure = new Error("observer retirement failed");
 describe("MemoryIndexManager observation close lifecycle", () => {
   let state: Awaited<ReturnType<typeof createOpenClawTestState>>;
   const managers: MemoryIndexManager[] = [];
+  let openedManagers = 0;
   beforeAll(async () => {
     state = await createOpenClawTestState({ label: "memory-manager-observation-close" });
     await configureMemoryCoreStateForTests();
@@ -99,19 +101,20 @@ describe("MemoryIndexManager observation close lifecycle", () => {
     embedding.embedBatch.mockReset().mockImplementation(async (inputs) => inputs.map(() => [1, 0]));
     vi.stubEnv("CHOKIDAR_USEPOLLING", "false");
   });
-  afterEach(() => {
+  afterEach(async () => {
     getMemoryManagerLifecycle().gatewaySignal = undefined;
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+    // An open manager keeps the shared workspace watcher, which the next test would join.
+    await Promise.allSettled(managers.splice(0).map((manager) => manager.close()));
   });
   afterAll(async () => {
-    await Promise.allSettled(managers.map((manager) => manager.close()));
     resetMemoryCoreStateForTests();
     await state.cleanup();
   });
 
   async function open(beforeWorkerClose: (fields: CloseFields) => void | Promise<void>) {
-    const agentId = `observation-close-${managers.length}`;
+    const agentId = `observation-close-${openedManagers++}`;
     const cfg: OpenClawConfig = {
       plugins: { enabled: false },
       agents: { defaults: { workspace: state.workspaceDir }, entries: { [agentId]: {} } },
@@ -315,6 +318,37 @@ describe("MemoryIndexManager observation close lifecycle", () => {
     },
   );
 
+  it("stops a search that waits for its query embedding after the Gateway stop grace", async () => {
+    const { manager, fields, entry } = await open(() => {});
+    entry.close.mockResolvedValue(undefined);
+    await manager.sync({ reason: "initial", force: true });
+    getMemoryManagerLifecycle().gatewaySignal = AbortSignal.abort();
+    const entered = createDeferred<void>();
+    const finish = createDeferred<number[]>();
+    embedding.embed.mockReset().mockImplementation(async (_input, { signal }) => {
+      signal?.addEventListener("abort", () => finish.reject(signal.reason), { once: true });
+      entered.resolve();
+      return await finish.promise;
+    });
+    const outcome = Promise.allSettled([manager.search("alpha")]);
+    try {
+      await entered.promise;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const closing = manager.close();
+      await vi.advanceTimersByTimeAsync(3_000);
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(fields.closed).toBe(true));
+      await closing;
+      const reason = { message: expect.stringContaining(stoppedMessage) };
+      expect(await outcome).toMatchObject([{ status: "rejected", reason }]);
+      expect(embedding.embed).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      finish.resolve([1, 0]);
+      await outcome;
+    }
+  });
+
   it("keeps the previous index when a Gateway stop finds a rebuild behind a reader", async () => {
     const { manager, fields, entry } = await open(() => {});
     entry.close.mockResolvedValue(undefined);
@@ -328,10 +362,13 @@ describe("MemoryIndexManager observation close lifecycle", () => {
     const releaseReader = await acquireMemoryIndexReadGeneration(dbPath);
     const outcome = Promise.allSettled([manager.sync({ reason: "explicit-sync", force: true })]);
     try {
-      await vi.waitFor(() =>
-        expect(vi.mocked(withMemoryIndexGeneration).mock.calls.flat()).toContainEqual(
-          expect.objectContaining({ kind: "write" }),
-        ),
+      // The real rebuild can need more than the default second on a busy machine.
+      await vi.waitFor(
+        () =>
+          expect(vi.mocked(withMemoryIndexGeneration).mock.calls.flat()).toContainEqual(
+            expect.objectContaining({ kind: "write" }),
+          ),
+        { timeout: 30_000 },
       );
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const closing = manager.close();

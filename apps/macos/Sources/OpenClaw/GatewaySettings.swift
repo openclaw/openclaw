@@ -230,12 +230,22 @@ struct GatewayProfileEditor: View {
     @State private var token = ""
     @State private var password = ""
     @State private var showSignIn = false
+    @FocusState private var signInField: GatewayEndpointStore.Credential?
     @State private var isSaving = false
     @State private var errorMessage: String?
     @State private var connectionTask: Task<Void, Never>?
     @State private var signInProgress = GatewayBrowserSignInProgress()
     private let isReconnecting: Bool
     private let personalProfileIDs: Set<String>
+
+    private static func entry(_ field: Binding<String>, clearing other: Binding<String>) -> Binding<String> {
+        Binding(
+            get: { field.wrappedValue },
+            set: { value in
+                field.wrappedValue = value
+                if !value.isEmpty { other.wrappedValue = "" }
+            })
+    }
 
     private var savesForLater: Bool {
         guard self.isReconnecting, self.token.nonEmpty != nil || self.password.nonEmpty != nil,
@@ -298,13 +308,15 @@ struct GatewayProfileEditor: View {
                 Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 12) {
                     GridRow {
                         Text("Token")
-                        SecureField("Optional", text: self.$token)
+                        SecureField("Optional", text: Self.entry(self.$token, clearing: self.$password))
                             .textFieldStyle(.roundedBorder)
+                            .focused(self.$signInField, equals: .token)
                     }
                     GridRow {
                         Text("Password")
-                        SecureField("Optional", text: self.$password)
+                        SecureField("Optional", text: Self.entry(self.$password, clearing: self.$token))
                             .textFieldStyle(.roundedBorder)
+                            .focused(self.$signInField, equals: .password)
                     }
                 }
                 .padding(.top, 8)
@@ -368,8 +380,9 @@ struct GatewayProfileEditor: View {
         } catch is CancellationError {
             return
         } catch {
-            if case MacGatewayProfileError.signInRequired = error {
+            if case let MacGatewayProfileError.signInRequired(field, _) = error {
                 self.showSignIn = true
+                self.signInField = field
             }
             self.errorMessage = error.localizedDescription
         }

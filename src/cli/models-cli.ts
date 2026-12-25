@@ -410,10 +410,13 @@ export function registerModelsCli(program: Command) {
     .description("Add or update a model alias")
     .argument("<alias>", "Alias name")
     .argument("<model>", "Model id or alias")
-    .action(async (alias: string, model: string, _opts: unknown, command: Command) => {
+    .option("--json", "Output JSON", false)
+    .action(async (alias: string, model: string, opts: { json?: boolean }, command: Command) => {
       await withGlobalModelsRuntime(command, "aliases add", async ({ defaultRuntime }) => {
         const { modelsAliasesAddCommand } = await import("../commands/models/aliases.js");
-        await modelsAliasesAddCommand(alias, model, defaultRuntime);
+        await modelsAliasesAddCommand(alias, model, defaultRuntime, {
+          json: hasJsonOutput(opts),
+        });
       });
     });
 
@@ -421,10 +424,11 @@ export function registerModelsCli(program: Command) {
     .command("remove")
     .description("Remove a model alias")
     .argument("<alias>", "Alias name")
-    .action(async (alias: string, _opts: unknown, command: Command) => {
+    .option("--json", "Output JSON", false)
+    .action(async (alias: string, opts: { json?: boolean }, command: Command) => {
       await withGlobalModelsRuntime(command, "aliases remove", async ({ defaultRuntime }) => {
         const { modelsAliasesRemoveCommand } = await import("../commands/models/aliases.js");
-        await modelsAliasesRemoveCommand(alias, defaultRuntime);
+        await modelsAliasesRemoveCommand(alias, defaultRuntime, { json: hasJsonOutput(opts) });
       });
     });
 
