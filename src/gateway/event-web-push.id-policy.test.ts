@@ -1,9 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { captureRuntimeConfigAsyncReader } from "../config/io.runtime.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { BoundWebPushSubscription } from "../infra/push-web.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { linkOpenClawIdUserProfile } from "../state/user-profile-openclaw-id.worker.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -18,6 +22,7 @@ import {
   setOpenClawIdTunnelPrincipalLookup,
   type OpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
+import { createGatewaySession } from "./session-create-service.js";
 
 const mocks = vi.hoisted(() => ({ subscriptions: vi.fn(), paired: vi.fn(), send: vi.fn() }));
 let authorityCompleted = createDeferred();
@@ -212,24 +217,32 @@ describe("Web Push ID canonical profile policy", () => {
 });
 
 it("sends an incognito question only to a browser currently approved as admin", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const cfg: OpenClawConfig = {};
-    setRuntimeConfigSnapshot(cfg);
+  setActivePluginRegistry(createEmptyPluginRegistry());
+  onTestFinished(() => {
+    resetPluginRuntimeStateForTest();
+    memorySessionActorOwners.reset();
+  });
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    await state.writeConfig(cfg);
+    await captureRuntimeConfigAsyncReader()();
     const admin = ensureProfileForEmail("push-admin@example.test");
     const member = ensureProfileForEmail("push-member@example.test");
-    const sessionKey = "agent:main:incognito-question";
-    await upsertSessionEntryCore(
-      { agentId: "main", sessionKey },
-      {
-        sessionId: "incognito-question",
-        updatedAt: 1,
-        incognito: true,
-        createdActor: { type: "human", source: "profile", id: admin.id },
-      },
-    );
+    const created = await createGatewaySession({
+      cfg,
+      incognito: true,
+      label: "Private conversation",
+      commandSource: "test",
+      operatorRoleActor: { kind: "system" },
+    });
+    if (!created.ok) {
+      throw new Error(created.error.message);
+    }
+    const sessionKey = created.key;
     const preferences = {
       enabled: true,
       label: "",
+      detailLevel: "identified" as const,
       sessionScope: "all" as const,
       categories: { agentQuestion: true },
     };
@@ -247,7 +260,15 @@ it("sends an incognito question only to a browser currently approved as admin", 
       pairedOperator("member-browser", memberScopes),
     ]);
 
-    createNotificationDelivery([createWebPushNotificationDestination(() => cfg)]).handleEvent(
+    createNotificationDelivery([
+      createWebPushNotificationDestination(
+        () => cfg,
+        undefined,
+        () => ({
+          readCapabilityEntry: () => ({ entry: created.entry }),
+        }),
+      ),
+    ]).handleEvent(
       "question.requested",
       { id: "incognito", agentId: "main", sessionKey, questions: [{ question: "Which one?" }] },
       { ordinaryQuestionNotice: true },
@@ -255,7 +276,10 @@ it("sends an incognito question only to a browser currently approved as admin", 
     await authorityCompleted.promise;
 
     expect(mocks.send).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ subscriptions: [adminBrowser] }),
+      expect.objectContaining({
+        subscriptions: [adminBrowser],
+        payload: expect.objectContaining({ title: "Private conversation" }),
+      }),
     );
   });
 });
