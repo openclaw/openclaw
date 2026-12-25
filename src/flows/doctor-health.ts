@@ -298,10 +298,10 @@ async function runDoctorHealthFlowWithResult(
               prepareDoctorDatabasePreflight(preflightOptions),
             );
       const standaloneMaintenance = maintenance && !repairMode.updateInProgress && !writeAuthority;
-      if (standaloneMaintenance && schemas.recoveryCaptureRetention) {
+      if (standaloneMaintenance) {
         const { ensureDoctorPostgresRetention } =
           await import("../infra/update-doctor-migration-context.js");
-        ensureDoctorPostgresRetention(schemas.recoveryCaptureRetention);
+        ensureDoctorPostgresRetention(schemas.recoveryCaptureRetention ?? {});
       }
       const { recordAgentDatabaseAdmissions } =
         await import("../state/agent-database-admission.js");

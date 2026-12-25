@@ -505,7 +505,7 @@ export async function pruneOrphanedPostgresCaptures(
     directoryPrefix: string;
     signal?: AbortSignal;
     assertCurrent: () => void | Promise<void>;
-    manualOnly?: RetirementDeferral;
+    manualOnly?: RetirementDeferral | "startup";
     selected?: ReadonlyMap<string, string>;
     dropped?: string[];
     retired?: string[];
@@ -585,6 +585,9 @@ export async function pruneOrphanedPostgresCaptures(
       }
       const automatic = Boolean(params.selected || pending) || capture.retiring === true;
       if (manualOnly && (existing || automatic)) {
+        if (manualOnly === "startup") {
+          continue;
+        }
         const matches = await matchesDeferredStore(
           client,
           schema,
@@ -613,6 +616,13 @@ export async function pruneOrphanedPostgresCaptures(
         if (existing && params.retained) {
           params.retained.set(directory, schema);
           continue;
+        }
+        if (
+          automatic &&
+          (await client.query<{ track_counts: string }>("SHOW track_counts")).rows[0]
+            ?.track_counts !== "on"
+        ) {
+          throw new Error("Enable PostgreSQL track_counts before retiring recovery captures");
         }
         const parent = path.dirname(directory);
         if (params.selected) {
@@ -684,7 +694,7 @@ export async function pruneOrphanedPostgresCaptures(
       params.warn(cleanupTarget, error);
     }
   }
-  if (deferred.size > 0) {
+  if (deferred.size > 0 && manualOnly !== "startup") {
     const error = new PostgresRetirementDeferredError(manualOnly);
     if (!params.warn) {
       throw error;

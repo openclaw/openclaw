@@ -53,6 +53,7 @@ import { runWithDoctorMigrationBackup } from "../update-doctor-migration-attribu
 import {
   type DoctorPostgresRetention,
   ensureDoctorPostgresRetention,
+  updateDoctorMigrationContext,
 } from "../update-doctor-migration-context.js";
 import { createUpdateDoctorDatabaseWriteCapture } from "../update-doctor-result.js";
 import {
@@ -68,7 +69,7 @@ import { resolveDatabaseEngineSelection } from "./config.js";
 import { withDatabaseEngineSelection } from "./context.js";
 import { workboardPortFixture, writePortAnchor } from "./port-backup.test-support.js";
 import { admitDatabasePortDescriptor } from "./port-descriptor.js";
-import { inspectDatabasePort, materializeDatabasePort } from "./port.worker.js";
+import * as portWorker from "./port.worker.js";
 import { withPostgresConnection } from "./postgres-store-metadata.js";
 
 const configured = getEnvironmentData("openclaw.test.workboard.connection");
@@ -137,7 +138,7 @@ async function withSeededWorkboard(
           INSERT INTO workboard_card_notifications (id, card_id, ordinal, kind, message, created_at, sequence)
           VALUES ('notification', 'card', 1, 'status', 'synthetic', 3, 9007199254740995);
         `);
-        await materializeDatabasePort({
+        await portWorker.materializeDatabasePort({
           source: { engine: "sqlite", db: source },
           destination: { engine: "postgres", db: client, namespace },
           descriptor,
@@ -193,7 +194,7 @@ it.skipIf(!connection)(
         expect(manifest.carrier).toBe("postgres-schema");
         assert(manifest.schema);
         namespaces.add(manifest.schema);
-        const { catalog: _catalog, ...live } = await inspectDatabasePort(
+        const { catalog: _catalog, ...live } = await portWorker.inspectDatabasePort(
           { engine: "postgres", db: client, namespace },
           descriptor,
           storeId,
@@ -215,7 +216,7 @@ it.skipIf(!connection)(
           expect(await titles(restored.namespace)).toEqual([{ title: "Captured" }]);
         }
         expect(await titles(namespace)).toEqual([{ title: "Migrated" }]);
-        const frozen = await inspectDatabasePort(
+        const frozen = await portWorker.inspectDatabasePort(
           { engine: "postgres", db: client, namespace: manifest.schema },
           descriptor,
           storeId,
@@ -693,11 +694,15 @@ async function captureDoctorServer(
   captureConnection = connection,
 ) {
   assert(captureConnection);
-  const result = await backupDoctorPostgresMigration(
-    seeded.anchorPath,
-    { connection: captureConnection, schemaPrefix: "openclaw", serverRecoveryCaptures: true },
-    maintenance,
-  );
+  const capture = () =>
+    backupDoctorPostgresMigration(
+      seeded.anchorPath,
+      { connection: captureConnection, schemaPrefix: "openclaw", serverRecoveryCaptures: true },
+      maintenance,
+    );
+  const result = updateDoctorMigrationContext.getStore()?.backup
+    ? await capture()
+    : await withDoctorRetention({}, capture);
   const directory = savedDirectory(result.changes);
   const manifest = await verifyMatchedPostgresBackup(directory, "exact");
   assert(manifest.schema);
@@ -1444,8 +1449,59 @@ it
   },
 );
 
-it.skipIf(!connection).each(["supervised", "environment"])(
-  "defers interrupted retirement during updates with two connections (%s)",
+it.skipIf(!connection)(
+  "preserves published and staged captures when track_counts is off",
+  (context) =>
+    withSeededWorkboard(async (seeded) => {
+      assert(connection);
+      if ((await seeded.client.query("SHOW is_superuser")).rows[0].is_superuser !== "on") {
+        context.skip("Disabling PostgreSQL track_counts requires a superuser");
+      }
+      const old = await captureDoctorServer(seeded);
+      await dateCapture(old.directory, "2000-01-01T00:00:00.000Z");
+      const interrupted = await captureDoctorServer(seeded);
+      const staged = expectedRetirementPath(interrupted.directory, interrupted.schema);
+      await fs.rename(interrupted.directory, staged);
+      const url = new URL(connection);
+      url.searchParams.set("options", "-c track_counts=off");
+      const run = (input: string) =>
+        withDoctorRetention({ maxAgeDays: 1 }, () => captureDoctorServer(seeded, undefined, input));
+      const saved = await run(url.toString());
+      expect(await present(old.directory)).toBe(true);
+      expect((await verifyMatchedPostgresBackup(old.directory, "exact")).schema).toBe(old.schema);
+      expect(await fs.readdir(staged).then((files) => files.toSorted())).toEqual([
+        "anchor.sqlite",
+        "manifest.json",
+      ]);
+      for (const copy of [old, interrupted]) {
+        expect(await schemaExists(seeded.client, copy.schema)).toBe(true);
+        expect(
+          (
+            await seeded.client.query(
+              "SELECT obj_description(to_regnamespace($1), 'pg_namespace')::json #>> '{openclawCapture,retiring}' AS retiring",
+              [copy.schema],
+            )
+          ).rows,
+        ).toEqual([{ retiring: null }]);
+      }
+      expect(saved.cleanupWarnings).toEqual(
+        expect.arrayContaining([expect.stringContaining("track_counts")]),
+      );
+      expect(saved.changes).toEqual([
+        expect.stringContaining("Saved pre-migration PostgreSQL backup"),
+      ]);
+      const retry = await run(connection);
+      expect(retry.cleanupWarnings).toEqual([]);
+      for (const copy of [old, interrupted]) {
+        expect(await schemaExists(seeded.client, copy.schema)).toBe(false);
+      }
+      expect(await present(staged)).toBe(false);
+      expect(await present(old.directory)).toBe(false);
+    }),
+);
+
+it.skipIf(!connection).each(["supervised", "environment", "startup"])(
+  "defers interrupted retirement outside standalone Doctor with two connections (%s)",
   (mode) =>
     withSeededWorkboard(async (seeded) => {
       const capture = () => captureDoctorServer(seeded);
@@ -1485,27 +1541,42 @@ it.skipIf(!connection).each(["supervised", "environment"])(
           ]);
           return first;
         });
-      await seeded.client.query(
-        `BEGIN; LOCK TABLE "${marked.schema}".openclaw_schema_meta IN ACCESS EXCLUSIVE MODE`,
-      );
+      if (mode !== "startup") {
+        await seeded.client.query(
+          `BEGIN; LOCK TABLE "${marked.schema}".openclaw_schema_meta IN ACCESS EXCLUSIVE MODE`,
+        );
+      }
       let saved: Awaited<ReturnType<typeof capture>>;
+      const inspect = vi.spyOn(portWorker, "inspectDatabasePort");
       try {
-        saved =
-          mode === "supervised"
-            ? await update.run(captureTwice)
-            : await withEnvAsync({ OPENCLAW_UPDATE_IN_PROGRESS: "1" }, captureTwice);
+        if (mode === "startup") {
+          saved = await captureTwice();
+        } else {
+          saved =
+            mode === "supervised"
+              ? await update.run(captureTwice)
+              : await withEnvAsync({ OPENCLAW_UPDATE_IN_PROGRESS: "1" }, captureTwice);
+        }
+        expect(inspect).not.toHaveBeenCalled();
       } finally {
-        await seeded.client.query("ROLLBACK");
+        inspect.mockRestore();
+        if (mode !== "startup") {
+          await seeded.client.query("ROLLBACK");
+        }
       }
       expect(await fs.readdir(staged).then((files) => files.toSorted())).toEqual([
         "anchor.sqlite",
         "manifest.json",
       ]);
-      expect(saved.cleanupWarnings).toEqual([expect.stringContaining(staged)]);
-      expect(saved.cleanupWarnings[0]).toContain(marked.directory);
-      expect(saved.cleanupWarnings[0]).not.toContain(unrelated);
-      expect(saved.cleanupWarnings[0]).toContain("update");
-      expect(saved.cleanupWarnings[0]).toContain("standalone Doctor");
+      if (mode === "startup") {
+        expect(saved.cleanupWarnings).toEqual([]);
+      } else {
+        expect(saved.cleanupWarnings).toEqual([expect.stringContaining(staged)]);
+        expect(saved.cleanupWarnings[0]).toContain(marked.directory);
+        expect(saved.cleanupWarnings[0]).not.toContain(unrelated);
+        expect(saved.cleanupWarnings[0]).toContain("update");
+        expect(saved.cleanupWarnings[0]).toContain("standalone Doctor");
+      }
       expect(saved.changes).toEqual([
         expect.stringContaining(manual.schema),
         expect.stringContaining("Saved pre-migration PostgreSQL backup"),
@@ -1514,7 +1585,7 @@ it.skipIf(!connection).each(["supervised", "environment"])(
       for (const copy of [interrupted, marked, saved]) {
         expect(await schemaExists(seeded.client, copy.schema)).toBe(true);
       }
-      const retried = await capture();
+      const retried = await withDoctorRetention({}, capture);
       expect(retried.cleanupWarnings).toEqual([]);
       expect(await present(staged)).toBe(false);
       for (const copy of [interrupted, marked]) {
@@ -2185,7 +2256,7 @@ it.skipIf(!connection)(
           source.exec(descriptor.sqlite);
           source.exec(`INSERT INTO schema_meta VALUES ('primary', 'agent', ${OPENCLAW_AGENT_SCHEMA_VERSION}, 'main', NULL, 1, 1);
             INSERT INTO session_key_contract (id, main_key, updated_at) VALUES (1, 'main', 0);`);
-          await materializeDatabasePort({
+          await portWorker.materializeDatabasePort({
             source: { engine: "sqlite", db: source },
             destination: { engine: "postgres", db: client, namespace },
             descriptor,

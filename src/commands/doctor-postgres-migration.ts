@@ -53,7 +53,7 @@ async function selectExpiredServerCaptures(params: {
   signal?.throwIfAborted();
   const folder = path.dirname(sourcePath);
   await syncPostgresCaptureParent(folder);
-  const { protectedCopies, limits } = retention;
+  const { protectedCopies, limits = {} } = retention;
   const first = protectedCopies.get(storeId);
   if (!first) {
     throw new Error("Missing original recovery capture.");
@@ -188,6 +188,7 @@ export async function backupDoctorPostgresMigration(
   const context = updateDoctorMigrationContext.getStore();
   const update = Boolean(context?.capture) || isUpdateDoctorLintPass(env);
   const retention = input.serverRecoveryCaptures ? ensureDoctorPostgresRetention() : undefined;
+  const limits = update ? undefined : context?.postgresRetention?.limits;
   const cleanupWarnings: string[] = [];
   const pruned: string[] = [];
   let deferred = false;
@@ -214,9 +215,7 @@ export async function backupDoctorPostgresMigration(
     );
   };
   const retained =
-    !update &&
-    retention &&
-    (retention.limits.maxEntries !== undefined || retention.limits.maxAgeDays !== undefined)
+    retention && limits && (limits.maxEntries !== undefined || limits.maxAgeDays !== undefined)
       ? new Map<string, string>()
       : undefined;
   const prune = async (selected?: ReadonlyMap<string, string>) => {
@@ -226,7 +225,7 @@ export async function backupDoctorPostgresMigration(
       directoryPrefix: prefix,
       signal,
       assertCurrent,
-      manualOnly: update ? "update" : undefined,
+      manualOnly: update ? "update" : limits ? undefined : "startup",
       dropped: pruned,
       retired,
       retained: selected ? undefined : retained,

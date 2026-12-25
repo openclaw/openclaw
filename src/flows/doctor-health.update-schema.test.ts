@@ -92,21 +92,25 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
 });
 
-it.each([false, true])(
-  "limits server capture history only in standalone Doctor (update: %s)",
-  async (update) => {
+it.each([
+  { update: false, limits: { maxEntries: 2 } },
+  { update: false, limits: undefined },
+  { update: true, limits: { maxEntries: 2 } },
+])(
+  "admits server capture cleanup only in standalone Doctor (update: $update, limits: $limits)",
+  async ({ update, limits }) => {
     vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", update ? "1" : "0");
     await withDoctorState(async (state) => {
       await state.writeConfig({
         plugins: { enabled: false },
         database: {
-          postgres: { recoveryCaptures: "server", recoveryCaptureRetention: { maxEntries: 2 } },
+          postgres: { recoveryCaptures: "server", recoveryCaptureRetention: limits },
         },
       });
       mocks.runContributions.mockImplementation(async () => {
         expect(getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance).toBe(true);
-        expect(updateDoctorMigrationContext.getStore()?.postgresRetention?.limits.maxEntries).toBe(
-          update ? undefined : 2,
+        expect(updateDoctorMigrationContext.getStore()?.postgresRetention?.limits).toEqual(
+          update ? undefined : (limits ?? {}),
         );
       });
       await runDoctorHealthFlow(createDoctorRuntime(), repairOptions);
