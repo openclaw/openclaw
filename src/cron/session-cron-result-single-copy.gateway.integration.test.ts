@@ -2,15 +2,21 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { text as readText } from "node:stream/consumers";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { anthropicTextTurn } from "../../test/anthropic-text-turn.test-support.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import { testing as cliBackends } from "../agents/cli-backends.test-support.js";
+import { claudeStreamEvent, claudeTextDelta } from "../agents/cli-output.test-helpers.js";
 import { modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resetGatewayTestState } from "../gateway/gateway.test-support.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "../gateway/test-helpers.e2e.js";
 import { createAuthorityGatewayTestEnv } from "../gateway/test-helpers.env.js";
-import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import type { CliBackendExecuteV2 } from "../plugins/cli-backend.types.js";
+import {
+  createOpenClawTestState,
+  withOpenClawTestState,
+} from "../test-utils/openclaw-test-state.js";
 import type { CronRunLogEntry } from "./run-log-types.js";
 import type { CronJob, CronJobCreate } from "./types.js";
 
@@ -281,4 +287,186 @@ describe.each<Api>(["openai-responses", "anthropic-messages"])("%s", (api) => {
       },
     ]);
   }, 60_000);
+});
+
+describe("claude-cli live scheduled completion handoff", () => {
+  afterEach(() => {
+    cliBackends.resetDepsForTest();
+    return resetGatewayTestState();
+  });
+
+  it("keeps the streamed reply visible through final until cron-current-completion takes over", async () => {
+    await withOpenClawTestState(
+      {
+        label: "cron-cli-handoff",
+        env: { ...createAuthorityGatewayTestEnv(), OPENCLAW_SKIP_CRON: undefined },
+      },
+      async (state) => {
+        const sessionKey = `agent:main:cron-cli-${randomUUID()}`;
+        const model = "anthropic/claude-sonnet-4-6";
+        const token = "synthetic-cron-cli-handoff-token";
+        const events: Array<{ event: string; payload: Record<string, unknown> }> = [];
+        const gateway = await startGatewayWithClient({
+          token,
+          scopes: ["operator.admin"],
+          configPath: state.configPath,
+          onEvent: ({ event, payload }) => {
+            if (
+              (event === "chat" || event === "session.message") &&
+              payload &&
+              typeof payload === "object"
+            ) {
+              events.push({ event, payload: payload as Record<string, unknown> });
+            }
+          },
+          cfg: {
+            gateway: { mode: "local", auth: { mode: "token", token }, reload: { mode: "off" } },
+            diagnostics: { enabled: false },
+            agents: {
+              entries: { main: {} },
+              defaults: {
+                workspace: state.workspaceDir,
+                skipBootstrap: true,
+                model,
+                models: { [model]: { agentRuntime: { id: "claude-cli" } } },
+              },
+            },
+            plugins: { enabled: false, slots: { memory: "none" } },
+            cron: { enabled: false },
+            update: { checkOnStart: false },
+          },
+        });
+        try {
+          await gateway.server.startupSettled;
+          let turn = 0;
+          const execute: CliBackendExecuteV2 = async function* () {
+            turn += 1;
+            const text = turn === 1 ? "Hello." : REPLY;
+            yield claudeStreamEvent({
+              type: "message_start",
+              message: { id: `msg-${turn}`, usage: { input_tokens: 10, output_tokens: 1 } },
+            });
+            yield claudeTextDelta(text);
+            yield {
+              type: "assistant",
+              message: {
+                id: `msg-${turn}`,
+                role: "assistant",
+                content: [{ type: "text", text }],
+                usage: { input_tokens: 10, output_tokens: 5 },
+              },
+            };
+            yield {
+              type: "result",
+              subtype: "success",
+              result: text,
+              usage: { input_tokens: 10, output_tokens: 5 },
+            };
+          };
+          cliBackends.setDepsForTest({
+            resolvePluginSetupCliBackend: () => undefined,
+            resolveRuntimeCliBackends: () => [
+              {
+                id: "claude-cli",
+                modelProvider: "anthropic",
+                pluginId: "anthropic",
+                config: {
+                  command: process.execPath,
+                  output: "jsonl",
+                  jsonlDialect: "claude-stream-json",
+                },
+                prepareExecution: () => ({ executeV2: execute, toolAvailabilityEnforced: true }),
+                toolAvailabilityEnforcement: "prepare-execution",
+              },
+            ],
+          });
+
+          const started = await gateway.client.request<{ runId: string }>("chat.send", {
+            sessionKey,
+            message: "Hello.",
+            idempotencyKey: randomUUID(),
+            deliver: false,
+          });
+          await expect(
+            gateway.client.request("agent.wait", { runId: started.runId, timeoutMs: 30_000 }),
+          ).resolves.toMatchObject({ status: "ok" });
+          await gateway.client.request("sessions.messages.subscribe", { key: sessionKey });
+
+          const beforeCron = events.length;
+          const created = await gateway.client.request<CronJob>("cron.add", {
+            name: `cli-handoff-${randomUUID()}`,
+            agentId: "main",
+            enabled: false,
+            schedule: { kind: "every", everyMs: 3_600_000 },
+            wakeMode: "now",
+            sessionTarget: `session:${sessionKey}`,
+            payload: { kind: "agentTurn", message: "SCHEDULED_TICK. Reply with the marker." },
+            delivery: { mode: "none" },
+          });
+          await gateway.client.request("cron.run", { id: created.id, mode: "force" });
+          await expect
+            .poll(
+              async () =>
+                (
+                  await gateway.client.request<{ entries: CronRunLogEntry[] }>("cron.runs", {
+                    id: created.id,
+                    limit: 1,
+                  })
+                ).entries[0]?.status,
+              { timeout: 30_000 },
+            )
+            .toBe("ok");
+
+          const cronEvents = events
+            .slice(beforeCron)
+            .filter(({ payload }) => payload.sessionKey === sessionKey);
+          expect(
+            cronEvents.filter(
+              ({ event, payload }) =>
+                event === "chat" &&
+                payload.state === "delta" &&
+                payload.replace === true &&
+                payload.deltaText === "",
+            ),
+          ).toEqual([]);
+
+          const finalEvent = cronEvents.findLast(
+            ({ event, payload }) => event === "chat" && payload.state === "final",
+          );
+          const finalRunId =
+            typeof finalEvent?.payload.runId === "string" ? finalEvent.payload.runId : "";
+          expect(finalRunId).not.toBe("");
+          const finalMessage = finalEvent?.payload.message as Record<string, unknown> | undefined;
+          expect(finalMessage).toMatchObject({
+            __openclaw: {
+              runId: finalRunId,
+              idempotencyKey: `cron-current-completion:${finalRunId}`,
+            },
+          });
+          const visibleContent =
+            (finalMessage?.openclawDisplayContent as unknown[] | undefined) ??
+            (finalMessage?.content as unknown[] | undefined);
+          expect(JSON.stringify(visibleContent)).toContain(REPLY);
+
+          const history = await gateway.client.request<{ messages: Record<string, unknown>[] }>(
+            "chat.history",
+            { sessionKey, limit: 100 },
+          );
+          const shown = history.messages.filter(
+            (message) =>
+              message.role === "assistant" &&
+              message.display !== false &&
+              JSON.stringify(message.content).includes(REPLY),
+          );
+          expect(shown).toHaveLength(1);
+          expect(shown[0]).toMatchObject({
+            __openclaw: { idempotencyKey: `cron-current-completion:${finalRunId}` },
+          });
+        } finally {
+          await disconnectGatewayClient(gateway.client);
+          await gateway.server.close({ reason: "cron cli handoff proof complete" });
+        }
+      },
+    );
+  }, 120_000);
 });

@@ -1,11 +1,16 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { getTranscriptMessageRole } from "../agents/embedded-agent-runner/message-visibility.js";
+import {
+  getTranscriptMessageRole,
+  isIntermediateAssistantTranscriptMessage,
+} from "../agents/embedded-agent-runner/message-visibility.js";
+import { isToolCallContentType } from "../chat/tool-content.js";
 import {
   emitAgentEventForOwner,
   emitAgentEventForRunContext,
   readAgentAssistantSource,
   type AgentEventRuntimePayload,
 } from "../infra/agent-events.js";
+import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { logError } from "../logger.js";
@@ -22,6 +27,34 @@ type PendingPublication = {
   delta?: () => void;
   terminal?: () => void;
 };
+
+function isHiddenScheduledFinalAssistantMessage(message: unknown, runId: string): boolean {
+  const record = asNullableRecord(message);
+  if (
+    !record ||
+    record.role !== "assistant" ||
+    record.display !== false ||
+    readAutomationDisplayState(runId) !== "checking"
+  ) {
+    return false;
+  }
+  if (
+    record.stopReason === "error" ||
+    record.stopReason === "aborted" ||
+    record.stopReason === "toolUse" ||
+    record.endTurn === false ||
+    isIntermediateAssistantTranscriptMessage(record)
+  ) {
+    return false;
+  }
+  return !(
+    Array.isArray(record.content) &&
+    record.content.some((block) => {
+      const type = asNullableRecord(block)?.type;
+      return isToolCallContentType(type) || type === "functionCall";
+    })
+  );
+}
 
 export function createChatTranscriptPublication(params: {
   chatRunState: ChatRunState;
@@ -122,6 +155,9 @@ export function createChatTranscriptPublication(params: {
     retireTranscript: (event: InternalSessionTranscriptUpdate, publication?: Promise<boolean>) => {
       const sourceRunId = readSessionTranscriptRunId(event.message);
       if (!sourceRunId || getTranscriptMessageRole(event.message) !== "assistant") {
+        return;
+      }
+      if (isHiddenScheduledFinalAssistantMessage(event.message, sourceRunId)) {
         return;
       }
       const link = chatRunState.registry.peek(sourceRunId);

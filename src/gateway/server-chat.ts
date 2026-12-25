@@ -18,6 +18,7 @@ import { normalizeAgentPlanSteps } from "../channels/streaming.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { AgentEventPayload, AgentEventRuntimePayload } from "../infra/agent-events.js";
+import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
 import { getAgentRunContext, getAgentRunContextOwnerStatus } from "../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { boundedJsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
@@ -480,17 +481,36 @@ export function createAgentEventHandler({
             terminalState === "done" &&
             canvasBlocks.length > 0 &&
             !(run?.rawBuffer ?? run?.buffer ?? "").trim();
+          const automationDisplayState = readAutomationDisplayState(evt.runId);
+          const isScheduledAutomation = automationDisplayState !== "ordinary";
+          const shouldSuppressSilent = terminalReply?.disposition === "silent";
+          const suppressScheduledFinal =
+            isScheduledAutomation &&
+            terminalState === "done" &&
+            (automationDisplayState === "quiet" ||
+              yieldedWaiting ||
+              evt.data.yielded === true ||
+              shouldSuppressSilent);
           const timestamp = Date.now();
           const spawnedBy = resolveChatSessionSpawnedBy(
             terminalSessionKey,
             getSessionRowProjection,
           );
-          broadcastBufferedChatDelta(terminalDelivery);
+          if (!suppressScheduledFinal) {
+            broadcastBufferedChatDelta(terminalDelivery);
+          }
           const publishTerminal = (targetConnIds?: ReadonlySet<string>) => {
             const terminalBuffer = readBuffer();
             const text = terminalBuffer.text;
-            const shouldSuppressSilent = terminalReply?.disposition === "silent";
             const hasDisplayContent = Boolean(text || terminalBuffer.displayText);
+            const unretiredScheduledFinal =
+              isScheduledAutomation &&
+              terminalState === "done" &&
+              !suppressScheduledFinal &&
+              terminalBuffer.displayText !== "";
+            const terminalIdempotencyKey = unretiredScheduledFinal
+              ? `cron-current-completion:${evt.runId}`
+              : terminalAssistantTranscriptIdempotencyKey;
             const terminalPayload = {
               runId: terminalRunId,
               sessionKey: terminalSessionKey,
@@ -498,15 +518,24 @@ export function createAgentEventHandler({
               ...(spawnedBy && { spawnedBy }),
               seq: terminalDelivery.seq,
             };
-            const message =
-              (hasDisplayContent && !shouldSuppressSilent) || canvasOnly
+            const message = suppressScheduledFinal
+              ? hasDisplayContent || canvasOnly
+                ? projectChatTerminalMessage({
+                    runId: terminalRunId,
+                    text: shouldSuppressSilent ? "" : text,
+                    displayText: "",
+                    timestamp,
+                    canvasBlocks: [],
+                  })
+                : undefined
+              : (hasDisplayContent && !shouldSuppressSilent) || canvasOnly
                 ? projectChatTerminalMessage({
                     runId: terminalRunId,
                     text,
                     displayText: terminalBuffer.displayText,
                     timestamp,
                     canvasBlocks,
-                    idempotencyKey: terminalAssistantTranscriptIdempotencyKey,
+                    idempotencyKey: terminalIdempotencyKey,
                   })
                 : undefined;
             if (terminalState !== "error") {
