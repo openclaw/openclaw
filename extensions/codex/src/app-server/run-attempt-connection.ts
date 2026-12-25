@@ -39,7 +39,7 @@ import {
   resolveOpenClawExecPolicyForCodexAppServer,
   type CodexAppServerRuntimeOptions,
 } from "./config.js";
-import { isCodexAppServerProxyLaunch } from "./launch-args.js";
+import { ownsCodexAppServerProcess } from "./launch-args.js";
 import { resolveCodexNativeHookRelayEvents } from "./native-hook-relay.js";
 import { createCodexWorkerClientFactory } from "./node-app-server-transport.js";
 import { isCodexAppServerProfilerEnabled } from "./profiler-flag.js";
@@ -180,8 +180,7 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
   const ownsLocalExecution = (appServer: CodexAppServerRuntimeOptions) =>
     !sandbox?.enabled &&
     !remoteExec &&
-    appServer.start.transport === "stdio" &&
-    !isCodexAppServerProxyLaunch(appServer.start.args) &&
+    ownsCodexAppServerProcess(appServer.start) &&
     !appServer.remoteWorkspaceRoot;
   let scratchEnv: Record<string, string> | undefined;
   let shellEnvironment = baseShellEnvironment;

@@ -611,7 +611,10 @@ export async function createPairedNodeWorkerHost(
     return {
       io,
       signal: controller.signal,
-      drain: framed.drain,
+      drain: async () => {
+        await framed.drain();
+        await progress.flush();
+      },
       close: async () => {
         framed.close();
         progress.stop();

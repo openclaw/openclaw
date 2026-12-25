@@ -177,6 +177,7 @@ describe("test-projects args", () => {
   it.each([
     ["src/gateway/setup-inference.first-signin.integration.test.ts", "runtime"],
     ["test/plugins/deep-research-recovery.gateway.test.ts", undefined],
+    ["test/plugins/reef-shutdown.gateway.test.ts", undefined],
     ["src/gateway/control-ui-session-pr-prepared-read.retention.test.ts", undefined],
   ] as const)(
     "runs %s in an isolated Gateway fork and preserves its runtime prerequisite",

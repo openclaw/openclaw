@@ -5,6 +5,7 @@ import {
   defaultControlUiFeatureMethods,
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
+import { readMiddleTruncation } from "../test-helpers/middle-truncation.ts";
 import { configSnapshot } from "./config-composer-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -37,21 +38,14 @@ suite.define(() => {
         for (const [index, summary] of summaries.entries()) {
           await summary.waitFor();
           const label = summary.locator(".mcp-server-row__name > [title]");
-          expect(await label.getAttribute("title")).toBe(names[index]);
-          expect(
-            await label.evaluate((element) => {
-              const [head, tail] = element.children;
-              const start = head!.getBoundingClientRect();
-              const end = tail!.getBoundingClientRect();
-              return {
-                clipped: head!.scrollWidth > Math.ceil(start.width),
-                oneLine: start.top === end.top && start.height === end.height,
-                end:
-                  end.right <= element.parentElement!.getBoundingClientRect().right &&
-                  tail!.textContent,
-              };
-            }),
-          ).toEqual({ clipped: true, oneLine: true, end: ["e_base_north", "e_base_south"][index] });
+          expect(await label.evaluate(readMiddleTruncation)).toEqual({
+            text: names[index],
+            title: names[index],
+            clipped: true,
+            oneLine: true,
+            ending: ["…e_base_north", "…e_base_south"][index],
+            endingFits: true,
+          });
           const toggle = card.getByRole("switch", { name: names[index], exact: true });
           await expect.poll(() => toggle.isEnabled()).toBe(true);
         }

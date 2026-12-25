@@ -40,6 +40,7 @@ import {
   normalizeAgentId,
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
+import { resolveSkillEnvFromSnapshot, type SkillEnv } from "../../skills/runtime/env-overrides.js";
 import { resolveUserPath } from "../../utils.js";
 import { readRunOperatorAuthority } from "../admitted-run-context.js";
 import { hasAgentRosterProperty, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
@@ -140,6 +141,7 @@ import { resolveBundledCliBackendAuthPolicy } from "./cli-backend-auth-policy.js
 import { getCliLiveSessionGeneration } from "./cli-live-session-registry.js";
 import { resolveCliSessionId } from "./cli-run-recovery.js";
 import { prepareCliContextEngine } from "./context-engine-turn.js";
+import { resolveCliChildEnv } from "./execution-env.js";
 import {
   resolveCliExecutionTarget,
   retainCliPluginExecutionConsumer,
@@ -1047,6 +1049,7 @@ async function prepareCliRunContextWithinReadFence(
     const bindMcpClientGrantAdmission = (
       admittedRunContext: NonNullable<RunCliAgentParams["admittedRunContext"]>,
       skillsSnapshot: RunCliAgentParams["skillsSnapshot"],
+      skillEnv: SkillEnv | undefined,
     ) => {
       if (
         !bindMcpLoopbackClientGrantAdmission({
@@ -1056,6 +1059,7 @@ async function prepareCliRunContextWithinReadFence(
           ...(skillsSnapshot?.resolvedSkills?.length || skillsSnapshot?.discoverySkills?.length
             ? { skillsSnapshot }
             : {}),
+          skillEnv,
         })
       ) {
         throw new Error("CLI MCP client grant is no longer valid for this admitted run");
@@ -1343,6 +1347,14 @@ async function prepareCliRunContextWithinReadFence(
           ? processPerTurnBackend
           : preparedBackend.backend,
       ...(preparedExecution?.clearEnv ? { resetEnv: preparedExecution.clearEnv } : {}),
+      ...(params.skillsSnapshot && !params.controlOperation
+        ? {
+            skillEnv: resolveSkillEnvFromSnapshot({
+              snapshot: params.skillsSnapshot,
+              config: runConfig,
+            }),
+          }
+        : {}),
       backendPreparedEnv: preparedExecution?.env,
       claimLiveSessionResources: nativeSkills.claim,
       secretInput: preparedExecution?.secretInput,
@@ -1433,7 +1445,11 @@ async function prepareCliRunContextWithinReadFence(
     const candidateId = resolveCliSessionId(reusableCliSession)?.trim();
     let managedClaudeLiveSessionGeneration: string | undefined;
     if (candidateId && localClaude && !isControlOperation) {
-      const transcript = { sessionId: candidateId, workspaceDir: cwd };
+      const transcript = {
+        sessionId: candidateId,
+        workspaceDir: cwd,
+        env: resolveCliChildEnv(preparedBackendFinal).env,
+      };
       if (await claudeCliSessionTranscriptHasContent(transcript)) {
         if (
           await claudeCliSessionTranscriptHasOrphanedToolUse({
@@ -1796,6 +1812,7 @@ async function prepareCliRunContextWithinReadFence(
     grant?.bindMcpClientGrantAdmission(
       preparedParams.admittedRunContext,
       preparedSkills.skillsSnapshot,
+      preparedBackendFinal.skillEnv,
     );
     if (!isControlOperation) {
       recordAdmittedModelRoutingDecision({
@@ -1858,6 +1875,7 @@ async function prepareCliRunContextWithinReadFence(
                 replacement.bindMcpClientGrantAdmission(
                   preparedParams.admittedRunContext,
                   preparedSkills.skillsSnapshot,
+                  preparedBackendFinal.skillEnv,
                 );
                 const capture = replacement.mcpClientGrantCapture;
                 const overlay = await preparedBackend.renderRecoveryOverlay(capture.transportToken);

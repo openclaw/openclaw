@@ -1,3 +1,4 @@
+import { restorePausedSearchReplay } from "@openclaw/ai/internal/anthropic";
 import {
   normalizeOpenAIReasoningEffort,
   resolveOpenAIModelReasoningEfforts,
@@ -25,6 +26,7 @@ import {
   type PlainTextToolCallMessageNormalization,
   type PlainTextToolCallProtectedRangeResolver,
 } from "../../packages/tool-call-repair/src/index.js";
+import { supportsModelTools } from "../agents/model-tool-support.js";
 import type { StreamFn } from "../agents/runtime/index.js";
 import type { ThinkLevel } from "../auto-reply/thinking.js";
 import {
@@ -277,11 +279,46 @@ export function createPayloadPatchStreamWrapper(
   };
 }
 
+type HostedSearchPredicate = NonNullable<
+  NonNullable<Parameters<typeof createPayloadPatchStreamWrapper>[2]>["shouldPatch"]
+>;
+
+export function createAnthropicHostedWebSearchWrapper(
+  baseStreamFn: StreamFn | undefined,
+  admitted: boolean | undefined,
+  shouldPatch: HostedSearchPredicate,
+): StreamFn {
+  const underlying = baseStreamFn ?? streamSimple;
+  if (admitted !== true) {
+    return underlying;
+  }
+  const hostedType = "web_search_20250305";
+  return (
+    model,
+    context,
+    options?: Parameters<StreamFn>[2] &
+      Pick<OpenAIResponsesOptions, "openclawCodeModeAllowedHostedToolTypes">,
+  ) => {
+    if (!supportsModelTools(model) || !shouldPatch({ model, context, options })) {
+      return underlying(model, context, options);
+    }
+    return streamWithPayloadPatch(underlying, model, context, options, (payload) => {
+      options?.openclawCodeModeAllowedHostedToolTypes?.add(hostedType);
+      const tools: unknown[] = Array.isArray(payload.tools) ? payload.tools : [];
+      const search = tools
+        .map(asOptionalObjectRecord)
+        .find((tool) => tool?.name === "web_search" && tool.type === hostedType);
+      payload.tools = [
+        ...tools.filter((tool) => asOptionalObjectRecord(tool)?.name !== "web_search"),
+        search ?? { type: hostedType, name: "web_search" },
+      ];
+    });
+  };
+}
+
 export function createOpenAIHostedWebSearchWrapper(
   baseStreamFn: StreamFn | undefined,
-  shouldPatch: NonNullable<
-    NonNullable<Parameters<typeof createPayloadPatchStreamWrapper>[2]>["shouldPatch"]
-  >,
+  shouldPatch: HostedSearchPredicate,
 ): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
   return (
@@ -402,7 +439,10 @@ export function createAnthropicThinkingPrefillPayloadWrapper(
 ): StreamFn {
   return createPayloadPatchStreamWrapper(
     baseStreamFn,
-    ({ payload }) => {
+    ({ payload, model, context, options }) => {
+      if (restorePausedSearchReplay(context.messages?.at(-1), model, options)) {
+        return;
+      }
       const stripped = stripTrailingAnthropicAssistantPrefillWhenThinking(payload);
       if (stripped > 0) {
         onStripped?.(stripped);
