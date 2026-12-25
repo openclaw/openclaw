@@ -3,7 +3,7 @@ import { Resolver, lookup as systemLookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { fetchWithSsrFGuard, withTrustedEnvProxyGuardedFetchMode } from "./fetch-guard.js";
 import { shouldUseEnvHttpProxyForUrl } from "./proxy-env.js";
-import { isBlockedHostnameOrIp, isPrivateIpAddress } from "./ssrf.js";
+import { isBlockedHostnameOrIp, isPrivateIpAddress, type SsrFPolicy } from "./ssrf.js";
 
 const ANSWER_TIMEOUT_MS = 3_000;
 const VPN_ADDRESSES = { allowRfc2544BenchmarkRange: true, allowIpv6UniqueLocalRange: true };
@@ -51,6 +51,7 @@ async function answers(
   url: string,
   lookupFn: typeof lookupModelHost,
   signal: AbortSignal,
+  policy: SsrFPolicy = VPN_ADDRESSES,
 ): Promise<void> {
   let answered = false;
   const request = {
@@ -59,7 +60,7 @@ async function answers(
     signal,
     timeoutMs: ANSWER_TIMEOUT_MS,
     maxRedirects: 0,
-    policy: VPN_ADDRESSES,
+    policy,
     lookupFn,
     onResponse: () => {
       answered = true;
@@ -104,9 +105,10 @@ export async function isNetworkOffline(
   const settled = new AbortController();
   const attempt = signal ? AbortSignal.any([signal, settled.signal]) : settled.signal;
   const offline = await Promise.any([
-    ...Array.from(new Set([baseUrl, ...otherProviders]), (provider) =>
-      answers(new URL(provider).origin, lookupModelHost, attempt),
-    ),
+    answers(url.origin, lookupModelHost, attempt),
+    ...Array.from(otherProviders, (provider) => new URL(provider).origin)
+      .filter((origin) => origin !== url.origin)
+      .map((origin) => answers(origin, lookupModelHost, attempt, VPN_PLACEHOLDERS)),
     ...INDEPENDENT_SITES.map((site) => answers(site, lookupWithoutWorkerThread, attempt)),
   ]).then(
     () => false,

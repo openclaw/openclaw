@@ -108,6 +108,8 @@ it("is online when another provider of the same reply answers", async () => {
   const url = `https://${MODEL}/v1`;
   await expect(isNetworkOffline(url)).resolves.toBe(true);
   await expect(isNetworkOffline(url, undefined, [`https://${other}/v1`])).resolves.toBe(false);
+  network.hostsFile[other] = "fd12:3456::5";
+  await expect(isNetworkOffline(url, undefined, [`https://${other}/v1`])).resolves.toBe(true);
 });
 
 it("asks only for headers and sends nothing about the model request", async () => {

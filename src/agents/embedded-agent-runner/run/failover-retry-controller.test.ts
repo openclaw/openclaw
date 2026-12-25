@@ -836,6 +836,8 @@ it.each([true, false])(
 it.each(["offline", "online", "stopped"])(
   "puts the account on cooldown only once the network is known to work: %s",
   async (outcome) => {
+    const advance = clock();
+    const observedAt = Date.now();
     const stop = new AbortController();
     const check = Promise.withResolvers<boolean>();
     mocks.isNetworkOffline.mockReturnValue(check.promise);
@@ -844,8 +846,6 @@ it.each(["offline", "online", "stopped"])(
       fallbackConfigured: true,
       runParams: { timeoutMs: 2, abortSignal: stop.signal },
     });
-    const advance = clock();
-    const observedAt = Date.now();
     controller.observeAttempt({});
     await checkRetry({ reason: "timeout", failoverEligible: true }, false);
     await controller.maybeMarkAuthProfileFailure({ profileId: "demo:p1", reason: "timeout" });
