@@ -2920,6 +2920,27 @@ export const interactionScenarios: readonly InteractionScenario[] = [
     },
   },
   {
+    id: "chat-draft-growth",
+    route: controlUiSessionPath(sessionKeys[0]),
+    explicitOnly: true,
+    expected: "Eight new lines grow the composer draft one line at a time.",
+    prepare: async (page) => {
+      await prepareChat(page);
+      await page.locator(`${activePane} .agent-chat__composer-combobox textarea`).fill("Draft");
+      await frames(page);
+    },
+    run: async (page) => {
+      const input = page.locator(`${activePane} .agent-chat__composer-combobox textarea`);
+      for (let line = 0; line < 8; line += 1) {
+        await input.press("Shift+Enter");
+        await frames(page);
+      }
+      if ((await input.inputValue()) !== `Draft${"\n".repeat(8)}`) {
+        throw new Error("Growing the draft lost a new line");
+      }
+    },
+  },
+  {
     id: "session-switch",
     route: controlUiSessionPath(sessionKeys[0]),
     expected: "Both retained 400-message transcripts become visible in turn.",

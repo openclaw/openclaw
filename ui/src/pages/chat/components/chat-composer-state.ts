@@ -3,10 +3,7 @@ import type { ChatGoalDraftMode, HumanMention } from "../../../lib/chat/chat-typ
 import type { ComposerTasks } from "../../../lib/chat/composer-tasks.runtime.ts";
 import { loadComposerTasksRuntime } from "../../../lib/chat/composer-tasks.ts";
 import { withoutMemberInvitations } from "../../../lib/chat/human-mentions.ts";
-import {
-  adjustTextareaHeight,
-  disconnectComposerPopoverAnchorObserver,
-} from "./chat-composer-dom.ts";
+import { adjustTextareaHeight } from "./chat-composer-dom.ts";
 import { createComposerEmojiMenu } from "./chat-composer-emoji-state.ts";
 import { createHumanMentionMenu } from "./chat-composer-mention-menu-state.ts";
 import { createSkillMenu } from "./chat-composer-skill-menu-state.ts";
@@ -173,9 +170,6 @@ function disposeChatComposerState(state: ChatComposerState) {
   state.composerDraftScope = null;
   state.dictation?.dispose();
   state.microphonePicker?.dispose();
-  if (state.composerInput) {
-    disconnectComposerPopoverAnchorObserver(state.composerInput);
-  }
 }
 
 export function resetChatComposerState(paneId?: string) {
