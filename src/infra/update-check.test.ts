@@ -187,6 +187,26 @@ it("checks package status through the registry npm is configured to use", async 
   expect(registry?.error).toBeUndefined();
 });
 
+it("asks a failing registry only once for package status", async () => {
+  let requests = 0;
+  await using mirror = http.createServer((_req, res) => {
+    requests += 1;
+    res.statusCode = 503;
+    res.end();
+  });
+  await new Promise<void>((resolve) => {
+    mirror.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = mirror.address() as AddressInfo;
+  vi.stubEnv("npm_config_registry", `http://127.0.0.1:${port}/`);
+
+  const { registry } = await checkUpdateStatus({ root: null, includeRegistry: true });
+
+  expect(registry?.latestVersion).toBeNull();
+  expect(registry?.error).toContain("npm view failed");
+  expect(requests).toBe(1);
+});
+
 it("stops the npm lookup when the caller cancels", async () => {
   const requested = Promise.withResolvers<void>();
   await using mirror = http.createServer(() => requested.resolve());

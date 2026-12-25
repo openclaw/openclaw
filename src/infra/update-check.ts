@@ -639,6 +639,7 @@ export async function checkUpdateStatus(params: {
       channel: channel ?? "stable",
       timeoutMs,
       signal: params.signal,
+      env: { npm_config_fetch_retries: "0" },
       runCommand: isGit ? undefined : createNpmMetadataCommandRunner(),
     });
     return {
