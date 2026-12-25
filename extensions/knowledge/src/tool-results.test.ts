@@ -848,7 +848,7 @@ it.each(["decision", "event"] as const)(
   },
 );
 
-it("keeps a promise linked through rescheduling and delivery", async () => {
+it("keeps a promise linked through owner merging, rescheduling and delivery", async () => {
   const s = await seeded();
   const fields = {
     entities: [s.project.id, s.person.id],
@@ -864,6 +864,13 @@ it("keeps a promise linked through rescheduling and delivery", async () => {
     due_at: "2027-05-15",
     owner,
   });
+  const mergedOwner = await s.page("Alex Rivera primary", "person");
+  await s.write("knowledge_merge", {
+    reason: "Both pages describe Alex",
+    survivor: fence(mergedOwner),
+    absorbed: fence(s.person),
+  });
+  const currentFields = { ...fields, entities: [s.project.id, mergedOwner.id] };
   s.context.toolBindings = {
     knowledge_scribe: "conversations",
     knowledge_finish_conversation: () => 2000,
@@ -884,12 +891,12 @@ it("keeps a promise linked through rescheduling and delivery", async () => {
     kind: "commitment",
     due_at: "2027-05-22",
   });
-  expect(moved).toMatchObject({ ...fields, owner, due_at: "2027-05-22" });
+  expect(moved).toMatchObject({ ...currentFields, owner: mergedOwner.id, due_at: "2027-05-22" });
   const sent = await update(2000, "Delivery completed.", {
     kind: "event",
     subject: "Garden Pilot",
   });
-  expect(sent).toMatchObject(fields);
+  expect(sent).toMatchObject(currentFields);
   expect(sent.owner).toBeUndefined();
   expect(sent.due_at).toBeUndefined();
 
@@ -901,7 +908,7 @@ it("keeps a promise linked through rescheduling and delivery", async () => {
     title: "Drawing delivery",
     body: "Alex will deliver the drawings.",
     claim_kind: "commitment",
-    entities: fields.entities,
+    entities: currentFields.entities,
     attribution: "Delivery chat",
     evidence: [{ ...drawingSource, start_line: 1, end_line: 1 }],
   });

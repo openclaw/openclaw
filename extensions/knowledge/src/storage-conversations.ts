@@ -396,14 +396,10 @@ export class StorageConversations extends StorageIngestion {
       const data = await vault.scan();
       return this.store.withDatabase((db) => {
         const withdrawn = withdrawnIds(db, this.retrievalBinding(access));
+        const current = published ? [] : eligible(data, withdrawn, false);
         const plan = published
           ? []
-          : planRemember(
-              data,
-              eligible(data, withdrawn, false),
-              { items: input.lessons, attribution },
-              withdrawn,
-            );
+          : planRemember(data, current, { items: input.lessons, attribution }, withdrawn);
         const plannedCorrections = plan.flatMap((item, n) => {
           const lesson = input.lessons[n]!;
           return (lesson.replaces ?? []).map(({ correctionRef, quote }) => {
@@ -444,7 +440,7 @@ export class StorageConversations extends StorageIngestion {
           const inherited: Partial<ClaimPayload> = {};
           const priorClaims = plannedCorrections
             .filter(({ by }) => by === "@lesson" + n)
-            .map(({ target }) => data.records.find((record) => record.id === target.id)?.metadata);
+            .map(({ target }) => current.find((record) => record.id === target.id)?.metadata);
           if (priorClaims.length) {
             for (const key of [
               "entities",
