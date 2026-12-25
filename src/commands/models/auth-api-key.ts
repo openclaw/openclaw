@@ -92,6 +92,7 @@ export async function saveModelProviderApiKey(params: {
   apiKey: string;
   profileId?: string;
   agentSelector?: string;
+  tokenPasteRequiresStoppedGateway?: boolean;
   agentId: string;
   agentDir: string;
   keepSharedKey?: boolean;
@@ -108,7 +109,9 @@ export async function saveModelProviderApiKey(params: {
   const validationError = !key
     ? "API key is required"
     : provider === "openai"
-      ? validateOpenAICodexApiKeyInput(key, resolvePasteTokenAgentFlag(params.agentSelector))
+      ? validateOpenAICodexApiKeyInput(key, resolvePasteTokenAgentFlag(params.agentSelector), {
+          tokenPasteRequiresStoppedGateway: params.tokenPasteRequiresStoppedGateway,
+        })
       : undefined;
   if (validationError) {
     throw new Error(validationError);

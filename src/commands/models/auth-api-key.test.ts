@@ -1022,6 +1022,34 @@ it("does not retry a pending credential write when its cleanup also failed", asy
   }
 });
 
+it.each([
+  {
+    label: "local path",
+    gatewayOwned: false,
+    expected:
+      /Use openclaw models auth paste-token --provider openai --agent coder for token auth material\./,
+  },
+  {
+    label: "Gateway-owned path",
+    gatewayOwned: true,
+    expected:
+      /Stop the Gateway through its service owner first, then run openclaw models auth paste-token --provider openai --agent coder for token auth material\./,
+  },
+])(
+  "rejects a JWT-shaped OpenAI key on the $label with the matching recovery prerequisite",
+  async ({ gatewayOwned, expected }) => {
+    const jwtLikeToken = ["eyJhbGciOiJub25l", "eyJzdWIiOiJjb2RleCJ9", "signature123456"].join(".");
+    await expect(
+      save(jwtLikeToken, undefined, {
+        provider: "openai",
+        agentSelector: "coder",
+        ...(gatewayOwned ? { tokenPasteRequiresStoppedGateway: true } : {}),
+      }),
+    ).rejects.toThrow(expected);
+    expect(configBytes()).not.toContain("openai:manual");
+  },
+);
+
 it("reports saved key material separately from failed config application and redacts it", async () => {
   vi.spyOn(configWriter, "updateConfig").mockRejectedValueOnce(new Error("config write failed"));
   await expect(save("ordinary-fixture\r\n-key-8304")).rejects.toThrow(

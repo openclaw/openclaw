@@ -69,6 +69,18 @@ it("models.authSetApiKey validates the old wire request, saves the key, and allo
       expect(persisted()).toEqual({
         [saved.profileId]: expect.objectContaining({ key: request.apiKey }),
       });
+      await expect(
+        client.request("models.authSetApiKey", {
+          provider: "openai",
+          apiKey: ["eyJhbGciOiJub25l", "eyJzdWIiOiJjb2RleCJ9", "signature123456"].join("."),
+          agentId: "main",
+        }),
+      ).rejects.toThrow(
+        "Stop the Gateway through its service owner first, then run openclaw models auth paste-token --provider openai --agent main for token auth material.",
+      );
+      expect(persisted()).toEqual({
+        [saved.profileId]: expect.objectContaining({ key: request.apiKey }),
+      });
       const reader = await connectGatewayClient({
         url: `ws://127.0.0.1:${port}`,
         token,

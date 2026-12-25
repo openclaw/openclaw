@@ -356,6 +356,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         apiKey: params.apiKey,
         ...(requestedProfileId ? { profileId: requestedProfileId } : {}),
         ...(params.agentId ? { agentSelector: params.agentId } : {}),
+        tokenPasteRequiresStoppedGateway: true,
         agentId: scope.agentId,
         agentDir: scope.agentDir,
         ...(expectedOwnerId !== undefined ? { keepSharedKey: true } : {}),

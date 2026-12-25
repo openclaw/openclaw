@@ -58,7 +58,11 @@ export function looksLikeOpenAIApiKey(value: string): boolean {
   return /^sk-[A-Za-z0-9_-]{8,}$/.test(value.trim());
 }
 
-export function validateOpenAICodexApiKeyInput(value: string, agentFlag = ""): string | undefined {
+export function validateOpenAICodexApiKeyInput(
+  value: string,
+  agentFlag = "",
+  options: { tokenPasteRequiresStoppedGateway?: boolean } = {},
+): string | undefined {
   const trimmed = value.trim();
   if (!trimmed) {
     return "Required";
@@ -75,7 +79,13 @@ export function validateOpenAICodexApiKeyInput(value: string, agentFlag = ""): s
     trimmed.startsWith("{") ||
     trimmed.startsWith("[")
   ) {
-    return `That looks like token or OAuth material, not an OpenAI API key. Use ${formatCliCommand(`openclaw models auth paste-token --provider openai${agentFlag}`)} for token auth material.`;
+    const command = formatCliCommand(
+      `openclaw models auth paste-token --provider openai${agentFlag}`,
+    );
+    const remedy = options.tokenPasteRequiresStoppedGateway
+      ? `Stop the Gateway through its service owner first, then run ${command} for token auth material.`
+      : `Use ${command} for token auth material.`;
+    return `That looks like token or OAuth material, not an OpenAI API key. ${remedy}`;
   }
   return "That does not look like an OpenAI API key.";
 }
