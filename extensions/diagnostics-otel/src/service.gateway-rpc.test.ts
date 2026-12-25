@@ -1000,6 +1000,79 @@ async function startPostgresRpc() {
   return { rpc, worker, traceparent, resolve, emitHostPostgres };
 }
 
+test("only the broker can label PostgreSQL writes without captured statements", async () => {
+  const { rpc, worker, emitHostPostgres } = await startPostgresRpc();
+  const prepare = { ...worker, durationMs: 2, requestClass: "session.turn.prepare" };
+  expectTypeOf<
+    Extract<Parameters<typeof emit>[0], { type: "worker.request" }>
+  >().not.toHaveProperty("databaseEngine");
+  const claimed = { ...prepare, databaseEngine: "postgres" };
+  const privateClaim = { errorMessage: "ignored", workerDatabase: { engine: "postgres" } };
+  emitTrustedDiagnosticEventWithPrivateData(claimed, privateClaim);
+  emitHostPostgres(prepare, { workerDatabase: { engine: "postgres", failed: true } });
+  emit({ ...rpc, ...dispatched(5) });
+  await waitForDiagnosticEventsDrained();
+  const spans = sdk.exporter.getFinishedSpans();
+  const dispatch = spanNamed(spans, "openclaw.gateway.rpc.dispatch")!;
+  const database = spanNamed(spans, "openclaw.postgresql.request");
+  expect(database?.parentSpanContext?.spanId).toBe(dispatch.spanContext().spanId);
+  expect(database?.attributes["db.system.name"]).toBe("postgresql");
+  expect(database?.status).toEqual({ code: SpanStatusCode.ERROR });
+  expect(spanNamed(spans, "openclaw.sqlite.request")?.attributes["db.system.name"]).toBe("sqlite");
+  expect(spans).toHaveLength(3);
+});
+
+test.each([
+  ["postgres", "postgresql", "session.entry.patch.commit", "agent"],
+  ["sqlite", "sqlite", "session.nativeBindings.delete", "state"],
+] as const)(
+  "keeps the %s worker owner and its PostgreSQL statements under the enclosing harness",
+  async (requestEngine, system, requestClass, store) => {
+    const { rpc, worker, resolve, emitHostPostgres } = await startPostgresRpc();
+    const harness = {
+      runId: "run",
+      harnessId: "openclaw",
+      trace: createChildDiagnosticTraceContext(rpc.trace),
+    };
+    emit({ ...harness, type: "harness.run.started" });
+    const child = createChildDiagnosticTraceContext(harness.trace);
+    expect(runWithDiagnosticTraceContext(child, getActiveDiagnosticTraceContext)).toBeUndefined();
+    const traceparent = formatDiagnosticTraceparent(resolve?.(child));
+    expect(traceparent).toBeDefined();
+    emitHostPostgres(
+      { ...worker, trace: child, requestClass },
+      {
+        workerDatabase: { engine: requestEngine },
+        postgres: {
+          traceparent: traceparent!,
+          dropped: 0,
+          statements: [
+            {
+              operation: "UPDATE",
+              store,
+              startedAt: Date.now(),
+              durationMs: 0.2,
+              outcome: "ok",
+            },
+          ],
+        },
+      },
+    );
+    emit({ ...harness, type: "harness.run.completed", ...completed });
+    emit({ ...rpc, ...dispatched(5) });
+    await waitForDiagnosticEventsDrained();
+    const spans = sdk.exporter.getFinishedSpans();
+    const database = spanNamed(spans, `openclaw.${system}.request`)!;
+    expect(database.attributes["db.system.name"]).toBe(system);
+    expect(database.parentSpanContext?.spanId).toBe(
+      spanNamed(spans, "openclaw.harness.run")!.spanContext().spanId,
+    );
+    const statement = spanNamed(spans, `UPDATE ${store}`);
+    expect(statement?.parentSpanContext?.spanId).toBe(database.spanContext().spanId);
+    expect(statement?.attributes["db.system.name"]).toBe("postgresql");
+  },
+);
+
 test("keeps live and retained PostgreSQL dispatch parents out of the plugin trace getter", async () => {
   const { rpc, traceparent, resolve } = await startPostgresRpc();
   const pluginTrace = () =>

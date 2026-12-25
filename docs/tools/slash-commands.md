@@ -149,13 +149,12 @@ owner checkbox for pairing.
 Some channel plugins allow commands from owners only, whatever your allowlists say.
 
 <ParamField path="commands.allowFrom" type="object">
-  Who can use commands and directives, per provider. When set, it is the **only**
-  authorization source, except for Gateway clients with `operator.admin`. Use
-  `"*"` for a default. Provider keys override it. Discord entries accept bare
-  user IDs, `user:<id>`, or `discord:<id>`.
+  Who can use commands and directives, per provider. A provider entry overrides
+  `"*"`. When either supplies a list for the current provider, that list controls
+  command authorization, except for Gateway clients with `operator.admin`. If
+  neither supplies a list, the channel's allowlists and pairing apply. Discord
+  entries accept bare user IDs, `user:<id>`, or `discord:<id>`.
 </ParamField>
-
-Without `commands.allowFrom`, the channel's allowlists and pairing decide who can use commands.
 
 Gateway clients are matched like this:
 
