@@ -24,7 +24,7 @@ import {
 import type { OpenClawPluginCommandDefinition } from "./plugin-command.types.js";
 import { PluginInstance } from "./plugin-instance.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
-import { markPluginRegistryRetired } from "./registry-lifecycle.js";
+import { bindPluginRegistryGatewayOwner, markPluginRegistryRetired } from "./registry-lifecycle.js";
 import {
   clearActivePluginRegistry,
   resetPluginRuntimeStateForTest,
@@ -325,6 +325,46 @@ describe("plugin command runtime", () => {
       text: expect.stringContaining("registry changed"),
     });
     expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("rebinds retained native candidates on prepareDispatch while rejecting pre-prepared and replaced dispatches", async () => {
+    const first = createEmptyPluginRegistry();
+    const retainedHandler = vi.fn(async () => ({ text: "retained-ok" }));
+    const replacedHandler = vi.fn(async () => ({ text: "replaced-old" }));
+    registerCommand(first, { name: "stay", pluginId: "stay-plugin", handler: retainedHandler });
+    registerCommand(first, { name: "swap", pluginId: "swap-plugin", handler: replacedHandler });
+    setActivePluginRegistry(first);
+
+    const runtime = createPluginCommandRuntime();
+    const candidates = runtime.listNativeCandidates("telegram");
+    const retainedCandidate = candidates.find((c) => c.name === "stay")!;
+    const replacedCandidate = candidates.find((c) => c.name === "swap")!;
+    const prePrepared = requirePluginDispatch(retainedCandidate);
+
+    const next = createEmptyPluginRegistry();
+    next.commands.push(first.commands[0]!);
+    registerCommand(next, {
+      name: "swap",
+      pluginId: "swap-plugin",
+      handler: vi.fn(async () => ({ text: "replaced-new" })),
+    });
+    bindPluginRegistryGatewayOwner(first, { current: () => next });
+    setActivePluginRegistry(next);
+    markPluginRegistryRetired(first);
+
+    await expect(prePrepared.execute(executionContext)).resolves.toMatchObject({
+      text: expect.stringContaining("registry changed"),
+    });
+    await expect(
+      requirePluginDispatch(replacedCandidate).execute(executionContext),
+    ).resolves.toMatchObject({
+      text: expect.stringContaining("registry changed"),
+    });
+    await expect(
+      requirePluginDispatch(retainedCandidate).execute(executionContext),
+    ).resolves.toEqual({ text: "retained-ok" });
+    expect(retainedHandler).toHaveBeenCalledOnce();
+    expect(replacedHandler).not.toHaveBeenCalled();
   });
 
   it("keeps overlapping executions locked until both handlers settle", async () => {

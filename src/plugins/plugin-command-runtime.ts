@@ -14,7 +14,7 @@ import {
   projectPluginCommandNativeMetadata,
 } from "./plugin-command-metadata.js";
 import { listRegisteredPluginCommands } from "./plugin-command-registry.js";
-import { isPluginRegistryRetired } from "./registry-lifecycle.js";
+import { getPluginRegistryGatewayOwner, isPluginRegistryRetired } from "./registry-lifecycle.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
 import { getPluginRegistryForContext } from "./runtime/gateway-request-scope.js";
 import type { PluginCommandContext, PluginCommandResult } from "./types.js";
@@ -82,11 +82,17 @@ export type PluginCommandDispatch = Readonly<{
 
 export type PluginCommandCatalogDecision = PluginCommandDispatch | Readonly<{ kind: "non-plugin" }>;
 
+function resolveCurrentRegistry(registry = getPluginRegistryForContext()) {
+  return registry && isPluginRegistryRetired(registry)
+    ? (getPluginRegistryGatewayOwner(registry)?.current() ?? registry)
+    : registry;
+}
+
 export function isActiveRunSafePluginCommand(
   commandBody: string,
   options: { channel: string; provider?: string },
 ): boolean {
-  const registry = getPluginRegistryForContext();
+  const registry = resolveCurrentRegistry();
   if (!registry || isPluginRegistryRetired(registry)) {
     return false;
   }
@@ -120,7 +126,7 @@ type PluginCommandInvocationMatch = Readonly<{
 
 export type PluginCommandRuntime = Readonly<{
   listNativeCandidates: (provider: string) => readonly PluginCommandNativeCandidate[];
-  /** @deprecated Accounts reload automatically; retained for v2026.9.1 callers until the next breaking SDK. */
+  /** @deprecated Accounts restart when plugin commands or skills change; retained for v2026.9.1 callers until the next breaking SDK. */
   retainNativeCatalog: (provider: string) => void;
 }>;
 
@@ -184,7 +190,7 @@ const RETIRED_SELECTION_REPLY = {
 } as const;
 
 function createSelectedPluginCommandDispatch(
-  state: PluginCommandRuntimeState,
+  state: Pick<PluginCommandRuntimeState, "registry">,
   selection: SelectedCommand["selection"],
   channel: string,
 ): PluginCommandDispatch {
@@ -284,7 +290,7 @@ export async function executeScheduledPluginCommandDispatch(
 }
 
 export function createPluginCommandRuntime(): PluginCommandRuntime {
-  const registry = getPluginRegistryForContext();
+  const registry = resolveCurrentRegistry();
   if (!registry) {
     throw new Error("Plugin command runtime requires an active or request-scoped registry.");
   }
@@ -292,6 +298,7 @@ export function createPluginCommandRuntime(): PluginCommandRuntime {
     registry,
     commands: listRegisteredPluginCommands(registry),
   };
+  const registrations = [...registry.commands];
 
   const assertCurrent = () => {
     if (isPluginRegistryRetired(state.registry)) {
@@ -305,8 +312,9 @@ export function createPluginCommandRuntime(): PluginCommandRuntime {
       const channel = normalizeOptionalLowercaseString(provider) ?? "";
       return Object.freeze(
         state.commands
-          .filter((command) => pluginCommandSupportsChannel(command, channel))
-          .map((command) => {
+          .map((command, index) => ({ command, registration: registrations[index] }))
+          .filter(({ command }) => pluginCommandSupportsChannel(command, channel))
+          .map(({ command, registration }) => {
             const metadata = projectPluginCommandNativeMetadata(command, channel);
             return Object.freeze({
               ...metadata,
@@ -315,8 +323,10 @@ export function createPluginCommandRuntime(): PluginCommandRuntime {
                 if (args && !command.acceptsArgs) {
                   return Object.freeze({ kind: "non-plugin" as const });
                 }
+                const current = resolveCurrentRegistry(state.registry);
+                const retained = current?.commands.some((entry) => entry === registration);
                 return createSelectedPluginCommandDispatch(
-                  state,
+                  current && retained ? { registry: current } : state,
                   { availability: "loaded", command, args },
                   channel,
                 );

@@ -1,14 +1,25 @@
 import "./server-startup-module-mocks.test-support.js";
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
+import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { createTranscriptsTool } from "../agents/tools/transcripts-tool.js";
+import {
+  declareAgentWorkspaceAccess,
+  registerAgentWorkspaceAccess,
+} from "../agents/workspace-access.js";
 import { clearRuntimeConfigSnapshot } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { CronService } from "../cron/service.js";
 import type { PluginHookGatewayContext } from "../plugins/hook-gateway.types.js";
-import { createPluginCommandRuntime } from "../plugins/plugin-command-runtime.js";
+import { recordPluginManifestInstallOwner } from "../plugins/manifest-install-owner.js";
+import {
+  createPluginCommandRuntime,
+  isActiveRunSafePluginCommand,
+} from "../plugins/plugin-command-runtime.js";
 import { PluginInvocationScope } from "../plugins/plugin-invocation-scope.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
@@ -680,24 +691,41 @@ it.each(["retry", "shutdown"] as const)(
 it("replaces channel command provenance while keeping webhook ingress retryable", () =>
   verifyChannelReplacementContracts(createRecoveryFixture));
 
-it("refreshes only native command channels when an unrelated plugin reloads", async () => {
+it("keeps native command channels running when an unrelated plugin reloads", async () => {
   const starts: string[] = [];
   const context = { channel: "native", isAuthorizedSender: true, commandBody: "/go", config: {} };
   let runRetained = async (): Promise<unknown> => undefined;
+  let nativeAbortSignal: AbortSignal | undefined;
   const fixture = await createRecoveryFixture({
     abortOnCandidateStart: false,
     register(api, owner) {
       if (owner !== "sibling") {
         return;
       }
-      api.registerCommand({ name: "go", description: "k", handler: async () => ({ text: "ok" }) });
+      api.registerCommand({
+        name: "go",
+        description: "k",
+        activeRunSafe: true,
+        handler: async () => ({ text: "ok" }),
+      });
       for (const id of ["native", "plain"]) {
         const capabilities = { chatTypes: ["direct" as const], nativeCommands: id === "native" };
         const startAccount = async ({ abortSignal }: { abortSignal: AbortSignal }) => {
-          const cmd = createPluginCommandRuntime().listNativeCandidates(id)[0]?.prepareDispatch();
-          assert(cmd?.kind === "plugin");
+          const candidate = createPluginCommandRuntime().listNativeCandidates(id)[0];
+          assert(candidate);
           starts.push(id);
-          runRetained = () => cmd.execute(context);
+          if (id === "native") {
+            nativeAbortSignal = abortSignal;
+            const runInStartupScope = AsyncLocalStorage.snapshot();
+            runRetained = () =>
+              runInStartupScope(async () => {
+                expect(createPluginCommandRuntime().listNativeCandidates(id)).toHaveLength(1);
+                expect(isActiveRunSafePluginCommand("/go", { channel: id })).toBe(true);
+                const cmd = candidate.prepareDispatch();
+                assert(cmd.kind === "plugin");
+                return await cmd.execute(context);
+              });
+          }
           await waitForChannelAbort(abortSignal);
         };
         const base = createChannelTestPluginBase({ id, capabilities });
@@ -707,12 +735,190 @@ it("refreshes only native command channels when an unrelated plugin reloads", as
   });
   const manager = createRecoveryChannelManager(fixture);
   fixture.runtime.channelManager = manager;
-  await manager.startChannel("plain");
-  await manager.startChannel("native");
-  await fixture.reload();
-  await Promise.all([manager.stopChannel("native"), manager.stopChannel("plain")]);
-  expect(starts).toEqual(["plain", "native", "native"]);
-  await expect(runRetained()).resolves.toEqual({ text: "ok" });
+  try {
+    await manager.startChannel("plain");
+    await manager.startChannel("native");
+    await fixture.reload();
+    expect(starts).toEqual(["plain", "native"]);
+    expect(nativeAbortSignal?.aborted).toBe(false);
+    await expect(runRetained()).resolves.toEqual({ text: "ok" });
+  } finally {
+    await Promise.all([manager.stopChannel("native"), manager.stopChannel("plain")]);
+  }
+});
+
+it.each([
+  ["overlap-command-add", ["native", "plain"]],
+  ["skill-config-neutral", []],
+  ["skill-config-agent-offline", []],
+  ["skill-config-agent-recovered", []],
+  ["skill-config-agent-same-name", []],
+  ["skill-config-added-agent", ["native"]],
+  ["skill-config-early-start", ["native", "plain"]],
+  ["skill-config-eligible", ["native"]],
+  ["skill-explicit-archive", []],
+  ["skill-replaced-archive", ["native"]],
+  ["skill-replaced-folder", ["native"]],
+  ["skill-replaced-commands-archive", ["native"]],
+  ["skill-replaced-disabled-archive", []],
+  ["skill-explicit-local", ["native"]],
+] as const)("handles native channel restarts on %s", async (mode, restarts) => {
+  const starts: string[] = [];
+  let firstReloads = 0;
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-skill-menu-"));
+  for (const dir of mode === "overlap-command-add" ? [] : ["a", "b", "moved"]) {
+    await fs.mkdir(path.join(root, dir, "note"), { recursive: true });
+    await fs.writeFile(
+      path.join(root, dir, "note", "SKILL.md"),
+      `---\nname: note\ndescription: ${dir === "b" ? "New notes" : "Notes"}\n${
+        mode === "skill-config-eligible" || mode === "skill-config-early-start"
+          ? 'metadata: {"openclaw":{"requires":{"config":["plugins.entries.skill-only.config.publish"]}}}\n'
+          : ""
+      }---\nNotes\n`,
+    );
+  }
+  const secondAgent = path.join(root, "second");
+  if (mode === "skill-config-agent-offline" || mode === "skill-config-agent-recovered") {
+    declareAgentWorkspaceAccess(secondAgent);
+  } else if (mode === "skill-config-added-agent") {
+    await fs.cp(path.join(root, "b"), path.join(secondAgent, "skills"), { recursive: true });
+  } else if (mode === "skill-config-agent-same-name") {
+    await fs.cp(path.join(root, "a"), path.join(root, "skills"), { recursive: true });
+    await fs.mkdir(secondAgent);
+  }
+  const isInstalled = /-(archive|folder)$/.test(mode);
+  const skillOnly = {
+    id: "skill-only",
+    origin: isInstalled ? ("global" as const) : ("config" as const),
+    rootDir: path.join(root, "a"),
+    ...(mode === "overlap-command-add"
+      ? {}
+      : mode === "skill-replaced-commands-archive"
+        ? {
+            format: "bundle" as const,
+            bundleFormat: "claude" as const,
+            bundleCapabilities: ["commands"],
+          }
+        : { skills: ["note"] }),
+  };
+  const source = mode === "skill-replaced-folder" ? ("path" as const) : ("archive" as const);
+  const install = { source, version: "1.0.0", installedAt: "2026-01-01" };
+  const makeConfig = (publish: boolean, enabled = !mode.includes("disabled")) => ({
+    agents: {
+      defaults: { workspace: root },
+      entries: {
+        main: { default: true, workspace: root },
+        ...(mode.startsWith("skill-config-agent") ||
+        (publish && mode === "skill-config-added-agent")
+          ? { second: { workspace: secondAgent } }
+          : {}),
+      },
+    },
+    plugins: {
+      allow: ["first", "sibling", ...(enabled ? [skillOnly.id] : [])],
+      entries: { [skillOnly.id]: { enabled, config: { publish } } },
+    },
+  });
+  const target = mode === "overlap-command-add" ? "first" : skillOnly.id;
+  const automatic = mode.startsWith("skill-config");
+  const lifecycleReason = mode === "skill-replaced-folder" ? "install" : "reload";
+  const makeSnapshot = () => {
+    const manifest = { ...skillOnly };
+    const snap = createPluginMetadataSnapshotFixture({
+      plugins: [
+        { id: "first" },
+        { id: "sibling" },
+        isInstalled ? recordPluginManifestInstallOwner(manifest, skillOnly.id) : manifest,
+      ],
+    });
+    return Object.assign(snap, {
+      index: {
+        ...snap.index,
+        installRecords: isInstalled ? { [skillOnly.id]: { ...install } } : {},
+      },
+      discovery: { candidates: [], diagnostics: [] },
+    });
+  };
+  mocks.resolveConfigWidePluginMetadataSnapshot.mockImplementation(makeSnapshot);
+  const fixture = await createRecoveryFixture({
+    config: makeConfig(false),
+    pluginMetadataSnapshot: makeSnapshot(),
+    automatic,
+    lifecycleReason,
+    generationOverlap: mode === "overlap-command-add",
+    abortOnCandidateStart: false,
+    register(api, owner) {
+      if (owner === "first") {
+        if (mode === "overlap-command-add" && ++firstReloads > 1) {
+          api.registerCommand({
+            name: "added",
+            description: "k",
+            handler: async () => ({ text: "new" }),
+          });
+        }
+        return;
+      }
+      api.registerCommand({
+        name: "stay",
+        description: "k",
+        handler: async () => ({ text: "ok" }),
+      });
+      for (const id of ["native", "plain"]) {
+        const base = createChannelTestPluginBase({
+          id,
+          capabilities: {
+            chatTypes: ["direct"],
+            nativeCommands: id === "native" || mode === "skill-config-early-start",
+          },
+        });
+        api.registerChannel({
+          plugin: {
+            ...base,
+            gateway: {
+              startAccount: async ({ abortSignal }) => {
+                starts.push(id);
+                await waitForChannelAbort(abortSignal);
+                if (id === "plain" && mode === "skill-config-early-start") {
+                  await manager.startChannel("native").catch(() => undefined);
+                }
+              },
+            },
+          },
+        });
+      }
+    },
+  });
+  const manager = createRecoveryChannelManager(fixture);
+  fixture.runtime.channelManager = manager;
+  try {
+    await manager.startChannel("plain");
+    await manager.startChannel("native");
+    const changedPaths = automatic ? ["plugins.entries.skill-only.config"] : [];
+    if (mode.startsWith("skill-replaced")) {
+      install.installedAt = "2026-01-02";
+    } else if (mode === "skill-config-neutral") {
+      skillOnly.rootDir = path.join(root, "moved");
+    } else if (mode === "skill-config-agent-recovered") {
+      await fs.mkdir(secondAgent);
+      mocks.resolveConfigWidePluginMetadataSnapshot.mockImplementationOnce(() => {
+        registerAgentWorkspaceAccess(secondAgent, { bridge: {} as never });
+        return makeSnapshot();
+      });
+    }
+    await fixture.reload(makeConfig(true), [target], changedPaths);
+    const expected = ["plain", "native", ...restarts];
+    expect(starts).toEqual(expected);
+    if (automatic && !restarts.length) {
+      skillOnly.rootDir = path.join(root, "b");
+      await fixture.reload(makeConfig(true), [target], changedPaths);
+      expect(starts).toEqual([...expected, "native"]);
+      await fixture.reload(makeConfig(true, false), [target], changedPaths);
+      expect(starts).toEqual([...expected, "native", "native"]);
+    }
+  } finally {
+    await Promise.all([manager.stopChannel("native"), manager.stopChannel("plain")]);
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
 
 it("keeps cold accounts isolated while replacing their plugin and healthy accounts", () =>
