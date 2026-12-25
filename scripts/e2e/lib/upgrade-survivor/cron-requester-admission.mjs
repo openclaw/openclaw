@@ -16,6 +16,7 @@ const scopes = [
   "operator.read",
   "operator.sessions.read",
   "operator.sessions.write",
+  "operator.write",
   "operator.cron",
 ];
 const principal = "cron-requester@example.test";
