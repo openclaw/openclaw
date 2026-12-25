@@ -260,15 +260,10 @@ private fun swarmGroupLabel(
   workers: List<ChatSwarmDot>,
 ): String =
   when {
-    generatedGroupParent(groupId) == null -> groupId.substringAfterLast(':')
-    workers.size == 1 -> workers.single().label
-    else -> nativeString("Parallel tasks")
+    !groupId.startsWith("swarm:") || groupId.count { it == ':' } < 2 -> groupId.substringAfterLast(':')
+    workers.size > 1 -> nativeString("Parallel tasks")
+    else -> workers.single().let { if (it.label == it.key) nativeString("Swarm") else it.label }
   }
-
-private fun generatedGroupParent(groupId: String): String? {
-  val parts = groupId.split(':')
-  return if (parts.first() == "swarm" && parts.size > 2) parts.drop(1).dropLast(1).joinToString(":") else null
-}
 
 private fun swarmDotStatus(row: ChatSessionEntry): ChatSwarmDotStatus? =
   when {
@@ -286,5 +281,6 @@ private fun belongsToParent(
   matchesParent: (String) -> Boolean,
 ): Boolean {
   if (row.parentSessionKey?.let(matchesParent) == true || row.spawnedBy?.let(matchesParent) == true) return true
-  return generatedGroupParent(groupId)?.let(matchesParent) == true
+  val parts = groupId.split(':')
+  return parts.size > 2 && matchesParent(parts.drop(1).dropLast(1).joinToString(":"))
 }

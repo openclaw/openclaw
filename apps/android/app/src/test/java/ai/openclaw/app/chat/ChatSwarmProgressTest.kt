@@ -240,11 +240,15 @@ class ChatSwarmProgressTest {
     fun label(
       groupId: String,
       vararg workers: String,
-    ) = buildChatSwarmGroups(workers.map { session(it, "running", groupId) }) { it == "agent:main:parent" }.single().label
+    ): String {
+      val rows = workers.mapIndexed { index, name -> session("agent:main:subagent:$index", "running", groupId).copy(displayName = name) }
+      return buildChatSwarmGroups(rows) { it == "agent:main:parent" }.single().label
+    }
 
     assertEquals("research", label("research", "Ticket prices", "Opening hours"))
     assertEquals("Ticket prices", label(generated, "Ticket prices"))
     assertEquals("Parallel tasks", label(generated, "Ticket prices", "Opening hours"))
+    assertEquals("Swarm", label(generated, ""))
   }
 
   @Test
