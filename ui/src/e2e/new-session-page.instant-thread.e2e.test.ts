@@ -103,6 +103,7 @@ suite.define(() => {
             await navigationDrawerToggle(page).click();
             // The sliding drawer can hover a tooltip under the stationary pointer.
             await page.mouse.move(0, 0);
+            await expect.poll(() => page.locator("openclaw-tooltip[open]").count()).toBe(0);
             await expect
               .poll(() => navigationDrawerToggle(page).getAttribute("aria-expanded"))
               .toBe("true");
