@@ -10,8 +10,9 @@ import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import * as mutableFilePolicy from "../infra/system-run-mutable-file-policy.js";
+import { clearActivePluginRegistry } from "../plugins/runtime.js";
 import type { ProcessSupervisor } from "../process/supervisor/types.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
@@ -68,10 +69,15 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     spawn.mockReset().mockImplementation(async (input) => runtimeManagedRun(input));
   });
 
-  afterEach(() => {
-    resetProcessRegistryForTests();
-    closeOpenClawStateDatabaseForTest();
-    vi.unstubAllEnvs();
+  afterEach(async () => {
+    try {
+      resetProcessRegistryForTests();
+      // Registry retirement can still read plugin metadata from this fixture's state database.
+      await clearActivePluginRegistry();
+      await closeStateDatabaseForTest();
+    } finally {
+      vi.unstubAllEnvs();
+    }
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 

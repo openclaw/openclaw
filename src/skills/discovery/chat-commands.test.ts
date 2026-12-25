@@ -292,6 +292,29 @@ describe("skill commands", () => {
     );
   });
 
+  it("keeps a named skill distinct from a numbered command with the same folded spelling", () => {
+    const dashboard = makeCommand("dashboard_2", "dashboard");
+    const numbered = makeCommand("dashboard_2_2", "dashboard-2");
+    for (const skillCommands of [
+      [dashboard, numbered],
+      [numbered, dashboard],
+    ]) {
+      expect(
+        resolveSkillCommandInvocation({
+          commandBodyNormalized: "/skill dashboard-2",
+          skillCommands,
+        })?.command,
+      ).toBe(numbered);
+      expect(expand("use $dashboard-2", skillCommands).skills).toEqual([numbered]);
+      expect(
+        resolveSkillCommandInvocation({
+          commandBodyNormalized: "/skill dashboard_2",
+          skillCommands,
+        })?.command,
+      ).toBe(dashboard);
+    }
+  });
+
   it("prefers a workspace exact name match over a library slug alias carried by an earlier spec", () => {
     const library = makeCommand("s_guide_abc123", "s_guide_abc123", "Library", "demo-helper");
     const workspaceSpec = makeCommand("demo-helper", "demo-helper", "Workspace");

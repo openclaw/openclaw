@@ -17,7 +17,8 @@ export function recordSentMediaDigest(filePath: string, data: Buffer): void {
 }
 
 export function copySentMediaDigests(owner?: object & SentMediaDigests): SentMediaDigests {
-  return { [sentMediaDigestsKey]: owner?.[sentMediaDigestsKey] };
+  const digests = owner?.[sentMediaDigestsKey];
+  return digests ? { [sentMediaDigestsKey]: digests } : {};
 }
 
 export async function findRewrittenSentMedia(owner: object & SentMediaDigests): Promise<string[]> {

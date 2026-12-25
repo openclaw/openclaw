@@ -17,6 +17,7 @@ import { CommandLane } from "../process/lanes.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import * as stateWorker from "../state/openclaw-state-worker-store.js";
 import * as clocks from "../test-utils/gateway-scheduler-clock.js";
+import { noteActiveCronJobOperator, requestActiveCronJobCancellationsFor } from "./active-jobs.js";
 import { createTestCronOperatorSource } from "./execution-context.test-support.js";
 import { createNoopLogger, mockCronAvailableMemory } from "./service.test-harness.js";
 import { handOver, start, stop } from "./service/ops-lifecycle.js";
@@ -625,6 +626,7 @@ it("moves an extra slot to the fallback provider and limits new runs on that pro
     runIsolatedAgentJob: async ({ job, providerRunSlot, onExecutionStarted, abortSignal }) => {
       const provider = job.id === "waiting-destination" ? "destination" : "source";
       if (providerRunSlot && !providerRunSlot.tryStart(provider)) {
+        noteActiveCronJobOperator(job.id, "owner");
         await providerRunSlot.wait(provider, expectDefined(abortSignal, "cron run abort signal"));
       }
       started.push(job.id);
@@ -663,6 +665,7 @@ it("moves an extra slot to the fallback provider and limits new runs on that pro
     await advance(1_000);
     await vi.waitFor(() => expect(started).toContain("fresh-source"));
     expect(started).not.toContain("waiting-destination");
+    requestActiveCronJobCancellationsFor("owner", "role lowered");
     finishFallback.resolve();
     await vi.waitFor(() => expect(started).toContain("waiting-destination"));
   } finally {

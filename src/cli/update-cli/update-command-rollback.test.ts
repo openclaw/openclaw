@@ -12,6 +12,7 @@ import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createConfigIO } from "../../config/config.js";
 import { hashConfigRaw } from "../../config/io.read-helpers.js";
 import { readGatewayServiceState, resolveGatewayService } from "../../daemon/service.js";
+import { loadDatabasePortDescriptor } from "../../infra/database-engine/port-provider-descriptor.js";
 import { FILE_LOCK_TIMEOUT_ERROR_CODE, withFileLock } from "../../infra/file-lock.js";
 import { runPackagePostInstallVerification } from "../../infra/package-update-verification-step.js";
 import { materializeUpdateCandidateStateWorker } from "../../infra/update-candidate-state.test-support.js";
@@ -357,6 +358,7 @@ it.for([
   schemaCase("new-agent-previous-incompatible", false),
   schemaCase("new-agent-previous-unknown", false),
   schemaCase("shared", false),
+  schemaCase("workboard", false),
   schemaCase("new-shared-deferred", false),
   schemaCase("agent", false),
   schemaCase("during-stop", false),
@@ -390,7 +392,22 @@ it.for([
     if (!change.startsWith("new-agent")) {
       setVersion(agent, 3);
     }
+    const workboard = path.join(stateDir, "plugins", "workboard", "workboard.sqlite");
+    if (change === "workboard") {
+      const prior = await loadDatabasePortDescriptor("workboard", {}, { version: 4 });
+      fs.mkdirSync(path.dirname(workboard), { recursive: true });
+      using db = new DatabaseSync(workboard);
+      db.exec(prior.sqlite);
+      db.exec(`INSERT INTO workboard_schema_migrations VALUES ('schema-4', 1);
+        INSERT INTO workboard_cards (id, board_id, title, status, priority, position, created_at, updated_at, session_key)
+        VALUES ('c', 'default', 'Retained', 'ready', 'normal', 0, 1, 1, ' Agent:Main:Key ');`);
+    }
     const schemaVersions = await readRollbackFixtureSchemaVersions({ stateDir, config: {} });
+    if (change === "workboard") {
+      expect(schemaVersions).toContainEqual({ path: workboard, userVersion: 0 });
+      const current = await loadDatabasePortDescriptor("workboard");
+      await current.admit!(workboard);
+    }
     if (change === "new-shared-deferred") {
       expect(schemaVersions.find((entry) => entry.path === shared)?.userVersion).toBeNull();
       setVersion(shared, 7);
@@ -643,6 +660,14 @@ it.for([
       expect(resolveUpdateResultNextAction({ result: outcome.result, env: process.env })).toContain(
         configPath,
       );
+    }
+    if (change === "workboard") {
+      using db = new DatabaseSync(workboard, { readOnly: true });
+      expect(
+        db
+          .prepare("SELECT title, session_key FROM workboard_cards WHERE session_key_lookup = ?")
+          .get("agent:main:key"),
+      ).toEqual({ title: "Retained", session_key: " Agent:Main:Key " });
     }
     expect(outcome.rolledBack, JSON.stringify(outcome)).toBe(restored);
     expect(rollback, JSON.stringify(outcome)).toHaveBeenCalledTimes(

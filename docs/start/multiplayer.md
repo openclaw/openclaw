@@ -169,7 +169,7 @@ Each role in `gateway.roles.definitions` sets which sessions a person can touch,
 
 Assign roles with the `users.setRole` Gateway method. See [Named operator roles](/gateway/operator-scopes#named-operator-roles) for the full policy and [Permission modes](/gateway/permission-modes) for per-session tool posture. To admit and expire individual outside guests, see [Invite guests](#invite-guests).
 
-With `sessions.others: "view"`, a person can read every shared session, including tool output. Keep sensitive work in draft sessions. With `"invited"`, they see only sessions where the creator or an administrator selects them in an @mention. To combine both, add an invitation ceiling to a `"view"` or `"suggest"` role; the person participates only where invited, up to that ceiling:
+With `sessions.others: "view"`, a person can read every shared session, including tool output. Drafts limit session visibility, not access through unsandboxed commands. A role's [required sandbox](/gateway/operator-scopes#sandbox-requirement) blocks that access for covered session commands; [exclusions apply](/gateway/operator-scopes#sandbox-exclusions). With `"invited"`, they see only sessions where the creator or an administrator selects them in an @mention. To combine both, add an invitation ceiling to a `"view"` or `"suggest"` role; the person participates only where invited, up to that ceiling:
 
 ```json5 validate=false
 {
@@ -186,7 +186,7 @@ The person's agent allowlist still applies. With `maxInvitedAccess`, the role's 
 
 **OpenClaw ID members.** [Members](/concepts/experimental-features#member-roles) use the same profile role on every sign-in route. Invite approval assigns it; afterwards, owners and administrators change it in **Settings → Team → Roles** or with `users.setRole`. Turning on OpenClaw ID installs editable [role presets](/gateway/operator-scopes#openclaw-id-member-roles) without setting a default. Members with no resolvable role or no granted scopes cannot connect. Clearing an assignment falls back to any configured mapping or default.
 
-**Role changes** disconnect the person and stop their active runs, queued input, and child runs. A request already admitted may finish. Owner devices keep owner authority.
+**Role changes** disconnect the person. Lowering a role also [stops their running work](/concepts/multi-user#lowering-someones-role). A request already admitted may finish. Owner devices keep owner authority.
 
 #### Coding as a guest
 
@@ -555,7 +555,7 @@ An optional `gateway.controlUi.github.token` serves GitHub lookups and project d
 - **Chat:** follow [Step 2: Connect the team chat](#step-2-connect-the-team-chat). Website admission does not configure the bot's channel allowlist. To resolve a channel sender to an existing person, use the administrator-attested channel identity links in [User model](/concepts/user-model); matching display names are not enough.
 - **CLI and TUI:** browser cookies do not authenticate them. Remote CLI clients need `gateway.remote.edgeAuth` and their own Access login; see [Remote access](/gateway/remote#gateway-behind-an-identity-aware-proxy).
 - **Nodes and cloud workers:** use the Access service-token setup in [Cloudflare machine access](/gateway/cloudflare-access#step-4-decide-how-nodes-and-workers-get-in), covering every join, WebSocket, and transfer request. HTTP 302 from `openclaw connect` means Access stopped the request before node pairing. Keep machine credentials out of browser links, and do not bypass Access for the whole Gateway.
-- **ChatGPT and Codex:** [MCP Relay](/plugins/mcp-relay#team-gateways) brings a Team Gateway into them. Each grant belongs to the verified person who approves it in this Control UI, never the shared owner or the loopback password. Choose **Read + write** (the default) or **Full**, which gives administrators admin access and never exceeds the person's current role. Plugin authors: see [principal-bound remote ingress](/plugins/sdk-gateway-ingress).
+- **ChatGPT and Codex:** [MCP Relay](/plugins/mcp-relay#team-gateways) brings a Team Gateway into them. Each grant belongs to the verified person who approves it in this Control UI, never the shared owner or the loopback password. Choose **Read and write** (the default) or **Full role access**, which gives administrators admin access and never exceeds the person's current role. Plugin authors: see [principal-bound remote ingress](/plugins/sdk-gateway-ingress).
 
 ### 6. Give widgets a separate sandbox origin
 

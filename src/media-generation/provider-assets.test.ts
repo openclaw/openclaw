@@ -120,6 +120,7 @@ describe("downloadGeneratedVideoAsset", () => {
     undefined,
     "https://user@cdn.example/video.mp4",
     "https://cdn.example/video.mp4?api_key=private",
+    "https://cdn.example/video.mp4?access_token=private",
   ])("withholds missing or credentialed custom download links (%s)", async (overflowUrl) => {
     await expect(
       download({ maxBytes: 1, fetchResponse: respond(videoResponse("too-large")), overflowUrl }),

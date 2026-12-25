@@ -26,9 +26,11 @@ Each `sessionKey` points at a current `sessionId`, which identifies the transcri
 | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `/new`, `/reset`                                            | Keeps the id and records a reset boundary. A session that does not exist yet gets a new id.                             |
 | No automatic reset (default)                                | Keeps the id.                                                                                                           |
-| Daily reset (`session.reset.mode: "daily"`)                 | New id on the first message after `session.reset.atHour` (local hour, default `4`).                                     |
-| Idle reset (`session.reset.mode: "idle"` and `idleMinutes`) | New id on the first message after the idle window. With both limits set, the first to expire wins.                      |
+| Daily reset (`session.reset.mode: "daily"`)                 | Keeps the id. The first message after `session.reset.atHour` (local hour, default `4`) records a reset boundary.        |
+| Idle reset (`session.reset.mode: "idle"` and `idleMinutes`) | Keeps the id. The first message after the idle window records a reset boundary. With both set, the first wins.          |
 | Heartbeats, cron wakeups, exec notifications                | Keep the id and do not count as activity. A visible automation result delivered to the conversation counts as activity. |
+
+ACP sessions are an exception: when a chat message triggers a daily or idle reset, the session gets a new id.
 
 ### Forks
 
@@ -46,7 +48,7 @@ Session rows are `SessionEntry` values in the agent's SQLite database. Key field
 | Field                                                                            | Meaning                                                                                                                                                        |
 | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `sessionId`                                                                      | Current transcript id.                                                                                                                                         |
-| `sessionStartedAt`                                                               | When the current `sessionId` started. Used for daily reset.                                                                                                    |
+| `sessionStartedAt`                                                               | When the session started or was last reset. Used for daily reset.                                                                                              |
 | `lastInteractionAt`                                                              | Last user or channel interaction, or visible automation result. Used for idle reset.                                                                           |
 | `lastActivityAt`                                                                 | Last completed run that counts as unread activity (user, channel, and cron runs).                                                                              |
 | `updatedAt`                                                                      | Last change to the row. Used for listing and pruning, not for reset or activity.                                                                               |
