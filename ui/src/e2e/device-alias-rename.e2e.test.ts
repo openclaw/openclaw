@@ -1,5 +1,6 @@
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { installMockGateway, waitForControlUiRoute } from "../test-helpers/control-ui-e2e.ts";
 import {
   createControlUiE2eContextOptions,
@@ -165,6 +166,11 @@ suite.define(() => {
         window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
       });
       await gateway.waitForRequest("connect", { after: connectsBeforeReplacement });
+      await waitForPhase(page, "connected");
+      expect(await input.inputValue()).toBe("Unsaved alias");
+      await evaluateControlUiContext(page, ({ gateway: connection }) =>
+        connection.connect({ sessionKey: connection.snapshot.sessionKey }),
+      );
       await dialog.waitFor({ state: "hidden" });
       await waitForPhase(page, "connected");
       await waitForControlUiRoute(page, { pathname: "/settings/devices", routeId: "devices" });

@@ -262,9 +262,8 @@ suite.define(() => {
               after: subscriptions,
             },
           );
-          const replacementSubscriptions = (
-            await gateway.getRequests("sessions.messages.subscribe", { key: sessionKey })
-          ).length;
+          expect(replacementSubscription.params).toHaveProperty("initialHistory");
+          expect(replacementSubscription.params).not.toHaveProperty("initialHistory.cursor");
           await gateway.resolveDeferred(
             "sessions.messages.subscribe",
             {
@@ -286,19 +285,6 @@ suite.define(() => {
             { match: warm.params, exactParams: true },
           );
           await gateway.resolveDeferred("sessions.messages.subscribe");
-          if (
-            isRecord(replacementSubscription.params) &&
-            isRecord(replacementSubscription.params.initialHistory)
-          ) {
-            await gateway.deferNext("chat.startup");
-            await gateway.resolveDeferred("chat.startup");
-          }
-          const scopedRefill = await gateway.waitForRequest("sessions.messages.subscribe", {
-            match: { key: sessionKey },
-            after: replacementSubscriptions,
-          });
-          expect(scopedRefill.params).toHaveProperty("initialHistory");
-          expect(scopedRefill.params).not.toHaveProperty("initialHistory.cursor");
           for (const text of ["Next question", "Next answer"]) {
             expect(
               await page.locator(".chat-thread").getByText(text, { exact: true }).count(),
