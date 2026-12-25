@@ -64,7 +64,11 @@ export function placeTalkCaptions(
   // the next history update does not undo a placement the user already saw.
   for (const entry of captions ?? []) {
     if (entry.transcriptId && !entry.findConsultReply && entry.afterMessageId !== undefined) {
-      (state.talkCaptionAnchors ??= new Map()).set(entry.transcriptId, entry.afterMessageId);
+      // IDs can arrive after first paint, even in reverse. Keep the map in
+      // caption order so saved siblings inherit their visible positions.
+      const visible = (state.talkCaptionAnchors ??= new Map());
+      visible.delete(entry.transcriptId);
+      visible.set(entry.transcriptId, entry.afterMessageId);
     }
   }
   const anchors = state.talkCaptionAnchors;
@@ -72,19 +76,24 @@ export function placeTalkCaptions(
     return messages;
   }
   return orderedTalkHistory(messages, [...anchors].flat(), () => {
+    const positions = new Map(Array.from(anchors.keys(), (id, index) => [id, index]));
     let result = messages;
     for (let from = 1; from < result.length; from++) {
       const id = persistedMessageEntryId(result[from]);
-      const anchor = id ? anchors.get(id) : undefined;
+      if (!id) {
+        continue;
+      }
+      const anchor = anchors.get(id);
       if (anchor === undefined) {
         continue;
       }
       let to = beforeTypedFollowUp(result, from, anchor, anchors);
-      if (to === from && resolveMessageRole(result[from]) === "assistant") {
-        const runId = transcriptRunId(result[from - 1]);
-        if (!isTalkConsultRun(runId)) {
-          continue;
-        }
+      const runId = transcriptRunId(result[from - 1]);
+      if (
+        to === from &&
+        resolveMessageRole(result[from]) === "assistant" &&
+        isTalkConsultRun(runId)
+      ) {
         while (
           to > 0 &&
           persistedMessageEntryId(result[to - 1]) !== anchor &&
@@ -100,6 +109,18 @@ export function placeTalkCaptions(
           }
           to--;
         }
+      }
+      // Never cross a different anchor, a divider or a written reply.
+      while (to > 0) {
+        const sibling = persistedMessageEntryId(result[to - 1]);
+        if (
+          !sibling ||
+          anchors.get(sibling) !== anchor ||
+          positions.get(sibling)! < positions.get(id)!
+        ) {
+          break;
+        }
+        to--;
       }
       if (to !== from) {
         if (result === messages) {
