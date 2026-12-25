@@ -78,6 +78,7 @@ export function bindRealtimeTalkDelivery(
 
 type RealtimeTalkTranscriptUpdate = RealtimeTalkTranscript & {
   nowMs?: number;
+  pendingCall?: symbol;
   afterMessageId?: string | null;
 };
 
@@ -160,7 +161,9 @@ function applyRealtimeTalkTranscript(
     }
     if (update.final && update.itemId !== undefined && update.textMode === "snapshot") {
       const id = `item-${update.itemId}`;
-      const entries = state.entries.filter((entry) => entry.id !== id || !entry.isStreaming);
+      const entries = state.entries.filter(
+        (entry) => entry.id !== id || (!entry.isStreaming && !entry.pendingCall),
+      );
       if (entries.length !== state.entries.length) {
         return { ...state, entries };
       }
@@ -179,6 +182,7 @@ function applyRealtimeTalkTranscript(
         update.final || update.textMode === "snapshot" ? text : (previous?.text ?? "") + text,
       ),
       isStreaming: !update.final,
+      pendingCall: update.final ? undefined : update.pendingCall,
       afterMessageId: previous?.afterMessageId,
     };
     // Only place new captions. Moving an existing item to the tail on each

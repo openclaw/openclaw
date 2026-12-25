@@ -8,6 +8,7 @@ export type RealtimeTalkConversationEntry = {
   isLateFinal?: boolean;
   order?: number;
   transcriptId?: string;
+  pendingCall?: symbol;
   pendingDelegationItemId?: string;
   findConsultReply?: (
     messages: readonly unknown[],
