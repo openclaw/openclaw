@@ -353,6 +353,7 @@ export function readForkContextEvents(
       parentId = typeof entry.id === "string" ? entry.id : parentId;
     }
     const child: Record<string, unknown> = { ...event, parentId };
+    delete child.appendMode;
     parentId = event.id;
     if (
       (event.type === "compaction" || event.type === "reset") &&

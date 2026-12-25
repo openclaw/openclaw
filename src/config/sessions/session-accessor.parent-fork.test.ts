@@ -29,6 +29,7 @@ import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-wr
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import * as storeTargetRuntime from "./session-store-target-runtime.js";
 import { messageEvent as createMessageEvent } from "./transcript-message.test-support.js";
+import { resolveSessionTranscriptActiveLeafEntryId } from "./transcript-tree.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "./types.js";
 
 const forkableClaudeCliBackend = {
@@ -632,6 +633,7 @@ it.each<{
   name: string;
   forkFrom?: "last-completed";
   unindexed?: boolean;
+  rewritten?: boolean;
   events: Record<string, unknown>[];
   copied: string[];
 }>([
@@ -649,6 +651,12 @@ it.each<{
       compaction("cut", "kept-user"),
       ...turn("later"),
     ],
+    copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
+  },
+  {
+    name: "the latest compaction of rewritten history",
+    rewritten: true,
+    events: [...turn("kept"), compaction("cut", "kept-user"), ...turn("later")],
     copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
   },
   {
@@ -731,43 +739,59 @@ it.each<{
     events: [compaction("cut", "cut"), ...turn("active", "toolUse")],
     copied: ["pruned", "cut"],
   },
-])("copies only the model context for $name", async ({ forkFrom, unindexed, events, copied }) => {
-  const { root, storePath } = await createStore();
-  const sessionId = "parent-context";
-  const parent: Record<string, unknown>[] = [header(sessionId, root)];
-  let parentId: unknown = null;
-  for (const entry of [...beforeWindow, ...events]) {
-    parent.push({ timestamp: "2026-06-15T00:00:01.000Z", ...entry, parentId });
-    parentId = entry.id;
-  }
-  await seedParentTranscript(storePath, sessionId, parent);
-  if (unindexed) {
-    openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteStoreScope(storePath)))
-      .db.prepare("DELETE FROM transcript_event_identities WHERE session_id = ? AND seq <= ?")
-      .run(sessionId, beforeWindow.length);
-  }
-  const prepare = async (contextOnly: boolean) => {
-    const fork = await prepareSessionForkTranscript({
-      agentId: "main",
-      parentEntry: { sessionId, updatedAt: 1 },
-      parentSessionKey: "agent:main:main",
-      sessionKey: "agent:main:child",
-      storePath,
-      contextOnly,
-      ...(forkFrom ? { forkFrom } : {}),
-    });
-    assert(fork.status === "prepared");
-    return {
-      header: fork.events[0],
-      ids: fork.events.slice(1).map((entry) => (entry as { id: string }).id),
-      context: buildSessionContext(fork.events.filter(isIndexedSessionEntry)),
+])(
+  "copies only the model context for $name",
+  async ({ forkFrom, unindexed, rewritten, events, copied }) => {
+    const { root, storePath } = await createStore();
+    const sessionId = "parent-context";
+    const parent: Record<string, unknown>[] = [header(sessionId, root)];
+    let parentId: unknown = null;
+    for (const entry of [...beforeWindow, ...events]) {
+      parent.push({
+        timestamp: "2026-06-15T00:00:01.000Z",
+        ...entry,
+        parentId,
+        ...(rewritten ? { appendMode: "side" } : {}),
+      });
+      parentId = entry.id;
+    }
+    if (rewritten) {
+      parent.push({
+        ...event("leaf", "selected", { targetId: parentId, appendParentId: parentId }),
+        timestamp: "2026-06-15T00:00:02.000Z",
+        parentId,
+      });
+    }
+    await seedParentTranscript(storePath, sessionId, parent);
+    if (unindexed) {
+      openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteStoreScope(storePath)))
+        .db.prepare("DELETE FROM transcript_event_identities WHERE session_id = ? AND seq <= ?")
+        .run(sessionId, beforeWindow.length);
+    }
+    const prepare = async (contextOnly: boolean) => {
+      const fork = await prepareSessionForkTranscript({
+        agentId: "main",
+        parentEntry: { sessionId, updatedAt: 1 },
+        parentSessionKey: "agent:main:main",
+        sessionKey: "agent:main:child",
+        storePath,
+        contextOnly,
+        ...(forkFrom ? { forkFrom } : {}),
+      });
+      assert(fork.status === "prepared");
+      return {
+        header: fork.events[0],
+        leaf: resolveSessionTranscriptActiveLeafEntryId(fork.events),
+        ids: fork.events.slice(1).map((entry) => (entry as { id: string }).id),
+        context: buildSessionContext(fork.events.filter(isIndexedSessionEntry)),
+      };
     };
-  };
-  const side = await prepare(true);
-  const full = await prepare(false);
-  expect(side.ids).toEqual([...carried, ...copied]);
-  expect(side.header).toMatchObject({ inheritedThrough: [copied.at(-1)] });
-  expect(full.ids.at(-1)).toBe(copied.at(-1));
-  expect(full.ids).toEqual(expect.arrayContaining(["retired-user", "retired-reply"]));
-  expect(side.context).toEqual(full.context);
-});
+    const side = await prepare(true);
+    const full = await prepare(false);
+    expect(side.ids).toEqual([...carried, ...copied]);
+    expect(side.header).toMatchObject({ inheritedThrough: [copied.at(-1)] });
+    expect([side.leaf, full.leaf]).toEqual([copied.at(-1), copied.at(-1)]);
+    expect(full.ids).toEqual(expect.arrayContaining(["retired-user", "retired-reply"]));
+    expect(side.context).toEqual(full.context);
+  },
+);
