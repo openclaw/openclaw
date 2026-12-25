@@ -196,6 +196,18 @@ describe("flattenMarkdownToPlainText", () => {
       "Command Meaning Type a | Example Use | a `word` here now ref",
     ],
     [
+      "literal links beside padded pipes and real links between unmatched table runs",
+      [
+        "Command | Meaning",
+        "--- | ---",
+        "| Type `[docs](u) then | ` | Example |",
+        "| [ref](v) | Use `` | then ![pic](p)`` here |",
+        "| Type ` | [docs](u) and [more](m) ` | Example |",
+        "| First `` | [docs](u) `` |",
+      ].join("\n"),
+      "Command Meaning Type [docs](u) then | Example ref Use | then ![pic](p) here Type | [docs](u) and [more](m) Example First `` docs ``",
+    ],
+    [
       "literal links in code surrounded by table cell prose",
       "Command | Meaning\n--- | ---\n| Use `a | [x](u)` | Example |\n| Try ``a `b` | ![x](u)`` here | [help](v) |\n| Also `| [x](u)` | `[y](v) |` here |",
       "Command Meaning Use a | [x](u) Example Try a `b` | ![x](u) here help Also | [x](u) [y](v) | here",
@@ -297,6 +309,11 @@ describe("flattenMarkdownToPlainText", () => {
 
 describe("stripInlineLinks", () => {
   it.each([
+    [
+      "A | B\n--- | ---\n`![x](u) | ` | [docs](v)\nFirst ` | ![pic](p)`",
+      "A | B\n--- | ---\n`![x](u) | ` | docs\nFirst ` | pic`",
+      "A | B\n--- | ---\n`![x](u) | ` | docs\nFirst ` | `",
+    ],
     [
       "- First ``\n- ![plot](plot.png)\n- Last ``",
       "- First ``\n- plot\n- Last ``",

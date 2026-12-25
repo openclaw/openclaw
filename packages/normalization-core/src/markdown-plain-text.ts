@@ -37,7 +37,7 @@ const CODE_SPAN_OR_RUN = new RegExp(INLINE_CODE.source + "|`+", "y");
 
 type TableRow = { raw: string[]; cells: string[] };
 
-function splitTableRow(line: string): TableRow | undefined {
+function splitTableRow(line: string, recoverSeparator = false): TableRow | undefined {
   if (
     !line.includes("|") ||
     /^(?: {4}| {0,3}\t)/.test(line) ||
@@ -46,7 +46,7 @@ function splitTableRow(line: string): TableRow | undefined {
     return undefined;
   }
   const pipes: number[] = [];
-  scanInline(line, {}, pipes);
+  scanInline(line, { pipes, recoverSeparator });
   if (!pipes.length) {
     return undefined;
   }
@@ -69,21 +69,33 @@ function splitTableRow(line: string): TableRow | undefined {
 
 function collectTableRows(lines: string[]): Map<number, TableRow> {
   const result = new Map<number, TableRow>();
-  const rows = lines.map(splitTableRow);
-  for (let index = 0; index < lines.length - 1; index += 1) {
-    const header = rows[index];
-    const delimiter = rows[index + 1];
+  const rows = lines.map((line) => splitTableRow(line));
+  const rowAt = (index: number, columns: number) => {
+    const row = rows[index];
+    const line = lines[index];
     if (
-      !header ||
-      !delimiter ||
-      header.cells.length !== delimiter.cells.length ||
-      !delimiter.cells.every((cell) => /^:?-+:?$/.test(cell))
+      columns > 1 &&
+      (!row || row.cells.length === 1) &&
+      line?.includes("`") &&
+      line.includes("](")
     ) {
+      return splitTableRow(line, true);
+    }
+    return row;
+  };
+  for (let index = 0; index < lines.length - 1; index += 1) {
+    const delimiter = rows[index + 1];
+    if (!delimiter || !delimiter.cells.every((cell) => /^:?-+:?$/.test(cell))) {
+      continue;
+    }
+    const columns = delimiter.cells.length;
+    const header = rowAt(index, columns);
+    if (header?.cells.length !== columns) {
       continue;
     }
     result.set(index, header);
     result.set(++index, { raw: delimiter.raw, cells: [] });
-    for (let row = rows[index + 1]; row; row = rows[index + 1]) {
+    for (let row = rowAt(index + 1, columns); row; row = rowAt(index + 1, columns)) {
       result.set(++index, row);
     }
   }
@@ -342,7 +354,33 @@ function stripLinks(text: string, options: LinkOptions & { flatten?: boolean }):
   return output + (block ? stripLinksInBlock(block, options) : "");
 }
 
-function scanInline(text: string, options: LinkOptions, pipes?: number[]): Map<number, number> {
+function crossesTableCells(text: string, literal: string, end: number, recoverSeparator = false) {
+  if (/^[|\s]+$/.test(literal)) {
+    return /^\s+\||\|\s+$/.test(literal) && /[^|\s]/.test(text.charAt(end));
+  }
+  if (!/^\s+\|/.test(literal) || !literal.includes("](")) {
+    return false;
+  }
+  const next = skipSpaces(text, end);
+  const separateCellEnds =
+    /[^|\s]\s+$/.test(literal) && (next === text.length || text[next] === "|");
+  if (!recoverSeparator && !separateCellEnds) {
+    return false;
+  }
+  const cell = literal.slice(literal.indexOf("|") + 1).trim();
+  const [opening, closing] = scanInline(cell, {}).entries();
+  if (opening?.[0] !== 0 || !closing) {
+    return false;
+  }
+  const afterLink = skipSpaces(cell, closing[1]);
+  return afterLink === cell.length || cell[afterLink] === "|";
+}
+
+function scanInline(
+  text: string,
+  options: LinkOptions & { pipes?: number[]; recoverSeparator?: boolean },
+): Map<number, number> {
+  const { pipes } = options;
   const skips = new Map<number, number>();
   const parenClosers = matchParens(text);
   const brackets: number[] = [];
@@ -358,9 +396,7 @@ function scanInline(text: string, options: LinkOptions, pipes?: number[]): Map<n
         const crossesCell =
           pipes &&
           literal &&
-          /^\s+\||(?<!\\)\|\s+$/.test(literal) &&
-          ((literal.includes("](") && scanInline(literal, {}).size > 0) ||
-            (/^[|\s]+$/.test(literal) && /[^|\s]/.test(text.charAt(CODE_SPAN_OR_RUN.lastIndex))));
+          crossesTableCells(text, literal, CODE_SPAN_OR_RUN.lastIndex, options.recoverSeparator);
         index += (run && crossesCell ? run : match).length - 1;
       }
     } else if (char === "|") {
