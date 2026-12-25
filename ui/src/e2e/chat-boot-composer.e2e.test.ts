@@ -40,6 +40,11 @@ async function leaveAndReturn(page: Page) {
   await page.goBack({ waitUntil: "domcontentloaded" });
 }
 
+async function connect(gateway: Awaited<ReturnType<typeof installMockGateway>>) {
+  await gateway.waitForRequest("connect");
+  await gateway.resolveDeferred("connect");
+}
+
 suite.define(() => {
   it("expands the clipped cold connection recovery instruction beside the phone draft", async () => {
     await suite.withPage(
@@ -284,8 +289,7 @@ suite.define(() => {
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey), {
           waitUntil: "domcontentloaded",
         });
-        await gateway.waitForRequest("connect");
-        await gateway.resolveDeferred("connect");
+        await connect(gateway);
         const boot = page.locator("#openclaw-boot-composer");
         const composer = page.locator(".agent-chat__composer-combobox textarea");
         await composer.tap();
@@ -296,8 +300,7 @@ suite.define(() => {
         for (let reopening = 0; reopening < 2; reopening += 1) {
           await leaveAndReturn(page);
           expect(await boot.inputValue()).toBe("Buy oat milk");
-          await gateway.waitForRequest("connect");
-          await gateway.resolveDeferred("connect");
+          await connect(gateway);
           await boot.waitFor({ state: "detached" });
           await expect.poll(() => composer.inputValue()).toBe("Buy oat milk");
         }
@@ -307,8 +310,7 @@ suite.define(() => {
         await boot.tap();
         await page.keyboard.press("End");
         await page.keyboard.type(" and eggs");
-        await gateway.waitForRequest("connect");
-        await gateway.resolveDeferred("connect");
+        await connect(gateway);
         await boot.waitFor({ state: "detached" });
         await expect.poll(() => composer.inputValue()).toBe("Buy oat milk\nBuy oat milk and eggs");
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
@@ -344,8 +346,14 @@ suite.define(() => {
       await seedChatSettings(page, suite.server.baseUrl, {
         chatSplitLayout: splitColumns(rows, 1),
       });
-      await installMockGateway(page, { sessionKey: rows[1]!.key, sessions: rows });
-      await page.goto(`${suite.server.baseUrl}chat/main/beta`);
+      const gateway = await installMockGateway(page, {
+        sessionKey: rows[1]!.key,
+        sessions: rows,
+        heldMethods: ["connect"],
+        awaitInitialRoster: false,
+      });
+      await page.goto(`${suite.server.baseUrl}chat/main/beta`, { waitUntil: "domcontentloaded" });
+      await connect(gateway);
       const composers = page.locator(
         'openclaw-chat-pane[aria-hidden="false"] .agent-chat__composer-combobox textarea',
       );
@@ -357,6 +365,8 @@ suite.define(() => {
         .toMatch(/For alpha.*For beta|For beta.*For alpha/u);
 
       await leaveAndReturn(page);
+      expect(await page.locator("#openclaw-boot-composer").inputValue()).toBe("For beta");
+      await connect(gateway);
       await expect.poll(() => composers.count()).toBe(2);
       await page.locator("#openclaw-boot-composer").waitFor({ state: "detached" });
       await expect
@@ -374,8 +384,14 @@ suite.define(() => {
       const rows = ["alpha", "beta"].map((name, index) =>
         createControlUiSessionRow(`agent:main:${name}`, name, index + 1),
       );
-      await installMockGateway(page, { sessionKey: rows[0]!.key, sessions: rows });
-      await page.goto(`${suite.server.baseUrl}chat/main/alpha`);
+      const gateway = await installMockGateway(page, {
+        sessionKey: rows[0]!.key,
+        sessions: rows,
+        heldMethods: ["connect"],
+        awaitInitialRoster: false,
+      });
+      await page.goto(`${suite.server.baseUrl}chat/main/alpha`, { waitUntil: "domcontentloaded" });
+      await connect(gateway);
       const composer = page.locator(
         'openclaw-chat-pane[aria-hidden="false"] .agent-chat__composer-combobox textarea',
       );
@@ -388,6 +404,8 @@ suite.define(() => {
       await expect.poll(() => storedDrafts(page)).toContain("For beta");
 
       await leaveAndReturn(page);
+      expect(await page.locator("#openclaw-boot-composer").inputValue()).toBe("For beta");
+      await connect(gateway);
       await composer.waitFor({ state: "visible" });
       await page.locator("#openclaw-boot-composer").waitFor({ state: "detached" });
       await expect.poll(() => composer.inputValue()).toBe("For beta");
