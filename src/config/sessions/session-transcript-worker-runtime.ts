@@ -24,6 +24,7 @@ import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db
 import { captureOpenClawAgentDatabaseReadValidation } from "../../state/openclaw-agent-db-validation-cache.js";
 import type { SessionBranchSummaryReadRequest } from "./session-accessor.sqlite-branches.js";
 import { readSessionActorProjectionReceipt } from "./session-actor-replica.js";
+import { observeSessionHistoryRead } from "./session-history-read-spans.js";
 import { unwrapSessionTranscriptWorkerReply } from "./session-history-worker-errors.js";
 import {
   createSessionHistoryWorkerReaders,
@@ -46,6 +47,7 @@ import {
   type SessionHistoryWorkerLane,
 } from "./session-transcript-worker-resources.js";
 import type {
+  SessionHistoryReadTiming,
   SessionHistoryWorkerRequestOptions,
   SessionHistoryWorkerDatabase,
   SessionHistoryWorkerInput,
@@ -219,6 +221,16 @@ export function retainSessionHistoryWorkerDatabase(
         return remaining;
       };
       let additionalLane: SessionHistoryWorkerLane | undefined;
+      const observation =
+        diagnosticOperation && diagnosticOperation !== "history-page"
+          ? observeSessionHistoryRead(diagnosticOperation)
+          : undefined;
+      let readTiming: SessionHistoryReadTiming | undefined;
+      let readOutcome: "ok" | "error" = "error";
+      const tracing = observation?.postgresTrace && {
+        timed: true as const,
+        postgresTrace: observation.postgresTrace,
+      };
       try {
         const cold =
           !readRequest.knownSource &&
@@ -333,6 +345,7 @@ export function retainSessionHistoryWorkerDatabase(
                         owned.nativeLanes.add(requestLane);
                         return {
                           ...input,
+                          ...tracing,
                           database,
                           creationClaim: creationClaim?.witness,
                           validation: validation?.validation,
@@ -352,6 +365,7 @@ export function retainSessionHistoryWorkerDatabase(
                       {
                         inputBytes:
                           inputBytes +
+                          (tracing ? estimateWorkerInputBytes(tracing) : 0) +
                           (validation?.inputBytes ?? 0) +
                           (options.readCustody ? estimateWorkerInputBytes(options.readCustody) : 0),
                         timeoutMs: attemptRemaining,
@@ -394,6 +408,7 @@ export function retainSessionHistoryWorkerDatabase(
             );
           });
           if (reply.readAt) {
+            readTiming = reply.readAt;
             onReadTiming?.(reply.readAt);
           }
           await retirement;
@@ -444,11 +459,13 @@ export function retainSessionHistoryWorkerDatabase(
           if (reply.ok && reply.closedHistoryDatabase) {
             await settleSessionHistoryWorkerEviction(requestLane, reply.closedHistoryDatabase);
           }
+          readOutcome = "ok";
           return value;
         } finally {
           await Promise.allSettled(hostEffects);
         }
       } finally {
+        observation?.finish(readOutcome, readTiming, true);
         if (additionalLane) {
           additionalLane.pending--;
           armDatabaseWorkerIdleRetirement(additionalLane);

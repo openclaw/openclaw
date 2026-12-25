@@ -22,9 +22,9 @@ function makeModel(
   });
 }
 
-it("keeps a reported zero when a partially priced stream recalculates its estimate", () => {
+it.each([0, 0.5])("recalculates cost components while keeping a reported total of %s", (total) => {
   const model = makeModel(undefined, {
-    cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, unpriced: ["cacheWrite"] },
+    cost: { input: 1, output: 2, cacheRead: 0.5, cacheWrite: 0, unpriced: ["cacheWrite"] },
   });
   const usage: Usage = createZeroUsage();
   usage.input = 1000;
@@ -35,8 +35,18 @@ it("keeps a reported zero when a partially priced stream recalculates its estima
   expect(usage.cost.status).toBeUndefined();
   usage.cacheWrite = 3;
   calculateCost(model, usage);
-  applyProviderReportedUsageCost(usage, 0);
-  expect(calculateCost(model, usage)).toMatchObject({ total: 0, totalOrigin: "provider-billed" });
+  applyProviderReportedUsageCost(usage, total);
+  usage.input = 2000;
+  usage.output = 10;
+  usage.cacheRead = 800;
+  expect(calculateCost(model, usage)).toEqual({
+    input: 0.002,
+    output: 0.00002,
+    cacheRead: 0.0004,
+    cacheWrite: 0,
+    total,
+    totalOrigin: "provider-billed",
+  });
   expect(usage.cost.status).toBeUndefined();
 });
 

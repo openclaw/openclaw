@@ -12,7 +12,13 @@ export type AuthorityAccepted = {
   events: AuthorityEvent[];
 };
 
+export const UPGRADE_REQUIRES_HTTPS = "Use an HTTPS Discovery address to upgrade remote access.";
+
 const setupFailures = {
+  upgrade_account_mismatch:
+    "This OpenClaw ID doesn't own this claw. Sign in with the one that does.",
+  upgrade_profile_conflict:
+    "This OpenClaw ID doesn't match your profile here. Upgrade on the computer that runs this claw instead.",
   linked_elsewhere: "This OpenClaw ID belongs to someone else on this Gateway. Sign in with yours.",
   profile_linked: "Your profile already uses a different OpenClaw ID. Sign in with that one.",
   account_unconfirmed: "Confirm that this OpenClaw ID is yours before it becomes the owner.",
@@ -21,7 +27,7 @@ const setupFailures = {
   profile_links_changed: "A profile on this Gateway changed during setup. Start setup again.",
   upgrade_members_changed:
     "Check the former members and their roles, then select who to invite again.",
-  upgrade_requires_https: "Use an HTTPS Discovery address to upgrade remote access.",
+  upgrade_requires_https: UPGRADE_REQUIRES_HTTPS,
   upgrade_binding_changed:
     "The claw no longer matches the approved setup. Check the address and start again.",
   upgrade_work_unconfirmed:
@@ -38,8 +44,17 @@ export class OpenClawIdSetupError extends Error {
   }
 }
 
+/** A start failure whose message is safe to show to anyone who can read status. */
+export class OpenClawIdStartError extends Error {}
+
+export const SIGN_IN_CLIENT_MISSING =
+  "OpenClaw ID sign-in isn't set up. Add its web app client ID in Settings.";
+
 export const DISCOVERY_V2_UNSUPPORTED =
   "Discovery doesn't support OpenClaw ID v2 yet. Ask the Discovery operator to turn on v2, then try again.";
+
+export const DISCOVERY_V2_SETUP_UNSUPPORTED =
+  "Your Discovery server doesn't support OpenClaw ID v2 yet. Update it or turn on v2 there to continue.";
 
 const setupSteps = {
   account_session: "Discovery didn't accept the OpenClaw ID sign-in. Sign in again and retry.",

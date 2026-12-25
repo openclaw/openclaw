@@ -16,6 +16,7 @@ const answers: Record<string, unknown> = {
     store: "ready",
     snapshot: "s1",
     records: 614,
+    writesEnabled: true,
   },
   ontology: {
     view: "catalog",
@@ -94,8 +95,9 @@ function mount(
             ? (fixture.page ?? { sessions: [], hasMore: false })
             : { sessions: [] };
       }
+      const answer = actionAnswers[name];
       return name in actionAnswers && !failing.includes(name)
-        ? { ok: true, result: actionAnswers[name] }
+        ? { ok: true, result: typeof answer === "function" ? answer(params?.payload) : answer }
         : { ok: false, error: `${name} failed` };
     },
   );
@@ -885,4 +887,159 @@ it("points to Recent or Browse when the selected record is unavailable", async (
   expect($(".knowledge-content .knowledge-empty p")?.textContent).toBe(
     "This record isn’t available in the store you’re viewing. Choose Recent or Browse to find another record.",
   );
+});
+
+it.each([
+  ["page", "active", 1],
+  ["page", "active", 2],
+  ["page", "withdrawn", 2],
+  ["claim", "active", 2],
+  ["relationship", "active", 2],
+])("offers earlier versions of a %s (%s) with %i saved", async (kind, lifecycle, count) => {
+  const saved = { id: "fictional_garden", path: "fictional-garden.md", provenance: "agent" };
+  const current =
+    "## State\nTwelve beds.\n\n## Notes\n- a\n- b\n- c\n- d\n- e\n- f\n- [Shed](old.md)\n";
+  const older =
+    "## State\nEight beds.\n\n## Notes\n- a\n- b\n- c\n- d\n- e\n- f\n- [Shed](new.md)\n";
+  const pages = [{ attemptedChars: 30000, budgetChars: 24000 }];
+  const saves = [
+    () => {
+      throw new Error("Edit conflict: record changed.");
+    },
+    () => ({ state: "rejected", message: "Nothing was saved.", budget: { pages } }),
+    () => ({ state: "published" }),
+  ];
+  const failing = ["history"];
+  const { calls, request, host, update } = mount(
+    [],
+    failing,
+    { record: saved.id },
+    {
+      admin: true,
+      actions: {
+        record_detail: {
+          view: "content",
+          record: {
+            ...saved,
+            kind,
+            type: "project",
+            title: "Fictional garden",
+            hash: `hash-${count}`,
+            revision: count,
+            lifecycle,
+            valid: true,
+            body: current,
+          },
+          content: { offset: 0, totalChars: 12, nextOffset: null },
+        },
+        history: {
+          entries: Array.from({ length: count }, (_, index) => ({
+            ...saved,
+            sequence: count - index,
+            at: `2026-12-11T12:00:0${count - index}.000Z`,
+            revision: count - index,
+            hash: `hash-${count}`,
+          })),
+          mutations: [],
+          nextOffset: null,
+        },
+        revision: ({ sequence }: { sequence: number }) => ({
+          title: sequence === count ? "Fictional garden" : "Old garden",
+          raw: sequence === count ? current : `---\naliases: [Old name]\n---\n${older}`,
+          content: { nextOffset: null },
+        }),
+        save_page: () => saves.shift()!(),
+      },
+    },
+  );
+  await shows("history failed");
+  await shows("Twelve beds.");
+  failing.pop();
+  [...document.querySelectorAll("button")].find((node) => node.textContent === "Retry")!.click();
+  await vi.waitFor(() =>
+    expect($(".knowledge-content")!.textContent).not.toContain("history failed"),
+  );
+  const rename = (name: string) => {
+    Object.assign(host.agents, { rows: [{ id: "main", name }] });
+    vi.mocked(host.subscribe).mock.calls.forEach(([notify]) => notify());
+  };
+  for (const [name, fails] of [
+    ["Ember", true],
+    ["Main", false],
+  ] as const) {
+    failing.splice(0, 1, ...(fails ? ["history"] : []));
+    rename(name);
+    await vi.waitFor(() =>
+      expect($(".knowledge-content")!.textContent!.includes("history failed")).toBe(fails),
+    );
+  }
+  expect(document.querySelectorAll('[title="Versions"]')).toHaveLength(count - 1);
+  expect($(".knowledge-inline-facts")!.hidden).toBe(false);
+  if (count > 1) {
+    HTMLElement.prototype.hidePopover = () => {};
+    const earlier = document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')[1]!;
+    expect(earlier.textContent).toContain("revision 1");
+    earlier.click();
+    await shows("Eight beds.");
+    expect($(".knowledge-entity-header h2")!.textContent).toBe("Old garden");
+    expect($(".knowledge-entity-grid")!.hidden).toBe(true);
+    expect($(".knowledge-inline-facts")!.hidden).toBe(true);
+    expect($(".knowledge-technical-details pre")!.textContent).toContain("Old name");
+    expect(request).toHaveBeenCalledWith(
+      "plugins.sessionAction",
+      expect.objectContaining({ payload: expect.objectContaining({ sequence: 1 }) }),
+    );
+    failing.splice(0, 1, "revision");
+    rename("Ember");
+    await vi.waitFor(() => expect($(".knowledge-page")!.textContent).toContain("Couldn’t refresh"));
+    expect($(".knowledge-content")!.textContent).toContain("Eight beds.");
+    const restoreButton = () =>
+      [...document.querySelectorAll("button")].find(
+        (node) => node.textContent === "Restore" && !node.hidden,
+      );
+    const restore = restoreButton();
+    expect(Boolean(restore)).toBe(kind === "page" && lifecycle === "active");
+    if (restore) {
+      HTMLDialogElement.prototype.showModal = () => {};
+      HTMLDialogElement.prototype.close = () => {};
+      restore.click();
+      expect($("dialog details")!.hasAttribute("open")).toBe(false);
+      expect($("dialog pre")!.textContent).toBe(
+        "− title: Fictional garden\n+ title: Old garden\n  ## State\n− Twelve beds.\n+ Eight beds.\n  \n  ## Notes\n  - a\n…\n  - d\n  - e\n  - f\n− - [Shed](old.md)\n+ - [Shed](new.md)\n  \n",
+      );
+      update({ record: "" });
+      expect($("dialog")).toBeNull();
+      expect(calls).not.toContain("save_page");
+      failing.length = 0;
+      update({ record: saved.id });
+      await shows("Twelve beds.");
+      await vi.waitFor(() => expect($(".knowledge-view-data")?.inert).toBeFalsy());
+      document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')[1]!.click();
+      await vi.waitFor(() => expect(restoreButton()).toBeDefined());
+      vi.stubGlobal("crypto", { getRandomValues: (bytes: Uint8Array) => bytes.fill(171) });
+      restoreButton()!.click();
+      vi.unstubAllGlobals();
+      for (const reason of ["page just changed", "30,000 characters"]) {
+        $("dialog .knowledge-primary")!.click();
+        await vi.waitFor(() => expect($("dialog")!.textContent).toContain(reason));
+      }
+      $("dialog .knowledge-primary")!.click();
+      await vi.waitFor(() =>
+        expect(request).toHaveBeenCalledWith(
+          "plugins.sessionAction",
+          expect.objectContaining({
+            actionId: "save_page",
+            payload: expect.objectContaining({
+              requestId: "abababab-abab-abab-abab-abababababab",
+              title: "Old garden",
+              body: older,
+              expectedHash: "hash-2",
+              expectedRevision: 2,
+            }),
+          }),
+        ),
+      );
+      await shows("Twelve beds.");
+    }
+  }
 });

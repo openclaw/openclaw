@@ -14,6 +14,7 @@ import {
   HARNESS_UPDATE_REQUIRED_CODE,
   readRunFailureCause,
   requestedFailureRecoveries,
+  RUNNER_OFFLINE_PRESENTATION,
   SESSION_REFRESH_PRESENTATION,
   STATE_CONTENTION_PRESENTATION,
   type RunFailurePresentation,
@@ -50,7 +51,7 @@ const hostRecoveryBySummary = new Map<string, RunFailurePresentation>([
     ...Object.values(managedWorktreeRecovery),
     ...skillReadRecovery,
   ].map((copy) => [formatRunFailurePresentationText(copy), copy] as const),
-  ...skillReadRecovery.map(
+  ...[RUNNER_OFFLINE_PRESENTATION, ...skillReadRecovery].map(
     (copy) => [`⚠️ ${formatRunFailurePresentationText(copy)}`, copy] as const,
   ),
 ]);
