@@ -300,8 +300,11 @@ export const environmentsSessionHandlers: GatewayRequestHandlers = {
           result?.attachment.closedAtMs !== null
         ) {
           try {
-            const { resolveSandboxDesktopTarget, sandboxDesktopEnvironment } =
-              await import("../desktop/sandbox-source.js");
+            const {
+              SandboxBrowserOutdatedError,
+              resolveSandboxDesktopTarget,
+              sandboxDesktopEnvironment,
+            } = await import("../desktop/sandbox-source.js");
             const entry = await caller.loadEntry();
             const target = await resolveSandboxDesktopTarget({
               config: context.getRuntimeConfig(),
@@ -309,6 +312,12 @@ export const environmentsSessionHandlers: GatewayRequestHandlers = {
               entry,
               placementService: context.workerSessionPlacementService,
               assertCurrent: caller.assertCurrent,
+            }).catch((error: unknown) => {
+              // It runs, so it stays on offer; opening it gives the operator the reason.
+              if (error instanceof SandboxBrowserOutdatedError) {
+                return true;
+              }
+              throw error;
             });
             if (target) {
               sandboxBrowser = {

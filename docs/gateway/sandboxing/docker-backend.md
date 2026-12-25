@@ -168,6 +168,10 @@ The browser opens view-only. Choose **Take control** to use the keyboard and poi
 - A tab that the agent opens comes to the front. After the agent closes its tabs, the pane shows an
   empty tab.
 - Taking control does not pause the agent. Stop its run first if it is still working.
+- After a change to the sandbox settings, a browser in recent use keeps running with the old ones, and
+  Desktop shows the reason instead of the browser. To replace it, stop the Gateway and run
+  [`openclaw sandbox recreate --browser`](/cli/sandbox#openclaw-sandbox-recreate). Otherwise the
+  browser is replaced at the next agent turn that follows more than five minutes without one.
 - Desktop reaches the browser only when the Gateway uses Docker through a local Unix socket. With a
   remote `DOCKER_HOST` or Docker context, Desktop does not offer the browser, and opening it directly
   shows the reason.

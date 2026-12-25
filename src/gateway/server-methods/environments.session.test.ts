@@ -295,26 +295,6 @@ it("discovers and observes an existing sandbox browser through the session opera
     await expectWorkerStatusWithoutSandbox(nonAdmin);
     expect(execute).not.toHaveBeenCalled();
 
-    const bindings = inspect.Ports[`${cfg.browser.noVncPort}/tcp`]!;
-    bindings.push({ HostIp: "0.0.0.0", HostPort: viewer.port });
-    await expectWorkerStatusWithoutSandbox();
-    bindings.pop();
-    inspect.Labels["openclaw.configHash"] = "stale";
-    await expectWorkerStatusWithoutSandbox();
-    inspect.Labels["openclaw.configHash"] = configHash;
-    const [mount] = inspect.Mounts.splice(0);
-    await expectWorkerStatusWithoutSandbox();
-    if (mount) {
-      inspect.Mounts.push(mount);
-    }
-
-    const inspectDocker = execute.getMockImplementation()!;
-    let dockerFailure = "";
-    execute.mockImplementation(async (engine, args, options) =>
-      args[0] === "inspect"
-        ? { code: 1, stdout: "", stderr: dockerFailure }
-        : inspectDocker(engine, args, options),
-    );
     const expectObserveRefused = async (reason: string) => {
       const [observed, , refused] = await invokeEnvironment(
         "desktop.observe",
@@ -326,6 +306,39 @@ it("discovers and observes an existing sandbox browser through the session opera
       expect(refused.message).toContain(reason);
       expect(refused.message).not.toContain("example");
     };
+    const expectOutdated = async () => {
+      expect(await status()).toMatchObject([
+        true,
+        { sandboxBrowser: { environment: { id: `sandbox:${identity.sessionKey}` } } },
+      ]);
+      expect(context.logGateway.warn).not.toHaveBeenCalled();
+      await expectObserveRefused("`openclaw sandbox recreate --browser --agent main`");
+      vi.mocked(context.logGateway.warn).mockClear();
+    };
+    const bindings = inspect.Ports[`${cfg.browser.noVncPort}/tcp`]!;
+    bindings.push({ HostIp: "0.0.0.0", HostPort: viewer.port });
+    await expectOutdated();
+    bindings.pop();
+    // A browser started before noVNC was turned on publishes no viewer port.
+    inspect.Ports = {};
+    await expectOutdated();
+    inspect.Ports = { [`${cfg.browser.noVncPort}/tcp`]: bindings };
+    inspect.Labels["openclaw.configHash"] = "stale";
+    await expectOutdated();
+    inspect.Labels["openclaw.configHash"] = configHash;
+    const [mount] = inspect.Mounts.splice(0);
+    await expectOutdated();
+    if (mount) {
+      inspect.Mounts.push(mount);
+    }
+
+    const inspectDocker = execute.getMockImplementation()!;
+    let dockerFailure = "";
+    execute.mockImplementation(async (engine, args, options) =>
+      args[0] === "inspect"
+        ? { code: 1, stdout: "", stderr: dockerFailure }
+        : inspectDocker(engine, args, options),
+    );
     for (const [failure, reason] of [
       ["Cannot connect to the Docker daemon at unix:///example.sock", "not running"],
       [
