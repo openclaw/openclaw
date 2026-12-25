@@ -375,11 +375,11 @@ export async function continueSessionQueuedInputs(
       return undefined;
     }
     // A cron run's chat ended with the run, so its results have no later turn to wait for.
-    const endCause =
+    const knownCause =
       options.endCause ??
       (owedKind && isCronRunSessionKey(target.sessionKey) ? "restart-unrecoverable" : undefined);
-    if (endCause) {
-      await failQueuedInput(context, target, row, assertCurrent, endCause);
+    if (knownCause) {
+      await failQueuedInput(context, target, row, assertCurrent, knownCause);
       return undefined;
     }
     let admitted: Awaited<ReturnType<typeof restoreGatewayQueuedOperatorRecovery>> | undefined;
