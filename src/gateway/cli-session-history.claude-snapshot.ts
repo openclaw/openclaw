@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readCliImageTurnContext } from "../agents/cli-image-turn-correlation.js";
+import { isClaudeToolUseBlockType } from "../agents/cli-output-records.js";
 import type { CliSessionReseedReceipt } from "../config/sessions.js";
 import { normalizeCliSessionReseedReceipt } from "../config/sessions/cli-session-binding.js";
 import {
@@ -26,39 +27,22 @@ export type ClaudeCliHistoryParams = {
   reseedReceipt?: CliSessionReseedReceipt;
 };
 
-function isPostSendAcknowledgement(
-  entry: ClaudeCliProjectEntry,
-  lastMessageUuid: unknown,
-  previous: Message | undefined,
-): boolean {
-  const content = entry.message?.content;
-  if (
-    entry.type !== "assistant" ||
-    entry.message?.stop_reason !== "end_turn" ||
-    typeof lastMessageUuid !== "string" ||
-    entry.parentUuid !== lastMessageUuid ||
-    !Array.isArray(content) ||
-    content.length !== 1 ||
-    content[0]?.type !== "text" ||
-    content[0].text !== "No response requested."
-  ) {
-    return false;
-  }
-  const pair = previous?.content;
-  if (!Array.isArray(pair) || pair.length !== 2) {
-    return false;
-  }
-  const [call, result] = pair;
+function readFinalSourceSendId(block: Message): unknown {
+  const input = asOptionalRecord(block.input);
+  return block.name === "mcp__openclaw__message" &&
+    input?.action === "send" &&
+    input.final !== false
+    ? block.id
+    : undefined;
+}
+
+function isSourceReplyReceipt(block: Message): boolean {
+  const receipt = Array.isArray(block.content) ? asOptionalRecord(block.content[0]) : undefined;
   return (
-    call?.type === "toolcall" &&
-    call.name === "mcp__openclaw__message" &&
-    call.arguments?.action === "send" &&
-    call.arguments.final !== false &&
-    result?.type === "tool_result" &&
-    result.is_error === false &&
-    Array.isArray(result.content) &&
-    result.content[0]?.type === "text" &&
-    result.content[0].text ===
+    block.is_error !== true &&
+    receipt?.type === "text" &&
+    typeof receipt.text === "string" &&
+    receipt.text.split("\n", 1)[0] ===
       "Sent visible reply to the current source conversation via internal-ui."
   );
 }
@@ -177,7 +161,8 @@ export async function visitClaudeCliSessionMessages(
   const toolNames = new Map<string, string>();
   const reseedState = createClaudeReseedImportState(params);
   let previousResponseId: string | undefined;
-  let lastMessageUuid: unknown;
+  let finalSourceSendId: unknown;
+  let sourceReplyDelivered = false;
   let turnExternalId: unknown;
   const complete = await visitClaudeCliProjectEntries(
     filePath,
@@ -185,7 +170,7 @@ export async function visitClaudeCliSessionMessages(
     (decoded, lineNumber, lineChars) => {
       let parsedMessage: Message | null = null;
       try {
-        const entry =
+        let entry =
           lineChars > OVERSIZED_JSONL_LINE_CHARS ? projectOversizedClaudeEntry(decoded) : decoded;
         if (!entry) {
           return;
@@ -200,9 +185,37 @@ export async function visitClaudeCliSessionMessages(
             content.some((block) => asOptionalRecord(block)?.type === "tool_result"));
         if (entry.type === "user" && !continuesTurn) {
           turnExternalId = entry.uuid;
+          finalSourceSendId = undefined;
+          sourceReplyDelivered = false;
         }
-        if (isPostSendAcknowledgement(entry, lastMessageUuid, messages.at(-1))) {
-          return;
+        if (entry.isSidechain !== true) {
+          const nativeContent = decoded.message?.content;
+          const blocks: unknown[] = Array.isArray(nativeContent) ? nativeContent : [];
+          let visibleFrom = 0;
+          for (const [index, value] of blocks.entries()) {
+            const block = asOptionalRecord(value);
+            if (block && isClaudeToolUseBlockType(block.type)) {
+              if (sourceReplyDelivered) {
+                visibleFrom = index;
+              }
+              finalSourceSendId = readFinalSourceSendId(block);
+              sourceReplyDelivered = false;
+            } else if (block?.type === "tool_result") {
+              if (block.tool_use_id !== finalSourceSendId) {
+                finalSourceSendId = undefined;
+              }
+              sourceReplyDelivered = finalSourceSendId !== undefined && isSourceReplyReceipt(block);
+            }
+          }
+          if (sourceReplyDelivered && entry.type === "assistant") {
+            return;
+          }
+          if (visibleFrom > 0 && entry === decoded) {
+            entry = {
+              ...decoded,
+              message: { ...decoded.message, content: blocks.slice(visibleFrom) },
+            };
+          }
         }
         parsedMessage = parseClaudeCliHistoryEntry(
           entry,
@@ -211,11 +224,8 @@ export async function visitClaudeCliSessionMessages(
           toolNames,
           { reseedMode: "recover", reseedState },
         );
-        if (parsedMessage) {
-          lastMessageUuid = entry.uuid;
-        }
         const meta = asOptionalRecord(parsedMessage?.["__openclaw"]);
-        if (meta && entry !== decoded) {
+        if (meta && lineChars > OVERSIZED_JSONL_LINE_CHARS) {
           const key = readOversizedImageTurnKey(decoded);
           if (key) {
             meta.cliImageTurnKey = key;

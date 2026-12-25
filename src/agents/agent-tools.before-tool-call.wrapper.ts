@@ -12,6 +12,7 @@ import { recordDiagnosticToolExecutionDeadline } from "../infra/diagnostic-tool-
 import {
   createChildDiagnosticTraceContext,
   freezeDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
 import { captureDiagnosticToolProgress } from "../logging/diagnostic-run-activity.js";
 import {
@@ -525,7 +526,10 @@ export function wrapToolWithBeforeToolCallHook(
                 }
                 return skillUseScope.run(() => {
                   attempt?.start();
-                  return (execute as ForwardedToolExecution)(...args);
+                  const run = () => (execute as ForwardedToolExecution)(...args);
+                  return trace && diagnosticIdentity.toolSource === "mcp"
+                    ? runWithDiagnosticTraceContext(trace, run)
+                    : run();
                 });
               });
             });

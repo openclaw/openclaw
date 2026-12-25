@@ -130,6 +130,8 @@ export function createOnboardStateDirHarness(getTempHome: () => string | undefin
     try {
       await run(stateDir);
     } finally {
+      const { closeStateDatabaseInDirForTest } = await import("../test-utils/database-cleanup.js");
+      await closeStateDatabaseInDirForTest(stateDir);
       await fs.rm(stateDir, { recursive: true, force: true });
     }
   }
