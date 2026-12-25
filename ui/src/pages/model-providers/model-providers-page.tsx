@@ -199,12 +199,13 @@ export function ModelProvidersContent(props: {
       failures.every((card) => props.controller.installedAgents.owns(card.id))
     );
   });
-  const catalogProviders = createMemo(() =>
+  const loginGroups = (providers?: string[]) =>
     buildLoginProviders({
+      providers,
       authStatus: props.controller.mutations.authStatus(),
       allowQuickApiKey: true,
-    }),
-  );
+    });
+  const catalogProviders = createMemo(() => loginGroups());
   const connectableProviders = createMemo(
     () => new Set(catalogProviders().flatMap((group) => group.authProviders)),
   );
@@ -246,9 +247,10 @@ export function ModelProvidersContent(props: {
               providers.has(card.id) || card.credentialProviderIds.some((id) => providers.has(id))
             );
           }}
-          onCatalogConnect={(providerId) => {
+          onCatalogConnect={(providerId, owner) => {
             const { login } = props.controller;
-            const group = catalogProviders().find((entry) => entry.id === providerId);
+            const groups = owner ? loginGroups([owner]) : catalogProviders();
+            const group = groups.find((entry) => entry.id === providerId);
             if (
               group &&
               current().props.canMutate &&

@@ -1,4 +1,5 @@
 // Every provider this agent can connect, as rows on the page: no picker dialog in between.
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, createUniqueId, Show } from "solid-js";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
@@ -9,7 +10,6 @@ import {
   SettingsLoadingSkeleton,
   SettingsSectionHeader,
 } from "../../components/solid/settings-ui.tsx";
-import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { ModelProviderIcon } from "../../lib/reactive/provider-presentation.tsx";
 import { PluginCatalogGrid } from "../plugins/catalog-grid.tsx";
@@ -159,7 +159,7 @@ function waysIn(provider: LoginProvider): string {
 export function ProviderCatalog(props: {
   providers: LoginProvider[];
   /** Providers the agent already uses; their rows offer another account. */
-  connected: ReadonlySet<string>;
+  connected: Pick<ReadonlySet<string>, "has">;
   /** Nothing is connected yet: this is the page's first action. */
   first: boolean;
   /** The provider list is still loading; hold its space instead of calling it empty. */
@@ -169,7 +169,7 @@ export function ProviderCatalog(props: {
   providerQuery?: string;
   /** The page focuses the search when a link asks to connect a provider. */
   searchRef: (element: HTMLInputElement) => void;
-  onConnect: (providerId: string) => void;
+  onConnect: (providerId: string, owner?: string) => void;
   onDiscover: () => void;
   discoverDisabled: boolean;
   onManage: (providerId: string) => void;
@@ -186,7 +186,7 @@ export function ProviderCatalog(props: {
   const query = () => draft() ?? (props.first ? routeQuery() : "");
   const [showAll, setShowAll] = createSignal(false);
   const connectedId = (provider: LoginProvider) =>
-    provider.authProviders.find((id) => props.connected.has(canonicalModelAuthProviderId(id)));
+    provider.authProviders.find((id) => props.connected.has(normalizeProviderId(id)));
   const providers = createMemo(() => {
     const rows: CatalogProvider[] = [];
     for (const group of props.providers) {
@@ -340,8 +340,10 @@ export function ProviderCatalog(props: {
                   const id = manageId(entry);
                   if (id) {
                     props.onManage(id);
+                  } else if (entry.connectGroup) {
+                    props.onConnect(entry.connectGroup, entry.id);
                   } else {
-                    props.onConnect(entry.connectGroup ?? entry.id);
+                    props.onConnect(entry.id);
                   }
                 }}
                 contentRef={contentRef}
@@ -384,7 +386,7 @@ export function ProviderCatalog(props: {
 export function LocalCatalog(props: {
   providers: LocalCatalogProvider[];
   query: string;
-  connected: ReadonlySet<string>;
+  connected: Pick<ReadonlySet<string>, "has">;
   scanning: boolean;
   disabled: boolean;
   scanDisabled: boolean;
@@ -400,7 +402,7 @@ export function LocalCatalog(props: {
     ),
   );
   const localConnected = (provider: LocalCatalogProvider) =>
-    props.connected.has(canonicalModelAuthProviderId(provider.brandId));
+    props.connected.has(normalizeProviderId(provider.brandId));
   return (
     <CatalogGroup
       visible={!props.query || local().length > 0}

@@ -10,7 +10,7 @@ import "../../lib/toast-host.tsx";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { getRenderedModalDialog } from "../../test-helpers/modal-dialog.ts";
-import { loginOption } from "../../test-helpers/model-providers.ts";
+import { capability, loginOption, profile } from "../../test-helpers/model-providers.ts";
 import { choosePickerValue, openPicker, updatePickers } from "../../test-helpers/select-picker.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { EMPTY_MODEL_PROVIDERS_DATA } from "./load.ts";
@@ -107,6 +107,43 @@ describe("ModelProvidersPage agent scope", () => {
     await vi.waitFor(() => expect(requestCount(request, "usage.status")).toBe(2));
     await waitForSolid(() => expect(page.view.props.providerUsageFailed).toBe(false));
   });
+
+  it.each([
+    { saved: "minimax", selected: "minimax-cn", grouped: false },
+    { saved: "opencode", selected: "opencode-go", grouped: true },
+  ])(
+    "connects only $selected when $saved is already saved",
+    async ({ saved, selected, grouped }) => {
+      const { context, request } = createHarness("main");
+      const status = createAuthStatus([
+        {
+          provider: saved,
+          displayName: saved,
+          profiles: [profile(saved + ":saved")],
+        },
+      ]);
+      status.providerCapabilities = [saved, selected].map((id) =>
+        capability(id, {
+          apiKeySupported: true,
+          quickApiKeySetup: true,
+          groupId: grouped ? saved : id,
+        }),
+      );
+      const original = request.getMockImplementation()!;
+      request.mockImplementation(async (method) =>
+        method === "models.authStatus" ? status : original(method),
+      );
+      const page = appendPage(context);
+      await waitForProviders(page);
+      const action = (id: string) =>
+        page.querySelector<HTMLButtonElement>('[data-models-catalog-provider="' + id + '"] button');
+      await waitForSolid(() => expect(action(saved)?.textContent?.trim()).toBe("Manage"));
+      expect(action(selected)?.textContent?.trim()).toBe("Connect");
+      action(selected)!.click();
+      await waitForSolid(() => expect(page.view.props.addProviderId).toBe(selected));
+      expect(requestCount(request, "models.authSetApiKey")).toBe(0);
+    },
+  );
 
   it("opens a requested connection after an empty preload stops pending", async () => {
     const { context } = createHarness("main");

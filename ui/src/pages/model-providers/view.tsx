@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { pathForRoute } from "../../app-route-paths.ts";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
@@ -17,7 +18,6 @@ import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx
 import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { formatTimeMs } from "../../lib/format.ts";
-import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import {
   ModelProviderIcon,
@@ -178,13 +178,16 @@ function renderProviderNoticeRow(text: string, detail?: string) {
 
 export function ModelProviders(props: ModelProvidersViewProps) {
   const connected = createMemo(() => {
-    const ids = new Set<string>();
+    const ids = new Map<string, string>();
     for (const card of props.cards) {
       if (!isProviderUsable(card) || providerSignInRejected(card)) {
         continue;
       }
-      for (const id of [card.id, ...card.credentialProviderIds]) {
-        ids.add(canonicalModelAuthProviderId(id));
+      const owners = card.credentialProviderIds.length
+        ? card.credentialProviderIds
+        : card.configKeys;
+      for (const id of owners) {
+        ids.set(normalizeProviderId(id), card.id);
       }
     }
     return ids;
@@ -261,17 +264,9 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         providerQuery={props.providerQuery}
         searchRef={props.catalogSearchRef}
         onManage={(providerId) => {
-          const target = canonicalModelAuthProviderId(providerId);
-          const match = props.cards.find(
-            (card) =>
-              isProviderUsable(card) &&
-              !providerSignInRejected(card) &&
-              [card.id, ...card.credentialProviderIds].some(
-                (id) => canonicalModelAuthProviderId(id) === target,
-              ),
-          );
+          const match = connected().get(normalizeProviderId(providerId));
           if (match) {
-            props.onManageProvider(match.id);
+            props.onManageProvider(match);
           }
         }}
         onConnect={props.onCatalogConnect}

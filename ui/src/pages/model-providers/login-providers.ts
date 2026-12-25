@@ -208,11 +208,18 @@ export function connectAction(
 }
 
 export function providerAccounts(group: LoginProvider, authStatus?: ModelAuthStatusResult | null) {
-  return authStatus
-    ? buildModelProviderCards({ authStatus, models: null, providerUsage: null }).filter((card) =>
-        group.authProviders.some((owner) => card.id === canonicalModelAuthProviderId(owner)),
-      )
-    : [];
+  if (!authStatus) {
+    return [];
+  }
+  const owners = new Set(group.authProviders.map(normalizeProviderId));
+  const providers = authStatus.providers.filter((entry) =>
+    owners.has(normalizeProviderId(entry.provider)),
+  );
+  return buildModelProviderCards({
+    authStatus: { ...authStatus, providers },
+    models: null,
+    providerUsage: null,
+  });
 }
 
 export function filterLoginProviders(groups: LoginProvider[], query: string): LoginProvider[] {
