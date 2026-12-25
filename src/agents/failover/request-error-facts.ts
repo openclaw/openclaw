@@ -127,8 +127,9 @@ export function resolveReplyFailoverFacts(
       (error instanceof AgentHarnessModelRequestPolicyError ? error.message : undefined) ??
       (reason === "format"
         ? renderAssistantFormatFailureCopy(
-            { errorMessage: rawError, errorCode: described.code },
+            { errorMessage: rawError, errorCode: described.code, errorBody: body },
             reason,
+            route ? undefined : { providerError: error },
           )
         : transportCopy
           ? `⚠️ ${transportCopy} Check the conversation for any completed work before trying again.`

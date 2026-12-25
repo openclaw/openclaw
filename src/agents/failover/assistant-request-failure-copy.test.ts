@@ -366,6 +366,43 @@ describe("renderAssistantRequestFailureCopy", () => {
   const outputHeadline = "max_tokens (384000) exceeds model's maximum output tokens (65536)";
   const cacheHeadline = "A maximum of 4 blocks with cache_control may be provided. Found 5.";
   it.each([
+    [outputHeadline, cacheHeadline, "reply length", "/new"],
+    [cacheHeadline, outputHeadline, "/new", "reply length"],
+  ] as const)("selects one validation remedy for %s", (headline, other, expected, excluded) => {
+    const detail = { type: "invalid_request_error", message: other };
+    for (const status of [400, 422]) {
+      const errorMessage = status + " " + headline;
+      const unrelated = { error: detail };
+      const proxy = { message: headline, attempts: [{ status, details: unrelated }] };
+      for (const [body, winner, loser] of [
+        [unrelated, expected, excluded],
+        [proxy, excluded, expected],
+      ] as const) {
+        const assistant = makeAssistant({ errorMessage, errorBody: JSON.stringify(body) });
+        for (const reply of [
+          formatAssistantErrorText(assistant),
+          formatUserFacingAssistantErrorText(assistant),
+          renderRecordedAssistantFailureCopy(structuredClone(assistant)),
+        ]) {
+          expect(reply).toContain(winner);
+          expect(reply).not.toContain(loser);
+        }
+      }
+    }
+  });
+
+  it("keeps a plain diagnostic body out of replies when the headline is missing", () => {
+    const assistant = makeAssistant({
+      errorMessage: "",
+      errorBody: "PRIVATE_DIAGNOSTIC",
+      errorType: "invalid_request_error",
+    });
+    for (const reply of copies(assistant)) {
+      expect(reply).toBeTruthy();
+      expect(reply).not.toContain("PRIVATE");
+    }
+  });
+  it.each([
     [effortHeadline, 422, "reasoning.summary", "reasoning summary setting"],
     [effortHeadline, 422, "reasoning.effort", "/think minimal"],
     [effortHeadline, 422, "service_tier", undefined],
@@ -757,6 +794,7 @@ it("gives compacted-history recovery guidance for structured and terminal item c
       errorMessage: "An input item conflicts with an existing record.",
     },
     { errorMessage: "LLM request rejected: An input item conflicts with an existing record." },
+    { errorMessage: "400 An input item conflicts with an existing record." },
     {
       errorMessage:
         "422 Unprocessable Entity: " +

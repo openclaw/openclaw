@@ -1,3 +1,4 @@
+import { APIError } from "openai/core/error";
 import { describe, expect, it } from "vitest";
 import {
   MISSING_REPLY_NOTICE_TEXT,
@@ -40,6 +41,27 @@ function refusalAttempt(provider: string, replaySafe: boolean) {
 }
 
 describe("incomplete-turn terminal metadata", () => {
+  it.each([
+    ["reasoning.summary", "reasoning summary setting"],
+    ["reasoning.effort", "/think minimal"],
+    ["service_tier", "LLM request rejected: Reasoning is required"],
+  ] as const)("uses the rejected field from a thrown prompt error for %s", (param, hint) => {
+    const detail = { type: "invalid_request_error", message: "Reasoning is required.", param };
+    for (const error of [
+      Object.assign(new Error("400 " + detail.message), {
+        errorBody: JSON.stringify({ error: detail, trace: "PRIVATE_DIAGNOSTIC" }),
+      }),
+      Object.assign(new Error("400 " + detail.message), { param, status: 400 }),
+      new APIError(400, detail, undefined, new Headers()),
+    ]) {
+      const text = payloadText(
+        makeEmbeddedRunnerAttempt({ terminal: { kind: "failed", source: "prompt", error } }),
+      );
+      expect(text).toContain(hint);
+      expect(text).not.toContain("PRIVATE");
+    }
+  });
+
   it.each(["length", "visible", "tool"] as const)(
     "does not replace the existing %s outcome with a hidden-reasoning notice",
     (kind) => {

@@ -10,6 +10,7 @@ import { DEGENERATE_OUTPUT_ERROR_CODE } from "../../llm/types.js";
 import { redactSensitiveText } from "../../logging/redact.js";
 import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
+  type ApiRejection,
   captureApiRejection,
   extractErrorHttpStatus,
   formatGatewayCredentialError,
@@ -548,13 +549,65 @@ type AssistantFormatFailure = {
   errorCode?: unknown;
 };
 
-function renderSelectedFailureCopy(message: AssistantFormatFailure, options?: FailureCopyOptions) {
+function renderThinkingFailureCopy(failure: ApiRejection, options?: FailureCopyOptions) {
+  const rejection = readThinkingRejection(failure);
+  if (rejection?.kind === "summary") {
+    if (
+      options?.includeRawFormatDetails !== false &&
+      rejection.explanation &&
+      rejection.explanation === readProviderErrorMessage(failure.message)
+    ) {
+      return renderFormatErrorCopy(failure.message, options);
+    }
+    return "The AI service rejected the reasoning summary setting. Use /model list to find another model, then try again.";
+  }
+  if (rejection?.kind === "effort" && rejection.requiresReasoning) {
+    return (
+      "Reasoning is required for this model endpoint. " +
+      "Use /think minimal (or any non-off level) and try again."
+    );
+  }
+  if (
+    rejection?.kind === "unsupported-effort" &&
+    isUnsupportedReasoningEffortParameterError(rejection.raw)
+  ) {
+    return "This model endpoint does not support reasoning_effort. Set compat.supportsReasoningEffort: false on this model in your custom provider configuration and try again.";
+  }
+  return undefined;
+}
+
+export function renderAssistantFormatFailureCopy(
+  message: AssistantFormatFailure,
+  reason?: FailoverReason | null,
+  options?: FailureCopyOptions & { providerError?: unknown },
+): string | undefined {
+  const recovery = renderAssistantRequestFailureCopy({
+    code: typeof message.errorCode === "string" ? message.errorCode : undefined,
+  });
+  if (recovery || message.errorMessage === ITEM_CONFLICT_USER_TEXT) {
+    return recovery ?? ITEM_CONFLICT_USER_TEXT;
+  }
+  if (reason && reason !== "format") {
+    return undefined;
+  }
   const body = typeof message.errorBody === "string" ? message.errorBody.trim() : "";
-  const raw = (typeof message.errorMessage === "string" && message.errorMessage.trim()) || body;
-  const failure = captureApiRejection(raw, message);
+  const raw =
+    (typeof message.errorMessage === "string" && message.errorMessage.trim()) ||
+    (parseApiErrorInfo(body, "rejection") && body);
+  if (!raw) {
+    return undefined;
+  }
+  const failure = captureApiRejection(raw, options?.providerError ?? message);
   for (let depth = 0; depth <= MAX_PROVIDER_ERROR_DEPTH; depth++) {
     const selected = failure.rejection;
-    if (selected?.code === "item_conflict") {
+    const text = selected?.message ?? raw;
+    const status = extractErrorHttpStatus(text);
+    if (
+      selected?.code === "item_conflict" ||
+      /^(?:LLM request rejected: )?An input item conflicts with an existing record\.$/u.test(
+        status?.rest ?? text,
+      )
+    ) {
       return ITEM_CONFLICT_USER_TEXT;
     }
     const rejectedStatus = findNonValidationStatus(failure);
@@ -569,8 +622,6 @@ function renderSelectedFailureCopy(message: AssistantFormatFailure, options?: Fa
     if (selected?.param && !isThinkingParentField(selected.param)) {
       break;
     }
-    const text = selected?.message ?? raw;
-    const status = extractErrorHttpStatus(text);
     const content = (status?.rest ?? text).replace(VALIDATION_HEADER_RE, "");
     const inline = /^[{[<]/u.test(content);
     const diagnostic = inline ? content : selected ? "" : body;
@@ -599,85 +650,35 @@ function renderSelectedFailureCopy(message: AssistantFormatFailure, options?: Fa
       ],
     };
   }
-  const rejection = readThinkingRejection(failure);
-  if (rejection?.kind === "summary") {
-    if (
-      options?.includeRawFormatDetails !== false &&
-      rejection.explanation &&
-      rejection.explanation === readProviderErrorMessage(raw)
-    ) {
-      return renderFormatErrorCopy(raw, options);
-    }
-    return "The AI service rejected the reasoning summary setting. Use /model list to find another model, then try again.";
+  const thinking = renderThinkingFailureCopy(failure, options);
+  if (thinking) {
+    return thinking;
   }
-  if (rejection?.kind === "effort" && rejection.requiresReasoning) {
-    return (
-      "Reasoning is required for this model endpoint. " +
-      "Use /think minimal (or any non-off level) and try again."
-    );
-  }
+  const selected = failure.rejection;
+  const status = extractErrorHttpStatus(raw)?.code ?? failure.status;
   if (
-    rejection?.kind === "unsupported-effort" &&
-    isUnsupportedReasoningEffortParameterError(rejection.raw)
+    reason !== "format" &&
+    !(
+      typeof message.errorType === "string" &&
+      message.errorType.toLowerCase().includes("invalid_request")
+    ) &&
+    !selected?.type?.toLowerCase().includes("invalid_request") &&
+    status !== 400 &&
+    status !== 422
   ) {
-    return "This model endpoint does not support reasoning_effort. Set compat.supportsReasoningEffort: false on this model in your custom provider configuration and try again.";
-  }
-  return undefined;
-}
-
-export function renderAssistantFormatFailureCopy(
-  message: AssistantFormatFailure,
-  reason?: FailoverReason | null,
-  options?: FailureCopyOptions,
-): string | undefined {
-  const recovery = renderAssistantRequestFailureCopy({
-    code: typeof message.errorCode === "string" ? message.errorCode : undefined,
-  });
-  if (recovery || message.errorMessage === ITEM_CONFLICT_USER_TEXT) {
-    return recovery ?? ITEM_CONFLICT_USER_TEXT;
-  }
-  if (reason && reason !== "format") {
     return undefined;
   }
-  let fallback: string | undefined;
-  for (const [isBody, raw] of [
-    [true, message.errorBody],
-    [false, message.errorMessage],
-  ] as const) {
-    if (typeof raw !== "string") {
-      continue;
-    }
-    const info = parseApiErrorInfo(raw);
-    if (
-      info?.code === "item_conflict" ||
-      /^(?:LLM request rejected: )?An input item conflicts with an existing record\.$/u.test(
-        info?.message ?? raw.trim(),
-      )
-    ) {
-      return ITEM_CONFLICT_USER_TEXT;
-    }
-    if (fallback || (isBody && !info?.message)) {
-      continue;
-    }
-    const status = extractErrorHttpStatus(raw)?.code;
-    if (
-      reason !== "format" &&
-      !(
-        typeof message.errorType === "string" &&
-        message.errorType.toLowerCase().includes("invalid_request")
-      ) &&
-      !info?.type?.toLowerCase().includes("invalid_request") &&
-      status !== 400 &&
-      status !== 422
-    ) {
-      continue;
-    }
-    const copy = renderFormatErrorCopy(raw, options);
-    if (copy !== PROVIDER_SCHEMA_REJECTION_USER_TEXT) {
-      fallback = copy;
-    }
-  }
-  return renderSelectedFailureCopy(message, options) ?? fallback;
+  const detail = selected?.message;
+  const visible =
+    detail === undefined ||
+    detail === raw ||
+    detail === readProviderErrorMessage(raw) ||
+    (body && detail === readProviderErrorMessage(body));
+  const copy = renderFormatErrorCopy(
+    detail ?? raw,
+    visible ? options : { includeRawFormatDetails: false },
+  );
+  return copy === PROVIDER_SCHEMA_REJECTION_USER_TEXT ? undefined : copy;
 }
 
 export function renderModelLoadFailureCopy(
