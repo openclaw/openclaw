@@ -187,10 +187,20 @@ struct ChatBlockReaderTests {
     }
 
     @Test func `blocks in reasoning and in the answer have different paths`() {
-        let answer = AssistantTextSegment.Kind.response
-        #expect(answer.blockPath(at: 1, in: [.thinking, .response]) == answer.blockPath(at: 0, in: [.response]))
-        let reasoning = AssistantTextSegment.Kind.thinking.blockPath(at: 0, in: [.thinking, .response])
-        #expect(reasoning != answer.blockPath(at: 1, in: [.thinking, .response]))
+        let reasoning = ChatBlockReader.Source(reply: .init(row: .live), path: [0], section: .init(isReasoning: true))
+        #expect(!reasoning.matches(.init(reply: .init(row: .live), path: [0])))
+    }
+
+    @Test func `a block keeps its path when an attachment splits the finished reply`() {
+        let first = "Old:\n\n```json\n{}\n```\n\nMore."
+        let live = ChatBlockReader.Source(reply: .init(row: .live, run: "run"), path: [1])
+        let counts = ChatBlockReader.Section.counts(in: first, includesThinking: true)
+        let final = ChatBlockReader.Source(
+            reply: .init(row: .row(UUID()), run: "run"),
+            path: [0],
+            section: .init(offset: counts[.response, default: 0]))
+        #expect(final.matches(live))
+        #expect(ChatBlockReader.Section.counts(in: "No code here.", includesThinking: true).isEmpty)
     }
 
     @Test func `earlier replies without a run never update each other's sheet`() {

@@ -36,6 +36,7 @@ struct ChatMermaidBlockView: View {
     @Environment(\.openClawChatBlockReader) private var reader
     @Environment(\.openClawChatBlockReply) private var reply
     @Environment(\.openClawChatBlockPath) private var path
+    @Environment(\.openClawChatBlockSection) private var section
     @ScaledMetric(relativeTo: .body) private var sourceLineHeight: CGFloat = 20
 
     static let sourceLines = 11
@@ -197,7 +198,7 @@ struct ChatMermaidBlockView: View {
     }
 
     private var readerSource: ChatBlockReader.Source {
-        ChatBlockReader.Source(reply: self.reply, path: self.path)
+        ChatBlockReader.Source(reply: self.reply, path: self.path, section: self.section)
     }
 
     private var codeBlock: ChatCodeBlock {

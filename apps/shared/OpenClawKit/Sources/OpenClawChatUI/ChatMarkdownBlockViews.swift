@@ -16,6 +16,7 @@ struct ChatCodeBlockView: View {
     @Environment(\.openClawChatBlockReader) private var reader
     @Environment(\.openClawChatBlockReply) private var reply
     @Environment(\.openClawChatBlockPath) private var path
+    @Environment(\.openClawChatBlockSection) private var section
     @Environment(\.openClawChatWrapCodeLines) private var wrapsCodeLines
     @Environment(\.openClawChatColumn) private var column
     @ScaledMetric(relativeTo: .body) private var textScale: CGFloat = 1
@@ -64,7 +65,7 @@ struct ChatCodeBlockView: View {
     }
 
     private var source: ChatBlockReader.Source {
-        ChatBlockReader.Source(reply: self.reply, path: self.path)
+        ChatBlockReader.Source(reply: self.reply, path: self.path, section: self.section)
     }
 
     private var preview: ChatCodeBlock.Preview? {

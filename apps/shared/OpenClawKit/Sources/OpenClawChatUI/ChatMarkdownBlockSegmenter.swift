@@ -15,6 +15,15 @@ enum ChatMarkdownBlock: Equatable {
     case thematicBreak
 }
 
+extension ChatMarkdownBlock {
+    var holdsCode: Bool {
+        switch self {
+        case .code, .list, .quote, .disclosure: true
+        default: false
+        }
+    }
+}
+
 struct ChatMarkdownDisclosure: Equatable {
     let summary: String?
     let isExpanded: Bool
