@@ -456,9 +456,9 @@ URL sessions can use `operator.sessions.write`.
 | Setting                                  | Purpose                                                                                      |
 | ---------------------------------------- | -------------------------------------------------------------------------------------------- |
 | `gateway.controlUi.github.token`         | Gateway clones/default search: token, else github.com `GH_TOKEN` then `GITHUB_TOKEN`.        |
-| `gateway.controlUi.github.host`          | Default `github.com`. Mismatched/unavailable tokens block clones. Enterprise vars ignored.   |
-| `gateway.projects.nativeGitHubSearch`    | `true`: native/anonymous search. No token? First-message URL clones need native/PAT/OAuth.   |
-| `gateway.github.host`                    | Enterprise. Native `GH_ENTERPRISE_TOKEN`/`GITHUB_ENTERPRISE_TOKEN` needs matching `GH_HOST`. |
+| `gateway.controlUi.github.host`          | Default `github.com`. Host/token errors block cloning. Managed PAT/OAuth: github.com only.   |
+| `gateway.projects.nativeGitHubSearch`    | `true`: native/anonymous search. No Gateway token? First-message URLs need native/PAT/OAuth. |
+| `gateway.github.host`                    | Enterprise. Native-only `GH_ENTERPRISE_TOKEN`/`GITHUB_ENTERPRISE_TOKEN`: match `GH_HOST`.    |
 | `gateway.github.apiBaseUrl`              | Enterprise API base, such as `https://HOSTNAME/api/v3`. GraphQL requests use `/api/graphql`. |
 | `gateway.projects.defaultRepository.url` | Repository preselected on New Session when the user has no saved choice.                     |
 | `gateway.projects.defaultRepository.ref` | Optional ref for that repository.                                                            |
@@ -466,8 +466,8 @@ URL sessions can use `operator.sessions.write`.
 
 Native search off: public first-message clones (text/attachments) can be anonymous.
 Registration and Talk for unregistered private repos need Gateway tokens.
-Managed PAT/OAuth: github.com only. Remote sync: agent/system `tools.github`,
-else native, else anonymous (public). Prepared repos skip lookup.
+Remote sync: agent/system `tools.github` or native. Invalid credentials fail;
+absence permits anonymous public sync. Prepared repos skip lookup.
 SecretRefs don't hide tokens from same-user processes.
 
 ```json5
