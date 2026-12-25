@@ -114,7 +114,7 @@ it("keeps credentials secret-backed and state writable under the read-only gatew
   expect(home.get("mountPath")).toBe(env("OPENCLAW_CONFIG_DIR").get("value"));
   expect(home.get("readOnly")).not.toBe(true);
   expect(env("HOME").get("value")).toBe("/home/node");
-  expect(env("XDG_CACHE_HOME").get("value"), "PVC root lacks a sticky bit").toBe("/tmp/.cache");
+  expect(env("XDG_CACHE_HOME").get("value")).toBe("/home/node/.openclaw/.cache");
   const claim = read("pvc").getIn(["metadata", "name"]);
   expect(claim).toEqual(expect.any(String));
   expect(

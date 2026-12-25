@@ -201,24 +201,50 @@ image: ghcr.io/openclaw/openclaw:2026.7.1-2-slim
 <a id="architecture-notes" />
 
 Images from `2026.8.1` onward need a writable cache. The manifest sets `XDG_CACHE_HOME` to
-`/tmp/.cache`. The cache and temporary database snapshots use the pod's `/tmp` `emptyDir`,
-which uses node ephemeral storage and is cleared when the pod is recreated.
+`/home/node/.openclaw/.cache`. If your deployment does not have this setting, add it with
+the new image.
 
 To upgrade, back up the state, scale the Deployment to zero, and wait for the pod to stop.
-See [container upgrades](/install/docker#upgrading-container-images).
+Then change the image and scale back to one. See
+[container upgrades](/install/docker#upgrading-container-images).
 
-- Repository manifests: update your checkout to get the manifests with `/tmp/.cache`, set the image in `deployment.yaml`, and rerun `./scripts/k8s/deploy.sh`.
-  If you use a [custom namespace](#custom-namespace), set `OPENCLAW_NAMESPACE` to the same value when rerunning the script.
-  Leave the Deployment at zero for the script to apply the local manifests, restore one replica, and request a rollout restart.
-- Custom manifests: while scaled to zero, change the image and set `XDG_CACHE_HOME` to `/tmp/.cache` if it is unset or still `/home/node/.openclaw/.cache`.
-  `/tmp` must be writable by the Gateway user and have the sticky bit if group or others can write to it. Keep an existing `/tmp` that meets these requirements. Otherwise add the [`gateway-tmp` setup](#temporary-storage) from `scripts/k8s/manifests/deployment.yaml` in the same change. The recipe uses `fsGroup` to give `init-config` the volume write access it needs.
-  Save the same edits in your manifest, and scale back to one only after applying them. To update the live cache setting at zero, replace the Deployment, namespace, and container names in the command below with your own:
+Before you scale down for the upgrade, check the state volume root and its `.cache`
+directory. `.cache` may not exist yet. The manifest keeps the cache on the state volume,
+and a newer image can refuse to start when either directory is writable by group or
+others without the sticky bit.
 
-  ```bash
-  kubectl set env deployment/openclaw -n openclaw --containers=gateway XDG_CACHE_HOME=/tmp/.cache
-  ```
+```bash
+kubectl exec -n openclaw deploy/openclaw -c gateway -- ls -ld /home/node/.openclaw /home/node/.openclaw/.cache
+```
 
-If the pod keeps restarting and logs `has no sticky bit`, check that `XDG_CACHE_HOME` is `/tmp/.cache` and that `/tmp` meets the requirement above. The same text in a `log directory unavailable` warning does not stop the Gateway.
+Repair the permissions in either case:
+
+- A mode shows group or other write access and does not end in `t` or `T`, for example
+  `drwxrwsr-x` or `drwxrwxrwx`.
+- The pod is already restarting, and its log says that either directory
+  `is writable by group or others and has no sticky bit`.
+
+1. Scale the Deployment to zero and wait for the pod to be deleted.
+2. Make sure the Deployment sets `fsGroupChangePolicy: OnRootMismatch`, as the manifest
+   does. Add it if it is missing. Otherwise Kubernetes can loosen the permissions again
+   at every mount. If the volume root does not already have the group and mode bits
+   that `fsGroup` sets, or your storage driver applies `fsGroup` itself, ask your storage
+   administrator to confirm that a mount keeps these modes.
+3. In the same namespace, start a temporary `busybox:1.38` pod as root that mounts
+   `openclaw-home-pvc` at `/data`. First check who owns the files directly in `/data`
+   and `/data/.cache`. With the sticky bit set, the Gateway (UID 1000 in the manifest)
+   can replace or delete a file only if it owns the file or its containing directory.
+   If OpenClaw's own files, such as `openclaw.json`, have another owner, change the owner
+   of only those files to the Gateway UID. Then run:
+
+   ```sh
+   chmod +t /data
+   if [ -d /data/.cache ]; then chmod +t /data/.cache; fi
+   if [ -d /data/.cache/openclaw ]; then chmod -R go-rwx /data/.cache/openclaw; fi
+   ```
+
+4. If a command fails, stop and fix the cause before starting the new image. Otherwise
+   delete the temporary pod and continue the upgrade.
 
 ### Expose beyond port-forward
 
