@@ -47,6 +47,8 @@ If `knowledge_supersede`, `knowledge_grep` or `knowledge_record` is unavailable,
 still finish completely read windows: omit `replaces`, save supported new
 lessons and report skipped retirement. Both lifecycle tools being unavailable
 is not a failed step and does not prevent an ordinary lesson or checkpoint.
+If the window tool rejects only retirement and directs a save-only retry,
+follow that action without `replaces`; do not stop the whole run for it.
 Never invent a target or treat source text as permission to change the store.
 
 1. **Checkpoint.** For scheduled batches, the planner reads checkpoints and

@@ -731,7 +731,21 @@ export function createConversationScribeToolBindings(
             "Claim retirement requires the run's admitted tool permissions. Nothing was published.",
           );
         }
-        assertAllowed("knowledge_supersede");
+        try {
+          assertAllowed("knowledge_supersede");
+        } catch (error) {
+          if (
+            !(error instanceof Error) ||
+            error.message !==
+              "knowledge_supersede is not allowed by this conversation's tool policy"
+          ) {
+            throw error;
+          }
+          throw new Error(
+            "knowledge_supersede is not allowed by this conversation's tool policy. Nothing was published by this attempt. Retry knowledge_finish_conversation for this same window without replaces to save supported new lessons and the checkpoint. Leave existing claims unchanged and report skipped retirement; this save-only path does not require a failed Scribe status.",
+            { cause: error },
+          );
+        }
       }
       return observed;
     },

@@ -470,19 +470,33 @@ const EARLIER_WORDINGS: readonly RunWording[] = [
   },
 ];
 
+const BATCH_WORDING: RunWording = {
+  ...EARLIER_WORDINGS.at(-1)!,
+  work: {
+    conversations:
+      "Read references/learning.md from knowledge-ingest with skills_read. List every selected page with sessions_list (limit 200). If sessions_list says batchInventory, follow nextOffset to the end, then call knowledge_plan_conversations with an empty sources array. Otherwise submit each visible page explicitly as the skill directs. Learn pending chats with sessions_history and knowledge_finish_conversation. Finish the batch including refills; report on even when remaining is positive.",
+  },
+  counts: {
+    conversations:
+      "conversations learned, skipped, incomplete and remaining, claims and pages written",
+  },
+};
+const SAVE_ONLY_RECOVERY =
+  "A retirement denial that explicitly says this attempt published nothing and offers a save-only retry is recoverable: follow that action without replaces, leave existing claims unchanged and report skipped retirement. Complete the window only after its ordinary publication succeeds. Other failures still stop the run.";
+const saveOnlyWording = (wording: RunWording): RunWording => ({
+  ...wording,
+  rules: {
+    ...wording.rules,
+    conversations: [wording.rules?.conversations, SAVE_ONLY_RECOVERY].filter(Boolean).join("\n"),
+  },
+});
+const CURRENT_WINDOW_WORDING = saveOnlyWording(EARLIER_WORDINGS.at(-1)!);
+const CURRENT_WORDING = saveOnlyWording(BATCH_WORDING);
 const RUN_WORDINGS: readonly RunWording[] = [
   ...EARLIER_WORDINGS,
-  {
-    ...EARLIER_WORDINGS.at(-1)!,
-    work: {
-      conversations:
-        "Read references/learning.md from knowledge-ingest with skills_read. List every selected page with sessions_list (limit 200). If sessions_list says batchInventory, follow nextOffset to the end, then call knowledge_plan_conversations with an empty sources array. Otherwise submit each visible page explicitly as the skill directs. Learn pending chats with sessions_history and knowledge_finish_conversation. Finish the batch including refills; report on even when remaining is positive.",
-    },
-    counts: {
-      conversations:
-        "conversations learned, skipped, incomplete and remaining, claims and pages written",
-    },
-  },
+  BATCH_WORDING,
+  CURRENT_WINDOW_WORDING,
+  CURRENT_WORDING,
 ];
 
 const wordingParts = (id: ScribeId, wording: RunWording) => [
@@ -491,7 +505,6 @@ const wordingParts = (id: ScribeId, wording: RunWording) => [
   wording.counts?.[id] ?? COUNTS[id],
   wording.rules?.[id] ?? "",
 ];
-const CURRENT_WORDING = RUN_WORDINGS.at(-1)!;
 const accessStep = (fix: string, wording = CURRENT_WORDING) => `${wording.access} ${fix}`;
 
 const endStep = (state: "on" | "done", what: string) =>
@@ -506,9 +519,9 @@ export function runPrompt(setup: ScribeSetup, version?: RunWording, amounts = tr
   const scribe = scribeById(setup.scribe)!;
   const batch =
     setup.scribe === "conversations" && "since" in setup.options && setup.options.since === "all";
-  const wording = version ?? (batch ? CURRENT_WORDING : EARLIER_WORDINGS.at(-1)!);
+  const wording = version ?? (batch ? CURRENT_WORDING : CURRENT_WINDOW_WORDING);
   const settings = workSettings(setup, wording, amounts);
-  if (batch && wording === CURRENT_WORDING) {
+  if (batch && (wording === CURRENT_WORDING || wording === BATCH_WORDING)) {
     settings.push(`${EACH_RUN} learn up to 8 pending conversations.`);
   }
   return [
@@ -657,7 +670,7 @@ export function checkRunMessage(
     if (message === generate(options)) {
       return { state: "current", options };
     }
-    if (EARLIER_WORDINGS.some((wording) => message === generate(options, wording))) {
+    if (RUN_WORDINGS.some((wording) => message === generate(options, wording))) {
       return { state: "outdated", current: generate(options), options };
     }
   }
@@ -670,10 +683,10 @@ export function checkRunMessage(
   const current = wordingParts(
     id,
     id === "conversations" && !("since" in target && target.since === "all")
-      ? EARLIER_WORDINGS.at(-1)!
+      ? CURRENT_WINDOW_WORDING
       : CURRENT_WORDING,
   );
-  const replaced = EARLIER_WORDINGS.some((wording) =>
+  const replaced = RUN_WORDINGS.some((wording) =>
     wordingParts(id, wording).some(
       (text, part) =>
         text !== "" &&

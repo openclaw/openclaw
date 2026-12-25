@@ -254,11 +254,27 @@ describe("scribes catalog", () => {
     }
   });
 
-  it("changes generated run messages only together with RUN_WORDINGS", () => {
+  it("recognizes the previous generated prompts after adding save-only recovery", () => {
     const messages = [
-      ...editableChoices.map(({ id, options }) =>
-        runPrompt(scribeSetup(id, "ongoing", options as never, "UTC")),
-      ),
+      ...editableChoices.map(({ id, options }) => {
+        const setup = scribeSetup(id, "ongoing", options as never, "UTC");
+        const message = runPrompt(setup);
+        if (id !== "conversations") {
+          return message;
+        }
+        expect(message).toContain("save-only retry is recoverable");
+        expect(setupPrompt(setup)).toContain("save-only retry is recoverable");
+        const previous = message.split("\n").slice(0, -1).join("\n");
+        expect(checkRunMessage(id, previous)).toEqual({
+          state: "outdated",
+          current: message,
+          options,
+        });
+        expect(checkRunMessage(id, message + "\nKeep my custom scope.")).toEqual({
+          state: "custom",
+        });
+        return previous;
+      }),
       ...([REVIEW_WEEKLY_SCHEDULE, REVIEW_NIGHTLY_SCHEDULE] as const).map((schedule) =>
         runPrompt(scribeSetup("claim-consolidation", "ongoing", { schedule }, "UTC")),
       ),

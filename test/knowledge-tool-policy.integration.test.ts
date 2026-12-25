@@ -66,6 +66,7 @@ import {
 } from "../src/agents/tool-search.js";
 import { prepareAgentToolSurfacePresentation } from "../src/agents/tool-surface-model-plan.js";
 import { selectAlwaysLoadedPluginToolNames } from "../src/agents/tool-surface-plan.js";
+import { withGatewayToolCallerIdentity } from "../src/agents/tools/gateway-caller-context.js";
 import * as inProcessGateway from "../src/agents/tools/in-process-gateway.js";
 import type { OpenClawConfig } from "../src/config/config.js";
 import {
@@ -1960,7 +1961,22 @@ it("persists observed listing activity through the plugin-harness tool surface",
   ]);
   await plan(restricted);
   await hist(restricted, { offset: 0, limit: msgs.length });
-  await expect(fin(restricted, [lesson])).rejects.toThrow("knowledge_supersede is not allowed");
+  const interrupted = new Error("The admitted caller is unavailable.");
+  await expect(
+    withGatewayToolCallerIdentity(
+      {
+        agentId: "main",
+        sessionKey: "agent:main:scribe",
+        assertToolAllowed: () => {
+          throw interrupted;
+        },
+      },
+      () => fin(restricted, [lesson]),
+    ),
+  ).rejects.toBe(interrupted);
+  await expect(fin(restricted, [lesson])).rejects.toThrow(
+    /knowledge_supersede is not allowed.*Nothing was published.*without replaces/,
+  );
   expect(await hits("acrylic")).toHaveLength(2);
   expect(await hits("glass")).toHaveLength(0);
   expect(
