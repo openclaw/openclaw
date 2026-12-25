@@ -1697,7 +1697,10 @@ it.each([
   const registry = createEmptyPluginRegistry();
   registry.plugins.push(
     ...["a", "b"].map((id) =>
-      createPluginRecord({ id, status: test.failing.includes(id) ? "error" : "loaded" }),
+      createPluginRecord({
+        id,
+        status: new Set<string>(test.failing).has(id) ? "error" : "loaded",
+      }),
     ),
   );
   setActivePluginRegistry(registry);

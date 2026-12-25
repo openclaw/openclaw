@@ -391,13 +391,47 @@ function derivePackagePluginIdHint(packageName: unknown): string | undefined {
   return normalizeOptionalString(unscoped);
 }
 
+function resolvePackEntryPackageId(params: {
+  packageDir: string;
+  manifest: PackageManifest | null;
+  manifestId?: string;
+}): string {
+  return (
+    normalizeOptionalString(params.manifestId) ??
+    derivePackagePluginIdHint(params.manifest?.name) ??
+    path.basename(params.packageDir)
+  );
+}
+
+function resolveDeclaredPluginIds(params: {
+  packageDir: string;
+  manifest: PackageManifest | null;
+  manifestId?: string;
+  pluginIdHint: string;
+  extensions: readonly string[];
+}): PackEntryIdHints[] {
+  if (params.extensions.length < 2) {
+    return [{ idHint: params.pluginIdHint }];
+  }
+  const packageId = resolvePackEntryPackageId(params);
+  const runtimeEntries = getPackageManifestMetadata(
+    params.manifest ?? undefined,
+  )?.runtimeExtensions;
+  const runtimeIds = params.extensions.map((entry, index) => {
+    const runtimeEntry =
+      runtimeEntries?.length === params.extensions.length
+        ? normalizeOptionalString(runtimeEntries[index])
+        : undefined;
+    return packageId + "/" + path.parse(runtimeEntry ?? entry).name;
+  });
+  const entryIds = preparePackEntryIds(packageId, params.extensions, runtimeIds);
+  return params.extensions.map((entry, index) => entryIds(entry, runtimeIds[index] ?? packageId));
+}
+
 export function resolvePluginPackageEntries(
   params: Parameters<typeof resolvePackageRuntimeExtensions>[0] & { manifestId?: string },
 ): Array<PackEntryIdHints & { entryPath: string; source: string }> {
-  const packageId =
-    normalizeOptionalString(params.manifestId) ??
-    derivePackagePluginIdHint(params.manifest?.name) ??
-    path.basename(params.packageDir);
+  const packageId = resolvePackEntryPackageId(params);
   const entryIdSources = groupPluginRecords(
     resolvePackageRuntimeExtensions(params),
     ({ source }) =>
@@ -410,7 +444,6 @@ export function resolvePluginPackageEntries(
       params.diagnostics.push({
         level: "error",
         pluginId: idHint,
-        rejectedPlugin: { id: idHint, origin: params.origin },
         source: params.sourceLabel,
         message:
           `plugin package entries collide on derived id "${idHint}" ` +
@@ -628,7 +661,13 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
         ...(params.idHint
           ? {
               pluginId: params.idHint,
-              rejectedPlugin: { id: params.idHint, origin: params.origin },
+              rejectedPlugins: [
+                {
+                  id: params.idHint,
+                  ...(params.runtimeIdHint ? { runtimeIdHint: params.runtimeIdHint } : {}),
+                  origin: params.origin,
+                },
+              ],
             }
           : {}),
         ...issue,
@@ -719,6 +758,29 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       normalizeOptionalString(packageMetadata?.channel?.id) ??
       derivePackagePluginIdHint(manifest?.name) ??
       path.basename(dir);
+    const packageId =
+      normalizeOptionalString(manifestId) ?? normalizeOptionalString(packageMetadata?.plugin?.id);
+    const extensionResolution = resolvePackageExtensionEntries(manifest ?? undefined);
+    const extensions = extensionResolution.status === "ok" ? extensionResolution.entries : [];
+    const markRejected = (
+      diagnostic: PluginDiagnostic | undefined,
+      loaded: ReadonlySet<string> = new Set(),
+    ) => {
+      const rejectedPlugins = resolveDeclaredPluginIds({
+        packageDir: dir,
+        manifest,
+        manifestId: packageId,
+        pluginIdHint,
+        extensions,
+      }).flatMap(({ idHint, ...hints }, index) =>
+        loaded.has(extensions[index] ?? "")
+          ? []
+          : [{ id: idHint, ...hints, origin: params.origin }],
+      );
+      if (diagnostic && rejectedPlugins.length > 0) {
+        diagnostic.rejectedPlugins = rejectedPlugins;
+      }
+    };
     if (
       shouldSkipIncompatiblePackagePluginApi({
         inspectingPreviousArtifact,
@@ -730,9 +792,9 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
         diagnostics,
       })
     ) {
+      markRejected(diagnostics.at(-1));
       return true;
     }
-    const extensionResolution = resolvePackageExtensionEntries(manifest ?? undefined);
     if (extensionResolution.status === "invalid" || extensionResolution.status === "empty") {
       diagnostics.push({
         level: "error",
@@ -741,12 +803,11 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
           extensionResolution.status === "invalid"
             ? extensionResolution.error
             : "package.json openclaw.extensions is empty",
-        pluginId: pluginIdHint,
-        rejectedPlugin: { id: pluginIdHint, origin: params.origin },
+        ...(pluginIdHint ? { pluginId: pluginIdHint } : {}),
       });
+      markRejected(diagnostics.at(-1));
       return true;
     }
-    const extensions = extensionResolution.status === "ok" ? extensionResolution.entries : [];
     const packageEntryParams = {
       packageDir: dir,
       ...(rootRealPath !== undefined ? { packageRootRealPath: rootRealPath } : {}),
@@ -778,11 +839,13 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
     };
 
     if (extensions.length > 0) {
+      const firstDiagnostic = diagnostics.length;
       const entries = resolvePluginPackageEntries({
         ...packageEntryParams,
         extensions,
-        manifestId: manifestId ?? normalizeOptionalString(packageMetadata?.plugin?.id),
+        manifestId: packageId,
       });
+      markRejected(diagnostics[firstDiagnostic], new Set(entries.map((entry) => entry.entryPath)));
       for (const entry of entries) {
         addPackageCandidate(entry);
       }
@@ -801,9 +864,9 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
         diagnostics.push({
           level: "error",
           message: bundleManifest.error,
-          rejectedPlugin: { id: pluginIdHint, origin: params.origin },
           source: bundleManifest.manifestPath,
         });
+        markRejected(diagnostics.at(-1));
       } else {
         addCandidate({
           idHint: bundleManifest.manifest.id,

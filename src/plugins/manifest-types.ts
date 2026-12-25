@@ -67,7 +67,7 @@ export type PluginDiagnostic = {
   source?: string;
   code?: PluginDiagnosticCode;
   configDisposition?: "preserve";
-  rejectedPlugin?: { id: string; origin: PluginOrigin };
+  rejectedPlugins?: Array<{ id: string; runtimeIdHint?: string; origin: PluginOrigin }>;
   errorCode?: string;
   fixHint?: string;
   sdkCompatibility?: {

@@ -89,16 +89,84 @@ it.each([
   expect(listAfterLoading("api range", plugins)).toEqual([]);
 });
 
-it("names only the missing entry of a package with several plugins", () => {
+function listAfterLoadingPack(
+  openclaw: Record<string, unknown>,
+  plugins: Record<string, unknown> = {},
+  missing?: string,
+) {
   useNoBundledPlugins();
+  vi.stubEnv("OPENCLAW_COMPATIBILITY_HOST_VERSION", "2026.12.20");
   const dir = makePluginLoaderTempDir();
   writeMultiEntryPluginPack(dir);
-  fs.rmSync(path.join(dir, "two.cjs"));
-  loadOpenClawPlugins({
-    config: { plugins: { load: { paths: [dir] }, slots: { memory: "none" } } },
+  fs.writeFileSync(
+    path.join(dir, "package.json"),
+    JSON.stringify({
+      name: "pack",
+      version: "1.0.0",
+      openclaw: { extensions: ["./one.cjs", "./two.cjs"], ...openclaw },
+    }),
+  );
+  if (missing) {
+    fs.rmSync(path.join(dir, missing));
+  }
+  const registry = loadOpenClawPlugins({
+    config: { plugins: { load: { paths: [dir] }, slots: { memory: "none" }, ...plugins } },
     cache: false,
   });
-  expect(listEnabledPluginsNotLoaded()).toEqual(["pack/two"]);
+  return {
+    loaded: registry.plugins.flatMap(({ id, status }) => (status === "loaded" ? [id] : [])),
+    diagnostics: registry.diagnostics.map(({ message }) => message),
+    notLoaded: listEnabledPluginsNotLoaded(),
+  };
+}
+
+it("names only the missing entry of a package with several plugins", () => {
+  expect(listAfterLoadingPack({}, {}, "two.cjs")).toMatchObject({
+    loaded: ["pack/one"],
+    notLoaded: ["pack/two"],
+  });
+});
+
+it("leaves out a package whose plugins load without their setup entry", () => {
+  expect(listAfterLoadingPack({ setupEntry: "./setup.cjs" })).toEqual({
+    loaded: ["pack/one", "pack/two"],
+    diagnostics: expect.arrayContaining(["setup entry not found: setup.cjs"]),
+    notLoaded: [],
+  });
+});
+
+const refusedPack = { compat: { pluginApi: "<2026.1.1" } };
+it.each([
+  { name: "all", openclaw: refusedPack, plugins: {}, expected: ["pack/one", "pack/two"] },
+  {
+    name: "allowed",
+    openclaw: refusedPack,
+    plugins: { allow: ["pack/one"] },
+    expected: ["pack/one"],
+  },
+  {
+    name: "not turned off",
+    openclaw: refusedPack,
+    plugins: { entries: { "pack/one": { enabled: false } } },
+    expected: ["pack/two"],
+  },
+  {
+    name: "allowed by built file name",
+    openclaw: { ...refusedPack, runtimeExtensions: ["./dist/one.runtime.cjs", "./two.cjs"] },
+    plugins: { allow: ["pack/one.runtime"] },
+    expected: ["pack/one.runtime"],
+  },
+  {
+    name: "allowed, with invalid runtime entries",
+    openclaw: { runtimeExtensions: ["./one.cjs"] },
+    plugins: { allow: ["pack/two"] },
+    expected: ["pack/two"],
+  },
+])("lists the plugins of a refused package: $name", ({ openclaw, plugins, expected }) => {
+  expect(listAfterLoadingPack(openclaw, plugins)).toMatchObject({
+    loaded: [],
+    notLoaded: expected,
+  });
 });
 
 it("lists nothing when every plugin loads", () => {

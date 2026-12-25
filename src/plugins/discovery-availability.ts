@@ -40,7 +40,6 @@ export function shouldSkipIncompatiblePackagePluginApi(params: {
       source: path.join(params.packageDir, "package.json"),
       message: `invalid package plugin API metadata: ${packagePluginApiRangeCheck.error}; skipping discovery (check package.json openclaw.compat.pluginApi)`,
       pluginId: params.pluginId,
-      rejectedPlugin: { id: params.pluginId, origin: params.origin },
     });
     return true;
   }
@@ -58,7 +57,6 @@ export function shouldSkipIncompatiblePackagePluginApi(params: {
     source: path.join(params.packageDir, "package.json"),
     message: `plugin requires plugin API ${packagePluginApiRange}, but this host is ${compatibilityHostVersion}; skipping discovery (check "openclaw --version", OPENCLAW_COMPATIBILITY_HOST_VERSION, or run "openclaw doctor")`,
     pluginId: params.pluginId,
-    rejectedPlugin: { id: params.pluginId, origin: params.origin },
   });
   return true;
 }

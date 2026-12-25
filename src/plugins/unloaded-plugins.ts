@@ -1,5 +1,7 @@
+import { configuredPackEntryId } from "./config-policy.js";
 import {
   createPluginActivationSource,
+  normalizePluginsConfig,
   resolveEffectivePluginActivationState,
 } from "./config-state.js";
 import { getActivePluginRegistry } from "./runtime.js";
@@ -18,19 +20,25 @@ export function listEnabledPluginsNotLoaded(): string[] {
   );
   const activationSource =
     context && createPluginActivationSource({ config: context.activationSourceConfig });
-  const refused = [...registry.diagnostics, ...(manifests?.diagnostics ?? [])].flatMap(
-    ({ rejectedPlugin }) =>
-      rejectedPlugin &&
-      !known.has(rejectedPlugin.id) &&
-      resolveEffectivePluginActivationState({
-        ...rejectedPlugin,
-        rootConfig: context?.config,
-        activationSource,
-        autoEnabledReason: context?.autoEnabledReasons[rejectedPlugin.id]?.[0],
-      }).enabled
-        ? [rejectedPlugin.id]
-        : [],
-  );
+  const config = normalizePluginsConfig(context?.config?.plugins);
+  const refused = [...registry.diagnostics, ...(manifests?.diagnostics ?? [])]
+    .flatMap(({ rejectedPlugins }) => rejectedPlugins ?? [])
+    .flatMap(({ id: idHint, runtimeIdHint, origin }) => {
+      const id =
+        configuredPackEntryId({ idHint, runtimeIdHint, effectivePluginId: idHint }, config) ??
+        idHint;
+      return !known.has(id) &&
+        resolveEffectivePluginActivationState({
+          id,
+          origin,
+          config,
+          rootConfig: context?.config,
+          activationSource,
+          autoEnabledReason: context?.autoEnabledReasons[id]?.[0],
+        }).enabled
+        ? [id]
+        : [];
+    });
   const failed = registry.plugins.flatMap((plugin) =>
     plugin.status === "error" && plugin.enabled ? [plugin.id] : [],
   );
