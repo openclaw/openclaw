@@ -17,7 +17,8 @@ const settle = (pending: Promise<unknown>) => pending.then(yieldToDashboard);
 
 function fakeElement() {
   const classes = new Set(["hidden"]);
-  const listeners = new Map<string, () => unknown>();
+  const listeners = new Map<string, (event: { preventDefault(): void }) => unknown>();
+  const children: { click(): unknown }[] = [];
   return {
     className: "",
     classList: {
@@ -30,17 +31,26 @@ function fakeElement() {
     disabled: false,
     textContent: "",
     value: "stable",
-    addEventListener(event: string, listener: () => unknown) {
+    addEventListener(event: string, listener: (event: { preventDefault(): void }) => unknown) {
       listeners.set(event, listener);
     },
     click() {
-      const listener = listeners.get("click");
-      assert.ok(listener);
-      return listener();
+      return this.dispatch("click");
     },
-    append() {},
+    dispatch(event: string) {
+      const listener = listeners.get(event);
+      assert.ok(listener);
+      return listener({ preventDefault() {} });
+    },
+    children,
+    focus() {},
+    append(...nodes: typeof children) {
+      children.push(...nodes);
+    },
     removeAttribute() {},
-    replaceChildren() {},
+    replaceChildren() {
+      children.length = 0;
+    },
     setAttribute() {},
   };
 }
@@ -107,6 +117,33 @@ async function mountDashboard(
     },
   };
 }
+
+test.each(["", "?mode=connectionSettings"])(
+  "nearby Gateway selection fills the remote form until submitted (%s)",
+  async (search) => {
+    const h = await mountDashboard(search, undefined, undefined, async (command) => {
+      if (command === "discover_gateways") {
+        return [{ name: "Office", host: "office.example.", port: 18789, tls: true }];
+      }
+      return { phase: "unconfigured", setupError: "Local setup unavailable" };
+    });
+    if (!search) {
+      h.click("#connection-remote");
+    }
+    h.element("#remote-port").value = "18789";
+    const [card] = h.element("#gateway-list").children;
+    assert.ok(card);
+    card.click();
+    assert.equal(h.element("#remote-url").value, "https://office.example:18789");
+    assert.equal(h.called("connect_remote_gateway"), false);
+    assert.equal(h.called("connect_discovered_gateway"), false);
+
+    h.element("#remote-details").dispatch("submit");
+    const connections = h.callsFor("connect_remote_gateway");
+    assert.equal(connections.length, 1);
+    assert.equal(connections[0]?.args?.url, "https://office.example:18789");
+  },
+);
 
 test("automatic setup failure returns to Gateway choices with the native error", async () => {
   const setupError = "Bundled runtime could not be installed.";

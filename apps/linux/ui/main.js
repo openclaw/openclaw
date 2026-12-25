@@ -258,7 +258,7 @@ function renderGateways(gateways) {
         const urlHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
         selectRemoteTransport("direct");
         elements.remoteUrl.value = `${gateway.tls ? "https" : "http"}://${urlHost}:${gateway.port}`;
-        void connectRemoteGateway();
+        elements.remoteUrl.focus();
         return;
       }
       button.disabled = true;
