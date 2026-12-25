@@ -277,6 +277,7 @@ export function projectRealtimeTalkConversation(
 ) {
   const presentation = createMemo(() => projectPresentation(props.transcriptVisible ?? true));
   const presented = () => presentation().read();
+  const savedIds = () => savedMessageAnchors(props.messages);
   // A virtualized answer can outlive the projection that created it. Read from
   // the call owner directly so a history refresh cannot freeze its caption.
   const { readRealtimeTalkConversation } = props;
@@ -364,6 +365,19 @@ export function projectRealtimeTalkConversation(
           let anchor = entry.afterMessageId;
           if (anchor) {
             anchor = visibleTalkAnchor(props.messages, anchor, displayedTails);
+            // A repeated fallback or late handoff reason has no row of its own.
+            if (anchor && !messageRowKeysById.has(anchor) && savedIds().has(anchor)) {
+              let previous: string | null = null;
+              for (const id of savedIds().keys()) {
+                if (id === anchor) {
+                  break;
+                }
+                if (messageRowKeysById.has(id)) {
+                  previous = id;
+                }
+              }
+              anchor = previous;
+            }
           }
           if (anchor !== undefined && saved.size) {
             const next = successors();
