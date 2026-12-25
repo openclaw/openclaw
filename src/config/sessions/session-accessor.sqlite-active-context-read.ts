@@ -543,7 +543,9 @@ export function createSessionTranscriptActiveContextReader(
       }
     }
     if (forkFrom) {
-      settings.push(...readForkCodeModeStoreRows(projection, fence?.beforeRawSeq));
+      for (const row of readForkCodeModeStoreRows(projection, fence?.beforeRawSeq)) {
+        settings.push(row);
+      }
     }
     const firstKeptPosition =
       forkFrom && window?.boundaryType === "reset" ? window.firstKeptActivePosition : undefined;

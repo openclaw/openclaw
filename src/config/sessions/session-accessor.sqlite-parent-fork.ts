@@ -343,18 +343,22 @@ export function readForkContextEvents(
   );
   const linked: TranscriptEvent[] = [];
   let parentId: string | null = null;
+  const link = (entry: Record<string, unknown>) => {
+    const child: Record<string, unknown> = { ...entry, parentId };
+    delete child.appendMode;
+    linked.push(child);
+    parentId = typeof entry.id === "string" ? entry.id : parentId;
+    return child;
+  };
   for (const event of snapshot.events) {
     if (!isRecord(event) || event.type === "session" || typeof event.id !== "string") {
       linked.push(event);
       continue;
     }
     for (const entry of prefixes.get(event.id) ?? []) {
-      linked.push({ ...entry, parentId });
-      parentId = typeof entry.id === "string" ? entry.id : parentId;
+      link(entry);
     }
-    const child: Record<string, unknown> = { ...event, parentId };
-    delete child.appendMode;
-    parentId = event.id;
+    const child = link(event);
     if (
       (event.type === "compaction" || event.type === "reset") &&
       typeof event.firstKeptEntryId === "string" &&
@@ -366,7 +370,6 @@ export function readForkContextEvents(
         snapshot.events.slice(range.startIndex, range.endIndex).find(isIndexedSessionEntry);
       child.firstKeptEntryId = firstKept?.id ?? event.id;
     }
-    linked.push(child);
   }
   return linked;
 }
