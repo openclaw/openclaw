@@ -593,6 +593,8 @@ export async function runAcpHarnessAttempt(params: {
   let segmentMessageId: string | undefined;
   let segmentMayBeSilent = true;
   let sawSilentSegment = false;
+  let toolStartedSinceText = false;
+  let silentAfterToolStartWins = false;
   let fallbackBoundary = false;
   let toolBoundaryPending = false;
   let preToolEmitted = false;
@@ -1847,12 +1849,15 @@ export async function runAcpHarnessAttempt(params: {
                 if (text.trim()) {
                   preToolFallbackText = text;
                   text = "";
+                  sawSilentSegment = false;
+                  silentAfterToolStartWins = toolStartedSinceText;
                   requestTextStart = 0;
                   pendingNewAssistantStream = true;
                 }
               }
             }
             fallbackBoundary = false;
+            toolStartedSinceText = false;
             segmentMessageId = event.messageId ?? segmentMessageId;
             segmentText += event.text;
             if (segmentMayBeSilent) {
@@ -1866,6 +1871,9 @@ export async function runAcpHarnessAttempt(params: {
           fallbackBoundary = true;
           if (text.trim() || segmentText.trim()) {
             toolBoundaryPending = true;
+          }
+          if (event.tag !== "tool_call_update") {
+            toolStartedSinceText = true;
           }
           const commentary = (!segmentText || !segmentMayBeSilent ? visibleText() : text).trim();
           if (commentary && !preToolEmitted && !delivered?.aborted && !input.silentExpected) {
@@ -1995,7 +2003,7 @@ export async function runAcpHarnessAttempt(params: {
       backendFailed = true;
       throw approvalFailure ?? backendError.error;
     }
-    if (!text && preToolFallbackText) {
+    if (!text && preToolFallbackText && !(sawSilentSegment && silentAfterToolStartWins)) {
       text = preToolFallbackText;
       pendingNewAssistantStream = false;
     }

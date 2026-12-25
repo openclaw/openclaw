@@ -1599,6 +1599,7 @@ describe("runAcpHarnessAttempt assistant segments", () => {
   };
   const thought: AcpRuntimeEvent = { type: "text_delta", stream: "thought", text: "Thinking." };
   const usage: AcpRuntimeEvent = usageUpdate(10_000);
+  const taskDone: AcpRuntimeEvent = { ...tool, tag: "tool_call_update", toolCallId: "task-1" };
   it.each([
     {
       name: "one visible message split into chunks",
@@ -1743,7 +1744,7 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     {
       name: "mixed text before a token",
       events: [chunk("Visible."), tool, chunk("NO_REPLY")],
-      text: "Visible.",
+      text: "NO_REPLY",
       visible: "Visible.",
     },
     {
@@ -1814,6 +1815,13 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       ],
       text: "Opened the PR.\n\n⚠ NOT_FOUND (code 404)\n",
       visible: "Opened the PR.\n\n⚠ NOT_FOUND (code 404)\n",
+    },
+    {
+      name: "a silent wake-up after a task update",
+      agent: "antigravity",
+      events: [chunk("Started."), usage, taskDone, chunk("\n\nNO_REPLY"), usage],
+      text: "Started.",
+      visible: "Started.",
     },
     {
       name: "a visible Antigravity wake-up reply",
