@@ -631,3 +631,84 @@ it("pages merged incognito CLI history without allocating SQLite", async () => {
     }
   });
 });
+
+it("keeps a retired CLI history index open until its prepared reader is disposed", async () => {
+  await withPagingHistory("cli-retire-inflight", async (fixture) => {
+    const { scope, readers, filePath } = fixture;
+    await fs.writeFile(filePath, native("older", "Older reply", 1));
+    await appendTranscriptMessage(scope, {
+      eventId: "steer",
+      message: { role: "user", content: "New input", timestamp: 1000 },
+    });
+    await waitForSessionTranscriptProjection(scope);
+    const params = historyParams(fixture, fixture.homeDir);
+    using closes = vi.spyOn(CliSessionHistoryIndex.prototype, "close");
+    await fixture.owner.run(fixture.target.database, async () => {
+      await withCliReader(params, readers, async () => {});
+      const { promise: enteredLocalRead, resolve: entered } = Promise.withResolvers<void>();
+      const { promise: localReadGate, resolve: resume } = Promise.withResolvers<void>();
+      let armed = true;
+      const revision = readers.readHistoryRevision();
+      const pausingReaders: CliHistoryReaders = {
+        ...readers,
+        readHistoryRevision: () => revision,
+        async readSessionMessagesPageWithStatsAsync(...args) {
+          if (armed && args[1].expectedReadWindow) {
+            armed = false;
+            entered();
+            await localReadGate;
+          }
+          return readers.readSessionMessagesPageWithStatsAsync(...args);
+        },
+      };
+      const held = await prepareCliSessionHistoryReader(params, pausingReaders);
+      if (!held) {
+        throw new Error("Expected native history reader");
+      }
+      let pageSettled: Promise<unknown> | undefined;
+      try {
+        const pagePromise = held.readers.readRecentSessionMessagesWithStatsAsync(scope, {
+          maxMessages: 10,
+        });
+        pageSettled = pagePromise.then(
+          () => undefined,
+          () => undefined,
+        );
+        const gateOrSettled = await Promise.race([
+          enteredLocalRead.then(() => "entered" as const),
+          pageSettled.then(() => "settled" as const),
+        ]);
+        if (gateOrSettled === "settled") {
+          const page = await pagePromise;
+          throw new Error(
+            `Expected gated local read, page settled first: ${page.messages
+              .map(readChatHistoryMessageId)
+              .join(",")}`,
+          );
+        }
+        await fs.appendFile(filePath, `\n${native("newer", "Newer reply", 2000)}`);
+        await withCliReader(params, readers, async (fresh) => {
+          const freshPage = await fresh.readers.readRecentSessionMessagesWithStatsAsync(scope, {
+            maxMessages: 10,
+          });
+          expect(freshPage.messages.map(readChatHistoryMessageId)).toEqual([
+            "older",
+            "steer",
+            "newer",
+          ]);
+        });
+        expect(closes).not.toHaveBeenCalled();
+        resume();
+        const page = await pagePromise;
+        expect(page.messages.map(readChatHistoryMessageId)).toEqual(["older", "steer"]);
+      } finally {
+        resume();
+        await pageSettled;
+        held.dispose();
+      }
+      expect(closes).toHaveBeenCalledTimes(1);
+      held.dispose();
+      expect(closes).toHaveBeenCalledTimes(1);
+    });
+  });
+});
