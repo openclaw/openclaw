@@ -2447,7 +2447,6 @@ class ChatController internal constructor(
   internal suspend fun fetchSessionPage(
     search: String?,
     archived: Boolean,
-    limit: Int = SESSION_LIST_FETCH_LIMIT,
     offset: Int? = null,
   ): SessionBrowserPage? {
     val query = search?.trim()?.takeIf { it.isNotEmpty() }
@@ -2473,7 +2472,7 @@ class ChatController internal constructor(
     }
     val page =
       runCatchingCancellable {
-        val params = sessionListParams(ownerAgentId, limit, archived, query, offset = offset)
+        val params = sessionListParams(ownerAgentId, SESSION_LIST_FETCH_LIMIT, archived, query, offset = offset)
         val parsed = parseSessions(requestGatewayBound(requestCacheScope?.gatewayId, "sessions.list", params.toString()), offset ?: 0)
         SessionBrowserPage(
           entries = parsed.sessions.map { session -> session.copy(ownerAgentId = ownerAgentId) },

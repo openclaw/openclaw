@@ -196,25 +196,21 @@ class ChatControllerSessionSearchTest {
       val controller = newController(gateway)
       val activeRows = controller.sessions.value
 
-      suspend fun page(
-        offset: Int?,
-        limit: Int = SESSION_LIST_FETCH_LIMIT,
-      ) = requireNotNull(controller.fetchSessionPage(search = " trip ", archived = true, limit = limit, offset = offset))
+      suspend fun page(offset: Int?) = requireNotNull(controller.fetchSessionPage(search = " trip ", archived = true, offset = offset))
 
       val first = page(offset = null)
       assertEquals(listOf("main"), first.entries.map { it.ownerAgentId })
       assertEquals(5 to true, first.nextOffset to first.isTruncated)
       // Without explicit metadata the total and the requested offset decide.
       assertEquals(6 to true, page(offset = 5).let { it.nextOffset to it.isTruncated })
-      assertEquals(null to false, page(offset = 6, limit = 400).let { it.nextOffset to it.isTruncated })
+      assertEquals(null to false, page(offset = 6).let { it.nextOffset to it.isTruncated })
       // A cursor that cannot advance leaves the window incomplete instead of looping.
       assertEquals(null to true, page(offset = 7).let { it.nextOffset to it.isTruncated })
       assertEquals(null to true, page(offset = 8).let { it.nextOffset to it.isTruncated })
 
       val calls = gateway.calls.filter { it.method == "sessions.list" }.map { it.paramsJson }
       assertEquals(listOf(null, "5", "6", "7", "8"), calls.map { paramField(it, "offset") })
-      assertEquals(listOf("200", "200", "400", "200", "200"), calls.map { paramField(it, "limit") })
-      assertTrue(calls.all { paramField(it, "search") == "trip" && paramField(it, "archived") == "true" && paramField(it, "agentId") == "main" })
+      assertTrue(calls.all { paramField(it, "limit") == "200" && paramField(it, "search") == "trip" && paramField(it, "archived") == "true" && paramField(it, "agentId") == "main" })
       assertEquals(activeRows, controller.sessions.value)
     }
 

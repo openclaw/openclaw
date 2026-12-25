@@ -4,7 +4,6 @@ import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.PersonalSessionPinAccess
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatSessionPatch
-import ai.openclaw.app.chat.SESSION_LIST_FETCH_LIMIT
 import ai.openclaw.app.chat.SessionBrowserPage
 import ai.openclaw.app.chat.SessionSnooze
 import ai.openclaw.app.chat.isSessionRunActive
@@ -99,13 +98,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
-import java.util.concurrent.atomic.AtomicLong
 
 @Composable
 internal fun SessionsScreen(
@@ -1104,6 +1103,7 @@ private fun SessionContinuationFooter(continuation: SessionBrowserContinuation) 
         SessionContinuationStatus.Ready, SessionContinuationStatus.Loading -> null
         SessionContinuationStatus.LoadFailed -> nativeString("Could not load more sessions. Try again.")
         SessionContinuationStatus.RefreshFailed -> nativeString("Check the Gateway connection and try again.")
+        SessionContinuationStatus.Incomplete -> nativeString("The Gateway returned an incomplete list. Try again.")
       }
     error?.let { Text(text = it, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted) }
     ClawSecondaryButton(
@@ -1111,7 +1111,7 @@ private fun SessionContinuationFooter(continuation: SessionBrowserContinuation) 
         when (continuation.status) {
           SessionContinuationStatus.Ready -> nativeString("Load more sessions")
           SessionContinuationStatus.Loading -> nativeString("Loading")
-          SessionContinuationStatus.LoadFailed, SessionContinuationStatus.RefreshFailed -> nativeString("Retry")
+          SessionContinuationStatus.LoadFailed, SessionContinuationStatus.RefreshFailed, SessionContinuationStatus.Incomplete -> nativeString("Retry")
         },
       onClick = continuation.onLoad,
       enabled = continuation.status != SessionContinuationStatus.Loading,
@@ -1124,6 +1124,12 @@ internal enum class SessionContinuationStatus {
   Loading,
   LoadFailed,
   RefreshFailed,
+  Incomplete,
+}
+
+private enum class SessionBrowserFailure {
+  Unreachable,
+  Incomplete,
 }
 
 internal data class SessionBrowserContinuation(
@@ -1132,8 +1138,7 @@ internal data class SessionBrowserContinuation(
   val onLoad: () -> Unit,
 )
 
-private data class SessionBrowserRequest(
-  val id: Long,
+private class SessionBrowserRequest(
   val offset: Int?,
   val userStarted: Boolean,
 )
@@ -1142,7 +1147,7 @@ internal data class SessionBrowserSearchState(
   val query: String,
   val entries: List<ChatSessionEntry>,
   val loading: Boolean,
-  /** No Gateway read has succeeded for this query, so an empty list is not an answer. */
+  /** The latest Gateway read failed with no rows to retain, so an empty list is not an answer. */
   val unavailable: Boolean = false,
   val continuation: SessionBrowserContinuation? = null,
 )
@@ -1165,68 +1170,69 @@ internal fun rememberSessionBrowserSearchState(
   val requesterConnection by viewModel.gatewayCatalogRevision.collectAsState()
   return key(gatewayId, requesterConnection, ownerAgentId ?: defaultAgentId, connected, normalizedQuery, archived) {
     var accepted by remember { mutableStateOf<SessionBrowserPage?>(null) }
-    var loadedLimit by remember { mutableIntStateOf(SESSION_LIST_FETCH_LIMIT) }
-    val nextRequestId = remember { AtomicLong() }
-    var activeRequestId by remember { mutableLongStateOf(0L) }
-    var request by
-      remember(revision) {
-        mutableStateOf(SessionBrowserRequest(nextRequestId.incrementAndGet(), offset = null, userStarted = false))
-      }
+    var loadedEnd by remember { mutableIntStateOf(0) }
+    var request by remember(revision) { mutableStateOf(SessionBrowserRequest(offset = null, userStarted = false)) }
     var loading by remember(revision) { mutableStateOf(true) }
-    var failed by remember(revision) { mutableStateOf(false) }
+    var failure by remember(revision) { mutableStateOf<SessionBrowserFailure?>(null) }
 
     fun load(offset: Int?) {
       if (loading) return
       loading = true
-      failed = false
-      request = SessionBrowserRequest(nextRequestId.incrementAndGet(), offset, userStarted = true)
+      failure = null
+      request = SessionBrowserRequest(offset, userStarted = true)
     }
-    LaunchedEffect(request.id) {
-      val requestId = request.id
-      val offset = request.offset
-      activeRequestId = requestId
-      val limit = if (offset == null) loadedLimit else SESSION_LIST_FETCH_LIMIT
+    LaunchedEffect(request) {
       try {
         if (normalizedQuery.isNotEmpty() && accepted == null) delay(250)
-        val page = viewModel.fetchChatSessionPage(search = normalizedQuery, archived = archived, limit = limit, offset = offset)
-        if (!isActive || activeRequestId != requestId) return@LaunchedEffect
-        if (page == null) {
-          failed = true
-        } else if (offset == null && page.isTruncated && page.nextOffset == null && accepted != null) {
-          // Keep previously accepted threads on screen when a refresh returns an incomplete, unusable page.
-          failed = true
-        } else {
-          accepted =
-            if (offset == null) {
-              page
-            } else {
-              page.copy(entries = mergeSessionRosterPages(accepted?.entries.orEmpty(), page.entries, navigationOnlyKey = null))
-            }
-          loadedLimit = maxOf(loadedLimit, (offset ?: 0) + limit)
+        val retained = accepted?.entries.orEmpty()
+        var offset = request.offset
+        var entries = if (offset == null) emptyList() else retained
+        while (true) {
+          val pageStart = offset ?: 0
+          val page = viewModel.fetchChatSessionPage(search = normalizedQuery, archived = archived, offset = offset)
+          ensureActive()
+          if (page == null) {
+            failure = SessionBrowserFailure.Unreachable
+            return@LaunchedEffect
+          }
+          if (page.isTruncated && page.nextOffset == null && retained.isNotEmpty()) {
+            failure = SessionBrowserFailure.Incomplete
+            return@LaunchedEffect
+          }
+          entries = mergeSessionRosterPages(entries, page.entries, navigationOnlyKey = null)
+          offset = page.nextOffset
+          if (offset == null || offset >= loadedEnd) {
+            accepted = page.copy(entries = entries)
+            loadedEnd = offset ?: (pageStart + page.entries.size)
+            break
+          }
         }
       } finally {
-        if (isActive && activeRequestId == requestId) loading = false
+        if (isActive) loading = false
       }
     }
 
     val window = accepted
+    val unavailable =
+      !loading && (window == null || (window.entries.isEmpty() && failure == SessionBrowserFailure.Unreachable))
     val continuation =
-      if (archived && window != null && (window.isTruncated || failed || (loading && request.userStarted))) {
+      if (archived && window != null && !unavailable && (window.isTruncated || failure != null || (loading && request.userStarted))) {
         SessionBrowserContinuation(
           status =
             when {
               loading -> SessionContinuationStatus.Loading
-              failed && request.offset == null -> SessionContinuationStatus.RefreshFailed
-              failed || window.nextOffset == null -> SessionContinuationStatus.LoadFailed
+              failure == SessionBrowserFailure.Unreachable && request.offset == null -> SessionContinuationStatus.RefreshFailed
+              failure == SessionBrowserFailure.Unreachable -> SessionContinuationStatus.LoadFailed
+              failure == SessionBrowserFailure.Incomplete || window.nextOffset == null -> SessionContinuationStatus.Incomplete
               else -> SessionContinuationStatus.Ready
             },
           partial = window.isTruncated,
-          onLoad = { load(if (failed) request.offset else window.nextOffset) },
+          onLoad = { load(if (failure != null) request.offset else window.nextOffset) },
         )
       } else {
         null
       }
-    SessionBrowserSearchState(normalizedQuery, window?.entries.orEmpty(), loading, unavailable = !loading && window == null, continuation)
+    SessionBrowserSearchState(normalizedQuery, window?.entries.orEmpty(), loading, unavailable, continuation)
   }
 }
 

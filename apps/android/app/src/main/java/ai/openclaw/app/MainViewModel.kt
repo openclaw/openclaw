@@ -2063,9 +2063,8 @@ class MainViewModel internal constructor(
   internal suspend fun fetchChatSessionPage(
     search: String?,
     archived: Boolean,
-    limit: Int,
     offset: Int?,
-  ): SessionBrowserPage? = ensureRuntime().chat.fetchSessionPage(search = search, archived = archived, limit = limit, offset = offset)
+  ): SessionBrowserPage? = ensureRuntime().chat.fetchSessionPage(search = search, archived = archived, offset = offset)
 
   fun abortChat(): Unit = ensureRuntime().chat.abort()
 

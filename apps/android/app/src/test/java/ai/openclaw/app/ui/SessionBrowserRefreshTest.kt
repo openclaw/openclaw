@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasScrollToNodeAction
@@ -399,7 +400,7 @@ class SessionBrowserRefreshTest {
     gateway.cursorAdvances = false
     withArchivedThreads(gateway) { _, _ ->
       shows("Sorting loaded threads only")
-      scrollTo("Could not load more sessions. Try again.")
+      scrollTo("The Gateway returned an incomplete list. Try again.")
       assertNotListed("Load more sessions")
       assertEquals(listOf(null to 200), gateway.windows)
       gateway.cursorAdvances = true
@@ -411,26 +412,42 @@ class SessionBrowserRefreshTest {
 
   @Test
   fun failedArchivedPageKeepsLoadedThreadsAndRetriesItsOffset() {
-    val gateway = ArchiveGateway(201)
+    val gateway = ArchiveGateway(401)
     withArchivedThreads(gateway) { _, model ->
+      fun failsWith(
+        message: String,
+        action: String,
+      ) {
+        val reads = gateway.reads.size
+        tap(action)
+        waitForReads(gateway, reads + 1)
+        waitUntilListed(message)
+        scrollTo("Thread 200")
+        assertNotListed("Thread 201")
+        assertNotListed("Load more sessions")
+      }
       gateway.beforeAnswer = { throw GatewayRequestOutcomeUnknown("request timeout") }
-      tap("Load more sessions")
-      compose.waitUntil(5_000) { runCatching { scrollTo("Could not load more sessions. Try again.") }.isSuccess }
-      scrollTo("Thread 200")
+      failsWith("Could not load more sessions. Try again.", action = "Load more sessions")
       gateway.beforeAnswer = {}
+      gateway.withholdsRows = true
+      failsWith("The Gateway returned an incomplete list. Try again.", action = "Retry")
+      gateway.withholdsRows = false
+      gateway.cursorAdvances = false
+      failsWith("The Gateway returned an incomplete list. Try again.", action = "Retry")
+      gateway.cursorAdvances = true
       val activeReads = gateway.activeReads.size
       val revision = model.sessionBrowserRevision.value
       tap("Retry")
       compose.waitUntil(5_000) { runCatching { scrollTo("Thread 201") }.isSuccess }
       assertNotListed("Retry")
-      assertEquals(listOf(null to 200, 200 to 200, 200 to 200), gateway.windows)
+      assertEquals(listOf(null to 200) + List(4) { 200 to 200 }, gateway.windows)
       assertEquals(activeReads, gateway.activeReads.size)
       assertEquals(revision, model.sessionBrowserRevision.value)
     }
   }
 
   @Test
-  fun archiveRefreshSupersedesAPendingPageAndRereadsTheLoadedWidth() {
+  fun archiveRefreshSupersedesAPendingPageAndRereadsTheLoadedPagesAtomically() {
     val gateway = ArchiveGateway(401)
     withArchivedThreads(gateway) { runtime, _ ->
       tap("Load more sessions")
@@ -453,21 +470,35 @@ class SessionBrowserRefreshTest {
       compose.onNodeWithText("Loading").assertIsNotEnabled()
 
       gateway.threads.remove(7)
-      gateway.beforeAnswer = { throw GatewayRequestOutcomeUnknown("request timeout") }
-      runtime.chat.handleGatewayEvent("users.prefs.changed", """{"keys":["ui.railShortcuts"]}""")
-      compose.waitUntil(5_000) { runCatching { scrollTo("Check the Gateway connection and try again.") }.isSuccess }
+      val secondPage = CompletableDeferred<Unit>()
+      gateway.beforeAnswer = {
+        if (it["offset"] == JsonPrimitive(200)) {
+          secondPage.await()
+          throw GatewayRequestOutcomeUnknown("request timeout")
+        }
+      }
+      refreshArchive(runtime)
+      waitForReads(gateway, 5)
+      scrollTo("Thread 7")
+      scrollTo("Thread 400")
+      secondPage.complete(Unit)
+      waitUntilListed("Check the Gateway connection and try again.")
       heldPage.complete(Unit)
       compose.waitForIdle()
       assertNotListed("Thread 401")
       assertNotListed("Load more sessions")
       scrollTo("Thread 7")
+      scrollTo("Thread 400")
 
       gateway.beforeAnswer = {}
       tap("Retry")
       compose.waitUntil(5_000) { runCatching { scrollTo("Thread 401") }.isSuccess }
       assertNotListed("Thread 7")
       assertNotListed("Load more sessions")
-      assertEquals(listOf(null to 200, 200 to 200, 400 to 200, null to 400, null to 400), gateway.windows)
+      assertEquals(
+        listOf(null to 200, 200 to 200, 400 to 200, null to 200, 200 to 200, null to 200, 200 to 200),
+        gateway.windows,
+      )
     }
   }
 
@@ -476,6 +507,7 @@ class SessionBrowserRefreshTest {
     val gateway = ArchiveGateway(401)
     val latePage = CompletableDeferred<Unit>()
     val lateReread = CompletableDeferred<Unit>()
+    val lateFirstPage = CompletableDeferred<Unit>()
     withArchivedThreads(gateway) { runtime, _ ->
       try {
         gateway.beforeAnswer = { withContext(NonCancellable) { latePage.await() } }
@@ -505,13 +537,27 @@ class SessionBrowserRefreshTest {
         tap("Load more sessions")
         waitUntilListed("Thread 401")
         assertNotListed("Load more sessions")
+
+        gateway.beforeAnswer = { withContext(NonCancellable) { lateFirstPage.await() } }
+        refreshArchive(runtime)
+        waitForReads(gateway, 7)
+        gateway.threads.remove(9)
+        gateway.beforeAnswer = {}
+        refreshArchive(runtime)
+        compose.waitUntil(5_000) { runCatching { assertNotListed("Thread 9") }.isSuccess }
+        lateFirstPage.complete(Unit)
+        compose.waitForIdle()
+        assertNotListed("Thread 9")
+        scrollTo("Thread 401")
+        assertNotListed("Retry")
         assertEquals(
-          listOf(null to 200, 200 to 200, null to 200, null to 200, null to 200, 200 to 200),
+          listOf(null to 200, 200 to 200, null to 200, null to 200, null to 200, 200 to 200, null to 200, null to 200, 200 to 200),
           gateway.windows,
         )
       } finally {
         latePage.complete(Unit)
         lateReread.complete(Unit)
+        lateFirstPage.complete(Unit)
       }
     }
   }
@@ -552,7 +598,7 @@ class SessionBrowserRefreshTest {
   @Test
   fun emptyTruncatedArchiveOffersRetryWithoutClaimingThereAreNoThreads() {
     val gateway = ArchiveGateway(1).apply { withholdsRows = true }
-    withArchivedThreads(gateway, initialText = "Could not load more sessions. Try again.") { _, _ ->
+    withArchivedThreads(gateway, initialText = "The Gateway returned an incomplete list. Try again.") { _, _ ->
       assertNotListed("Thread 1")
       assertNotListed("No archived threads")
       gateway.withholdsRows = false
@@ -564,13 +610,33 @@ class SessionBrowserRefreshTest {
   }
 
   @Test
+  fun failedRefreshOfAnEmptyArchiveOffersOnlyRetry() {
+    val gateway = ArchiveGateway(0)
+    withArchivedThreads(gateway, initialText = "No archived threads") { runtime, _ ->
+      scrollTo("Start Chat")
+      gateway.beforeAnswer = { throw GatewayRequestOutcomeUnknown("request timeout") }
+      refreshArchive(runtime)
+      waitUntilListed("Threads unavailable")
+      assertNotListed("No archived threads")
+      assertNotListed("Start Chat")
+      compose.onAllNodesWithText("Check the Gateway connection and try again.").assertCountEquals(1)
+      compose.onAllNodesWithText("Retry").assertCountEquals(1)
+      gateway.beforeAnswer = {}
+      tap("Retry")
+      waitUntilListed("No archived threads")
+      scrollTo("Start Chat")
+      assertNotListed("Retry")
+    }
+  }
+
+  @Test
   fun incompleteUnusableRefreshPreservesLoadedThreadsUntilCompleteRead() {
     val gateway = ArchiveGateway(1)
     withArchivedThreads(gateway) { runtime, _ ->
       waitUntilListed("Thread 1")
       gateway.withholdsRows = true
       refreshArchive(runtime)
-      waitUntilListed("Check the Gateway connection and try again.")
+      waitUntilListed("The Gateway returned an incomplete list. Try again.")
       waitUntilListed("Thread 1")
       assertNotListed("No archived threads")
       gateway.withholdsRows = false

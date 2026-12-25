@@ -330,6 +330,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SessionsScreen.kt","kind":"ui-call","surface":"android","id":"native.android.8680066e63544469","source":"Sorting loaded threads only"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SessionsScreen.kt","kind":"ui-call","surface":"android","id":"native.android.0a047512bbbf8a70","source":"Start Chat"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SessionsScreen.kt","kind":"ui-call","surface":"android","id":"native.android.95a27ddcdce61af6","source":"Start a new conversation and it will show up here."},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SessionsScreen.kt","kind":"ui-call","surface":"android","id":"native.android.869a7d1b2296a07a","source":"The Gateway returned an incomplete list. Try again."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SessionsScreen.kt","kind":"ui-call","surface":"android","id":"native.android.9b0665c5dd020488","source":"Thread failed"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SessionsScreen.kt","kind":"ui-call","surface":"android","id":"native.android.0622b4b9cd3412dc","source":"Threads"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SessionsScreen.kt","kind":"ui-call","surface":"android","id":"native.android.7f20c6ce2f139c17","source":"Threads in \"$group\" are kept and move back to Ungrouped."},
