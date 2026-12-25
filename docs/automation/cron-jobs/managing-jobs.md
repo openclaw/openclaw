@@ -103,7 +103,7 @@ Ask the agent to list, inspect, update, run, or remove automations. What it can 
 
 ### When plans change
 
-- **Purpose.** When the agent creates an automation, it records in the job's **Description** why you want it and what would make it pointless. Your private chats see that text; its runs do not. To make an automation end by itself, say when in its message.
+- **Purpose.** When the agent creates an automation, it records in the job's **Description** why you want it and what would make it pointless. Your private chats see that text. It does not end the automation: to make one end by itself, say when in its message, and keep `automations` allowed if you limit its tools.
 - **You change your mind.** Say so in any private chat. The agent there knows your active automations by name and Description. In the same reply it updates or turns off the one your message affects, and tells you.
 - **Shared chats.** Group chats never get this list. A private chat stops getting it for good once a second person has written in it. A side question from someone else is answered without it. By default all direct messages share one chat, so set [`session.dmScope`](/concepts/session) if several people message your bot.
 - **Several people on one OpenClaw.** Each person's private chats know only the automations that belong to them. Automations with no recorded owner show up only for the shared owner, not for people who sign in by name. If you sign in by name, [connect your chat accounts](/concepts/user-model#connect-your-own-channel-account) so that OpenClaw knows they are you.

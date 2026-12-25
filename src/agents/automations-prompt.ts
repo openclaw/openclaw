@@ -1,4 +1,3 @@
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import type { SessionParticipant } from "../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -11,9 +10,6 @@ import { readUserProfileIdentity } from "../state/user-profile-list.js";
 import { sanitizeForPromptLiteral } from "./sanitize-for-prompt.js";
 import { AUTOMATION_END_GUIDANCE } from "./tools/cron-tool-description.js";
 import { getInProcessGatewayToolContext } from "./tools/in-process-gateway.js";
-
-const AUTOMATIONS_PROMPT_LIMIT = 200;
-const AUTOMATION_PURPOSE_MAX_CHARS = 300;
 
 const AUTOMATIONS_GUIDANCE = `The user's active automations, each with its id and why it exists. When the user says something that changes the plan behind one, take care of it in the same reply and tell them what you did. If its purpose lives on in a changed form, get it and update whatever no longer fits, description included: automations {"action":"update","jobId":"<id>","job":{<changed fields>}}. If its purpose is gone, turn it off with "job":{"enabled":false}. ${AUTOMATION_END_GUIDANCE} Leave the rest as they are, and mention them only when relevant.`;
 
@@ -128,26 +124,17 @@ export async function prepareAutomationsPrompt(
     if (jobs.length === 0) {
       return undefined;
     }
-    const rows = jobs.slice(0, AUTOMATIONS_PROMPT_LIMIT).map((job) => {
+    const rows = jobs.map((job) => {
       const task =
         "message" in job.payload
           ? job.payload.message
           : "text" in job.payload
             ? job.payload.text
             : "";
-      const purpose = truncateUtf16Safe(
-        promptLine(job.description?.trim() || task),
-        AUTOMATION_PURPOSE_MAX_CHARS,
-      );
+      const purpose = promptLine(job.description?.trim() || task);
       return `## Automation: ${promptLine(job.name)} [${job.id}]\nPurpose: ${purpose || "not recorded"}`;
     });
-    const hidden = jobs.length - rows.length;
-    return [
-      "## Automations",
-      AUTOMATIONS_GUIDANCE,
-      ...rows,
-      ...(hidden > 0 ? [`(+${hidden} more: \`automations\` list.)`] : []),
-    ].join("\n");
+    return ["## Automations", AUTOMATIONS_GUIDANCE, ...rows].join("\n");
   } catch (error) {
     log.warn(`could not list automations for this chat: ${formatErrorMessage(error)}`);
     return undefined;
