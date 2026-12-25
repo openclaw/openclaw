@@ -185,7 +185,9 @@ export async function setupGatewayDesktop(params: {
     const saved = await save(current, null);
     await prompter.note(
       [
-        "Saved Gateway desktop control as Off.",
+        retryOff
+          ? "Cleared the previous desktop approval. Gateway desktop control remains Off."
+          : "Saved Gateway desktop control as Off.",
         saved.gateway?.reload?.mode === "off"
           ? "Automatic reload is off. Restart the Gateway to stop desktop control."
           : "A running Gateway may still have access until it reloads these settings.",

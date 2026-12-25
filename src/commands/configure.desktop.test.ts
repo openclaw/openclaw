@@ -435,6 +435,10 @@ it("can finish a previously interrupted Off without a desktop check", async () =
     resetConfigRuntimeState();
     using save = vi.spyOn(shared, "writeWizardConfigFile");
     const retry = await attempt(["off"]);
+    expect(retry.note).toHaveBeenCalledWith(
+      expect.stringContaining("Cleared the previous desktop approval"),
+      expect.any(String),
+    );
     expect(retry.select).toHaveBeenCalledWith(
       expect.objectContaining({
         options: expect.arrayContaining([expect.objectContaining({ value: "off" })]),
