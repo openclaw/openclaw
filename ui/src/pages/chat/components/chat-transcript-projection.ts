@@ -200,7 +200,7 @@ export function projectChatTranscript(
       show: avatarPlacement === "gutter",
     }),
     liveAnswerRunId,
-    talkHistory.displayedTails,
+    talkHistory,
   );
   const chatItems = snapshot.items;
   const activeInputRunId =
