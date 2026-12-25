@@ -158,7 +158,7 @@ describe("runGuidedOnboarding quick start", () => {
   });
 
   it("stays in the foreground without asking on hosts that cannot run the service", async () => {
-    canOfferGatewayService.mockResolvedValue(false);
+    canOfferGatewayService.mockResolvedValue({ offer: false });
     const prompter = createWizardPrompter(undefined, { selectValues: ["quick", "one"] });
     const deps = setupDeps({
       prompter,
@@ -170,6 +170,41 @@ describe("runGuidedOnboarding quick start", () => {
 
     await runGuidedOnboardingImpl({}, makeRuntime(), deps);
 
+    expect(prompter.confirm).not.toHaveBeenCalled();
+    expect(deps.applySetup).toHaveBeenCalledWith(
+      expect.objectContaining({ installDaemon: false }),
+      { beforePersistentApply: expect.any(Function) },
+    );
+    expect(deps.runForegroundGateway).toHaveBeenCalledOnce();
+  });
+
+  it("says why it skipped the service inside a container that shares the host's manager", async () => {
+    const containerBlock = {
+      message:
+        "Gateway install skipped: OpenClaw is running inside the distrobox container \"dev-box\", which shares the host's systemd user manager, and couldn't check whether a Gateway service is already installed.",
+      hints: [
+        "Details: EACCES: permission denied",
+        "Run the Gateway in the container instead: openclaw gateway run",
+        "See https://docs.openclaw.ai/cli/gateway/service#inside-distrobox-or-toolbx",
+      ],
+    };
+    canOfferGatewayService.mockResolvedValue({ offer: false, containerBlock });
+    const prompter = createWizardPrompter(undefined, { selectValues: ["quick", "one"] });
+    const deps = setupDeps({
+      prompter,
+      applySetup: vi.fn(async () => ({
+        ...setupApplyResult(),
+        gateway: { status: "skipped" as const, reason: "explicit" as const },
+      })),
+    });
+
+    await runGuidedOnboardingImpl({}, makeRuntime(), deps);
+
+    expect(prompter.note).toHaveBeenCalledWith(
+      [containerBlock.message, ...containerBlock.hints].join("\n"),
+      "Gateway service",
+    );
+    expect(canOfferGatewayService).toHaveBeenCalledOnce();
     expect(prompter.confirm).not.toHaveBeenCalled();
     expect(deps.applySetup).toHaveBeenCalledWith(
       expect.objectContaining({ installDaemon: false }),

@@ -6,6 +6,7 @@ import { loggingState } from "../logging/state.js";
 import type { RuntimeEnv } from "../runtime.js";
 import type { LocalOnboardingState } from "../state/local-onboarding-state.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
+import type { GatewayServiceOnboardingOffer } from "../wizard/setup.gateway-service-offer.js";
 import {
   runGuidedOnboardingWithFixtures as runGuidedOnboardingImpl,
   type GuidedOrchestrationFixture as GuidedOnboardingDeps,
@@ -26,7 +27,9 @@ const ensureAuthProfileStore = vi.hoisted(() =>
   vi.fn(() => ({ version: 1 as const, profiles: {} })),
 );
 const detectAvailableSetupProviderIds = vi.hoisted(() => vi.fn());
-const canOfferGatewayService = vi.hoisted(() => vi.fn<() => Promise<boolean>>());
+const canOfferGatewayService = vi.hoisted(() =>
+  vi.fn<() => Promise<GatewayServiceOnboardingOffer>>(),
+);
 
 vi.mock("../../packages/terminal-core/src/restore.js", () => ({ restoreTerminalState }));
 
@@ -37,7 +40,7 @@ vi.mock("./auth-choice-prompt.js", () => ({
 vi.mock("../agents/auth-profiles.runtime.js", () => ({ ensureAuthProfileStore }));
 vi.mock("../wizard/setup.gateway-service-offer.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../wizard/setup.gateway-service-offer.js")>()),
-  canOfferGatewayServiceForOnboarding: canOfferGatewayService,
+  resolveGatewayServiceOfferForOnboarding: canOfferGatewayService,
 }));
 vi.mock("../plugins/provider-setup-availability.js", () => ({
   detectAvailableSetupProviderIds,
@@ -324,7 +327,7 @@ export function setupGuidedCustodianTestSuite() {
       .mockImplementation(async (effect) => await effect(localOnboarding.persisted.config ?? {}));
     welcomeRpc.mockReset().mockResolvedValue({ sessionKey: null });
     restoreTerminalState.mockClear();
-    canOfferGatewayService.mockReset().mockResolvedValue(true);
+    canOfferGatewayService.mockReset().mockResolvedValue({ offer: true });
     promptAuthChoiceGrouped
       .mockReset()
       .mockImplementation(

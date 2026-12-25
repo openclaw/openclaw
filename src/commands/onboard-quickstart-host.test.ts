@@ -3,6 +3,8 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isDisposableEntrypoint } from "../daemon/durable-service-entrypoint.js";
+import { distroboxTestEnv } from "../test-utils/container-host-fs.js";
+import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { VERSION } from "../version.js";
 import { t } from "../wizard/i18n/index.js";
 import { setEntrypoint } from "./onboard-entrypoint.test-support.js";
@@ -18,6 +20,11 @@ const mocks = vi.hoisted(() => ({
   runBrowserHandoff: vi.fn<typeof import("./onboard-browser-handoff.js").runBrowserHatchHandoff>(),
 }));
 
+vi.mock("node:fs", async (importOriginal) =>
+  (await import("../test-utils/container-host-fs.js")).withHostUserRuntime(
+    await importOriginal<typeof import("node:fs")>(),
+  ),
+);
 vi.mock("../gateway/call.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../gateway/call.js")>()),
   callGatewayCli: mocks.welcomeRpc,
@@ -316,6 +323,40 @@ it("npx foreground summary formats both background and reopen commands", async (
   expect(log).toHaveBeenCalledWith(
     `Run ${cli} to open the TUI, or ${cli} dashboard to reopen the web dashboard.`,
   );
+});
+
+it("adds the container line after the background command in a detected container", async () => {
+  const platform = mockProcessPlatform("linux");
+  onTestFinished(() => platform.mockRestore());
+  for (const [key, value] of Object.entries(distroboxTestEnv)) {
+    vi.stubEnv(key, value);
+  }
+  const log = await captureSummary({
+    kind: "durable",
+    tuiCommand: "openclaw",
+    dashboardCommand: "openclaw dashboard",
+  });
+  const output = log.mock.calls.map(([message]) => message);
+  const background = output.indexOf(
+    "To keep the Gateway running in the background later: openclaw gateway install",
+  );
+  expect(background).toBeGreaterThanOrEqual(0);
+  expect(output[background + 1]).toBe(
+    "In a distrobox or Toolbx container that shares the host's systemd user manager, a fresh install without a wrapper is refused. See https://docs.openclaw.ai/cli/gateway/service#inside-distrobox-or-toolbx",
+  );
+});
+
+it("leaves the container line out outside a detected container", async () => {
+  const platform = mockProcessPlatform("linux");
+  onTestFinished(() => platform.mockRestore());
+  const log = await captureSummary({
+    kind: "durable",
+    tuiCommand: "openclaw",
+    dashboardCommand: "openclaw dashboard",
+  });
+  const output = log.mock.calls.map(([message]) => message).join("\n");
+  expect(output).toContain("openclaw gateway install");
+  expect(output).not.toContain("distrobox or Toolbx");
 });
 
 it.each([
