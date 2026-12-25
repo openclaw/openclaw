@@ -373,7 +373,7 @@ Native plugin policy requires a verified standalone server or active plugin and
 declared server. Codex controls approval-free calls. For delegated confirmations,
 unattributed hosted apps require one-time chat consent. Other unverified origins
 get one-time consent only without native plugin policy. Custom forms need a
-single-use choice and compatible required fields. One-time responses omit
+single-use choice or a verified, explicitly one-call Boolean. One-time responses omit
 unrelated fields. Configured MCP and Computer Use keep separate policies.
 `/btw` combines parent and current limits. New access requires a normal turn.
 

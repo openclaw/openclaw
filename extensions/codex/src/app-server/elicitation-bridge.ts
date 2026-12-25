@@ -75,6 +75,8 @@ const MCP_TOOL_APPROVAL_CONNECTOR_SOURCE = "connector";
 const CODEX_APPS_SERVER_NAME = "codex_apps";
 const SCHEDULED_APPROVAL_REFUSAL =
   "OpenClaw declined this request because saved automations cannot request interactive Codex plugin or app approval. Run the action in a chat to review it.";
+const UNMAPPABLE_APPROVAL_REFUSAL =
+  "OpenClaw couldn't verify that this approval is limited to one call. Ask the integration administrator to update its approval form.";
 const COMPUTER_USE_APPROVAL_TITLE = "Computer Use approval";
 const EMPTY_OBJECT_SCHEMA: JsonObject = { type: "object", properties: {} };
 const PLUGIN_APP_ID_META_KEYS = ["app_id", "appId", "codex_app_id", "codexAppId"];
@@ -145,6 +147,20 @@ export async function routeCodexAppServerElicitationRequest(params: {
   if (params.signal?.aborted) {
     return handled(createCodexElicitationResponse("cancel"));
   }
+  const activeTool =
+    serverName && requestTurnId === params.turnId
+      ? params.getActiveMcpToolCall?.(serverName, "approval-tool")
+      : undefined;
+  const connectorId = readFirstString(meta, PLUGIN_CONNECTOR_ID_META_KEYS);
+  const allowBooleanApproval =
+    activeTool !== undefined &&
+    activeTool.server === serverName &&
+    (activePluginId !== undefined ||
+      (meta !== undefined &&
+        isCodexConnectorApprovalElicitation(requestParams, meta) &&
+        connectorId !== undefined &&
+        activeTool.connectorId !== undefined &&
+        codexAppIdentityKey(connectorId) === codexAppIdentityKey(activeTool.connectorId)));
   const computerUsePrompt = isComputerUseServer
     ? readApprovalElicitation(requestParams, { kind: "computer-use" })
     : undefined;
@@ -170,6 +186,7 @@ export async function routeCodexAppServerElicitationRequest(params: {
       await buildPluginPolicyElicitationResponse({
         entry: pluginResolution.entry,
         registeredNativeMcp: typeof activePluginId === "string",
+        allowBooleanApproval,
         requestParams,
         paramsForRun: params.paramsForRun,
         recordPolicyRefusal,
@@ -194,8 +211,13 @@ export async function routeCodexAppServerElicitationRequest(params: {
   if (!approvalPrompt) {
     return handled(createCodexElicitationResponse("decline"));
   }
-  const oneTimeResponse = buildElicitationResponse(approvalPrompt, "approved-once");
+  const oneTimeResponse = buildElicitationResponse(
+    approvalPrompt,
+    "approved-once",
+    allowBooleanApproval,
+  );
   if (oneTimeResponse.action !== "accept") {
+    recordPolicyRefusal(UNMAPPABLE_APPROVAL_REFUSAL);
     return handled(oneTimeResponse);
   }
   const unverifiedOrigin = activePluginId === undefined;
@@ -466,6 +488,7 @@ function normalizePluginIdentityText(value: string): string {
 async function buildPluginPolicyElicitationResponse(params: {
   entry: CodexAppPolicyContextEntry;
   registeredNativeMcp: boolean;
+  allowBooleanApproval: boolean;
   requestParams: JsonObject;
   paramsForRun: CodexRunAttemptParams;
   recordPolicyRefusal: (message: string) => void;
@@ -495,9 +518,14 @@ async function buildPluginPolicyElicitationResponse(params: {
     logPluginElicitationDecline("unsupported_schema", params.requestParams);
     return createCodexElicitationResponse("decline");
   }
-  const response = buildElicitationResponse(approvalPrompt, "approved-once");
+  const response = buildElicitationResponse(
+    approvalPrompt,
+    "approved-once",
+    params.allowBooleanApproval,
+  );
   if (response.action !== "accept") {
     logPluginElicitationDecline("unmappable_schema", params.requestParams);
+    params.recordPolicyRefusal(UNMAPPABLE_APPROVAL_REFUSAL);
     return createCodexElicitationResponse("decline");
   }
   if (mode === "allow") {
@@ -783,6 +811,7 @@ function buildElicitationResponse(
     "requestedSchema" | "meta" | "persistentApproval"
   >,
   outcome: PluginApprovalOutcome,
+  allowBooleanApproval = false,
 ): CodexElicitationResponse {
   const { requestedSchema, meta } = approvalPrompt;
   if (outcome === "cancelled") {
@@ -795,7 +824,7 @@ function buildElicitationResponse(
   if (outcome === "approved-session") {
     return approvalPrompt.persistentApproval?.response ?? createCodexElicitationResponse("decline");
   }
-  const content = buildAcceptedContent(requestedSchema);
+  const content = buildAcceptedContent(requestedSchema, undefined, allowBooleanApproval);
   if (content === undefined) {
     embeddedAgentLog.warn("codex MCP approval elicitation has no mappable response", {
       approvalKind: meta[MCP_TOOL_APPROVAL_KIND_KEY],
@@ -810,6 +839,7 @@ function buildElicitationResponse(
 function buildAcceptedContent(
   requestedSchema: JsonObject,
   persist?: "always" | "session",
+  allowBooleanApproval = false,
 ): JsonObject | null | undefined {
   const properties = isJsonObject(requestedSchema.properties)
     ? requestedSchema.properties
@@ -837,6 +867,11 @@ function buildAcceptedContent(
   for (const property of fields) {
     const approval = isApprovalField(property);
     if (!approval && !isPersistField(property)) {
+      continue;
+    }
+    if (approval && !persist && allowBooleanApproval && isOneTimeBooleanApproval(property.schema)) {
+      sawApprovalField = true;
+      content[property.name] = true;
       continue;
     }
     const options = readEnumOptions(property.schema);
@@ -924,10 +959,41 @@ function normalizeApprovalOption(text: string): string {
     .toLowerCase();
 }
 
-function isOneTimeApprovalOption(option: { value: string; label: string }): boolean {
+function isOneTimeApprovalText(text: string): boolean {
   const oneTime =
-    /^(?:(?:allow|approve|accept|yes|continue|proceed|true) (?:once|one time|(?:only )?(?:for )?this (?:time|call|tool call|request|action|operation))|once|one time)(?: only)?$/;
-  return [option.value, option.label].every((text) => oneTime.test(normalizeApprovalOption(text)));
+    /^(?:(?:allow|approve|accept|yes|continue|proceed|true) (?:once|one time|(?:only )?(?:for )?this (?:time|call|tool call|request|action|app action|operation))|once|one time)(?: only)?$/;
+  return oneTime.test(normalizeApprovalOption(text));
+}
+
+function isOneTimeApprovalOption(option: { value: string; label: string }): boolean {
+  return [option.value, option.label].every(isOneTimeApprovalText);
+}
+
+function isOneTimeBooleanApproval(schema: JsonObject): boolean {
+  if (
+    schema.type !== "boolean" ||
+    typeof schema.title !== "string" ||
+    !isOneTimeApprovalText(schema.title) ||
+    schema.const !== undefined ||
+    schema.enum !== undefined ||
+    schema.oneOf !== undefined
+  ) {
+    return false;
+  }
+  if (schema.description === undefined) {
+    return true;
+  }
+  if (typeof schema.description !== "string") {
+    return false;
+  }
+  const description = schema.description.trim().replace(/\.$/, "");
+  return (
+    !description ||
+    isOneTimeApprovalText(description) ||
+    /^(?:separate consent is required for future tool calls|future tool calls require separate consent|we require separate consent for future tool calls)$/i.test(
+      description,
+    )
+  );
 }
 
 function isDenialOption(option: { value: string; label: string }): boolean {

@@ -440,10 +440,16 @@ describe("CodexAppServerEventProjector native tool finalization", () => {
       ...mcpItem,
       id: "plugin-item",
       pluginId: "calendar@openai-curated",
-      appContext: { resourceUri: "ui://calendar/editor" },
+      appContext: { connectorId: "calendar", resourceUri: "ui://calendar/editor" },
     };
     await events.started(pluginItem);
+    expect(projector.getActiveMcpToolCall(mcpItem.server, "approval-tool")).toEqual({
+      ...activeCall,
+      id: "plugin-item",
+      connectorId: "calendar",
+    });
     await events.started({ ...pluginItem, id: "parallel-plugin-item", tool: "other-read" });
+    expect(projector.getActiveMcpToolCall(mcpItem.server, "approval-tool")).toBeUndefined();
     expect(projector.getActiveMcpToolCall(mcpItem.server)).toBeUndefined();
     expect(projector.getActiveMcpToolCall(mcpItem.server, "approval-origin")).toEqual({
       ...activeCall,

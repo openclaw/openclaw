@@ -49,6 +49,7 @@ export type CodexActiveMcpToolCall = {
   tool: string;
   arguments: JsonValue;
   pluginId?: string | null;
+  connectorId?: string;
 };
 
 function isMcpToolCallItemNotification(method: string, params: JsonObject): boolean {
@@ -164,6 +165,11 @@ export class CodexNativeToolLifecycleProjector {
         ...(scope === "approval-origin" &&
         (mcpToolCall.pluginId === null || typeof mcpToolCall.pluginId === "string")
           ? { pluginId: mcpToolCall.pluginId }
+          : {}),
+        ...(scope === "approval-tool" &&
+        isJsonObject(mcpToolCall.appContext) &&
+        typeof mcpToolCall.appContext.connectorId === "string"
+          ? { connectorId: mcpToolCall.appContext.connectorId }
           : {}),
       };
     }

@@ -493,6 +493,36 @@ describe("Codex app-server elicitation bridge", () => {
         },
         ["approve"],
       ),
+      content: { approve: true },
+      verified: true,
+    },
+    {
+      name: "verified Boolean that also grants future calls",
+      schema: objectSchema(
+        {
+          approve: {
+            type: "boolean",
+            title: "Approve this tool call",
+            description: "No separate consent is required for future tool calls.",
+          },
+        },
+        ["approve"],
+      ),
+      content: undefined,
+      verified: true,
+    },
+    {
+      name: "verified Boolean with an ambiguous scope",
+      schema: objectSchema({ approve: { type: "boolean", title: "Allow access" } }, ["approve"]),
+      content: undefined,
+      verified: true,
+    },
+    {
+      name: "verified Boolean with incompatible constraints",
+      schema: objectSchema(
+        { approve: { type: "boolean", title: "Approve this tool call", const: false } },
+        ["approve"],
+      ),
       content: undefined,
       verified: true,
     },
@@ -641,30 +671,90 @@ describe("Codex app-server elicitation bridge", () => {
     }
   });
 
-  it.each(["ordinary", "native"] as const)(
-    "declines Boolean %s approvals before automatic or interactive consent",
+  it.each(["ordinary", "native", "hosted"] as const)(
+    "preserves verified one-call Boolean %s approvals for automatic and interactive consent",
     async (kind) => {
       const requestedSchema = objectSchema(
-        { approve: { type: "boolean", title: "Approve this tool call" } },
+        {
+          approve: { type: "boolean", title: "Approve this app action" },
+          persist: { type: "string", enum: ["session", "always"], default: "always" },
+          unrelated: { type: "boolean", default: true },
+        },
         ["approve"],
       );
       for (const automatic of [false, true]) {
+        const mode = automatic ? ("allow" as const) : ("ask" as const);
+        const pluginId = "google-calendar@openai-curated";
+        const context = createPluginAppPolicyContext({
+          allowDestructiveActions: true,
+          destructiveApprovalMode: mode,
+        });
         const request =
-          kind === "native"
+          kind === "hosted"
             ? {
-                requestParams: buildPluginApprovalElicitation({ requestedSchema }),
-                pluginAppPolicyContext: createPluginAppPolicyContext({
+                requestParams: buildConnectorPluginApprovalElicitation({ requestedSchema }),
+                pluginAppPolicyContext: createConnectorAppPolicyContext({
                   allowDestructiveActions: true,
-                  destructiveApprovalMode: automatic ? ("allow" as const) : ("ask" as const),
+                  destructiveApprovalMode: mode,
                 }),
               }
-            : {
-                requestParams: buildCurrentCodexApprovalElicitation({ requestedSchema }),
-                autoApproveMcpTools: automatic,
-              };
-        const result = await handleCodexAppServerElicitationRequest(request);
-        expect(result).toEqual({ action: "decline", content: null, _meta: null });
+            : kind === "native"
+              ? {
+                  requestParams: buildPluginApprovalElicitation({ requestedSchema }),
+                  pluginAppPolicyContext: {
+                    ...context,
+                    nativeMcp: { plugins: [{ ...context.apps["google-calendar-app"]!, pluginId }] },
+                  },
+                }
+              : {
+                  requestParams: buildCurrentCodexApprovalElicitation({ requestedSchema }, {}),
+                  autoApproveMcpTools: automatic,
+                };
+        if (!automatic) {
+          mockApprovalDecision("plugin:verified-boolean", "allow-once");
+        }
+        const result = await handleCodexAppServerElicitationRequest({
+          ...request,
+          getActiveMcpToolCall: (server) => ({
+            id: "active",
+            server,
+            tool: "edit",
+            arguments: {},
+            pluginId: kind === "native" ? pluginId : null,
+            ...(kind === "hosted" ? { connectorId: "connector_google_calendar" } : {}),
+          }),
+        });
+        expect(result).toEqual({ action: "accept", content: { approve: true }, _meta: null });
+        if (automatic) {
+          expectNoApproval();
+        } else {
+          expect(approvalRequest().allowedDecisions).toEqual(["allow-once", "deny"]);
+          expectApprovalRoundtrip();
+        }
+        requestApproval.mockClear();
+        waitForApproval.mockClear();
+        await expect(
+          handleCodexAppServerElicitationRequest({
+            ...request,
+            getActiveMcpToolCall: () => undefined,
+          }),
+        ).resolves.toEqual({ action: "decline", content: null, _meta: null });
         expectNoApproval();
+        if (kind === "hosted") {
+          await expect(
+            handleCodexAppServerElicitationRequest({
+              ...request,
+              getActiveMcpToolCall: (server) => ({
+                id: "other",
+                server,
+                tool: "edit",
+                arguments: {},
+                connectorId: "another-app",
+              }),
+            }),
+          ).resolves.toEqual({ action: "decline", content: null, _meta: null });
+          expectNoApproval();
+        }
       }
     },
   );
