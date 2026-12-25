@@ -29,7 +29,7 @@ which write raw model stream events to a jsonl file.
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `before_model_resolve`                             | Current prompt and attachment metadata only                                                                                     | `providerOverride`, `modelOverride`, `fallbacksOverride`                                                       |
 | `agent_turn_prepare`                               | Current prompt, prepared session messages, and queued injections consumed for this session                                      | `prependContext`, `appendContext`                                                                              |
-| `before_prompt_build`                              | Prepared prompt and session messages, plus optional `currentUserMessage` and `currentUserMessageId`                             | `prependContext`, `appendContext`, `systemPrompt`, `prependSystemContext`, `appendSystemContext`, `toolsAllow` |
+| `before_prompt_build`                              | Prepared prompt and session messages; optional `currentUserMessage`, `currentUserMessageId`, and Claude CLI `promptCacheEpoch`  | `prependContext`, `appendContext`, `systemPrompt`, `prependSystemContext`, `appendSystemContext`, `toolsAllow` |
 | `before_prompt_build` with `requiresToolAuthority` | The same, plus `ctx.toolAuthority` after tool policy settles; see [Authorized prompt enrichment](#authorized-prompt-enrichment) | `prependContext`, `appendContext`                                                                              |
 | `heartbeat_prompt_contribution`                    | Receipt-owned proactive automation jobs only, never user-initiated turns                                                        | `prependContext`, `appendContext`                                                                              |
 
@@ -49,14 +49,6 @@ intent detection instead of `prompt`, which may contain reconstructed history. D
 not parse envelope markers. An empty string means there is no textual request,
 such as image-only input; do not fall back to history. Either field can be
 omitted. Equal text or a run ID does not identify an admission.
-
-**Pinned system context.** Claude CLI can supply `event.promptCacheEpoch` to
-`before_prompt_build` when it has a session entry. Compare this opaque key only
-for equality within the same session. It changes on a new session lifecycle
-(including `/new` and a hard `/reset`), a change in compaction count, or a
-successful `sessions.compact` trim with `maxLines`. Appends, history imports,
-and `/reset soft` do not change it. An equal key does not mean the full prompt
-or provider cache is unchanged.
 
 **`toolsAllow`.** Limits which optional tools can run this turn. `[]` allows none;
 omitting it adds no restriction; multiple hooks can only narrow the list.

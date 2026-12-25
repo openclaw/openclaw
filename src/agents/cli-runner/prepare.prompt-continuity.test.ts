@@ -114,6 +114,36 @@ it("applies turn-authorized prompt enrichment after CLI tool preparation", async
   );
 });
 
+it("passes the Claude CLI cache epoch to both prompt build hooks", async () => {
+  const hookRunner = installAuthorizedHook("authorized memory context");
+
+  await prepareAuthorized({
+    provider: "claude-cli",
+    model: "opus",
+    sessionEntry: {
+      sessionId: "session-test",
+      updatedAt: 1,
+      lifecycleRevision: "lifecycle-rev",
+      compactionCount: 2,
+      transcriptTrimRevision: "trim-rev",
+    },
+  });
+
+  const event = expect.objectContaining({
+    promptCacheEpoch: "claude-cli:lifecycle-rev:2:trim-rev",
+  });
+  expect(hookRunner.runBeforePromptBuild).toHaveBeenCalledWith(
+    event,
+    expect.any(Object),
+    expect.any(Object),
+  );
+  expect(hookRunner.runAuthorizedPromptBuild).toHaveBeenCalledWith(
+    event,
+    expect.any(Object),
+    expect.any(Object),
+  );
+});
+
 it.each([
   { hasOrphan: true, continuity: { state: "invalidated", invalidatedReason: "orphaned-tool-use" } },
   { hasOrphan: false, continuity: { state: "resumed" } },
