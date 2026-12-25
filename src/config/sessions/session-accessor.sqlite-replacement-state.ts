@@ -94,12 +94,12 @@ export function commitSessionEntryReplacementsInDatabase(
   }
   beforeReplacements();
   if (input.preparedTranscript) {
-    const { sessionKey, sessionId, events, ...transcriptOptions } = input.preparedTranscript;
+    const { sessionKey, sessionId, events, sharedFork } = input.preparedTranscript;
     appendCreatedTranscriptInTransaction(
       database,
       { agentId: database.agentId, path: database.path, sessionKey, sessionId },
       events,
-      transcriptOptions,
+      sharedFork,
     );
   }
   const previous = new Map<string, SessionEntry>();

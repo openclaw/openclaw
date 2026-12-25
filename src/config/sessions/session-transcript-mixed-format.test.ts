@@ -1,8 +1,9 @@
 import path from "node:path";
-import { afterAll, assert, expect, it } from "vitest";
+import { afterAll, afterEach, assert, expect, it } from "vitest";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import { parseSqliteSessionFileMarker } from "./legacy-sqlite-marker.js";
 import {
   createSessionEntryWithTranscript,
@@ -49,8 +50,10 @@ function fixture(crossStore: boolean) {
   };
 }
 
-function creationPolicy(format: Format) {
-  return { transcriptStorage: format };
+afterEach(() => clearRuntimeConfigSnapshot());
+
+function selectStorage(format: Format) {
+  setRuntimeConfigSnapshot({ session: { transcriptStorage: format } });
 }
 
 function expectFormat(scope: TranscriptScope, format: Format) {
@@ -62,12 +65,12 @@ function expectFormat(scope: TranscriptScope, format: Format) {
 }
 
 async function seedTranscript(scope: TranscriptScope, format: Format) {
+  selectStorage(format);
   const created = await withoutHostSql(() =>
-    createSessionEntryWithTranscript(
-      scope,
-      () => ({ ok: true, entry: { sessionId: scope.sessionId, updatedAt: 1 } }),
-      creationPolicy(format),
-    ),
+    createSessionEntryWithTranscript(scope, () => ({
+      ok: true,
+      entry: { sessionId: scope.sessionId, updatedAt: 1 },
+    })),
   );
   expect(created).toMatchObject({ ok: true, entry: { sessionId: scope.sessionId } });
   const session = await SessionManager.openAsync(scope);
@@ -89,15 +92,12 @@ async function seedTranscript(scope: TranscriptScope, format: Format) {
 }
 
 async function reopenUnderPolicy(scope: TranscriptScope, format: Format) {
+  selectStorage(format);
   const result = await withoutHostSql(() =>
-    createSessionEntryWithTranscript(
-      scope,
-      ({ existingEntry }) => {
-        assert(existingEntry?.sessionId === scope.sessionId);
-        return { ok: true, entry: existingEntry };
-      },
-      creationPolicy(format),
-    ),
+    createSessionEntryWithTranscript(scope, ({ existingEntry }) => {
+      assert(existingEntry?.sessionId === scope.sessionId);
+      return { ok: true, entry: existingEntry };
+    }),
   );
   expect(result).toMatchObject({ ok: true, entry: { sessionId: scope.sessionId } });
   return SessionManager.openAsync(scope);
@@ -123,15 +123,13 @@ async function createPreparedFork(
   format: Format,
   options: { afterPreparation?: () => void; commitGuard?: () => void } = {},
 ) {
+  selectStorage(format);
   const request = forkRequest(parent, child);
   return withoutHostSql(() =>
     createSessionEntryWithTranscript(
       child,
       async () => {
-        const prepared = await prepareSessionForkTranscript({
-          ...request,
-          ...creationPolicy(format),
-        });
+        const prepared = await prepareSessionForkTranscript(request);
         assert(prepared.status === "prepared");
         options.afterPreparation?.();
         return {
@@ -144,7 +142,7 @@ async function createPreparedFork(
           transcriptEvents: prepared.events,
         };
       },
-      { ...creationPolicy(format), commitGuard: options.commitGuard },
+      { commitGuard: options.commitGuard },
     ),
   );
 }
@@ -265,7 +263,8 @@ it.each([false, true])(
   async (crossStore) => {
     const { parent, child } = fixture(crossStore);
     await seedTranscript(parent, "v2");
-    const request = { ...forkRequest(parent, child), ...creationPolicy("v1") };
+    selectStorage("v1");
+    const request = forkRequest(parent, child);
     await expect(
       forkSessionFromParentTranscript({
         ...request,

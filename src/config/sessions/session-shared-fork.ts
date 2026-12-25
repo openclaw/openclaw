@@ -562,18 +562,11 @@ export function appendCreatedTranscriptInTransaction(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptScope,
   events: readonly TranscriptEvent[],
-  options: {
-    transcriptStorage?: "v1" | "v2";
-    sharedFork?: SessionSharedForkIntent;
-  },
+  sharedFork?: SessionSharedForkIntent,
 ): void {
-  const { sharedFork, ...appendOptions } = options;
   if (sharedFork) {
-    if (appendOptions.transcriptStorage !== "v2") {
-      throw new Error("Shared transcript creation requires V2 storage");
-    }
     commitSharedSessionFork(database, scope, events, sharedFork);
   } else {
-    appendTranscriptEventsInTransaction(database, scope, events, appendOptions);
+    appendTranscriptEventsInTransaction(database, scope, events);
   }
 }

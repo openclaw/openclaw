@@ -88,6 +88,7 @@ import {
 } from "./session-turn.kernel.js";
 import { resolveSessionWorkStartError } from "./session-work-start.js";
 import { prepareTranscriptPayloadForReuse } from "./transcript-payload.js";
+import { isolateTranscriptRows } from "./transcript-v2-ranges.js";
 import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export type SessionColdMutationPlan = { databaseOptions: SessionColdPlan["databaseOptions"] } & (
@@ -649,6 +650,7 @@ export function mutateSessionColdTranscriptInWorker(
         const session_id = plan.sessionId;
         withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(session_id)], () => {
           if (restore.phase === "clear") {
+            isolateTranscriptRows(database.db, session_id, { firstSeq: 1, removed: "search" });
             result.restoreCleanupRows = deleteSessionTranscriptFtsRowsInTransaction(
               database.db,
               session_id,

@@ -7,6 +7,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { backupRestoreCommand } from "../commands/backup-restore.js";
 import { backupCreateCommand } from "../commands/backup.js";
 import { createTestRuntime } from "../commands/test-runtime-config-helpers.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { resolveSessionArtifactDirectory } from "../config/sessions/paths.js";
 import {
   appendTranscriptMessage,
@@ -60,6 +64,7 @@ const sessionKey = "agent:main:backup-cold-history";
 const identity = { role: "agent", agentId: "main" } as const;
 
 afterEach(async () => {
+  clearRuntimeConfigSnapshot();
   for (const state of states.splice(0)) {
     await state.cleanup();
   }
@@ -585,16 +590,13 @@ it.each(["full archive capture", "SQLite snapshot"] as const)(
       ...shared,
       parentTail,
     ];
+    setRuntimeConfigSnapshot({ session: { transcriptStorage: "v2" } });
     await expect(
-      createSessionEntryWithTranscript(
-        parent,
-        () => ({
-          ok: true,
-          entry: { sessionId: parent.sessionId, updatedAt: Date.now() },
-          transcriptEvents: parentEvents,
-        }),
-        { transcriptStorage: "v2" },
-      ),
+      createSessionEntryWithTranscript(parent, () => ({
+        ok: true,
+        entry: { sessionId: parent.sessionId, updatedAt: Date.now() },
+        transcriptEvents: parentEvents,
+      })),
     ).resolves.toMatchObject({ ok: true });
     const prepared = await prepareSessionForkTranscript({
       agentId: "main",
@@ -603,22 +605,17 @@ it.each(["full archive capture", "SQLite snapshot"] as const)(
       sessionKey: child.sessionKey,
       storePath: sourcePath,
       targetSessionId: child.sessionId,
-      transcriptStorage: "v2",
       forkFrom: "last-completed",
     });
     expect.assert(prepared.status === "prepared" && prepared.sharedFork);
     const { events: transcriptEvents, sharedFork } = prepared;
     await expect(
-      createSessionEntryWithTranscript(
-        child,
-        () => ({
-          ok: true,
-          entry: { sessionId: child.sessionId, updatedAt: Date.now() },
-          transcriptEvents,
-          sharedFork,
-        }),
-        { transcriptStorage: "v2" },
-      ),
+      createSessionEntryWithTranscript(child, () => ({
+        ok: true,
+        entry: { sessionId: child.sessionId, updatedAt: Date.now() },
+        transcriptEvents,
+        sharedFork,
+      })),
     ).resolves.toMatchObject({ ok: true });
     await appendTranscriptMessage(child, {
       eventId: childTail.id,

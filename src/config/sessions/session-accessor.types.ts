@@ -511,7 +511,6 @@ export type ForkSessionFromParentTranscriptParams = {
   maxTokens?: number;
   targetSessionId?: string;
   targetStorePath?: string;
-  transcriptStorage?: "v1" | "v2";
 };
 
 export type ForkSessionEntryFromParentTargetResult =
@@ -537,7 +536,6 @@ export type ForkSessionEntryFromParentTargetParams = {
   agentId?: string;
   commitGuard?: () => void;
   fallbackEntry?: SessionEntry;
-  transcriptStorage?: "v1" | "v2";
   parentTarget: SessionLifecycleStoreTarget;
   sessionTarget: SessionLifecycleStoreTarget;
   storePath: string;
@@ -654,7 +652,6 @@ export type SessionEntryCreationPhase =
   | "publication";
 
 export type SessionEntryCreateWithTranscriptOptions = {
-  transcriptStorage?: "v1" | "v2";
   certifyNotCommitted?: true;
   creationOperation?: SessionCreationOperation;
   label?: string;

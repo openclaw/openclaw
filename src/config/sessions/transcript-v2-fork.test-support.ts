@@ -4,7 +4,7 @@ import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope-helpers.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { copySessionForkProjection } from "./session-fork-projection-copy.js";
-import { shareTranscriptRows } from "./transcript-v2-ranges.js";
+import { shareTranscriptRuns } from "./transcript-v2-ranges.js";
 import { logicalTranscriptRowsSql } from "./transcript-v2-reads.js";
 
 export function appendSharedFork(
@@ -24,7 +24,7 @@ export function appendSharedFork(
       throw new Error("Shared fork fixture requires parent history");
     }
     appendTranscriptEventsInTransaction(database, child, [header], { transcriptStorage: "v2" });
-    shareTranscriptRows(database.db, parentId, child.sessionId, lastSeq + 1);
+    shareTranscriptRuns(database.db, parentId, child.sessionId, [{ first: 1, end: lastSeq + 1 }]);
     copySessionForkProjection(
       database,
       parentId,

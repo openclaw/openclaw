@@ -184,6 +184,27 @@ function* readSessionTranscriptSearch(
       builder.where("session_id", "=", params.sessionId!),
     );
   const shared = hasTranscriptV2Storage(connection);
+  const searchedWindows = selectedWindows.$if(shared, (builder) =>
+    builder.where((eb) =>
+      eb.not(
+        eb.or([
+          eb.exists(
+            eb
+              .selectFrom("session_transcript_cold_archives as archive")
+              .select("archive.session_id")
+              .whereRef("archive.session_id", "=", "session_windows.session_id"),
+          ),
+          eb.exists(
+            eb
+              .selectFrom("session_transcript_index_state as state")
+              .select("state.session_id")
+              .whereRef("state.session_id", "=", "session_windows.session_id")
+              .where("state.needs_rebuild", "!=", 0),
+          ),
+        ]),
+      ),
+    ),
+  );
   /* kysely-allow-raw: A shared search row belongs to its owner and every fork whose range contains its event. */
   const sharedForks = (selected: RawBuilder<unknown>) => {
     const position = sql`(select i.seq from transcript_event_identities as i where i.session_id = mapped.session_id and i.event_id = mapped.message_id)`;
@@ -191,7 +212,7 @@ function* readSessionTranscriptSearch(
   };
   const appearance = filtered
     ? /* kysely-allow-raw: fork membership compares indexed physical and logical owners. */ sql<boolean>`"window".session_id in (select mapped.session_id union all ${sharedForks(sql``)})`
-    : /* kysely-allow-raw: one appearance represents all selected forks of a message. */ sql<boolean>`"window".session_id = coalesce((select own.session_id from ${selectedWindows} as own where own.session_id = mapped.session_id), (${sharedForks(sql` join ${selectedWindows} as fork on fork.session_id = r.session_id`)} order by r.session_id limit 1))`;
+    : /* kysely-allow-raw: one appearance represents all selected forks of a message. */ sql<boolean>`"window".session_id = coalesce((select own.session_id from ${searchedWindows} as own where own.session_id = mapped.session_id), (${sharedForks(sql` join ${searchedWindows} as fork on fork.session_id = r.session_id`)} order by r.session_id limit 1))`;
   const cold = db
     .selectFrom("session_transcript_cold_archives as cold")
     .innerJoin(selectedWindows.as("window"), "window.session_id", "cold.session_id");
@@ -264,7 +285,7 @@ function* readSessionTranscriptSearch(
           database.db,
           db
             .selectFrom("session_transcript_fts_rows as mapped")
-            .crossJoin(selectedWindows.as("window"))
+            .crossJoin(searchedWindows.as("window"))
             .select(["window.session_key as sessionKey", "window.session_id as sessionId"])
             .where("mapped.id", "=", id)
             .where("window.session_id", "!=", sessionId)
@@ -353,22 +374,24 @@ function* readSessionTranscriptSearch(
         ? db
             .selectFrom("session_transcript_fts")
             .crossJoin("session_transcript_fts_rows as mapped")
-            .crossJoin(selectedWindows.as("window"))
+            .crossJoin(searchedWindows.as("window"))
         : db
             .selectFrom("session_transcript_fts_rows as mapped")
-            .crossJoin(selectedWindows.as("window"))
+            .crossJoin(searchedWindows.as("window"))
             .crossJoin("session_transcript_fts")
       )
         .where("mapped.id", "=", fullText.identity(textIndex))
         .$if(!shared, (builder) => builder.whereRef("window.session_id", "=", "mapped.session_id"))
         .$if(shared, (builder) => builder.where(appearance))
-        .where((eb) =>
-          eb.not(
-            eb.exists(
-              eb
-                .selectFrom("session_transcript_cold_archives as cold")
-                .select("cold.session_id")
-                .whereRef("cold.session_id", "=", "mapped.session_id"),
+        .$if(!shared, (builder) =>
+          builder.where((eb) =>
+            eb.not(
+              eb.exists(
+                eb
+                  .selectFrom("session_transcript_cold_archives as cold")
+                  .select("cold.session_id")
+                  .whereRef("cold.session_id", "=", "mapped.session_id"),
+              ),
             ),
           ),
         )
@@ -385,14 +408,16 @@ function* readSessionTranscriptSearch(
                   .end(),
               ),
         )
-        .where((eb) =>
-          eb.not(
-            eb.exists(
-              eb
-                .selectFrom("session_transcript_index_state")
-                .select("session_id")
-                .whereRef("session_id", "=", "window.session_id")
-                .where("needs_rebuild", "!=", 0),
+        .$if(!shared, (builder) =>
+          builder.where((eb) =>
+            eb.not(
+              eb.exists(
+                eb
+                  .selectFrom("session_transcript_index_state")
+                  .select("session_id")
+                  .whereRef("session_id", "=", "window.session_id")
+                  .where("needs_rebuild", "!=", 0),
+              ),
             ),
           ),
         );

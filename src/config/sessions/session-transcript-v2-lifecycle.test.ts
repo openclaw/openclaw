@@ -5,11 +5,13 @@ import {
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import { appendTranscriptMessage, replaceSessionEntry } from "./session-accessor.js";
+import { deleteSqliteSessionStateRows } from "./session-accessor.sqlite-lifecycle-state.js";
 import { resolveSqliteTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { resolveSessionColdArchivePath } from "./session-cold-storage-codec.js";
 import { restoreSessionColdTranscriptInWorker } from "./session-cold-storage-restore.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
+import { sweepSessionColdInTransaction } from "./session-cold-storage-worker.js";
 import {
   restoreSessionColdTranscript,
   runSessionColdStorageMaintenance,
@@ -20,8 +22,10 @@ import { createSessionHistoryBudgetFixture } from "./session-history-budget.test
 import { enforceSqliteSessionHistoryDiskBudget } from "./session-history-eviction.js";
 import { loadSessionTranscriptEvents } from "./session-transcript-events.js";
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
+import { searchSessionTranscripts } from "./session-transcript-search.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 import { appendSharedFork } from "./transcript-v2-fork.test-support.js";
+import { assertTranscriptV2Coverage } from "./transcript-v2-read.js";
 
 let storePath: string;
 let tempDir: string;
@@ -226,4 +230,136 @@ it("restores an archived fork with the search text it inherited", async () => {
     { message_id: "answer", text: "child only" },
     { message_id: "question", text: expect.stringContaining("shared marker") },
   ]);
+});
+
+it("restores chats archived before cleanup without damaging the forks that share them", async () => {
+  const { parent, child, sourceHistory, childHistory } = await forkFixture(4);
+  const options = { agentId: "main", path: database().path };
+  const grandchild = { storePath, sessionKey: "agent:main:grandchild", sessionId: "grandchild" };
+  await replaceSessionEntry(grandchild, { sessionId: "grandchild", updatedAt: Date.now() });
+  appendSharedFork(
+    database(),
+    child.sessionId,
+    resolveSqliteTranscriptScope(grandchild),
+    { type: "session", id: "grandchild", version: 3 },
+    2,
+  );
+  await replaceSessionEntry(
+    { storePath, sessionKey: child.sessionKey },
+    { sessionId: "child-replacement", updatedAt: Date.now() },
+  );
+  setTranscriptActivity(options, child.sessionId, 1);
+  await expect(
+    runSessionColdStorageMaintenance({
+      config: maintenanceConfig(storePath),
+      onProgress({ archivedTranscripts }) {
+        if (archivedTranscripts === 2) {
+          throw new Error("stopped before cleanup");
+        }
+      },
+    }),
+  ).rejects.toThrow("stopped before cleanup");
+  for (const { sessionId } of [parent, child]) {
+    expect(readSessionColdTranscript(database().db, sessionId)).toBeDefined();
+  }
+  const liveSearch = async () =>
+    (
+      await searchSessionTranscripts({
+        ...grandchild,
+        agentId: "main",
+        query: "marker",
+        limit: 5,
+      })
+    ).hits.map((hit) => [hit.sessionId, hit.messageId]);
+  const everywhere = async () =>
+    (
+      await searchSessionTranscripts({
+        ...grandchild,
+        agentId: "main",
+        sessionId: undefined,
+        sessionKeys: undefined,
+        query: "marker",
+        limit: 25,
+      })
+    ).hits.flatMap((hit) => [hit.sessionId, ...(hit.otherForks ?? []).map((f) => f.sessionId)]);
+  const liveHistory = await loadSessionTranscriptEvents(grandchild);
+  expect(liveHistory.slice(1)).toEqual(childHistory.slice(1));
+  expect(await liveSearch()).toEqual([["grandchild", "question"]]);
+  expect(await everywhere()).toEqual(["grandchild"]);
+  const archive = readSessionColdTranscript(database().db, parent.sessionId);
+  expect.assert(archive);
+  await expect(
+    restoreSessionColdTranscriptInWorker(
+      {
+        kind: "cold-restore",
+        sessionId: parent.sessionId,
+        archive,
+        databaseOptions: options,
+      },
+      async (run) => {
+        if (run().restoreCleanupRows !== undefined) {
+          throw new Error("stopped after clearing");
+        }
+        throw new Error("expected the clearing step first");
+      },
+      () => {},
+    ),
+  ).rejects.toThrow("stopped after clearing");
+  expect(await liveSearch()).toEqual([["grandchild", "question"]]);
+  for (const [scope, history] of [
+    [child, childHistory],
+    [parent, sourceHistory],
+  ] as const) {
+    await restoreSessionColdTranscript(scope);
+    assertTranscriptV2Coverage(database().db, scope.sessionId);
+    expect(await loadSessionTranscriptEvents(scope)).toEqual(history);
+    expect(await loadSessionTranscriptEvents(grandchild)).toEqual(liveHistory);
+    expect(await liveSearch()).toEqual([["grandchild", "question"]]);
+  }
+  runOpenClawAgentWriteTransaction((owner) => {
+    deleteSqliteSessionStateRows(owner, parent.sessionId);
+    deleteSqliteSessionStateRows(owner, child.sessionId);
+  }, options);
+  expect(await loadSessionTranscriptEvents(grandchild)).toEqual(liveHistory);
+  expect(await liveSearch()).toEqual([["grandchild", "question"]]);
+});
+
+it("restores a fork whose cleanup stopped partway through its shared history", async () => {
+  const { parent, sourceHistory } = await forkFixture(4);
+  const options = { agentId: "main", path: database().path };
+  const wide = { storePath, sessionKey: "agent:main:wide", sessionId: "wide" };
+  await replaceSessionEntry(wide, { sessionId: "wide", updatedAt: Date.now() });
+  const header = { type: "session", id: "wide", version: 3 };
+  appendSharedFork(database(), parent.sessionId, resolveSqliteTranscriptScope(wide), header, 6);
+  await replaceSessionEntry(
+    { storePath, sessionKey: wide.sessionKey },
+    { sessionId: "wide-replacement", updatedAt: Date.now() },
+  );
+  setTranscriptActivity(options, wide.sessionId, 1);
+  await expect(
+    runSessionColdStorageMaintenance({
+      config: maintenanceConfig(storePath),
+      onProgress({ archivedTranscripts }) {
+        if (archivedTranscripts === 2) {
+          throw new Error("stopped before cleanup");
+        }
+      },
+    }),
+  ).rejects.toThrow("stopped before cleanup");
+  runOpenClawAgentWriteTransaction(
+    (owner) =>
+      sweepSessionColdInTransaction(owner, { sessionId: "wide", afterSeq: -1, maxRows: 3 }),
+    options,
+  );
+  expect(layout().ranges).toContainEqual({
+    session_id: "wide",
+    owner_id: "source",
+    first_seq: 3,
+    end_seq: 7,
+  });
+  await restoreSessionColdTranscript(wide);
+  assertTranscriptV2Coverage(database().db, "wide");
+  expect(await loadSessionTranscriptEvents(wide)).toEqual([header, ...sourceHistory.slice(1)]);
+  await restoreSessionColdTranscript(parent);
+  expect(await loadSessionTranscriptEvents(parent)).toEqual(sourceHistory);
 });

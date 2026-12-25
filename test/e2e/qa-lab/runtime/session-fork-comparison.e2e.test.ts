@@ -8,6 +8,7 @@ import { resolveSessionStorePathCore } from "../../../../src/config/sessions/pat
 import { createSessionEntryWithTranscript } from "../../../../src/config/sessions/session-accessor.entry-mutation.js";
 import { appendTranscriptEvent } from "../../../../src/config/sessions/session-accessor.sqlite-transcript-write.js";
 import { createSessionTranscriptHeader } from "../../../../src/config/sessions/transcript-header.js";
+import { withNewTranscriptStorage } from "../../../../src/config/sessions/transcript-storage-policy.js";
 import { logicalTranscriptRowsSql } from "../../../../src/config/sessions/transcript-v2-reads.js";
 import { injectTimestamp } from "../../../../src/gateway/server-methods/agent-timestamp.js";
 import { createTrackedProvider } from "../../../../src/gateway/test-helpers.tracked-provider.js";
@@ -465,24 +466,25 @@ describe.runIf(enabled)("isolated V1/V2 fork and first-provider-request comparis
           const scope = { agentId: "qa", env, storePath, sessionKey: parentKey, sessionId };
           const events = history();
           try {
-            const created = await createSessionEntryWithTranscript(
-              scope,
-              () => ({
-                ok: true,
-                entry: { sessionId, updatedAt: timestamp + eventCount },
-                transcriptEvents: [
-                  createSessionTranscriptHeader({
-                    sessionId,
-                    cwd: tempRoot,
-                    timestamp: new Date(timestamp).toISOString(),
-                  }),
-                  ...events,
-                ],
-              }),
-              {
-                ...(storage === "v2" ? { transcriptStorage: "v2" } : {}),
-                requireWriteSuccess: true,
-              },
+            const created = await withNewTranscriptStorage(storage, () =>
+              createSessionEntryWithTranscript(
+                scope,
+                () => ({
+                  ok: true,
+                  entry: { sessionId, updatedAt: timestamp + eventCount },
+                  transcriptEvents: [
+                    createSessionTranscriptHeader({
+                      sessionId,
+                      cwd: tempRoot,
+                      timestamp: new Date(timestamp).toISOString(),
+                    }),
+                    ...events,
+                  ],
+                }),
+                {
+                  requireWriteSuccess: true,
+                },
+              ),
             );
             expect(created.ok).toBe(true);
             expect(

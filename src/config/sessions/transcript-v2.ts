@@ -7,7 +7,7 @@ import {
 } from "../../state/openclaw-agent-transcript-v2-schema.js";
 import { newTranscriptStorage, type TranscriptStorage } from "./transcript-storage-policy.js";
 
-export type TranscriptStorageCreation = { transcriptStorage?: TranscriptStorage };
+type TranscriptStorageCreation = { transcriptStorage?: TranscriptStorage };
 
 export function initializeTranscriptStorage(
   database: EngineConnection,

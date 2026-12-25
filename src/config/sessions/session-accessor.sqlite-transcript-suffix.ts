@@ -162,11 +162,9 @@ function prepareIncrementalTranscriptSuffixMutation(
     );
   }
   const db = getSessionKysely(database.db);
-  const persistedPrefixSeq = transcriptSeqAtIndex(
-    database.db,
-    resolved.sessionId,
-    persistedPrefixLength,
-  );
+  const persistedPrefixSeq = eventsStartAtPersistedPrefix
+    ? persistedPrefixLength
+    : transcriptSeqAtIndex(database.db, resolved.sessionId, persistedPrefixLength);
   const storedTail = readTranscriptSuffixStorageRows(
     database,
     resolved.sessionId,

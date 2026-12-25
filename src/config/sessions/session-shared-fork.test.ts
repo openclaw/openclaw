@@ -60,16 +60,18 @@ async function fixture(format: "v1" | "v2" = "v2", textRepeats = 800) {
       }),
     ),
   ];
+  configureStorage(format);
   const entry = { sessionId: parent.sessionId, updatedAt: Date.now() };
   expect(
     await withoutHostSql(() =>
-      createSessionEntryWithTranscript(
-        parent,
-        () => ({ ok: true, entry, transcriptEvents: events }),
-        format === "v2" ? { transcriptStorage: "v2" } : {},
-      ),
+      createSessionEntryWithTranscript(parent, () => ({
+        ok: true,
+        entry,
+        transcriptEvents: events,
+      })),
     ),
   ).toMatchObject({ ok: true });
+  configureStorage("v2");
   const request = {
     agentId: "main",
     parentEntry: entry,
@@ -77,7 +79,6 @@ async function fixture(format: "v1" | "v2" = "v2", textRepeats = 800) {
     sessionKey: child.sessionKey,
     storePath,
     targetSessionId: child.sessionId,
-    transcriptStorage: "v2" as const,
   };
   return { parent, child, events, entry, request };
 }
@@ -103,16 +104,12 @@ it("prepares a bounded same-store V2 fork without inherited event bodies and pub
   >(database.db);
   expect(
     await withoutHostSql(() =>
-      createSessionEntryWithTranscript(
-        child,
-        () => ({
-          ok: true,
-          entry: { sessionId: child.sessionId, updatedAt: Date.now() },
-          transcriptEvents: prepared.events,
-          sharedFork: prepared.sharedFork,
-        }),
-        { transcriptStorage: "v2" },
-      ),
+      createSessionEntryWithTranscript(child, () => ({
+        ok: true,
+        entry: { sessionId: child.sessionId, updatedAt: Date.now() },
+        transcriptEvents: prepared.events,
+        sharedFork: prepared.sharedFork,
+      })),
     ),
   ).toMatchObject({ ok: true });
   expect(
@@ -211,16 +208,12 @@ it("shares the committed last-completed compaction with unchanged boundaries", a
   expect(prepared.sharedFork?.path.lastSeq).toBe(41);
   expect(
     await withoutHostSql(() =>
-      createSessionEntryWithTranscript(
-        child,
-        () => ({
-          ok: true,
-          entry: { sessionId: child.sessionId, updatedAt: Date.now() },
-          transcriptEvents: prepared.events,
-          sharedFork: prepared.sharedFork,
-        }),
-        { transcriptStorage: "v2" },
-      ),
+      createSessionEntryWithTranscript(child, () => ({
+        ok: true,
+        entry: { sessionId: child.sessionId, updatedAt: Date.now() },
+        transcriptEvents: prepared.events,
+        sharedFork: prepared.sharedFork,
+      })),
     ),
   ).toMatchObject({ ok: true });
   expect((await loadSessionTranscriptEvents(child)).slice(1)).toEqual([
@@ -249,16 +242,12 @@ async function prepareCreation(forkFrom?: "last-completed") {
   const sharedFork = prepared.sharedFork;
   const create = (intent = sharedFork) =>
     withoutHostSql(() =>
-      createSessionEntryWithTranscript(
-        child,
-        () => ({
-          ok: true,
-          entry: { sessionId: child.sessionId, updatedAt: Date.now() },
-          transcriptEvents: prepared.events,
-          sharedFork: intent,
-        }),
-        { transcriptStorage: "v2" },
-      ),
+      createSessionEntryWithTranscript(child, () => ({
+        ok: true,
+        entry: { sessionId: child.sessionId, updatedAt: Date.now() },
+        transcriptEvents: prepared.events,
+        sharedFork: intent,
+      })),
     );
   return { parent, child, events, sharedFork, create };
 }

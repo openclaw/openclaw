@@ -12,7 +12,6 @@ import {
   isolateTranscriptRows,
   dropTranscriptGaps,
   releaseTranscriptRows,
-  shareTranscriptRows,
   shareTranscriptRuns,
   transcriptSeqAtIndex,
 } from "./transcript-v2-ranges.js";
@@ -84,7 +83,7 @@ beforeEach(() => {
 afterEach(() => db.close());
 
 it("shares a prefix without copying it and keeps later turns private", () => {
-  shareTranscriptRows(db, "parent", "child", 4);
+  shareTranscriptRuns(db, "parent", "child", [{ first: 1, end: 4 }]);
   append("child", 4);
   append("parent", 5);
   expect(stored("child")).toBe(2);
@@ -93,7 +92,7 @@ it("shares a prefix without copying it and keeps later turns private", () => {
 });
 
 it("refuses to delete an owner before its rows are handed off", () => {
-  shareTranscriptRows(db, "parent", "child", 4);
+  shareTranscriptRuns(db, "parent", "child", [{ first: 1, end: 4 }]);
   expect(() => remove("parent")).toThrow(/FOREIGN KEY/);
   expect(history("child")).toEqual(["parent:1", "parent:2", "parent:3"]);
 });
@@ -101,10 +100,10 @@ it("refuses to delete an owner before its rows are handed off", () => {
 it("keeps every fork readable as owners are deleted and frees rows with the last one", () => {
   session("short");
   session("nested");
-  shareTranscriptRows(db, "parent", "short", 3);
-  shareTranscriptRows(db, "parent", "child", 5);
+  shareTranscriptRuns(db, "parent", "short", [{ first: 1, end: 3 }]);
+  shareTranscriptRuns(db, "parent", "child", [{ first: 1, end: 5 }]);
   append("child", 5);
-  shareTranscriptRows(db, "child", "nested", 6);
+  shareTranscriptRuns(db, "child", "nested", [{ first: 1, end: 6 }]);
   const nested = ["parent:1", "parent:2", "parent:3", "parent:4", "child:5"];
   expect(history("nested")).toEqual(nested);
   expect(stored("nested")).toBe(1);
@@ -125,12 +124,12 @@ it("keeps every fork readable as owners are deleted and frees rows with the last
 it("hands different ranges to different forks after their owner detached", () => {
   session("early");
   session("late");
-  shareTranscriptRows(db, "parent", "child", 4);
+  shareTranscriptRuns(db, "parent", "child", [{ first: 1, end: 4 }]);
   append("child", 4);
   append("child", 5);
-  shareTranscriptRows(db, "child", "early", 6);
+  shareTranscriptRuns(db, "child", "early", [{ first: 1, end: 6 }]);
   isolateTranscriptRows(db, "child", { firstSeq: 1 });
-  shareTranscriptRows(db, "child", "late", 3);
+  shareTranscriptRuns(db, "child", "late", [{ first: 1, end: 3 }]);
   const early = ["parent:1", "parent:2", "parent:3", "child:4", "child:5"];
   releaseTranscriptRows(db, "child");
   remove("child");
@@ -145,8 +144,8 @@ it("hands different ranges to different forks after their owner detached", () =>
 
 it("splits an overlapping range between its old and new owners", () => {
   session("late");
-  shareTranscriptRows(db, "parent", "child", 5);
-  shareTranscriptRows(db, "parent", "late", 5);
+  shareTranscriptRuns(db, "parent", "child", [{ first: 1, end: 5 }]);
+  shareTranscriptRuns(db, "parent", "late", [{ first: 1, end: 5 }]);
   db.prepare("UPDATE transcript_v2_ranges SET first_seq = 3 WHERE session_id = 'child'").run();
   db.prepare("INSERT INTO transcript_v2_ranges VALUES ('child', 1, 3, 'late', 0, 1)").run();
   db.prepare("UPDATE transcript_v2_ranges SET end_seq = 4 WHERE session_id = 'late'").run();
@@ -157,7 +156,7 @@ it("splits an overlapping range between its old and new owners", () => {
 });
 
 it("gives an edited fork its own rows without changing its parent", () => {
-  shareTranscriptRows(db, "parent", "child", 4);
+  shareTranscriptRuns(db, "parent", "child", [{ first: 1, end: 4 }]);
   isolateTranscriptRows(db, "child", { firstSeq: 1 });
   db.prepare("DELETE FROM transcript_events WHERE session_id = 'child' AND seq >= 2").run();
   expect(history("child")).toEqual(["parent:1"]);
@@ -208,7 +207,7 @@ function linkedHistory(id: string) {
 }
 
 it("reads shared history exactly like an independent copy without scanning every session", () => {
-  shareTranscriptRows(db, "parent", "child", 4);
+  shareTranscriptRuns(db, "parent", "child", [{ first: 1, end: 4 }]);
   append("child", 4);
   append("child", 5);
   const shared = linkedHistory("child");
@@ -228,7 +227,7 @@ it("reads shared history exactly like an independent copy without scanning every
 });
 
 it("isolates only edits that reach shared rows", () => {
-  shareTranscriptRows(db, "parent", "child", 4);
+  shareTranscriptRuns(db, "parent", "child", [{ first: 1, end: 4 }]);
   isolateTranscriptRows(db, "parent", { firstSeq: 4 });
   expect(stored("child")).toBe(1);
   isolateTranscriptRows(db, "parent", { firstSeq: 2 });
@@ -238,7 +237,7 @@ it("isolates only edits that reach shared rows", () => {
 });
 
 it("deletes only a session's own rows through the shared reader", () => {
-  shareTranscriptRows(db, "parent", "child", 4);
+  shareTranscriptRuns(db, "parent", "child", [{ first: 1, end: 4 }]);
   append("child", 4);
   executeSqliteQuerySync(
     db,
@@ -252,7 +251,7 @@ it("deletes only a session's own rows through the shared reader", () => {
 });
 
 it("resolves index-hinted identity reads to one owner per row", () => {
-  shareTranscriptRows(db, "parent", "child", 4);
+  shareTranscriptRuns(db, "parent", "child", [{ first: 1, end: 4 }]);
   append("child", 4);
   const reader = getTranscriptKysely<DB>(db);
   const identity = reader
@@ -284,7 +283,7 @@ it("resolves index-hinted identity reads to one owner per row", () => {
 });
 
 it("keeps required and cross joins on one owner without temporary indexes", () => {
-  shareTranscriptRows(db, "parent", "child", 4);
+  shareTranscriptRuns(db, "parent", "child", [{ first: 1, end: 4 }]);
   append("child", 4);
   const read = () => {
     const reader = getTranscriptKysely<DB>(db);
@@ -334,7 +333,7 @@ it("keeps required and cross joins on one owner without temporary indexes", () =
 });
 
 it("reads each listed session through its own ranges instead of scanning every session", () => {
-  shareTranscriptRows(db, "parent", "child", 4);
+  shareTranscriptRuns(db, "parent", "child", [{ first: 1, end: 4 }]);
   const reader = getTranscriptKysely<DB>(db);
   const query = reader
     .selectFrom("session_windows as window")
@@ -379,7 +378,7 @@ it("reads each listed session through its own ranges instead of scanning every s
 });
 
 it("resolves tables named through raw SQL helpers", () => {
-  shareTranscriptRows(db, "parent", "child", 4);
+  shareTranscriptRuns(db, "parent", "child", [{ first: 1, end: 4 }]);
   const query = getTranscriptKysely<DB>(db)
     .selectFrom(
       /* kysely-allow-raw: this fixture exercises the fixed relation helper shape. */
@@ -392,7 +391,7 @@ it("resolves tables named through raw SQL helpers", () => {
 });
 
 it("rewrites an embedded query once so repeated composition keeps its owner lookups", () => {
-  shareTranscriptRows(db, "parent", "child", 4);
+  shareTranscriptRuns(db, "parent", "child", [{ first: 1, end: 4 }]);
   const reader = getTranscriptKysely<DB>(db);
   const inner = reader
     .selectFrom("session_transcript_active_events as active")
@@ -446,7 +445,7 @@ it("reports inherited history for a fork that has no private turns or stored pre
   db.prepare("UPDATE transcript_events SET navigation_type = 'session' WHERE seq = 0").run();
   db.prepare("UPDATE transcript_events SET navigation_type = 'message' WHERE seq > 0").run();
   expect(present()).toEqual([0]);
-  shareTranscriptRows(db, "parent", "child", 4);
+  shareTranscriptRuns(db, "parent", "child", [{ first: 1, end: 4 }]);
   expect(present()).toEqual([1]);
 });
 
@@ -461,8 +460,8 @@ function ranges(id: string) {
 
 it("moves only an edited event out of sharing for the fork and its owner", () => {
   session("other");
-  shareTranscriptRows(db, "parent", "child", 5);
-  shareTranscriptRows(db, "parent", "other", 5);
+  shareTranscriptRuns(db, "parent", "child", [{ first: 1, end: 5 }]);
+  shareTranscriptRuns(db, "parent", "other", [{ first: 1, end: 5 }]);
   isolateTranscriptEvents(db, "child", [2]);
   expect(stored("child")).toBe(2);
   expect(ranges("child")).toEqual([
@@ -480,7 +479,7 @@ it("moves only an edited event out of sharing for the fork and its owner", () =>
     ["parent", 4, 5, 3, 3],
   ]);
   session("nested");
-  shareTranscriptRows(db, "child", "nested", 5);
+  shareTranscriptRuns(db, "child", "nested", [{ first: 1, end: 5 }]);
   expect(ranges("nested")).toEqual([
     ["parent", 1, 2, 0, 0],
     ["child", 2, 3, 1, 1],
@@ -501,8 +500,8 @@ it("moves only an edited event out of sharing for the fork and its owner", () =>
 
 it("joins neighbouring ranges again after a sweep moves them to the same owner", () => {
   session("other");
-  shareTranscriptRows(db, "parent", "child", 5);
-  shareTranscriptRows(db, "parent", "other", 5);
+  shareTranscriptRuns(db, "parent", "child", [{ first: 1, end: 5 }]);
+  shareTranscriptRuns(db, "parent", "other", [{ first: 1, end: 5 }]);
   for (let seq = 1; seq < 5; seq++) {
     isolateTranscriptRows(db, "parent", { firstSeq: seq, endSeq: seq + 1 });
   }
@@ -511,7 +510,7 @@ it("joins neighbouring ranges again after a sweep moves them to the same owner",
 });
 
 it("refuses row IDs through the shared reader because they can name another session's rows", () => {
-  shareTranscriptRows(db, "parent", "child", 4);
+  shareTranscriptRuns(db, "parent", "child", [{ first: 1, end: 4 }]);
   type Stored = DB & {
     session_transcript_active_events: DB["session_transcript_active_events"] & { rowid: number };
   };
@@ -543,7 +542,7 @@ it("shares only the selected stretches and still detects a missing event", () =>
   expect([0, 1, 2, 3, 4].map((index) => transcriptSeqAtIndex(db, "child", index))).toEqual([
     0, 1, 4, 5, 6,
   ]);
-  shareTranscriptRows(db, "child", "nested", 6);
+  shareTranscriptRuns(db, "child", "nested", [{ first: 1, end: 6 }]);
   expect(history("nested")).toEqual(["parent:1", "parent:4", "child:5"]);
   expect(gaps("nested")).toEqual([[2, 4]]);
   assertTranscriptV2Coverage(db, "child");

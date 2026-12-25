@@ -2,13 +2,18 @@ import { expect, onTestFinished, test } from "vitest";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
 import { resolveRequesterToolPolicies } from "../agents/requester-tool-policy.js";
 import { withPreparedSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
-import { appendTranscriptMessage, loadSessionEntry } from "../config/sessions/session-accessor.js";
+import {
+  appendTranscriptMessage,
+  loadSessionEntry,
+  resolveSessionTranscriptDatabasePath,
+} from "../config/sessions/session-accessor.js";
 import {
   getSessionEntryAsync,
   prepareSessionEntryPatch,
 } from "../plugin-sdk/session-store-runtime.js";
+import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { setupSessionCreateTestHarness } from "./server.sessions.create.test-support.js";
-import { rpcReq, writeSessionStore } from "./test-helpers.js";
+import { rpcReq, testState, writeSessionStore } from "./test-helpers.js";
 import { seedSessionTranscript, sessionStoreEntry } from "./test/server-sessions.test-helpers.js";
 
 const { createSessionStoreDir, openClient } = setupSessionCreateTestHarness();
@@ -119,4 +124,41 @@ test("Fork from here records the room, so a job owned by that fork keeps the roo
   const replaced = loadSessionEntry({ sessionKey: forkKey, storePath });
   expect(replaced?.label).toBe("renamed");
   expect(replaced?.forkSource?.conversationScope).toEqual(scope);
+});
+
+test("a whole-chat fork shares its parent when only the setting selects V2 storage", async () => {
+  testState.sessionConfig = { transcriptStorage: "v2" };
+  const { storePath } = await createSessionStoreDir();
+  const { ws } = await openClient();
+  onTestFinished(() => closeGatewayTestWebSocket(ws));
+  const parentKey = "agent:main:dashboard:shared-parent";
+  const created = await rpcReq<{ sessionId: string }>(ws, "sessions.create", {
+    agentId: "main",
+    key: parentKey,
+  });
+  expect(created.ok, JSON.stringify(created.error)).toBe(true);
+  const parent = { agentId: "main", sessionKey: parentKey, storePath };
+  const parentId = loadSessionEntry(parent)!.sessionId;
+  for (const role of ["user", "assistant"]) {
+    await appendTranscriptMessage(
+      { ...parent, sessionId: parentId },
+      { message: { role, content: role + " text" } },
+    );
+  }
+  const forkKey = "agent:main:dashboard:shared-child";
+  const forked = await rpcReq(ws, "sessions.create", {
+    agentId: "main",
+    parentSessionKey: parentKey,
+    fork: true,
+    key: forkKey,
+  });
+  expect(forked.ok, JSON.stringify(forked.error)).toBe(true);
+  const childId = loadSessionEntry({ sessionKey: forkKey, storePath })!.sessionId;
+  const { db } = openOpenClawAgentDatabase({
+    agentId: "main",
+    path: resolveSessionTranscriptDatabasePath({ ...parent, sessionId: parentId }),
+  });
+  expect(
+    db.prepare("SELECT owner_id FROM transcript_v2_ranges WHERE session_id = ?").all(childId),
+  ).toEqual([{ owner_id: parentId }]);
 });

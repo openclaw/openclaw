@@ -239,13 +239,12 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
     commitSessionCreationReceipt(database, operation, sessionKey, entry);
   }
   if (options.creation?.preparedTranscript) {
-    const { sessionKey, sessionId, events, ...transcriptOptions } =
-      options.creation.preparedTranscript;
+    const { sessionKey, sessionId, events, sharedFork } = options.creation.preparedTranscript;
     appendCreatedTranscriptInTransaction(
       database,
       { ...options.resetScope, sessionKey, sessionId },
       events,
-      transcriptOptions,
+      sharedFork,
     );
   }
   if (options.creation?.ownerAssignment) {

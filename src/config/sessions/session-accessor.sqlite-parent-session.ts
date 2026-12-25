@@ -48,7 +48,6 @@ import type { SessionEntry } from "./types.js";
 export async function prepareSessionForkTranscript(
   input: ForkSessionFromParentTranscriptParams & {
     sessionActor?: SessionActorStorageBinding;
-    transcriptStorage?: "v1" | "v2";
   },
 ): Promise<
   | { status: "missing-parent" }
@@ -82,7 +81,7 @@ export async function prepareSessionForkTranscript(
   }
   const { commitGuard, sessionActor: _sessionActor, ...data } = input;
   const params = { ...structuredClone(data), commitGuard };
-  const transcriptStorage = params.transcriptStorage ?? newTranscriptStorage();
+  const transcriptStorage = newTranscriptStorage();
   params.commitGuard?.();
   const memorySource = memory ? await readMemoryParentForkSource(params, memory) : undefined;
   if (memory && !memorySource) {

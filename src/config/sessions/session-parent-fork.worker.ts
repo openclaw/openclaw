@@ -267,7 +267,6 @@ function forkSessionEntryInTransaction(
   const fork = forkSqliteParentTranscriptInTransaction(writeDatabase, resolved, {
     parentEntry: freshParent,
     parentSessionKey: parentTarget.canonicalKey,
-    transcriptStorage: params.transcriptStorage,
     source,
     targetSessionKey: sessionTarget.canonicalKey,
   });
@@ -329,7 +328,6 @@ function forkSqliteParentTranscriptInTransaction(
     parentSessionFile?: string;
     targetSessionId?: string;
     targetSessionKey: string;
-    transcriptStorage?: "v1" | "v2";
   },
 ): ForkSessionFromParentTranscriptResult {
   if (!params.parentEntry.sessionId) {
@@ -372,9 +370,8 @@ function forkSqliteParentTranscriptInTransaction(
   if (limitDecision) {
     return { status: "too-large", decision: limitDecision };
   }
-  const transcriptStorage = params.transcriptStorage ?? newTranscriptStorage();
   const shared =
-    transcriptStorage === "v2"
+    newTranscriptStorage() === "v2"
       ? prepareSharedSessionFork(database, {
           sessionKey: normalizeStoreSessionKey(params.parentSessionKey),
           sessionId: params.parentEntry.sessionId,
@@ -399,7 +396,6 @@ function forkSqliteParentTranscriptInTransaction(
         yield readEvent(event);
       }
     })(),
-    { transcriptStorage },
   );
   return { status: "created", transcript };
 }

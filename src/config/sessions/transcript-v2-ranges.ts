@@ -385,15 +385,6 @@ export function shareTranscriptRuns(
   }
 }
 
-export function shareTranscriptRows(
-  database: EngineConnection,
-  sourceId: string,
-  childId: string,
-  endSeq: number,
-): void {
-  shareTranscriptRuns(database, sourceId, childId, [{ first: 1, end: endSeq }]);
-}
-
 export function transcriptSeqAtIndex(
   database: EngineConnection,
   sessionId: string,
