@@ -49,6 +49,7 @@ export class TranscriptInitialRange {
     private readonly measureRows: () => boolean,
     private readonly rowsMeasured: (indexes: readonly number[]) => boolean,
     private readonly prewarmRow?: (index: number, mode: MarkdownPrewarmMode) => boolean | undefined,
+    private readonly canBuffer: () => boolean = () => true,
   ) {
     this.tailRows = initialOffset === null ? 1 : 0;
   }
@@ -157,7 +158,8 @@ export class TranscriptInitialRange {
       this.pending ||
       this.preparingEnd ||
       !this.rows.length ||
-      !this.canPrepare()
+      !this.canPrepare() ||
+      !this.canBuffer()
     ) {
       return;
     }
@@ -181,7 +183,14 @@ export class TranscriptInitialRange {
 
   private growBuffer(): void {
     const { range } = this.virtualizer();
-    if (!range || this.pending || this.preparingEnd || !this.rows.length || !this.canPrepare()) {
+    if (
+      !range ||
+      this.pending ||
+      this.preparingEnd ||
+      !this.rows.length ||
+      !this.canPrepare() ||
+      !this.canBuffer()
+    ) {
       return;
     }
     const target = this.bufferTarget(range);
