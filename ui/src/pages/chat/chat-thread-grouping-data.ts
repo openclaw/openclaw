@@ -24,9 +24,11 @@ import {
   chatItemStartsDisplayTurn,
   chatItemStartsUserTurn,
   hasForwardedSource,
+  isDirectAnswer,
   isInterSessionMessage,
   messageStartsProjectedTurnBoundary,
   readAutomationRun,
+  readProjectedContinuation,
 } from "./chat-turn-boundary.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import type { ChatReasoning } from "./tool-stream-contract.ts";
@@ -262,8 +264,12 @@ export function groupPreparedChatMessages(
     states[index] = next;
   }
   let previousMessageId: string | undefined;
+  let directAnswer: { key: string; runId?: string } | undefined;
   for (const [index, item] of result.entries()) {
     const { sender, message, turnSource } = states[index]!;
+    if (directAnswer && directAnswer.key !== turnSource?.key) {
+      directAnswer = undefined;
+    }
     if (item.kind === "group" || item.kind === "stream") {
       item.replyPreviousMessageId = previousMessageId;
     }
@@ -309,17 +315,28 @@ export function groupPreparedChatMessages(
       continue;
     }
     if (shared) {
-      const prompt = item.runId ? runPrompts.get(item.runId) : undefined;
+      const prompt =
+        item.runId && persistedSteerTargetRunId(turnSource?.message) !== item.runId
+          ? runPrompts.get(item.runId)
+          : undefined;
+      const source = prompt ?? message;
       if (
-        prompt &&
-        prompt !== turnSource &&
-        persistedSteerTargetRunId(turnSource?.message) !== item.runId
+        item.kind === "group" &&
+        directAnswer &&
+        directAnswer.key === source?.key &&
+        (!item.runId || item.runId === directAnswer.runId) &&
+        !readProjectedContinuation(item.messages[0]?.message)
       ) {
-        item.replyToSender = normalizeMessage(prompt.message).sender;
-        item.replyToMessage = prompt;
-      } else {
-        item.replyToSender = sender;
-        item.replyToMessage = message;
+        continue;
+      }
+      item.replyToSender =
+        prompt && prompt !== turnSource ? normalizeMessage(prompt.message).sender : sender;
+      item.replyToMessage = source;
+      if (item.kind === "group") {
+        directAnswer =
+          source && isDirectAnswer(item)
+            ? { key: source.key, runId: item.runId ?? userTurnRunId(source.message) ?? undefined }
+            : undefined;
       }
     }
   }

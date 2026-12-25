@@ -278,6 +278,7 @@ suite.define(() => {
           );
           const older = page.locator('.chat-group.assistant:has([data-entry-id="older-answer"])');
           await page.locator('[data-entry-id="older-answer"]').waitFor();
+          await adjacent.getByText("The checklist looks good.", { exact: true }).waitFor();
           if (replyKind === "automatic") {
             expect(await adjacent.locator(".chat-reply-attribution").count()).toBe(0);
           } else {

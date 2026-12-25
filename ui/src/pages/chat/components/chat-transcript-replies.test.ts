@@ -420,6 +420,22 @@ const deliveredSend = (automation?: object) => ({
   ...(automation ? { openclawAutomation: automation } : {}),
 });
 
+it("keeps a direct answer unlabeled across a tool result and an unkeyed final section", async () => {
+  const { container, start } = threadView(
+    replyProps([
+      turn("p1", "user", "Earlier", bob),
+      prompt,
+      turn("a3", "assistant", "Checking", { runId: "run-a" }),
+      { ...turn("t4", "toolResult", "Passed"), toolName: "exec", toolCallId: "check" },
+      turn("a5", "assistant", "Ready"),
+    ]),
+  );
+  await start();
+  expectEntryText(container, "a3", "Checking");
+  expectEntryText(container, "a5", "Ready");
+  expect(container.querySelector(replyName)).toBeNull();
+});
+
 it("keeps one reply header when a context handoff is recorded after commentary starts", async () => {
   const run = { runId: "run-a" };
   const messages = [
