@@ -107,6 +107,9 @@ function UploadLayer(props: { state: TerminalPanelViewState }) {
   );
 }
 
+// oxlint-disable-next-line no-control-regex -- Ghostty paste controls from GHSA-4jxv-xgrp-5m3r.
+const UNSAFE_PASTE_CONTROLS = /[\x00\x03-\x05\x08\x0f\x11-\x13\x15-\x17\x1a-\x1c\x7f]/u;
+
 function TerminalTouchControls(props: { state: TerminalPanelViewState }) {
   const [readingClipboard, setReadingClipboard] = createSignal(false);
 
@@ -134,6 +137,8 @@ function TerminalTouchControls(props: { state: TerminalPanelViewState }) {
           ? t("terminal.pasteFailed")
           : t("terminal.pasteRequiresHttps"),
       });
+    } else if (UNSAFE_PASTE_CONTROLS.test(text)) {
+      showToast({ severity: "warning", message: t("terminal.pasteUnsafe") });
     } else if (text) {
       terminal.paste(text);
     }
