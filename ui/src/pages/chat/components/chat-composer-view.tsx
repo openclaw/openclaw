@@ -203,6 +203,35 @@ export function renderChatComposerView(
   const composerAlerts = createMemo(() =>
     showComposerInput() ? (
       <>
+        {props.realtimeTalkVideoStream ? (
+          <div class="agent-chat__video-preview">
+            <video
+              class={{ "agent-chat__video-preview-mirrored": mirrorCameraPreview() }}
+              autoplay
+              muted
+              ref={(video) => (video.muted = true)}
+              playsinline
+              aria-label={t("chat.composer.cameraPreview")}
+              prop:srcObject={props.realtimeTalkVideoStream}
+            />
+            {canSwitchCamera() ? (
+              <openclaw-tooltip
+                class="agent-chat__video-preview-switch-tooltip"
+                prop:content={t("chat.composer.switchCamera")}
+              >
+                <button
+                  type="button"
+                  class="agent-chat__video-preview-switch"
+                  aria-label={t("chat.composer.switchCamera")}
+                  disabled={props.realtimeTalkVideoPending}
+                  onClick={() => props.onSwitchRealtimeCamera?.()}
+                >
+                  {<Icon name="switchCamera" />}
+                </button>
+              </openclaw-tooltip>
+            ) : undefined}
+          </div>
+        ) : undefined}
         <ChatVoiceStatus
           status={props.realtimeTalkCameraError ? "error" : props.realtimeTalkStatus}
           detail={props.realtimeTalkDetail}
@@ -595,35 +624,6 @@ export function renderChatComposerView(
                 disabled={!context().canCompose || props.suggestionComposer}
                 cameraActive={props.cameraActive !== false}
               />
-              {props.realtimeTalkVideoStream ? (
-                <div class="agent-chat__video-preview">
-                  <video
-                    class={{ "agent-chat__video-preview-mirrored": mirrorCameraPreview() }}
-                    autoplay
-                    muted
-                    ref={(video) => (video.muted = true)}
-                    playsinline
-                    aria-label={t("chat.composer.cameraPreview")}
-                    prop:srcObject={props.realtimeTalkVideoStream}
-                  />
-                  {canSwitchCamera() ? (
-                    <openclaw-tooltip
-                      class="agent-chat__video-preview-switch-tooltip"
-                      prop:content={t("chat.composer.switchCamera")}
-                    >
-                      <button
-                        type="button"
-                        class="agent-chat__video-preview-switch"
-                        aria-label={t("chat.composer.switchCamera")}
-                        disabled={props.realtimeTalkVideoPending}
-                        onClick={() => props.onSwitchRealtimeCamera?.()}
-                      >
-                        {<Icon name="switchCamera" />}
-                      </button>
-                    </openclaw-tooltip>
-                  ) : undefined}
-                </div>
-              ) : undefined}
             </div>
 
             <div class="agent-chat__composer-input-row">
