@@ -1,9 +1,3 @@
-import path from "node:path";
-import {
-  ensureMediaDir,
-  getImageMetadata,
-  saveMediaBuffer,
-} from "openclaw/plugin-sdk/media-runtime";
 import { resolveBrowserNavigationTimeoutMs } from "../act-policy.js";
 import type { CdpDocumentIdentities } from "../cdp-page-session.js";
 import {
@@ -30,13 +24,6 @@ import {
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import { getLoadedPwAiModule, getPwAiModule } from "../pw-ai-module.js";
 import { finalizeRoleSnapshot } from "../pw-role-snapshot.js";
-import type { AnnotationItem } from "../screenshot-annotate.js";
-import { scaleAnnotations } from "../screenshot-annotate.js";
-import {
-  DEFAULT_BROWSER_SCREENSHOT_MAX_BYTES,
-  DEFAULT_BROWSER_SCREENSHOT_MAX_SIDE,
-  normalizeBrowserScreenshot,
-} from "../screenshot.js";
 import { resolveProfileHeadless } from "../server-context.availability.js";
 import type { BrowserRouteContext } from "../server-context.js";
 import {
@@ -44,6 +31,7 @@ import {
   recordSnapshotKeys,
   type SnapshotDeltaFamily,
 } from "../snapshot-delta-cache.js";
+import { createSnapshotRefAssigner } from "../snapshot-refs.js";
 import { appendSnapshotUrls } from "../snapshot-urls.js";
 import { normalizeBrowserTimerDelayMs } from "../timer-delay.js";
 import {
@@ -56,6 +44,11 @@ import {
   withRouteTabContext,
 } from "./agent.shared.js";
 import {
+  saveBrowserMedia,
+  saveBrowserScreenshot,
+  type ScreenshotCapture,
+} from "./agent.snapshot-media.js";
+import {
   captureBrowserOperationTarget,
   resolveOperationTargetOutcome,
 } from "./agent.snapshot-target.js";
@@ -64,59 +57,6 @@ import { EXISTING_SESSION_LIMITS } from "./existing-session-limits.js";
 import { readRoutePositiveInteger, readRouteTimerTimeoutMs } from "./route-numeric.js";
 import type { BrowserRouteRegistrar } from "./types.js";
 import { jsonError, runProfileRouteOperation, toBoolean, toStringOrEmpty } from "./utils.js";
-
-type ScreenshotCapture = {
-  buffer: Buffer;
-  labels?: number;
-  skipped?: number;
-  truncated?: boolean;
-  annotations?: AnnotationItem[];
-};
-
-async function saveBrowserMedia(buffer: Buffer, contentType: string, maxBytes: number) {
-  await ensureMediaDir();
-  const saved = await saveMediaBuffer(buffer, contentType, "browser", maxBytes);
-  return path.resolve(saved.path);
-}
-
-async function saveBrowserScreenshot(capture: ScreenshotCapture, type: "png" | "jpeg") {
-  const normalized = await normalizeBrowserScreenshot(capture.buffer, {
-    maxSide: DEFAULT_BROWSER_SCREENSHOT_MAX_SIDE,
-  });
-  let annotations = capture.annotations;
-  const originalBuffer = capture.buffer;
-  if (annotations?.length) {
-    const orig = normalized.sourceDimensions;
-    // Preserve coordinates when dimensions are unavailable or identical bytes cannot rescale boxes.
-    if (originalBuffer !== normalized.buffer && orig?.width && orig?.height) {
-      const next = await getImageMetadata(normalized.buffer);
-      if (
-        next?.width &&
-        next?.height &&
-        (next.width !== orig.width || next.height !== orig.height)
-      ) {
-        annotations = scaleAnnotations(
-          annotations,
-          next.width / orig.width,
-          next.height / orig.height,
-        );
-      }
-    }
-  }
-  const imagePath = await saveBrowserMedia(
-    normalized.buffer,
-    normalized.contentType ?? `image/${type}`,
-    DEFAULT_BROWSER_SCREENSHOT_MAX_BYTES,
-  );
-  return {
-    imagePath,
-    imageType: normalized.contentType?.includes("jpeg") ? "jpeg" : type,
-    ...(typeof capture.labels === "number" ? { labels: true, labelsCount: capture.labels } : {}),
-    ...(typeof capture.skipped === "number" ? { labelsSkipped: capture.skipped } : {}),
-    ...(capture.truncated ? { truncated: true } : {}),
-    ...(annotations?.length ? { annotations } : {}),
-  };
-}
 
 export function registerBrowserAgentSnapshotRoutes(
   app: BrowserRouteRegistrar,
@@ -334,6 +274,16 @@ export function registerBrowserAgentSnapshotRoutes(
               ? await pw.snapshotRoleViaPlaywright({
                   cdpUrl,
                   targetId: tab.targetId,
+                  assignRef: createSnapshotRefAssigner(
+                    await pw
+                      .getDocumentIdentitiesViaPlaywright({
+                        cdpUrl,
+                        targetId: tab.targetId,
+                        timeoutMs,
+                      })
+                      .then(({ mainFrame }) => mainFrame)
+                      .catch(() => undefined),
+                  ),
                   ...browserNavigationPolicyForProfile(ctx, profileCtx),
                   timeoutMs,
                   signal,
@@ -585,6 +535,7 @@ export function registerBrowserAgentSnapshotRoutes(
               timeoutMs: plan.timeoutMs,
               signal,
               delta,
+              assignRef: createSnapshotRefAssigner(initialDocumentIdentity),
               ...(plan.wantsRoleSnapshot
                 ? {
                     selector: plan.selectorValue,
@@ -627,6 +578,7 @@ export function registerBrowserAgentSnapshotRoutes(
                 maxChars: plan.resolvedMaxChars,
                 options: snapshotOptions,
                 delta,
+                assignRef: createSnapshotRefAssigner(initialDocumentIdentity),
               });
               usedCdpRoleSnapshot = true;
               return snapshot;
@@ -694,6 +646,7 @@ export function registerBrowserAgentSnapshotRoutes(
               timeoutMs: plan.timeoutMs,
               ...browserNavigationPolicyForProfile(ctx, profileCtx),
               signal,
+              assignRef: createSnapshotRefAssigner(initialDocumentIdentity),
             });
           } else {
             const captureDeadlineMs = performance.now() + (plan.timeoutMs ?? 5_000);
@@ -702,6 +655,7 @@ export function registerBrowserAgentSnapshotRoutes(
               ...(tab.wsLookup ? { lookup: tab.wsLookup } : {}),
               limit: plan.limit,
               timeoutMs: plan.timeoutMs,
+              assignRef: createSnapshotRefAssigner(initialDocumentIdentity),
             });
             await assertDocumentIdentityUnchanged();
             await pwModule?.storeSnapshotRefsViaPlaywright?.({

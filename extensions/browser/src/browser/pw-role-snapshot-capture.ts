@@ -6,6 +6,7 @@ import { snapshotRoleViaCdpSession } from "./cdp-role-snapshot.js";
 import {
   buildRoleSnapshotFromAiSnapshot,
   finalizeRoleSnapshot,
+  prefixMainFrameAiRefs,
   redactAiSnapshotFieldValues,
   type RoleSnapshotIdentityMode,
   type RoleSnapshotOptions,
@@ -25,6 +26,7 @@ import {
   withSnapshotFrameGuard,
 } from "./pw-snapshot-page.js";
 import { isSensitiveFieldDescriptor } from "./sensitive-field-values.js";
+import type { AssignSnapshotRef } from "./snapshot-refs.js";
 import { appendSnapshotUrls } from "./snapshot-urls.js";
 
 export async function snapshotRoleViaPlaywright(opts: {
@@ -32,6 +34,7 @@ export async function snapshotRoleViaPlaywright(opts: {
   targetId?: string;
   selector?: string;
   frameSelector?: string;
+  assignRef?: AssignSnapshotRef;
   refsMode?: "role" | "aria";
   options?: RoleSnapshotOptions;
   urls?: boolean;
@@ -92,7 +95,7 @@ export async function snapshotRoleViaPlaywright(opts: {
       signal: opts.signal,
       deadlineMs: captureDeadline,
       run: async (assertCurrent) => {
-        const snapshot = await redactAiSnapshotFieldValues(
+        const redacted = await redactAiSnapshotFieldValues(
           await page.ariaSnapshot({
             mode: "ai",
             timeout: ariaSnapshotTimeout,
@@ -114,6 +117,7 @@ export async function snapshotRoleViaPlaywright(opts: {
             return !field || isSensitiveFieldDescriptor(field);
           },
         );
+        const snapshot = prefixMainFrameAiRefs(redacted);
         const built = buildRoleSnapshotFromAiSnapshot(snapshot, opts.options);
         if (opts.options === undefined) {
           built.snapshot = snapshot;
@@ -128,6 +132,7 @@ export async function snapshotRoleViaPlaywright(opts: {
     });
   }
 
+  const { assignRef } = opts;
   const frameSelector = normalizeOptionalString(opts.frameSelector) ?? "";
   const selector = normalizeOptionalString(opts.selector) ?? "";
   const frameElement = frameSelector
@@ -195,6 +200,7 @@ export async function snapshotRoleViaPlaywright(opts: {
                   const captured = await snapshotRoleViaCdpSession({
                     send,
                     rootBackendNodeId,
+                    assignRef: assignRef && frame ? (prefix) => assignRef(prefix) : assignRef,
                     options: opts.options,
                     urlEntries: opts.urls ? await collectSnapshotUrls(snapshotScope) : undefined,
                     maxChars: opts.maxChars,

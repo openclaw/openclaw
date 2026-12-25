@@ -501,7 +501,7 @@ Ref behavior:
   when it can prove the replacement tab. Keep using stable tab ids/labels for
   follow-up commands.
 - A role snapshot taken with `--frame` scopes role refs to that iframe until the next role snapshot.
-- Unknown or stale `axN` refs fail fast instead of falling through to
+- Unknown or stale `eN` and `axN` refs fail fast instead of falling through to
   Playwright's `aria-ref` selector. Run a fresh snapshot on the same tab when
   that happens.
 

@@ -19,6 +19,7 @@ import {
 } from "./pw-role-snapshot.js";
 import { redactSensitiveAXNodeValues } from "./sensitive-field-values.js";
 import { appendRoleSnapshotDepthTruncationMarker } from "./snapshot-depth-limit.js";
+import type { AssignSnapshotRef } from "./snapshot-refs.js";
 import { CONTENT_ROLES, INTERACTIVE_ROLES } from "./snapshot-roles.js";
 import { appendSnapshotUrls, type SnapshotUrlEntry } from "./snapshot-urls.js";
 
@@ -248,6 +249,7 @@ async function buildCdpRoleSnapshot(params: {
   options: RoleSnapshotOptions;
   urls?: boolean;
   recurseIframes?: boolean;
+  assignRef?: AssignSnapshotRef;
   nextRef: { value: number };
 }): Promise<{
   lines: string[];
@@ -297,7 +299,14 @@ async function buildCdpRoleSnapshot(params: {
     const key = `${role}:${node.name}`;
     const nth = counts.get(key) ?? 0;
     counts.set(key, nth + 1);
-    const ref = `e${params.nextRef.value}`;
+    const ref = params.assignRef
+      ? params.assignRef(
+          "e",
+          node.backendDOMNodeId
+            ? [params.frameId, node.backendDOMNodeId, role, node.name]
+            : undefined,
+        )
+      : `e${params.nextRef.value}`;
     params.nextRef.value += 1;
     node.ref = ref;
     node.nth = nth;
@@ -382,6 +391,7 @@ async function buildCdpRoleSnapshot(params: {
 }
 
 type CdpRoleSnapshotRequest = {
+  assignRef?: AssignSnapshotRef;
   urlEntries?: SnapshotUrlEntry[];
   options?: RoleSnapshotOptions;
   urls?: boolean;
@@ -426,6 +436,7 @@ export async function snapshotRoleViaCdpSession(
     options: opts.options ?? {},
     urls: opts.urls,
     recurseIframes: opts.recurseIframes ?? true,
+    assignRef: opts.assignRef,
     nextRef: { value: 1 },
   });
   const renderedSnapshot =
