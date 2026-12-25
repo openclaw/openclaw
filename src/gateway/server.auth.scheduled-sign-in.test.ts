@@ -58,6 +58,7 @@ type SignIn = {
   client?: typeof CLI_CLIENT;
   device?: OperatorScope[] | "auto" | "none";
   secret?: { token?: string; password?: string };
+  accessOnlyWhileConnected?: true;
 };
 
 const SIGN_INS: SignIn[] = [
@@ -86,9 +87,9 @@ const SIGN_INS: SignIn[] = [
     device: READ,
     entry: { OctoDev: ADMIN },
   },
-  { name: "trusted proxy, command line", via: "proxy", client: CLI_CLIENT, device: ADMIN },
+  { name: "trusted proxy, command line", accessOnlyWhileConnected: true, via: "proxy", client: CLI_CLIENT, device: ADMIN },
   {
-    name: "trusted proxy, command line limited to its device",
+    name: "trusted proxy, command line limited to its device", accessOnlyWhileConnected: true,
     via: "proxy",
     client: CLI_CLIENT,
     device: ADMIN,
@@ -111,7 +112,7 @@ const SIGN_INS: SignIn[] = [
     device: READ,
     entry: { "octo@github": ADMIN },
   },
-  { name: "Tailscale, command line", via: "tailscale", client: CLI_CLIENT, device: ADMIN },
+  { name: "Tailscale, command line", accessOnlyWhileConnected: true, via: "tailscale", client: CLI_CLIENT, device: ADMIN },
   {
     name: "shared token, approved browser",
     via: "direct",
@@ -134,7 +135,7 @@ const SIGN_INS: SignIn[] = [
     secret: { token: "secret" },
     device: "none",
   },
-  { name: "delegated browser", via: "delegated", user: DELEGATED_USER, device: "none" },
+  { name: "delegated browser", accessOnlyWhileConnected: true, via: "delegated", user: DELEGATED_USER, device: "none" },
 ];
 
 function stubGitHub() {
@@ -178,7 +179,7 @@ async function admitSaved(id: string) {
   return admitted?.grant.owner;
 }
 
-test.each(SIGN_INS)("runs an automation saved through $name", async (signIn) => {
+test.each(SIGN_INS)("checks an automation saved through $name", async (signIn) => {
   const user = signIn.user ?? "person@example.test";
   const identityScopes = signIn.entry ?? OTHERS_ENTRY;
   const credentialFile = path.join(tempDirs.make("scheduled-sign-in-"), "key");
@@ -252,7 +253,11 @@ test.each(SIGN_INS)("runs an automation saved through $name", async (signIn) => 
     expect((connected.payload as HelloOk).auth?.scopes).toContain("operator.admin");
     const id = await saveAutomation(ws);
     ws.close();
-    expect(await admitSaved(id)).toBe(true);
+    if (signIn.accessOnlyWhileConnected) {
+      await expect(admitSaved(id)).rejects.toMatchObject({ refusal: "requester-access-ended" });
+    } else {
+      expect(await admitSaved(id)).toBe(true);
+    }
   });
 });
 
@@ -285,8 +290,8 @@ test("keeps admin automations when the same person also has a limited device", a
     expect((admin.payload as HelloOk).auth?.scopes).toEqual(ADMIN);
     expect(await admitSaved(await saveAutomation(laptop))).toBe(true);
     const { paired } = await listDevicePairing();
-    expect(
-      paired.flatMap(({ tokens }) => tokens?.operator?.person?.deviceScopes ?? []),
-    ).toEqual(READ);
+    expect(paired.flatMap(({ tokens }) => tokens?.operator?.person?.deviceScopes ?? [])).toEqual(
+      READ,
+    );
   });
 });

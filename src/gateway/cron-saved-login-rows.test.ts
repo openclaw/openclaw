@@ -373,11 +373,11 @@ it("leaves an old disabled job without a login or person off until an owner enab
         await cron.run(id, "force");
         expect(cron.getJob(id)).toMatchObject({
           enabled: true,
-          ownerProfileId: profileId,
           payload: { message: "Write it again" },
           state: { lastRunStatus: "ok" },
         });
-        expect(runs).toEqual([{ owner: true, scopes: ["operator.admin"] }]);
+        expect(cron.getJob(id)).not.toHaveProperty("ownerProfileId");
+        expect(runs).toEqual([{ owner: undefined, scopes: undefined }]);
       } finally {
         cron.stop();
         await cron.waitForIdle();
