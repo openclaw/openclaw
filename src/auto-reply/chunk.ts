@@ -6,12 +6,11 @@ import {
   trimEndWhitespaceGraphemes,
 } from "@openclaw/normalization-core/grapheme";
 import { normalizeChunkLimit } from "../../packages/markdown-core/src/chunk-text.js";
+import { findFenceSpanAt, type FenceSpan } from "../../packages/markdown-core/src/fences.js";
 import {
-  findFenceSpanAt,
-  parseFenceSpans,
-  type FenceSpan,
-} from "../../packages/markdown-core/src/fences.js";
-import { findMarkdownLinkSourceSpans } from "../../packages/markdown-core/src/link-spans.js";
+  findMarkdownSplitSpans,
+  type MarkdownListItemSpan,
+} from "../../packages/markdown-core/src/link-spans.js";
 import { scanParenAwareBreakpoints } from "../../packages/markdown-core/src/text-breakpoints.js";
 import type { ChannelId } from "../channels/plugins/types.core.js";
 import { resolveChannelStreamingChunkMode } from "../channels/streaming-config-readers.js";
@@ -285,23 +284,36 @@ export function chunkMarkdownText(text: string, limit: number): string[] {
 
   const chunks: string[] = [];
   const findEnd = createGraphemeChunkEndFinder(text);
-  const spans = parseFenceSpans(text);
-  const links = findMarkdownLinkSourceSpans(text).filter(
-    ([linkStart, linkEnd]) => linkEnd - linkStart <= normalizedLimit,
-  );
+  const { fences: spans, links: linkSpans, listItems } = findMarkdownSplitSpans(text);
+  const links = linkSpans.filter(([linkStart, linkEnd]) => linkEnd - linkStart <= normalizedLimit);
   const breakSpans = [...spans, ...links.map(([start, end]) => ({ start, end }))].toSorted(
     (left, right) => left.start - right.start,
   );
   let linkIndex = 0;
+  let itemIndex = 0;
+  let openItems: MarkdownListItemSpan[] = [];
   let start = 0;
   let reopenFence: FenceSpan | undefined;
 
   while (start < text.length) {
+    for (let item = listItems[itemIndex]; item && item.start < start; item = listItems[itemIndex]) {
+      openItems.push(item);
+      itemIndex += 1;
+    }
+    openItems = openItems.filter((item) => item.end > start);
+    const listIndents = openItems.map((item) => item.indent);
+    const startFence = findFenceSpanAt(spans, start + 1);
+    if (startFence && listIndents.length > 0) {
+      listIndents.push(startFence.indent.length);
+    }
+    const midLine = start > 0 && text[start - 1] !== "\n";
     const reopenLine = reopenFence ? resolveFenceReopenLine(reopenFence, normalizedLimit) : "";
-    const reopenPrefix = reopenLine ? `${reopenLine}\n` : "";
+    const reopenPrefix = reopenLine
+      ? dropListIndent(`${reopenLine}\n${midLine ? reopenFence?.indent : ""}`, listIndents)
+      : "";
     const contentLimit = Math.max(1, normalizedLimit - reopenPrefix.length);
     if (text.length - start <= contentLimit) {
-      const finalChunk = `${reopenPrefix}${text.slice(start)}`;
+      const finalChunk = `${reopenPrefix}${dropListIndent(text.slice(start), listIndents, midLine)}`;
       if (finalChunk.length > 0) {
         chunks.push(finalChunk);
       }
@@ -377,22 +389,50 @@ export function chunkMarkdownText(text: string, limit: number): string[] {
       break;
     }
 
-    let rawChunk = `${reopenPrefix}${rawContent}`;
+    let content = rawContent;
     let nextStart = breakIdx;
 
     if (fenceToSplit) {
       const closeLine = `${fenceToSplit.indent}${fenceToSplit.marker}`;
-      rawChunk = rawChunk.endsWith("\n") ? `${rawChunk}${closeLine}` : `${rawChunk}\n${closeLine}`;
+      content = content.endsWith("\n") ? `${content}${closeLine}` : `${content}\n${closeLine}`;
       reopenFence = fenceToSplit;
     } else if (!initialFence) {
       nextStart = skipWhitespaceGraphemes(text, breakIdx, 1);
       nextStart = skipLeadingNewlines(text, nextStart);
     }
 
-    chunks.push(rawChunk);
+    chunks.push(`${reopenPrefix}${dropListIndent(content, listIndents, midLine)}`);
     start = nextStart;
   }
   return chunks;
+}
+
+function dropListIndent(content: string, listIndents: number[], midLine = false): string {
+  const indents = [...listIndents];
+  let afterItemText = false;
+  const lines = content.split("\n").map((line, index) => {
+    if (index === 0 && midLine) {
+      return line;
+    }
+    const level = indents.findLastIndex((indent) => dropColumns(line, indent) !== undefined);
+    const endsItem = indents.splice(level + 1).length > 0;
+    const rest = dropColumns(line, indents.at(-1) ?? 0) ?? line;
+    const separator = endsItem && afterItemText && /^ {0,3}\d+[.)]\s/.test(rest) ? "\n" : "";
+    afterItemText = indents.length > 0 && rest.trim() !== "";
+    return `${separator}${rest}`;
+  });
+  return lines.join("\n");
+}
+
+function dropColumns(line: string, count: number): string | undefined {
+  let columns = 0;
+  let index = 0;
+  while (columns < count && (line[index] === " " || line[index] === "\t")) {
+    columns += line[index] === "\t" ? 4 - (columns % 4) : 1;
+    index += 1;
+  }
+  const rest = line.slice(index);
+  return columns < count && rest.trim() ? undefined : rest;
 }
 
 function resolveFenceReopenLine(fence: FenceSpan, limit: number): string {

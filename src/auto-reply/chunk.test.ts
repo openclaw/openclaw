@@ -178,6 +178,41 @@ describe("chunkMarkdownText", () => {
     expectFencesBalanced(chunks, limit);
   });
 
+  it.each([
+    [
+      "an ordered list item",
+      "1.  Run:\n\n    ```sh\n    if ready; then\n      echo go\n    fi\n    ```\n\n    Then check it.\n2.  Done",
+      [
+        "1.  Run:\n",
+        "```sh\nif ready; then\n```",
+        "```sh\n  echo go\nfi\n```\n",
+        "Then check it.\n\n2.  Done",
+      ],
+    ],
+    [
+      "a nested list item",
+      "- Setup\n  - Run:\n\n    ```sh\n    if ready; then\n      echo go\n    fi\n    ```\n  - Done",
+      ["- Setup\n  - Run:\n", "```sh\nif ready; then\n```", "```sh\n  echo go\nfi\n```", "- Done"],
+    ],
+    [
+      "a tab-indented list item",
+      "- Run:\n\n\t```sh\n\tif ready; then\n\t\techo go\n\tfi\n\t```\n- Done",
+      ["- Run:\n", "```sh\nif ready; then\n\techo go\nfi\n```", "- Done"],
+    ],
+    [
+      "a list marker line",
+      "- ```sh\n  if ready; then\n    echo go\n  fi\n  ```\n- Done",
+      ["- ```sh\n  if ready; then\n    echo go\n  ```", "```sh\nfi\n```\n- Done"],
+    ],
+    [
+      "a block quote",
+      `> \`\`\`sh\n> ${"x".repeat(40)}\n> \`\`\``,
+      [`> \`\`\`sh\n> ${"x".repeat(26)}\n> \`\`\``, `> \`\`\`sh\n> ${"x".repeat(14)}\n> \`\`\``],
+    ],
+  ])("keeps a fence in %s valid in every chunk", (_container, text, expected) => {
+    expect(chunkMarkdownText(text, 42)).toEqual(expected);
+  });
+
   runChunkCases(chunkMarkdownText, [
     ...parentheticalCases,
     ["abc \u0301def", 4, ["abc", " \u0301de", "f"]],
