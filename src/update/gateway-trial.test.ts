@@ -648,6 +648,24 @@ it.each([
     expect(summary).not.toContain("openclaw plugins reload");
     expect(selectUpdateOwedSteps([updated!])).toHaveLength(1);
 
+    vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
+      stdout: JSON.stringify(
+        createPostCorePluginUpdateResult({
+          status: "ok",
+          changed: true,
+          reloadTargets: [{ pluginId: "reloading-plugin", installHash: "1".repeat(64) }],
+        }),
+      ),
+      stderr: "",
+      code: 0,
+      signal: null,
+      killed: false,
+      termination: "exit",
+    });
+    await bootReady();
+    await Promise.all(backgroundWork);
+    expect((await getUpdateRunAsync(run.runId))!.steps).toEqual(updated!.steps);
+
     registry.plugins[0]!.status = "loaded";
     vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
       stdout: JSON.stringify(

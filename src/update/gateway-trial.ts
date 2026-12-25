@@ -90,7 +90,6 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
           timeoutMs: 10 * 60_000,
         });
         step = result.step;
-        step.settlePluginConvergence = pluginConvergenceSettled(result.plugins);
         const targets = result.plugins?.reloadTargets ?? [];
         pluginIds = targets.map((target) => target.pluginId);
         if (targets.length > 0) {
@@ -116,12 +115,13 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
             );
           }
           pluginIds = pluginIds.filter((id) => !application.pluginIds.includes(id));
-          step.settlePluginConvergence &&= pluginIds.length === 0;
           step.detail = redactSensitiveText(
             [step.detail, ...(application.warnings ?? [])].filter(Boolean).join("\n"),
             { mode: "tools" },
           );
         }
+        step.settlePluginConvergence =
+          pluginIds.length === 0 && pluginConvergenceSettled(result.plugins);
         getAsyncWorkSignal()?.throwIfAborted();
         const failed = listFailedPluginIds().filter((id) => !pluginIds.includes(id));
         if (step.status === "completed" && failed.length > 0) {
@@ -146,9 +146,8 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
           }),
         };
       }
-      const lastRun = (await listUpdateRunsAsync({ limit: UPDATE_OWED_STEP_HISTORY })).find(
-        (run) => run.after?.version === VERSION,
-      );
+      const runs = await listUpdateRunsAsync({ limit: UPDATE_OWED_STEP_HISTORY });
+      const lastRun = runs.find((run) => run.after?.version === VERSION);
       const pluginStep = lastRun?.steps.find((entry) => entry.step === "plugins");
       if (
         lastRun?.after &&
