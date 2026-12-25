@@ -329,6 +329,8 @@ it.runIf(process.platform === "linux" && process.getuid?.() !== 0)(
     const socket = path.join(directory, "docker.sock");
     const trace = path.join(directory, "trace");
     const inventory = path.join(directory, "occupied");
+    const discoveryFailure = path.join(directory, "discovery-failure");
+    const fixtureGateway = path.join(directory, "fixture-gateway");
     const before = path.join(directory, "before.tgz");
     const archive = path.join(directory, "after.tgz");
     const buildInfo = path.join(directory, "package", "dist", "build-info.json");
@@ -367,7 +369,19 @@ const config = process.env.DOCKER_CONFIG ?? require("node:path").join(process.en
 if (fs.existsSync(require("node:path").join(config, "config.json"))) process.exit(73);
 if (process.env.BENCHMARK_CREDENTIAL || process.env.NPM_TOKEN || process.env.HTTP_PROXY) process.exit(72);
 if (operation === "info") console.log(JSON.stringify({ ID: "fixture", DockerRootDir: ${JSON.stringify(directory)} }));
-else if (operation === "ps") { if (fs.existsSync(${JSON.stringify(inventory)})) console.log("preexisting-container"); }
+else if (operation === "ps") {
+  if (fs.existsSync(${JSON.stringify(discoveryFailure)}) && args.some((arg) => arg.startsWith("ancestor="))) {
+    process.stderr.write("fixture discovery failed\\n");
+    process.exit(76);
+  }
+  if (fs.existsSync(${JSON.stringify(inventory)})) console.log("preexisting-container");
+} else if (fs.existsSync(${JSON.stringify(discoveryFailure)})) {
+  if (operation === "run") {
+    fs.writeFileSync(${JSON.stringify(fixtureGateway)}, "created");
+    console.log("fixture-gateway");
+  } else if (operation === "rm") fs.rmSync(${JSON.stringify(fixtureGateway)}, { force: true });
+  else if (operation !== "build" && operation !== "image") process.exit(77);
+}
 else process.exit(71);
 `,
       { mode: 0o755 },
@@ -468,6 +482,40 @@ else if (!process.argv.at(-1).startsWith("openclaw@")) {
           entry.startsWith("openclaw-sandbox-upgrade-measure-"),
         ),
       ).toEqual([]);
+      await fs.writeFile(path.join(directory, "sudo"), '#!/bin/sh\nshift\nexec "$@"\n', {
+        mode: 0o755,
+      });
+      await fs.writeFile(discoveryFailure, "fail");
+      await fs.writeFile(trace, "");
+      const incompleteCleanup = await runNodeScript(
+        [
+          "scripts/perf/sandbox-workspace-upgrade-measure.mjs",
+          ...common,
+          "--after-only",
+          "--pairs",
+          "1",
+          "--skip-interruption",
+        ],
+        environment,
+        15_000,
+      );
+      expect(incompleteCleanup.error).toBeUndefined();
+      expect(incompleteCleanup.status).not.toBe(0);
+      expect(incompleteCleanup.stderr).toContain("fixture discovery failed");
+      expect(incompleteCleanup.stderr).toContain("Retained task resources and fixture:");
+      expect((await fs.readFile(trace, "utf8")).split("\n")).toEqual(
+        expect.arrayContaining(["run", "rm"]),
+      );
+      await expect(fs.stat(fixtureGateway)).rejects.toMatchObject({ code: "ENOENT" });
+      const retained = (await fs.readdir(directory)).filter((entry) =>
+        entry.startsWith("openclaw-sandbox-upgrade-measure-"),
+      );
+      expect(retained).toHaveLength(1);
+      for (const name of retained) {
+        await fs.rm(path.join(directory, name), { recursive: true, force: true });
+      }
+      await fs.rm(discoveryFailure);
+      await fs.rm(path.join(directory, "result.jsonl"));
       const result = await runNodeScript(
         ["scripts/perf/sandbox-native-admission-measure.mjs", ...common, ...native],
         environment,

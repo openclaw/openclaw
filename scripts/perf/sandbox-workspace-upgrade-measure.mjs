@@ -134,6 +134,7 @@ const stableImage = `openclaw-upgrade-measure-${workloadId}:stable`;
 const sandboxImage = values["sandbox-image"] ?? `openclaw-upgrade-measure-${workloadId}:sandbox`;
 const samples = [];
 const owned = new Set();
+const cleanupRuntimeIds = new Set();
 let gateway;
 let gatewayContainer;
 let data;
@@ -561,50 +562,72 @@ async function removeFixtureDirectory(directory) {
   }
 }
 async function cleanupSample() {
-  const runtimeIds = new Set(owned);
+  for (const container of owned) {
+    cleanupRuntimeIds.add(container);
+  }
+  const failures = [];
+  const settle = async (operation) => {
+    try {
+      await operation();
+      return true;
+    } catch (error) {
+      failures.push(error);
+      return false;
+    }
+  };
   if (activeHealthSampler) {
     const sampler = activeHealthSampler;
     activeHealthSampler = undefined;
-    await sampler.stop();
+    await settle(() => sampler.stop());
   }
   if (proof) {
     await fs.writeFile(path.join(proof, "release"), "release").catch(() => {});
   }
-  await stopFilesPeer();
-  await stopGateway();
-  if (gatewayContainer) {
-    removeOwnedContainer(gatewayContainer);
+  await settle(stopFilesPeer);
+  await settle(stopGateway);
+  if (gatewayContainer && (await settle(() => removeOwnedContainer(gatewayContainer)))) {
     gatewayContainer = undefined;
   }
-  const matches = docker(["ps", "-aq", "--filter", `ancestor=${sandboxImage}`])
-    .trim()
-    .split(/\s+/u)
-    .filter(Boolean);
-  for (const candidate of matches) {
-    const container = inspect(candidate);
+  const discover = async (filter, visit) => {
+    let complete = true;
+    const listed = await settle(async () => {
+      const matches = docker(["ps", "-aq", "--filter", filter])
+        .trim()
+        .split(/\s+/u)
+        .filter(Boolean);
+      for (const candidate of matches) {
+        if (!(await settle(() => visit(inspect(candidate))))) {
+          complete = false;
+        }
+      }
+    });
+    return listed && complete;
+  };
+  const runtimesDiscovered = await discover(`ancestor=${sandboxImage}`, (container) => {
     if (container.Name.startsWith(`/${runtimePrefix}`)) {
+      cleanupRuntimeIds.add(container.Id);
+      owned.add(container.Id);
+    }
+  });
+  const helpersDiscovered = await discover("label=openclaw.sandbox.recovery", (container) => {
+    if (cleanupRuntimeIds.has(container.HostConfig.PidMode?.replace(/^container:/u, ""))) {
       owned.add(container.Id);
       removeOwnedContainer(container.Id);
     }
-  }
-  const helpers = docker(["ps", "-aq", "--filter", "label=openclaw.sandbox.recovery"])
-    .trim()
-    .split(/\s+/u)
-    .filter(Boolean);
-  for (const candidate of helpers) {
-    const container = inspect(candidate);
-    if (runtimeIds.has(container.HostConfig.PidMode?.replace(/^container:/u, ""))) {
-      owned.add(container.Id);
-      removeOwnedContainer(container.Id);
-    }
-  }
+  });
   for (const container of owned) {
-    removeOwnedContainer(container);
+    await settle(() => removeOwnedContainer(container));
   }
-  if (data) {
-    await removeFixtureDirectory(path.dirname(data));
-    data = undefined;
-    proof = undefined;
+  if (!gatewayContainer && runtimesDiscovered && helpersDiscovered && !owned.size && data) {
+    await settle(async () => {
+      await removeFixtureDirectory(path.dirname(data));
+      data = undefined;
+      proof = undefined;
+      cleanupRuntimeIds.clear();
+    });
+  }
+  if (failures.length) {
+    throw new AggregateError(failures, "Workspace upgrade sample cleanup failed");
   }
 }
 function removeOwnedContainer(id) {
@@ -921,7 +944,9 @@ async function runSample(arm, sampleIndex, interrupt = false) {
       request.finishedAtMs > firstFilesStartedAtMs,
   );
   const workspacePath = path.join(data, "sandboxes", workspaceLeaf);
+  const gatewayVerification = [];
   const assertWorkspace = async (stage) => {
+    const verificationStart = servingRecords().length;
     const replacement = inspect((await admit("main")).containerName);
     owned.add(replacement.Id);
     if (!legacyBaseline) {
@@ -977,6 +1002,12 @@ async function runSample(arm, sampleIndex, interrupt = false) {
       assert.equal(target.ino, sourceIdentity.ino, "Unpatched baseline replaced the ordinary file");
       assert(existsSync(source), "Unpatched baseline removed the original shared file");
     }
+    const records = servingRecords().slice(verificationStart);
+    gatewayVerification.push({
+      stage,
+      commands: commandCounts(records),
+      engineMs: records.reduce((total, command) => total + command.ms, 0),
+    });
     return {
       before: {
         dev: String(sourceIdentity.dev),
@@ -987,10 +1018,10 @@ async function runSample(arm, sampleIndex, interrupt = false) {
       sourceRemains: existsSync(source),
     };
   };
-  const fileIdentity = await assertWorkspace("cutover");
   const coldRecords = servingRecords();
   const coldCommands = commandCounts(coldRecords);
   assert.equal(coldCommands.export ?? 0, 0, "Automatic cutover exported a whole container");
+  const fileIdentity = await assertWorkspace("cutover");
   const warmHealthMs = [];
   for (let index = 0; index < 10; index++) {
     warmHealthMs.push(await health());
@@ -1065,6 +1096,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     coldCommands,
     preparedCommands,
     allCommands,
+    gatewayVerification,
     verificationCommands: commandCounts(observed.filter((command) => command.trace !== trace)),
     retirement: allRecords
       .filter(
@@ -1239,14 +1271,14 @@ async function cleanupAll() {
   } catch (error) {
     failures.push(error);
   }
-  for (const container of owned) {
+  if (data || owned.size) {
     try {
-      removeOwnedContainer(container);
+      await cleanupSample();
     } catch (error) {
       failures.push(error);
     }
   }
-  if (owned.size) {
+  if (data || owned.size) {
     process.stderr.write(`Retained task resources and fixture: ${root}\n`);
     throw new AggregateError(failures, "Task-owned container cleanup did not settle");
   }
@@ -1263,9 +1295,6 @@ async function cleanupAll() {
     }
   }
   assert(path.basename(root).startsWith("openclaw-sandbox-upgrade-measure-"));
-  if (data) {
-    await removeFixtureDirectory(path.dirname(data));
-  }
   await fs.rm(root, { recursive: true, force: true });
   if (failures.length) {
     throw new AggregateError(failures, "Task-owned cleanup had failures");

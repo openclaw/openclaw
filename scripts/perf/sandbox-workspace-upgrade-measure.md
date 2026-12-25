@@ -17,7 +17,9 @@ sample path before starting. The installed candidate receives the daemon's privi
 `DOCKER_HOST` to a dedicated, nondefault Unix socket and supply the expected
 daemon ID and data root from provisioning. The workload verifies the endpoint
 and requires an empty container inventory before launching any fixtures. It
-creates task-specific containers and images and removes only those resources. Package tarballs must contain
+creates task-specific containers and images and removes only those resources. Cleanup
+continues after a client or Gateway shutdown error. If runtime removal cannot
+be verified, the workload reports and retains the fixture directory. Package tarballs must contain
 `dist/build-info.json`; their commits are recorded and compared. Supply each
 archive's SHA-256 digest so the measured artifacts cannot change unnoticed.
 
@@ -92,8 +94,10 @@ Before the first run, put this acceptance rule in the PR:
   these short requests the worker sends the next health probe immediately after
   the previous one finishes. The worker keeps sampling while the harness runs synchronous
   Docker inspection commands. Record engine work during prepared Files access
-  separately from the initial cutover. Engine totals cover the serving Gateway
-  through shutdown. The report records verification CLI calls separately.
+  separately from the initial cutover. Cold engine counts end before the
+  first verification admission. The report records engine work during the two
+  workspace verification phases and the fixture CLI calls separately. Whole-sample
+  totals cover all serving Gateway work through shutdown, including those admissions.
 - Kill the candidate Gateway after Docker has stopped the exact old shared
   container but before the command returns to OpenClaw. Restart against the
   same data and require the complete product flow to succeed. This covers one
