@@ -71,8 +71,8 @@ function fillsPageSlot(message: unknown): boolean {
   return row?.role !== "assistant" || hasAssistantHistoryMaterial(row);
 }
 
-function isPageFilled(messages: unknown[], limit: number): boolean {
-  return messages.filter(fillsPageSlot).length >= limit;
+function isPageFilled(messages: unknown[], limit: number, maxRows: number): boolean {
+  return messages.length >= maxRows || messages.filter(fillsPageSlot).length >= limit;
 }
 
 function resolveChatHistoryPageStart(
@@ -80,9 +80,11 @@ function resolveChatHistoryPageStart(
   limit: number,
   endExclusive = messages.length,
   sequence = readChatHistoryMessageSeq,
+  maxRows = limit,
 ): number {
+  const earliestStart = Math.max(0, endExclusive - maxRows);
   let start = endExclusive;
-  for (let slots = 0; start > 0 && slots < limit;) {
+  for (let slots = 0; start > earliestStart && slots < limit;) {
     start -= 1;
     slots += fillsPageSlot(messages[start]) ? 1 : 0;
   }
@@ -403,6 +405,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   includePluginSteering?: boolean;
   includeCommentaryLineRanges?: boolean;
   max: number;
+  maxRows?: number;
   maxBytes: number;
   offset?: number;
   beforeSeq?: number;
@@ -421,6 +424,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
 }): Promise<IncrementalChatHistoryTail> {
   const { resolveCurrentUserProfileDisplay } = params;
   const readSequence = params.readMessageSequence ?? readChatHistoryMessageSeq;
+  const maxRows = params.maxRows ?? params.max;
   let offset = params.offset ?? 0;
   const requestedBeforeSeq = params.beforeSeq;
   const rawHistoryWindowMessages = Math.max(1, Math.floor(params.max)) * 20 + 20;
@@ -532,6 +536,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
       params.max,
       undefined,
       readSequence,
+      maxRows,
     );
     const projected = start > 0 ? projection.messages.slice(start) : projection.messages;
     return { filteredRawMessages, projected, projection };
@@ -582,7 +587,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   while (rawPageMessages < availableMessages) {
     if (
       projectionDirty &&
-      (isPageFilled(estimatedProjection.messages, params.max) ||
+      (isPageFilled(estimatedProjection.messages, params.max, maxRows) ||
         params.isPageFull?.(estimatedProjection))
     ) {
       result = await projectWindow();
@@ -590,7 +595,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
       estimatedProjection = result.projection;
     }
     if (
-      isPageFilled(result.projected, params.max) ||
+      isPageFilled(result.projected, params.max, maxRows) ||
       (!projectionDirty && params.isPageFull?.(result.projection))
     ) {
       break;

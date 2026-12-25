@@ -118,14 +118,16 @@ it.each([
   },
 );
 
-it("fills a page with rows that show something and leaves empty thinking steps in it", async () => {
+it("lets only the opening page exceed its limit for empty thinking steps", async () => {
   await withHistoryState(async (state) => {
     const target = historyTarget(state, "empty-thinking-page");
     const blank = { role: "assistant", content: [{ type: "thinking", thinking: "" }] };
     const run = Array.from({ length: 150 }, (_, index) => `step-${index}`);
-    const ids = ["old", ...run, "question", "blank", "answer", "end"];
+    const newest = ["earlier", "question", "answer", "end"];
+    const ids = ["old", ...run, ...newest];
     const rows: Record<string, Record<string, unknown>> = {
       old: { role: "user", content: "Old question" },
+      earlier: { role: "assistant", content: [{ type: "text", text: "Earlier answer" }] },
       question: { role: "user", content: "New question" },
       answer: { role: "assistant", content: [{ type: "text", text: "New answer" }] },
     };
@@ -134,29 +136,47 @@ it("fills a page with rows that show something and leaves empty thinking steps i
       ...ids.map((id, index) => messageEvent(id, rows[id] ?? blank, ids[index - 1] ?? null)),
     ]);
     await waitForSessionTranscriptProjection(target);
-    const newest = ["question", "blank", "answer", "end"];
-    for (const [max, expected] of [
-      [1, newest.slice(2)],
-      [2, newest],
-      [3, ids],
+    const context = { readers: sessionTranscriptReaders, readOnly: true };
+    for (const [max, offset, expected] of [
+      [1, undefined, newest.slice(3)],
+      [2, undefined, newest.slice(1)],
+      [3, undefined, newest],
+      [4, undefined, [...run.slice(-3), ...newest]],
+      [1, 1, ["answer"]],
+      [2, 0, newest.slice(2)],
+      [2, 4, run.slice(-2)],
     ] as const) {
-      const page = await readIncrementalChatHistoryTail({
-        ...tailDefaults,
-        readScope: target,
+      const params = {
+        entry: undefined,
+        provider: undefined,
+        sessionId: target.sessionId,
+        storePath: target.storePath,
+        sessionAgentId: target.agentId,
+        canonicalKey: target.sessionKey,
         max,
-      });
-      expectMessageIds(page.projected, [...expected]);
-      expect(page.hasOlder).toBe(max < 3);
-    }
-    const snapshot = (cursor?: string) =>
-      readSessionHistorySnapshotKernel(
-        { target, limit: 2, cursor },
-        { readers: sessionTranscriptReaders, readOnly: true },
+        maxHistoryBytes: 1024 * 1024,
+        responseHistoryBytes: 1024 * 1024,
+        effectiveMaxChars: 8_000,
+        offset,
+        messageId: undefined,
+      };
+      const page = prepareChatHistoryResponsePage(
+        await readChatHistoryPageKernel(params, context),
+        params,
       );
-    const { history } = await snapshot();
-    expectMessageIds(history.messages, newest);
-    expect(history.hasMore).toBe(true);
-    expectMessageIds((await snapshot(history.nextCursor)).history.messages, ["old", ...run]);
+      expectMessageIds(page.messages, [...expected]);
+      expect(page.hasMore).toBe(true);
+      expect(page.nextOffset).toBe((offset ?? 0) + expected.length);
+    }
+    let cursor: string | undefined;
+    for (const expected of [newest.slice(2), newest.slice(0, 2), run.slice(-2)]) {
+      const { history } = await readSessionHistorySnapshotKernel(
+        { target, limit: 2, cursor },
+        context,
+      );
+      expectMessageIds(history.messages, expected);
+      cursor = history.nextCursor;
+    }
   });
 });
 

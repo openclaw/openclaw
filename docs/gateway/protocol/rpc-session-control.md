@@ -397,7 +397,7 @@ answers that are only `NO_REPLY` are removed. User text is never hidden.
 it has no model details, load `models.list` separately.
 
 Pages hold up to 512 KiB of messages by default. `maxBytes` can lower that or raise it to 6 MiB. On the
-newest page, empty thinking steps come on top of `limit`. Send one of these as `cursor`, instead of `offset` or `messageId`:
+newest page, empty thinking steps can add up to `limit` - 1 rows. Send one of these as `cursor`, instead of `offset` or `messageId`:
 
 | Cursor                       | Use                                                                                                                                                                                                                                                          |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

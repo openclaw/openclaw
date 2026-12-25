@@ -262,20 +262,18 @@ it("does not count empty Claude thinking steps towards a page or send their sign
     const rows = [
       native("older"),
       step("thought", { type: "thinking", thinking: "Check.", signature: "opaque" }),
-      step("empty", { type: "thinking", thinking: "", signature: "opaque" }),
-      step("redacted", { type: "redacted_thinking", data: "opaque" }),
+      step(
+        "empty",
+        { type: "thinking", thinking: "", signature: "opaque" },
+        { type: "redacted_thinking", data: "opaque" },
+      ),
       native("answer", undefined, 2000),
     ];
     await fs.writeFile(fixture.filePath, rows.join("\n"));
     const { messages } = await fixture.owner.run(fixture.target.database, () =>
       readNativePage(historyParams(fixture, fixture.homeDir, 2), fixture.readers),
     );
-    expect(messages.map(readChatHistoryMessageId)).toEqual([
-      "thought",
-      "empty",
-      "redacted",
-      "answer",
-    ]);
+    expect(messages.map(readChatHistoryMessageId)).toEqual(["thought", "empty", "answer"]);
     expect(JSON.stringify(messages)).not.toContain("opaque");
   });
 });
