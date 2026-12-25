@@ -23,6 +23,7 @@ import {
   isUnmanagedSystemdDefinition,
   readInheritedSystemdMallocArenaMaxState,
   SYSTEMD_SERVICE_AUDIT_CODES,
+  type SystemdInheritedMallocArenaMaxState,
 } from "./service-audit-systemd.js";
 import type {
   GatewayServiceCommand,
@@ -535,6 +536,27 @@ export async function auditGatewayServiceConfig(params: {
   }
 
   if (platform === "linux") {
+    definitionUnmanaged = isUnmanagedSystemdDefinition(params.env, params.command);
+    const expectedMallocArenaMax = normalizeOptionalString(
+      params.expectedDurableEnvironment?.MALLOC_ARENA_MAX,
+    );
+    const canRepairMissingMallocArenaMax = Boolean(
+      params.command?.sourcePath &&
+      expectedMallocArenaMax &&
+      !definitionUnmanaged &&
+      !params.command.stateIdentityUnverified &&
+      !Object.hasOwn(environment, "MALLOC_ARENA_MAX") &&
+      !hasOperatorMallocArenaMaxReset(params.command, expectedMallocArenaMax),
+    );
+    let inheritedMallocArenaMaxState: Promise<SystemdInheritedMallocArenaMaxState> | undefined;
+    const isInheritedMallocArenaMaxAbsent = () =>
+      canRepairMissingMallocArenaMax
+        ? (inheritedMallocArenaMaxState ??= readInheritedSystemdMallocArenaMaxState(
+            params.env,
+            params.command?.mallocArenaMaxUnset,
+            params.timeoutMs,
+          )).then((state) => state === "absent")
+        : Promise.resolve(false);
     definitionDriftError = await auditSystemdUnit(
       params.env,
       issues,
@@ -542,24 +564,14 @@ export async function auditGatewayServiceConfig(params: {
       params.command,
       definitionDrift,
       Boolean(params.expectedCommand),
-    );
-    definitionUnmanaged = isUnmanagedSystemdDefinition(params.env, params.command);
-    const expectedMallocArenaMax = normalizeOptionalString(
-      params.expectedDurableEnvironment?.MALLOC_ARENA_MAX,
+      isInheritedMallocArenaMaxAbsent,
     );
     if (
+      canRepairMissingMallocArenaMax &&
+      !definitionDriftError &&
       params.command?.sourcePath &&
       expectedMallocArenaMax &&
-      !definitionUnmanaged &&
-      !definitionDriftError &&
-      !params.command.stateIdentityUnverified &&
-      !Object.hasOwn(environment, "MALLOC_ARENA_MAX") &&
-      !hasOperatorMallocArenaMaxReset(params.command, expectedMallocArenaMax) &&
-      (await readInheritedSystemdMallocArenaMaxState(
-        params.env,
-        params.command.mallocArenaMaxUnset,
-        params.timeoutMs,
-      )) === "absent"
+      (await isInheritedMallocArenaMaxAbsent())
     ) {
       issues.push({
         code: SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing,

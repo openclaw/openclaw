@@ -879,7 +879,26 @@ describe("auditGatewayServiceConfig systemd", () => {
       },
       unitLines: [],
       dropInLines: ["UnsetEnvironment=OTHER_VAR"],
-      expectUnknownEdit: false,
+      expectUnknownEdit: true,
+    },
+    {
+      name: "mixed drop-in MALLOC_ARENA_MAX and unrelated unset",
+      command: {
+        mallocArenaMaxUnset: ["8"],
+        managedDefinition: {
+          programArguments: ["/usr/bin/node", "/app/dist/index.js", "gateway"],
+          environment: { PATH: "/usr/local/bin:/usr/bin:/bin" },
+        },
+        managedOverrides: {
+          environment: {
+            keys: ["MALLOC_ARENA_MAX", "OTHER_VAR"],
+            unsetOnlyKeys: ["MALLOC_ARENA_MAX", "OTHER_VAR"],
+          },
+        },
+      },
+      unitLines: [],
+      dropInLines: ["UnsetEnvironment=MALLOC_ARENA_MAX=8 OTHER_VAR"],
+      expectUnknownEdit: true,
     },
   ])(
     "still reports missing MALLOC_ARENA_MAX with $name",
@@ -1054,6 +1073,94 @@ describe("auditGatewayServiceConfig systemd", () => {
         (result.definitionDrift ?? []).some((fact) => fact.key === "Environment.MALLOC_ARENA_MAX"),
       ).toBe(expectMissing);
       expect(JSON.stringify(result)).not.toMatch(/SYNTHETIC_MANAGER_SECRET|manager-secret-canary/);
+    },
+  );
+
+  it.each([
+    {
+      name: "blocks KillMode rewrite when manager MALLOC_ARENA_MAX=8 survives drop-in UnsetEnvironment=MALLOC_ARENA_MAX=6",
+      managerEnv: ["MALLOC_ARENA_MAX=8"],
+      dropInLine: "UnsetEnvironment=MALLOC_ARENA_MAX=6",
+      mallocArenaMaxUnset: ["6"] as const,
+      expectMissing: false,
+      expectUnknownEdit: true,
+    },
+    {
+      name: "blocks KillMode rewrite when user manager environment is unavailable with drop-in UnsetEnvironment=MALLOC_ARENA_MAX=6",
+      managerEnv: null,
+      dropInLine: "UnsetEnvironment=MALLOC_ARENA_MAX=6",
+      mallocArenaMaxUnset: ["6"] as const,
+      expectMissing: false,
+      expectUnknownEdit: true,
+    },
+    {
+      name: "allows KillMode and allocator repair when drop-in UnsetEnvironment=MALLOC_ARENA_MAX=8 clears manager MALLOC_ARENA_MAX=8",
+      managerEnv: ["MALLOC_ARENA_MAX=8"],
+      dropInLine: "UnsetEnvironment=MALLOC_ARENA_MAX=8",
+      mallocArenaMaxUnset: ["8"] as const,
+      expectMissing: true,
+      expectUnknownEdit: false,
+    },
+    {
+      name: "blocks KillMode rewrite when drop-in UnsetEnvironment=MALLOC_ARENA_MAX opts out of allocator repair",
+      managerEnv: [],
+      dropInLine: "UnsetEnvironment=MALLOC_ARENA_MAX",
+      mallocArenaMaxUnset: "any" as const,
+      expectMissing: false,
+      expectUnknownEdit: true,
+    },
+  ])(
+    "$name",
+    async ({ managerEnv, dropInLine, mallocArenaMaxUnset, expectMissing, expectUnknownEdit }) => {
+      await writeUnit([...network, "KillMode=control-group", "TimeoutStopSec=330"]);
+      const dropInPath = `${unitPath}.d/override.conf`;
+      await fs.mkdir(path.dirname(dropInPath), { recursive: true });
+      await fs.writeFile(dropInPath, `[Service]\n${dropInLine}\n`);
+      manager(
+        [
+          "LoadState=loaded",
+          ...network.slice(0, 2),
+          "RestartUSec=5s",
+          "KillMode=control-group",
+          "TimeoutStopUSec=5min 30s",
+        ],
+        managerEnv,
+      );
+      const result = await audit(
+        {
+          mallocArenaMaxUnset: mallocArenaMaxUnset === "any" ? "any" : [...mallocArenaMaxUnset],
+          managedDefinition: {
+            programArguments: ["/usr/bin/node", "/app/dist/index.js", "gateway"],
+            environment: { PATH: "/usr/local/bin:/usr/bin:/bin" },
+          },
+          managedOverrides: {
+            environment: { keys: ["MALLOC_ARENA_MAX"], unsetOnlyKeys: ["MALLOC_ARENA_MAX"] },
+          },
+          sourcePath: unitPath,
+          definitionPaths: [unitPath, dropInPath],
+        },
+        {
+          env: env(),
+          expectedDurableEnvironment: { MALLOC_ARENA_MAX: "2" },
+        },
+      );
+      expect(hasIssue(result, codes.systemdKillModeControlGroup)).toBe(true);
+      expect(hasIssue(result, codes.gatewayMallocArenaMaxMissing)).toBe(expectMissing);
+      expect(
+        (result.definitionDrift ?? []).some(
+          (fact) => fact.kind === "unknown-edit" && fact.key === "Service.UnsetEnvironment",
+        ),
+      ).toBe(expectUnknownEdit);
+      expect(
+        (result.definitionDrift ?? []).some(
+          (fact) => fact.kind === "outdated" && fact.key === "Service.KillMode",
+        ),
+      ).toBe(true);
+      if (expectMissing) {
+        expect(
+          execSystemctlUserMock.mock.calls.filter(([, args]) => args[0] === "show-environment"),
+        ).toHaveLength(1);
+      }
     },
   );
 

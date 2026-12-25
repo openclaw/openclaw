@@ -192,6 +192,7 @@ function mockSystemdManagerSnapshot(
   snapshot: SystemdManagerSnapshotFixture & {
     fragmentPath: string;
     managerEnvironment?: string[];
+    killMode?: string;
   },
 ) {
   vi.mocked(execFileUtf8).mockImplementation(async (command, args) => {
@@ -207,8 +208,7 @@ function mockSystemdManagerSnapshot(
     } else if (command === "systemctl" && args.includes("--property=UnitPath")) {
       stdout = path.join(path.dirname(snapshot.fragmentPath), "absent-system-units");
     } else if (command === "systemctl" && args[0] === "--user" && args[1] === "show") {
-      stdout =
-        "After=network-online.target\nWants=network-online.target\nRestartUSec=5s\nKillMode=mixed\nLoadState=loaded\nTimeoutStopUSec=330s\nDelegate=yes\nDelegateSubgroup=gateway\n";
+      stdout = `After=network-online.target\nWants=network-online.target\nRestartUSec=5s\nKillMode=${snapshot.killMode ?? "mixed"}\nLoadState=loaded\nTimeoutStopUSec=330s\nDelegate=yes\nDelegateSubgroup=gateway\n`;
     } else if (command === "systemctl" && args[0] === "--user" && args[1] === "show-environment") {
       stdout = (snapshot.managerEnvironment ?? []).join("\n");
     } else if (
@@ -532,15 +532,50 @@ it.skipIf(process.platform === "win32").each([
     expectMissing: false,
     expectRepairable: false,
   },
+  {
+    name: "KillMode=control-group with manager MALLOC_ARENA_MAX=8 surviving drop-in UnsetEnvironment=MALLOC_ARENA_MAX=6",
+    baseKillMode: "control-group",
+    baseUnset: undefined,
+    dropInLines: ["UnsetEnvironment=MALLOC_ARENA_MAX=6"],
+    effectiveUnset: ["MALLOC_ARENA_MAX=6"],
+    managerEnvironment: ["MALLOC_ARENA_MAX=8"],
+    expectMissing: false,
+    expectRepairable: false,
+    expectUnknownEdit: true,
+  },
+  {
+    name: "KillMode=control-group with manager MALLOC_ARENA_MAX=8 cleared by drop-in UnsetEnvironment=MALLOC_ARENA_MAX=8",
+    baseKillMode: "control-group",
+    baseUnset: undefined,
+    dropInLines: ["UnsetEnvironment=MALLOC_ARENA_MAX=8"],
+    effectiveUnset: ["MALLOC_ARENA_MAX=8"],
+    managerEnvironment: ["MALLOC_ARENA_MAX=8"],
+    expectMissing: true,
+    expectRepairable: true,
+    expectUnknownEdit: false,
+  },
+  {
+    name: "drop-in unrelated UnsetEnvironment=OTHER_VAR stays unknown-edit",
+    baseKillMode: undefined,
+    baseUnset: undefined,
+    dropInLines: ["UnsetEnvironment=OTHER_VAR"],
+    effectiveUnset: ["OTHER_VAR"],
+    managerEnvironment: undefined as string[] | undefined,
+    expectMissing: true,
+    expectRepairable: false,
+    expectUnknownEdit: true,
+  },
 ])(
   "evaluates effective systemd unset semantics for MALLOC_ARENA_MAX ($name)",
   async ({
+    baseKillMode,
     baseUnset,
     dropInLines,
     effectiveUnset,
     managerEnvironment,
     expectMissing,
     expectRepairable,
+    expectUnknownEdit,
   }) => {
     const home = await fs.realpath(tempDirs.make("systemd-malloc-unset-"));
     const stateDir = path.join(home, "state");
@@ -556,7 +591,7 @@ it.skipIf(process.platform === "win32").each([
     const baseUnit = buildSystemdUnit({
       programArguments,
       environment: { PATH: servicePath, OPENCLAW_STATE_DIR: stateDir },
-    });
+    }).replace("KillMode=mixed", baseKillMode ? `KillMode=${baseKillMode}` : "KillMode=mixed");
     await fs.writeFile(
       unitPath,
       baseUnset
@@ -583,6 +618,7 @@ it.skipIf(process.platform === "win32").each([
       environmentFiles: [],
       unsetEnvironment: [...effectiveUnset, "SYNTHETIC_TOKEN=secret-value-123"],
       managerEnvironment,
+      killMode: baseKillMode,
     });
 
     const command = expectDefined(
@@ -610,6 +646,13 @@ it.skipIf(process.platform === "win32").each([
     expect(
       (audit.definitionDrift ?? []).some((fact) => fact.key === "Environment.MALLOC_ARENA_MAX"),
     ).toBe(expectMissing);
+    if (expectUnknownEdit !== undefined) {
+      expect(
+        (audit.definitionDrift ?? []).some(
+          (fact) => fact.kind === "unknown-edit" && fact.key === "Service.UnsetEnvironment",
+        ),
+      ).toBe(expectUnknownEdit);
+    }
     expect(hasRepairableServiceDefinitionDrift(audit)).toBe(expectRepairable);
     if (expectRepairable) {
       expect(isServiceDefinitionOnlyRepair(audit)).toBe(true);
@@ -629,6 +672,9 @@ it.skipIf(process.platform === "win32").each([
       await stageSystemdService({ env, stdout: new PassThrough(), ...plan });
       const repairedUnit = await fs.readFile(unitPath, "utf8");
       expect(parseSystemdInlineEnvironment(repairedUnit).MALLOC_ARENA_MAX).toBe("2");
+      if (baseKillMode === "control-group") {
+        expect(repairedUnit).toContain("KillMode=mixed");
+      }
       if (dropInContent) {
         await expect(fs.readFile(dropInPath, "utf8")).resolves.toBe(dropInContent);
       }

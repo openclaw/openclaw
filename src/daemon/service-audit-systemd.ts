@@ -35,6 +35,7 @@ import {
 import { parseSystemdTimeSpanMs, SYSTEMD_DEFAULT_STOP_TIMEOUT_MS } from "./systemd-time-span.js";
 import {
   parseSystemdEnvAssignments,
+  splitSystemdEnvironmentWords,
   splitSystemdLogicalLines,
   SYSTEMD_FIXED_POLICY,
   renderSystemdEnvironmentFile,
@@ -186,6 +187,19 @@ export function isUnmanagedSystemdDefinition(
   );
 }
 
+function isMallocArenaMaxOnlyUnsetDirective(values: readonly string[] | undefined): boolean {
+  if (!values?.length) {
+    return false;
+  }
+  return values.every((value) => {
+    const words = splitSystemdEnvironmentWords(value);
+    return (
+      words.length > 0 &&
+      words.every((word) => word === "MALLOC_ARENA_MAX" || word.startsWith("MALLOC_ARENA_MAX="))
+    );
+  });
+}
+
 export async function auditSystemdUnit(
   env: Record<string, string | undefined>,
   issues: ServiceConfigIssue[],
@@ -193,6 +207,7 @@ export async function auditSystemdUnit(
   command?: GatewayServiceCommand,
   definitionDrift?: ServiceDefinitionDrift[],
   inspectRewrite = false,
+  canPreserveMallocArenaMaxDropInUnset?: () => Promise<boolean>,
 ) {
   const unitPath = resolveSystemdUnitPath(env);
   const backupInspectionError = await auditSystemdUnitBackup(unitPath, issues);
@@ -290,7 +305,11 @@ export async function auditSystemdUnit(
             (key === "Service.EnvironmentFile" &&
               (current?.every((value) => value === environmentFile) ||
                 inspectedDropInEnvironmentOverride)) ||
-            (key === "Service.UnsetEnvironment" && inspectedDropInEnvironmentOverride)
+            (key === "Service.UnsetEnvironment" &&
+              !nodeService &&
+              inspectedDropInEnvironmentOverride &&
+              isMallocArenaMaxOnlyUnsetDirective(current) &&
+              (await canPreserveMallocArenaMaxDropInUnset?.()))
           ) {
             continue;
           }
@@ -336,7 +355,8 @@ export async function auditSystemdUnit(
         definitionDriftError =
           "Systemd drop-in paths could not be fully inspected or a daemon reload is pending; definition audit is incomplete.";
       }
-    } catch {
+    } catch (error) {
+      assertServiceInspectionFallbackAllowed(error);
       definitionDriftError = "Systemd definition and drop-in inspection could not be completed.";
     }
   }
