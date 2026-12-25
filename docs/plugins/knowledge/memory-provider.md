@@ -79,8 +79,8 @@ vault holds. No setting controls it.
 - It refreshes after a new session or compaction. Records saved during a session
   appear after the next refresh. In Claude CLI sessions, the index stays pinned
   through ordinary turns, including a soft reset. Turns reusing a pin don't check
-  for changes outside the Gateway. Observed withdrawals invalidate the pin; if the
-  memory budget is spent, the index is omitted until it can be rebuilt. Compaction, transcript
+  for outside changes. Observing a new withdrawal clears all pins for that
+  partition. If the memory budget is spent, the index is omitted until rebuilt. Compaction, transcript
   trimming or rewinding, switching branches, a new or hard-reset session,
   or a Gateway restart can refresh it. The Gateway keeps up to 512 pins; idle
   chats with evicted pins can rebuild on the next turn.

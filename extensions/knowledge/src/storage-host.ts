@@ -235,8 +235,6 @@ export const operations = {
   ) => s.memoryCandidates(input, a),
   memoryIndex: (s: Storage, a: Access, input: In<Storage["memoryIndex"]>) =>
     s.memoryIndex(input, a),
-  memoryIndexHasWithdrawal: (s: Storage, a: Access, ids: string[]) =>
-    s.memoryIndexHasWithdrawal(ids, a),
   gateIndex: (s: Storage, a: Access) => s.gateIndex(a),
   gateCandidates: (s: Storage, a: Access, input: In<Storage["gateCandidates"]>) =>
     s.gateCandidates(input, a),
@@ -257,8 +255,8 @@ export function serve(
   init: { config: StoreConfig; signal: SharedArrayBuffer; watch?: boolean },
 ) {
   const store = new SqliteIdentityStore(init.config.statePath, { keepOpenMs: 60_000 }),
-    storage = new KnowledgeStorage(init.config, store, undefined, undefined, (id) =>
-      port.postMessage({ type: "withdrawn", id } satisfies WorkerMessage),
+    storage = new KnowledgeStorage(init.config, store, undefined, undefined, (binding, count) =>
+      port.postMessage({ type: "withdrawal-count", binding, count } satisfies WorkerMessage),
     ),
     live = new LiveState(init.config.root, () =>
       port.postMessage({ type: "changed" } satisfies WorkerMessage),

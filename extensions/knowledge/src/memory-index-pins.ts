@@ -1,10 +1,19 @@
 const MAX_PINNED_INDEXES = 512;
-type PinnedIndex = { vaultId: string; text: string; ids: string[] };
+type PinnedIndex = { binding: string; text: string };
 export const pinnedIndexes = new Map<string, PinnedIndex>();
+const withdrawals = new Map<string, number>();
 
-export function dropWithdrawnMemoryIndexPins(vaultId: string, id: string): void {
+export function indexWithdrawalCount(binding: string): number {
+  return withdrawals.get(binding) ?? 0;
+}
+
+export function observeIndexWithdrawals(binding: string, count: number): void {
+  if (count <= indexWithdrawalCount(binding)) {
+    return;
+  }
+  withdrawals.set(binding, count);
   for (const [key, index] of pinnedIndexes) {
-    if (index.vaultId === vaultId && index.ids.includes(id)) {
+    if (index.binding === binding) {
       pinnedIndexes.delete(key);
     }
   }

@@ -3,7 +3,7 @@ import { readFile, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
-import { memoryIndexCutoff, readMemoryIndex } from "./memory-index-hook.js";
+import { memoryIndexCutoff, openPrivatePartition, readMemoryIndex } from "./memory-index-hook.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import { parsePolicy } from "./stores-config.js";
 import { Stores } from "./stores.js";
@@ -51,32 +51,49 @@ it("appends a byte-stable index for owner-private sessions until the cutoff move
   expect(refreshed.appendSystemContext).toContain("Saved during the session");
 });
 
-it("drops a private pin when the same ID was already withdrawn in a conversation", async () => {
-  const f = await memoryFixture(tempDirs);
-  const title = "Private plan";
-  const privateCopy = await f.save(title);
-  const owner = f.context.authority.audience;
-  f.setAudience(f.conversation);
-  const conversationCopy = await f.save("Conversation plan");
-  const file = path.join(f.root, "conversations", f.sessionId, conversationCopy.path);
-  await writeFile(
-    file,
-    (await readFile(file, "utf8")).replace(conversationCopy.id, privateCopy.id),
-  );
-  const withdraw = async (id: string) =>
-    f.service.withdraw({ ...f.fence(await f.current(id)), reason: "No longer valid" }, f.tool);
+it.each([false, true])(
+  "keeps a private pin across a conversation withdrawal of the same ID (private withdrawal first: %s)",
+  async (privateFirst) => {
+    const f = await memoryFixture(tempDirs);
+    const privateCopy = await f.save("Private plan");
+    await f.save("Surviving private plan");
+    const owner = f.context.authority.audience;
+    f.setAudience(f.conversation);
+    const conversationCopy = await f.save("Conversation plan");
+    const file = path.join(f.root, "conversations", f.sessionId, conversationCopy.path);
+    await writeFile(
+      file,
+      (await readFile(file, "utf8")).replace(conversationCopy.id, privateCopy.id),
+    );
+    f.setAudience(owner);
 
-  expect((await withdraw(privateCopy.id)).state).toBe("published");
-  f.setAudience(owner);
-  const hook = f.hooks.before_prompt_build;
-  const event = { prompt: "Review plan", messages: [], promptCacheEpoch: "partition-withdrawal" };
-  const ctx = hookContext(f);
-  expect((await hook(event, ctx))?.appendSystemContext).toContain(title);
+    const withdraw = async () =>
+      f.service.withdraw(
+        { ...f.fence(await f.current(privateCopy.id)), reason: "No longer valid" },
+        f.tool,
+      );
+    const hook = f.hooks.before_prompt_build;
+    const event = { prompt: "Review plan", messages: [], promptCacheEpoch: "partition-withdrawal" };
+    const ctx = hookContext(f);
+    const cacheOnly = { ...ctx, hookInvocation: { cacheOnly: true, assertActive() {} } };
+    if (privateFirst) {
+      expect((await withdraw()).state).toBe("published");
+    }
+    const pinned = await hook(event, ctx);
+    expect(pinned.appendSystemContext).toContain("Surviving private plan");
+    expect(pinned.appendSystemContext.includes("- note: Private plan")).toBe(!privateFirst);
+    f.setAudience(f.conversation);
+    expect((await withdraw()).state).toBe("published");
+    f.setAudience(owner);
+    expect(await hook(event, cacheOnly)).toEqual(pinned);
 
-  expect((await withdraw(privateCopy.id)).state).toBe("published");
-  const cacheOnly = { ...ctx, hookInvocation: { cacheOnly: true, assertActive() {} } };
-  expect(await hook(event, cacheOnly)).toBeUndefined();
-});
+    if (!privateFirst) {
+      expect((await withdraw()).state).toBe("published");
+      expect(await hook(event, cacheOnly)).toBeUndefined();
+      expect((await hook(event, ctx)).appendSystemContext).not.toContain("- note: Private plan");
+    }
+  },
+);
 
 it("offers permitted claim reads without trusting a namesake workspace reader", async () => {
   const f = await memoryFixture(tempDirs);
@@ -191,7 +208,7 @@ it("pins the index per physical store, so a binding moved to a fresh store rende
   const stub = {
     hasCurrentRegistry: () => true,
     grantFor: () => undefined,
-    recallRead: async () => ({ text: `index of ${vaultId}`, ids: [] }),
+    recallRead: async () => ({ text: `index of ${vaultId}` }),
     async open(_principal: unknown, _options: { provision: boolean }): Promise<unknown> {
       return {
         kind: "ready",
@@ -223,20 +240,25 @@ it("does not pin an index if a withdrawal commits while its read is in flight", 
   const target = f.fence(await f.current(saved.id));
   const stores = new Stores(f.api, parsePolicy(f.api.pluginConfig), () => {});
   afterTest(() => stores.stop());
-  const read = stores.recallRead.bind(stores);
+  const ctx = hookContext(f, { promptCacheEpoch: "racing-turn" });
+  const opened = await openPrivatePartition(stores, ctx);
+  if (!opened) {
+    throw new Error("Missing private store");
+  }
+  const { client } = opened.runtime;
+  const call = client.call.bind(client);
   const rendered = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
   let builds = 0;
-  stores.recallRead = async (...args) => {
-    const result = await read(...args);
-    if (args[1] === "memoryIndex") {
-      builds++;
+  const rpc = vi.spyOn(client, "call").mockImplementation(async (...args) => {
+    const result = await call(...args);
+    if (args[0] === "memoryIndex" && ++builds === 1) {
       rendered.resolve();
       await resume.promise;
     }
     return result;
-  };
-  const ctx = hookContext(f, { promptCacheEpoch: "racing-turn" });
+  });
+  afterTest(() => rpc.mockRestore());
   const asOf = Date.now();
   const inFlight = readMemoryIndex(stores, ctx, asOf);
   try {
@@ -244,6 +266,10 @@ it("does not pin an index if a withdrawal commits while its read is in flight", 
     expect((await f.service.withdraw({ ...target, reason: "No longer valid" }, f.tool)).state).toBe(
       "published",
     );
+    const laterTurn = readMemoryIndex(stores, { ...ctx, sessionId: randomUUID() }, asOf);
+    await setImmediate();
+    resume.resolve();
+    expect(await laterTurn).not.toContain(title);
   } finally {
     resume.resolve();
   }

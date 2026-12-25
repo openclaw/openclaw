@@ -4,10 +4,11 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { Check } from "typebox/value";
 import { memoryPrincipal } from "./access.js";
 import { parseKeywordQuery } from "./keyword-query.js";
-import { pinIndex, pinnedIndexes } from "./memory-index-pins.js";
+import { indexWithdrawalCount, pinIndex, pinnedIndexes } from "./memory-index-pins.js";
 import type { MemoryCallerContext } from "./memory-provider-types.js";
 import { SearchInput } from "./retrieval-contract.js";
 import { digest } from "./scan-primitives.js";
+import { partitionBinding } from "./storage-types.js";
 import type { Stores } from "./stores.js";
 
 type SessionAuthority = Extract<MemoryCallerContext["authority"], { kind: "session" }>;
@@ -99,6 +100,7 @@ export async function readMemoryIndex(
     return "";
   }
   const { runtime, access, binding } = opened;
+  const partition = partitionBinding(runtime.vaultId, access.scope);
   const epoch = ctx.sessionId && ctx.promptCacheEpoch;
   const key = JSON.stringify([
     ctx.agentId,
@@ -122,14 +124,12 @@ export async function readMemoryIndex(
     if (cacheOnly) {
       throw new IndexNotPinnedError("project memory budget exhausted; no pinned Knowledge index");
     }
-    const result = await stores.recallRead(runtime.vaultId, "memoryIndex", access, { asOf });
-    const withdrawn =
-      result.ids.length > 0 &&
-      (await stores.recallRead(runtime.vaultId, "memoryIndexHasWithdrawal", access, result.ids));
+    const withdrawalCount = indexWithdrawalCount(partition);
+    const { text } = await stores.recallRead(runtime.vaultId, "memoryIndex", access, { asOf });
     access.assertCurrent();
-    if (!withdrawn) {
-      pinIndex(key, { ...result, vaultId: runtime.vaultId });
-      return result.text;
+    if (withdrawalCount === indexWithdrawalCount(partition)) {
+      pinIndex(key, { binding: partition, text });
+      return text;
     }
   }
 }

@@ -164,5 +164,5 @@ export function applyLifecycleGuards(db: DatabaseSync, records: LoadedRecord[], 
       r.metadata = { ...r.metadata, lifecycle: "withdrawn" };
     }
   }
-  return withdrawn;
+  return withdrawn.size;
 }

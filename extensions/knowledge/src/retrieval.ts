@@ -6,8 +6,6 @@ import {
   prepareSqliteQuerySync,
   runSqliteDeferredTransactionSync,
   runSqliteImmediateTransactionSync,
-  executeSqliteQueryTakeFirstSync,
-  sqliteStringSet,
   tableExists,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { Check } from "typebox/value";
@@ -62,23 +60,6 @@ export function withdrawnIds(db: DatabaseSync, binding: string): Set<string> {
       .prepare("SELECT id FROM keyword_withdrawals_v1 WHERE binding=?")
       .all(binding)
       .map((r) => String(r.id)),
-  );
-}
-
-export function hasWithdrawnId(db: DatabaseSync, binding: string, ids: string[]): boolean {
-  return (
-    ids.length > 0 &&
-    Boolean(
-      executeSqliteQueryTakeFirstSync(
-        db,
-        getNodeSqliteKysely<StorageTables>(db)
-          .selectFrom("keyword_withdrawals_v1")
-          .select("id")
-          .where("binding", "=", binding)
-          .where("id", "in", sqliteStringSet(ids))
-          .limit(1),
-      ),
-    )
   );
 }
 

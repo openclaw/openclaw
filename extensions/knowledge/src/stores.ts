@@ -11,11 +11,12 @@ import {
   type Principal,
   type VaultAccess,
 } from "./access.js";
+import { indexWithdrawalCount } from "./memory-index-pins.js";
 import { RegistryClient } from "./registry-client.js";
 import { KnowledgeRestartError } from "./restart-error.js";
 import { createStorageWorker } from "./storage-client.js";
 import type { StorageOperations } from "./storage-host.js";
-import { scopeKey } from "./storage-types.js";
+import { partitionBinding } from "./storage-types.js";
 import { bindingState, type RegistrySnapshot } from "./store-registry.js";
 import {
   canonicalJson,
@@ -56,7 +57,6 @@ const NO_GRANTS: ConversationGrants = Object.freeze({});
 type RecallOperation =
   | "memoryCandidates"
   | "memoryIndex"
-  | "memoryIndexHasWithdrawal"
   | "gateIndex"
   | "gateCandidates"
   | "search";
@@ -431,8 +431,10 @@ export class Stores {
   ) {
     caller.assertCurrent();
     const owner = this.openMaintenance(vaultId, caller.scope);
+    const partition = partitionBinding(vaultId, caller.scope);
+    const withdrawalCount = op === "memoryIndex" ? indexWithdrawalCount(partition) : undefined;
     return owner.runtime.read(
-      JSON.stringify([scopeKey(caller.scope), op, input]),
+      JSON.stringify([partition, op, input, withdrawalCount]),
       caller.assertCurrent,
       (checkWaiters, seal) =>
         owner.runtime.client.call(

@@ -14,6 +14,7 @@ export const canonical = (x: unknown): string =>
   );
 export const scopeKey = (scope: Scope) =>
   scope.visibility === "conversation" ? `conversations/${scope.sessionId}` : "private";
+export const partitionBinding = (vaultId: string, scope: Scope) => `${vaultId}:${scopeKey(scope)}`;
 export const blocked = () =>
   new Error(
     "Knowledge publication pending or conflicted; inspect mutation history and retry the original request. No partial catalog returned.",

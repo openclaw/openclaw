@@ -1,5 +1,9 @@
 import { expect, it, vi } from "vitest";
-import { memoryFixture, useTestTempDirs } from "../extensions/knowledge/test-api.js";
+import {
+  memoryIndexFixture,
+  memoryFixture,
+  useTestTempDirs,
+} from "../extensions/knowledge/test-api.js";
 import { buildDefaultTestCliBackend } from "../src/agents/cli-runner.test-helpers.js";
 import { prepareCliTurnHookContext } from "../src/agents/cli-runner/prepare-hook-context.js";
 import {
@@ -199,9 +203,75 @@ it("keeps the Claude CLI system prompt byte-identical as its history window slid
 
   expect((await withdraw(target)).state).toBe("published");
   expect((await prepareWithBudget()).systemPrompt).not.toContain("## Knowledge Index");
-  expect((await prepareWithBudget(0, entry)).systemPrompt).toBe(first.systemPrompt);
+  expect((await prepareWithBudget(0, entry)).systemPrompt).not.toContain("## Knowledge Index");
   const refreshed = await prepare(trimmedEntry);
   expect(refreshed.promptCacheEpoch).toBe(trimmed.promptCacheEpoch);
   expect(refreshed.systemPrompt).not.toContain(claim);
-  expect((await prepare()).systemPrompt).toBe(first.systemPrompt);
+  expect((await prepare()).systemPrompt).not.toContain(claim);
+});
+
+it("returns and pins a cold index with an unrelated save queued behind the render", async () => {
+  const f = await memoryIndexFixture(tempDirs);
+  await f.put("budget_note", { title: "Budget note" });
+  const rendered = Promise.withResolvers<void>();
+  const releaseSave = Promise.withResolvers<void>();
+  const call = f.runtime.client.call.bind(f.runtime.client);
+  let queuedSave: Promise<void> | undefined;
+  const spy = vi.spyOn(f.runtime.client, "call").mockImplementation(async (...args) => {
+    const result = await call(...args);
+    if (args[0] === "memoryIndex" && !queuedSave) {
+      queuedSave = f.runtime.enqueue(f.access.assertCurrent, async () => {
+        await releaseSave.promise;
+        await f.put("queued_note", { title: "Queued note" });
+      });
+      rendered.resolve();
+    }
+    return result;
+  });
+
+  const hooks: Parameters<typeof createHookRunnerWithRegistry>[0] = [];
+  f.api.on = (hookName, handler, options) => {
+    if (options?.registrationId === "standing-memory-index") {
+      hooks.push({
+        pluginId: "knowledge",
+        hookName,
+        handler: (...args) => Reflect.apply(handler, undefined, args),
+        ...options,
+      });
+    }
+  };
+  f.registerMemoryIndexHook(f.api, f.stores);
+  const { runner } = createHookRunnerWithRegistry(hooks);
+  const turn = (projectMemoryBudget: ProjectMemoryBudget) =>
+    resolvePromptBuildHookResult({
+      config: {},
+      prompt: "Latest turn",
+      messages: [],
+      promptCacheEpoch: "budget-epoch",
+      hookCtx: {
+        agentId: "main",
+        sessionId: "budget-session",
+        sessionKey: "agent:main:budget-test",
+        memoryAudience: { kind: "owner-private", agentId: "main" },
+      },
+      hookRunner: runner,
+      projectMemoryBudget,
+    });
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const budget = new ProjectMemoryBudget();
+    await budget.run(async () => vi.advanceTimersByTime(PROJECT_MEMORY_BUDGET_MS - 10));
+    const pending = turn(budget);
+    await rendered.promise;
+    await vi.advanceTimersByTimeAsync(11);
+    const prompt = await pending;
+    expect(prompt?.appendSystemContext ?? "").toContain("Budget note");
+    expect((await turn(budget))?.appendSystemContext).toBe(prompt?.appendSystemContext);
+  } finally {
+    vi.useRealTimers();
+    spy.mockRestore();
+    releaseSave.resolve();
+    await queuedSave;
+  }
 });
