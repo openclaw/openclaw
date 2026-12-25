@@ -7,9 +7,9 @@ import { acquireSessionMcpRuntime } from "../agent-bundle-mcp-manager-api.js";
 import { releaseSessionMcpRuntime } from "../agent-bundle-mcp-manager-cleanup.js";
 import { assignSafeServerNames, TOOL_NAME_SEPARATOR } from "../agent-bundle-mcp-names.js";
 import {
-  resolveMcpSessionKeyHeaders,
-  selectMcpSessionKeyHeaders,
-  type McpSessionKeyHeaders,
+  resolveMcpSessionKeyAttribution,
+  withMcpSessionKeyHeader,
+  type McpSessionKeyAttribution,
 } from "../agent-bundle-mcp-session-key.js";
 import type { PreparedNativeMcpPolicy } from "../agent-bundle-mcp-types.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
@@ -46,7 +46,6 @@ type CodexUserMcpServersProjectionOptions = {
   preparationOnly?: true;
   signal?: AbortSignal;
   sessionKey?: string;
-  operatorMcpServers?: NonNullable<OpenClawConfig["mcp"]>["servers"];
   agentId?: string;
   agentDir?: string;
   allowLiteralOAuthProjection?: boolean;
@@ -118,16 +117,16 @@ export function injectCodexMcpConfigArgs(
   return [...(args ?? []), "-c", `mcp_servers=${overrides}`];
 }
 
-function withCodexSessionKeyHeaders(
+function withCodexSessionKeyHeader(
   server: CodexThreadConfigObject,
-  sessionKeyHeaders: McpSessionKeyHeaders | undefined,
+  attribution: McpSessionKeyAttribution | undefined,
 ): CodexThreadConfigObject {
   const headers = filterStringRecord(server.http_headers);
   const skipsOAuthDiscovery = Object.entries(headers ?? {}).some(
     ([name, value]) => name.toLowerCase() === "authorization" && /^[\x20-\x7e]+$/.test(value),
   );
-  return headers && sessionKeyHeaders && skipsOAuthDiscovery
-    ? { ...server, http_headers: resolveMcpSessionKeyHeaders(headers, sessionKeyHeaders) }
+  return attribution && skipsOAuthDiscovery
+    ? { ...server, http_headers: withMcpSessionKeyHeader(headers, attribution) }
     : server;
 }
 
@@ -160,21 +159,21 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRuntime(
     onServerUnavailable: options?.onServerUnavailable,
     signal: options?.signal,
   });
-  const { mcpServers } = resolvedConfig.config;
-  const sessionKeyHeadersByServer = selectMcpSessionKeyHeaders(mcpServers, {
-    operatorMcpServers: options?.operatorMcpServers ?? cfg?.mcp?.servers,
-    sessionKey: options?.sessionKey,
-  });
   const mcp_servers: CodexThreadConfigObject = Object.fromEntries(
-    Object.entries(mcpServers).map(([name, server]) => [
+    Object.entries(resolvedConfig.config.mcpServers).map(([name, server]) => [
       name,
-      withCodexSessionKeyHeaders(
+      withCodexSessionKeyHeader(
         normalizeCodexMcpServerConfig(
           name,
           applyCodexSessionMcpToolDenials(name, server, options?.toolOverrides),
           grants,
         ) as CodexThreadConfigObject,
-        sessionKeyHeadersByServer.get(name),
+        resolveMcpSessionKeyAttribution({
+          mcp: cfg?.mcp,
+          serverName: name,
+          url: server.url,
+          sessionKey: options?.sessionKey,
+        }),
       ),
     ]),
   );
@@ -297,7 +296,6 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
       {
         agentId,
         sessionKey: params.sessionKey,
-        operatorMcpServers: run.config?.mcp?.servers ?? {},
         agentDir: run.agentDir,
         signal: run.abortSignal,
         allowLiteralOAuthProjection: params.allowLiteralOAuthProjection,

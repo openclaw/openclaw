@@ -161,6 +161,11 @@ const schemaCases: Array<[string, unknown, boolean]> = [
     "https://fixture-user@mcp-apps.example.com",
     "data:text/html,hello",
   ].map((value): [string, unknown, boolean] => ["mcp.apps.sandboxOrigin", value, false]),
+  ["mcp.sessionKeyOrigins.audit", "https://audit.example.com:8443", true],
+  ["mcp.sessionKeyOrigins.audit", "https://audit.example.com/mcp", false],
+  ["mcp.sessionKeyOrigins.audit", "https://user@audit.example.com", false],
+  ["mcp.sessionKeyOrigins.audit", true, false],
+  ["nodeHost.mcp.sessionKeyOrigins.audit", "https://audit.example.com", false],
 ];
 it.each(schemaCases)("validates %s = %j (accepted: %s)", (path, value, accepted) => {
   expect(accepts(configAt(path, value))).toBe(accepted);

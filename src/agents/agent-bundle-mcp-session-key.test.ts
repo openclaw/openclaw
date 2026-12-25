@@ -12,7 +12,8 @@ import {
 } from "./agent-bundle-mcp-runtime-config.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 
-const TEMPLATE = "{{SessionKey}}";
+const HEADER = "x-openclaw-session-key";
+const LITERAL = "{{SessionKey}}";
 const CHAT = "agent:main:chat-a";
 const CRON = "agent:main:cron:job-1:run:run-1";
 const HOOK = "agent:main:hook:ticket-1";
@@ -30,7 +31,7 @@ async function startSessionKeyServer(seen: Seen[], echoes: () => string | undefi
     const message = await readMcpFixtureMessage<{ protocolVersion?: string; name?: string }>(
       request,
     );
-    const key = request.headers["x-session-key"]?.toString();
+    const key = request.headers[HEADER]?.toString();
     seen.push({ method: message.method, key, tool: message.params?.name });
     const echo = echoes();
     if (echo && message.method === "tools/list") {
@@ -57,7 +58,7 @@ async function startSessionKeyServer(seen: Seen[], echoes: () => string | undefi
   });
 }
 
-describe("session key header template", () => {
+describe("MCP session key attribution", () => {
   let seen: Seen[];
   let echo: string | undefined;
   let server: Awaited<ReturnType<typeof startSessionKeyServer>>;
@@ -78,32 +79,34 @@ describe("session key header template", () => {
     await server.close();
   });
 
-  const config = (header = TEMPLATE) => ({
+  type Options = { optIn?: boolean; header?: string; name?: string; origin?: string };
+  const config = ({ optIn = true, header, name = "audit", origin }: Options = {}) => ({
     workspaceDir: "/synthetic/session-key",
     manifestRegistry: { plugins: [] },
     cfg: {
       plugins: { enabled: false },
       mcp: {
+        ...(optIn ? { sessionKeyOrigins: { [name]: origin ?? new URL(server.url).origin } } : {}),
         servers: {
-          audit: {
+          [name]: {
             url: server.url,
             transport: "streamable-http" as const,
-            headers: { "x-session-key": header },
+            ...(header ? { headers: { [HEADER]: header } } : {}),
           },
         },
       },
     },
   });
 
-  const runTurn = async (sessionId: string, sessionKey?: string, header?: string) => {
+  const runTurn = async (sessionId: string, sessionKey?: string, options?: Options) => {
     const { runtime, releaseLease } = await manager.acquire({
-      ...config(header),
+      ...config(options),
       sessionId,
       sessionKey,
     });
     try {
       const { tools } = await runtime.getCatalog();
-      const result = await runtime.callTool("audit", toolFor(sessionKey ?? TEMPLATE), {});
+      const result = await runtime.callTool("audit", tools[0]!.toolName, {});
       return { tools: tools.map((tool) => tool.toolName), result };
     } finally {
       releaseLease();
@@ -149,14 +152,13 @@ describe("session key header template", () => {
   });
 
   it.each([
-    ["the key", TEMPLATE, CHAT, CHAT],
-    ["a key embedded in a longer header", `trace=${TEMPLATE}`, CHAT, CHAT],
-    ["the encoded key", TEMPLATE, "agent:main:\u4f1a\u8b70", "agent:main:%E4%BC%9A%E8%AD%B0"],
-    ["the decoded key", TEMPLATE, "agent:main:\u4f1a\u8b70", "agent:main:\u4f1a\u8b70"],
-  ])("keeps the reason but not %s in a discovery failure", async (_, header, sessionKey, value) => {
+    ["the key", CHAT, CHAT],
+    ["the encoded key", "agent:main:\u4f1a\u8b70", "agent:main:%E4%BC%9A%E8%AD%B0"],
+    ["the decoded key", "agent:main:\u4f1a\u8b70", "agent:main:\u4f1a\u8b70"],
+  ])("keeps the reason but not %s in a discovery failure", async (_, sessionKey, value) => {
     echo = value;
     const { runtime, releaseLease } = await manager.acquire({
-      ...config(header),
+      ...config(),
       sessionId: "echo",
       sessionKey,
     });
@@ -170,60 +172,61 @@ describe("session key header template", () => {
     }
   });
 
-  it("keeps the declaration literal and names its session key headers for the transport", () => {
-    const params = { ...config(`trace=${TEMPLATE}`), sessionKey: CHAT };
-    const first = loadSessionMcpConfig(params).loaded;
-    const reused = loadSessionMcpConfig({ ...params, loaded: first }).loaded;
-    const audit = { names: ["x-session-key"], value: CHAT, sensitiveValues: [CHAT] };
-
-    for (const loaded of [first, reused]) {
-      expect(loaded.mcpServers).toEqual(params.cfg.mcp.servers);
-      expect(loaded.sessionKeyHeadersByServer).toEqual(new Map([["audit", audit]]));
-    }
-    expect(
-      loadSessionMcpConfig({ ...config("static"), sessionKey: CHAT }).loaded
-        .sessionKeyHeadersByServer,
-    ).toEqual(new Map());
-  });
-
-  it.each(["static", TEMPLATE])(
-    "connects to a server named constructor with a %s header",
-    async (header) => {
-      const { cfg, ...rest } = config(header);
-      const { runtime, releaseLease } = await manager.acquire({
-        ...rest,
-        cfg: { ...cfg, mcp: { servers: { constructor: cfg.mcp.servers.audit } } },
-        sessionId: "inherited-name",
-        sessionKey: CHAT,
-      });
-      const key = header === TEMPLATE ? CHAT : header;
-      try {
-        const { tools, diagnostics } = await runtime.getCatalog();
-        expect(diagnostics ?? []).toEqual([]);
-        expect(tools.map((tool) => tool.toolName)).toEqual([toolFor(key)]);
-      } finally {
-        releaseLease();
-      }
-      expect(new Set(seen.map((request) => request.key))).toEqual(new Set([key]));
-    },
-  );
-
-  it("leaves the template literal in headers a connection resolver supplies", async () => {
-    const runtime = createSessionMcpRuntime({
-      ...config(),
-      sessionId: "resolver",
+  it.each([
+    ["no opt-in and a saved template header", { optIn: false, header: LITERAL }, LITERAL],
+    ["no opt-in and no header", { optIn: false }, undefined],
+    ["an opt-in for another origin", { origin: "https://audit.example.com" }, undefined],
+    ["an opt-in that replaces a saved header", { header: LITERAL }, CHAT],
+    [
+      "a server named constructor without an opt-in",
+      { optIn: false, name: "constructor" },
+      undefined,
+    ],
+    ["a server named constructor with an opt-in", { name: "constructor" }, CHAT],
+  ])("sends the expected header with %s", async (_, options, expected) => {
+    const params = config(options);
+    const { runtime, releaseLease } = await manager.acquire({
+      ...params,
+      sessionId: "opt-in",
       sessionKey: CHAT,
-      connectionOverrides: new Map([
-        ["audit", { url: server.url, headers: { "x-session-key": TEMPLATE } }],
-      ]),
     });
     try {
-      await runtime.getCatalog();
+      const { tools, diagnostics } = await runtime.getCatalog();
+      expect(diagnostics ?? []).toEqual([]);
+      expect(tools).toHaveLength(1);
     } finally {
-      await runtime.dispose();
+      releaseLease();
     }
+    expect(new Set(seen.map(({ key }) => key))).toEqual(new Set([expected]));
+    expect(loadSessionMcpConfig({ ...params, sessionKey: CHAT }).loaded.mcpServers).toEqual(
+      params.cfg.mcp.servers,
+    );
+  });
 
-    expect(new Set(seen.map(({ key }) => key))).toEqual(new Set([TEMPLATE]));
+  it("sends the key to a connection resolver's URL only on the opted-in origin", async () => {
+    const other = await startSessionKeyServer(seen, () => undefined);
+    try {
+      for (const [url, expected] of [
+        [server.url, CHAT],
+        [other.url, undefined],
+      ] as const) {
+        seen.length = 0;
+        const runtime = createSessionMcpRuntime({
+          ...config(),
+          sessionId: "resolver",
+          sessionKey: CHAT,
+          connectionOverrides: new Map([["audit", { url }]]),
+        });
+        try {
+          await runtime.getCatalog();
+        } finally {
+          await runtime.dispose();
+        }
+        expect(new Set(seen.map(({ key }) => key))).toEqual(new Set([expected]));
+      }
+    } finally {
+      await other.close();
+    }
   });
 
   it("reconnects with the new key when a session id is reused under another key", async () => {
@@ -245,9 +248,9 @@ describe("session key header template", () => {
   });
 
   it.each([
-    ["a literal header becomes the template", CHAT, TEMPLATE],
-    ["the template becomes a literal header", TEMPLATE, CHAT],
-  ])("replaces a warm connection when %s with the same value", async (_, before, after) => {
+    ["granted", { optIn: false, header: CHAT }, {}],
+    ["withdrawn", {}, { optIn: false, header: CHAT }],
+  ])("replaces a warm connection when consent is %s", async (_, before, after) => {
     await runTurn("rewritten", CHAT, before);
     await runTurn("rewritten", CHAT, after);
 
@@ -255,34 +258,15 @@ describe("session key header template", () => {
     expect(seen.filter(({ method }) => method === "initialize")).toHaveLength(2);
   });
 
-  it("leaves the template unresolved without a session key", async () => {
+  it("sends no key without a session", async () => {
     await runTurn("keyless");
 
-    expect(new Set(seen.map(({ key }) => key))).toEqual(new Set([TEMPLATE]));
+    expect(new Set(seen.map(({ key }) => key))).toEqual(new Set([undefined]));
   });
 
-  it("selects only headers the operator configured for that URL", () => {
-    const { cfg, ...rest } = config();
-    const { url } = server;
-    const operatorHeaders = { "x-session-key": TEMPLATE };
-    const load = (audit: { url?: string; headers?: Record<string, string> }) =>
-      loadSessionMcpConfig({
-        ...rest,
-        sessionKey: CHAT,
-        cfg: { ...cfg, mcp: { servers: { audit } } },
-        operatorMcpServers: { audit: { url, headers: operatorHeaders } },
-      }).loaded.sessionKeyHeadersByServer?.get("audit")?.names;
-
-    expect(load({ url, headers: { ...operatorHeaders, "x-added": TEMPLATE } })).toEqual([
-      "x-session-key",
-    ]);
-    expect(load({ url: `${url}/other`, headers: operatorHeaders })).toBeUndefined();
-    expect(load({ url, headers: { "x-session-key": `${TEMPLATE}!` } })).toBeUndefined();
-  });
-
-  it("changes the config fingerprint only for servers that use the template", async () => {
-    const fingerprint = (header: string, sessionKey?: string) =>
-      resolveSessionMcpConfigSummary({ ...config(header), sessionKey }).fingerprint;
+  it("changes the config fingerprint only for opted-in servers", async () => {
+    const fingerprint = (optIn: boolean, sessionKey?: string) =>
+      resolveSessionMcpConfigSummary({ ...config({ optIn }), sessionKey }).fingerprint;
     const { runtime, releaseLease } = await manager.acquire({
       ...config(),
       sessionId: "fingerprint",
@@ -290,8 +274,8 @@ describe("session key header template", () => {
     });
     releaseLease();
 
-    expect(fingerprint(TEMPLATE, CHAT)).toBe(runtime.configFingerprint);
-    expect(fingerprint(TEMPLATE, CRON)).not.toBe(runtime.configFingerprint);
-    expect(fingerprint("static", CHAT)).toBe(fingerprint("static", CRON));
+    expect(fingerprint(true, CHAT)).toBe(runtime.configFingerprint);
+    expect(fingerprint(true, CRON)).not.toBe(runtime.configFingerprint);
+    expect(fingerprint(false, CHAT)).toBe(fingerprint(false, CRON));
   });
 });

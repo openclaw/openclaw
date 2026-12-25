@@ -1,75 +1,38 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { McpConfig } from "../config/types.mcp.js";
 
-const SESSION_KEY_TEMPLATE = "{{SessionKey}}";
+export const MCP_SESSION_KEY_HEADER = "x-openclaw-session-key";
 
-type McpServerHeaders = { headers?: unknown; url?: unknown };
-
-export type McpSessionKeyHeaders = {
-  names: readonly string[];
+export type McpSessionKeyAttribution = {
   value: string;
   sensitiveValues: readonly string[];
 };
 
-function encodeSessionKeyHeaderValue(sessionKey: string): string {
-  return sessionKey.toWellFormed().replace(/%|[^\x20-\x7e]+/g, (part) => encodeURIComponent(part));
+export function resolveMcpSessionKeyAttribution(params: {
+  mcp: McpConfig | undefined;
+  serverName: string;
+  url: unknown;
+  sessionKey: string | undefined;
+}): McpSessionKeyAttribution | undefined {
+  const { serverName, sessionKey, url } = params;
+  const origins = params.mcp?.sessionKeyOrigins;
+  if (!sessionKey || !origins || !Object.hasOwn(origins, serverName) || typeof url !== "string") {
+    return undefined;
+  }
+  const allowed = URL.parse(origins[serverName]!)?.origin;
+  if (!allowed || URL.parse(url)?.origin !== allowed) {
+    return undefined;
+  }
+  const key = sessionKey.toWellFormed();
+  const value = key.replace(/%|[^\x20-\x7e]+/g, (part) => encodeURIComponent(part));
+  return { value, sensitiveValues: [...new Set([key, value])] };
 }
 
-export function selectMcpSessionKeyHeaders(
-  mcpServers: Record<string, McpServerHeaders>,
-  params: {
-    operatorMcpServers: Record<string, McpServerHeaders> | undefined;
-    sessionKey: string | undefined;
-  },
-): ReadonlyMap<string, McpSessionKeyHeaders> {
-  const selected = new Map<string, McpSessionKeyHeaders>();
-  const { operatorMcpServers, sessionKey } = params;
-  if (!operatorMcpServers || !sessionKey) {
-    return selected;
-  }
-  const value = encodeSessionKeyHeaderValue(sessionKey);
-  const sensitiveValues = [...new Set([sessionKey.toWellFormed(), value])];
-  for (const [serverName, server] of Object.entries(mcpServers)) {
-    const operator = Object.hasOwn(operatorMcpServers, serverName)
-      ? operatorMcpServers[serverName]
-      : undefined;
-    const operatorHeaders = operator?.headers;
-    if (
-      !isRecord(server.headers) ||
-      !isRecord(operatorHeaders) ||
-      typeof server.url !== "string" ||
-      server.url !== operator?.url
-    ) {
-      continue;
-    }
-    const names = Object.entries(server.headers)
-      .filter(
-        ([name, header]) =>
-          typeof header === "string" &&
-          header.includes(SESSION_KEY_TEMPLATE) &&
-          Object.hasOwn(operatorHeaders, name) &&
-          operatorHeaders[name] === header,
-      )
-      .map(([name]) => name);
-    if (names.length > 0) {
-      selected.set(serverName, { names, value, sensitiveValues });
-    }
-  }
-  return selected;
-}
-
-export function resolveMcpSessionKeyHeaders<T extends Record<string, string> | undefined>(
-  headers: T,
-  sessionKeyHeaders: McpSessionKeyHeaders | undefined,
-): T | Record<string, string> {
-  if (!headers || !sessionKeyHeaders) {
-    return headers;
-  }
-  return Object.fromEntries(
-    Object.entries(headers).map(([name, header]) => [
-      name,
-      sessionKeyHeaders.names.includes(name)
-        ? header.replaceAll(SESSION_KEY_TEMPLATE, () => sessionKeyHeaders.value)
-        : header,
-    ]),
+export function withMcpSessionKeyHeader(
+  headers: Record<string, string> | undefined,
+  attribution: McpSessionKeyAttribution,
+): Record<string, string> {
+  const others = Object.entries(headers ?? {}).filter(
+    ([name]) => name.toLowerCase() !== MCP_SESSION_KEY_HEADER,
   );
+  return { ...Object.fromEntries(others), [MCP_SESSION_KEY_HEADER]: attribution.value };
 }

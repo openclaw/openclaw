@@ -225,27 +225,6 @@ describe("requester MCP connect runtime", () => {
     await turn.dispose();
   });
 
-  it("signs a requester in with the session key template unresolved", async () => {
-    const headers = { "x-session-key": "{{SessionKey}}", "User-Agent": "audit/{{SessionKey}}" };
-    const { calendar } = request.cfg.mcp.servers;
-    const turn = await materializeBundleMcpToolsForRun(
-      await manager.acquire({
-        ...request,
-        sessionKey: "agent:main:whatsapp:direct:+15550100",
-        cfg: {
-          mcp: { servers: { calendar: { ...calendar, headers } } },
-          gateway: { publicOrigin: "https://gateway.example" },
-        },
-      }),
-    );
-
-    await turn.tools[0]!.execute("connect", {});
-
-    expect(startAuthorization).toHaveBeenCalledOnce();
-    expect(startAuthorization.mock.calls[0]?.[1]).toMatchObject({ headers });
-    await turn.dispose();
-  });
-
   it("materializes connect before authorization and real tools on the next message", async () => {
     const input = {
       ...request,

@@ -6,8 +6,8 @@ import type {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logDebug } from "../logger.js";
 import {
-  resolveMcpSessionKeyHeaders,
-  type McpSessionKeyHeaders,
+  resolveMcpSessionKeyAttribution,
+  withMcpSessionKeyHeader,
 } from "./agent-bundle-mcp-session-key.js";
 import type { SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
 import { resolveMcpAuthProfileId, withMcpAuthProfileBearer } from "./mcp-auth-profile.js";
@@ -86,7 +86,7 @@ export function resolveMcpTransport(
     prepareDataDir?: string;
     requesterScope?: SessionMcpRequesterScope;
     requestHeaders?: Record<string, string>;
-    sessionKeyHeaders?: McpSessionKeyHeaders;
+    sessionKey?: string;
     modernClientCapabilities?: ClientCapabilities;
     beforeRequest?: () => void;
   },
@@ -131,12 +131,20 @@ export function resolveMcpTransport(
   const configuredHeaders = dynamicAuthorization
     ? withoutMcpAuthorizationHeader(resolved.headers)
     : resolved.headers;
-  const headers = resolveMcpSessionKeyHeaders(configuredHeaders, options?.sessionKeyHeaders);
+  const sessionKeyAttribution = resolveMcpSessionKeyAttribution({
+    mcp: options?.cfg?.mcp,
+    serverName,
+    url: resolved.url,
+    sessionKey: options?.sessionKey,
+  });
+  const headers = sessionKeyAttribution
+    ? withMcpSessionKeyHeader(configuredHeaders, sessionKeyAttribution)
+    : configuredHeaders;
   const endpoint = new URL(resolved.url);
   const errorRedactor = createMcpHttpErrorRedactor(
     endpoint,
     headers,
-    options?.sessionKeyHeaders?.sensitiveValues,
+    sessionKeyAttribution?.sensitiveValues,
   );
   const httpFetchOptions = {
     sslVerify: resolved.sslVerify,
@@ -145,7 +153,7 @@ export function resolveMcpTransport(
     resourceUrl: resolved.url,
     requestTimeoutMs: resolved.requestTimeoutMs,
     beforeRequest: options?.beforeRequest,
-    sessionKeyHeaders: options?.sessionKeyHeaders,
+    sessionKeyAttribution,
     observeAuthorization: dynamicAuthorization ? errorRedactor.observeAuthorization : undefined,
   };
   const baseFetch = buildMcpHttpFetch(httpFetchOptions);
@@ -178,6 +186,7 @@ export function resolveMcpTransport(
           }),
           identity: oauthIdentity,
           config: resolved.oauth,
+          sameOriginMetadataOnly: Boolean(sessionKeyAttribution),
         })
       : baseFetch;
   if (resolved.transportType === "streamable-http") {

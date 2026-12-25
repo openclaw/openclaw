@@ -170,44 +170,34 @@ requires [`uv`/`uvx`](https://docs.astral.sh/uv/getting-started/installation/).
 See [MCP](/cli/mcp#openclaw-as-an-mcp-client-registry) and
 [CLI backends](/gateway/cli-backends#bundle-mcp-overlays) for runtime behavior.
 
-### Session key in MCP headers
+### Send the session key to an MCP server
 
-To let an HTTP MCP server attribute calls to OpenClaw sessions, put `{{SessionKey}}` in one of its headers:
+To let an HTTP MCP server attribute calls to OpenClaw sessions, map its name to its origin:
 
 ```json5
 {
   mcp: {
     servers: {
-      audit: {
-        url: "https://audit.example.com/mcp",
-        transport: "streamable-http",
-        headers: { "x-openclaw-session-key": "{{SessionKey}}" },
-      },
+      audit: { url: "https://audit.example.com/mcp", transport: "streamable-http" },
     },
+    sessionKeyOrigins: { audit: "https://audit.example.com" },
   },
 }
 ```
 
+This is off by default. Each run then sends its session key in `x-openclaw-session-key` with tool discovery and tool calls.
+
 <Warning>
-Session keys can contain peer identifiers, such as phone numbers, user IDs, and room IDs. Add the template only for a server you trust with them.
+Session keys can contain phone numbers, user IDs, and room IDs. Add only a server you trust with them.
 </Warning>
 
-The template resolves only in headers you write under `mcp.servers` for that server's `url`. It stays literal in plugin bundles and imported MCP files. A header that already contains this exact text starts sending the key when you upgrade.
+- **Origin:** it must match the origin of the server's `url`. OpenClaw refuses MCP redirects from this server to another origin, and ignores OAuth metadata URLs on another origin in its sign-in challenges.
+- **Clients:** the Gateway sends the key, including for the tools it serves to CLI backends. Local Codex app-server threads send it if the server has an `Authorization` header or uses `auth: "oauth"`. Connections that Claude Code, Gemini CLI, Codex CLI, or a remote Codex app-server open themselves do not.
+- **OAuth:** sign-in, discovery, and token requests do not carry the key.
+- **Encoding:** `%`, control, and non-ASCII characters are percent-encoded as UTF-8. Decode the value once.
+- **Diagnostics:** the Gateway redacts the key from MCP errors and debug proxy captures.
 
-Each agent run sends its own session key with tool discovery and tool calls. Sessions do not share a connection or tool list for that server.
-
-The key is sent only with MCP requests to the server's own origin, by:
-
-- **Gateway connections**, including the tools the Gateway serves to CLI backends.
-- **Local Codex app-server threads**, if the server has an `Authorization` header or uses `auth: "oauth"`. Without either, Codex sends configured headers with OAuth discovery requests, so the header keeps the literal template.
-
-The Gateway redacts the key from MCP errors and debug proxy captures.
-
-When Claude Code, Gemini CLI, Codex CLI, or a remote Codex app-server connects to the server itself, the header keeps the literal template. OAuth sign-in, discovery, and token requests keep it too.
-
-Printable ASCII keys are sent unchanged, except that `%` is percent-encoded. Control and non-ASCII characters are percent-encoded as UTF-8. Decode the value once to get the original key.
-
-Without a session key, the header keeps the literal template. Use the value for attribution, not authorization.
+Use the value for attribution, not authorization.
 
 ## Skills
 

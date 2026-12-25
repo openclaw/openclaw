@@ -5,10 +5,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logWarn } from "../logger.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { assignSafeServerNames, TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
-import {
-  selectMcpSessionKeyHeaders,
-  type McpSessionKeyHeaders,
-} from "./agent-bundle-mcp-session-key.js";
 import { loadEmbeddedAgentMcpConfig } from "./embedded-agent-mcp.js";
 import {
   partitionMcpServersByConnectionScope,
@@ -16,16 +12,12 @@ import {
 } from "./mcp-connection-resolver.js";
 import { createMcpServerToolDenyMatcher } from "./tool-policy-match.js";
 
-type McpServers = NonNullable<OpenClawConfig["mcp"]>["servers"];
-type LoadedMcpConfig = ReturnType<typeof loadEmbeddedAgentMcpConfig> & {
-  sessionKeyHeadersByServer?: ReadonlyMap<string, McpSessionKeyHeaders>;
-};
+type LoadedMcpConfig = ReturnType<typeof loadEmbeddedAgentMcpConfig>;
 
 export function loadSessionMcpConfig(params: {
   workspaceDir: string;
   sessionKey?: string;
   cfg?: OpenClawConfig;
-  operatorMcpServers?: McpServers;
   loaded?: LoadedMcpConfig;
   logDiagnostics?: boolean;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
@@ -40,7 +32,7 @@ export function loadSessionMcpConfig(params: {
   fingerprint: string;
   safeServerNamesByServer: ReadonlyMap<string, string>;
 } {
-  const loaded: LoadedMcpConfig =
+  const loaded =
     params.loaded ??
     loadEmbeddedAgentMcpConfig({
       workspaceDir: params.workspaceDir,
@@ -90,17 +82,15 @@ export function loadSessionMcpConfig(params: {
   const fingerprintServers = params.redactConnectionServerNames?.size
     ? redactMcpServersForFingerprint(mcpServers, params.redactConnectionServerNames)
     : mcpServers;
-  const sessionKeyHeadersByServer = selectMcpSessionKeyHeaders(mcpServers, {
-    operatorMcpServers: params.operatorMcpServers ?? params.cfg?.mcp?.servers,
-    sessionKey: params.sessionKey,
-  });
+  const sessionKeyOrigins = Object.entries(params.cfg?.mcp?.sessionKeyOrigins ?? {}).filter(
+    ([name]) => Object.hasOwn(mcpServers, name),
+  );
   return {
     safeServerNamesByServer,
     loaded: {
       ...loaded,
       mcpServers,
       prepareDataDirsByServer,
-      sessionKeyHeadersByServer,
     },
     fingerprint: sha256Hex(
       JSON.stringify({
@@ -108,8 +98,8 @@ export function loadSessionMcpConfig(params: {
         mcpAppsEnabled,
         ...(safeServerNames ? { safeServerNames } : {}),
         mcpToolsDeny,
-        ...(sessionKeyHeadersByServer.size
-          ? { sessionKeyHeaders: [...sessionKeyHeadersByServer] }
+        ...(params.sessionKey && sessionKeyOrigins.length > 0
+          ? { sessionKeyOrigins, sessionKey: params.sessionKey }
           : {}),
       }),
     ),

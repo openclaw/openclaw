@@ -432,8 +432,8 @@ describe("startOrResumeThread — user mcp.servers projection (regression: #8081
 
   it.each([
     { connectionClass: "local-loopback", bearer: true, expected: "agent:main:session-1" },
-    { connectionClass: "local-loopback", bearer: false, expected: "{{SessionKey}}" },
-    { connectionClass: "remote", bearer: true, expected: "{{SessionKey}}" },
+    { connectionClass: "local-loopback", bearer: false, expected: undefined },
+    { connectionClass: "remote", bearer: true, expected: undefined },
   ] as const)(
     "projects the session key header for a $connectionClass app-server with bearer=$bearer as $expected",
     async ({ connectionClass, bearer, expected }) => {
@@ -443,9 +443,10 @@ describe("startOrResumeThread — user mcp.servers projection (regression: #8081
         audit: {
           transport: "streamable-http",
           url,
-          headers: { "x-openclaw-session-key": "{{SessionKey}}", ...auth },
+          headers: { "x-tenant": "docs", ...auth },
         },
       });
+      config.mcp!.sessionKeyOrigins = { audit: new URL(url).origin };
       const request = createRequest("thread-session-key");
 
       await run(request, config, {
@@ -458,8 +459,9 @@ describe("startOrResumeThread — user mcp.servers projection (regression: #8081
       });
 
       expect(projectedServers(request)?.audit?.http_headers).toEqual({
-        "x-openclaw-session-key": expected,
+        "x-tenant": "docs",
         ...auth,
+        ...(expected ? { "x-openclaw-session-key": expected } : {}),
       });
     },
   );

@@ -125,7 +125,6 @@ export type SessionMcpRuntimeManager = {
     workspaceDir: string;
     agentDir?: string;
     cfg?: OpenClawConfig;
-    operatorMcpServers?: NonNullable<OpenClawConfig["mcp"]>["servers"];
     manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
     requesterSenderId?: string | null;
     assertRequesterCurrent?: () => void;

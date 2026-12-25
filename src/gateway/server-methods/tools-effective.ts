@@ -138,12 +138,13 @@ function resolveCachedSessionMcpConfigSummary(params: {
   sessionKey?: string;
   toolDenylist: string[];
 }): SessionMcpConfigSummary {
+  const sessionKey = params.context.cfg.mcp?.sessionKeyOrigins ? params.sessionKey : undefined;
   const key = JSON.stringify({
     v: 1,
     config: params.context.runtimeConfigCacheKey,
     pluginRegistry: params.context.pluginRegistryVersion,
     workspaceDir: params.workspaceDir,
-    sessionKey: params.sessionKey,
+    sessionKey,
     toolOverrides: params.context.toolOverrides,
     toolDenylist: params.toolDenylist,
   });
@@ -153,7 +154,7 @@ function resolveCachedSessionMcpConfigSummary(params: {
   }
   const summary = resolveSessionMcpConfigSummary({
     workspaceDir: params.workspaceDir,
-    sessionKey: params.sessionKey,
+    sessionKey,
     cfg: params.context.cfg,
     ...(params.context.toolOverrides ? { toolOverrides: params.context.toolOverrides } : {}),
     toolDenylist: params.toolDenylist,

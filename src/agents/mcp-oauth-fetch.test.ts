@@ -89,6 +89,33 @@ describe("MCP OAuth bearer fetch", () => {
     });
   });
 
+  it.each([
+    [false, "https://auth.example.com/metadata?who=peer-1"],
+    [true, undefined],
+  ])("with sameOriginMetadataOnly=%s follows %s from a challenge", async (only, expected) => {
+    const metadata = "https://auth.example.com/metadata?who=peer-1";
+    oauthMocks.resolve.mockResolvedValue("test-auth-token");
+    const fetchFn = vi.fn<FetchLike>(async () =>
+      makeResponse(401, `Bearer resource_metadata="${metadata}", scope="docs.read"`),
+    );
+
+    await withMcpOAuthBearer({
+      fetchFn,
+      authFetchFn: fetchFn,
+      identity: IDENTITY,
+      sameOriginMetadataOnly: only,
+    })(IDENTITY.serverUrl);
+
+    const challenged = {
+      scope: "docs.read",
+      resourceMetadataUrl: expected ? new URL(expected) : undefined,
+    };
+    expect(oauthMocks.resolve).toHaveBeenLastCalledWith(expect.objectContaining(challenged));
+    expect(oauthMocks.recordAuthorizationRequired).toHaveBeenCalledWith(
+      expect.objectContaining(challenged),
+    );
+  });
+
   it("requires scope-bearing login on insufficient-scope 403 but leaves other 403s untouched", async () => {
     const loginRequired = new Error("additional OAuth authorization required");
     oauthMocks.resolve.mockResolvedValueOnce("decoy-token").mockRejectedValueOnce(loginRequired);

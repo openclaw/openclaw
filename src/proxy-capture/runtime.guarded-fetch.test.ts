@@ -132,7 +132,7 @@ describe("guarded capture ownership", () => {
     }
   });
 
-  it("redacts declared values on every hop of a cross-origin redirect", async () => {
+  it("redacts declared values on every hop of a same-origin redirect", async () => {
     const fixture = await captureRoots();
     const value = "agent:main:\u4f1a\u8b70";
     const sent: (string | undefined)[] = [];
@@ -142,9 +142,7 @@ describe("guarded capture ownership", () => {
           sent.push(request.headers["x-trace"]?.toString());
           request.resume();
           if (request.url === "/mcp") {
-            const location = new URL(`/next?who=${value}`, `http://${request.headers.host}`);
-            location.hostname = "localhost";
-            response.writeHead(307, { location: location.href }).end();
+            response.writeHead(307, { location: encodeURI(`/next?who=${value}`) }).end();
           } else {
             response.end(`quota exceeded for ${value}`);
           }
@@ -153,8 +151,7 @@ describe("guarded capture ownership", () => {
           const result = await fetchWithSsrFGuard({
             url: `${baseUrl}/mcp`,
             policy: { allowPrivateNetwork: true },
-            init: { headers: { "x-trace": `session=${encodeURI(value)}` } },
-            originBoundHeaderNames: ["x-trace"],
+            init: { headers: { "x-trace": encodeURI(value) }, mode: "same-origin" },
             capture: { sensitiveRequestHeaderNames: ["x-trace"], sensitiveValues: [value] },
           });
           try {
@@ -164,7 +161,7 @@ describe("guarded capture ownership", () => {
           }
         },
       );
-      expect(sent).toEqual([`session=${encodeURI(value)}`, undefined]);
+      expect(sent).toEqual([encodeURI(value), encodeURI(value)]);
       await fixture.close();
       const events = (await fixture.readEvents()).flat();
       expect(events.filter((event) => event.kind === "request")).toHaveLength(2);

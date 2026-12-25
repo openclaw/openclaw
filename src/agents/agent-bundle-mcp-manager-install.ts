@@ -274,7 +274,6 @@ export function createSessionMcpRuntimeManagerInstall(
         workspaceDir: params.workspaceDir,
         agentDir: params.agentDir,
         cfg: params.cfg,
-        operatorMcpServers: params.operatorMcpServers,
         manifestRegistry: params.manifestRegistry,
         safeServerNamesByServer: params.safeServerNamesByServer,
         includeServerNames: activeNameSet,

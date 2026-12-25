@@ -1042,19 +1042,29 @@ describe("tools.effective handler", () => {
     expect(runtimeMocks.buildBundleMcpToolsFromCatalog).not.toHaveBeenCalled();
   });
 
-  it("compares each warm MCP runtime using its own session key", async () => {
-    for (const sessionKey of ["agent:main:chat-a", "agent:main:cron:job-1"]) {
-      mockMcpConfigSummary();
-      mockWarmMcpRuntime(makeMcpCatalog(), { sessionKey });
-      runtimeMocks.buildBundleMcpToolsFromCatalog.mockReturnValueOnce([]);
+  it("summarizes MCP config per session only when a server is sent the session key", async () => {
+    const audit = { url: "https://audit.example.com/mcp" };
+    const readTwoSessions = async (mcp: NonNullable<OpenClawConfig["mcp"]>) => {
+      const cfg: OpenClawConfig = { mcp };
+      runtimeMocks.resolveSessionMcpConfigSummary.mockClear();
+      for (const sessionKey of ["agent:main:chat-a", "agent:main:cron:job-1"]) {
+        mockSession({}, { cfg });
+        mockMcpConfigSummary();
+        mockWarmMcpRuntime(makeMcpCatalog(), { sessionKey });
+        runtimeMocks.buildBundleMcpToolsFromCatalog.mockReturnValueOnce([]);
+        await invokeTools(undefined, cfg);
+      }
+      const calls: unknown[][] = runtimeMocks.resolveSessionMcpConfigSummary.mock.calls;
+      return calls.map(([params]) => (params as { sessionKey?: string }).sessionKey);
+    };
 
-      await invokeTools();
-
-      expect(runtimeMocks.resolveSessionMcpConfigSummary).toHaveBeenLastCalledWith(
-        expect.objectContaining({ sessionKey }),
-      );
-    }
-    expect(runtimeMocks.resolveSessionMcpConfigSummary).toHaveBeenCalledTimes(2);
+    expect(await readTwoSessions({ servers: { audit } })).toEqual([undefined]);
+    expect(
+      await readTwoSessions({
+        servers: { audit },
+        sessionKeyOrigins: { audit: "https://audit.example.com" },
+      }),
+    ).toEqual(["agent:main:chat-a", "agent:main:cron:job-1"]);
   });
 
   it("rejects unknown agent ids before loading the session", async () => {

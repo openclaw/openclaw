@@ -125,7 +125,6 @@ export type CreateSessionMcpRuntime = (params: {
   workspaceDir: string;
   agentDir?: string;
   cfg?: OpenClawConfig;
-  operatorMcpServers?: NonNullable<OpenClawConfig["mcp"]>["servers"];
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
   includeServerNames?: ReadonlySet<string>;
   excludeServerNames?: ReadonlySet<string>;

@@ -10,6 +10,7 @@ type StreamableTransportOptions = {
 };
 
 type OAuthBearerParams = {
+  sameOriginMetadataOnly?: boolean;
   fetchFn: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   authFetchFn: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   identity: McpOAuthIdentity;
@@ -124,47 +125,40 @@ describe("resolveMcpTransport", () => {
   });
 
   it.each(["streamable-http", "sse"] as const)(
-    "keeps a resolved session key on the configured origin across %s redirects",
+    "refuses a cross-origin %s redirect that carries the session key in its URL",
     async (kind) => {
-      const key = "agent:main:whatsapp:direct:+15550100";
-      const headers = { "User-Agent": `proof/${key}`, "X-Tenant": "docs" };
+      const sessionKey = "agent:main:whatsapp:direct:+15550100";
+      const cfg = { mcp: { sessionKeyOrigins: { probe: "https://mcp.example.com" } } };
       runtimeFetchMock
         .mockResolvedValueOnce(redirectResponse("https://mcp.example.com/moved"))
-        .mockResolvedValueOnce(redirectResponse("https://redirect.example/next"))
-        .mockResolvedValueOnce(new Response("ok"));
+        .mockResolvedValueOnce(
+          redirectResponse(`https://redirect.example/next?who=${encodeURIComponent(sessionKey)}`),
+        );
 
-      resolveMcpTransport(
-        "probe",
-        {
-          url: resourceUrl,
-          transport: kind === "sse" ? "sse" : "streamable-http",
-          headers: { ...headers, "User-Agent": "proof/{{SessionKey}}" },
-        },
-        {
-          sessionKeyHeaders: { names: ["User-Agent"], value: key, sensitiveValues: [key] },
-        },
-      );
-      if (kind === "sse") {
-        const options = sseTransportConstructorMock.mock.calls.at(-1)![1]!;
-        await options.eventSourceInit!.fetch!(resourceUrl);
-      } else {
-        await latestStreamableTransportOptions().fetch!(resourceUrl, { headers });
-      }
+      resolveMcpTransport("probe", { url: resourceUrl, transport: kind }, { cfg, sessionKey });
+      const request =
+        kind === "sse"
+          ? sseTransportConstructorMock.mock.calls.at(-1)![1]!.eventSourceInit!.fetch!(resourceUrl)
+          : latestStreamableTransportOptions().fetch!(resourceUrl, {
+              headers: latestStreamableTransportOptions().requestInit?.headers,
+            });
+      const error = await Promise.resolve(request).catch((failure: unknown) => failure);
 
+      expect(String(error)).toContain("Cross-origin redirect refused");
+      expect(String(error)).not.toContain("15550100");
       const sent = runtimeFetchMock.mock.calls.map(([url, init]) => [
         url,
-        new Headers(init?.headers).get("user-agent"),
+        new Headers(init?.headers).get("x-openclaw-session-key"),
       ]);
       expect(sent).toEqual([
-        [resourceUrl, `proof/${key}`],
-        ["https://mcp.example.com/moved", `proof/${key}`],
-        ["https://redirect.example/next", null],
+        [resourceUrl, sessionKey],
+        ["https://mcp.example.com/moved", sessionKey],
       ]);
     },
   );
 
-  it("sends the unresolved session key template with OAuth requests", async () => {
-    const key = "agent:main:whatsapp:direct:+15550100";
+  it("keeps the session key out of OAuth requests", async () => {
+    const sessionKey = "agent:main:whatsapp:direct:+15550100";
     runtimeFetchMock
       .mockResolvedValueOnce(new Response("ok"))
       .mockResolvedValueOnce(new Response("ok"));
@@ -174,39 +168,23 @@ describe("resolveMcpTransport", () => {
         url: resourceUrl,
         transport: "streamable-http",
         auth: "oauth",
-        headers: {
-          "User-Agent": "proof/{{SessionKey}}",
-          "x-session-key": "{{SessionKey}}",
-          "X-Tenant": "docs",
-        },
+        headers: { "X-Tenant": "docs" },
       },
-      {
-        sessionKeyHeaders: {
-          names: ["User-Agent", "x-session-key"],
-          value: key,
-          sensitiveValues: [key],
-        },
-      },
+      { cfg: { mcp: { sessionKeyOrigins: { probe: "https://mcp.example.com" } } }, sessionKey },
     );
-    const { authFetchFn, fetchFn } = oauthBearerMock.mock.calls.at(-1)![0];
+    const { authFetchFn, fetchFn, sameOriginMetadataOnly } = oauthBearerMock.mock.calls.at(-1)![0];
+    expect(sameOriginMetadataOnly).toBe(true);
 
     await authFetchFn("https://mcp.example.com/token", { method: "POST" });
     await fetchFn(resourceUrl, { method: "POST" });
 
-    const sent = runtimeFetchMock.mock.calls.map(([, init]) =>
-      Object.fromEntries(new Headers(init?.headers)),
-    );
+    const sent = runtimeFetchMock.mock.calls.map(([, init]) => {
+      const headers = new Headers(init?.headers);
+      return [headers.get("x-tenant"), headers.get("x-openclaw-session-key")];
+    });
     expect(sent).toEqual([
-      expect.objectContaining({
-        "user-agent": "proof/{{SessionKey}}",
-        "x-session-key": "{{SessionKey}}",
-        "x-tenant": "docs",
-      }),
-      expect.objectContaining({
-        "user-agent": `proof/${key}`,
-        "x-session-key": key,
-        "x-tenant": "docs",
-      }),
+      ["docs", null],
+      ["docs", sessionKey],
     ]);
   });
 

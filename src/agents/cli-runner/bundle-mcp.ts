@@ -469,7 +469,6 @@ export async function prepareCliBundleMcpConfig(params: {
       workspaceDir: params.workspaceDir,
       agentDir: params.agentDir,
       cfg: runtimeConfig,
-      operatorMcpServers: params.config?.mcp?.servers ?? {},
       toolOverrides: params.toolOverrides,
       toolDenylist: params.nativeMcpPolicy.capabilityProfile.policy.explicitToolDenylist,
     });

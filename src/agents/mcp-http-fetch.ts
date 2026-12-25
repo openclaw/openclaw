@@ -8,7 +8,10 @@ import {
 } from "../infra/net/ssrf.js";
 import { globalUndiciStreamTimeoutMs } from "../infra/net/undici-dispatcher-options.js";
 import { loadUndiciRuntimeDeps } from "../infra/net/undici-runtime.js";
-import type { McpSessionKeyHeaders } from "./agent-bundle-mcp-session-key.js";
+import {
+  MCP_SESSION_KEY_HEADER,
+  type McpSessionKeyAttribution,
+} from "./agent-bundle-mcp-session-key.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 import { fetchWithProviderHttpGuard } from "./provider-transport-dispatcher-pool.js";
 
@@ -33,7 +36,7 @@ type McpHttpFetchParams = {
   beforeRequest?: () => void;
   observeAuthorization?: (value: string) => void;
   dedicatedConnection?: boolean;
-  sessionKeyHeaders?: McpSessionKeyHeaders;
+  sessionKeyAttribution?: McpSessionKeyAttribution;
 };
 
 type McpOAuthHttpFetchParams = McpHttpFetchParams & {
@@ -104,19 +107,20 @@ function buildMcpHttpFetchWithRedirectPolicy(
     const guardedFetchOptions = {
       outboundHttpFamily: "mcp" as const,
       url: request.url,
-      init: request.init,
+      init: params.sessionKeyAttribution
+        ? { ...request.init, mode: "same-origin" as const }
+        : request.init,
       fetchImpl: fetchWithUndiciGuard,
       maxRedirects: MCP_HTTP_MAX_REDIRECTS,
       ...(redirectPolicy === "reject"
         ? { rejectCrossOriginUnsafeRedirectReplay: true }
         : { allowCrossOriginUnsafeRedirectReplay: true }),
       auditContext: "mcp-http",
-      ...(params.sessionKeyHeaders
+      ...(params.sessionKeyAttribution
         ? {
-            originBoundHeaderNames: params.sessionKeyHeaders.names,
             capture: {
-              sensitiveRequestHeaderNames: params.sessionKeyHeaders.names,
-              sensitiveValues: params.sessionKeyHeaders.sensitiveValues,
+              sensitiveRequestHeaderNames: [MCP_SESSION_KEY_HEADER],
+              sensitiveValues: params.sessionKeyAttribution.sensitiveValues,
             },
           }
         : {}),
