@@ -661,11 +661,14 @@ export async function runTestProjects(
       !runSpecs.some((spec) => spec.watchMode);
     const isParallelShardRun =
       isFullSuiteRun || isFullExtensionsProjectRun(runSpecs) || isExplicitParallelMultiConfigRun;
-    // Planned configs report to the console only. E2E and package suites also build into the
-    // checkout, and hosted CI keeps its own scheduling; both still need explicit output flags.
     const hostedCi = baseEnv.GITHUB_ACTIONS === "true";
     const consoleDefaults =
-      !hostedCi && !runSpecs.some((spec) => /e2e|package-contract/u.test(spec.config));
+      !hostedCi &&
+      !runSpecs.some((spec) => /e2e|package-contract|tui-pty/u.test(spec.config)) &&
+      runnable.every(({ execution }) => {
+        const { api, inspect, inspectBrk } = execution!.options;
+        return !api && !inspect && !inspectBrk;
+      });
     const automatic =
       exactTargetRun &&
       runSpecs.length > 1 &&
@@ -682,7 +685,6 @@ export async function runTestProjects(
       ? resolveCiVitestPlanConcurrency(runSpecs.length, {
           logicalCpuCount: os.availableParallelism(),
           totalMemoryBytes: os.totalmem(),
-          // os.totalmem() ignores a container's own limit.
           ...(hostedCi ? {} : { memoryCapacityBytes: readProcessMemoryCapacity({}).capacityBytes }),
         })
       : isParallelShardRun
