@@ -855,7 +855,7 @@ for line in sys.stdin:
     cpuClock = createInterface({ input: cpuClockReader.stdout, output: cpuClockReader.stdin });
   }
   const inactive = snapshotRegistrations.filter(
-    (row) => !active.some((runtime) => runtime.name === row.containerName),
+    (row) => !active.some((entry) => entry.name === row.containerName),
   );
   const lastInactiveDeadline = Math.max(
     0,
