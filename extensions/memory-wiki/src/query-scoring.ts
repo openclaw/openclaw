@@ -3,7 +3,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { sliceUtf16Safe, truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { assessClaimFreshness, isClaimContestedStatus } from "./claim-health.js";
 import type {
   MemoryWikiCompiledCacheSnapshot,
@@ -132,6 +132,56 @@ export function sortWikiSearchResults(results: WikiSearchResult[]): WikiSearchRe
 
 function normalizeWikiSearchText(value: string | undefined): string {
   return normalizeLowercaseStringOrEmpty(value).normalize("NFC");
+}
+
+function boundWikiSnippet(text: string, queryLower: string, queryTokens: string[]): string {
+  const limit = WIKI_SNIPPET_MAX_CHARS;
+  if (text.length <= limit) {
+    return text;
+  }
+  // Keep the phrase together when possible. Otherwise include the first hit for
+  // each token that fits in the same window, favoring a hit the prefix would hide.
+  const lower = text.toLowerCase();
+  const normalized = lower.normalize("NFC");
+  let first = normalized.length;
+  let end = 0;
+  for (const term of [queryLower, ...queryTokens]) {
+    if (!term || term.length > limit) {
+      continue;
+    }
+    const index = normalized.indexOf(term);
+    if (index < 0) {
+      continue;
+    }
+    first = Math.min(first, index);
+    end = Math.max(end, index + term.length);
+    if (term === queryLower) {
+      break;
+    }
+  }
+  // Map normalized offsets back to the original spelling only when they can differ.
+  if (end && (lower.length !== text.length || lower !== normalized)) {
+    const matchStart = first;
+    let offset = 0;
+    const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+    for (const { index, segment } of segmenter.segment(text)) {
+      const next = offset + segment.toLowerCase().normalize("NFC").length;
+      if (offset <= matchStart && matchStart < next) {
+        first = index;
+      }
+      if (next >= end) {
+        end = index + segment.length;
+        break;
+      }
+      offset = next;
+    }
+  }
+  if (end > limit) {
+    const padding = Math.max(0, Math.floor((limit - (end - first)) / 2));
+    const start = Math.min(end + padding, text.length) - limit;
+    return sliceUtf16Safe(text, start, start + limit);
+  }
+  return truncateUtf16Safe(text, limit);
 }
 
 function buildSnippet(raw: string, query: string): string {
@@ -613,9 +663,10 @@ export function toWikiSearchResult(
     title: page.title,
     kind: page.kind,
     score: scorePage({ page, claims: page.claims, matchingClaims, queryLower, queryTokens, mode }),
-    snippet: truncateUtf16Safe(
+    snippet: boundWikiSnippet(
       matchingClaim?.text ?? buildSnippet(page.raw, query),
-      WIKI_SNIPPET_MAX_CHARS,
+      queryLower,
+      queryTokens,
     ),
     searchMode: mode,
     ...buildWikiResultMetadata(page),

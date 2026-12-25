@@ -392,6 +392,33 @@ describe("searchMemoryWiki", () => {
       expected: `needle ${"x".repeat(693)}`,
     },
     {
+      name: "separated terms beyond the original prefix",
+      query: "needle ready",
+      source: "body",
+      text: `${"x".repeat(780)} Needle is ready.`,
+      expected: `${"x".repeat(683)} Needle is ready.`,
+    },
+    {
+      name: "a late term when another already matches near the start",
+      query: "needle ready",
+      source: "claim",
+      text: `needle ${"x".repeat(810)} ready`,
+      expected: `${"x".repeat(694)} ready`,
+    },
+    {
+      name: "a canonically equivalent late claim match",
+      query: "café",
+      source: "claim",
+      text: `${"x".repeat(750)} cafe\u0301`,
+      expected: `${"x".repeat(694)} cafe\u0301`,
+    },
+    {
+      name: "late claim matches with a surrogate pair at the new start",
+      source: "claim",
+      text: `🤖${"x".repeat(692)} needle`,
+      expected: `${"x".repeat(692)} needle`,
+    },
+    {
       name: "UTF-16 surrogate pairs at the snippet boundary",
       source: "body",
       text: `needle ${"x".repeat(692)}🤖tail`,
@@ -399,7 +426,7 @@ describe("searchMemoryWiki", () => {
     },
   ])(
     "bounds $name before search results reach model context",
-    async ({ source, text, expected }) => {
+    async ({ source, text, expected, query = "needle" }) => {
       const { search, writePage } = await createQueryVault();
       await writePage(
         "entities/bounded-snippet.md",
@@ -408,7 +435,7 @@ describe("searchMemoryWiki", () => {
         source === "claim" ? { claims: [claim("claim.bounded-snippet", text)] } : {},
       );
 
-      expect(await search("needle")).toMatchObject([{ snippet: expected }]);
+      expect(await search(query)).toMatchObject([{ snippet: expected }]);
     },
   );
 
