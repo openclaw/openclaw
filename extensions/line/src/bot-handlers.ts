@@ -2,7 +2,6 @@ import type { webhook } from "@line/bot-sdk";
 import { firstDefined } from "openclaw/plugin-sdk/allow-from";
 import {
   buildMentionRegexes,
-  isChannelPartialDeliveryError,
   logInboundDrop,
   matchesMentionPatterns,
   implicitMentionKindWhen,
@@ -67,6 +66,7 @@ import {
   resolveLineQuestionPostback,
 } from "./question-postback.js";
 import { getLineRuntime } from "./runtime.js";
+import { canFallbackAfterLineReplyFailure } from "./send-retry.js";
 import { getLineGroupName, getUserDisplayName, pushMessageLine, replyMessageLine } from "./send.js";
 import type { ResolvedLineAccount } from "./types.js";
 import type { LineWebhookTurnAdoptionLifecycle } from "./webhook-spool.js";
@@ -113,7 +113,7 @@ async function sendLineHandlerText(params: {
   context: LineHandlerContext;
   text: string;
   replyToken?: string;
-  pushTarget: string;
+  pushTarget?: string;
   logLabel: string;
   authorize?: () => boolean | Promise<boolean>;
 }): Promise<void> {
@@ -133,12 +133,12 @@ async function sendLineHandlerText(params: {
       return;
     } catch (err) {
       logVerbose(`${logLabel}: ${String(err)}`);
-      if (isChannelPartialDeliveryError(err)) {
+      if (!canFallbackAfterLineReplyFailure(err)) {
         return;
       }
     }
   }
-  if (params.authorize && !(await params.authorize())) {
+  if (!params.pushTarget || (params.authorize && !(await params.authorize()))) {
     return;
   }
   try {
@@ -151,6 +151,7 @@ async function sendLineHandlerText(params: {
 async function sendLinePairingReply(params: {
   senderId: string;
   replyToken?: string;
+  authorizeRecovery?: () => Promise<boolean>;
   context: LineHandlerContext;
 }): Promise<void> {
   const { senderId, replyToken, context } = params;
@@ -161,31 +162,50 @@ async function sendLinePairingReply(params: {
       return "lineUserId";
     }
   })();
+  const senderIdLine = `Your ${idLabel}: ${senderId}`;
+  const sendPairingReply = (text: string) =>
+    sendLineHandlerText({
+      context,
+      text,
+      replyToken,
+      pushTarget: params.authorizeRecovery ? undefined : `line:${senderId}`,
+      authorize: params.authorizeRecovery,
+      logLabel: `line pairing reply failed for ${senderId}`,
+    });
+
+  let pendingCode: string | undefined;
   await createChannelPairingChallengeIssuer({
     channel: "line",
     accountId: context.account.accountId,
-    upsertPairingRequest: ({ id, meta }) =>
-      upsertChannelPairingRequest({
+    upsertPairingRequest: async ({ id, meta }) => {
+      const request = await upsertChannelPairingRequest({
         channel: "line",
         id,
         accountId: context.account.accountId,
         meta,
-      }),
+      });
+      if (params.authorizeRecovery && !request.created && !request.refused) {
+        pendingCode = request.code;
+      }
+      return request;
+    },
   })({
     senderId,
-    senderIdLine: `Your ${idLabel}: ${senderId}`,
+    senderIdLine,
     onCreated: () => {
       logVerbose(`line pairing request sender=${senderId}`);
     },
-    sendPairingReply: (text) =>
-      sendLineHandlerText({
-        context,
-        text,
-        replyToken,
-        pushTarget: `line:${senderId}`,
-        logLabel: `line pairing reply failed for ${senderId}`,
-      }),
+    sendPairingReply,
   });
+  if (pendingCode) {
+    await sendPairingReply(
+      getLineRuntime().channel.pairing.buildPairingReply({
+        channel: "line",
+        idLine: senderIdLine,
+        code: pendingCode,
+      }),
+    );
+  }
 }
 
 function isLineEventAdmitted(access: ResolvedChannelMessageIngress): boolean {
@@ -348,8 +368,19 @@ async function resolveLineEventAdmission(
       logVerbose("Blocked line sender (dmPolicy: pairing, no sender ID)");
       return null;
     }
+    const recover =
+      event.type === "message" &&
+      event.source?.type === "user" &&
+      event.message.type === "text" &&
+      event.message.text === "OPENCLAW PAIRING CODE";
+    if (recover && (event.mode !== "active" || !event.replyToken)) {
+      return null;
+    }
     await sendLinePairingReply({
       senderId,
+      authorizeRecovery: recover
+        ? async () => (await resolveAccess()).senderAccess.decision === "pairing"
+        : undefined,
       replyToken: "replyToken" in event ? event.replyToken : undefined,
       context,
     });

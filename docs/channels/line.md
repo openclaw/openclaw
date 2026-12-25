@@ -91,6 +91,16 @@ openclaw pairing list line
 openclaw pairing approve line <CODE>
 ```
 
+If your pairing code never arrives, send exactly `OPENCLAW PAIRING CODE` in a
+private chat with the bot. No rich menu is required. The bot replies with your
+pending code for that account. This does not grant access or extend the one-hour
+deadline. If you have no pending request, the message starts one.
+
+The bot stays silent on ordinary repeat messages while a request is pending.
+If the connection drops after sending a pairing code or a question notice,
+OpenClaw skips the follow-up push to avoid a duplicate. If a keyword reply fails,
+OpenClaw never sends a separate push. Send the keyword again to retry.
+
 | Key under `channels.line` | Values                                                                                                                                                                  |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `dmPolicy`                | `pairing \| allowlist \| open \| disabled` (default `pairing`)                                                                                                          |
