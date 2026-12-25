@@ -764,6 +764,7 @@ export async function executeUsageCostWorker(
   const unreadable = new Map<string, unknown>();
   const retainedArchiveKeys = new Set<string>();
   const remaining: typeof files = [];
+  const tailWrites = new Map<string, { file: (typeof files)[number]; updatedAt: number }>();
   let changed = false;
   const pruner = createUsageCostRollupPruner((batch) =>
     host(
@@ -1261,7 +1262,9 @@ export async function executeUsageCostWorker(
         ...(tailCosts ? { tailCosts } : {}),
       },
     });
-    if (!tailCosts) {
+    if (tailCosts) {
+      tailWrites.set(file.filePath, { file, updatedAt: entry.scannedAt });
+    } else {
       pendingRollups.push({
         row: { key: file.filePath, valueJson, updatedAt: entry.scannedAt },
         body,
@@ -1288,6 +1291,20 @@ export async function executeUsageCostWorker(
     changed = true;
   }
   await flush();
+  if (tailWrites.size > 0) {
+    const written = await readCacheOrEmpty(
+      (db) =>
+        readSessionUsageSourceCheckpointsInDatabase(db, [...tailWrites.keys()], {
+          includeFacts: false,
+        }),
+      () => undefined,
+    );
+    for (const [key, { file, updatedAt }] of tailWrites) {
+      if (written?.get(key)?.updatedAt !== updatedAt) {
+        remaining.push(file);
+      }
+    }
+  }
   const forkRecountPending =
     forkRecount &&
     [...forkRecount].filter(

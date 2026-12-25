@@ -295,7 +295,7 @@ it.each<{ replies: string; turns: Array<Parameters<UsageSession["turn"]>>; rerea
 });
 
 it("counts every reply once when another lands while a refresh is writing", async () => {
-  await withUsageSession(async ({ turn, refreshAgent, source, rows, recount }) => {
+  await withUsageSession(async ({ turn, refreshAgent, rows, recount }) => {
     await turn(100, 0.01);
     await refreshAgent();
     await turn(70_001, 0, priced);
@@ -317,9 +317,6 @@ it("counts every reply once when another lands while a refresh is writing", asyn
     } finally {
       spy.mockRestore();
     }
-    expect(source().totals).toMatchObject({ tokens: 160_102, messages: 6, latency: 3 });
-
-    await refreshAgent();
     const refreshed = rows();
     expect(refreshed).toEqual(await recount());
   });
