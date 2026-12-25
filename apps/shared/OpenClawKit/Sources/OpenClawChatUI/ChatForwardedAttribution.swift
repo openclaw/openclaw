@@ -15,10 +15,16 @@ struct ChatForwardedSource: Equatable {
 
 public struct OpenClawForwardedSessionAccess {
     public let generation: UInt64
+    let isMissing: @MainActor (OpenClawChatSessionLink) -> Bool
     let canRead: @MainActor (OpenClawChatSessionLink) async -> Bool
 
-    public init(generation: UInt64, canRead: @escaping @MainActor (OpenClawChatSessionLink) async -> Bool) {
+    public init(
+        generation: UInt64,
+        isMissing: @escaping @MainActor (OpenClawChatSessionLink) -> Bool,
+        canRead: @escaping @MainActor (OpenClawChatSessionLink) async -> Bool)
+    {
         self.generation = generation
+        self.isMissing = isMissing
         self.canRead = canRead
     }
 }
@@ -90,12 +96,13 @@ struct ChatForwardedAttributionLine: View {
             let format = canOpen || pending ? String(localized: "From %@") : String(localized: "Forwarded from %@")
             let title = self.source.name.map { String(format: format, $0) }
                 ?? String(localized: "Forwarded message")
-            let ink = canOpen
+            let isLink = canOpen && target.map { self.access?.isMissing($0.link) == false } == true
+            let ink = isLink
                 ? OpenClawChatTheme.messageLink(in: self.colorScheme, accent: self.userAccent)
                 : OpenClawChatTheme.placeholder
             let label = HStack(spacing: 5) {
                 Image(systemName: self.source.isAutomation ? "clock" : "arrowshape.turn.up.right")
-                    .font(canOpen ? OpenClawChatTypography.footnote : OpenClawChatTypography.footnoteSemiBold)
+                    .font(isLink ? OpenClawChatTypography.footnote : OpenClawChatTypography.footnoteSemiBold)
                     .imageScale(.small)
                     .accessibilityHidden(true)
                 Text(verbatim: title)

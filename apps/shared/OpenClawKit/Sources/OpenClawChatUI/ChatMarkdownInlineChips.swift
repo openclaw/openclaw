@@ -30,6 +30,11 @@ enum ChatInlineChipAttribute: AttributedStringKey {
     static let name = "OpenClawChatInlineChip"
 }
 
+enum ChatInlineSessionAttribute: AttributedStringKey {
+    typealias Value = Bool
+    static let name = "OpenClawChatInlineSession"
+}
+
 /// A file reference `ChatMarkdownInlineChips.decorate` found. The source text stays until the
 /// renderer resolves it into a chip, because file links and labels depend on the whole message.
 struct ChatInlineFileReference: Hashable, Sendable {
@@ -611,7 +616,11 @@ enum ChatMarkdownInlineChips {
 
     /// Sets code and strong runs in the given faces. Left to the system, code falls back to the
     /// system monospace at the prose size and strong text to 700, both louder than the line they sit in.
-    static func restyled(_ source: AttributedString, fonts: inout ChatMarkdownInlineFonts?) -> AttributedString {
+    @MainActor static func restyled(
+        _ source: AttributedString,
+        fonts: inout ChatMarkdownInlineFonts?,
+        environment: EnvironmentValues = EnvironmentValues()) -> AttributedString
+    {
         #if os(iOS)
         guard let size = fonts?.size, let textStyle = fonts?.relativeTo else { return source }
         let ink = fonts.flatMap(\.ink)
@@ -623,8 +632,14 @@ enum ChatMarkdownInlineChips {
         var output = source
         for run in source.runs {
             let isLink = run.link != nil
-            if isLink, run[ChatInlineChipAttribute.self] == nil {
-                output[run.range].underlineStyle = .single
+            if let link = run.link, run[ChatInlineChipAttribute.self] == nil {
+                let session = environment.openClawChatSessionLinkAvailable?(link)
+                output[run.range][ChatInlineSessionAttribute.self] = session
+                if session == false {
+                    output[run.range].foregroundColor = OpenClawChatTheme.muted
+                } else {
+                    output[run.range].underlineStyle = .single
+                }
             }
             guard isLink || run.inlinePresentationIntent != nil else { continue }
             let intent = run.inlinePresentationIntent ?? []
@@ -764,7 +779,7 @@ enum ChatMarkdownInlineChips {
         }
         let resolved = fileLabels.map { self.resolvingFiles(in: attributed, labels: $0) } ?? attributed
         // After file references resolve: a resolved path reads as code too.
-        let attributed = self.restyled(resolved, fonts: &inlineFonts)
+        let attributed = self.restyled(resolved, fonts: &inlineFonts, environment: environment)
         var text = SwiftUI.Text(verbatim: "")
         var hasChip = false
         for (link, range) in attributed.runs[\.link] {
@@ -775,8 +790,8 @@ enum ChatMarkdownInlineChips {
                 let chip = attributed[range].runs.first?[ChatInlineChipAttribute.self]
                 #if os(iOS)
                 let kind = chip ?? (fileLabels == nil ? nil : self.githubItem(link)?.kind)
-                let session = fileLabels != nil && kind == nil
-                    ? environment.openClawChatSessionLinkAvailable?(link) : nil
+                let session = attributed[range].runs.first?[ChatInlineSessionAttribute.self]
+                    .flatMap { fileLabels != nil || !$0 ? $0 : nil }
                 let asset: String? = switch kind {
                 case .person: nil
                 case .file: self.fileTarget(from: link).map { ChatInlineGlyph.fileAsset(for: $0.path) }
@@ -795,12 +810,6 @@ enum ChatMarkdownInlineChips {
                         .font(OpenClawChatTypography.caption2)
                         .foregroundStyle(session ? AnyShapeStyle(.tint) : AnyShapeStyle(OpenClawChatTheme.muted))
                         + Text(verbatim: "\u{00A0}")
-                    if !session {
-                        var label = AttributedString(attributed[range])
-                        label.underlineStyle = nil
-                        label.foregroundColor = OpenClawChatTheme.muted
-                        slice = Text(label)
-                    }
                 } else if let asset {
                     hasChip = true
                     let intent = attributed[range].runs.first?.inlinePresentationIntent

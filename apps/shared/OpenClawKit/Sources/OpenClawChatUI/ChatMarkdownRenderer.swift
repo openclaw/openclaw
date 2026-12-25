@@ -431,13 +431,7 @@ struct ChatMarkdownRenderer: View {
             headingLevel: headingLevel)
         if let reveal = self.reveal, reveal.blockIndex == index {
             // Restyled once per update, outside the animation clock.
-            let prose = prose.restyledForReveal(inlineFonts) { link in
-                #if os(iOS)
-                fileLabels != nil && self.environment.openClawChatSessionLinkAvailable?(link) == false
-                #else
-                false
-                #endif
-            }
+            let prose = prose.restyledForReveal(inlineFonts, environment: self.environment)
             #if os(iOS)
             if #available(iOS 18.0, *), prose.supportsDrawnReveal {
                 // The attributed text changes with a displayed append, not with the animation clock.
@@ -1065,16 +1059,11 @@ struct ChatMarkdownProse {
 
     /// The streaming tail in the same inline faces as the finished text, so nothing changes face when
     /// the reply completes.
-    func restyledForReveal(_ fonts: ChatMarkdownInlineFonts?, isUnavailable: (URL) -> Bool) -> Self {
+    @MainActor func restyledForReveal(_ fonts: ChatMarkdownInlineFonts?, environment: EnvironmentValues) -> Self {
         guard fonts != nil, !self.tail.isEmpty || !self.prefix.characters.isEmpty else { return self }
         var fonts = fonts
         // Restyled whole, then cut again: inline code pads the character before it, which can sit in another piece.
-        var restyled = ChatMarkdownInlineChips.restyled(self.attributed, fonts: &fonts)
-        for (link, range) in restyled.runs[\.link] {
-            guard let link, isUnavailable(link) else { continue }
-            restyled[range].underlineStyle = nil
-            restyled[range].foregroundColor = OpenClawChatTheme.muted
-        }
+        let restyled = ChatMarkdownInlineChips.restyled(self.attributed, fonts: &fonts, environment: environment)
         let textLength = self.revealInput.text.count
         let tailStart = self.revealInput.trailingWordRanges.first?.lowerBound ?? textLength
         return Self(

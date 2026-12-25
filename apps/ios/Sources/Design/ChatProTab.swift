@@ -376,9 +376,10 @@ struct ChatProTab: View {
         guard self.selectLinkedSession != nil, !self.areSessionActionsDisabled, let model = self.viewModel else {
             return nil
         }
-        return OpenClawForwardedSessionAccess(generation: self.appModel.operatorAuthorityGeneration) { link in
-            await (try? self.appModel.readLinkedSession(link, model: model)) != nil
-        }
+        return OpenClawForwardedSessionAccess(
+            generation: self.appModel.operatorAuthorityGeneration,
+            isMissing: { self.unavailableSessionLinks.contains($0) },
+            canRead: { await (try? self.appModel.readLinkedSession($0, model: model)) != nil })
     }
 
     private var usesVerticalToolbar: Bool {
@@ -582,6 +583,9 @@ struct ChatProTab: View {
                     visit: visit,
                     assistantName: self.agentDisplayName,
                     options: self.chatTraceDisplayOptions(reasoningVisible: visit.model.currentSessionReasoningVisible))
+                    .environment(\.openClawChatSessionLinkAvailable) { url in
+                        self.sessionLinkAvailability?(url) == false ? false : nil
+                    }
             }
             .onChange(of: self.appModel.operatorAuthorityGeneration) { _, _ in
                 self.sideChat = nil

@@ -166,34 +166,107 @@ struct ChatTranscriptTypographyTests {
         }
     }
 
-    @Test func `a missing chat stays neutral while a reply arrives`() throws {
-        let typography = ChatMarkdownRenderer.Typography.response
-        let linkColor = OpenClawChatTheme.messageLink(in: .light, accent: nil)
-        let ink = try #require(self.rgb(linkColor))
-        for ending in ["", " " + String(repeating: "more ", count: 40) + "end"] {
-            let prose = ChatMarkdownProse(
-                markdown: "Open the [old chat](/chat?session=agent%3Amain%3Aretired)" + ending,
-                isComplete: false,
-                preparesReveal: true)
-            #expect(prose.prefix.runs.contains { $0.link != nil } == !ending.isEmpty)
-            for isMissing in [false, true] {
-                let restyled = prose.restyledForReveal(
-                    typography.inlineFonts(base: typography.proseFont, ink: .primary)) { _ in isMissing }
-                let words = prose.revealInput.trailingWordRanges
-                let text = restyled.revealedText(
-                    frame: ChatStreamingRevealFrame(fading: words.map { .init(characterRange: $0, opacity: 1) }),
-                    textColor: OpenClawChatTheme.assistantText,
-                    linkColor: linkColor)
-                let pixels = try self.pixels(text.tint(linkColor).frame(width: 320))
-                #expect((self.count(ink, in: pixels) > 60) == !isMissing)
+    @Test func `a missing chat stays neutral wherever Markdown shows it`() throws {
+        let link = "[old chat](/chat?session=agent%3Amain%3Aretired)"
+        for (typography, hasFileLinks) in [
+            (ChatMarkdownRenderer.Typography.response, true),
+            (.thinking, true),
+            (.document, false),
+        ] {
+            for prefix in ["Open ", "**", "## ", "- ", "> ", "| "] {
+                let sample = prefix + link + (prefix == "**" ? "**" : prefix == "| " ? " |\n| --- |" : "")
+                try self.expectNeutralWhenMissing("\(sample) in \(typography)") {
+                    ChatMarkdownRenderer(
+                        text: sample,
+                        context: .assistant,
+                        variant: .standard,
+                        typography: typography,
+                        textColor: OpenClawChatTheme.assistantText)
+                        .environment(\.openClawChatMarkdownFileLinks, hasFileLinks)
+                }
             }
+            for sample in ["Open \(link)", "Open \(link) " + String(repeating: "more ", count: 40)] {
+                let snapshot = ChatMarkdownRenderSnapshot(text: sample, isComplete: false, preparesReveal: true)
+                let words: [ChatStreamingRevealState.Word] = switch snapshot.blocks.first {
+                case let .prose(prose):
+                    prose.revealInput.trailingWordRanges.map {
+                        .init(characterRange: $0, fadeStart: 0, deadline: .greatestFiniteMagnitude)
+                    }
+                default: []
+                }
+                #expect(!words.isEmpty)
+                try self.expectNeutralWhenMissing("arriving \(sample) in \(typography)") {
+                    ChatMarkdownRenderer(
+                        snapshot: snapshot,
+                        context: .assistant,
+                        variant: .standard,
+                        typography: typography,
+                        textColor: OpenClawChatTheme.assistantText,
+                        reveal: .init(blockIndex: 0, state: .init(words: words)))
+                        .environment(\.openClawChatMarkdownFileLinks, hasFileLinks)
+                }
+            }
+        }
+    }
+
+    private func expectNeutralWhenMissing(_ comment: Comment, _ content: () -> some View) throws {
+        let ink = try #require(self.rgb(OpenClawChatTheme.messageLink(in: .light, accent: nil)))
+        for isMissing in [false, true] {
+            let pixels = try self.pixels(content()
+                .frame(width: 320)
+                .environment(\.openClawChatSessionLinkAvailable) { _ in !isMissing }
+                .environment(\.colorScheme, .light))
+            let linked = self.count(ink, in: pixels)
+            #expect(isMissing ? linked == 0 : linked > 60, comment)
+        }
+    }
+
+    @Test func `the source line turns neutral once its chat is missing`() async throws {
+        let ink = try #require(self.rgb(OpenClawChatTheme.messageLink(in: .light, accent: nil)))
+        let link = try #require(OpenClawChatSessionLink.key("agent:main:retired"))
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        for isMissing in [false, true] {
+            var hasRead = false
+            let access = OpenClawForwardedSessionAccess(
+                generation: 1,
+                isMissing: { _ in isMissing },
+                canRead: { _ in
+                    hasRead = true
+                    return true
+                })
+            let window = UIWindow(windowScene: scene)
+            window.rootViewController = UIHostingController(rootView: ChatForwardedAttributionLine(
+                source: .init(name: "Retired", link: link),
+                sharingChanges: .init(),
+                showsAssistantAvatar: false)
+                .environment(\.openClawForwardedSessionAccess, access)
+                .environment(\.openClawForwardedSession) { _ in }
+                .environment(\.colorScheme, .light))
+            window.isHidden = false
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+            for _ in 0..<50 where !hasRead {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            #expect(hasRead)
+            try await Task.sleep(for: .milliseconds(500))
+            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            let linked = try self.count(ink, in: self.pixels(#require(image.cgImage)))
+            #expect(isMissing ? linked == 0 : linked > 60)
         }
     }
 
     private func pixels(_ content: some View) throws -> [UInt8] {
         let renderer = ImageRenderer(content: content)
         renderer.scale = 3
-        let image = try #require(renderer.cgImage)
+        return try self.pixels(#require(renderer.cgImage))
+    }
+
+    private func pixels(_ image: CGImage) throws -> [UInt8] {
         var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
         try CIContext().render(
             CIImage(cgImage: image),
