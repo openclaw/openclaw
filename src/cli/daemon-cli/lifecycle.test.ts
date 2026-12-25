@@ -868,6 +868,31 @@ describe("runDaemonRestart health checks", () => {
       });
     }
 
+    it("suggests a deep status check when the restarted Gateway is not confirmed", async () => {
+      const { formatCliCommand } = await import("../command-format.js");
+      const { defaultRuntime } = await import("../../runtime.js");
+      const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+      readActiveGatewayLockPort.mockResolvedValue(19_455);
+      readActiveGatewayLockIdentity.mockResolvedValue({
+        ...createGatewayLockIdentity(),
+        port: 19_455,
+      });
+      waitForGatewayHealthyListener.mockResolvedValue({
+        healthy: false,
+        portUsage: { port: 19_456, status: "busy", listeners: [{}], hints: [] },
+        probeError: "The process on port 19456 is not confirmed as the restarted Gateway",
+      });
+
+      await expectRestartError(runDaemonRestart({ json: true }));
+
+      expectPartialCall(writeJson, {
+        action: "restart",
+        ok: false,
+        error: expect.stringContaining("Gateway restart timed out"),
+        hints: ["diag: unhealthy port", formatCliCommand("openclaw gateway status --deep")],
+      });
+    });
+
     it("restarts through the exact running Gateway without candidate state access", async () => {
       const lockIdentity = { ...createGatewayLockIdentity(), port: 19_455 };
       readActiveGatewayLockPort.mockResolvedValue(19_455);
