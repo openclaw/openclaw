@@ -176,6 +176,16 @@ export function resolveQualificationCoverage(policy, inputs) {
     if (!child) {
       throw new Error("Qualification profile names an unknown child: " + key);
     }
+    if (
+      key === "releaseChecksIndependent" &&
+      profile === "beta" &&
+      [undefined, "", false, "false"].includes(inputs.run_release_soak)
+    ) {
+      const requiredJobs = child.requiredJobs.filter(
+        (name) => !name.startsWith("Run repo/live E2E validation / UI and plugin E2E / Repo E2E ("),
+      );
+      child.requiredJobs = names(requiredJobs, "beta qualification requiredJobs");
+    }
     return child;
   });
   return { ...inventory, children };

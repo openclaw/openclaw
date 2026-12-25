@@ -231,9 +231,18 @@ console.log(response);
       status: "completed",
       conclusion: "success",
     }));
-    const required = resolveQualificationCoverage(policy, inputs).children.find(
-      (child) => child.key === "releaseChecksIndependent",
-    )!.requiredJobs;
+    const requiredJobs = (release_profile: string, run_release_soak: string) =>
+      resolveQualificationCoverage(policy, {
+        ...inputs,
+        release_profile,
+        run_release_soak,
+      }).children.find((child) => child.key === "releaseChecksIndependent")!.requiredJobs;
+    const required = requiredJobs("stable", "false");
+    expect(requiredJobs("full", "false")).toEqual(required);
+    expect(requiredJobs("beta", "true")).toEqual(required);
+    const beta = requiredJobs("beta", "false");
+    expect(beta).toEqual([release.summary.name]);
+    validateQualificationJobs([passed[0]], beta);
     validateQualificationJobs(passed, required);
     for (const job of passed) {
       const others = passed.filter((entry) => entry !== job);
