@@ -72,6 +72,7 @@ import {
 } from "../cron-creator-authority-grant.js";
 import { restoreCronOperatorSource } from "../cron-operator-source.js";
 import { captureGatewayDeviceRevocation } from "../device-revocation.js";
+import { prepareGatewayRecipientProfile } from "../expected-profile.js";
 import { cronListShareKey } from "../methods/read-share-keys.js";
 import { setOpenClawIdOwnerAccountResolver } from "../openclaw-id/owner-account.js";
 import {
@@ -2163,6 +2164,7 @@ it("offers account recovery only when the current sign-in can authorize future r
 it("requires target access to offer account recovery and paused execution authorization", async () => {
   await withSharedOwner(async ({ cron, rpc, source, context, stateDir }) => {
     const cfg = rolePolicyConfig();
+    cfg.agents = { list: [{ id: "main", default: true }, { id: "other" }] };
     const email = "target-access-owner@example.test";
     const scopes: GatewayOperatorRoleDefinition["scopes"] = ["operator.read", "operator.write"];
     expectDefined(cfg.gateway, "Gateway config").auth = {
@@ -2182,6 +2184,7 @@ it("requires target access to offer account recovery and paused execution author
       trustedProxyUser: email,
       scopes,
     });
+    prepareGatewayRecipientProfile(client);
     client.internal = {
       ...client.internal,
       authenticatedControlUi: true,
@@ -2189,6 +2192,10 @@ it("requires target access to offer account recovery and paused execution author
     };
     client.connect = { ...client.connect, caps: [GATEWAY_CLIENT_CAPS.CRON_ACCOUNT_ELIGIBILITY] };
     const own = await cron.add(jobInput, ownedBy(profileId, source));
+    const retarget = await cron.add(
+      { ...jobInput, name: "Retargeted account recovery" },
+      ownedBy(profileId, source),
+    );
     const pending = await cron.add(
       { ...jobInput, name: "Pending target access" },
       ownedBy("gateway-owner", source),
@@ -2229,6 +2236,18 @@ it("requires target access to offer account recovery and paused execution author
       }),
     ).rejects.toThrow(/agent|role/i);
     await expectEligibility(false);
+    await expect(
+      rpc(client, {
+        id: retarget.id,
+        expectedConfigRevision: resolveCronJobConfigRevision(retarget),
+        executionAccount: "self",
+        patch: { agentId: "other" },
+      }),
+    ).resolves.toMatchObject({ agentId: "other" });
+    expect(cron.getJob(retarget.id)?.operatorSource?.source).toMatchObject({
+      agentId: "other",
+      snapshot: { profileId },
+    });
     context.getRuntimeConfig = () => cfg;
     setRuntimeConfigSnapshot(cfg);
     await expectEligibility(true);
