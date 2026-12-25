@@ -906,7 +906,8 @@ describe("session event target custody", () => {
       false,
     );
     await check(channel, { deliver: false }, 2, false);
-    await check(channel, { execResultStored: true }, 1, true);
+    await check(channel, { execResultStored: true }, 1, false);
+    await check(channel, {}, 1, true);
 
     await replaceSessionEntry(eventScope, { sessionId: "internal-chat", updatedAt: 1 });
     const internal = await captureTarget("main", sessionKey, { env });
