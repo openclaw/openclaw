@@ -206,7 +206,7 @@ const migration = Boolean(target && ['update','stop','rename','pause','unpause',
 const began = Date.now();
 const result = spawnSync('/usr/bin/docker', args, {stdio:'inherit'});
 const finished = Date.now();
-if (fs.existsSync('/proof/measure')) fs.appendFileSync('/proof/commands.jsonl', JSON.stringify({operation,startedAtMs:began,finishedAtMs:finished,ms:finished-began,code:result.status,migration})+'\\n');
+if (fs.existsSync('/proof/measure')) fs.appendFileSync('/proof/commands.jsonl', JSON.stringify({operation,trace:process.env.OPENCLAW_WORKSPACE_UPGRADE_TRACE,startedAtMs:began,finishedAtMs:finished,ms:finished-began,code:result.status,migration})+'\\n');
 let hook;
 try { hook = JSON.parse(fs.readFileSync('/proof/interrupt.json','utf8')); } catch {}
 if (result.status === 0 && hook && operation === hook.operation && args.includes(hook.id)) {
@@ -353,7 +353,7 @@ async function admit(agent) {
   assert.equal((await rpc("projects.moveSessionOptions", { sessionKey: key })).available, true);
   return pick(list(), agent);
 }
-function launchGateway(label) {
+function launchGateway(label, trace) {
   preparationNoticeSeen = false;
   const began = performance.now();
   const child = spawn(
@@ -362,6 +362,7 @@ function launchGateway(label) {
       "exec",
       "--workdir",
       "/app",
+      ...(trace ? ["--env", `OPENCLAW_WORKSPACE_UPGRADE_TRACE=${trace}`] : []),
       gatewayContainer,
       "sh",
       "-c",
@@ -412,13 +413,17 @@ function launchGateway(label) {
   void ready.catch(() => {});
   return ready;
 }
-async function stopGateway(signal = "SIGTERM") {
+async function stopGateway(signal = "SIGTERM", requireCleanExit = false) {
   if (filesPeer) {
     await filesCall("disconnect");
   }
   const child = gateway;
   gateway = undefined;
   if (!child || child.exitCode !== null || child.signalCode !== null) {
+    assert(
+      !requireCleanExit,
+      `Gateway exited before shutdown: ${child?.exitCode}/${child?.signalCode}`,
+    );
     return;
   }
   const closed = once(child, "exit");
@@ -430,12 +435,15 @@ async function stopGateway(signal = "SIGTERM") {
   ]);
   let timer;
   try {
-    await Promise.race([
+    const [code, exitSignal] = await Promise.race([
       closed,
       new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error("Gateway shutdown deadline")), 45_000);
       }),
     ]);
+    if (requireCleanExit) {
+      assert.equal(code, 0, `Gateway shutdown failed: ${code}/${exitSignal}`);
+    }
   } finally {
     clearTimeout(timer);
   }
@@ -536,7 +544,7 @@ function commandRecords() {
     .filter(Boolean)
     .map((line) => JSON.parse(line));
 }
-function commandCounts(records = commandRecords()) {
+function commandCounts(records) {
   const counts = {};
   for (const { operation } of records) {
     counts[operation] = (counts[operation] ?? 0) + 1;
@@ -761,7 +769,7 @@ async function fixture(arm, sampleIndex) {
     );
   }
   assertPrivateRuntimes(privateRuntimes, "published fixture", refreshedAtMs);
-  await stopGateway();
+  await stopGateway("SIGTERM", true);
   const [npmMajor, npmMinor] = dexec(["npm", "--version"]).trim().split(".").map(Number);
   assert(Number.isSafeInteger(npmMajor) && Number.isSafeInteger(npmMinor), "Invalid npm version");
   dexec([
@@ -839,6 +847,8 @@ async function runSample(arm, sampleIndex, interrupt = false) {
   const beforeLoad = os.loadavg();
   const fixtureState = await fixture(arm, sampleIndex);
   const { old, privateRuntimes, privatePath, source, sourceIdentity } = fixtureState;
+  const trace = randomUUID();
+  const servingRecords = () => commandRecords().filter((command) => command.trace === trace);
   await fs.writeFile(path.join(proof, "measure"), "measure");
   await fs.writeFile(
     path.join(proof, "migration-target.json"),
@@ -849,7 +859,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
       path.join(proof, "interrupt.json"),
       JSON.stringify({ operation: "stop", id: old.Id }),
     );
-    void launchGateway("interrupted candidate");
+    void launchGateway("interrupted candidate", trace);
     await until(() => existsSync(path.join(proof, "interrupted")), "real old-container stop");
     assert.equal(inspect(old.Id).State.Running, false);
     await stopGateway("SIGKILL");
@@ -864,7 +874,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
   let firstFilesStartedAtMs;
   let firstFilesFinishedAtMs;
   try {
-    readyMs = await launchGateway(`${arm} candidate`);
+    readyMs = await launchGateway(`${arm} candidate`, trace);
     readyAtMs = Date.now();
     await filesCall("connect");
     const firstFiles = await measuredFiles(expectedFilesRoot);
@@ -879,7 +889,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
   if (arm === "after" && values["assert-preparation-status"]) {
     assert(preparationNoticeSeen, "The Gateway did not announce workspace preparation");
   }
-  const migrationCommands = commandRecords().filter(
+  const migrationCommands = servingRecords().filter(
     (command) => command.migration && command.code === 0,
   );
   await fs.appendFile(
@@ -988,14 +998,14 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     };
   };
   const fileIdentity = await assertWorkspace("cutover");
-  const coldRecords = commandRecords();
+  const coldRecords = servingRecords();
   const coldCommands = commandCounts(coldRecords);
   assert.equal(coldCommands.export ?? 0, 0, "Automatic cutover exported a whole container");
   const warmHealthMs = [];
   for (let index = 0; index < 10; index++) {
     warmHealthMs.push(await health());
   }
-  const preparedCommandStart = commandRecords().length;
+  const preparedCommandStart = servingRecords().length;
   const preparedSampler = await startHealthSampler(0);
   const preparedFilesMs = [];
   const preparedFilesIntervals = [];
@@ -1021,10 +1031,10 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     preparedHealthRecords.every((request) => request.status === 200),
     "Prepared Files access interrupted unrelated health requests",
   );
-  const preparedRecords = commandRecords().slice(preparedCommandStart);
+  const preparedRecords = servingRecords().slice(preparedCommandStart);
   const preparedCommands = commandCounts(preparedRecords);
-  await stopGateway();
-  const restartMs = await launchGateway(`${arm} restart`);
+  await stopGateway("SIGTERM", true);
+  const restartMs = await launchGateway(`${arm} restart`, trace);
   await filesCall("connect");
   const restartFilesMs = (await measuredFiles(expectedFilesRoot)).ms;
   await assertWorkspace("restart");
@@ -1043,9 +1053,11 @@ async function runSample(arm, sampleIndex, interrupt = false) {
       "Read-only status disclosed admin-only workspace preparation",
     );
   }
-  const allRecords = commandRecords();
+  await stopGateway("SIGTERM", true);
+  const observed = commandRecords();
+  const allRecords = observed.filter((command) => command.trace === trace);
   const allCommands = commandCounts(allRecords);
-  assert.equal(allCommands.export ?? 0, 0, "Restart exported a whole container");
+  assert.equal(commandCounts(observed).export ?? 0, 0, "Restart exported a whole container");
   const row = {
     arm,
     index: sampleIndex,
@@ -1063,6 +1075,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     coldCommands,
     preparedCommands,
     allCommands,
+    verificationCommands: commandCounts(observed.filter((command) => command.trace !== trace)),
     retirement: allRecords
       .filter(
         (command) => command.migration && ["update", "stop", "rename"].includes(command.operation),

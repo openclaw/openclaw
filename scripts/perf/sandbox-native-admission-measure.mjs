@@ -383,7 +383,7 @@ async function start(arm, label) {
     gateway.pid,
     "Measured Gateway must own the foreground process",
   );
-  return readyMs;
+  return { readyMs, startedAt: began };
 }
 async function stop(child = gateway, requireCleanExit = false) {
   if (!child) {
@@ -930,13 +930,14 @@ for line in sys.stdin:
       }
       await fs.writeFile(path.join(proof, "commands.jsonl"), "");
       await fs.writeFile(path.join(proof, "measure"), "");
-      const readyMs = await start(arm, `${arm}-${sample}`);
+      const { readyMs, startedAt } = await start(arm, `${arm}-${sample}`);
       const readyResources = await gatewayResources();
       const startupEngineWait = performance.now();
       if (!contention && backend === "docker") {
         await until(() => dockerOrphanChecks(commands()) >= 2, "Docker startup orphan checks");
       }
       const startupEngineWaitMs = performance.now() - startupEngineWait;
+      const measurementReadyMs = performance.now() - startedAt;
       const first = await measured("first", key(0), runtimeFor(key(0)));
       const warm = [];
       for (let n = 0; n < repetitions; n++) {
@@ -976,6 +977,7 @@ for line in sys.stdin:
           idleChatOverlaps: getSandboxIdleChatOverlaps(allCommands, idleSettled, [first, ...warm]),
         }),
         readyMs,
+        measurementReadyMs,
         readyResources,
         startupEngineWaitMs,
         first: withSandboxChatEngineActivity(first, allCommands),
@@ -1163,6 +1165,7 @@ for line in sys.stdin:
     const a = samples.filter((x) => x.arm === arm);
     summary[arm] = {
       readyMs: stats(a.map((x) => x.readyMs)),
+      measurementReadyMs: stats(a.map((x) => x.measurementReadyMs)),
       firstMs: stats(a.map((x) => x.first.ms)),
       warmMs: stats(a.flatMap((x) => x.warm.map((y) => y.ms))),
       readyProcessCpuMs: stats(a.map((x) => x.readyResources.processCpuMs)),

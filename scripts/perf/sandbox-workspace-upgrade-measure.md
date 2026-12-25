@@ -38,7 +38,8 @@ sample. It compares health latency during first and warm chats
 separately. Health timings include the complete response body. The ordinary
 chat pairs start and finish with no eligible idle work. Docker also finishes
 the two startup inventories for persistent commands before the first ordinary
-chat. The workload records that wait and includes all Gateway engine operations
+chat. The acceptance summary compares elapsed time from launch through completion
+of this wait, as well as readiness and chat timings. It includes all Gateway engine operations
 through shutdown in the whole-sample totals. The acceptance summary uses the
 requested number of ordinary pairs, five by default.
 Per-chat engine counts include operations with a positive measured overlap with the chat. Engine
@@ -90,7 +91,8 @@ Before the first run, put this acceptance rule in the PR:
   these short requests the worker sends the next health probe immediately after
   the previous one finishes. The worker keeps sampling while the harness runs synchronous
   Docker inspection commands. Record engine work during prepared Files access
-  separately from the initial cutover.
+  separately from the initial cutover. Engine totals cover the serving Gateway
+  through shutdown. The report records verification CLI calls separately.
 - Kill the candidate Gateway after Docker has stopped the exact old shared
   container but before the command returns to OpenClaw. Restart against the
   same data and require the complete product flow to succeed. This covers one
