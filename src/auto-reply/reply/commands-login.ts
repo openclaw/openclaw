@@ -192,9 +192,7 @@ async function switchLoginSessionProfile(params: {
       return "updated";
     }
     return "unchanged";
-  } catch {
-    // Credential persistence already succeeded, so report partial success.
-  }
+  } catch {}
   return "failed";
 }
 

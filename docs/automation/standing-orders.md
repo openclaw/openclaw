@@ -7,19 +7,15 @@ read_when:
 title: "Standing orders"
 ---
 
-Standing orders grant your agent **permanent operating authority** for defined programs. Instead of prompting the agent for each task, you define programs with clear scope, triggers, and escalation rules, and the agent executes autonomously within those boundaries: "You own the weekly report. Compile it every Friday, send it, and only escalate if something looks wrong."
+Standing orders grant your agent **permanent operating authority** for defined programs. Instead of prompting the agent for each task, you define programs with clear scope, triggers, and escalation rules: "You own the weekly report. Compile it every Friday, send it, and only escalate if something looks wrong."
 
-## Why standing orders
-
-**Without standing orders:** you prompt the agent for every task, routine work gets forgotten or delayed, and you become the bottleneck.
-
-**With standing orders:** the agent executes autonomously within defined boundaries, routine work happens on schedule, and you only get involved for exceptions and approvals.
+<a id="why-standing-orders" />
 
 ## How they work
 
-Standing orders are defined in your [agent workspace](/concepts/agent-workspace) files. The recommended approach is to include them directly in `AGENTS.md` (which is auto-injected every session) so the agent always has them in context. For larger configurations, you can also place them in a dedicated file like `standing-orders.md` and reference it from `AGENTS.md`.
+Put standing orders in `AGENTS.md` in your [agent workspace](/concepts/agent-workspace), which is loaded into every session. For larger configurations, use a separate file such as `standing-orders.md` and reference it from `AGENTS.md`. OpenClaw does not load that file on its own, so tell the agent when to read it.
 
-For an ephemeral CI or scripting entry point, use [`openclaw agent exec`](/cli/agent#agent-exec). It skips creation of workspace bootstrap files, but existing files such as `AGENTS.md` are still injected by default, including any standing orders they contain. To omit automatic workspace-context injection in the embedded runtime, set [`agents.defaults.contextInjection: "never"`](/gateway/config-agents/workspace-and-bootstrap#agents.defaults.contextinjection), unless overridden per agent.
+[`openclaw agent exec`](/cli/agent#agent-exec) also loads existing standing orders. To leave them out, set [`agents.defaults.contextInjection: "never"`](/gateway/config-agents/workspace-and-bootstrap#agents.defaults.contextinjection).
 
 Each program specifies:
 
@@ -27,12 +23,6 @@ Each program specifies:
 2. **Triggers** - when to execute (schedule, event, or condition)
 3. **Approval gates** - what requires human sign-off before acting
 4. **Escalation rules** - when to stop and ask for help
-
-The agent loads these instructions every session via the workspace bootstrap files (see [Agent Workspace](/concepts/agent-workspace) for the full list of auto-injected files) and executes against them, combined with [automations](/automation/cron-jobs) for time-based enforcement.
-
-<Tip>
-Put standing orders in `AGENTS.md` to guarantee they're loaded every session. The workspace bootstrap automatically injects `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, `BOOTSTRAP.md`, and `MEMORY.md` - but not arbitrary files in subdirectories.
-</Tip>
 
 ## Anatomy of a standing order
 
@@ -71,19 +61,20 @@ Automation (8 AM daily): "Execute inbox triage per standing orders"
 Agent: Reads standing orders → executes steps → reports results
 ```
 
-The automation job prompt should reference the standing order rather than duplicating it (`openclaw automations`; `openclaw cron` remains an alias):
+The automation prompt should reference the standing order rather than duplicating it:
 
 ```bash
 openclaw automations add \
   --name daily-inbox-triage \
   --cron "0 8 * * 1-5" \
   --tz America/New_York \
-  --timeout-seconds 300 \
   --announce \
   --channel imessage \
   --to "+1XXXXXXXXXX" \
   --message "Execute daily inbox triage per standing orders. Check mail for new alerts. Parse, categorize, and persist each item. Report summary to owner. Escalate unknowns."
 ```
+
+This example leaves `--timeout-seconds` unset, so the isolated agent-turn job uses the scheduler's default 60-minute watchdog. If you set an explicit limit, size it for the whole workflow: setup, execution, and delivery all count toward the budget. See [Automation runtime budgets](/automation/cron-jobs/how-it-works#how-automations-work).
 
 ## Examples
 
@@ -143,7 +134,7 @@ openclaw automations add \
 
 **Authority:** Check system health, restart services, send alerts
 **Approval gate:** Restart services automatically. Escalate if restart fails twice.
-**Trigger:** Every heartbeat cycle
+**Trigger:** Every 30 minutes (enforced via automation job)
 
 ### Checks
 
@@ -164,7 +155,7 @@ openclaw automations add \
 
 ## Execute-verify-report pattern
 
-Standing orders work best when combined with strict execution discipline. Every task in a standing order should follow this loop:
+Every task in a standing order should follow this loop:
 
 1. **Execute** - Do the actual work (don't just acknowledge the instruction)
 2. **Verify** - Confirm the result is correct (file exists, message delivered, data parsed)
@@ -180,8 +171,6 @@ Standing orders work best when combined with strict execution discipline. Every 
 - If still fails: report failure with diagnosis. Never silently fail.
 - Never retry indefinitely - 3 attempts max, then escalate.
 ```
-
-This pattern prevents the most common agent failure mode: acknowledging a task without completing it.
 
 ## Multi-program architecture
 
@@ -214,22 +203,12 @@ Each program should have:
 
 ## Best practices
 
-### Do
-
 - Start with narrow authority and expand as trust builds
-- Define explicit approval gates for high-risk actions
-- Include "What NOT to do" sections - boundaries matter as much as permissions
-- Combine with automations for reliable time-based execution
-- Review agent logs weekly to verify standing orders are being followed
-- Update standing orders as your needs evolve - they're living documents
-
-### Avoid
-
-- Grant broad authority on day one ("do whatever you think is best")
-- Skip escalation rules - every program needs a "when to stop and ask" clause
-- Assume the agent will remember verbal instructions - put everything in the file
-- Mix concerns in a single program - separate programs for separate domains
-- Forget to enforce with automations - standing orders without triggers become suggestions
+- Define approval gates for high-risk actions, and escalation rules for every program
+- Include "What NOT to do" sections
+- Put everything in the file; do not rely on verbal instructions
+- Use an automation as the trigger for time-based work
+- Review agent logs weekly to check that standing orders are followed
 
 ## Related
 

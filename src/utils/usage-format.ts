@@ -1,4 +1,3 @@
-/** Pure token-cost arithmetic and formatting for usage summaries. */
 import {
   calculateUsageCost,
   normalizeResolvedPricing,
@@ -9,7 +8,6 @@ import type { UsageCacheStatus } from "../infra/session-cost-usage.types.js";
 
 export type { ModelCostConfig } from "@openclaw/llm-core";
 
-/** Formats a USD amount for usage summaries, keeping tiny costs visible. */
 export function formatUsd(value?: number): string | undefined {
   if (value === undefined || !Number.isFinite(value)) {
     return undefined;
@@ -20,20 +18,51 @@ export function formatUsd(value?: number): string | undefined {
   return `$${value.toFixed(4)}`;
 }
 
-/** Prefix aggregate totals with their recorded cache-readiness notice. */
+/** Rounds down, so a known subtotal shown after `≥` never exceeds what was spent. */
+export function formatUsdLowerBound(value: number): string | undefined {
+  return formatUsd(floorUsd(value, value >= 0.01 ? 2 : 4));
+}
+
+export function floorUsd(value: number, digits: number): number {
+  const scale = 10 ** digits;
+  // The tolerance keeps float noise from dropping an exact amount by one step.
+  return Math.floor(value * scale + 1e-6) / scale;
+}
+
+/** Missing prices make a positive subtotal a lower bound, never a measured zero. */
+export function formatUsageCostTotal(
+  totals: { totalCost: number; missingCostEntries: number } | null | undefined,
+): string | undefined {
+  if (!totals) {
+    return undefined;
+  }
+  if (totals.missingCostEntries > 0) {
+    const amount = formatUsdLowerBound(totals.totalCost);
+    return totals.totalCost > 0 && amount ? `≥ ${amount} (partial)` : "Unpriced";
+  }
+  return formatUsd(totals.totalCost);
+}
+
 export function formatCostUsageCachePrefix(cacheStatus?: UsageCacheStatus): string {
   return cacheStatus && cacheStatus.status !== "fresh"
     ? `Usage totals may be incomplete (${cacheStatus.status}). Run this command again later.\n`
     : "";
 }
 
-/** Estimates one call's USD cost; tier selection includes cached prompt tokens. */
-export function estimateUsageCost(params: {
+type UsageCostParams = {
   usage?: NormalizedUsage | null;
   cost?: ModelCostConfig;
-  /** Captured physical-route rates: missing billable counters or prices remain unknown. */
   declaredCost?: Partial<Pick<ModelCostConfig, "input" | "output" | "cacheRead" | "cacheWrite">>;
-}): number | undefined {
+};
+
+/** The whole cost, or undefined when some of the usage has no known price. */
+export function estimateUsageCost(params: UsageCostParams): number | undefined {
+  return completeCost(calculateKnownUsageCost(params));
+}
+
+function calculateKnownUsageCost(
+  params: UsageCostParams,
+): ReturnType<typeof calculateUsageCost> | undefined {
   const usage = params.usage;
   let cost = params.cost;
   if (params.declaredCost) {
@@ -54,31 +83,60 @@ export function estimateUsageCost(params: {
     }
     cost = normalizeResolvedPricing(params.declaredCost);
   }
-  if (!usage || !cost || usage.usageReport?.state === "unavailable") {
+  if (
+    !usage ||
+    !cost ||
+    usage.usageReport?.state === "unavailable" ||
+    usage.costStatus === "unavailable"
+  ) {
     return undefined;
   }
-  const total = calculateUsageCost(usage, cost).total;
-  return Number.isFinite(total) ? total : undefined;
+  const estimated = calculateUsageCost(usage, cost);
+  return Number.isFinite(estimated.total) ? estimated : undefined;
 }
 
-/** Preserve summed per-call costs; aggregate tokens cannot reconstruct request tiers. */
 export function estimateAggregateUsageCost(params: {
   usage?: NormalizedUsage | null;
   cost?: ModelCostConfig;
 }): number | undefined {
   return resolveAggregateUsageCost(params.usage, (usage) =>
-    estimateUnpricedAggregateUsageCost(usage, params.cost),
+    completeCost(calculateAggregateUsageCost(usage, params.cost)),
   );
 }
 
-/** Recorded totals and final unknowns settle before optional rate preparation. */
 export async function estimateAggregateUsageCostAsync(params: {
   usage?: NormalizedUsage | null;
   prepareCost: () => Promise<ModelCostConfig | undefined>;
 }): Promise<number | undefined> {
   return resolveAggregateUsageCost(params.usage, async (usage) =>
-    estimateUnpricedAggregateUsageCost(usage, await params.prepareCost()),
+    completeCost(calculateAggregateUsageCost(usage, await params.prepareCost())),
   );
+}
+
+/** Adds a cost to usage and records whether that cost is complete, partial or unavailable. */
+export async function priceAggregateUsage(params: {
+  usage: NormalizedUsage | undefined;
+  prepareCost: () => Promise<ModelCostConfig | undefined>;
+}): Promise<NormalizedUsage> {
+  const { usage } = params;
+  let costStatus = usage?.costStatus;
+  const total =
+    costStatus === "partial" && usage?.usageReport?.state !== "unavailable"
+      ? usage?.cost?.total
+      : await resolveAggregateUsageCost(usage, async (unpriced) => {
+          const estimated = calculateAggregateUsageCost(unpriced, await params.prepareCost());
+          costStatus = estimated?.status;
+          return costStatus === "unavailable" ? undefined : estimated?.total;
+        });
+  return {
+    ...usage,
+    cost: total === undefined ? undefined : { ...usage?.cost, total },
+    costStatus: total === undefined ? "unavailable" : (costStatus ?? "complete"),
+  };
+}
+
+function completeCost(cost: ReturnType<typeof calculateKnownUsageCost>): number | undefined {
+  return cost?.status ? undefined : cost?.total;
 }
 
 function resolveAggregateUsageCost<T>(
@@ -99,26 +157,21 @@ function resolveAggregateUsageCost<T>(
     [usage.input, usage.output, usage.cacheRead, usage.cacheWrite].some(
       (value) => value !== undefined,
     );
-  // Legacy run summaries can report billing without any token buckets.
   if (!hasBillableBuckets) {
     return usage?.cost?.total;
   }
   return estimate(usage);
 }
 
-/**
- * An all-zero transport cost is a placeholder; the resolved price owns it, authored zero included.
- * A sum below the second tier keeps every call in the first tier, so only that sum is exact.
- */
-function estimateUnpricedAggregateUsageCost(
+function calculateAggregateUsageCost(
   usage: NormalizedUsage,
   cost: ModelCostConfig | undefined,
-): number | undefined {
+): ReturnType<typeof calculateKnownUsageCost> {
   const secondTierStart = cost?.tieredPricing
     ?.map((tier) => tier.range[0])
     .toSorted((a, b) => a - b)[1];
   const promptTokens = (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
   return secondTierStart !== undefined && promptTokens >= secondTierStart
     ? undefined
-    : estimateUsageCost({ usage, cost });
+    : calculateKnownUsageCost({ usage, cost });
 }

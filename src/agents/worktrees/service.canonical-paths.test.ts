@@ -4,11 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import {
   resetConfigRuntimeState,
   setRuntimeConfigSnapshot,
@@ -18,6 +14,7 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
 import * as allocation from "./allocation.js";
 import { read } from "./eviction.test-support.js";
 import * as dependencies from "./gc-dependencies.js";
@@ -31,7 +28,7 @@ import { getRegistryWorktree } from "./registry.test-support.js";
 import { resolveRepositoryPaths } from "./repository-paths.js";
 import { IDLE_GC_MS } from "./retention.js";
 import { ManagedWorktreeService, SNAPSHOT_RETENTION_MS } from "./service.js";
-import { useManagedWorktreeTestRepository } from "./service.test-support.js";
+import { removeForExpiry, useManagedWorktreeTestRepository } from "./service.test-support.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -164,7 +161,7 @@ describe("ManagedWorktreeService canonical paths", () => {
       .db.prepare("UPDATE worktrees SET repo_root = ?, repo_fingerprint = ? WHERE id = ?")
       .run(staleIdentity.repoRoot, staleIdentity.fingerprint, created.id);
 
-    const queued = createDeferred();
+    const queued = createTestCheckpoint();
     const release = createDeferred();
     const mutate = allocation.withWorktreeMutationLease;
     const admission = vi
@@ -176,14 +173,7 @@ describe("ManagedWorktreeService canonical paths", () => {
       });
     const restoring = service.restore({ id: created.id });
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          queued.promise,
-          restoring,
-          "restore never reached checkout custody",
-        ),
-        signal,
-      );
+      await queued.waitBefore(restoring, "restore never reached checkout custody", signal);
       const removed = await service.remove({
         id: created.id,
         reason: "repository-rebind",
@@ -204,7 +194,6 @@ describe("ManagedWorktreeService canonical paths", () => {
       expect(await git(canonicalLiveRepo, "branch", "--list", created.branch)).toBe("");
       expect(await git(repo, "rev-parse", snapshotRef)).toBe(staleHead);
       expect(await git(repo, "rev-parse", created.branch)).toBe(staleHead);
-      // The repaired record no longer depends on the stale repository's continued availability.
       await fs.rename(repo, path.join(root, "stale-repository"));
     } finally {
       admission.mockRestore();
@@ -448,7 +437,7 @@ describe("ManagedWorktreeService canonical paths", () => {
         ownerKind: "session" as const,
         ownerId: "agent:main:session-1",
       };
-      const publishing = createDeferred();
+      const publishing = createTestCheckpoint();
       const release = createDeferred();
       const insert = registry.insertRegistryWorktree;
       const publication = vi
@@ -463,14 +452,7 @@ describe("ManagedWorktreeService canonical paths", () => {
       const first = service.create({ ...owner, suggestedName: "first-session-title" });
       const creations = [first];
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            publishing.promise,
-            first,
-            "creation never reached publication",
-          ),
-          signal,
-        );
+        await publishing.waitBefore(first, "creation never reached publication", signal);
         lookup.mockImplementationOnce(async (...args) => {
           const record = await readOwner(...args);
           release.resolve();
@@ -601,7 +583,7 @@ describe("ManagedWorktreeService canonical paths", () => {
 
     it("preserves unreadable checkout metadata without blocking later cleanup", async () => {
       const expired = await create("expired-snapshot");
-      await service.remove({ id: expired.id, reason: "retention" });
+      await removeForExpiry(service, expired);
       await updateRegistryWorktree(env, expired.id, {
         removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
       });

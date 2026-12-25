@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished as onTestCleanup, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { captureRuntimeConfigAsyncReader, setRuntimeConfigSnapshot } from "../config/config.js";
@@ -24,11 +24,13 @@ import { applyAllowAlwaysDecision } from "../infra/exec-approvals-allow-always.j
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import { readExecApprovalsSnapshot } from "../infra/exec-approvals.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
-import type { ExecAutoReviewer, ExecAutoReviewTranscript } from "../infra/exec-auto-review.js";
+import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
+import * as execHost from "../infra/exec-host.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { buildSystemRunApprovalBinding } from "../infra/system-run-approval-binding.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
+import * as nodeCommand from "../node-host/invoke-run-command.js";
 import { handleInvoke } from "../node-host/invoke.js";
 import {
   captureActivePluginRegistrySnapshot,
@@ -49,6 +51,14 @@ import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.t
 import { resolvePreparedExecEnvironment } from "./bash-tools.exec-request-preparation.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
+
+const nodeHost = vi.hoisted(() => ({ app: false }));
+vi.mock("../node-host/runtime-manifest.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../node-host/runtime-manifest.js")>()),
+  get preferMacAppExecHost() {
+    return nodeHost.app;
+  },
+}));
 
 const rpc = vi.hoisted(() => vi.fn());
 vi.mock("./tools/gateway.js", () => ({
@@ -72,8 +82,6 @@ beforeEach(async ({ onTestFinished }) => {
   onTestFinished(() => {
     rollbackStagedPluginRegistry(previousRegistry);
   });
-  // A real Gateway already loaded its ingress channel before executing a tool.
-  // Keep this node-policy fixture from cold-loading the whole A2A plugin graph.
   stageActivePluginRegistry(
     createTestRegistry([
       { pluginId: "a2a", source: "test", plugin: createChannelTestPluginBase({ id: "a2a" }) },
@@ -115,7 +123,7 @@ beforeEach(async ({ onTestFinished }) => {
             nodeId: "node-1",
             connected: true,
             platform: "darwin",
-            caps: ["system.run.execution-context.v1"],
+            caps: nodeHost.app ? ["system"] : ["system.run.execution-context.v1"],
             commands: ["system.run", "system.run.prepare"],
           },
         ],
@@ -349,6 +357,58 @@ it.each(["GH_TOKEN", "GITHUB_TOKEN"])(
   },
 );
 
+it("resolves SSH through the node catalog, scopes it to the agent and asks before connecting", async () => {
+  const list = () => ({
+    nodes: ["lab", "office"].map((name) => ({
+      nodeId: "ssh:" + name,
+      displayName: name,
+      connected: false,
+      commands: ["system.run"],
+    })),
+  });
+  const host = { host: "lab.example", user: "operator", port: 22 };
+  const tool = createExecTool({
+    mode: "auto",
+    config: {
+      gateway: { nodes: { ssh: { lab: host, office: host } } },
+      agents: { entries: { research: { tools: { exec: { allowMachines: ["lab"] } } } } },
+    },
+    sessionKey: "agent:research:main",
+    agentId: "research",
+  });
+  rpc
+    .mockResolvedValueOnce(list())
+    .mockResolvedValueOnce(list())
+    .mockResolvedValueOnce(list())
+    .mockResolvedValueOnce(list());
+  await expect(tool.execute("stale", { node: "ssh:la", command: request.command })).rejects.toThrow(
+    "unknown node",
+  );
+  await expect(tool.execute("unbound", { host: "node", command: request.command })).rejects.toThrow(
+    /explicit node.*ssh:lab\.$/,
+  );
+  await expect(
+    tool.execute("excluded", { node: "office", command: request.command }),
+  ).rejects.toThrow("unknown node");
+  resolveDecision({ decision: "deny" });
+  await expect(
+    tool.execute("remote", { node: "lab", command: request.command, yieldMs: 1000 }),
+  ).rejects.toThrow("exec denied: user-denied");
+  expect(rpc.mock.calls.map(([method]) => method)).toEqual([
+    "node.list",
+    "node.list",
+    "node.list",
+    "node.list",
+    "exec.approval.request",
+    "exec.approval.waitDecision",
+  ]);
+  expect(rpc.mock.calls[4]?.[2]).toMatchObject({
+    nodeId: "ssh:lab",
+    systemRunPlan: { commandText: request.command },
+    unavailableDecisions: ["allow-always"],
+  });
+});
+
 it("auto-reviews an absolute direct command through real node preparation and execution", async () => {
   resolveDecision({ decision: "deny" });
   savePolicy({ security: "allowlist", ask: "on-miss" });
@@ -379,6 +439,16 @@ it("auto-reviews an absolute direct command through real node preparation and ex
     approvalReviews: [{ id: "guardian:node-no-subscriber", label: "Guardian", status: "approved" }],
   });
   expect(invokeCount).toBe(1);
+});
+
+it("rejects an unbindable directory-changing node payload before approval or dispatch", async () => {
+  resolveDecision({ decision: "deny" });
+  savePolicy({ security: "allowlist", ask: "on-miss" });
+  await expect(executeWithApproval({ command: "cd /tmp && /bin/pwd" })).rejects.toThrow(
+    "cannot safely bind",
+  );
+  expect(calledRpc("exec.approval.request")).toBe(false);
+  expect(invokeCount).toBe(0);
 });
 
 it("lets a human make a reviewer-ineligible bare command durable", async () => {
@@ -613,10 +683,8 @@ it.each([
   }
 });
 
-it("collects live conversation context only when the node exec tool reaches review", async () => {
+it("records node review denial without invoking the prepared command", async () => {
   using audit = collectToolAuditEvents();
-  let currentTranscript: ExecAutoReviewTranscript | undefined;
-  const reviewTranscript = vi.fn(() => currentTranscript);
   const autoReviewer = vi.fn<ExecAutoReviewer>(async () => ({
     decision: "deny",
     risk: "low",
@@ -633,25 +701,12 @@ it("collects live conversation context only when the node exec tool reaches revi
     sessionId: "node-session",
     runId: "node-run",
     autoReviewer,
-    reviewTranscript,
   });
-  expect(reviewTranscript).not.toHaveBeenCalled();
-  afterPrepare = async () => {
-    expect(reviewTranscript).not.toHaveBeenCalled();
-    currentTranscript = {
-      entries: [{ kind: "user", origin: "operator", text: "Inspect the node configuration." }],
-      omittedEntries: 0,
-      truncated: false,
-    };
-  };
 
   const toolCallId = "😀".repeat(256);
   const result = await tool.execute(toolCallId, { command: request.command });
 
-  expect(reviewTranscript).toHaveBeenCalledTimes(1);
-  expect(autoReviewer).toHaveBeenCalledWith(
-    expect.objectContaining({ host: "node", transcript: currentTranscript }),
-  );
+  expect(autoReviewer).toHaveBeenCalledWith(expect.objectContaining({ host: "node" }));
   expect(result.details).toMatchObject({ status: "failed", approvalReviewOutcome: "denied" });
   expect(invokeCount).toBe(0);
   expect(audit.events).toHaveLength(1);
@@ -750,8 +805,27 @@ it.each([
   },
 );
 
+it("lets a companion finish approval without extending the five-second command", async () => {
+  nodeHost.app = true;
+  onTestCleanup(() => {
+    nodeHost.app = false;
+  });
+  using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
+    ok: true,
+    payload: { exitCode: 0, success: true, timedOut: false, stdout: "ok", stderr: "" },
+  });
+  const result = await execute({ timeoutSec: 5 });
+  expect(result.details).toMatchObject({ status: "completed", aggregated: "ok" });
+  expect(companion).toHaveBeenCalledTimes(1);
+  expect(companion.mock.calls[0]?.[0].request.timeoutMs).toBe(5_000);
+  const run = rpc.mock.calls.find(
+    ([method, , invoke]) => method === "node.invoke" && invoke.command === "system.run",
+  );
+  expect(run?.[2].timeoutMs).toBe(30_000);
+  expect(run?.[1].timeoutMs).toBe(35_000);
+});
+
 it("keeps ordinary node timeouts when background is requested", async () => {
-  // host=node ignores background and runs synchronously, so it is not a service.
   const tool = createExecTool({
     host: "node",
     node: "node-1",
@@ -774,6 +848,55 @@ it("keeps ordinary node timeouts when background is requested", async () => {
   );
   expect(run?.[2].params.timeoutMs).toBe(1_800_000);
   expect(run?.[2].timeoutMs).toBe(1_805_000);
+});
+
+it("refuses standalone assignments before node dispatch", async () => {
+  const run = (command: string) => execute({ command, security: "allowlist" });
+  for (const command of [
+    "HOME=other\ntrue",
+    "ZDOTDIR=profile\nzsh -c true",
+    "localValue=$HOME\ntrue",
+  ]) {
+    await expect(run(command)).rejects.toThrow("cannot safely bind this interpreter");
+  }
+  expect(calledRpc("exec.approval.request")).toBe(false);
+  expect(invokeCount).toBe(0);
+  expect((await run("true")).details.status).toBe("completed");
+  expect(invokeCount).toBe(1);
+});
+
+it.each([
+  "PATH=bin\nsh task.sh",
+  "PATH=bin\nHOME=profile\nsh task.sh",
+  "bash -c 'PATH=bin\nsh task.sh'",
+  "bash -c 'PATH=bin\n/usr/bin/env nice /bin/sh task.sh'",
+])(
+  "refuses uncertain executable lookup before requesting node approval for %j",
+  async (command) => {
+    resolveDecision({ decision: "deny" });
+    await expect(executeWithApproval({ command })).rejects.toThrow("absolute paths");
+    expect(calledRpc("exec.approval.request")).toBe(false);
+    expect(invokeCount).toBe(0);
+  },
+);
+
+it.each(["value=$(PATH=bin)\nsh task.sh", "value=$(PATH=bin)\nsh -c true"])(
+  "rejects an unbound shell after a substitution before asking for approval for %j",
+  async (command) => {
+    await expect(executeWithApproval({ command })).rejects.toThrow(
+      "cannot safely bind this interpreter",
+    );
+    expect(calledRpc("exec.approval.request")).toBe(false);
+    expect(invokeCount).toBe(0);
+  },
+);
+
+it("keeps lookup changes inside the substitution while requiring approval", async () => {
+  resolveDecision({ decision: "deny" });
+  const command = "value=$(PATH=bin) true";
+  await expect(executeWithApproval({ command })).rejects.toThrow("user-denied");
+  expect(calledRpc("exec.approval.request")).toBe(true);
+  expect(invokeCount).toBe(0);
 });
 
 it("denies caller allowlist/off misses before dispatch to a permissive node", async () => {
@@ -967,6 +1090,92 @@ it("uses prepared node policy without administrator access", async () => {
   expect(rpc.mock.calls.some(([method]) => method === "exec.approvals.node.get")).toBe(false);
   expect(rpc.mock.calls.some(([method]) => method === "exec.approval.request")).toBe(false);
 });
+
+it.each([
+  "allowed",
+  "denied",
+  "canonical",
+  "gateway-only",
+  "both-allowlists",
+  "gateway-tightened",
+  "canonical-tightened",
+] as const)(
+  "keeps remote absolute-path matching independent of Gateway aliases (%s)",
+  async (policy) => {
+    const gatewayRestricted = policy === "gateway-only" || policy === "both-allowlists";
+    const canonical = policy === "canonical" || policy === "canonical-tightened";
+    const allowed = policy === "allowed" || canonical;
+    const nodeState = await createOpenClawTestState({
+      label: "remote-path-node",
+      scenario: "minimal",
+      applyEnv: false,
+    });
+    onTestCleanup(() => nodeState.cleanup());
+    const command = canonical
+      ? `${path.dirname(printfRealPath)}/./${path.basename(printfRealPath)}`
+      : printfRealPath;
+    const realpath = fs.realpath;
+    let nodeFilesystem = false;
+    using launches = vi.spyOn(nodeCommand, "runCommand");
+    using _ = vi.spyOn(fs, "realpath").mockImplementation(async (target, options) => {
+      const resolved = await realpath(target, options);
+      return !canonical && !nodeFilesystem && target === command
+        ? "/synthetic-gateway/bin/printf"
+        : resolved;
+    });
+    const invoke = rpc.getMockImplementation();
+    if (!invoke) {
+      throw new Error("missing node transport fixture");
+    }
+    rpc.mockImplementation(async (method, options, params) => {
+      if (method !== "node.invoke" && method !== "exec.approvals.node.get") {
+        return invoke(method, options, params);
+      }
+      nodeFilesystem = true;
+      try {
+        return await withEnvAsync(nodeState.envVars, () => invoke(method, options, params));
+      } finally {
+        nodeFilesystem = false;
+      }
+    });
+    resolveDecision({ decision: "deny" });
+    withEnv(nodeState.envVars, () =>
+      saveRules(policy !== "denied" ? [{ pattern: printfRealPath }] : [], {
+        security: policy === "gateway-only" ? "full" : "allowlist",
+        ask: canonical || gatewayRestricted ? "off" : "on-miss",
+      }),
+    );
+    if (policy === "gateway-tightened" || policy === "canonical-tightened") {
+      afterPrepare = async () => {
+        withEnv(state.envVars, () => savePolicy({ security: "allowlist", ask: "off" }));
+      };
+    }
+    const tool = createExecTool({
+      host: "node",
+      node: "node-1",
+      nodeCwd: request.workdir,
+      agentId: request.agentId,
+      sessionKey: request.sessionKey,
+      security: gatewayRestricted ? "allowlist" : "full",
+      ask: "off",
+      safeBins: [],
+    });
+    const execution = tool.execute("remote-path-proof", {
+      command: `${quoteCliArg(command)} remote-path-proof`,
+    });
+    if (allowed) {
+      expect((await execution).details).toMatchObject({
+        status: "completed",
+        aggregated: "remote-path-proof",
+      });
+    } else {
+      await expect(execution).rejects.toThrow(/exec denied/);
+    }
+    expect(calledRpc("exec.approval.request")).toBe(policy === "denied");
+    expect(invokeCount).toBe(allowed ? 1 : 0);
+    expect(launches).toHaveBeenCalledTimes(allowed ? 1 : 0);
+  },
+);
 
 it.each(["empty", "always", "deny"] as const)(
   "keeps prepared %s policy restrictive without fetching raw settings",

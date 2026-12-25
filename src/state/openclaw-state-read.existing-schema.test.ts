@@ -3,13 +3,16 @@ import { copyFileSync, renameSync } from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { buildAcpDatabaseSessionKey } from "../acp/runtime/session-meta-keys.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
+import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import * as reads from "./openclaw-state-db-readonly.js";
 import { withExistingOpenClawStateSchema } from "./openclaw-state-db-schema-policy.js";
 import * as state from "./openclaw-state-db.js";
+import { readSessionRowsSharedFacts } from "./openclaw-state-read-session-rows.worker.js";
 import { createSessionRepositoryWorkspaceInDatabase } from "./session-repository-workspaces.kernel.js";
 
 const tempDirs = useStateDatabaseTempDirs();
@@ -63,6 +66,49 @@ async function withoutHostSql<T>(run: () => Promise<T>) {
   cleanup.defer(() => sql.expectIdle());
   return await run();
 }
+
+it("reads requested worktrees once and preserves sparse session row order and duplicates", () => {
+  const env = { OPENCLAW_STATE_DIR: tempDirs.make("row-shared-worktrees-") };
+  const { db } = state.openOpenClawStateDatabase({ env });
+  const insert = db.prepare(`INSERT INTO worktrees
+    (id, repo_fingerprint, repo_root, path, branch, base_ref, owner_kind, owner_id,
+     created_at, last_active_at, removed_at)
+    VALUES (?, 'repo', '/repo', ?, 'branch', 'main', 'session', 'owner', 1, 2, ?)`);
+  insert.run("live\uFFFD", "/repo/live", null);
+  insert.run("removed", "/repo/removed", 3);
+  insert.run("unrelated", "/repo/other", null);
+
+  const tracker = trackSqliteStatementExecutions(
+    requireNativeSqliteDatabase(db),
+    ["worktrees"],
+    (sql) => (/\bfrom "worktrees"/iu.test(sql) ? "worktrees" : null),
+  );
+  try {
+    const { rows } = readSessionRowsSharedFacts(db, {
+      type: "sessionRows.sharedFacts",
+      entries: [
+        { worktreeId: "removed" },
+        {},
+        { worktreeId: "missing" },
+        { worktreeId: "live\uD800" },
+        { worktreeId: "removed" },
+      ],
+    });
+    expect(tracker.counts.worktrees).toBe(1);
+    expect(tracker.rowCounts.worktrees).toBe(2);
+    const removed = expect.objectContaining({ id: "removed", removedAt: 3, ownerId: "owner" });
+    expect(rows).toEqual([
+      { worktree: removed },
+      {},
+      { worktree: null },
+      { worktree: expect.objectContaining({ id: "live\uFFFD", name: "live" }) },
+      { worktree: removed },
+    ]);
+    expect(rows[0]?.worktree).not.toBe(rows[4]?.worktree);
+  } finally {
+    tracker.restore();
+  }
+});
 
 it("prepares ACP and workspace facets together and observes foreign changes at each new phase", async () => {
   const root = tempDirs.make("row-shared-facts-");

@@ -13,7 +13,7 @@ Rules for every sentence a person reads, in product text and in docs. Check each
 - Say “we” for a deliberate choice by the project, such as “we recommend”. The reader is always “you”.
 - Aim for sentences under 20 words. A UI string is one or two sentences.
 - Read each sentence once at speaking pace. If you went back to parse it, rewrite it as subject, action, consequence.
-- Keep the same level tone for success and failure. Sentences end with a period.
+- Keep the same level tone for success and failure.
 
 ## Concision
 
@@ -67,8 +67,7 @@ These apply to docs and to help text longer than two sentences.
 ## Links
 
 - Link text names the destination: the page title, or the thing the reader gets there.
-- Error messages link to the exact OpenClaw setting that fixes the problem. Use an existing docs section only for an OpenClaw fix outside the Control UI, such as paired-device or CLI setup. Provider-side problems and other cases get the sentence alone, with a local recovery action only when available.
-- Format channel setting links as a linked phrase where supported, otherwise a phrase followed by its reachable address. Without a reachable address, name the place in words. See [product text](product-text.md#settings-and-recovery-links).
+- For errors, follow [destination rules](error-messages.md#link-to-the-fix) and [product text](product-text.md#settings-and-recovery-links) for channel formats.
 - Other product help may link to the relevant page on `https://docs.openclaw.ai`.
 - Inside docs, links follow the [published link rules](../../../../docs/AGENTS.md#published-link-rules).
 

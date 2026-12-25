@@ -128,8 +128,8 @@ export function registerLifecycleDeliveryReceiptCases({
     expect(readLifecycleRun(entry).delivery).toMatchObject({
       status: "delivered",
       disposition: "delivered",
-      payload: undefined,
     });
+    expectUndefinedFields(readLifecycleRun(entry).delivery, ["payload"]);
     expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
   });
 

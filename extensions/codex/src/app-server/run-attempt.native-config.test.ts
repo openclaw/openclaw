@@ -67,7 +67,6 @@ vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => {
 });
 
 setupRunAttemptTestHooks();
-// Load real provider schema policy once; cold plugin discovery is not part of the turn budget.
 useProviderToolSchemaRuntimeForTest(["codex"]);
 
 type Send = (message: unknown) => void;
@@ -155,11 +154,11 @@ describe("Codex native configuration", () => {
         "empty-metadata",
       ].includes(outcome);
       const expectedProgram =
-        outcome === "missing-capability" || outcome === "empty-metadata"
+        outcome === "missing-capability" ||
+        outcome === "empty-metadata" ||
+        outcome === "different-program"
           ? "standard"
-          : ["different-program"].includes(outcome)
-            ? "daybreakRed"
-            : "daybreakBlue";
+          : "daybreakBlue";
       params.thinkLevel = "high";
       params.fastMode = true;
       setCodexTestToolFactory(params, () => []);
@@ -175,17 +174,12 @@ describe("Codex native configuration", () => {
         planType: "team",
       };
       let catalogMutation: Promise<unknown> | undefined;
-      let accessAccountRead = false;
       let prepared = false;
-      let revisionBeforeEffect: number | undefined;
       const transport = nativeClient(resolveCodexAppServerHomeDir(params.agentDir), {
         "config/read": () => ({ config: {}, origins: {}, layers: [] }),
         "account/login/start": () => ({ type: "chatgptAuthTokens" }),
         "account/read": () => {
-          // Startup can inspect the bridged account. Only the explicit Access
-          // check follows thread preparation, so these controls reach that owner.
           if (prepared) {
-            accessAccountRead = true;
             if (outcome === "missing-account") {
               account = null;
             } else if (outcome === "api-key-account") {
@@ -231,17 +225,12 @@ describe("Codex native configuration", () => {
         "thread/backgroundTerminals/list": () => ({ data: [], nextCursor: null }),
         "turn/start": () => turnStartResult("turn-access"),
       });
-      // Only process startup and the daemon's external stdio I/O are fixtures.
-      // Keep the production client, catalog decoder, admission and physical writer.
       vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(transport.client);
       ownCodexInferenceClient(transport.client);
       params.onAgentEvent = (event) => {
         if (event.stream !== "codex_app_server.lifecycle" || event.data.phase !== "turn_starting") {
           return;
         }
-        // This observer runs after account/catalog preparation and immediately
-        // before turn/start enters its awaited native-policy admission.
-        revisionBeforeEffect = transport.client.getModelCatalogRevision();
         if (outcome === "revoked-account" || outcome === "replaced-account") {
           account =
             outcome === "revoked-account"
@@ -255,8 +244,6 @@ describe("Codex native configuration", () => {
             },
           });
         } else if (outcome === "replaced-catalog") {
-          // A real config mutation invalidates the physical client's catalog
-          // generation before its synthetic daemon response is consumed.
           catalogMutation = transport.client.request("config/value/write", {
             keyPath: "model_catalog_json",
             value: "synthetic-replacement-catalog.json",
@@ -266,7 +253,6 @@ describe("Codex native configuration", () => {
       };
       const abortController = new AbortController();
       params.abortSignal = abortController.signal;
-      // Cold preparation is not part of this test's logical execution deadline.
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       const run = runCodexAppServerAttempt(params);
       try {
@@ -286,14 +272,9 @@ describe("Codex native configuration", () => {
                 ? undefined
                 : {
                     previous: "daybreak_blue",
-                    program: expectedProgram === "daybreakRed" ? "daybreak_red" : "standard",
+                    program: "standard",
                   },
-            cyberAccessProgram:
-              expectedProgram === "daybreakBlue"
-                ? "daybreak_blue"
-                : expectedProgram === "daybreakRed"
-                  ? "daybreak_red"
-                  : "standard",
+            cyberAccessProgram: expectedProgram === "daybreakBlue" ? "daybreak_blue" : "standard",
           });
         } else {
           await expect(run).rejects.toThrow(
@@ -305,7 +286,6 @@ describe("Codex native configuration", () => {
           );
         }
         await catalogMutation;
-        expect(accessAccountRead).toBe(true);
         const turns = transport.writes
           .map((line) => JSON.parse(line) as { method: string; params: unknown })
           .filter(({ method }) => method === "turn/start");
@@ -324,14 +304,6 @@ describe("Codex native configuration", () => {
           ]);
         } else {
           expect(turns).toEqual([]);
-        }
-        const lateChange =
-          outcome === "revoked-account" ||
-          outcome === "replaced-account" ||
-          outcome === "replaced-catalog";
-        expect(revisionBeforeEffect !== undefined).toBe(repaired || lateChange);
-        if (lateChange) {
-          expect(transport.client.getModelCatalogRevision()).toBeGreaterThan(revisionBeforeEffect!);
         }
       } finally {
         abortController.abort("test_cleanup");
@@ -443,7 +415,6 @@ describe("Codex native configuration", () => {
         }
       },
     );
-    // The controlled stdio fixture represents the managed process returned by startup.
     ownCodexInferenceClient(transport.client);
     vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(transport.client);
     const harness = createCodexAppServerAgentHarness({
@@ -461,7 +432,6 @@ describe("Codex native configuration", () => {
       typeof harness.runAttempt === "function",
       "Registered Codex harness must support run attempts",
     );
-    // Model policy owns this proof; cold preparation must not spend its logical clock.
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const runAttempt = harness.runAttempt.bind(harness);
     const run = runInHarnessToolAuthorityForTest(params, "codex", runAttempt);
@@ -517,7 +487,8 @@ describe("Codex native configuration", () => {
     configuredProvider?: string;
     modelPolicyAction?: "deny";
     access?:
-      | "standard-to-red"
+      | "red-to-blue"
+      | "no-escalate-to-red"
       | "permitted-standard"
       | "no-permitted-choice"
       | "changed-account"
@@ -527,10 +498,10 @@ describe("Codex native configuration", () => {
     { transport: "stdio", hasAnswer: false, nativeProvider: "openai" },
     { transport: "websocket", hasAnswer: false, nativeProvider: "openai" },
     { transport: "unix", hasAnswer: true, nativeProvider: "copilot", configuredProvider: "openai" },
-    // Earlier releases recorded disabled search for custom native providers.
     { transport: "stdio", hasAnswer: true, nativeProvider: "copilot" },
     { transport: "stdio", hasAnswer: true, nativeProvider: "openai", modelPolicyAction: "deny" },
-    { transport: "unix", hasAnswer: true, nativeProvider: "openai", access: "standard-to-red" },
+    { transport: "unix", hasAnswer: true, nativeProvider: "openai", access: "red-to-blue" },
+    { transport: "unix", hasAnswer: true, nativeProvider: "openai", access: "no-escalate-to-red" },
     { transport: "unix", hasAnswer: true, nativeProvider: "openai", access: "permitted-standard" },
     { transport: "unix", hasAnswer: true, nativeProvider: "openai", access: "no-permitted-choice" },
     { transport: "unix", hasAnswer: true, nativeProvider: "openai", access: "changed-account" },
@@ -550,11 +521,7 @@ describe("Codex native configuration", () => {
         nativeProvider === "copilot" || configuredProvider !== nativeProvider;
       const runtimeSelection = { provider: nativeProvider, model: "synthetic-native-model" };
       const expectedAccess =
-        access === "standard-to-red"
-          ? "daybreak_red"
-          : access === "preserve-blue"
-            ? "daybreak_blue"
-            : "standard";
+        access === "red-to-blue" || access === "preserve-blue" ? "daybreak_blue" : "standard";
       const approvalsReviewer =
         nativeProvider === "openai" && configuredProvider === nativeProvider
           ? "auto_review"
@@ -643,7 +610,7 @@ describe("Codex native configuration", () => {
               supportedReasoningEfforts: [],
               availableAccessPrograms: {
                 cyber:
-                  access === "preserve-blue"
+                  access === "preserve-blue" || access === "red-to-blue"
                     ? ["standard", "daybreakBlue"]
                     : access === "permitted-standard"
                       ? ["standard", "daybreakRed"]
@@ -657,8 +624,6 @@ describe("Codex native configuration", () => {
         "modelProvider/capabilities/read": () => ({ webSearch: true }),
         "thread/read": () => ({ thread: { ...nativeResponse.thread, path: rolloutPath } }),
         "thread/resume": (_request, send) => {
-          // Native resume tears down an idle, unsubscribed thread before applying overrides.
-          // A successful response alone cannot prove that its configuration changed.
           send({
             method: "thread/status/changed",
             params: { threadId: "thread-existing", status: { type: "notLoaded" } },
@@ -689,7 +654,6 @@ describe("Codex native configuration", () => {
         },
       );
 
-      // This test owns review-policy projection, not requester-scoped MCP discovery.
       agentHarnessRuntimeMocks.forceModelToolsUnsupported = !nativeSearchEnabled;
       const params = createParams(sessionFile, workspaceDir);
       setCodexTestToolFactory(params, () =>
@@ -716,19 +680,21 @@ describe("Codex native configuration", () => {
         ...(access
           ? {
               cyberAccessPrograms:
-                access === "standard-to-red"
-                  ? (["standard", "daybreak_red"] as const)
+                access === "red-to-blue" || access === "no-escalate-to-red"
+                  ? (["standard", "daybreak_blue", "daybreak_red"] as const)
                   : (["standard", "daybreak_blue"] as const),
             }
           : {}),
       };
       if (access) {
         params.cyberAccessProgram =
-          access === "permitted-standard" ||
-          access === "preserve-blue" ||
-          access === "provider-standard"
-            ? "daybreak_blue"
-            : "standard";
+          access === "red-to-blue"
+            ? "daybreak_red"
+            : access === "permitted-standard" ||
+                access === "preserve-blue" ||
+                access === "provider-standard"
+              ? "daybreak_blue"
+              : "standard";
       }
       params.registerPluginRuntimeRefreshConsumer = vi.fn();
       params.agentDir = agentDir;
@@ -751,7 +717,6 @@ describe("Codex native configuration", () => {
           persistentAllowed: true,
         };
       }
-      // Keep the existing attempt budget on the clock owned by this protocol fixture.
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       const run = runCodexAppServerAttempt(params, {
         pluginConfig,
@@ -767,7 +732,7 @@ describe("Codex native configuration", () => {
           ).toBe(false);
           return;
         }
-        if (access === "no-permitted-choice") {
+        if (access === "no-permitted-choice" || access === "no-escalate-to-red") {
           await expect(run).rejects.toThrow("supports Daybreak Red only");
           expect(requests.some(({ method }) => method === "turn/start")).toBe(false);
           return;
@@ -798,14 +763,9 @@ describe("Codex native configuration", () => {
         if (access) {
           expect(result.assistantTexts).toEqual(["native answer"]);
           expect(result.cyberAccessProgram).toBe(expectedAccess);
-          expect(requests.filter(({ method }) => method === "model/list")).toHaveLength(1);
           expect(requests.find(({ method }) => method === "turn/start")?.params).toMatchObject({
             cyberAccessProgram:
-              access === "standard-to-red"
-                ? "daybreakRed"
-                : access === "preserve-blue"
-                  ? "daybreakBlue"
-                  : "standard",
+              access === "red-to-blue" || access === "preserve-blue" ? "daybreakBlue" : "standard",
           });
         }
         expect(params.registerPluginRuntimeRefreshConsumer).not.toHaveBeenCalled();

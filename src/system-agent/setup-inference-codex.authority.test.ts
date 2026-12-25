@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import * as codexRuntimePlugin from "../commands/runtime-plugin-install.js";
 import { readConfigFileSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -151,7 +152,6 @@ it.each([
           );
         });
         let repaired = false;
-        // Package acquisition is synthetic; Doctor, leases and SQLite publication stay real.
         vi.spyOn(update, "updateNpmInstalledPlugins").mockImplementation(async (params) => {
           repaired = true;
           const config = structuredClone(params.config);
@@ -167,7 +167,7 @@ it.each([
             changed: true,
           };
         });
-        const entered = createDeferred();
+        const entered = createTestCheckpoint();
         const release = createDeferred();
         const runWorker = worker.runWithOpenClawStateLeaseWorker;
         vi.spyOn(worker, "runWithOpenClawStateLeaseWorker").mockImplementation(async (...args) => {
@@ -193,11 +193,7 @@ it.each([
             });
         const settled = preparing.catch(() => {});
         try {
-          await awaitGateBeforeSettlement(
-            entered.promise,
-            preparing,
-            "repair never reached index preparation",
-          );
+          await entered.waitBefore(preparing, "repair never reached index preparation");
           revoked = revoke;
           release.resolve();
           if (revoke) {

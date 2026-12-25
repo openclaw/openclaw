@@ -5,6 +5,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createGatewayConnectionLifecycle } from "../gateway-connection-lifecycle.ts";
+import { sessionRequest } from "./hydration-family.test-support.ts";
 import {
   createGatewayHarness,
   createTestSessionCapability,
@@ -23,7 +24,9 @@ function wireCall(action: "subscribe" | "unsubscribe", params: Record<string, un
   return [
     `sessions.messages.${action}`,
     { ...params, subscriptionId: expect.any(String) },
-    subscriptionRequestOptions,
+    params.initialHistory
+      ? { ...subscriptionRequestOptions, initialHistoryResponseWindow: true }
+      : subscriptionRequestOptions,
   ];
 }
 
@@ -31,15 +34,10 @@ function createGateway(request: (method: string, params?: Params) => Promise<unk
   return createGatewayHarness({ request } as unknown as GatewayBrowserClient).gateway;
 }
 
-function observerRequest(reply: (params?: Params) => unknown) {
-  return vi.fn(async (method: string, params?: Params) => {
-    if (method === "sessions.messages.subscribe") {
-      return reply(params);
-    }
-    if (method === "sessions.messages.unsubscribe") {
-      return {};
-    }
-    throw new Error(`Unexpected request: ${method}`);
+function observerRequest<P = Params>(reply: (params?: P) => unknown) {
+  return sessionRequest<P>({
+    "sessions.messages.subscribe": reply,
+    "sessions.messages.unsubscribe": () => ({}),
   });
 }
 
@@ -165,15 +163,9 @@ describe("createSessionCapability message subscriptions", () => {
       const sent = createDeferred();
       const initialHistory = { ok: true as const, payload: { messages: [] } };
       const response = createDeferred<{ key: string; initialHistory: typeof initialHistory }>();
-      const request = vi.fn(async (method: string) => {
-        if (method === "sessions.messages.subscribe") {
-          sent.resolve();
-          return response.promise;
-        }
-        if (method === "sessions.messages.unsubscribe") {
-          return {};
-        }
-        throw new Error(`Unexpected request: ${method}`);
+      const request = observerRequest<unknown>(() => {
+        sent.resolve();
+        return response.promise;
       });
       const client = createTestGatewayClient(request);
       Object.defineProperty(client, "connectSent", { get: () => connectSent });
@@ -334,3 +326,36 @@ describe("createSessionCapability message subscriptions", () => {
     },
   );
 });
+
+it.each(["agent:main:main:thread:", "agent:main:matrix:direct:@alice:example.org:thread:"])(
+  "keeps simultaneous opaque subscriptions and histories separate for %s",
+  async (prefix) => {
+    const firstKey = `${prefix}$Ab`;
+    const secondKey = `${prefix}$ab`;
+    const request = observerRequest((params) => ({
+      key: params?.key,
+      initialHistory: { ok: true, payload: { messages: [{ id: params?.key }] } },
+    }));
+    const gateway = createGateway(request);
+    const first = createTestSessionCapability(gateway);
+    const second = createTestSessionCapability(gateway);
+    onTestFinished(() => {
+      first.dispose();
+      second.dispose();
+    });
+    const options = { initialHistory: { limit: 80 } };
+    const leases = await Promise.all([
+      first.subscribeMessages(firstKey, options),
+      second.subscribeMessages(secondKey, options),
+    ]);
+    const calls = request.mock.calls.filter(([method]) => method === "sessions.messages.subscribe");
+    expect(calls.map(([, params]) => params?.key)).toEqual([firstKey, secondKey]);
+    expect(new Set(calls.map(([, params]) => params?.subscriptionId)).size).toBe(2);
+    expect(leases.map((lease) => lease.key)).toEqual([firstKey, secondKey]);
+    expect(leases.map((lease) => lease.initialHistory)).toEqual(
+      [firstKey, secondKey].map((id) => ({ ok: true, payload: { messages: [{ id }] } })),
+    );
+    await first.unsubscribeMessages(leases[0]!);
+    await second.unsubscribeMessages(leases[1]!);
+  },
+);

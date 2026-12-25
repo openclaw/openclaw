@@ -19,7 +19,6 @@ import { resolveOperatorSessionCreation } from "./session-creation-provenance.js
 import { readSessionDelegatedParticipation } from "./session-principal-run-authority.js";
 import { authorizeSessionAgentRun } from "./session-sharing-policy.js";
 
-/** Leave ordinary creation attribution unchanged unless the authenticated person requires isolation. */
 export function resolveSandboxedSessionCreation(
   client: Parameters<typeof resolveOperatorSessionCreation>[0],
   cfg: OpenClawConfig,
@@ -30,7 +29,6 @@ export function resolveSandboxedSessionCreation(
     : undefined;
 }
 
-/** Binds create-on-run provenance and row admission to the original operator. */
 export function prepareGatewayOperatorSessionRun(params: {
   authority: AdmittedRunOperatorAuthority;
   cfg: OpenClawConfig;
@@ -45,7 +43,7 @@ export function prepareGatewayOperatorSessionRun(params: {
   const source = createDynamicSessionSourceAssertion(
     () => params.currentSource().assertSourceCurrent,
     () => {
-      throw createSessionWorkStartChangedError(params.sessionKey);
+      throw createSessionWorkStartChangedError(params.sessionKey, "session source changed");
     },
   );
   const assertCurrent = composeSessionSourceAssertion([source], (assertSources) => {

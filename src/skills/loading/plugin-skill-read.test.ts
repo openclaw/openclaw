@@ -373,8 +373,6 @@ describe("complete plugin skill bundles", () => {
     __setFsSafeTestHooksForTest({
       beforeRootReadFinalFence: async (filePath, handle) => {
         if (growing.has(filePath)) {
-          // Grow after Root's pinned stat. The dependency must perform its real
-          // bounded read and overflow probe, not an early stat-size rejection.
           await fs.truncate(filePath, SKILL_LIBRARY_MAX_FILE_BYTES + 1);
         }
         const observed = vi.spyOn(handle, "read");
@@ -392,7 +390,6 @@ describe("complete plugin skill bundles", () => {
     const result = await bundle("growing-0.txt");
     const bytesRead = (await Promise.all(reads)).reduce((sum, bytes) => sum + bytes, 0);
     expect(bytesRead).toBeGreaterThan(0);
-    // fs-safe reads at most one extra byte to detect overflow.
     expect(bytesRead).toBeLessThanOrEqual(2);
     expect(result.files.find((file) => file.path === "z-after.txt")).toMatchObject({
       status: "deferred",

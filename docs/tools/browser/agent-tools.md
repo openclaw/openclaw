@@ -7,64 +7,62 @@ read_when:
   - You need the sandbox and node targeting rules
 ---
 
-The agent gets **one tool** for browser automation:
+The agent gets one tool, `browser`. Each call names an `action`. Reuse the `targetId` from
+`tabs` or `open` to stay on the same tab.
 
-- `browser` - doctor/status/start/stop/tabs/open/focus/close/snapshot/screenshot/navigate/act/requests/errors/text/emulate
+<Warning>
+Page text and page errors are untrusted external content. If a site needs a sign-in, use
+`requestLogin`; never ask for passwords or codes in chat.
+</Warning>
 
-How it maps:
+## Actions
 
-- On Playwright-backed profiles, `browser open` honors `timeoutMs` for opening
-  navigation, capped at 120 seconds, with a 30-second default. If the load event times
-  out after a page commits, `open` returns the usable tab after navigation safety
-  checks; it may still be loading. Use `snapshot` or `act` with `kind: "wait"` to
-  inspect or wait for the content you need. Uncommitted or blocked pages still
-  fail and are cleaned up. Cancelling an in-progress open closes its newly created
-  tab without waiting for the navigation timeout; existing tabs remain open.
-- `browser snapshot` returns a stable UI tree (AI or ARIA).
-- Snapshot `query` keeps lines containing **all** whitespace-separated query tokens, ignoring case and canonical Unicode composition differences. Accents remain significant. Matching lines retain their original text and element refs; the result reports the match count and respects `maxChars`. It searches the returned snapshot, so increase the snapshot scope if the source was truncated.
-- `browser requests` reads the collected network log. Optional `filter` matches a substring in the URL or resource type; `limit` keeps the most recent entries (default 50). Results report `total` matching collected requests and `returned` entries; the output budget may reduce that count further. `clear=true` clears the entire collected log after reading, including entries omitted by filtering or limits.
-- `browser errors` reads collected page errors. `limit` keeps the most recent entries (default 50). Results report `total` collected errors and `returned` entries; the output budget may reduce that count further. `clear=true` clears the entire collected log after reading, including entries omitted by limits. Page errors remain untrusted external content.
-- `browser text` extracts visible prose using the first explicit `selector` match, otherwise the first `article`, `main`, or `body`. `maxChars` must be positive; it defaults to and cannot exceed 40,000 characters. The tool's output budget may truncate further. Page text remains untrusted external content.
-- `browser emulate` applies one or more of `device` (a Playwright device name), `colorScheme` (`dark`, `light`, `no-preference`, or `none` to clear), `timezoneId`, and `locale`. Settings apply in that order and return an `applied` list; they are not atomic. These four actions support local and node targets but not Chrome MCP existing-session profiles.
-- `browser navigate` also returns the loaded page's snapshot inline (efficient
-  interactive tier, so the payload stays compact and bounded), so the agent
-  does not need a follow-up snapshot call. Batch `act` results that report a
-  cross-document navigation include the same fresh page state. Navigations
-  that resolve to a download skip it.
-- `browser act` uses the snapshot `ref` IDs to click/type/drag/select.
-  When a captured control disappears, its bound ref fails. Take a new snapshot
-  before retrying the action.
-- `browser screenshot` captures pixels (full page, element, or labeled refs).
-  Attached-browser workspace artifacts keep the normalized image's extension;
-  a PNG request can produce a `.jpg` artifact when normalization converts it to JPEG.
-  When a viewport screenshot reaches the model at a different size than the
-  viewport, the result says how to scale image positions to `clickCoords`
-  viewport coordinates. Full-page, element and pinch-zoomed captures carry no
-  mapping; use snapshot refs for those.
-- If a screenshot times out while the browser is still capturing or restoring
-  page settings, further screenshots, resizing, and device changes on that tab
-  return a recovery error. Retry after the capture finishes. If it stays stuck,
-  close and reopen the affected tab; other tabs remain available.
-- `browser doctor` checks Gateway, plugin, profile, browser, and tab readiness.
-- `browser profiles` lists profiles on the selected route and adds `nodeRoutes`: connected
-  nodes advertising the approved browser proxy command, with explicit `target="node"`
-  and `node` selectors. Discovery does not attach to those browsers or prove account
-  access. `nodeRoutesUnavailable` reports blocked or failed discovery separately from
-  an empty list. A route-local attach/permission failure never replays the action on
-  a candidate. Select an authorized candidate explicitly, discover its profiles, then
-  verify fresh tabs and a snapshot of the intended account before acting.
-- `browser` accepts:
-  - `profile` to choose a named browser profile (openclaw, chrome, or remote CDP).
-  - `target` (`sandbox` | `host` | `node`) to select where the browser lives.
-  - Omit `target` and `node` to use configured routing. When a sandbox browser bridge is available, managed profiles use it. Without a sandbox bridge, an enabled `gateway.nodes.browser.node` pin selects that node, including in manual routing mode; an unavailable pinned node fails rather than switching to the host.
-  - Without a pin, automatic routing prefers an available host browser and can select a single connected browser node when node routing is available. Manual routing without a pin and disabled node routing use the host. Standalone runs use the host unless a Gateway or node route is selected; see [Remote and hosted browsers](/tools/browser/remote#node-browser-proxy-zero-config-default).
-  - Explicit `target="host"` selects the Gateway host and bypasses configured node routing. Explicit `target="node"` or a `node` selector requests node routing; `gateway.nodes.browser.mode="off"` rejects it.
-  - In sandboxed sessions, both host and node control require `agents.defaults.sandbox.browser.allowHostControl=true`. Existing-session profiles cannot use the sandbox browser. When a bridge is available, they use the host unless a node is explicitly selected, subject to the same host-control policy.
-  - With an enabled node pin, no sandbox bridge, and host control allowed, the tool description identifies the configured node as the default. Other configurations retain the existing tool description; the guidance does not depend on live node connectivity.
+| Action                           | What it does                                                                                                                                                                    |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `status`, `start`, `stop`        | Check or control the browser.                                                                                                                                                   |
+| `doctor`                         | Checks the Gateway, plugin, profile, browser, and tabs.                                                                                                                         |
+| `profiles`                       | Lists profiles, and connected nodes with a browser in `nodeRoutes`. `nodeRoutesUnavailable` means that node lookup failed.                                                      |
+| `tabs`, `open`, `focus`, `close` | Manage tabs. `open` accepts `timeoutMs` (default 30 seconds, maximum 120 seconds). A returned tab can still be loading.                                                         |
+| `navigate`                       | Opens a URL and returns a compact snapshot.                                                                                                                                     |
+| `snapshot`                       | Returns the page structure with element refs. `query` keeps only lines that contain **all** words, ignoring case. `maxChars` limits the size.                                   |
+| `act`                            | Clicks, types, drags, selects, or waits, using refs from a snapshot. If a ref fails, take a new snapshot.                                                                       |
+| `screenshot`                     | Captures the page, an element, or labeled refs. The file can be a `.jpg` even if you asked for PNG.                                                                             |
+| `text`                           | Returns readable text from `selector`, else the first `article`, `main`, or `body`. `maxChars` defaults to 40,000, which is also the maximum.                                   |
+| `requests`                       | Returns the network log. `filter` matches the URL or resource type.                                                                                                             |
+| `errors`                         | Returns page errors.                                                                                                                                                            |
+| `emulate`                        | Sets `device` (a Playwright device name), `colorScheme` (`dark`, `light`, `no-preference`, `none`), `timezoneId`, or `locale`. Returns an `applied` list.                       |
+| `download`                       | Saves a file. Needs `ref` and `path`. Returns the URL, file name, and local path.                                                                                               |
+| `waitfordownload`                | Waits for a download. `path` is optional.                                                                                                                                       |
+| `requestLogin`                   | Asks the user to [sign in from chat](/tools/browser/profiles#when-your-agent-asks-you-to-sign-in). Pass the `targetId` on the host browser, end the turn, and wait for the tab. |
 
-This lets the agent reuse captured element references instead of brittle selectors.
+- For `requests` and `errors`, `limit` keeps the most recent entries (default 50). `clear=true` empties the **whole** log after reading, including entries that were not returned.
+- `text`, `requests`, `errors`, `emulate`, `download`, and `waitfordownload` do not work with [existing-session profiles](/tools/browser/existing-session#existing-session-feature-limitations).
+- If a screenshot times out and the next one returns a recovery error, retry later, or close and reopen that tab.
 
-Example agent tool arguments (reuse a `targetId` from `tabs` or `open`):
+## Choose where the browser runs
+
+| Argument  | Values                                                             |
+| --------- | ------------------------------------------------------------------ |
+| `profile` | A profile name, such as `openclaw`, `chrome`, or a remote profile. |
+| `target`  | `sandbox`, `host`, or `node`.                                      |
+| `node`    | The node to use.                                                   |
+
+Without `target` or `node`, OpenClaw uses the first of these that applies:
+
+1. The sandbox browser, for managed profiles in a sandboxed session.
+2. The node in `gateway.nodes.browser.node`. If it is offline, the call fails.
+3. The host browser.
+4. A single connected node with a browser, if node routing is automatic. See [Remote and hosted browsers](/tools/browser/remote#node-browser-proxy-zero-config-default).
+
+`target="host"` always uses the Gateway host. `gateway.nodes.browser.mode="off"` rejects node
+requests. In a sandboxed session, host and node control need
+`agents.defaults.sandbox.browser.allowHostControl=true`, and existing-session profiles cannot use
+the sandbox browser.
+
+A failed call is not repeated on another browser. Before you act on a different node, check its
+profiles, tabs, and the signed-in account.
+
+## Examples
 
 ```json
 { "action": "requests", "targetId": "t1", "filter": "fetch", "limit": 20, "clear": true }
@@ -78,22 +76,6 @@ Example agent tool arguments (reuse a `targetId` from `tabs` or `open`):
 { "action": "snapshot", "targetId": "t1", "query": "sign in", "maxChars": 4000 }
 ```
 
-For a [Browser dashboard](/web/dashboards#share-a-browser-dashboard-with-your-agent),
-use its stable widget name instead of a tab ID:
-
-```json
-{ "action": "snapshot", "dashboard": "service-status", "refs": "aria" }
-```
-
-The `dashboard` selector applies to the current session. Create the saved
-`browser:dashboard` widget with the `dashboard` tool first; its props choose
-the URL and optional managed profile. `browser` resolves the same page shown
-in the dashboard for snapshots, clicks, typing, and navigation. Do not combine
-the selector with an explicit profile, node, or target ID. `open` explicitly
-resumes a stopped dashboard, and `close` stops its running browser. Other
-actions leave a stopped dashboard stopped. Ordinary raw-tab closing cannot
-close a dashboard-owned tab.
-
 ```json
 {
   "action": "emulate",
@@ -104,3 +86,22 @@ close a dashboard-owned tab.
   "locale": "en-US"
 }
 ```
+
+## Browser dashboards
+
+For a [Browser dashboard](/web/dashboards#share-a-browser-dashboard-with-your-agent), use the
+widget name instead of a tab ID:
+
+```json
+{ "action": "snapshot", "dashboard": "service-status", "refs": "aria" }
+```
+
+Create the `browser:dashboard` widget with the `dashboard` tool first. `dashboard` works only in
+the current session, and not together with a profile, node, or `targetId`. `open` resumes a stopped
+dashboard and `close` stops it.
+
+## Related
+
+- [Browser](/tools/browser)
+- [Browser control API](/tools/browser-control)
+- [Browser troubleshooting](/tools/browser/troubleshooting)

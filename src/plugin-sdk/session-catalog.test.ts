@@ -372,7 +372,6 @@ it.each([
     const first = provider.continueSession({ ...request, agentId: firstAgentId });
     await entered.promise;
     const second = provider.continueSession({ ...request, agentId: secondAgentId });
-    // Resolution is synchronous; the second request enters single-flight before this resumes.
     await secondResolved.promise;
     release.resolve();
     const results = await Promise.all([first, second]);
@@ -395,7 +394,6 @@ it.each([
         session: session(request.threadId),
       });
       expect.soft(complete).toHaveBeenCalledWith(continued, request.threadId);
-      // Stored source identity stays host/thread-only after the in-flight operation ends.
       await expect(provider.continueSession({ ...request, agentId })).resolves.toEqual(continued);
     }
     expect(create).toHaveBeenCalledTimes(agentIds.length);

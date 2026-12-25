@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { emptyBoardSnapshot } from "../../../lib/board/provider-helpers.ts";
 import { ValueSignal } from "../../../lib/board/provider-signals.ts";
 import { createNullBoardProvider } from "../../../lib/board/provider.ts";
@@ -9,16 +9,13 @@ import * as messageFrame from "./chat-message-group-frame.ts";
 import { transcriptContainer } from "./chat-transcript-fixture.test-support.tsx";
 import {
   flushDeferredRowPrune,
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
   threadProps,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 it("keeps settled transcript rows idle when the dashboard snapshot changes", async () => {
-  // Isolate the dashboard update from the transcript's minute refresh.
   vi.spyOn(Date, "now").mockReturnValue(Date.now());
   const sessionKey = "agent:main:dashboard:row-refresh";
   const snapshot = new ValueSignal(emptyBoardSnapshot(sessionKey));

@@ -4,25 +4,21 @@ import {
   errorShape,
   validateCommandsListParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { assertPreparedSkillLibrarySelection } from "../../skills/library/selection.js";
 import type { ExecutionSkillWorkspace } from "../../skills/loading/workspace-skill-roots.js";
+import { SkillLibraryError } from "../../skills/skill-library-error.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
 import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "../operator-role-policy.js";
-import { projectRequesterForClient } from "../project-access.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
+import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
 import { resolveAgentIdOrRespondError } from "./agent-id-shared.js";
-import { buildCommandsListResult } from "./commands-list-result.js";
-import { withSessionDiscoveryAccess } from "./session-discovery-access.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayMethod } from "./validation.js";
 
 class ProjectCommandScopeChangedError extends Error {}
 
-/**
- * A New session draft may preview its selected project's skills only while this
- * client could create that session; otherwise the agent-only catalog stays in effect.
- * The returned check repeats admission after discovery, right before disclosure.
- */
 async function prepareProjectSkillScope(
   params: Pick<
     GatewayRequestHandlerOptions,
@@ -48,7 +44,10 @@ async function prepareProjectSkillScope(
       throw new ProjectCommandScopeChangedError();
     }
   };
-  const { resolveSessionProjectSkillRoot } = await import("../session-project-source.js");
+  const [{ resolveSessionProjectSkillRoot }, { projectRequesterForClient }] = await Promise.all([
+    import("../session-project-source.js"),
+    import("../project-access.js"),
+  ]);
   const admit = () =>
     resolveSessionProjectSkillRoot({
       cfg,
@@ -98,6 +97,49 @@ export const commandsHandlers: GatewayRequestHandlers = {
       if (!resolved) {
         return;
       }
+      let draftSelections: Parameters<typeof assertPreparedSkillLibrarySelection>[0];
+      const respondCurrent: typeof respond = (...response) => {
+        if (response[0]) {
+          try {
+            assertPreparedSkillLibrarySelection(draftSelections);
+          } catch (cause) {
+            if (!(cause instanceof SkillLibraryError)) {
+              throw cause;
+            }
+            response[0] = false;
+            response[1] = undefined;
+            response[2] = errorShape(ErrorCodes.UNAVAILABLE, cause.message, { retryable: true });
+          }
+        }
+        respond(...response);
+      };
+      const discover = async (
+        sessionEntry?: SessionEntry,
+        projectSkillRoot?: ExecutionSkillWorkspace,
+      ) => {
+        const [{ buildCommandsListResult }, skillScope] = await Promise.all([
+          import("./commands-list-result.js"),
+          sessionEntry ??
+            prepareSkillLibrarySessionCreation(
+              client,
+              context.getRuntimeConfig,
+              resolveOperatorSessionCreation(client),
+            ),
+        ]);
+        if (!sessionEntry) {
+          draftSelections = skillScope.skillLibrarySelections;
+        }
+        return buildCommandsListResult({
+          cfg: resolved.cfg,
+          agentId: resolved.agentId,
+          provider: params.provider,
+          scope: params.scope,
+          includeArgs: params.includeArgs,
+          sessionKey: sessionEntry ? params.sessionKey : undefined,
+          sessionEntry: skillScope,
+          projectSkillRoot,
+        });
+      };
       if (params.projectId) {
         const projectChanged = errorShape(
           ErrorCodes.UNAVAILABLE,
@@ -114,16 +156,9 @@ export const commandsHandlers: GatewayRequestHandlers = {
             signal,
             hasCurrentClientAuthority,
           });
-          const result = await buildCommandsListResult({
-            cfg: resolved.cfg,
-            agentId: resolved.agentId,
-            projectSkillRoot: scope?.root,
-            provider: params.provider,
-            scope: params.scope,
-            includeArgs: params.includeArgs,
-          });
+          const result = await discover(undefined, scope?.root);
           await scope?.assertDisclosable();
-          respond(true, result, undefined);
+          respondCurrent(true, result, undefined);
         } catch (error) {
           if (!(error instanceof ProjectCommandScopeChangedError)) {
             throw error;
@@ -132,11 +167,16 @@ export const commandsHandlers: GatewayRequestHandlers = {
         }
         return;
       }
+      if (!params.sessionKey) {
+        respondCurrent(true, await discover(), undefined);
+        return;
+      }
+      const { withSessionDiscoveryAccess } = await import("./session-discovery-access.js");
       await withSessionDiscoveryAccess(
         {
           client,
           context,
-          respond,
+          respond: respondCurrent,
           signal,
           sessionKey: params.sessionKey,
           beforeCreation: "agent-catalog",
@@ -146,16 +186,7 @@ export const commandsHandlers: GatewayRequestHandlers = {
             "Session changed while preparing its commands. Retry the request.",
           ),
         },
-        (sessionEntry) =>
-          buildCommandsListResult({
-            cfg: resolved.cfg,
-            agentId: resolved.agentId,
-            provider: params.provider,
-            scope: params.scope,
-            includeArgs: params.includeArgs,
-            sessionKey: sessionEntry ? params.sessionKey : undefined,
-            sessionEntry,
-          }),
+        discover,
       );
     },
   ),

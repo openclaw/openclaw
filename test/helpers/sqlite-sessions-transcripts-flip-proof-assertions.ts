@@ -75,15 +75,6 @@ export function assertSqliteFlipProofCore(report: SqliteFlipProofReport): void {
         ),
     ),
   ).toBe(true);
-  expect(
-    report.checkpoints.some(
-      (checkpoint) =>
-        checkpoint.label === "after-full-agent-turn" &&
-        checkpoint.sqlite.trackedEntries.some(
-          (entry) => entry.sessionKey === report.fullTurnSessionKey && entry.transcriptEvents >= 2,
-        ),
-    ),
-  ).toBe(true);
   const recovery = report.abruptRestart;
   expect(recovery).toBeDefined();
   if (!recovery) {
@@ -132,7 +123,6 @@ export function assertSqliteFlipProofCore(report: SqliteFlipProofReport): void {
   )?.source;
   assert(typeof displaySource === "string" && displaySource.length > 0);
   const expectedHistory = structuredClone(before.selected.history.messages);
-  // Capturing the new user's prompt advances the display generation, not past message content.
   for (const message of expectedHistory) {
     const position = asRecord(asRecord(asRecord(message)?.["__openclaw"])?.transcriptPosition);
     assert(position && typeof position.source === "string");

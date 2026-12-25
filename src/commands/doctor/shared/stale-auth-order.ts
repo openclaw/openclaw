@@ -1,4 +1,3 @@
-// Repairs configured auth orders whose referenced profiles no longer exist.
 import fs from "node:fs";
 import path from "node:path";
 import { listAgentIds, resolveAgentDir } from "../../../agents/agent-scope-config.js";
@@ -117,8 +116,6 @@ function listRetainedStateAgentDirs(env: NodeJS.ProcessEnv): string[] | null {
         return null;
       }
       try {
-        // A dangling `agents/<id>/agent` symlink is an unavailable store, not
-        // proof that the retained agent has no credentials.
         fs.lstatSync(agentDir);
         return null;
       } catch (lstatError) {
@@ -140,8 +137,6 @@ async function loadConfiguredAgentAuthStores(
   if (!order || !hasValidConfiguredAuthProfiles(cfg)) {
     return undefined;
   }
-  // Every agent inherits the shared store at runtime, even when `agents.list`
-  // names a different default agent.
   const mainAgentDir = path.resolve(resolveSharedMainAuthAgentDir(env));
   const sharedOwnership = prepareSharedAuthStoreOwnershipForNative(env);
   const activeAgentDirs = new Set<string>();
@@ -206,8 +201,6 @@ async function loadConfiguredAgentAuthStores(
     }
     entries.push({ store: loaded.store, isShared: true });
   }
-  // A directory can be shared, configured, retained and registered. Compare
-  // every expectation with one fresh owner before using that store's rows.
   for (const agentDir of new Set([...agentDirs, ...registeredOwnersByDir.keys()])) {
     const expected = expectedAgentIdsByDir.get(agentDir);
     const registered = registeredOwnersByDir.get(agentDir);
@@ -238,7 +231,6 @@ async function loadConfiguredAgentAuthStores(
       }
       store = loaded.store;
     } else if (!agentDirs.has(agentDir)) {
-      // Agent deletion can leave a registry row for a cleanly absent path.
       continue;
     }
     if (agentDir === mainAgentDir && sharedOwnership.location === "legacy-main") {
@@ -303,8 +295,6 @@ async function loadConfiguredAgentAuthStores(
       }
     }
   } catch {
-    // Runtime discovery participates in the existence proof. Preserve explicit
-    // config if it cannot be inspected without prompting.
     return undefined;
   }
   return { status: "ready", stores, activeStores, runtimeProfileIds };
@@ -408,7 +398,6 @@ function repairUndeclaredConfiguredAuthOrders(
   };
 }
 
-/** Find nonempty config orders that only reference removed profiles. */
 function scanStaleConfiguredAuthOrders(params: {
   cfg: OpenClawConfig;
   stores: readonly AuthProfileStore[];
@@ -425,8 +414,6 @@ function scanStaleConfiguredAuthOrders(params: {
   const staleByCanonicalProvider = new Map<string, StaleConfiguredAuthOrder[]>();
 
   for (const [provider, profileIds] of Object.entries(order)) {
-    // Empty order is an intentional provider disable. Any surviving profile is
-    // authoritative even if its credential is currently unusable.
     if (
       profileIds.length === 0 ||
       profileIds.some(
@@ -446,8 +433,6 @@ function scanStaleConfiguredAuthOrders(params: {
 
   const hits: StaleConfiguredAuthOrder[] = [];
   for (const [canonicalProvider, staleEntries] of staleByCanonicalProvider) {
-    // Remove every stale alias in the group for the proof. Otherwise deleting
-    // the canonical key can merely expose another stale alias underneath it.
     const staleProviders = new Set(staleEntries.map((entry) => entry.provider));
     const cfgWithoutStaleOrder = removeAuthOrderKeys(params.cfg, staleProviders);
     const fallbackStores = params.activeStores ?? params.stores;
@@ -468,7 +453,6 @@ function scanStaleConfiguredAuthOrders(params: {
   return hits;
 }
 
-/** Remove provably stale config orders and restore per-agent automatic selection. */
 function repairStaleConfiguredAuthOrders(
   params: Parameters<typeof scanStaleConfiguredAuthOrders>[0],
 ): { config: OpenClawConfig; changes: string[] } {
@@ -485,7 +469,6 @@ function repairStaleConfiguredAuthOrders(
   };
 }
 
-/** Load configured agent stores and repair their stale config auth orders. */
 export async function maybeRepairStaleConfiguredAuthOrders(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -518,7 +501,6 @@ export async function maybeRepairStaleConfiguredAuthOrders(params: {
   };
 }
 
-/** Build preview warnings for stale config auth orders. */
 export async function collectStaleConfiguredAuthOrderWarnings(params: {
   cfg: OpenClawConfig;
   doctorFixCommand: string;

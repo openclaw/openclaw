@@ -12,7 +12,7 @@ const parseLookup = (input: unknown) => protocol.parseNodeWorkerLookupInput(JSON
 const parseStop = (input: unknown) =>
   protocol.parseNodeWorkerEnvironmentStopInput(JSON.stringify(input));
 const failureType = protocol.NODE_WORKER_CONNECTION_FAILURE_MESSAGE_TYPE;
-const maxWait = protocol.NODE_WORKER_STATUS_WAIT_MAX_MS;
+const maxWait = 20_000;
 const parseFailure = (cause: string | null) =>
   protocol.parseNodeWorkerConnectionFailureMessage({ type: failureType, cause });
 function withAuthoring(base: ReturnType<typeof launchInput>, skillAuthoring: unknown) {

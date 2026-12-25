@@ -48,7 +48,6 @@ it.each(["live", "inline", "unscoped", "result-live"])(
   async (mode) => {
     const resultFirst = mode.startsWith("result-");
     const delivered = mode === "inline" || resultFirst;
-    // Late notices exist only after the Gateway stops waiting; the deadline settles those modes.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     onTestFinished(() => {
       vi.useRealTimers();
@@ -191,7 +190,6 @@ it.each([
       vi.useRealTimers();
     });
     const frames: string[] = [];
-    // The macOS app bridge can deliver the inline result before the node's exec.finished.
     registerNodeSession(
       registry,
       makeClient("mac-conn", "mac-node", frames, { commands: ["system.run"] }),
@@ -230,7 +228,6 @@ it.each([
     } else {
       expectNoCalls(enqueue, handoff);
     }
-    // Either way the terminal event consumed the run's authorization.
     await expect(emit("exec.finished", finished, { connId: "mac-conn" })).resolves.toMatchObject({
       handled: false,
       reason: "unmatched_exec_event",

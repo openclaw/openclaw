@@ -95,7 +95,7 @@ jobs:
         if: inputs.client_sha != ''
         uses: ./.github/actions/setup-node-env
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           install-bun: "false"
           cache-mode: "off"
 
@@ -142,6 +142,7 @@ jobs:
         uses: ./.github/actions/setup-android-toolchain
         with:
           cache-mode: "off"
+          gradle-java-version: "21"
           install-screenshot-emulators: "true"
 
       - name: Qualify phone and controlled Wear boundary

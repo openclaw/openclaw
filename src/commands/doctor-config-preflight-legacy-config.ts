@@ -1,7 +1,7 @@
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatUnparseableConfigNextSteps } from "../cli/config-recovery-hints.js";
 import {
   getDeferredPluginMigrationConfigFacts,
   preserveDeferredPluginMigrationConfig,
@@ -85,15 +85,6 @@ export async function migrateLegacyDoctorConfig(params: {
   return changes.length > 0;
 }
 
-/** Next steps once Doctor has tried and failed to recover an unparseable config. */
-export function formatUnparseableConfigNextSteps(): string {
-  return `Inspect the exact parse error with ${formatCliCommand("openclaw config validate")}, then hand-edit the file; or move it aside and run ${formatCliCommand("openclaw onboard")} to generate a fresh config.`;
-}
-
-/**
- * Read-only: whether {@link prepareDoctorConfigRecovery} would restore a valid config it
- * finds suspicious. Invalid configs are the caller's own work.
- */
 export async function hasDoctorConfigRecoveryWork(snapshot: ConfigFileSnapshot): Promise<boolean> {
   if (!snapshot.valid || resolveFutureConfigActionBlock({ action: "recover config", snapshot })) {
     return false;
@@ -112,10 +103,8 @@ export async function hasDoctorConfigRecoveryWork(snapshot: ConfigFileSnapshot):
   return recovery !== null;
 }
 
-/** Repair active legacy bytes before considering an older backup. */
 export async function prepareDoctorConfigRecovery(params: {
   enabled: boolean;
-  /** Before engine selection only file-backed repair is available. */
   databaseAccess?: "none";
   stateMigrationsRequested: boolean;
   snapshotRead: ConfigPreflightSnapshotRead;
@@ -124,7 +113,6 @@ export async function prepareDoctorConfigRecovery(params: {
 }) {
   let snapshotRead = params.snapshotRead;
   let snapshot = snapshotRead.snapshot;
-  // Refuse before backup recovery or unknown-key cleanup can discard authored settings.
   const assertSupportedConfig = (config: unknown) => {
     const retired = findRetiredConfigUpgradeRequirement(config);
     if (retired) {
@@ -133,7 +121,6 @@ export async function prepareDoctorConfigRecovery(params: {
   };
   assertSupportedConfig(snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig);
   const sourceConfig = snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig;
-  // Config-only repair cannot discard the locator before Doctor imports its retained data.
   if (
     params.enabled &&
     !params.stateMigrationsRequested &&
@@ -166,7 +153,6 @@ export async function prepareDoctorConfigRecovery(params: {
     }
   }
   if (recoveryEnabled && snapshot.exists && !snapshot.valid) {
-    // One retired key must not discard newer valid settings by restoring an older backup.
     activeConfigRepair =
       typeof snapshot.raw === "string" && parseConfigJson5(snapshot.raw).ok
         ? await params.planRepair(snapshot)
@@ -176,8 +162,6 @@ export async function prepareDoctorConfigRecovery(params: {
       findLegacyConfigRuleIssues(sourceConfig, LEGACY_PLUGIN_PROMPT_PERMISSION.legacyRules ?? [])
         .length > 0
     ) {
-      // Includes can prevent an automatic write plan. Keep the current permission
-      // for Doctor rather than restoring a historical grant or denial from backup.
       return { snapshotRead, activeConfigRepair };
     }
     let configRepaired = false;
@@ -192,11 +176,7 @@ export async function prepareDoctorConfigRecovery(params: {
     if (!activeConfigRepair && (await recoverPrefix(snapshot, assertSupportedConfig))) {
       note("Removed non-JSON prefix from openclaw.json.", "Config");
       configRepaired = true;
-    } else if (
-      !activeConfigRepair &&
-      // Last-known-good recovery must verify its promotion in the selected database.
-      params.databaseAccess !== "none"
-    ) {
+    } else if (!activeConfigRepair && params.databaseAccess !== "none") {
       const context = createConfigIoContext(
         {
           configPath: snapshot.path,
@@ -230,20 +210,18 @@ export async function prepareDoctorConfigRecovery(params: {
       !parseConfigJson5(snapshot.raw).ok
     ) {
       throw new Error(
-        `Config at ${snapshot.path} is not parseable and cannot be repaired automatically. The file remains unchanged. ${formatUnparseableConfigNextSteps()}`,
+        `Config at ${snapshot.path} is not parseable and cannot be repaired automatically. The file remains unchanged. ${formatUnparseableConfigNextSteps(snapshot.path, true)}`,
       );
     }
   }
   return { snapshotRead, activeConfigRepair };
 }
 
-// An explicit state, home or config location never takes the legacy file name.
 const legacyConfigFileDir = (env: NodeJS.ProcessEnv) =>
   env.OPENCLAW_STATE_DIR?.trim() || env.OPENCLAW_HOME?.trim() || env.OPENCLAW_CONFIG_PATH?.trim()
     ? undefined
     : path.dirname(resolveCanonicalConfigPath(env));
 
-/** Read-only: whether {@link migrateLegacyDoctorConfig} would rename the legacy config file. */
 export async function hasPendingLegacyDoctorConfigFile(env: NodeJS.ProcessEnv): Promise<boolean> {
   const dir = legacyConfigFileDir(env);
   if (!dir) {

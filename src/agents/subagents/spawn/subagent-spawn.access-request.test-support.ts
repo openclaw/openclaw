@@ -62,21 +62,27 @@ export function registerAccessRequestSpawnCases(
       adapter: "native" as const,
       queued: false,
     })),
-    ...(["repair-standard", "repair-red"] as const).map((selection) => ({
+    ...(["repair-standard", "repair-blue"] as const).map((selection) => ({
       runtimeName: "OpenClaw" as const,
       selection,
       outcome: "allowed" as const,
       adapter: "native" as const,
       queued: false,
     })),
-    // Unconfigured models with no saved choice: the default follows the advertised programs.
-    ...(["default-red", "default-standard"] as const).map((selection) => ({
+    {
       runtimeName: "OpenClaw" as const,
-      selection,
+      selection: "default-red" as const,
+      outcome: "unavailable" as const,
+      adapter: "native" as const,
+      queued: false,
+    },
+    {
+      runtimeName: "OpenClaw" as const,
+      selection: "default-standard" as const,
       outcome: "allowed" as const,
       adapter: "native" as const,
       queued: false,
-    })),
+    },
     ...(["code-mode", "plugin"] as const).map((adapter) => ({
       runtimeName: "OpenClaw" as const,
       selection: "standard" as const,
@@ -113,19 +119,17 @@ export function registerAccessRequestSpawnCases(
     "$adapter queued=$queued $selection child Access at final $runtimeName submission: $outcome",
     async ({ runtimeName, selection, outcome, adapter, queued }) => {
       const program =
-        selection === "standard" || selection === "default-standard"
+        selection === "standard" || selection === "default-standard" || selection === "default-red"
           ? "standard"
-          : selection === "explicit" ||
-              selection === "repair-standard" ||
-              selection === "repair-red"
+          : selection === "explicit" || selection === "repair-standard"
             ? "daybreak_blue"
             : "daybreak_red";
-      const repairing = selection === "repair-standard" || selection === "repair-red";
+      const repairing = selection === "repair-standard" || selection === "repair-blue";
       const effectiveProgram =
         selection === "repair-standard"
           ? "standard"
-          : selection === "repair-red"
-            ? "daybreak_red"
+          : selection === "repair-blue"
+            ? "daybreak_blue"
             : program;
       const defaulted = selection === "default-red" || selection === "default-standard";
       const actualScope = await vi.importActual<typeof agentScope>("../../agent-scope.js");
@@ -222,7 +226,7 @@ export function registerAccessRequestSpawnCases(
             profileId: "openai:default",
             status: "ready" as const,
             modelAccessPrograms:
-              outcome === "unavailable"
+              outcome === "unavailable" && selection !== "default-red"
                 ? []
                 : [
                     {
@@ -235,8 +239,8 @@ export function registerAccessRequestSpawnCases(
                       cyber:
                         selection === "repair-standard"
                           ? ["standard" as const]
-                          : selection === "repair-red"
-                            ? ["daybreak_red" as const]
+                          : selection === "repair-blue"
+                            ? ["standard" as const, "daybreak_blue" as const]
                             : selection === "default-red"
                               ? ["daybreak_red" as const]
                               : selection === "default-standard"
@@ -399,11 +403,9 @@ export function registerAccessRequestSpawnCases(
       const originalGuard = guard.prepareEmbeddedAccessProgramGuard;
       const guardSpy = vi
         .spyOn(guard, "prepareEmbeddedAccessProgramGuard")
-        .mockImplementation(async (params) => {
+        .mockImplementation(async (params, extraParams) => {
           capturedAttempt = params;
           if (outcome === "revoked") {
-            // Start from a discovered account so removal invalidates its actual
-            // catalog lease rather than leaving an already-cold cache unchanged.
             const profileId = expectDefined(params.authProfileId, "request auth profile");
             await expectDefined(
               params.preparedModelRuntime?.accountCatalog,
@@ -418,9 +420,7 @@ export function registerAccessRequestSpawnCases(
               load: async () => snapshot.providerOutcomes,
             });
           }
-          // Observe the real request owner so an async provider hook can revoke
-          // its account between the initial Access check and physical submission.
-          return originalGuard(params);
+          return originalGuard(params, extraParams);
         });
       onTestFinished(() => guardSpy.mockRestore());
       const actual = await import("../../embedded-agent-runner/run.js");
@@ -500,7 +500,6 @@ export function registerAccessRequestSpawnCases(
               config: bound.cfg,
               agentSessionKey: options.parentSessionKey,
             });
-            // Bind the real tool to the admitted parent; never replace the native spawn owner.
             spawn.execute = async (_id, input) =>
               createBoundSpawnInvocation(
                 bound,

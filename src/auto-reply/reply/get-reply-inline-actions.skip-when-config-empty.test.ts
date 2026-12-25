@@ -3,6 +3,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../../config/sessions.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { SkillCommandSpec } from "../../skills/types.js";
+import { expectCallCount, expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { markCommandSessionMetadataChanged } from "./command-session-metadata.js";
@@ -92,7 +93,6 @@ vi.mock("../../channels/plugins/index.js", () => ({
 
 const renderedSlackMentionPattern = "<@BOT> \\(Bek \\(Ops\\)\\)";
 
-// Model the plugin-owned exact substitution fact at the loaded-plugin seam.
 vi.mock("../../channels/plugins/registry-loaded.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../channels/plugins/registry-loaded.js")>()),
   getLoadedChannelPluginById: (id: string) =>
@@ -210,6 +210,28 @@ describe("handleInlineActions", () => {
     );
   });
 
+  it("answers /commands with text as a search without reaching the model", async () => {
+    const body = "/commands summarize the last reply";
+    const ctx = commandCtx(body);
+    handleCommandsMock.mockResolvedValue({ shouldContinue: false, reply: { text: "Matches" } });
+    const routing = await routeReplyDirectivesForTest(ctx, { isGroup: false });
+    const result = await runTestInlineActions({
+      ctx,
+      cleanedBody: routing.cleanedBody,
+      command: { rawBodyNormalized: body, commandBodyNormalized: body },
+      overrides: {
+        cfg: { commands: { text: true } },
+        directives: routing.directives,
+        inlineCommand: routing.inlineCommand,
+      },
+    });
+    expect(routing.inlineCommand).toBeUndefined();
+    expect(result).toEqual({ kind: "reply", reply: { text: "Matches" } });
+    expect(
+      handleCommandsMock.mock.calls.map(([params]) => params.command.commandBodyNormalized),
+    ).toEqual([body]);
+  });
+
   it("notifies session metadata changes before continuing after a command", async () => {
     const ctx = commandCtx("/goal build the thing");
     const onSessionMetadataChanges = vi.fn();
@@ -314,8 +336,7 @@ describe("handleInlineActions", () => {
       directives: clearInlineDirectives("<@123> what's next?"),
       abortedLastRun: false,
     });
-    expect(buildStatusReplyMock).toHaveBeenCalledTimes(1);
-    expect(handleCommandsMock).toHaveBeenCalledTimes(1);
+    expectCallCount(1, buildStatusReplyMock, handleCommandsMock);
   });
 
   it.each(["stale queued message", "empty channel config"])(
@@ -352,8 +373,7 @@ describe("handleInlineActions", () => {
       });
       expect(result).toEqual({ kind: "reply", reply: undefined });
       expect(typing.cleanup).toHaveBeenCalledOnce();
-      expect(handleCommandsMock).not.toHaveBeenCalled();
-      expect(prepareSkillCommandsForWorkspaceMock).not.toHaveBeenCalled();
+      expectNoCalls(handleCommandsMock, prepareSkillCommandsForWorkspaceMock);
       expect(createOpenClawToolsMock).not.toHaveBeenCalled();
       expect(toolExecute).not.toHaveBeenCalled();
     },
@@ -412,6 +432,30 @@ describe("handleInlineActions", () => {
     expect(commandArgs?.skillCommands).toEqual(skillCommands);
     expect(prepareSkillCommandsForWorkspaceMock).toHaveBeenCalledTimes(lazy ? 1 : 0);
   });
+
+  it.each(["claude", "cursor"] as const)(
+    "preserves the %s bundle format when rewriting inline commands",
+    async (bundleFormat) => {
+      const skillCommands: SkillCommandSpec[] = [
+        {
+          name: "charge",
+          skillName: "charge",
+          description: "Charge",
+          promptTemplate: "Charge $1.00",
+          bundleFormat,
+        },
+      ];
+      const expected =
+        bundleFormat === "claude"
+          ? "Charge new.md.00"
+          : "Charge $1.00\n\nUser input:\nold.md new.md";
+      for (const body of ["/charge old.md new.md", "/skill charge old.md new.md"]) {
+        const ctx = commandCtx(body);
+        await runTestInlineActions({ ctx, overrides: { skillCommands } });
+        expect(ctx.Body).toBe(expected);
+      }
+    },
+  );
 
   it("keeps unauthorized explicit skill references as plain text", async () => {
     const body = "Please use $office_hours to build me a deployment plan";
@@ -675,8 +719,6 @@ describe("handleInlineActions", () => {
       throw new Error("expected reply");
     }
     expect(result.reply).toEqual({ text: "⚙️ Compacted (76k → 934 tokens)" });
-    // Source suppression keeps the existing message-tool contract; command
-    // provenance permits final delivery beside an active session operation.
     expect(getReplyPayloadMetadata(result.reply as object)).toMatchObject({
       commandReply: true,
       deliverDespiteSourceReplySuppression: true,
@@ -703,8 +745,7 @@ describe("handleInlineActions", () => {
     const { result, routing, onBlockReply } = await routeSender(ctx, false);
     expect(result.kind).toBe("continue");
     expect(routing.cleanedBody).toBe(agentText);
-    expect(onBlockReply).not.toHaveBeenCalled();
-    expect(handleCommandsMock).not.toHaveBeenCalled();
+    expectNoCalls(onBlockReply, handleCommandsMock);
   });
   it.each([
     {
@@ -744,7 +785,6 @@ describe("handleInlineActions", () => {
       text: "Sender help output",
       isStatusNotice: true,
     });
-    // The ordinary command pass still sees the full sender body; only one call selects /help.
     expect(
       handleCommandsMock.mock.calls
         .map(([commandParams]) => commandParams.command.commandBodyNormalized)
@@ -960,8 +1000,7 @@ describe("sender command dispatch ownership", () => {
         expect(result.kind).toBe("continue");
         expect(sessionCtx.agentText).toBe(commandText);
         expect(dispatched).toEqual([]);
-        expect(onBlockReply).not.toHaveBeenCalled();
-        expect(buildStatusReplyMock).not.toHaveBeenCalled();
+        expectNoCalls(onBlockReply, buildStatusReplyMock);
       } else if (shape === "skill") {
         const expected = expandedOfficeHoursRequest(commandText);
         expect(result.kind).toBe("continue");

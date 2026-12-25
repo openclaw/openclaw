@@ -9,6 +9,7 @@ import { normalizeToolParameterSchema } from "./agent-tools-parameter-schema.js"
 import { convertGoogleTools, projectGoogleMessages } from "./google-messages.js";
 import {
   buildGoogleGenerateContentParams as buildParams,
+  buildGoogleSimpleThinking,
   type GoogleGenerateContentClient,
 } from "./google-shared.js";
 import {
@@ -70,6 +71,51 @@ it("omits an empty disabled thinking config for Gemini 2.5 Pro without an output
       { thinking: { enabled: false } },
     ).config?.thinkingConfig,
   ).toBeUndefined();
+});
+
+it.each([{ enabled: false }, { enabled: true, budgetTokens: 0 }])(
+  "keeps the capped Gemini 2.5 Pro minimum budget for %j",
+  (thinking) => {
+    const params = buildParams(
+      { ...model, id: "google/Gemini-2.5-Pro-preview", maxTokens: 8192 },
+      { messages: [] },
+      { maxTokens: 2048, thinking },
+    );
+    expect(params.config?.thinkingConfig?.thinkingBudget).toBe(128);
+  },
+);
+
+it("serializes XHIGH only for Gemini rows that map xhigh to xhigh", () => {
+  const thinkingFor = (
+    fixture: ReturnType<typeof makeModel>,
+    reasoning: "xhigh" | "max" = "xhigh",
+  ) =>
+    buildParams(
+      fixture,
+      { messages: [] },
+      {
+        thinking: buildGoogleSimpleThinking(fixture, { reasoning }),
+      },
+    ).config?.thinkingConfig;
+  const hydrogen = {
+    ...makeModel("gemini-4-hydrogen"),
+    reasoning: true,
+    thinkingLevelMap: { minimal: null, xhigh: "xhigh" as const },
+  };
+  const carbon = {
+    ...makeModel("gemini-4-carbon"),
+    reasoning: true,
+    thinkingLevelMap: { minimal: null, xhigh: null },
+  };
+  const argon = { ...makeModel("gemini-4-argon"), reasoning: true };
+
+  expect(thinkingFor(hydrogen)).toEqual({ includeThoughts: true, thinkingLevel: "XHIGH" });
+  expect(thinkingFor(hydrogen, "max")).toEqual({
+    includeThoughts: true,
+    thinkingLevel: "XHIGH",
+  });
+  expect(thinkingFor(carbon)).toEqual({ includeThoughts: true, thinkingLevel: "HIGH" });
+  expect(thinkingFor(argon)).toEqual({ includeThoughts: true, thinkingLevel: "HIGH" });
 });
 
 const response = (fields: Partial<GenerateContentResponse>) =>
@@ -201,8 +247,8 @@ it.each([
       input: 66,
       output: 15,
       cacheRead: 40,
+      cacheTelemetry: { state: "available" },
       totalTokens: 121,
-      // The prompt count includes cached content; tool-use prompt tokens are also prompt.
       contextUsage: { state: "available", promptTokens: 106, totalTokens: 121 },
     },
   ],
@@ -218,6 +264,27 @@ it.each([
   ],
 ] satisfies UsageCase[])("%s", async (_name, responses, usage) => {
   expect((await runFixture(responses)).output.usage).toMatchObject(usage);
+});
+
+it.each([
+  [undefined, "unavailable"],
+  [0, "available"],
+  [-1, "unavailable"],
+  [0.5, "unavailable"],
+  [Number.NaN, "unavailable"],
+] as const)("distinguishes cache measurement %s from an omitted count", async (count, state) => {
+  const result = await runFixture([
+    usageChunk(
+      { promptTokenCount: 100, candidatesTokenCount: 4, cachedContentTokenCount: count },
+      true,
+    ),
+  ]);
+  expect(result.output.usage).toMatchObject({
+    input: 100,
+    cacheRead: 0,
+    cacheTelemetry: { state },
+    totalTokens: 104,
+  });
 });
 
 it.each([FinishReason.MAX_TOKENS, FinishReason.CONTINUATION])(
@@ -334,6 +401,19 @@ it("closes partial text before reporting a failed candidate", async () => {
     errorCode: "SAFETY",
     errorType: "google_generation_failed",
     errorMessage: "Google generation stopped (SAFETY): Provider rejected the generated response",
+  });
+});
+
+it("reports a malformed Google response as a typed generation failure", async () => {
+  const { result } = await runFixture([
+    partialFinish(FinishReason.MALFORMED_RESPONSE, "Model output could not be parsed"),
+  ]);
+  expect(result).toMatchObject({
+    stopReason: "error",
+    errorCode: "MALFORMED_RESPONSE",
+    errorType: "google_generation_failed",
+    errorMessage:
+      "Google generation stopped (MALFORMED_RESPONSE): Model output could not be parsed",
   });
 });
 
@@ -539,6 +619,23 @@ it("restores keyword arguments for execution and encodes them again for signed h
   );
 });
 
+it.each(["claude-test", "gpt-oss-test", "gemini-test"])(
+  "uses the same cross-model ID rule for calls and results on %s",
+  (id) => {
+    const contents = projectGoogleMessages({
+      model: makeModel(id),
+      replay: "managed",
+      requiresToolCallSignature: false,
+      messages: [assistant([call]), result],
+    });
+    expect(contents[0]?.parts?.[0]?.functionCall?.name).toBe(call.name);
+    expect(contents[1]?.parts?.[0]?.functionResponse?.name).toBe(call.name);
+    const expected = id === "gemini-test" ? undefined : call.id;
+    expect(contents[0]?.parts?.[0]?.functionCall?.id).toBe(expected);
+    expect(contents[1]?.parts?.[0]?.functionResponse?.id).toBe(expected);
+  },
+);
+
 it("preserves managed signature ownership with required signatures", () => {
   const args = { first: 1, nested: { alpha: 2, beta: 3 } };
   const reordered = { nested: { beta: 3, alpha: 2 }, first: 1 };
@@ -689,4 +786,274 @@ it.each([
   } else {
     expect(contents[2]?.parts?.[0]?.functionResponse?.parts).toEqual([image]);
   }
+});
+
+it("resolves PROVIDER_CONTEXT_HANDOFF for Google Vertex SDK streams when audio is admitted", async () => {
+  const { PROVIDER_CONTEXT_HANDOFF, PROVIDER_MODEL_INPUT } = await import("../provider-types.js");
+  const { createGoogleGenerateContentStreams } = await import("./google-provider-stream.js");
+  let captured: unknown;
+  const { stream } = createGoogleGenerateContentStreams("google-vertex", () => ({
+    models: {
+      generateContentStream: async (params) => {
+        captured = params;
+        return (async function* () {
+          yield {
+            candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: FinishReason.STOP }],
+          } as Awaited<
+            ReturnType<import("@google/genai").GoogleGenAI["models"]["generateContentStream"]>
+          > extends AsyncIterable<infer TChunk>
+            ? TChunk
+            : never;
+        })();
+      },
+    },
+  }));
+  const handoff = vi.fn(async () => ({
+    messages: [
+      {
+        role: "user" as const,
+        content: [
+          { type: "text" as const, text: "vertex sdk" },
+          { type: "audio" as const, mimeType: "audio/wav", data: "UklGRg==" },
+        ],
+        timestamp: 1,
+      },
+    ],
+  }));
+  const vertexModel = {
+    ...model,
+    api: "google-vertex" as const,
+    provider: "google-vertex",
+  };
+  const streamResult = await stream(
+    vertexModel,
+    { messages: [{ role: "user", content: "fallback", timestamp: 0 }] },
+    {
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: handoff,
+    } as Parameters<typeof stream>[2],
+  ).result();
+  expect(streamResult.stopReason).toBe("stop");
+  expect(handoff).toHaveBeenCalledTimes(1);
+  expect(captured).toMatchObject({
+    contents: [
+      {
+        role: "user",
+        parts: [
+          { text: "vertex sdk" },
+          { inlineData: { mimeType: "audio/wav", data: "UklGRg==" } },
+        ],
+      },
+    ],
+  });
+});
+
+it("fits Google SDK encoded audio history below 20 MB and refuses oversized current turns", async () => {
+  const { PROVIDER_CONTEXT_HANDOFF, PROVIDER_MODEL_INPUT } = await import("../provider-types.js");
+  const { createGoogleGenerateContentStreams } = await import("./google-provider-stream.js");
+  const clip = (byte: number, mib: number) => ({
+    type: "audio" as const,
+    mimeType: "audio/wav",
+    data: Buffer.alloc(mib * 1024 * 1024, byte).toString("base64"),
+  });
+  const generateContentStream = vi.fn(async (_params: unknown) =>
+    (async function* () {
+      yield {
+        candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: FinishReason.STOP }],
+      } as Awaited<
+        ReturnType<import("@google/genai").GoogleGenAI["models"]["generateContentStream"]>
+      > extends AsyncIterable<infer TChunk>
+        ? TChunk
+        : never;
+    })(),
+  );
+  const { stream } = createGoogleGenerateContentStreams("google-vertex", () => ({
+    models: { generateContentStream },
+  }));
+  const vertexModel = {
+    ...model,
+    api: "google-vertex" as const,
+    provider: "google-vertex",
+  };
+  const oldest = clip(1, 4);
+  const recent = clip(2, 4);
+  const current = clip(3, 8);
+  const fittedResult = await stream(
+    vertexModel,
+    { messages: [{ role: "user", content: "fallback", timestamp: 0 }] },
+    {
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+        messages: [
+          { role: "user" as const, content: [oldest], timestamp: 1 },
+          { role: "user" as const, content: [recent], timestamp: 2 },
+          { role: "user" as const, content: [current], timestamp: 3 },
+        ],
+      }),
+    },
+  ).result();
+  expect(fittedResult.stopReason).toBe("stop");
+  expect(generateContentStream).toHaveBeenCalledTimes(1);
+  const sent = generateContentStream.mock.calls[0]?.[0] as {
+    contents?: Array<{ parts?: unknown[] }>;
+  };
+  expect(sent.contents?.[0]?.parts).toEqual([
+    { text: "(audio omitted: recording history limit reached)" },
+  ]);
+  expect(sent.contents?.[1]?.parts).toEqual([
+    { inlineData: { mimeType: "audio/wav", data: recent.data } },
+  ]);
+  expect(sent.contents?.[2]?.parts).toEqual([
+    { inlineData: { mimeType: "audio/wav", data: current.data } },
+  ]);
+
+  generateContentStream.mockClear();
+  const oversizedResult = await stream(
+    vertexModel,
+    { messages: [{ role: "user", content: "fallback", timestamp: 0 }] },
+    {
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+        messages: [{ role: "user" as const, content: [clip(4, 16)], timestamp: 4 }],
+      }),
+    },
+  ).result();
+  expect(oversizedResult.stopReason).toBe("error");
+  expect(oversizedResult.errorMessage).toContain(
+    "Google's request size limit includes encoded audio and chat history.",
+  );
+  expect(generateContentStream).not.toHaveBeenCalled();
+
+  generateContentStream.mockClear();
+  const hookExpandedResult = await stream(
+    vertexModel,
+    { messages: [{ role: "user", content: "fallback", timestamp: 0 }] },
+    {
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+        messages: [{ role: "user" as const, content: [clip(5, 8)], timestamp: 5 }],
+      }),
+      onPayload: (payload) => {
+        const next = payload as { contents?: Array<{ role?: string; parts?: unknown[] }> };
+        return {
+          ...next,
+          contents: [
+            ...(next.contents ?? []),
+            {
+              role: "user",
+              parts: [{ inlineData: { mimeType: "audio/wav", data: clip(6, 8).data } }],
+            },
+          ],
+        };
+      },
+    },
+  ).result();
+  expect(hookExpandedResult.stopReason).toBe("error");
+  expect(hookExpandedResult.errorMessage).toContain(
+    "Google's request size limit includes encoded audio and chat history.",
+  );
+  expect(generateContentStream).not.toHaveBeenCalled();
+
+  generateContentStream.mockClear();
+  const nearLimitEnvelopeResult = await stream(
+    vertexModel,
+    { messages: [{ role: "user", content: "fallback", timestamp: 0 }] },
+    {
+      maxTokens: 64,
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+        messages: [
+          {
+            role: "user" as const,
+            content: [
+              {
+                type: "audio" as const,
+                mimeType: "audio/wav",
+                data: "A".repeat(19_999_880),
+              },
+            ],
+            timestamp: 6,
+          },
+        ],
+      }),
+    },
+  ).result();
+  expect(nearLimitEnvelopeResult.stopReason).toBe("error");
+  expect(nearLimitEnvelopeResult.errorMessage).toContain(
+    "Google's request size limit includes encoded audio and chat history.",
+  );
+  expect(generateContentStream).not.toHaveBeenCalled();
+
+  generateContentStream.mockClear();
+  for (const [size, override] of [
+    [19_999_828, { systemInstruction: { text: "sys" } }],
+    [19_999_828, { systemInstruction: [{ text: "sys" }] }],
+    [19_999_800, { httpOptions: { extraBody: { extraPayload: "B".repeat(200) } } }],
+    [
+      19_999_000,
+      {
+        stopSequences: ["B".repeat(1200)],
+        httpOptions: { extraBody: { generationConfig: { temperature: 0.5 } } },
+      },
+    ],
+  ] as const) {
+    const extraBodyEnvelopeResult = await stream(
+      vertexModel,
+      {
+        systemPrompt: "sys",
+        messages: [{ role: "user", content: "fallback", timestamp: 0 }],
+      },
+      {
+        [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+        [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+          systemPrompt: "sys",
+          messages: [
+            {
+              role: "user" as const,
+              content: [
+                {
+                  type: "audio" as const,
+                  mimeType: "audio/wav",
+                  data: "A".repeat(size),
+                },
+              ],
+              timestamp: 7,
+            },
+          ],
+        }),
+        onPayload: (payload) => {
+          const next = payload as { config?: Record<string, unknown> };
+          return {
+            ...next,
+            config: {
+              ...("systemInstruction" in override ? {} : next.config),
+              ...override,
+            },
+          };
+        },
+      },
+    ).result();
+    expect(extraBodyEnvelopeResult.stopReason).toBe("error");
+    expect(extraBodyEnvelopeResult.errorMessage).toContain(
+      "Google's request size limit includes encoded audio and chat history.",
+    );
+    expect(generateContentStream).not.toHaveBeenCalled();
+  }
+  const copiedResult = await stream(
+    vertexModel,
+    { messages: [{ role: "user", content: "fallback", timestamp: 0 }] },
+    {
+      onPayload: (payload) => structuredClone(payload),
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+        messages: [
+          { role: "user" as const, content: [oldest], timestamp: 1 },
+          { role: "user" as const, content: [recent], timestamp: 2 },
+          { role: "user" as const, content: [current], timestamp: 3 },
+        ],
+      }),
+    },
+  ).result();
+  expect(copiedResult.stopReason).toBe("stop");
+  expect(generateContentStream.mock.calls.at(-1)?.[0]).toMatchObject({ contents: sent.contents });
 });

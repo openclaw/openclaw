@@ -66,7 +66,6 @@ export function assertCanonicalSessionEntryLineageWrite(entry: SessionEntry): vo
   }
 }
 
-/** One validator serves full Doctor scans, pending rows, and canonical writer inputs. */
 export function validateCanonicalSessionRow(row: CanonicalSessionValidationRow): void {
   const record =
     row.entry_valid === 1
@@ -78,7 +77,6 @@ export function validateCanonicalSessionRow(row: CanonicalSessionValidationRow):
   validateCanonicalSessionRowEntry(row, record ? projectCanonicalSessionEntryShape(record) : null);
 }
 
-/** Exact readers validate the entry decoded from the same selected row. */
 export function validateCanonicalSessionRowEntry(
   row: CanonicalSessionValidationRow,
   entry: SessionEntry | null,
@@ -91,7 +89,6 @@ export function validateCanonicalSessionRowEntry(
   ) {
     return undefined;
   }
-  // Uncertified imported rows still validate their selected source bytes on reads.
   if (!entry || (row.entry_valid !== 1 && (mode !== "read" || row.entry_valid !== 0))) {
     throw canonicalSessionKeyMigrationRequiredError(
       `invalid persisted session row requires repair for ${row.session_key}`,

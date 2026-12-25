@@ -17,6 +17,8 @@ const enProfile = {
       connectShort: "Connect",
       disconnect: "Disconnect",
       verified: "Verified",
+      roleAllowsDms: "DMs allowed by role",
+      noRoleDms: "Role doesn’t grant DMs",
       notConnected: "Not connected",
       waiting: "Waiting for Discord…",
       continue: "Continue in Discord",
@@ -102,6 +104,7 @@ const enProfile = {
       linkedEmails: identity.linkedEmails,
       linkedEmailsDescription:
         "Used for sign-in and profile linking. Commit credit can use a different address.",
+      ssoEmail: "SSO email",
       attribution: identity.attribution,
       githubAccount: "GitHub sign-in",
       githubAccountDescription:
@@ -143,7 +146,6 @@ const enProfile = {
 
 export const registerProfileEnglish = Object.assign(
   () => {
-    // Shared menu/search labels stay eager; editor copy loads with its consumers.
     Object.assign(en.profilePage, {
       discord: enProfile.profilePage.discord,
       channelAccounts: enProfile.profilePage.channelAccounts,

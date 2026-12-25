@@ -2,13 +2,14 @@ import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import type { PreparedSessionTranscriptHydration } from "./session-history-read.types.js";
 import type {
   SessionTranscriptHydrationChunk,
+  SessionTranscriptHydrationObserver,
   SessionTranscriptHydrationWorkerResult,
 } from "./session-transcript-hydration.types.js";
 
-/** One read owns its decoded graph, whether consumed in the worker or on the host. */
 export function createSessionTranscriptHydrationDecoder(options: {
   includeEventJson?: boolean;
   selected?: boolean;
+  observeEventJson?: SessionTranscriptHydrationObserver;
 }) {
   const events: TranscriptEvent[] = [];
   const eventJson: string[] | undefined = options.includeEventJson ? [] : undefined;
@@ -25,11 +26,12 @@ export function createSessionTranscriptHydrationDecoder(options: {
           const json = decoder.decode(parts.length === 1 ? parts[0] : Buffer.concat(parts));
           events.push(JSON.parse(json));
           eventJson?.push(json);
-          if (eventSeqs) {
+          if (eventSeqs || options.observeEventJson) {
             if (typeof frame.seq !== "number" || !Number.isSafeInteger(frame.seq)) {
               throw new Error("Transcript snapshot omitted its row sequence");
             }
-            eventSeqs.push(frame.seq);
+            eventSeqs?.push(frame.seq);
+            options.observeEventJson?.(json, frame.seq);
           }
           parts.length = 0;
         }

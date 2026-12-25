@@ -120,7 +120,6 @@ async function settle(page: Page, enumerationId: number, rejectEnumeration = fal
           null,
         appearancePickerCount: document.querySelectorAll(".settings-select--media-device").length,
       };
-      // Record the rendered owner in the same browser task that releases the held API.
       window.settingsMediaProof.settle(id, reject);
       return surface;
     },
@@ -129,7 +128,6 @@ async function settle(page: Page, enumerationId: number, rejectEnumeration = fal
 }
 
 function renderedAfterMediaSettlement(page: Page) {
-  // Cross a rendered frame after the finite API microtask chain without changing state.
   return page.evaluate(
     () =>
       new Promise<void>((resolve) => {
@@ -154,7 +152,8 @@ suite.define(() => {
           await page.goto(`${suite.server.baseUrl}new`);
           await page.locator(".new-session-page__message").waitFor({ state: "visible" });
           await page.keyboard.press("Control+Shift+,");
-          let { sidebar } = await waitForControlUiSettingsTakeover(page);
+          const { sidebar } = await waitForControlUiSettingsTakeover(page, "profile");
+          await sidebar.locator('a[href="/settings/appearance"]').click();
           const configOwner = await page.locator("openclaw-config-page").elementHandle();
           expect(configOwner).not.toBeNull();
           expect(await configOwner!.evaluate((element) => element.isConnected)).toBe(true);
@@ -177,7 +176,6 @@ suite.define(() => {
           } else if (transition !== "stay") {
             await sidebar.locator('a[href="/settings/advanced"]').click();
             await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/advanced");
-            // Wait for view retirement, not just history, before releasing enumeration.
             const pageTitle = page.locator(
               "openclaw-config-page .content-header--settings .page-title",
             );
@@ -206,10 +204,9 @@ suite.define(() => {
           if (transition !== "stay") {
             if (transition === "disconnect") {
               await page.keyboard.press("Control+Shift+,");
-              ({ sidebar } = await waitForControlUiSettingsTakeover(page));
-            } else {
-              await sidebar.locator('a[href="/settings/appearance"]').click();
+              await waitForControlUiSettingsTakeover(page, "profile");
             }
+            await sidebar.locator('a[href="/settings/appearance"]').click();
             await picker().waitFor({ state: "visible" });
             await renderedAfterMediaSettlement(page);
             probesBeforeFreshGesture = await eventCount(page, "probe");

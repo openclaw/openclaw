@@ -18,7 +18,6 @@ export async function applySlotSelectionForPlugin(
   warn?: (message: string) => void,
   ownershipRecords?: readonly ContextEngineOwnerMetadata[],
 ): Promise<OpenClawConfig> {
-  // Selection inspects the install candidate, never the running Gateway's inventory.
   const metadataSnapshot =
     preparedMetadata ??
     loadPluginMetadataSnapshot({
@@ -30,7 +29,6 @@ export async function applySlotSelectionForPlugin(
   if (!plugin) {
     return config;
   }
-  // Reconstruct legacy ownership without letting a plugin-ID match displace a declared owner.
   const legacyContextEngineOwnerId = resolveSelectedContextEnginePluginId(
     config,
     (ownershipRecords ?? metadataSnapshot.plugins).map((entry) =>
@@ -39,10 +37,7 @@ export async function applySlotSelectionForPlugin(
   );
   let selectedKind = plugin.kind;
   if (!selectedKind && !isBundledManifestOwner(plugin)) {
-    // Bundled manifests own slot declarations. Only legacy external plugins need
-    // runtime kind inspection; enabling a bundled non-slot plugin must not execute its module.
     const { withPluginDiagnosticsReport } = await import("./status.js");
-    // Importing diagnostics yields; recheck the install owner before plugin code executes.
     beforeRuntimeInspection?.();
     selectedKind = await withPluginDiagnosticsReport(
       {

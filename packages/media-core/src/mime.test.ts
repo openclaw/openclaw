@@ -8,12 +8,12 @@ import {
   imageMimeFromFormat,
   isAudioFileName,
   isGifMedia,
+  isNativeAudioFileHint,
   kindFromMime,
   mimeTypeFromFilePath,
   normalizeMimeType,
 } from "./mime.js";
 
-// file-type classifies this generic ISO-BMFF brand as video/mp4 without track metadata.
 const ISOM_BRAND_BUFFER = Buffer.from(
   "0000001c6674797069736f6d0000000069736f6d0000000000000000",
   "hex",
@@ -236,6 +236,19 @@ describe("mimeTypeFromFilePath", () => {
   });
 });
 
+describe("isNativeAudioFileHint", () => {
+  it.each([
+    [" AUDIO/WAVE; codecs=pcm ", "clip.bin", true],
+    ["audio/mp3", undefined, true],
+    ["application/octet-stream", "clip.WAV", true],
+    ["", "clip.MP3", true],
+    ["audio/ogg", "clip.ogg", false],
+    ["text/plain", "clip.wav.txt", false],
+  ] as const)("estimates recording space for %s and %s", (mime, fileName, expected) => {
+    expect(isNativeAudioFileHint(mime, fileName)).toBe(expected);
+  });
+});
+
 describe("extensionForMime", () => {
   it.each([
     ["image/jpeg", ".jpg"],
@@ -293,7 +306,6 @@ describe("normalizeMimeType", () => {
 });
 
 describe("prototype-named mime keys", () => {
-  // Untrusted headers must not resolve inherited Object.prototype members.
   it.each(["__proto__", "constructor"])("normalizeMimeType(%s) stays a plain string", (input) => {
     expect(normalizeMimeType(input)).toBe(input);
   });

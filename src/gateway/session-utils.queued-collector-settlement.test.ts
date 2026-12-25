@@ -1,14 +1,11 @@
 import "../agents/subagents/spawn/subagent-spawn-model.mocks.shared.js";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { useQueuedCollectorFixture } from "./session-utils.queued-collector.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "../agents/subagents/registry/subagent-lifecycle-events.js";
 import {
   getCurrentSubagentRunOwner,
@@ -33,8 +30,7 @@ it.for(["settled", "rejected", "session replaced"] as const)(
     const { entry } = await createQueuedReservation("settled-publication");
     const producer = expectDefined(holdQueuedSwarmRun(entry.runId), "preparation hold");
     const context = requestContext();
-    const cleanupEntered = createDeferred();
-    const releaseCleanup = createDeferred();
+    const cleanupGate = createEnteredGate();
     const failure = new Error("owned queued cleanup failed");
     const readSession = () => loadGatewaySessionEntryReadOnlyAsync(entry.childSessionKey);
     const expectUnpublished = () => {
@@ -53,8 +49,7 @@ it.for(["settled", "rejected", "session replaced"] as const)(
     };
     const start = vi.fn(async () => {});
     const cleanup = async () => {
-      cleanupEntered.resolve();
-      await releaseCleanup.promise;
+      await cleanupGate.hold();
       if (transition === "rejected") {
         throw failure;
       }
@@ -80,15 +75,7 @@ it.for(["settled", "rejected", "session replaced"] as const)(
           respond,
         }),
       );
-      await withinTest(
-        awaitGateBeforeSettlement(
-          cleanupEntered.promise,
-          stopping,
-          "Stop returned before owned cleanup",
-        ),
-        signal,
-      );
-      // Current-row notices may arrive later; terminal qualification must await cleanup.
+      await cleanupGate.waitForEntry(stopping, "Stop returned before owned cleanup", signal);
       expectUnpublished();
       expect((await readSession()).entry?.lastRunId).toBeUndefined();
       expect(respond).not.toHaveBeenCalled();
@@ -107,7 +94,7 @@ it.for(["settled", "rejected", "session replaced"] as const)(
           expectDefined((await readSession()).entry, "replacement session"),
         );
       }
-      releaseCleanup.resolve();
+      cleanupGate.release();
       await withinTest(stopping, signal);
       await flushPendingSessionsChangedEvents(context);
 
@@ -119,7 +106,6 @@ it.for(["settled", "rejected", "session replaced"] as const)(
       expect(stopped.execution.startedAt).toBeUndefined();
       expect(start).not.toHaveBeenCalled();
       expect(respond).toHaveBeenCalledOnce();
-      // An admitted Stop finishes after replacement; cleanup rejection still fails.
       expect(respond.mock.calls[0]?.[0]).toBe(transition !== "rejected");
       if (transition === "settled") {
         expect(stored).toMatchObject({
@@ -154,7 +140,7 @@ it.for(["settled", "rejected", "session replaced"] as const)(
       }
       expect([stored.startedAt, stored.runtimeMs]).toEqual([undefined, undefined]);
     } finally {
-      releaseCleanup.resolve();
+      cleanupGate.release();
       await Promise.allSettled([stopping]);
       await producer.release();
       await closeSwarmScheduler().catch(() => {});

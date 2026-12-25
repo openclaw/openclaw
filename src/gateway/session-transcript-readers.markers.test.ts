@@ -1,5 +1,6 @@
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "vitest";
+import { mainSessionTarget } from "../../test/helpers/main-session-target.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -153,12 +154,7 @@ describe("session transcript reader marker projection", () => {
     sessionId: string,
     events: Array<{ id: string }>,
   ): Promise<SessionTranscriptReadScope> {
-    const scope = {
-      agentId: "main",
-      sessionId,
-      sessionKey: `agent:main:${sessionId}`,
-      storePath,
-    };
+    const scope = mainSessionTarget(sessionId, `agent:main:${sessionId}`, storePath);
     await replaceTranscriptEvents(scope, [
       { type: "session", version: 3, id: sessionId },
       ...events.map((event, index) => ({ ...event, parentId: events[index - 1]?.id ?? null })),

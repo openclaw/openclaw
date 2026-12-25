@@ -190,6 +190,7 @@ it.each(["current", "re-enabled"])(
     expect(port.postMessage).toHaveBeenCalledWith({
       v: 1,
       op: "bootstrap",
+      authVersion: 3,
       nonce: "ABEiM0RVZneImaq7zN3u_w",
     });
     await vi.advanceTimersByTimeAsync(29_999);

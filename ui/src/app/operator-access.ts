@@ -44,9 +44,7 @@ export function readGatewayOperatorAccess(
     canWrite: hasOperatorWriteAccess(auth),
     canAdmin: hasOperatorAdminAccess(auth),
     canPair: hasOperatorPairingAccess(auth),
-    // Older Gateways did not advertise auth, but must retain approval review.
     canReviewApprovals: !auth || hasOperatorApprovalsAccess(auth),
-    // Grants require an authenticated approval owner even on legacy snapshots.
     canGrantApprovals: hasOperatorApprovalsAccess(auth),
   };
 }
@@ -112,13 +110,28 @@ export function canReactToSession(
     : visibility === "suggest" && cap !== "view";
 }
 
-/** Recipient-local invitation evidence; creator/admin controls remain unchanged. */
 export function invitedSessionAccess(
   session: Pick<GatewaySessionRow, "sharingRole" | "invitedAccess"> | undefined,
 ) {
   return session?.sharingRole === "member" || session?.sharingRole === "viewer"
     ? session.invitedAccess
     : undefined;
+}
+
+export function sessionParticipationBlocked(
+  session: Pick<GatewaySessionRow, "sharingRole" | "visibility" | "invitedAccess">,
+): boolean {
+  const { sharingRole, visibility, invitedAccess } = session;
+  if (sharingRole === "owner" || sharingRole === "admin") {
+    return false;
+  }
+  if (invitedAccess !== undefined) {
+    return invitedAccess !== "send";
+  }
+  return (
+    visibility === "draft" ||
+    (visibility !== undefined && visibility !== "shared" && sharingRole === "viewer")
+  );
 }
 
 export function canSuggestInSession(

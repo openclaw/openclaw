@@ -2,13 +2,9 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeStaticProviderModelId } from "../../../agents/model-selection-normalize.js";
 
 type LegacyRuntimeModelProviderAlias = {
-  /** Legacy provider id that encoded the runtime in the model ref. */
   legacyProvider: string;
-  /** Canonical provider id that should own model selection. */
   provider: string;
-  /** Runtime/backend id selected for the migrated ref. */
   runtime: string;
-  /** True when the runtime is a CLI backend rather than an embedded harness. */
   cli: boolean;
 };
 
@@ -57,7 +53,6 @@ export function resolveLegacyRuntimeModelProviderAlias(
   return LEGACY_ALIAS_BY_PROVIDER.get(normalizeLegacyRuntimeProviderId(provider));
 }
 
-/** Rewrite a legacy runtime-encoded model ref to canonical provider/model plus runtime intent. */
 export function migrateLegacyRuntimeModelRef(raw: string): {
   ref: string;
   legacyProvider: string;

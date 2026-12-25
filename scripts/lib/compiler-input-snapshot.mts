@@ -38,19 +38,17 @@ function skipNamespaceEntry(id: string, name: string, installed: boolean) {
   return (
     id === ".ci-harness" ||
     id === ".worktrees" ||
-    // Tests create and remove fixture packages here while sibling compilers run.
-    // Only checkout-root scratch is excluded; workspace and installed inputs still count.
     id === ".tmp" ||
     id === ".openclaw/tmp" ||
     id === ".cache/openclaw-pnpm-store" ||
     id === ".cache/vitest" ||
+    id === ".cache/openclaw-bun" ||
     id === ".cache/openclaw-vitest-fs-cache" ||
     id === ".cache/openclaw-node-compile-cache" ||
     id === "apps/macos/.build" ||
     id === "apps/macos/.build-local" ||
     id === "apps/macos-mlx-tts/.build" ||
     (!installed && [".git", ".artifacts", ".claude", ".agents", ".local", "dist"].includes(name)) ||
-    // Installed tool scratch is not resolvable; pnpm's package store is.
     (installed && name !== ".pnpm" && name.startsWith(".")) ||
     /^extensions\/[^/]+\/(?:__rootdir_boundary_canary__\.ts|tsconfig\.rootdir-canary\.json)$/u.test(
       id,
@@ -141,7 +139,6 @@ function prepareNamespace(rootDir: string) {
               expand(context, result.entries);
             }
           }
-          // Speculative errors matter only if the ordered visitor admits this path.
           directory.complete(result);
         })
         .finally(() => {
@@ -183,7 +180,6 @@ async function prepareBatches<T>(values: T[], prepare: (value: T) => Promise<unk
   }
 }
 
-/** One phase owns all byte reads; freshness never trusts persisted timestamps. */
 export class CompilerInputSnapshot {
   private readonly files = new Map<string, CapturedInput>();
   private readonly configs = new Map<
@@ -209,12 +205,10 @@ export class CompilerInputSnapshot {
   }
 
   private read(file: string) {
-    // Captured bytes belong to this phase; only new reads need filesystem admission.
     const captured = this.files.get(path.resolve(this.rootDir, file));
     if (captured) {
       return captured;
     }
-    // Admit the same spelling used for reads and prior-snapshot keys, including Windows aliases.
     const absolute = this.inputPath(file);
     let entry = this.files.get(absolute);
     if (!entry) {
@@ -229,7 +223,6 @@ export class CompilerInputSnapshot {
     return entry;
   }
 
-  /** Prefetch I/O while the shared ordered visitor retains namespace ownership. */
   async prepare() {
     if (this.topology === undefined) {
       const directories = prepareNamespace(this.rootDir);
@@ -256,10 +249,8 @@ export class CompilerInputSnapshot {
 
   hash = (file: string) => this.read(file).hash;
 
-  /** Supply the compiler and cache signature with the same captured bytes. */
   readText = (file: string) => this.read(file).bytes.toString("utf8");
 
-  /** Capture one synchronous phase's configs without restarting the compiler for each file. */
   prepareConfigs(files: string[]) {
     using reader = createNativeTypeScriptConfigReader({
       cwd: this.rootDir,
@@ -315,8 +306,6 @@ export class CompilerInputSnapshot {
       ) {
         return;
       }
-      // A local alias may precede an installed package, whose dist must count.
-      // Upgrade that traversal once; active ancestors still fence link cycles.
       visited.set(realDirectory, installed);
       active.add(realDirectory);
       const entries = (yield { directory, realDirectory, installed }).toSorted((left, right) =>
@@ -334,8 +323,6 @@ export class CompilerInputSnapshot {
         let canonical = canonicalFile;
         let isDirectory = entry.isDirectory();
         if (entry.isSymbolicLink()) {
-          // Resolve entries beneath the parent we enumerated. Windows relative
-          // links reached through a junction can otherwise follow a different alias.
           add(`${id}->${fs.readlinkSync(canonicalFile)}`);
           try {
             isDirectory = fs.statSync(canonicalFile).isDirectory();
@@ -347,7 +334,6 @@ export class CompilerInputSnapshot {
             continue;
           }
           add(`${id}:${isDirectory ? "directory" : "file"}`);
-          // The first link's text can stay unchanged while a later link retargets.
           canonical = fs.realpathSync.native(canonicalFile);
           const relativeTarget = portableRelativePath(rootDir, canonical);
           const target =
@@ -359,8 +345,6 @@ export class CompilerInputSnapshot {
           add(`${id}:target:${target}`);
         }
         if (isDirectory) {
-          // Native declaration module naming can resolve an empty package
-          // directory. Its presence is a dependency lookup fact even without files.
           if (
             !entry.isSymbolicLink() &&
             !entry.name.startsWith(".") &&
@@ -370,8 +354,6 @@ export class CompilerInputSnapshot {
           ) {
             add(`${id}:directory`);
           }
-          // Extend native-canonical parents; resolve only links so Windows aliases
-          // share output ownership without rewalking every ancestor.
           yield* visit(file, canonical, installed || entry.name === "node_modules");
         } else if (/\.(?:[cm]?[jt]sx?|json)$/u.test(entry.name)) {
           add(id, canonicalFile);
@@ -379,9 +361,6 @@ export class CompilerInputSnapshot {
       }
       active.delete(realDirectory);
     };
-    // A failed lookup can be outside declared roots. Name/existence changes in
-    // the local resolution namespace invalidate conservatively; unrelated byte
-    // edits do not. Installed package contents are included, not just lockfiles.
     yield* visit(rootDir, fs.realpathSync.native(rootDir));
     names.push(...this.ancestorTopology());
     return names.toSorted((left, right) => (left.name < right.name ? -1 : 1));
@@ -391,8 +370,6 @@ export class CompilerInputSnapshot {
     if (this.ancestors !== undefined) {
       return this.ancestors;
     }
-    // An ancestor install can change fallback resolution without a checkout edit.
-    // Capture its existence only; external packages are never snapshot byte inputs.
     const names: TopologyEntry[] = [];
     const rootDir = this.rootDir;
     let ancestor = path.dirname(path.resolve(rootDir));
@@ -420,8 +397,6 @@ export class CompilerInputSnapshot {
       }
       this.topology = next.value;
     }
-    // Workspace aliases can expose this producer's outputs as installed inputs.
-    // Keep their link identities, and retain the same subtree for other consumers.
     let signature = this.namespaceDigests.get(outputRoot);
     if (signature === undefined) {
       signature = digest(
@@ -447,7 +422,20 @@ export class CompilerInputSnapshot {
           file && this.policy.isGeneratorInput?.(name) ? [file] : [],
         ),
       ]),
-    ].toSorted();
+    ]
+      .map((file) => {
+        const absolute = path.resolve(this.rootDir, file);
+        const relative = portableRelativePath(this.rootDir, absolute);
+        return {
+          file,
+          key:
+            relative === ".." || relative.startsWith("../") || path.isAbsolute(relative)
+              ? absolute
+              : relative,
+        };
+      })
+      .toSorted((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0))
+      .map(({ file }) => file);
     return [...this.policy.toolchainFiles, ...this.generatorInputs];
   }
 
@@ -457,7 +445,7 @@ export class CompilerInputSnapshot {
         this.policy.runtimeVersion ?? process.versions.node,
         process.platform,
         process.arch,
-        ...this.toolInputs().map((file) => this.hash(file)),
+        this.toolInputs().map((file) => this.hash(file)),
       ]),
     );
     return this.tools;
@@ -478,7 +466,6 @@ export class CompilerInputSnapshot {
     return this.toolPaths;
   }
 
-  /** For caches that already capture and verify their source and config file bytes. */
   environmentSignature(args: string[]) {
     return digest(
       JSON.stringify([
@@ -523,7 +510,6 @@ export class CompilerInputSnapshot {
           inputs.map((file) => [file, this.hash(file)]),
         ],
         (_key, value: unknown) => {
-          // TypeScript config paths use forward slashes even on Windows.
           const normalized = typeof value === "string" ? path.normalize(value) : value;
           return normalized === this.rootDir
             ? "."

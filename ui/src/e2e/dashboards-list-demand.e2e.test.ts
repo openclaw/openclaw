@@ -2,6 +2,7 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../src/shared/session-list-limits.ts";
 import { getControlUiContextHandle } from "../test-helpers/control-ui-e2e-context.ts";
+import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import {
   installMockGateway,
   pauseVirtualClock,
@@ -183,7 +184,9 @@ suite.define(() => {
         );
         await page.goto(`${suite.server.baseUrl}dashboards`);
         const dashboards = page.locator("openclaw-dashboards-page");
-        if (!suspending) {
+        if (suspending) {
+          await waitForControlUiGatewayReady(page);
+        } else {
           await dashboards.getByRole("alert").waitFor();
           expect(await dashboards.getByRole("alert").textContent()).toContain(
             "Dashboard list unavailable",
@@ -245,7 +248,6 @@ suite.define(() => {
         Promise.all(tabs.map(run));
 
       await eachTab(async ({ gateway, page }) => {
-        // Chat hydrates its own Swarm child roster; start without that unrelated demand.
         await page.goto(`${suite.server.baseUrl}new`);
         const canonical = await gateway.waitForRequest(listMethod);
         expect(canonical.params).toEqual({
@@ -288,7 +290,6 @@ suite.define(() => {
           sessionsResult(`agent:main:canonical-${index + 1}`, canonicalLabel, 10 + index),
         );
       });
-      // Both tabs share the context clock; advance it once for each event wave.
       await context.clock.install();
       await pauseVirtualClock(tabs[0].page);
 

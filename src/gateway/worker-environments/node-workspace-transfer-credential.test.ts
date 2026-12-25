@@ -7,7 +7,8 @@ import {
   closeHttpServer,
   listenLoopback,
 } from "../../../test/helpers/gateway-integration-fixtures.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint, createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
 import { hashWorkerCredential } from "./credential.js";
 import {
@@ -55,10 +56,9 @@ describe("node workspace credential revocation", () => {
       const { store } = support.testState;
       const payload = Buffer.from("verified workspace bytes during inventory publication");
       const { service, record, input } = await transferFixture("publication", "proof.txt", payload);
-      const verified = createDeferred<boolean>();
+      const verified = createTestCheckpoint<boolean>();
       const resumeVerification = createDeferred();
-      const committed = createDeferred();
-      const publish = createDeferred();
+      const committedGate = createEnteredGate();
       const handled = createDeferred<boolean>();
       const verifyBlob = service.verifyBlob.bind(service);
       const verification = vi.spyOn(service, "verifyBlob").mockImplementation(async (blob) => {
@@ -102,17 +102,13 @@ describe("node workspace credential revocation", () => {
           }))
           .catch((error: unknown) => ({ error }));
         expect(
-          await awaitGateBeforeSettlement(
-            verified.promise,
+          await verified.waitBefore(
             handled.promise,
             "HTTP request finished before blob verification",
           ),
         ).toBe(true);
         delivery.command = `workerEnvironments.${mutationKind}`;
-        delivery.afterCommit = async () => {
-          committed.resolve();
-          await publish.promise;
-        };
+        delivery.afterCommit = committedGate.wait;
         mutation =
           mutationKind === "recordError"
             ? store.recordError({
@@ -130,8 +126,7 @@ describe("node workspace credential revocation", () => {
                   expiresAtMs: support.testState.nowMs + 60_000,
                 })
               : store.revokeEnvironmentCredential(record.environmentId);
-        await awaitGateBeforeSettlement(
-          committed.promise,
+        await committedGate.waitForEntry(
           mutation,
           "Inventory mutation finished before its publication gate",
         );
@@ -140,11 +135,11 @@ describe("node workspace credential revocation", () => {
         if (mutationKind !== "revokeEnvironmentCredential") {
           expect(await request).toEqual({ status: 200, body: payload });
         }
-        publish.resolve();
+        committedGate.release();
         await mutation;
       } finally {
         resumeVerification.resolve();
-        publish.resolve();
+        committedGate.release();
         requestAbort.abort();
         await closeHttpServer(server);
         await Promise.allSettled([mutation, request, handling]);
@@ -211,7 +206,6 @@ describe("node workspace credential revocation", () => {
       ).rejects.toThrow("workspace-transfer-failed");
       await opened.promise;
 
-      // Credential deletion must fence transfers while every other owner fact stays live.
       await support.testState.store.revokeEnvironmentCredential(environmentId);
       expect(support.testState.store.get(environmentId)).toMatchObject({
         state: "attached",

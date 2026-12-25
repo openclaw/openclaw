@@ -4,7 +4,7 @@ import {
   type AuthProfileStore,
   externalCliDiscoveryForProviderAuth,
   ensureAuthProfileStoreAsync,
-  resolveAuthStatePathForDisplay,
+  resolveAuthStatePathForDisplayAsync,
   setAuthProfileOrder,
 } from "../../agents/auth-profiles.js";
 import { resolveAuthProfileOrder } from "../../agents/auth-profiles/order.js";
@@ -73,7 +73,7 @@ export async function modelsAuthOrderGetCommand(
       agentId,
       agentDir,
       provider,
-      authStatePath: shortenHomePath(resolveAuthStatePathForDisplay(agentDir)),
+      authStatePath: shortenHomePath(await resolveAuthStatePathForDisplayAsync(agentDir)),
       order: order.length > 0 ? order : null,
     });
     return;
@@ -81,7 +81,9 @@ export async function modelsAuthOrderGetCommand(
 
   runtime.log(`Agent: ${agentId}`);
   runtime.log(`Provider: ${provider}`);
-  runtime.log(`Auth state store: ${shortenHomePath(resolveAuthStatePathForDisplay(agentDir))}`);
+  runtime.log(
+    `Auth state store: ${shortenHomePath(await resolveAuthStatePathForDisplayAsync(agentDir))}`,
+  );
   runtime.log(
     order.length > 0
       ? `Auth profile order override: ${order.join(", ")}`
@@ -173,10 +175,11 @@ export async function modelsAuthOrderUpdateCommand(
           externalCli: externalCliDiscoveryForProviderAuth({ cfg, provider }),
         });
   const providerKey = resolveProviderIdForAuth(provider, { config: cfg });
+  const target = `--provider ${provider} --agent ${agentId}`;
   const requested = opts.order === null ? null : normalizeStringEntries(opts.order ?? []);
   if (requested?.length === 0) {
     throw new Error(
-      `Missing profile ids. Run ${formatCliCommand("openclaw models auth list --provider " + provider)} to choose one or more profile ids.`,
+      `Missing profile ids. Run ${formatCliCommand(`openclaw models auth list ${target}`)} to choose one or more profile ids.`,
     );
   }
 
@@ -184,7 +187,7 @@ export async function modelsAuthOrderUpdateCommand(
     const cred = store?.profiles[profileId];
     if (!cred) {
       throw new Error(
-        `Auth profile "${profileId}" not found in ${shortenHomePath(agentDir)}. Run ${formatCliCommand("openclaw models auth list --provider " + provider)} to see saved profiles.`,
+        `Auth profile "${profileId}" not found in ${shortenHomePath(agentDir)}. Run ${formatCliCommand(`openclaw models auth list ${target}`)} to see saved profiles.`,
       );
     }
     if (
@@ -203,8 +206,8 @@ export async function modelsAuthOrderUpdateCommand(
   });
   if (!updated) {
     const command = requested
-      ? `openclaw models auth order set --provider ${provider} <profileIds...>`
-      : `openclaw models auth order clear --provider ${provider}`;
+      ? `openclaw models auth order set ${target} <profileIds...>`
+      : `openclaw models auth order clear ${target}`;
     throw new Error(
       `Failed to update auth state; the auth state lock may be busy. Wait a moment and rerun ${formatCliCommand(command)}.`,
     );

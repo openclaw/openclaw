@@ -21,7 +21,6 @@ import {
 import { formatSourceDate } from "./temporal.js";
 import { icon } from "./ui-icons.js";
 
-// Full metadata is only for inspection, so it loads when its disclosure first opens.
 export function metadataBlock(ui: Page, id: string, n: number) {
   const { feature, live, errorText } = ui;
   const block = el("details"),
@@ -52,7 +51,6 @@ export function metadataBlock(ui: Page, id: string, n: number) {
   });
   return block;
 }
-/** Compact link to a record: type tile, title, identity and lifecycle tags. */
 export function summaryLink(ui: Page, r: Summary) {
   const { open } = ui;
   const b = button("", () => open(r.id), "knowledge-record-link");
@@ -65,7 +63,6 @@ export function summaryLink(ui: Page, r: Summary) {
   }
   return b;
 }
-/** Claim card for a listed claim summary, or undefined when the summary has no card. */
 export function claimCard(ui: Page, r: Summary, n: number, aboutId?: string) {
   if (!r.card) {
     return undefined;
@@ -82,7 +79,6 @@ export function claimCard(ui: Page, r: Summary, n: number, aboutId?: string) {
     aboutId,
   );
 }
-/** One claim with its attribution, provenance and lazily loaded evidence. */
 export function renderClaim(
   ui: Page,
   result: ClaimPresentation,
@@ -169,8 +165,6 @@ export function renderClaim(
       ),
     );
   }
-  // "From source" is the norm, so compact rows show only notable origins;
-  // the expanded details still state it.
   const originInMeta = standalone || record.assertionOrigin !== "source";
   metadata.append(
     el("span", label(record.kind === "relationship" ? record.type : (record.claimKind ?? "claim"))),
@@ -267,14 +261,16 @@ export function renderClaim(
         m?.due_at ? formatSourceDate(m.due_at) : t("knowledge.claim.noDeadline"),
       );
     }
-    field(
-      t("knowledge.claim.source"),
-      record.source
-        ? button(record.source.title, () => open(record.source!.id), "knowledge-inline-link")
-        : record.assertionOrigin === "user_belief"
-          ? t("knowledge.claim.sessionUnknown")
-          : t("knowledge.claim.sourceUnknown"),
-    );
+    const source = record.source;
+    const sourceLabel = t("knowledge.claim.source");
+    if (source) {
+      field(
+        sourceLabel,
+        button(source.title, () => open(source.id), "knowledge-inline-link"),
+      );
+    } else if (record.assertionOrigin !== "user_belief") {
+      field(sourceLabel, t("knowledge.claim.sourceUnknown"));
+    }
     const about = el("span", undefined, "knowledge-claim-about");
     for (const id of m?.entities ?? []) {
       const ref = loaded.references?.find((candidate) => candidate.id === id);

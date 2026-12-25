@@ -1,7 +1,6 @@
 /* @vitest-environment jsdom */
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.ts";
-import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import {
   createTestSessionCapability,
   sessionsResult,
@@ -9,6 +8,7 @@ import {
 import type { SessionListSnapshot } from "../lib/sessions/session-capability.ts";
 import { createContext, createGatewayHarness } from "../test-helpers/app-sidebar.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../test-helpers/gateway-errors.test-support.ts";
 import { observePersonActivityData, registerPersonActivityData } from "./person-activity-data.ts";
 
 type Roster = SessionListSnapshot["result"];
@@ -140,9 +140,7 @@ it.each(["gateway-suspending", "agent-database-inspection-pending"])(
           return {};
         }
         if (phase === "unavailable") {
-          throw new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "Temporarily unavailable",
+          throw gatewayRequestError("UNAVAILABLE", "Temporarily unavailable", {
             retryable: true,
             retryAfterMs: 7_000,
             details:

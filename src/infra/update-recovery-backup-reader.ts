@@ -43,7 +43,6 @@ const updateRecoveryBackupRefSchema = z.strictObject({
 
 type UpdateRecoveryBackupRef = z.infer<typeof updateRecoveryBackupRefSchema>;
 
-/** Inspection derives evidence from the sealed original, never from today's inventory. */
 export async function withVerifiedUpdateRecoveryBackup<T>(
   ref: UpdateRecoveryBackupRef,
   inspect: (manifest: UpdateRecoveryBackupManifest) => Promise<T>,
@@ -52,7 +51,6 @@ export async function withVerifiedUpdateRecoveryBackup<T>(
     if (manifest.schemaVersion !== 2) {
       throw new Error("Preservation inspection requires a versioned recovery inventory.");
     }
-    // Bound the projection, not the amount of retained history streamed by its owners.
     if (manifest.entries.length > 4096) {
       throw new Error("Preservation inspection exceeds its 4096-resource bound.");
     }
@@ -115,7 +113,6 @@ async function verifyRecoveryFile(
   return pathname;
 }
 
-/** Verify only the authored file that Doctor changed, using the paths in the sealed capture. */
 export function readVerifiedOriginalConfigPath(
   ref: UpdateRecoveryBackupRef,
   writtenIncludePath?: string,
@@ -170,7 +167,6 @@ export function captureScopes(env: NodeJS.ProcessEnv): Map<string, Set<string>> 
     !env.OPENCLAW_CONFIG_PATH?.trim() &&
     selectedConfigPath === canonicalEntryPath(resolveCanonicalConfigPath(env, selectedStateDir))
   ) {
-    // Doctor may copy the legacy config to the canonical filename after relocating its directory.
     for (const candidate of resolveDefaultConfigCandidates(env, homedir)) {
       const stateDir = canonicalEntryPath(path.dirname(candidate));
       scopes.get(stateDir)?.add(path.join(stateDir, path.basename(candidate)));
@@ -179,20 +175,22 @@ export function captureScopes(env: NodeJS.ProcessEnv): Map<string, Set<string>> 
   return scopes;
 }
 
+export class UpdateRecoveryForeignCaptureError extends Error {}
+
 function assertManifestSelectedScope(
   manifest: UpdateRecoveryBackupManifest,
   scopes: Map<string, Set<string>>,
 ) {
-  // Resolve directory aliases without rewriting sealed provenance or following the config entry.
   const stateDir = resolvePathViaExistingAncestorSync(manifest.stateDir);
   const configPath = canonicalEntryPath(manifest.configPath);
   if (!scopes.get(stateDir)?.has(configPath)) {
-    throw new Error("Update recovery backup belongs to another selected state or configuration.");
+    throw new UpdateRecoveryForeignCaptureError(
+      `Update recovery backup belongs to another selected state or configuration: it records state directory ${manifest.stateDir} with configuration ${manifest.configPath}`,
+    );
   }
 }
 
 function captureDirectory(runId: string, stateDir: string): string {
-  // This is capture-time provenance: resolving today's legacy symlink would move its sibling.
   return path.join(resolveUpdateCaptureRoot(stateDir), runId);
 }
 const MAX_UPDATE_RECOVERY_OUTCOME_BYTES = 16 * 1024;
@@ -208,17 +206,12 @@ function assertManifestLocation(
       ? path.join(captureDirectory(manifest.runId, manifest.stateDir), manifest.generation.kind)
       : captureDirectory(manifest.runId, manifest.stateDir))
   ) {
-    throw new Error("Update recovery backup belongs to another state directory or update run.");
+    throw new UpdateRecoveryForeignCaptureError(
+      `Update recovery backup belongs to another state directory or update run: it records run ${manifest.runId} for state directory ${manifest.stateDir}`,
+    );
   }
 }
 
-/**
- * The recorded locator must name the pinned directory itself, not a link to it.
- * pinDirectory opened this exact locator, and the pin revalidates its retained
- * exact identity, so no realpath spelling comparison is needed: Windows short
- * (8.3) names, letter case, and symlinked ancestors spell one directory
- * differently.
- */
 async function assertPinnedDirectoryAt(
   pin: Awaited<ReturnType<typeof pinDirectory>>,
   directory: string,
@@ -292,7 +285,6 @@ async function withRecoveryMetadata<T>(
   }
 }
 
-/** Bind retained crash/refusal evidence without claiming it is a sealed or restorable generation. */
 async function fingerprintIncompleteRecoveryGeneration(directory: string): Promise<string> {
   const observed = new Map<string, BigIntStats>();
   const inventory: unknown[] = [];
@@ -348,7 +340,6 @@ async function fingerprintIncompleteRecoveryGeneration(directory: string): Promi
   }
   return sha256Hex(JSON.stringify(inventory));
 }
-/** This records repair of current state, never reverse publication or permission to delete B/C/T. */
 async function readBinding(ref: UpdateRecoveryBackupRef, run: UpdateRunRecord | undefined) {
   return withRecoveryMetadata(ref, async ({ manifest, outcome, pin }) => {
     const capture = run?.origin.updateRecoveryCapture;
@@ -377,8 +368,6 @@ async function readBinding(ref: UpdateRecoveryBackupRef, run: UpdateRunRecord | 
       }
       await assertUpdateRecoverySealComplete(directory);
       if (!(await lstatIfExists(path.join(directory, "manifest.json"), "ENOENT"))) {
-        // Preparation can stop before the final seal. Retain and bind all of
-        // those bytes, but never label them a verified rollback generation.
         incompleteGenerations[kind] = await fingerprintIncompleteRecoveryGeneration(directory);
         continue;
       }
@@ -395,8 +384,6 @@ async function readBinding(ref: UpdateRecoveryBackupRef, run: UpdateRunRecord | 
         if (!(error instanceof SyntaxError)) {
           throw error;
         }
-        // The seal file itself is created before its write completes. A
-        // truncated JSON prefix is evidence, not a published generation.
         incompleteGenerations[kind] = await fingerprintIncompleteRecoveryGeneration(directory);
         continue;
       }
@@ -428,7 +415,6 @@ async function readBinding(ref: UpdateRecoveryBackupRef, run: UpdateRunRecord | 
   });
 }
 
-/** Missing receipt keeps admission closed. Malformed or contradictory receipts fail closed. */
 export async function hasUpdateRecoveryForwardResolution(
   ref: UpdateRecoveryBackupRef,
   run: UpdateRunRecord | undefined,
@@ -445,7 +431,6 @@ export async function hasUpdateRecoveryForwardResolution(
   });
 }
 
-/** Read original capture identity only; payload validity and restoration authority are separate. */
 export async function readUpdateRecoveryBaselineIdentity(params: {
   runId: string;
   env: NodeJS.ProcessEnv;
@@ -493,8 +478,6 @@ export async function readUpdateRecoveryBaselineIdentity(params: {
     !(await lstatIfExists(path.join(directory, "manifest.json"), "ENOENT")) &&
     !(await hasPendingUpdateRecoverySeal(directory))
   ) {
-    // Failed best-effort capture keeps unsealed evidence without a manifest.
-    // The updater already reported it; there is no baseline to reuse.
     params.assertCurrent();
     return undefined;
   }
@@ -633,10 +616,8 @@ export async function readUpdateRecoveryBackups(
       } else {
         outcome = { status: capture?.status ?? "pending", error: capture?.error };
       }
-      // One ledger observation owns this projection; known absence is not a reason to reread.
       result.push({ kind: "sealed", ref, manifest, outcome, run });
     } catch (error) {
-      // A damaged marked capture remains evidence; it cannot hide verified neighbors.
       result.push({ kind: "unreadable", directory, error });
     }
   }

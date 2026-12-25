@@ -7,6 +7,7 @@ import {
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
 import { retireSessionControllerInput } from "../sessions/session-controller.mailbox.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { createChatAbortMarker } from "./server-chat-state.js";
 import { createGatewayMaintenanceStateForTest } from "./test-helpers.maintenance-state.js";
 import { createRpcSourceForTest } from "./test-helpers.rpc-source.js";
@@ -48,10 +49,7 @@ function seedStaleRunBuffers(deps: MaintenanceTimerDeps, runId: string, aborted 
 }
 
 describe("gateway chat-state maintenance", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  afterEach(restoreTimersAndMocks);
 
   it.each(["progress", "aborted", "recent"] as const)(
     "sweeps abandoned records while retaining recent activity (%s)",
@@ -136,7 +134,6 @@ describe("gateway chat-state maintenance", () => {
     registry.add("registered-expired", { sessionKey: "session-1", clientRunId: "client-1" });
 
     deps.start();
-    // Grace boundaries are covered by server-chat-state.test.ts; exercise the periodic owner here.
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(runs.has("active-expired")).toBe(false);
     expect(runs.get("registered-expired")?.toolRecipient).toBeUndefined();

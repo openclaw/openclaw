@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { CliPluginInvocationResources } from "../../cli/plugin-invocation-resources.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -16,6 +16,7 @@ import { captureAsyncWorkTracker, getAsyncWorkSignal } from "../../shared/async-
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
 import { prepareOperatorModelPolicy } from "../operator-model-policy.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../prepared-model-runtime.test-support.js";
 import { createAgentCleanupScope, runOwnedAgentCleanup } from "../run-cleanup-timeout.js";
@@ -64,7 +65,7 @@ it.each([
         failDispose: mode === "dispose-failure",
       },
     });
-    const cleanupStarted = createDeferred();
+    const cleanupStarted = createTestCheckpoint();
     const finishCleanup = createDeferred();
     const cleanupSettled = createDeferred();
     const nestedStarted = createDeferred();
@@ -270,11 +271,7 @@ it.each([
         expect(loop).not.toHaveBeenCalled();
         return;
       }
-      await awaitGateBeforeSettlement(
-        cleanupStarted.promise,
-        logical,
-        "Run completed before cleanup started",
-      );
+      await cleanupStarted.waitBefore(logical, "Run completed before cleanup started");
       if (mode === "ordinary-error" || mode === "dispose-failure") {
         finishCleanup.resolve();
       }

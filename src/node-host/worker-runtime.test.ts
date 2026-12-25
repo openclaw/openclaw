@@ -18,6 +18,7 @@ import { clearExecutablePathCache } from "../infra/executable-path.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import type { NodeHostClient } from "./client.js";
 import type { NodeHostConfig } from "./config.js";
@@ -108,7 +109,6 @@ function startWorkerFixture(
     ) => { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } };
   } = {},
 ) {
-  // The private worker owns stdin; this shared test process does not.
   const destroyStdin = vi.spyOn(process.stdin, "destroy").mockReturnValue(process.stdin);
   const events = new EventEmitter();
   const input = Object.assign(events, {
@@ -399,8 +399,6 @@ it("publishes hosting through the app route and retires it on disconnect", async
       throw new Error("runtime was not started");
     }
     const count = messages.length;
-    // Capacity is owned by the supervisor; cleanup from an old invocation can
-    // notify it after reconnect without acquiring that invocation's authority.
     resumeInvocation.resolve();
     await capacityPublished.promise;
     await vi.waitFor(() =>
@@ -485,8 +483,6 @@ it.runIf(process.platform !== "win32").for([
               },
               agents: {},
             });
-            // Exec-host selection is captured on import. This lane exercises real
-            // Node policy/commit/spawn; native app execution has its own proof.
             const { handleInvoke } =
               await vi.importActual<typeof import("./invoke.js")>("./invoke.js");
             fixture.handleInvoke.mockImplementation(handleInvoke);
@@ -541,8 +537,6 @@ it.runIf(process.platform !== "win32").for([
                     nodeId: "node",
                     command: "system.run",
                     paramsJSON: JSON.stringify({
-                      // A shell-wrapped `true` has independent builtin trust.
-                      // Bare argv requires the actual skill entry in this lane.
                       command: ["true"],
                       cwd: dir,
                       agentId: "main",
@@ -574,7 +568,6 @@ it.runIf(process.platform !== "win32").for([
             connect(1, "a");
             expectExecuted(await invoke(1, "a-warm"));
             worker.connect(2, null);
-            // Advance expiry only after the real process has completed.
             elapsedMs = scenario.elapsedMs;
             connect(3, scenario.target);
             const replacement = await invoke(3, "new-invoke");
@@ -609,7 +602,7 @@ it.runIf(process.platform !== "win32").for([
             } finally {
               fixture.handleInvoke.mockReset();
               execApprovalsStoreTesting.reset();
-              closeOpenClawStateDatabaseForTest();
+              await closeStateDatabaseForTest();
               clearRuntimeConfigSnapshot();
               clearExecutablePathCache();
             }

@@ -1,5 +1,6 @@
 import type { ModelCatalogContextWindowOption } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { hasDefaultedInput } from "../config/model-provider-rows.js";
 import {
   MODEL_APIS,
   type ModelDefinitionConfig,
@@ -10,6 +11,7 @@ import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.ty
 import {
   isVllmQwenThinkingCompat,
   modelTransportRoutesMatch,
+  modelTransportRoutesPhysicallyMatch,
   normalizeCatalogRouteBaseUrl,
 } from "./model-compat-catalog.js";
 import { effectiveModelServingContextWindow } from "./model-serving-context.js";
@@ -25,12 +27,13 @@ export function copyContextWindowOption(option: ModelCatalogContextWindowOption)
   return { ...option };
 }
 
-/** Shared metadata projection; keep transport headers and authoring fields out of catalog entries. */
 export function modelCatalogRowToEntry(
   row: Omit<ModelCatalogEntry, "api"> & {
     api?: string;
+    catalogInput?: ModelCatalogEntry["input"];
   },
 ): ModelCatalogEntry {
+  const input = row.catalogInput ?? row.input;
   const contextWindow = row.contextWindow ?? row.contextTokens;
   const servingWindow = effectiveModelServingContextWindow(row);
   const contextTokens = servingWindow ?? row.contextTokens;
@@ -54,7 +57,8 @@ export function modelCatalogRowToEntry(
     ...(row.family ? { family: row.family } : {}),
     reasoning: row.reasoning,
     ...(row.thinkingLevelMap ? { thinkingLevelMap: { ...row.thinkingLevelMap } } : {}),
-    ...(row.input ? { input: [...row.input] } : {}),
+    ...(row.catalogReasoningEfforts ? { catalogReasoningEfforts: true } : {}),
+    ...(input ? { input: [...input] } : {}),
     ...(row.params ? { params: { ...row.params } } : {}),
     ...(row.compat ? { compat: row.compat } : {}),
     ...(row.mediaInput ? { mediaInput: row.mediaInput } : {}),
@@ -105,13 +109,10 @@ export function enrichHarnessRows(
   const identityDonors = new Map<string, ModelCatalogEntry>();
   let donorsPrepared = false;
   return rows.map((entry) => {
-    // Native discovery owns these capabilities; host donors cannot invent its transport.
     if (entry.nativeRuntime && entry.name !== entry.id) {
       return entry;
     }
     if (!donorsPrepared) {
-      // API variants remain donors when a native row is the primary display entry.
-      // Native metadata must never give an untagged host row a native transport.
       for (const donor of [
         ...snapshot.entries,
         ...snapshot.routeVariants,
@@ -155,7 +156,6 @@ export function enrichHarnessRows(
   });
 }
 
-/** Projects authored fields while retaining discovery capabilities only for their exact route. */
 export function configuredModelCatalogEntry(params: {
   provider: string;
   id: string;
@@ -168,6 +168,8 @@ export function configuredModelCatalogEntry(params: {
   const baseUrl = model.baseUrl ?? accepted?.baseUrl ?? provider.baseUrl;
   const routed =
     accepted && modelTransportRoutesMatch(accepted, { api, baseUrl }) ? accepted : undefined;
+  const physicallyRouted =
+    routed && modelTransportRoutesPhysicallyMatch(routed, { api, baseUrl }) ? routed : undefined;
   const parameterCount = model.parameterCount ?? routed?.parameterCount;
   const family = model.family ?? routed?.family;
   const name = normalizeOptionalString(model?.name) || id;
@@ -179,7 +181,22 @@ export function configuredModelCatalogEntry(params: {
     typeof model?.contextTokens === "number" && model.contextTokens > 0
       ? model.contextTokens
       : undefined;
-  const input = model.input;
+  const input = hasDefaultedInput(model) ? (physicallyRouted?.input ?? model.input) : model.input;
+  const inheritedInference = (() => {
+    if (model.inference) {
+      return model.inference;
+    }
+    if (!routed?.inference) {
+      return undefined;
+    }
+    if (physicallyRouted || routed.inference.audioInput === undefined) {
+      return routed.inference;
+    }
+    const { audioInput: _audioInput, ...rest } = routed.inference;
+    return rest.chat && rest.chatEvidence === undefined && rest.decision === undefined
+      ? undefined
+      : rest;
+  })();
   const reasoning =
     model.reasoning ?? (isVllmQwenThinkingCompat(providerId, model.compat) ? true : undefined);
   return {
@@ -192,9 +209,7 @@ export function configuredModelCatalogEntry(params: {
     contextTokens,
     ...(parameterCount !== undefined ? { parameterCount } : {}),
     ...(family ? { family } : {}),
-    ...((model.inference ?? routed?.inference)
-      ? { inference: model.inference ?? routed?.inference }
-      : {}),
+    ...(inheritedInference ? { inference: inheritedInference } : {}),
     reasoning,
     ...(typeof model?.reasoning === "boolean" ? { configuredReasoning: model.reasoning } : {}),
     ...(model.thinkingLevelMap ? { thinkingLevelMap: model.thinkingLevelMap } : {}),

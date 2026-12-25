@@ -1,6 +1,6 @@
 import path from "node:path";
 import { sanitizeUntrustedFileName } from "@openclaw/fs-safe/advanced";
-import { mimeTypeFromFilePath } from "@openclaw/media-core/mime";
+import { mimeTypeFromFilePath, normalizeMimeType } from "@openclaw/media-core/mime";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import {
   getReplyPayloadMetadata,
@@ -11,6 +11,8 @@ import { collectReplyMediaEntries } from "../infra/outbound/reply-media-entries.
 import { buildOutboundMediaLoadOptions, type OutboundMediaAccess } from "../media/load-options.js";
 import { assertLocalMediaAllowed, resolveLocalMediaRoots } from "../media/local-media-access.js";
 import { saveMediaBuffer, saveMediaSource } from "../media/store.js";
+import { ManagedMediaTooLargeError } from "./managed-image-attachments.errors.js";
+import { resolveManagedMediaKind } from "./managed-image-attachments.media-kind.js";
 
 export type PreparedOutgoingMedia = {
   url: string;
@@ -85,7 +87,6 @@ export function prepareOutgoingMediaFromReplyPayload(
   });
 }
 
-/** Stage originals with the sender's reader, or the existing bounded native/remote owner. */
 export function createManagedMediaSourceLoader(params: {
   localRoots?: readonly string[] | "any";
   mediaAccess?: OutboundMediaAccess;
@@ -116,7 +117,6 @@ export function createManagedMediaSourceLoader(params: {
             },
       );
     }
-    // Relative references also belong to the sender, not the Gateway working directory.
     if (params.mediaAccess && !hasHttpUrlPrefix(source)) {
       const { loadWebMediaRaw } = await import("../media/web-media.js");
       const media = await loadWebMediaRaw(
@@ -134,7 +134,6 @@ export function createManagedMediaSourceLoader(params: {
         media.fileName,
       );
     }
-    // File URLs are already normalized; the store must receive their filesystem path.
     const ingestSource = localMediaPath ?? source;
     if (hasHttpUrlPrefix(ingestSource)) {
       const { saveRemoteMediaForStore } = await import("../media/store.remote.runtime.js");
@@ -143,6 +142,15 @@ export function createManagedMediaSourceLoader(params: {
         subdir: "outgoing/originals",
         maxBytes,
         abortSignal: params.abortSignal,
+        createTooLargeError: (responseContentType) => {
+          const mimeType = normalizeMimeType(responseContentType);
+          return new ManagedMediaTooLargeError(
+            "Managed media attachment is too large to download",
+            !mimeType || /^(?:application|binary)\/octet-stream$/u.test(mimeType)
+              ? undefined
+              : resolveManagedMediaKind(mimeType),
+          );
+        },
       });
     }
     return await saveMediaSource(ingestSource, undefined, "outgoing/originals", maxBytes);

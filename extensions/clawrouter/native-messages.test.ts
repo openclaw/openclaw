@@ -1,4 +1,4 @@
-import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
+import { Agent, type StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { attachModelProviderRequestTransport } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { AuthStorage, ModelRegistry } from "openclaw/plugin-sdk/agent-sessions";
 import { streamSimple } from "openclaw/plugin-sdk/llm";
@@ -7,11 +7,15 @@ import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-cata
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const auth = vi.hoisted(() => ({ resolveApiKeyForProvider: vi.fn() }));
+const auth = vi.hoisted(() => ({
+  resolveApiKeyForProvider: vi.fn(),
+  isProviderAuthError: () => false,
+}));
 // mock-isolation: Use only synthetic Router keys; never read real auth stores or credentials.
 vi.mock("openclaw/plugin-sdk/provider-auth-runtime", () => auth);
 import plugin from "./index.js";
 import { ClawRouterCatalogRefusal } from "./provider-catalog.js";
+import { resolveNativeWebSearch } from "./provider-policy-api.js";
 
 const providerId = "cloudflare-ai-gateway";
 const upstream = "claude-sonnet-4-6";
@@ -68,6 +72,34 @@ function catalog() {
   };
 }
 type Catalog = ReturnType<typeof catalog>;
+
+function searchCatalog(
+  hostedTools: unknown,
+  admission?: string,
+  id = "anthropic",
+  upstreamId = upstream,
+) {
+  const body = catalog();
+  const row = body.providers[0];
+  row.id = id;
+  row.nativeBaseUrl = `/v1/native/${id}`;
+  row.models[0].upstream = upstreamId;
+  row.models[0].id = `${id}/${upstreamId}`;
+  row.routes[0].path = "/v1/messages";
+  row.offers[0].modelId = row.models[0].id;
+  row.offers[0].route = row.nativeBaseUrl + row.routes[0].path;
+  Object.assign(row.models[0].nativeCapabilities.endpoints.messages, { hostedTools });
+  if (admission) {
+    Object.assign(row.offers[0], {
+      hostedToolAdmission: {
+        version: "clawrouter.hosted-tool-admission.v1",
+        web_search: admission,
+      },
+    });
+  }
+  return body;
+}
+
 type Seen = { path: string; key: string | undefined; body?: unknown };
 const events = [
   {
@@ -101,11 +133,13 @@ async function fixture(
   body: unknown = catalog(),
   modelId = selected,
   hold = false,
+  firstResponseEvents: ReadonlyArray<{ type: string }> = events,
 ) {
   const provider = await registerSingleProviderPlugin(plugin);
   const seen: Seen[] = [];
   const started = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<void>();
+  let responseEvents = firstResponseEvents;
   await withServer(
     (request, response) => {
       const chunks: Buffer[] = [];
@@ -122,9 +156,10 @@ async function fixture(
         } else {
           response.setHeader("content-type", "text/event-stream");
           response.once("close", () => closed.resolve());
-          const wire = events
+          const wire = responseEvents
             .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
             .join("");
+          responseEvents = events;
           if (hold) {
             response.write(wire.slice(0, wire.indexOf("event: message_delta")));
           } else {
@@ -220,7 +255,6 @@ it.each(["removed", "malformed", "explicitly denied legacy"])(
         () => undefined,
         (refusal: unknown) => refusal as Error & { code?: string },
       );
-      // The refusal names the model and the repair, and classifies so fallback skips it.
       expect(error?.message).toBe(
         `${notOffered()}. Choose a model it offers (openclaw models list --provider clawrouter), or ask your ClawRouter admin to grant this one.`,
       );
@@ -379,6 +413,85 @@ it("retains a single normalized provider's exact native Messages offer", async (
   }, body);
 });
 afterEach(() => vi.unstubAllEnvs());
+
+it.each([
+  ["admitted", ["web_search"], "admitted", true],
+  ["other Messages provider", ["web_search"], "admitted", false, providerId],
+  ["no model facts", undefined, "admitted", false],
+  ["malformed model facts", [true, "web_search"], "admitted", false],
+  ["no offer admission", ["web_search"], undefined, false],
+  ["pricing required", ["web_search"], "pricing_required", false],
+] as const)(
+  "qualifies native Messages search: %s",
+  async (_label, hostedTools, admission, expected, upstreamProvider?: string) => {
+    const body = searchCatalog(hostedTools, admission, upstreamProvider);
+    await fixture(
+      async ({ prepare }) => {
+        const { provider, id: modelId, api, baseUrl, params: modelParams } = await prepare();
+        const route = { provider, modelId, api, baseUrl, modelParams };
+        expect(resolveNativeWebSearch(route)).toBe(expected);
+        expect(resolveNativeWebSearch({ ...route, baseUrl: "https://elsewhere.invalid" })).toBe(
+          false,
+        );
+      },
+      body,
+      body.providers[0].models[0].id,
+    );
+  },
+);
+
+it.each([
+  ["wrapStreamFn", true, undefined, true, true],
+  ["wrapStreamFn", true, undefined, false, true, "/alternate/v1/messages"],
+  ["wrapStreamFn", false, undefined, false, true],
+  ["wrapStreamFn", undefined, undefined, false, true],
+  ["wrapStreamFn", true, { enabled: false }, false, true],
+  ["wrapStreamFn", true, { provider: "brave" }, false, true],
+  ["wrapStreamFn", true, undefined, false, false],
+  ["wrapSimpleCompletionStreamFn", true, undefined, false, true],
+] as const)(
+  "%s applies the Messages search decision (allowed %s, config %j, inject %s, supportsTools %s)",
+  async (hook, allowed, search, inject, supportsTools, routePath?: string) => {
+    const body = searchCatalog(["web_search"], "admitted");
+    const row = body.providers[0];
+    if (routePath) {
+      row.routes[0].path = routePath;
+      row.offers[0].route = row.nativeBaseUrl + routePath;
+    }
+    await fixture(
+      async ({ provider, prepare, seen }) => {
+        const model = await prepare();
+        const stream = provider[hook]?.({
+          config: { tools: { web: { search } } },
+          provider: model.provider,
+          modelId: model.id,
+          nativeWebSearchAllowedByToolPolicy: allowed,
+          streamFn: streamSimple,
+        });
+        if (!stream) {
+          throw new Error("missing registered Messages stream hook");
+        }
+        const result = await stream(
+          supportsTools ? model : { ...model, compat: { ...model.compat, supportsTools: false } },
+          { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
+          { apiKey: "synthetic-router-key", maxTokens: 64 },
+        );
+        expect((await result.result()).stopReason).toBe("stop");
+        const request = seen.at(-1);
+        expect(request?.path).toBe(row.offers[0].route);
+        if (inject) {
+          expect(request?.body).toMatchObject({
+            tools: [{ type: "web_search_20250305", name: "web_search" }],
+          });
+        } else {
+          expect(request?.body).not.toHaveProperty("tools");
+        }
+      },
+      body,
+      row.models[0].id,
+    );
+  },
+);
 
 it.each(["wrapStreamFn", "wrapSimpleCompletionStreamFn"] as const)(
   "%s dispatches the registered discovered Messages offer with its exact native prefix",
@@ -553,6 +666,161 @@ it("preserves genuinely absent legacy offer metadata", async () => {
       });
     },
     { providers: [legacy] },
+  );
+});
+
+it("binds hosted Messages policy and replay to the resolved target of an opaque alias", async () => {
+  const upstreamId = "claude-sonnet-5-5";
+  const body = searchCatalog(["web_search"], "admitted", "anthropic", upstreamId);
+  const row = body.providers[0];
+  const modelId = "anthropic/team-sonnet";
+  row.models[0].id = row.offers[0].modelId = modelId;
+  const use = {
+    type: "server_tool_use",
+    id: "srvtoolu_1",
+    name: "web_search",
+    input: { query: "docs" },
+  };
+  const result = { type: "web_search_tool_result", tool_use_id: use.id, content: [] };
+  const tail = structuredClone(events.slice(1));
+  for (const event of tail) {
+    if (event.index !== undefined) {
+      event.index = 2;
+    }
+  }
+  const responseEvents = [
+    ...events.slice(0, 1),
+    ...[use, result].flatMap((content_block, index) => [
+      { type: "content_block_start", index, content_block },
+      { type: "content_block_stop", index },
+    ]),
+    ...tail,
+  ];
+  await fixture(
+    async ({ prepare, provider, seen }) => {
+      const model = await prepare();
+      const wrapped = provider.wrapStreamFn?.({
+        provider: "clawrouter",
+        modelId,
+        nativeWebSearchAllowedByToolPolicy: true,
+        streamFn: streamSimple,
+      });
+      if (!wrapped) {
+        throw new Error("missing registered stream hook");
+      }
+      const options = {
+        apiKey: "synthetic-router-key",
+        maxTokens: 64,
+        reasoning: "off" as const,
+        temperature: 0.5,
+      };
+      const question = { role: "user" as const, content: "Search for docs", timestamp: 0 };
+      const first = await (await wrapped(model, { messages: [question] }, options)).result();
+      expect(seen.at(-1)?.body).toMatchObject({
+        model: upstreamId,
+        thinking: { type: "between_tools" },
+      });
+      expect(seen.at(-1)?.body).not.toHaveProperty("temperature");
+      expect(model.wireModelId).toBe(upstreamId);
+      expect(first).toMatchObject({
+        model: modelId,
+        providerReplay: { model: modelId, resolvedModel: upstreamId },
+      });
+      await (
+        await wrapped(
+          model,
+          { messages: [question, first, { ...question, content: "Continue" }] },
+          options,
+        )
+      ).result();
+      expect(seen.at(-1)?.body).toMatchObject({
+        model: upstreamId,
+        messages: [
+          { role: "user" },
+          { role: "assistant", content: [use, result, { type: "text", text: "Hello" }] },
+          { role: "user" },
+        ],
+      });
+      row.models[0].upstream = "claude-haiku-5-5";
+      clearLiveCatalogCacheForTests();
+      await (
+        await wrapped(
+          await prepare(),
+          { messages: [question, first, { ...question, content: "Continue" }] },
+          options,
+        )
+      ).result();
+      expect(seen.at(-1)?.body).toMatchObject({
+        model: row.models[0].upstream,
+        messages: [
+          { role: "user" },
+          { role: "assistant", content: [{ type: "text", text: "Hello" }] },
+          { role: "user" },
+        ],
+      });
+    },
+    body,
+    modelId,
+    false,
+    responseEvents,
+  );
+});
+
+it("resumes a paused hosted search through the Agent with signed thinking and no synthetic user turn", async () => {
+  const upstreamId = "claude-sonnet-5";
+  const body = searchCatalog(["web_search"], "admitted", "anthropic", upstreamId);
+  const row = body.providers[0];
+  const modelId = row.models[0].id;
+  const blocks = [
+    { type: "thinking", thinking: "Check the docs.", signature: "fixture-signature" },
+    { type: "server_tool_use", name: "web_search", id: "srvtoolu_1", input: { query: "docs" } },
+    { type: "web_search_tool_result", tool_use_id: "srvtoolu_1", content: [] },
+  ];
+  const paused = [
+    { type: "message_start", message: { ...events[0]?.message, model: upstreamId } },
+    ...blocks.flatMap((content_block, index) => [
+      { type: "content_block_start", index, content_block },
+      { type: "content_block_stop", index },
+    ]),
+    { type: "message_delta", delta: { stop_reason: "pause_turn" }, usage: { output_tokens: 8 } },
+    { type: "message_stop" },
+  ];
+  await fixture(
+    async ({ prepare, provider, seen }) => {
+      const model = await prepare();
+      const streamFn = provider.wrapStreamFn?.({
+        provider: model.provider,
+        modelId,
+        streamFn: streamSimple,
+        nativeWebSearchAllowedByToolPolicy: true,
+      });
+      if (!streamFn) {
+        throw new Error("missing registered stream hook");
+      }
+      const agent = new Agent({
+        initialState: { model, thinkingLevel: "medium" },
+        getApiKey: () => "synthetic-router-key",
+        streamFn,
+      });
+      await agent.prompt("Search for docs");
+      const requests = seen.filter(({ path }) => path === row.offers[0].route);
+      expect(requests).toHaveLength(2);
+      expect(requests[1]?.body).toMatchObject({
+        model: upstreamId,
+        thinking: { type: "adaptive" },
+        tools: [{ type: "web_search_20250305", name: "web_search" }],
+        messages: [{ role: "user" }, { role: "assistant", content: blocks }],
+      });
+      expect(agent.state.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: "Hello" }],
+      });
+    },
+    body,
+    modelId,
+    false,
+    paused,
   );
 });
 

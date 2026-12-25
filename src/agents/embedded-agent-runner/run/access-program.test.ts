@@ -19,9 +19,29 @@ import { classifyFailoverSignal } from "../../failover/classify.js";
 import type { ModelCatalogSnapshot } from "../../model-catalog.types.js";
 import { setPreparedModelFullCatalogAuth } from "../../prepared-model-runtime-auth.js";
 import { createPreparedAccountCatalogAccess } from "../../prepared-model-runtime.catalog-auth.js";
+import { PreparedModelRuntimeSupersededBeforeRequestError } from "../../prepared-model-runtime.errors.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { prepareEmbeddedAccessProgramGuard, readDispatchAccessPrograms } from "./access-program.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
+
+const accountDiscovery = vi.hoisted(() => ({ during: undefined as (() => void) | undefined }));
+vi.mock("../../models-config.providers.catalog-context.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../models-config.providers.catalog-context.js")>();
+  return {
+    ...actual,
+    loadSelectedProviderAccountCatalog: async (
+      ...args: Parameters<typeof actual.loadSelectedProviderAccountCatalog>
+    ) => {
+      const during = accountDiscovery.during;
+      if (!during) {
+        return await actual.loadSelectedProviderAccountCatalog(...args);
+      }
+      during();
+      return [];
+    },
+  };
+});
 
 let provider: ProviderPlugin;
 beforeAll(async () => {
@@ -135,6 +155,21 @@ it.each([
   },
 );
 
+it("leaves Access unknown instead of failing when the prepared runtime was superseded", async () => {
+  const attempt = { ...attemptWith(discovered), cyberAccessProgram: undefined };
+  attempt.preparedModelRuntime = {
+    ...attempt.preparedModelRuntime!,
+    isCurrent: () => false,
+    readFullModelCatalog: () => {
+      throw new Error("prepared model runtime publication was superseded");
+    },
+  };
+  const extraParams: Record<string, unknown> = {};
+  const guard = await prepareEmbeddedAccessProgramGuard(attempt, extraParams);
+  expect(() => guard?.()).not.toThrow();
+  expect(extraParams.accessPrograms).toBeUndefined();
+});
+
 it("keeps the discovered program across an OAuth refresh of the same account", async () => {
   await expect(prepareEmbeddedAccessProgramGuard(attemptWith(discovered))).resolves.toBeTypeOf(
     "function",
@@ -169,17 +204,33 @@ it("never reuses discovered programs for a different account under the same prof
 
 it.each([
   [["standard"], "daybreak_blue", "standard"],
-  [["daybreak_red"], "daybreak_blue", "daybreak_red"],
-  [["daybreak_red"], "standard", "daybreak_red"],
-] as const)("repairs %s for a saved %s choice to %s", async (programs, selected, expected) => {
+  [["standard", "daybreak_blue"], "daybreak_red", "daybreak_blue"],
+  [["standard", "daybreak_red"], "daybreak_blue", "standard"],
+] as const)("downgrades %s for a saved %s choice to %s", async (programs, selected, expected) => {
   const attempt = { ...attemptWith(discovered, [...programs]), cyberAccessProgram: selected };
   const extraParams = { accessPrograms: { cyber: selected as CyberAccessProgram } };
   const check = await prepareEmbeddedAccessProgramGuard(attempt, extraParams);
   expect(extraParams.accessPrograms.cyber).toBe(expected);
   expect(readAccessProgramFallback(extraParams)).toEqual({ previous: selected, program: expected });
-  expect(check).toBeTypeOf("function");
+  expect(check).toBeTypeOf(expected === "standard" ? "undefined" : "function");
   expect(() => check?.()).not.toThrow();
 });
+
+it.each(["standard", "daybreak_blue"] as const)(
+  "refuses to escalate %s to daybreak_red on a Red-only model",
+  async (selected) => {
+    const attempt = {
+      ...attemptWith(discovered, ["daybreak_red"]),
+      cyberAccessProgram: selected,
+    };
+    const extraParams = { accessPrograms: { cyber: selected as CyberAccessProgram } };
+    await expect(prepareEmbeddedAccessProgramGuard(attempt, extraParams)).rejects.toMatchObject({
+      code: "OPENAI_ACCESS_PROGRAM_UNAVAILABLE",
+    });
+    expect(extraParams.accessPrograms.cyber).toBe(selected);
+    expect(readAccessProgramFallback(extraParams)).toBeUndefined();
+  },
+);
 
 it("preserves explicit empty Access at the Responses request boundary", async () => {
   const attempt = { ...attemptWith(discovered, ["daybreak_red"]), cyberAccessProgram: undefined };
@@ -357,14 +408,14 @@ it("enforces restricted-role grants for defaults without overriding explicit Sta
     };
     const configured = { accessPrograms: { cyber: "daybreak_blue" } };
     await expect(prepareEmbeddedAccessProgramGuard(attempt, configured)).rejects.toThrow(
-      "operator role cannot use this Access level",
+      "Your role doesn’t allow Daybreak Blue",
     );
     await expect(
       prepareEmbeddedAccessProgramGuard({ ...attempt, cyberAccessProgram: "standard" }, configured),
-    ).resolves.toBeTypeOf("function");
+    ).resolves.toBeUndefined();
     await expect(
       prepareEmbeddedAccessProgramGuard(attempt, { accessPrograms: {} }),
-    ).resolves.toBeTypeOf("function");
+    ).resolves.toBeUndefined();
   } finally {
     admission.close();
   }
@@ -479,5 +530,46 @@ it("repairs Blue to permitted Standard instead of a role-denied Red replacement"
     ).rejects.toMatchObject({ code: "OPENAI_ACCESS_PROGRAM_UNAVAILABLE" });
   } finally {
     admission.close();
+  }
+});
+
+it("reports a publication during dispatch account discovery as superseded before any request", async () => {
+  let current = true;
+  const attempt = attemptWith(discovered, ["standard"]);
+  const preparedModelRuntime = {
+    ...attempt.preparedModelRuntime!,
+    workspaceDir: "/tmp/openclaw-dispatch-account-discovery",
+    accountCatalog: createPreparedAccountCatalogAccess(() => current),
+    isCurrent: () => current,
+  } as EmbeddedRunAttemptParams["preparedModelRuntime"];
+  accountDiscovery.during = () => {
+    current = false;
+  };
+  try {
+    await expect(
+      readDispatchAccessPrograms(
+        {
+          runInput: { preparedModelRuntime },
+          preparedRuntime: {
+            provider: "openai",
+            modelId: attempt.modelId,
+            resolveRunAttemptAuthProfileStore: () => attempt.authProfileStore!,
+          },
+        },
+        {
+          agentHarness: { id: "openclaw" },
+          lastProfileId: profileId,
+          activePreparedAuthPlan: {
+            providerForAuth: "openai",
+            authProfileProviderForAuth: "openai",
+            modelRoute: attempt.runtimePlan!.auth.modelRoute,
+            selectedAuthMode: "oauth",
+          },
+        },
+        "daybreak_blue",
+      ),
+    ).rejects.toBeInstanceOf(PreparedModelRuntimeSupersededBeforeRequestError);
+  } finally {
+    accountDiscovery.during = undefined;
   }
 });

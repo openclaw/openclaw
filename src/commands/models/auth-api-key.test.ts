@@ -164,7 +164,6 @@ it.each([
   ["config transform", true],
 ] as const)("checks requester authority after %s (revoked=%s)", async (stage, revoke) => {
   await seedKey("sample:manual", "synthetic-before", "writer");
-  // The same guarded config write also widens this allowlist for the saved provider.
   const seeded = await readConfig();
   writeConfig({
     ...seeded,
@@ -272,9 +271,12 @@ it.each(["restart-pending", "unclaimed"] as const)(
       }
     });
     try {
+      vi.stubEnv("OPENCLAW_PROFILE", "default");
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
       expect(await save()).toEqual({
         profileId: "sample:manual",
-        warning: expect.stringContaining("Gateway has not confirmed applying"),
+        warning:
+          "API key saved, but the Gateway has not confirmed applying the provider settings. Run `openclaw --profile default gateway restart` to apply them.",
       });
       expect((await readConfig()).auth?.profiles?.["sample:manual"]).toEqual(profileConfig);
       expect(savedProfile()).toMatchObject({ key: "synthetic-new-key" });

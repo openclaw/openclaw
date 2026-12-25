@@ -1,7 +1,11 @@
+import { projectProviderError } from "@openclaw/ai/internal/shared";
+import * as fc from "fast-check";
+import { APIError } from "openai/core/error";
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
 import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
 import {
+  captureApiRejection,
   formatRawAssistantErrorForUi,
   MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE,
 } from "../shared/assistant-error-format.js";
@@ -15,7 +19,9 @@ import {
   formatUserFacingAssistantErrorText,
   GENERIC_ASSISTANT_ERROR_TEXT,
 } from "./embedded-agent-helpers/error-text.js";
+import { pickFallbackThinkingLevel } from "./embedded-agent-helpers/thinking.js";
 import { renderUserFacingText } from "./embedded-agent-helpers/user-facing-text.js";
+import { renderRecordedAssistantFailureCopy } from "./failover/assistant-request-failure-copy.js";
 import {
   formatBillingErrorMessage,
   getApiErrorPayloadFingerprint,
@@ -107,7 +113,9 @@ describe("formatAssistantErrorText", () => {
         errorCode: "model_request_policy_denied",
       };
       expect(classifyAssistantFailoverReason(message)).toBe("auth");
-      expect(formatUserFacingAssistantErrorText(message)).toContain("sign in");
+      expect(formatUserFacingAssistantErrorText(message)).toBe(
+        "The model provider rejected your API key. Check or replace the key OpenClaw uses.",
+      );
     },
   );
 
@@ -139,7 +147,7 @@ describe("formatAssistantErrorText", () => {
       '403 {"type":"error","error":{"type":"FreeTierError","message":"OpenCode\\u0027s free tier can only be used from within OpenCode"}}',
     );
     expect(formatUserFacingAssistantErrorText(msg, { provider: "opencode" })).toBe(
-      "This model's free tier is limited to the provider's own client. Choose another model or use a paid plan.",
+      "You can use this model’s free tier only in the model provider’s own app.",
     );
   });
 
@@ -150,9 +158,6 @@ describe("formatAssistantErrorText", () => {
     const result = formatAssistantErrorText(msg);
     expect(result).toContain("4381 min");
     expect(result).toContain("go plan");
-    expect(result).not.toBe(
-      "⚠️ The AI service needs a short break. Please try again in a few minutes.",
-    );
   });
 
   it("returns context overflow for Anthropic 'Request size exceeds model context window'", () => {
@@ -161,6 +166,543 @@ describe("formatAssistantErrorText", () => {
     );
     expect(formatAssistantErrorText(msg)).toContain("Context overflow");
   });
+  it.each([
+    "Reasoning summaries cannot be disabled",
+    "Reasoning summaries cannot be disabled for models with reasoning effort enabled",
+  ])("does not suggest changing effort for a mandatory summary (%s)", (message) => {
+    const result = formatAssistantErrorText(makeAssistantError("400 " + message));
+    expect(result).toContain(message);
+    expect(result).not.toContain("/think minimal");
+  });
+
+  it.each(["400 ", "OpenAI API error (400): "])(
+    "uses the rejected field with a separate diagnostic (%s)",
+    (prefix) => {
+      const message = "Reasoning is required.";
+      const render = (param: string) =>
+        formatAssistantErrorText({
+          ...makeAssistantError(prefix + message),
+          errorBody: JSON.stringify({ message, param }),
+        });
+      expect(render("reasoning.summary")).toContain("reasoning summary setting");
+      expect(render("reasoning.summary")).not.toContain("/think minimal");
+      expect(render("reasoning.effort")).toContain("/think minimal");
+    },
+  );
+
+  it.each([
+    [400, 400, "reasoning.summary", "reasoning summary setting", undefined],
+    [400, 422, "reasoning.effort", "/think minimal", "minimal"],
+    [422, 400, "service_tier", "Reasoning is required", undefined],
+    [400, 503, "reasoning.effort", undefined, undefined],
+    [503, 400, "reasoning.effort", undefined, undefined],
+  ] as const)(
+    "keeps a wrapped HTTP rejection consistent across retry and display (%i, %i, %s)",
+    (status, upstream, param, advice, retry) => {
+      const message = "Reasoning is required.";
+      const providerError = Object.assign(new Error(`OpenAI API error (${upstream}): ${message}`), {
+        status,
+        body: { error: { message, param, type: "invalid_request_error" } },
+      });
+      const projected = projectProviderError(providerError);
+      const assistant = makeAssistantMessageFixture(projected);
+      const saved = structuredClone(assistant);
+      for (const failure of [
+        captureApiRejection(providerError.message, providerError, projected),
+        captureApiRejection(projected.errorMessage, assistant),
+        captureApiRejection(projected.errorMessage, saved),
+      ]) {
+        expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["off"]) })).toBe(retry);
+      }
+      for (const reply of [
+        formatUserFacingAssistantErrorText(assistant),
+        renderRecordedAssistantFailureCopy(saved),
+      ]) {
+        expect(reply).toBeTruthy();
+        if (advice) {
+          expect(reply).toContain(advice);
+        }
+        if (!retry) {
+          expect(reply).not.toContain("/think");
+        }
+      }
+    },
+  );
+
+  it.each([
+    ["reasoning.summary", 422, "reasoning summary setting", undefined],
+    ["service_tier", 422, undefined, undefined],
+    ["reasoning.effort", 422, "/think minimal", "minimal"],
+    ["reasoning.effort", 503, undefined, undefined],
+  ] as const)(
+    "selects the same nested %s field for advice and retries after a wrapped %i",
+    (param, status, hint, expected) => {
+      const headline = "Invalid request.";
+      const detail = JSON.stringify({ error: { param, message: "Reasoning is required." } });
+      const message =
+        (status === 422 ? "422 Unprocessable Entity: " : "503 Service Unavailable: ") + detail;
+      const attempts = [{ status: 422, details: { error: { param: "reasoning", message } } }];
+      const error = Object.assign(new Error("OpenAI API error (400): " + headline), {
+        status: 400,
+        body: { message: headline, attempts },
+      });
+      const projected = projectProviderError(error);
+      const assistant = makeAssistantMessageFixture(projected);
+      const saved = structuredClone(assistant);
+      expect(projected.errorBody).not.toContain("[truncated]");
+      for (const failure of [
+        captureApiRejection(error.message, error, projected),
+        captureApiRejection(projected.errorMessage, assistant),
+        captureApiRejection(projected.errorMessage, saved),
+      ]) {
+        expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["off"]) })).toBe(
+          expected,
+        );
+      }
+      for (const reply of [
+        formatUserFacingAssistantErrorText(assistant),
+        renderRecordedAssistantFailureCopy(saved),
+      ]) {
+        expect(reply).toBeTruthy();
+        if (hint) {
+          expect(reply).toContain(hint);
+        } else {
+          expect(reply).not.toMatch(/\/think|reasoning summary setting/);
+        }
+      }
+    },
+  );
+
+  it("keeps an ambiguous proxy error from suggesting a conversation reset", () => {
+    const detail = { param: "reasoning.effort", message: "Reasoning is required." };
+    const message = "422 Invalid parameters: " + JSON.stringify({ error: detail });
+    const headline = "Invalid request.";
+    const error = Object.assign(new Error(headline), {
+      status: 400,
+      body: {
+        message: headline,
+        attempts: [{ status: 422, details: { error: { param: "reasoning", message } } }],
+      },
+    });
+    const projected = projectProviderError(error);
+    const assistant = makeAssistantMessageFixture(projected);
+    const reply = formatUserFacingAssistantErrorText(assistant);
+    expect(reply).toBeTruthy();
+    expect(reply).not.toMatch(/\/new|\/think|Reasoning is required/);
+    expect(
+      pickFallbackThinkingLevel({
+        ...captureApiRejection(projected.errorMessage, assistant),
+        attempted: new Set(["off"]),
+      }),
+    ).toBeUndefined();
+  });
+
+  it.each(["thinking", "reasoning.effort"])(
+    "does not treat incomplete JSON, traces or quoted rejections on %s as an effort offer",
+    (param) => {
+      const trace = { trace: "Reasoning is required." };
+      const error = { param: "reasoning.summary", message: "Reasoning is required." };
+      for (const message of [
+        "400 Bad Request: " + JSON.stringify(trace),
+        "400 Bad Request: " + JSON.stringify(trace).slice(0, -1),
+        "422 Unprocessable Entity. " + JSON.stringify({ error }),
+        "Error: " + JSON.stringify([error]),
+        "Error: " + JSON.stringify(trace),
+      ]) {
+        expect(
+          pickFallbackThinkingLevel({ rejection: { param, message }, attempted: new Set(["off"]) }),
+        ).toBeUndefined();
+      }
+    },
+  );
+
+  it.each([
+    ['{"effort":"high"}', "low."],
+    [
+      JSON.stringify({ value: { text: '}"', trace: "Supported values are: medium." } }),
+      '["low", "medium"].',
+    ],
+    [JSON.stringify(["Supported values are: medium.", { effort: "high" }]), "low."],
+    [JSON.stringify(["Supported values are: medium.", "high"]), "low."],
+    ['[1,"Supported values are: medium. PRIVATE_TRACE"] or {"effort":"high"}', "low."],
+    ['{"effort":"high"} or {"effort":"max"}', "low."],
+  ])("reads an effort offer outside the rejected value %s", (value, offer) => {
+    const message = "Unsupported value " + value + ". Supported values are: " + offer;
+    const error = { param: "reasoning.effort", type: "invalid_request_error", message };
+    const provider = Object.assign(new Error("400 " + message), { status: 400, body: { error } });
+    const projected = projectProviderError(provider);
+    const assistant = makeAssistantMessageFixture(projected);
+    const saved = structuredClone(assistant);
+    for (const failure of [
+      captureApiRejection(provider.message, provider, projected),
+      captureApiRejection(projected.errorMessage, assistant),
+      captureApiRejection(projected.errorMessage, saved),
+    ]) {
+      expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) })).toBe("low");
+    }
+    for (const text of [
+      formatUserFacingAssistantErrorText(assistant),
+      renderRecordedAssistantFailureCopy(saved),
+    ]) {
+      expect(text).toContain("Unsupported value");
+      expect(text).toMatch(/Supported values are.*low/);
+      expect(text).not.toMatch(/trace|effort|\/think/i);
+    }
+    expect(
+      renderRecordedAssistantFailureCopy(saved, { includeRawFormatDetails: false }),
+    ).not.toContain("Unsupported value");
+  });
+
+  function sdkValidationCopies(param: string, message: string) {
+    const error = new APIError(
+      400,
+      { param, type: "invalid_request_error", message },
+      undefined,
+      new Headers(),
+    );
+    return validationCopies(error);
+  }
+
+  function validationCopies(error: Error) {
+    const projected = projectProviderError(error);
+    const assistant = makeAssistantMessageFixture(projected);
+    const saved = structuredClone(assistant);
+    return {
+      failures: [
+        captureApiRejection(error.message, error),
+        captureApiRejection(error.message, error, projected),
+        captureApiRejection(projected.errorMessage, assistant),
+        captureApiRejection(projected.errorMessage, saved),
+      ],
+      replies: [
+        formatUserFacingAssistantErrorText(assistant),
+        renderRecordedAssistantFailureCopy(saved),
+      ],
+    };
+  }
+
+  it.each([
+    'Invalid request: {"effort":"high"}',
+    'Invalid request: {"type":"text","message":"high"}',
+    'Invalid request: {"status":"draft","message":"high"}',
+    'Invalid request: {"statusCode":200,"message":"Supported values are: medium."}',
+    'Invalid request: {"error":false,"attempts":2,"code":null,"param":null,"message":"high"}',
+    'Unsupported value {"type":"input_text","message":"Supported values are: medium."}',
+    'Param Incorrect: [1,"Supported values are: medium."]',
+    '{"value":"Supported values are: medium."}',
+    '[provider] {"effort":"high"}',
+  ])("keeps the offer after %s", (input) => {
+    const { failures, replies } = sdkValidationCopies(
+      "reasoning.effort",
+      input + ". Supported values are: low.",
+    );
+    for (const failure of failures) {
+      expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) })).toBe("low");
+    }
+    for (const text of replies) {
+      expect(text).toMatch(/Supported values are.*low/);
+      expect(text).not.toMatch(/medium|high/);
+    }
+  });
+
+  it("preserves a provider label on plain validation text without displaying arrays", () => {
+    const assistant = makeAssistantError("400 [provider] Invalid service_tier argument");
+    for (const text of [
+      formatUserFacingAssistantErrorText(assistant),
+      renderRecordedAssistantFailureCopy(structuredClone(assistant)),
+      ...sdkValidationCopies(
+        "service_tier",
+        "OpenAI API error (400): [provider] Invalid service_tier argument",
+      ).replies,
+    ]) {
+      expect(text).toContain("\\[provider\\] Invalid service\\_tier argument");
+    }
+    expect(
+      renderRecordedAssistantFailureCopy(assistant, { includeRawFormatDetails: false }),
+    ).not.toContain("argument");
+    for (const data of ['["PRIVATE"]', '[{"trace":"PRIVATE"}]', '["PRIVATE', "[null]", "[true]"]) {
+      expect(formatUserFacingAssistantErrorText(makeAssistantError("400 " + data))).not.toMatch(
+        /PRIVATE|LLM request rejected/,
+      );
+    }
+  });
+
+  it("keeps a labeled outage from supplying an effort offer after a validation header", () => {
+    const message =
+      "Invalid request: [provider] 503 Unsupported reasoning_effort. Supported values are: low.";
+    expect(
+      pickFallbackThinkingLevel({
+        rejection: { param: "reasoning.effort", message },
+        attempted: new Set(["high"]),
+      }),
+    ).toBeUndefined();
+  });
+
+  it.each(["", "422: OpenAI API error (400): "])(
+    'keeps the summary field for a quoted effort error with prefix "%s"',
+    (prefix) => {
+      const param = "reasoning.summary";
+      const message =
+        prefix +
+        JSON.stringify({
+          error: {
+            param: "reasoning.effort",
+            message: "Unsupported value. Supported values are: low.",
+          },
+        });
+      const typed = Object.assign(new Error(message), { status: 400, error: { param, message } });
+      for (const { failures, replies } of [
+        validationCopies(typed),
+        sdkValidationCopies(param, message),
+      ]) {
+        for (const failure of failures) {
+          expect(failure.rejection).toMatchObject({ param, message });
+          expect(
+            pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) }),
+          ).toBeUndefined();
+        }
+        for (const text of replies) {
+          expect(text).toContain("reasoning summary setting");
+        }
+      }
+    },
+  );
+
+  it("uses the final attempt when transport adds a status to a proxy message", () => {
+    const error = { param: "reasoning.effort", message: "Supported values are: low." };
+    const message = "422: OpenAI API error (400): " + JSON.stringify({ error });
+    for (const status of [400, 503]) {
+      const proxy = Object.assign(new Error(message), {
+        status: 400,
+        error: { message, attempts: [{ status, details: { error } }] },
+      });
+      for (const failure of validationCopies(proxy).failures) {
+        expect(failure.rejection?.upstreamStatus).toBe(status);
+        expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) })).toBe(
+          status === 400 ? "low" : undefined,
+        );
+      }
+    }
+  });
+
+  it("ignores retry instructions anywhere inside a rejected input", () => {
+    fc.assert(
+      fc.property(fc.jsonValue({ maxDepth: 3 }), fc.boolean(), (value, array) => {
+        const trace = "Reasoning is required. Supported values are: medium.";
+        const quoted = JSON.stringify(
+          array ? [value, trace] : { type: "message", status: "complete", message: trace, value },
+        );
+        const pick = (prefix: string, suffix: string) =>
+          pickFallbackThinkingLevel({
+            rejection: {
+              param: "reasoning.effort",
+              message: prefix + quoted + suffix,
+            },
+            attempted: new Set(["high"]),
+          });
+        for (const prefix of ["Unsupported value ", "Invalid request: ", "[provider] ", ""]) {
+          expect(pick(prefix, ".")).toBeUndefined();
+          expect(pick(prefix, ". Supported values are: low.")).toBe("low");
+        }
+      }),
+      { numRuns: 100, seed: 25122026 },
+    );
+  });
+
+  it("uses a plain list after a quoted value only while the offer is visible", () => {
+    const message = 'Unsupported value {"effort":"high"}. Supported values are: [low, medium].';
+    const error = { param: "reasoning.effort", message };
+    const attempted = new Set<"high">(["high"]);
+    expect(pickFallbackThinkingLevel({ rejection: error, attempted })).toBe("low");
+    const cause = Object.assign(new Error("400 " + message), { status: 400, body: { error } });
+    const projected = projectProviderError(cause);
+    expect(projected.errorMessage).not.toContain("Supported values");
+    expect(
+      pickFallbackThinkingLevel({
+        ...captureApiRejection(cause.message, cause, projected),
+        attempted,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("keeps quoted data and incomplete values out of retry decisions", () => {
+    const offer = "Supported values are: low.";
+    for (const message of [
+      ...[
+        "error",
+        "invalid_request_error",
+        "overloaded_error",
+        "authentication_error",
+        "FreeTierError",
+        "free_tier_client_restricted",
+        "item_conflict",
+        "response.failed",
+        "rate_limit_exceeded",
+        "503",
+      ].map((type) => `Invalid request: ${JSON.stringify({ type, message: "high" })}. ${offer}`),
+      'Invalid choice {"type":"text","param":"reasoning.summary","message":"high"}. ' + offer,
+      ...[400, 422, 429, 503, "503", "HTTP 503", "failed", "RESOURCE_EXHAUSTED"].flatMap((status) =>
+        ["status", "statusCode"].map(
+          (field) =>
+            `Invalid choice ${JSON.stringify({ [field]: status, message: "high" })}. ${offer}`,
+        ),
+      ),
+      'Invalid choice {"status":"draft","statusCode":429,"message":"high"}. ' + offer,
+      'Invalid choice {"status":"draft","code":"invalid_value","message":"high"}. ' + offer,
+      'Invalid choice {"status":"draft","response":{"status":503},"message":"high"}. ' + offer,
+      'Invalid choice {"attempts":[{"status":503}]}. ' + offer,
+      'Invalid choice {"text":"Reasoning is required."}.',
+      'Unsupported value {"trace":"' + offer + '"}.',
+      'Invalid value {"field":1} then {"trace":"' + offer,
+      'Invalid value {"field":oops}. ' + offer,
+      'Invalid choice ["' + offer,
+      'Invalid choice {"status":503,"message":"Overloaded"}. ' + offer,
+      'Error: {"error":{"param":"reasoning.summary","message":"' + offer + '"}}',
+    ]) {
+      expect(
+        pickFallbackThinkingLevel({
+          rejection: { param: "reasoning.effort", message },
+          attempted: new Set(["high"]),
+        }),
+      ).toBeUndefined();
+    }
+  });
+
+  it.each(["", "Error Code "])("matches a status inside a Responses code prefix (%s)", (prefix) => {
+    const code = "invalid_value";
+    const offer = "Unsupported value. Supported values are: low.";
+    for (const [param, message, expected] of [
+      ["reasoning.summary", "Reasoning is required.", undefined],
+      ["service_tier", "Reasoning is required.", undefined],
+      ["reasoning.effort", offer, "low"],
+    ] as const) {
+      for (const status of ["", "400 ", "422: OpenAI API error (400): ", "429 ", "503 "]) {
+        const error = { code, param, type: "invalid_request_error", message: status + message };
+        const failure = projectProviderError({
+          code,
+          message: prefix + code + ": " + error.message,
+          ...(prefix ? { error } : { response: { error } }),
+        });
+        const captured = captureApiRejection(failure.errorMessage, failure);
+        expect(captured.rejection?.param).toBe(param);
+        expect(pickFallbackThinkingLevel({ ...captured, attempted: new Set(["high"]) })).toBe(
+          status === "429 " || status === "503 " ? undefined : expected,
+        );
+      }
+    }
+  });
+
+  it("does not turn an explanation of the selected field into a separate effort offer", () => {
+    const param = "reasoning.effort";
+    for (const message of [
+      "Reasoning is required.",
+      "Unsupported value. Supported values are: low.",
+    ]) {
+      const rejection = {
+        param,
+        message: "400 Bad Request: " + JSON.stringify({ error: { param, message } }),
+      };
+      expect(pickFallbackThinkingLevel({ rejection, attempted: new Set(["off"]) })).toBeUndefined();
+    }
+  });
+
+  it("does not switch effort when the recorded failure requires conversation recovery", () => {
+    const message = "400 Reasoning is required.";
+    const errorCode = "item_conflict";
+    expect(
+      pickFallbackThinkingLevel({ message, errorCode, attempted: new Set(["off"]) }),
+    ).toBeUndefined();
+    expect(
+      formatUserFacingAssistantErrorText(
+        makeAssistantMessageFixture({ errorMessage: message, errorCode }),
+      ),
+    ).toContain("/compact");
+  });
+
+  it("uses only the final nested effort offer, including a plain list of levels", () => {
+    const first = { status: 503, details: { message: "Reasoning is required." } };
+    const error = {
+      param: "reasoning.effort",
+      message: "Unsupported value. Supported values are: [low, medium].",
+    };
+    for (const status of [422, 429, 503]) {
+      const last = { status, details: { error } };
+      const message = "422 Unprocessable Content! " + JSON.stringify({ attempts: [first, last] });
+      expect(
+        pickFallbackThinkingLevel({
+          rejection: { param: "reasoning", message },
+          attempted: new Set(["high"]),
+        }),
+      ).toBe(status === 422 ? "low" : undefined);
+    }
+  });
+
+  it("keeps a projected server error out of effort advice when its body is truncated", () => {
+    const result = formatAssistantErrorText({
+      ...makeAssistantError("400 Reasoning is required."),
+      errorBody: '{"message":"Reasoning is required.", ... [truncated]',
+      errorCode: "server_error",
+    });
+    expect(result).not.toContain("/think minimal");
+  });
+
+  it.each([
+    [400, "reasoning.summary", 0, "summary"],
+    [422, "reasoning.summary", 5_000, "summary"],
+    [429, "reasoning.summary", 0, "neither"],
+    [503, "reasoning.summary", 5_000, "neither"],
+    [503, "reasoning.effort", 0, "neither"],
+    [400, "reasoning.effort", 5_000, "effort"],
+  ] as const)(
+    "uses the final proxy failure for visible effort advice (%i, %s, %i trace characters)",
+    (status, param, length, expected) => {
+      const error = {
+        trace: "x".repeat(length),
+        attempts: [{ status, details: { error: { message: "Reasoning is required.", param } } }],
+      };
+      const failure = projectProviderError(new APIError(400, error, undefined, new Headers()));
+      const text = formatUserFacingAssistantErrorText(makeAssistantMessageFixture(failure));
+      expect(text.trim()).not.toBe("");
+      expect(text.includes("/think minimal")).toBe(expected === "effort");
+      expect(text.includes("reasoning summary")).toBe(expected === "summary");
+      if (expected === "summary") {
+        expect(text).toBe(
+          "The AI service rejected the reasoning summary setting. Use /model list to find another model, then try again.",
+        );
+      }
+    },
+  );
+
+  it.each([
+    ["invalid_value", true],
+    ["invalid_api_key", false],
+    ["server_error", false],
+  ] as const)(
+    "uses the selected summary field without quoting proxy details (%s)",
+    (code, expected) => {
+      const error = {
+        message: "Proxy rejected the request.",
+        attempts: [
+          {
+            status: 400,
+            details: { param: "reasoning.effort", message: "Reasoning is required." },
+          },
+          {
+            status: 422,
+            details: {
+              error: { param: "reasoning.summary", code, message: "Internal trace marker" },
+            },
+          },
+        ],
+      };
+      const failure = projectProviderError(new APIError(400, error, undefined, new Headers()));
+      const text = formatUserFacingAssistantErrorText(makeAssistantMessageFixture(failure));
+      expect(text.includes("reasoning summary setting")).toBe(expected);
+      expect(text).not.toContain("/think minimal");
+      expect(text).not.toContain("Internal trace marker");
+    },
+  );
+
   it("returns a reasoning-required message for mandatory reasoning endpoint errors", () => {
     const msg = makeAssistantError(
       "400 Reasoning is mandatory for this endpoint and cannot be disabled.",
@@ -247,14 +789,14 @@ describe("formatAssistantErrorText", () => {
   ])("preserves non-ordering role rejection details for %s", (raw, detail) => {
     expectBothCopies(makeAssistantError(raw), `LLM request rejected: ${detail}`);
   });
-  it("points unclassified failures to diagnostics", () => {
+  it("points unclassified failures to diagnostics with the provider's reason", () => {
     expect(
       formatUserFacingAssistantErrorText(makeAssistantError("opaque-private-provider-detail"), {
         provider: "openai",
         model: "test-model",
       }),
     ).toBe(
-      "⚠️ OpenClaw couldn't finish this reply. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.",
+      "⚠️ OpenClaw couldn't finish this reply. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.\n\nError details: opaque-private-provider-detail",
     );
   });
 
@@ -270,10 +812,12 @@ describe("formatAssistantErrorText", () => {
       content: [{ type: "text", text: raw }],
     });
 
-    expect(formatUserFacingAssistantErrorText(msg)).toBe(GENERIC_ASSISTANT_ERROR_TEXT);
+    expect(formatUserFacingAssistantErrorText(msg)).toBe(
+      `${GENERIC_ASSISTANT_ERROR_TEXT}\n\nError details: ${raw}`,
+    );
   });
 
-  it("never includes a raw provider body in classified failure copy", () => {
+  it("redacts credentials from the provider's reason in classified failure copy", () => {
     const raw = "HTTP 500: Authorization: Bearer sk-secret https://secret.example/path opaque-body";
     const userFacing = formatUserFacingAssistantErrorText(makeAssistantError(raw), {
       provider: "openai",
@@ -284,7 +828,8 @@ describe("formatAssistantErrorText", () => {
       model: "gpt-5.6-luna",
     });
 
-    expect(userFacing).not.toMatch(/sk-secret|secret\.example|opaque-body|Authorization/iu);
+    expect(userFacing).toContain("\n\nError details: ");
+    expect(userFacing).not.toContain("sk-secret");
   });
 
   it("classifies service_unavailable text as provider overload", () => {
@@ -308,9 +853,8 @@ describe("formatAssistantErrorText", () => {
     });
 
     expect(userFacing).toBe(
-      "⚠️ Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
+      "⚠️ Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.\n\nError details: opaque-auth-canary",
     );
-    expect(userFacing).not.toContain("opaque-auth-canary");
   });
   it("classifies provider upstream_error payloads as server errors for fallback", () => {
     const msg = makeAssistantMessageFixture({
@@ -343,7 +887,6 @@ describe("formatAssistantErrorText", () => {
   ])("surfaces token limits from %s", (_carrier, msg) => {
     const userFacing = formatUserFacingAssistantErrorText(msg);
     expect(userFacing).toBe(replyLimitCopy);
-    expect(userFacing).not.toContain("deepseek-v4-flash:0731");
   });
 
   it("surfaces token limits from provider-wrapped HTTP errors", () => {
@@ -369,9 +912,6 @@ describe("formatAssistantErrorText", () => {
     );
     const result = formatAssistantErrorText(msg);
     expect(result).toContain("30 seconds");
-    expect(result).not.toBe(
-      "⚠️ The AI service needs a short break. Please try again in a few minutes.",
-    );
     expect(formatUserFacingAssistantErrorText(msg)).toContain("30 seconds");
   });
 
@@ -402,7 +942,6 @@ describe("formatAssistantErrorText", () => {
     const reportedPayload = makeAssistantError('HTTP 401: "Invalid token"');
     const friendly = formatAssistantErrorText(reportedPayload);
     expect(friendly).toBe(authInvalidTokenCopy);
-    expect(friendly).not.toContain("Invalid token");
   });
 
   it("uses structured error body detail for model-not-found copy", () => {

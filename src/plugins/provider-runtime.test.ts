@@ -1,5 +1,4 @@
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
-/** Exercises provider runtime loading, ordering, and manifest-backed discovery paths. */
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPluginMetadataSnapshot } from "../config/plugin-auto-enable.test-helpers.js";
@@ -348,7 +347,6 @@ describe("provider-runtime", () => {
     expect(runtime.listProviderUsagePluginDescriptors({ env: process.env })).toEqual([
       { provider: "declared", displayName: "declared" },
     ]);
-    // Manifest contracts answer discovery; descriptor listing must not load plugin runtime.
     expect(resolvePluginProvidersMock).not.toHaveBeenCalled();
   });
 
@@ -712,7 +710,6 @@ describe("provider-runtime", () => {
       expect(
         current?.resolveAuthProfileId?.({ ...context, preferredProfileId: "current-profile" }),
       ).toBe("current/current-profile");
-      // The already-prepared handle owns its selected plugin, while credential inputs stay per-call.
       expect(
         runtime.resolveProviderAuthProfileId({
           provider: DEMO_PROVIDER_ID,
@@ -1007,6 +1004,30 @@ describe("provider-runtime", () => {
     });
   });
 
+  it("honors named and automatic config selection in standalone prompt preparation", () => {
+    const config = {
+      agents: {
+        defaults: { modelProfile: "openclaw/base" },
+        entries: { main: { modelProfile: "auto" } },
+      },
+    };
+    const context = {
+      provider: "openrouter",
+      modelId: "openai/gpt-5.4",
+      promptMode: "full" as const,
+    };
+    expect(
+      runtime.resolveProviderSystemPromptContribution({ provider: "openrouter", config, context }),
+    ).toBeUndefined();
+    expect(
+      runtime.resolveProviderSystemPromptContribution({
+        provider: "openrouter",
+        config,
+        context: { ...context, agentId: "main" },
+      })?.stablePrefix,
+    ).toContain("<persona_latch>");
+  });
+
   it("lets provider-owned prompt overlays compose after the built-in GPT-5 overlay", () => {
     mockProvider({
       id: "openrouter",
@@ -1015,7 +1036,12 @@ describe("provider-runtime", () => {
         stablePrefix: "provider overlay",
         sectionOverrides: {
           execution_bias: ctx.baseOverlay?.stablePrefix ? "saw built-in overlay" : "missing",
+          tool_call_style: "overlay",
         },
+      }),
+      resolveSystemPromptContribution: () => ({
+        stablePrefix: "provider overlay",
+        sectionOverrides: { tool_call_style: "contribution" },
       }),
     });
 
@@ -1029,7 +1055,8 @@ describe("provider-runtime", () => {
     });
 
     expect(contribution?.stablePrefix).toContain("<persona_latch>");
-    expect(contribution?.stablePrefix).toContain("provider overlay");
+    expect(contribution?.stablePrefix?.match(/provider overlay/gu)).toHaveLength(1);
+    expect(contribution?.sectionOverrides?.tool_call_style).toBe("contribution");
     expect(contribution?.sectionOverrides?.execution_bias).toBe("saw built-in overlay");
   });
 
@@ -1224,7 +1251,6 @@ describe("provider-runtime", () => {
     ({ result, expected, laterCalls }) => {
       const later = vi.fn(() => "overloaded" as const);
       registerLoadedProviders([
-        // External JavaScript plugins are not constrained by the TypeScript return type.
         {
           id: "first",
           label: "First",

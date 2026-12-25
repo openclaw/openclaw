@@ -1,18 +1,13 @@
 /* @vitest-environment jsdom */
 
 import { flush } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createGatewayHarness } from "../app/overlays-access.test-support.ts";
-import { getRenderedModalDialog, installDialogPolyfill } from "../test-helpers/modal-dialog.ts";
+import { findButton } from "../test-helpers/dom-probe.ts";
+import { getRenderedModalDialog } from "../test-helpers/modal-dialog.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import { showInputDialog } from "./input-dialog.tsx";
 
-let restoreDialogPolyfill: () => void;
-
-const findButton = (label: string) =>
-  [...document.body.querySelectorAll("button")].find(
-    (candidate) => candidate.textContent?.trim() === label,
-  )!;
 const dialogInput = () =>
   document.body.querySelector<HTMLInputElement>('openclaw-modal-dialog input[name="value"]')!;
 const dialog = () => document.body.querySelector("openclaw-modal-dialog");
@@ -49,13 +44,8 @@ const REQUIRED = {
 } as const;
 
 describe("showInputDialog", () => {
-  beforeEach(() => {
-    restoreDialogPolyfill = installDialogPolyfill();
-  });
-
   afterEach(() => {
     document.body.replaceChildren();
-    restoreDialogPolyfill();
   });
 
   it.each(["dismissal", "owner abort"])("cancels and removes the dialog on %s", async (reason) => {
@@ -87,6 +77,25 @@ describe("showInputDialog", () => {
     submitForm();
     await expect(closed).resolves.toBe("Notes");
     expect(submit).toHaveBeenCalledExactlyOnceWith("Notes");
+  });
+
+  it("keeps a restored draft open when Enter repeats from the opener", async () => {
+    const { closed } = await open({
+      title: "Rename project",
+      defaultValue: "Project North",
+      draftValue: "Spring plans",
+      requireChange: true,
+    });
+    const press = (repeat: boolean) =>
+      dialogInput().dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", repeat, cancelable: true, bubbles: true }),
+      );
+    const repeatAllowed = press(true);
+    expect(dialogInput().value).toBe("Spring plans");
+    expect(press(false)).toBe(true);
+    submitForm();
+    await expect(closed).resolves.toBe("Spring plans");
+    expect(repeatAllowed).toBe(false);
   });
 
   it("rejects a reentrant input request instead of stacking or replaying it", async () => {

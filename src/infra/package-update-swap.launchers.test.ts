@@ -20,7 +20,6 @@ describe("native launcher publication", () => {
             ? path.join(base, ".openclaw-update-native-removed", "openclaw.mjs")
             : entry,
         );
-        // All published formats must inspect the executable path, even with correct metadata.
         const formats =
           scenario === "unknown format"
             ? [["openclaw", `exec node "${entry}" "$@"`]]
@@ -37,7 +36,6 @@ describe("native launcher publication", () => {
         }
         const result = await swapStagedPackageInstall(params);
         if (scenario === "missing target") {
-          // A launcher that cannot start the package must not end as a successful update.
           expect(result).toMatchObject({ status: "failed", step: { exitCode: 1 } });
           expect(result.step.stderrTail).toContain(
             `Published launcher ${path.join(binDir, "openclaw")} cannot start openclaw`,
@@ -45,13 +43,11 @@ describe("native launcher publication", () => {
           expect(await fs.readFile(path.join(packageRoot, "package.json"), "utf8")).toContain(
             "1.0.0",
           );
-          // The live bin had no launchers before; the broken ones are not left published.
           expect(await fs.readdir(binDir)).toEqual([]);
           return;
         }
         expect(result).toMatchObject({ status: "committed", step: { exitCode: 0 } });
         if (scenario === "unknown format") {
-          // An unreadable format proves nothing; the update keeps an actionable warning.
           expect(result.step.advisory).toMatchObject({
             kind: "recoverable-maintenance",
             message: expect.stringContaining("Reinstall the current openclaw version with pnpm"),

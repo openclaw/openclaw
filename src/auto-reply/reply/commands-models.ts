@@ -27,6 +27,8 @@ const PAGE_SIZE_DEFAULT = 20;
 const PAGE_SIZE_MAX = 100;
 const MODELS_ADD_DEPRECATED_TEXT =
   "⚠️ /models add is deprecated. Use /models to browse providers and /model to switch models.";
+const MODELS_NO_PROVIDERS_GUIDANCE =
+  "No models are available to this agent. Ask the Gateway owner to connect a provider. If you're the owner, run /login in a private chat with OpenClaw or open Models in the OpenClaw app.";
 export const MODEL_PICKER_CHANGED_MESSAGE =
   "Available models changed. Open /models and choose again.";
 
@@ -110,7 +112,6 @@ function formatProviderLabel(params: ProviderLabelParams, authLabel: string | un
   return `${name} · 🔑 ${authLabel}`;
 }
 
-/** A provider list entry keeps the id people type in `/models <provider>` beside its name. */
 function formatProviderEntry(provider: string, name: string, count?: number): string {
   const details = [name === provider ? undefined : provider, count?.toString()].filter(Boolean);
   return details.length ? `${name} (${details.join(", ")})` : name;
@@ -204,6 +205,11 @@ export async function resolveModelsCommandReply(
     }
     throw error;
   }
+  if (data.refreshWarning && data.providers.length === 0 && parsed.action !== "add") {
+    return {
+      text: "The model catalog could not be refreshed. No models are visible to this agent. Try /models again shortly.",
+    };
+  }
   const reply = await buildModelsCommandReply(params, parsed, data);
   return { ...reply, text: [data.refreshWarning, reply.text].filter(Boolean).join("\n\n") };
 }
@@ -242,6 +248,9 @@ async function buildModelsCommandReply(
   }));
 
   const providerMenuReply = (preferMenu: boolean): ReplyPayload & { text: string } => {
+    if (providers.length === 0) {
+      return { text: withAvailability(MODELS_NO_PROVIDERS_GUIDANCE) };
+    }
     const channelData =
       (preferMenu
         ? commandPlugin?.commands?.buildModelsMenuChannelData?.({ providers: providerInfos })
@@ -286,6 +295,11 @@ async function buildModelsCommandReply(
 
   const providerModels = byProvider.get(provider);
   if (!providerModels) {
+    if (providers.length === 0) {
+      return {
+        text: [`Unknown provider: ${provider}`, "", MODELS_NO_PROVIDERS_GUIDANCE].join("\n"),
+      };
+    }
     return {
       text: [
         `Unknown provider: ${provider}`,
@@ -321,7 +335,6 @@ async function buildModelsCommandReply(
   const interactivePage = Math.max(1, Math.min(page, interactiveTotalPages));
   const interactiveChannelData = commandPlugin?.commands?.buildModelsListChannelData?.({
     provider,
-    // Interactive callback offsets are interpreted against alphabetical rows.
     models: models.toSorted(),
     currentModel: params.currentModel,
     currentPage: interactivePage,

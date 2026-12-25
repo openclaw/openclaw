@@ -1,7 +1,3 @@
-/**
- * Tests agent-specific exec defaults in assembled coding tools.
- * Verifies per-agent exec host policy affects lazy exec/process behavior.
- */
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -87,12 +83,12 @@ describe("Agent-specific exec tool defaults", () => {
   });
 
   it.each([
-    { agentId: "main", runtimeTimeoutSec: undefined, expectedMs: 130_000 },
-    { agentId: "helper", runtimeTimeoutSec: undefined, expectedMs: 55_000 },
-    { agentId: "main", runtimeTimeoutSec: 180, expectedMs: 190_000 },
+    { agentId: "main", runtimeTimeoutSec: undefined, expectedMs: 150_000, zeroMs: 130_000 },
+    { agentId: "helper", runtimeTimeoutSec: undefined, expectedMs: 75_000, zeroMs: 55_000 },
+    { agentId: "main", runtimeTimeoutSec: 180, expectedMs: 210_000, zeroMs: 190_000 },
   ])(
     "carries $agentId's effective exec timeout through assembled node projection",
-    ({ agentId, runtimeTimeoutSec, expectedMs }) => {
+    ({ agentId, runtimeTimeoutSec, expectedMs, zeroMs }) => {
       const config: OpenClawConfig = {
         tools: { exec: { timeoutSeconds: 45 } },
         agents: {
@@ -107,7 +103,7 @@ describe("Agent-specific exec tool defaults", () => {
       const nodeTool = pinExecToolTarget(requireExecTool(tools), { host: "node" });
       expect(nodeTool.getExecutionTimeoutMs?.({ command: "echo ready" })).toBe(expectedMs);
       expect(nodeTool.getExecutionTimeoutMs?.({ command: "echo ready", timeoutSeconds: 0 })).toBe(
-        expectedMs,
+        zeroMs,
       );
     },
   );
@@ -149,7 +145,6 @@ describe("Agent-specific exec tool defaults", () => {
       );
       return sessionId;
     };
-    // Neither lazy process tool has run when these processes are admitted.
     const longId = await start(longTools, "long-retention");
     const shortId = await start(shortTools, "short-retention");
     const shortProcess = shortTools.find((tool) => tool.name === "process");
@@ -158,7 +153,6 @@ describe("Agent-specific exec tool defaults", () => {
       throw new Error("Expected process tools for both agents");
     }
     await shortProcess.execute("load-short-process", { action: "list" });
-    // The old 60s global TTL sweeps every 30s, so allow its next full sweep.
     await vi.advanceTimersByTimeAsync(95_000);
     const longResult = await longProcess.execute("long-retention-log", {
       action: "log",
@@ -329,8 +323,6 @@ describe("Agent-specific exec tool defaults", () => {
     });
     const execTool = requireExecTool(tools);
 
-    // The session keeps process and exec's schema listed; this run refuses process and
-    // runs exec to completion.
     const processTool = tools.find((tool) => tool.name === "process");
     expect.soft(processTool && isAgentToolExecutionAvailable(processTool)).toBe(false);
     expect.soft(schemaPropertyNames(execTool)).not.toContain("security");

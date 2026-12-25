@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { assert, beforeEach, describe, expect, it } from "vitest";
 import { writeJsonFile } from "../../test/helpers/temp-repo.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { collectBundledChannelConfigsCore } from "./bundled-channel-config-metadata.js";
 import { listBundledPluginMetadata } from "./bundled-plugin-metadata.js";
 import { resolveBundledPluginGeneratedPath } from "./bundled-plugin-scan.js";
@@ -18,8 +19,7 @@ import type { PluginManifestRegistry } from "./manifest-registry.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import { writeBundledRuntimeSidecarPathBaseline } from "./runtime-sidecar-paths-baseline.js";
 
-// llama-cpp starts for its enabled local_image tool factory, not a startup sidecar.
-const EXPECTED_EMPTY_CONFIG_GATEWAY_STARTUP_EXTRAS = ["llama-cpp", "memory-core", "xai"] as const;
+const EXPECTED_EMPTY_CONFIG_GATEWAY_STARTUP_EXTRAS = ["memory-core"] as const;
 
 installGeneratedPluginTempRootCleanup();
 
@@ -152,9 +152,55 @@ describe("bundled plugin metadata", () => {
         env: {},
         index,
         manifestRegistry,
+        preparedAuthProviderIds: new Set(),
         platform: "linux",
       }).pluginIds,
     ).toEqual(expectedPluginIds);
+    expect(
+      resolveGatewayStartupPluginPlanFromRegistry({
+        config: {},
+        env: {},
+        index,
+        manifestRegistry,
+        preparedAuthProviderIds: new Set(["xai"]),
+        platform: "linux",
+      }).pluginIds,
+    ).toEqual([...expectedPluginIds, "xai"].toSorted((left, right) => left.localeCompare(right)));
+    expect(
+      resolveGatewayStartupPluginPlanFromRegistry({
+        config: {},
+        env: {},
+        index,
+        manifestRegistry,
+        platform: "linux",
+      }).pluginIds,
+    ).toEqual([...expectedPluginIds, "xai"].toSorted((left, right) => left.localeCompare(right)));
+  });
+
+  it("keeps llama-cpp in Gateway startup for chat-only localService installs without mediaModels", () => {
+    const manifestRegistry = createRepoBundledManifestRegistry();
+    const index = createInstalledPluginIndexForManifests(manifestRegistry);
+    const config: OpenClawConfig = {
+      models: {
+        providers: {
+          "llama-cpp": {
+            baseUrl: "http://127.0.0.1:8080/v1",
+            api: "openai-completions",
+            localService: { command: "llama-server" },
+            models: [],
+          },
+        },
+      },
+    };
+    expect(
+      resolveGatewayStartupPluginPlanFromRegistry({
+        config,
+        env: {},
+        index,
+        manifestRegistry,
+        platform: "linux",
+      }).pluginIds,
+    ).toContain("llama-cpp");
   });
 
   it.each([
@@ -182,6 +228,28 @@ describe("bundled plugin metadata", () => {
         manifestRegistry,
       }).pluginIds,
     ).toContain("openai");
+  });
+
+  it("loads Google sign-in hooks for a channel before the first Google login", () => {
+    const manifestRegistry = createRepoBundledManifestRegistry();
+    const index = createInstalledPluginIndexForManifests(manifestRegistry);
+    const channels = { telegram: { enabled: true, botToken: "test-token" } };
+    const plan = (config: OpenClawConfig) =>
+      resolveGatewayStartupPluginPlanFromRegistry({ config, env: {}, index, manifestRegistry })
+        .pluginIds;
+
+    expect(plan({})).not.toContain("google");
+    const telegram = plan({ channels });
+    expect(telegram).toEqual(expect.arrayContaining(["telegram", "google"]));
+    expect(telegram).not.toContain("opencode-go");
+    expect(plan({ channels: { discord: { enabled: true, token: "test-token" } } })).toContain(
+      "google",
+    );
+    expect(plan({ channels: { telegram: { enabled: false } } })).not.toContain("google");
+    expect(plan({ channels, plugins: { allow: ["telegram"] } })).not.toContain("google");
+    expect(plan({ channels, plugins: { entries: { google: { enabled: false } } } })).not.toContain(
+      "google",
+    );
   });
 
   it("prefers built generated paths when present and falls back to source paths", () => {

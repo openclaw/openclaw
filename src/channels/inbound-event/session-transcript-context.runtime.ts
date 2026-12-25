@@ -1,12 +1,26 @@
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
+import {
+  getHistoryLimitFromSessionKey,
+  limitHistoryTurns,
+} from "../../agents/embedded-agent-runner/history.js";
+import { resolveEmbeddedSessionContextLimits } from "../../agents/embedded-agent-runner/run/session-context-limits.js";
+import { readRuntimeContextFragments } from "../../agents/internal-runtime-context.js";
 import { isSessionBoundaryCommandText } from "../../auto-reply/command-detection.js";
 import type { HistoryEntry } from "../../auto-reply/reply/history.types.js";
+import { normalizeInboundTextNewlines } from "../../auto-reply/reply/inbound-text.js";
 import type { FinalizedMsgContext } from "../../auto-reply/templating.js";
+import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-accessor.js";
+import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { captureSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import {
   readRecentUserAssistantTextForSession,
   readRecentUserAssistantTurnsForSession,
 } from "../../config/sessions/transcript.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
+import { extractFirstTextBlock } from "../../shared/chat-message-content.js";
+import { projectTranscriptForModel } from "../../shared/transcript-model-context.js";
 import { stripInlineDirectiveTagsForDelivery } from "../../utils/directive-tags.js";
 
 type PromptMessage = Record<string, unknown>;
@@ -54,14 +68,81 @@ function mergeableChatWindowEntries(ctx: FinalizedMsgContext) {
 
 const RECENT_HISTORY_CLOCK_SKEW_MS = 10 * 60_000;
 
-/**
- * A platform-selected recent window keeps its own rows, except rows the model
- * already answered as user turns of this session: the conversation (and a
- * native runtime thread fed by it) holds them, so quoting them again on every
- * later turn only duplicates context. Completed answers cover their admitted run
- * inputs, or the preceding request when run identity is unavailable. Changed
- * platform text and requests with incomplete output stay eligible.
- */
+export async function shouldRecoverSessionContextRecord(params: {
+  agentId: string;
+  sessionKey: string;
+  storePath: string;
+  record: string;
+  timestamp: number;
+  cfg?: OpenClawConfig;
+  accountId?: string;
+  signal?: AbortSignal;
+}): Promise<boolean> {
+  const record = params.record.trim();
+  if (!record || !Number.isFinite(params.timestamp)) {
+    return false;
+  }
+  const contains = (value: string | undefined) => value?.includes(record) ?? false;
+  return withSessionEntryReadOnlyInWorker(
+    { agentId: params.agentId, sessionKey: params.sessionKey, storePath: params.storePath },
+    () => {},
+    async (read, owner) => {
+      if (!read.ok) {
+        throw read.error;
+      }
+      if (!read.value?.sessionId) {
+        return false;
+      }
+      const { SessionManager } = await import("../../agents/sessions/session-manager.js");
+      let manager: Awaited<ReturnType<typeof SessionManager.openModelContextAsync>>;
+      try {
+        const target = captureSessionTranscriptTargetBinding({
+          agentId: params.agentId,
+          sessionKey: params.sessionKey,
+          sessionId: read.value.sessionId,
+          storePath: owner.source?.path ?? owner.scope?.storePath ?? params.storePath,
+          env: owner.scope?.env,
+        });
+        manager = await SessionManager.openModelContextAsync(target, {
+          limits: resolveEmbeddedSessionContextLimits({}),
+          signal: params.signal,
+        });
+      } catch (error) {
+        if (error instanceof RangeError || isSessionTranscriptProjectionUnavailableError(error)) {
+          return false;
+        }
+        throw error;
+      }
+      owner.assertCurrent();
+      const boundary = manager
+        .getBranch()
+        .findLast((entry) => entry.type === "reset" || entry.type === "compaction");
+      if (
+        boundary?.type !== "reset" ||
+        (boundary.reason !== "new" && boundary.reason !== "reset") ||
+        (boundary.firstKeptEntryId !== undefined && boundary.firstKeptEntryId !== boundary.id) ||
+        !(params.timestamp < Date.parse(boundary.timestamp))
+      ) {
+        return false;
+      }
+      const projected = projectTranscriptForModel(manager.buildSessionContext().messages);
+      const historyLimit = getHistoryLimitFromSessionKey(params.sessionKey, params.cfg, {
+        accountId: params.accountId,
+      });
+      const messages = historyLimit ? limitHistoryTurns([...projected], historyLimit) : projected;
+      return !messages.some((stored) => {
+        const message = projectRecordedModelPrompt(stored);
+        return (
+          (message.role === "user" && contains(extractFirstTextBlock(message))) ||
+          readRuntimeContextFragments(message).some(
+            (fragment) => fragment.kind === "conversation-data" && contains(fragment.text),
+          )
+        );
+      });
+    },
+  );
+}
+
 export async function filterAnsweredChannelHistory(params: {
   agentId: string;
   history: HistoryEntry[];
@@ -73,23 +154,20 @@ export async function filterAnsweredChannelHistory(params: {
   if (candidates.length === 0) {
     return history;
   }
+  const bodies = new Map(
+    candidates.map((entry) => [entry.messageId!, normalizeInboundTextNewlines(entry.body)]),
+  );
   const timestamps = candidates.map((entry) => entry.timestamp);
-  // Internal runtime activity is not a channel candidate; follow the selected identities.
-  // A session row is never older than its platform message, give or take clock skew,
-  // so the oldest candidate bounds the lookup.
   const turns = await readRecentUserAssistantTurnsForSession({
     agentId: params.agentId,
     sessionKey: params.sessionKey,
     storePath: params.storePath,
-    candidateMessageIds: candidates.map((entry) => entry.messageId!),
+    candidateMessageIds: [...bodies.keys()],
     ...(timestamps.every((timestamp) => timestamp !== undefined)
       ? { minTimestampMs: Math.min(...timestamps) - RECENT_HISTORY_CLOCK_SKEW_MS }
       : {}),
     includeMessageToolSourceReplies: true,
   });
-  // Accepted steering belongs to the completed run even with intervening user rows.
-  // Without that identity, retain the conservative nearest-user fallback: an
-  // unrelated earlier request must not disappear merely because a later one finished.
   const answered = new Map<string, string>();
   const completedRuns = new Set<string>();
   let replied = false;
@@ -110,24 +188,31 @@ export async function filterAnsweredChannelHistory(params: {
       turn.messageId &&
       !answered.has(turn.messageId)
     ) {
-      answered.set(turn.messageId, turn.text);
+      if (turn.messageIds) {
+        const parts = turn.messageIds.map((id) => bodies.get(id));
+        if (parts.every((part) => part !== undefined) && parts.join("\n").trim() === turn.text) {
+          for (const id of turn.messageIds) {
+            answered.set(id, bodies.get(id)!.trim());
+          }
+        }
+      } else {
+        answered.set(turn.messageId, turn.text);
+      }
     }
     replied = false;
     unidentifiedReply = false;
   }
   if (answered.size > 0) {
     return history.filter(
-      // Text equality cannot prove that historical attachments are unchanged.
       (entry) =>
         !entry.messageId ||
         Boolean(entry.media?.length) ||
-        answered.get(entry.messageId) !== entry.body.trim(),
+        answered.get(entry.messageId) !== normalizeInboundTextNewlines(entry.body).trim(),
     );
   }
   return history;
 }
 
-/** Merges active canonical transcript turns into the prepared channel history in place. */
 export async function mergeSessionTranscriptContext(params: {
   agentId?: string;
   ctx: FinalizedMsgContext;
@@ -144,8 +229,6 @@ export async function mergeSessionTranscriptContext(params: {
   ) {
     return;
   }
-  // Routed channel turns provide agentId; direct callers may derive only an
-  // explicitly scoped owner. Unscoped keys without routing context fail closed.
   const agentId = params.agentId?.trim() || parseAgentSessionKey(params.sessionKey)?.agentId;
   if (options?.historyKind === "recent") {
     if (agentId && params.ctx.InboundHistory?.length) {
@@ -161,9 +244,6 @@ export async function mergeSessionTranscriptContext(params: {
     throw new Error("Session transcript context requires an agent owner.");
   }
   const windows = mergeableChatWindowEntries(params.ctx);
-  // The session that runs this turn already replays these user and assistant
-  // turns (bounded by the same history limits). Copying them into the flat
-  // inbound history would send each one twice on every later turn.
   if (
     windows.length === 0 &&
     !options?.chatWindow &&
@@ -176,8 +256,6 @@ export async function mergeSessionTranscriptContext(params: {
     sessionKey: params.sessionKey,
     storePath: params.storePath,
     limit,
-    // A session-generated window must retain delivered close-outs alongside
-    // their questions. Native channel windows already own their delivery history.
     ...(windows.length === 0 && options?.chatWindow === true
       ? {
           includeCronDirectDeliveryContext: true,

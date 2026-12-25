@@ -18,8 +18,6 @@ suite.define(() => {
           const now = Date.now();
           const sessionKey = "agent:main:dashboard:compaction-history";
           const runId = "goal-run";
-          // A settled actionless frame owns real sender/time metadata; a streaming one
-          // deliberately reserves an empty footer. Exercise both without opening a tool.
           const toolRunId = scenario === "settled tool before a later run" ? "earlier-read" : runId;
           const row = {
             key: sessionKey,
@@ -107,7 +105,7 @@ suite.define(() => {
           const prompt = thread.getByText("Keep the verified discussion visible.", { exact: true });
           await prompt.waitFor();
           const goal = page.locator(".agent-chat__goal");
-          await goal.getByText("Pursuing goal", { exact: true }).waitFor();
+          await goal.getByText("Goal active", { exact: true }).waitFor();
           await gateway.emitGatewayEvent("agent", {
             runId,
             sessionKey,
@@ -193,7 +191,6 @@ suite.define(() => {
               ),
             )
             .toBe(true);
-          // Wait for the authoritative tail, then inspect savings through the activity row.
           await thread.getByText("Compacted context", { exact: true }).waitFor();
           expect(
             await thread.evaluate((element) => element.classList.contains("chat-thread--direct")),
@@ -208,7 +205,6 @@ suite.define(() => {
             .locator(":scope > .chat-group");
           const footer = toolFrame.locator(":scope > .chat-group-footer");
           expect(await footer.count()).toBe(1);
-          // History recovery can scroll between browser calls. Compare one layout snapshot.
           const { readBox, compactBox, footerBox, toolGap } = await read.evaluate((element) => {
             const measure = (target: Element | null | undefined) => {
               if (!target?.getClientRects().length) {
@@ -283,7 +279,7 @@ suite.define(() => {
               .getByText("The earlier verification is complete.", { exact: true })
               .count(),
           ).toBe(1);
-          expect(await goal.getByText("Pursuing goal", { exact: true }).count()).toBe(1);
+          expect(await goal.getByText("Goal active", { exact: true }).count()).toBe(1);
           expect(await queue.count()).toBe(1);
           expect(await gateway.getRequests("chat.send")).toHaveLength(1);
         },

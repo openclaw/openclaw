@@ -84,7 +84,6 @@ export function registerSkillsLibraryCli(skills: Command): void {
         expectFinal: value("expectFinal"),
         json: value("json"),
       };
-      // Reads stop with the command; nothing they settle to is printed after Ctrl+C.
       const signal = readOnly ? getAsyncWorkSignal() : undefined;
       let result: T;
       try {
@@ -431,7 +430,6 @@ async function readLibraryInput(input: string): Promise<{
       content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
       return;
     }
-    // Base64 round-trips every supporting file, including binary assets and CRLF text.
     files.push({
       path: relative,
       content: bytes.toString("base64"),

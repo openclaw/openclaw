@@ -53,7 +53,6 @@ export async function createOpenAILiveCall(
     throw new Error("GPT-Live session response has no valid session id");
   }
   const callId = identity.data.session.id;
-  // Retain the allocation before validating SDP so malformed answers still get retired.
   params.onCallAllocated?.(callId);
   const transport = transportSchema.safeParse(payload);
   if (!transport.success || !transport.data.transport.sdp.trim()) {

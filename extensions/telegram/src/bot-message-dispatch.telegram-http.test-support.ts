@@ -56,6 +56,7 @@ type DispatchScenario = {
   outcome?: "completed" | "failed-retryable";
   turnAdoptionLifecycle?: DispatchParams["turnAdoptionLifecycle"];
   suppressFailureFallback?: boolean;
+  preserveSendTyping?: boolean;
 };
 
 const BOT_TOKEN = "123456:telegram-progress-http-fixture";
@@ -162,7 +163,6 @@ export function createTelegramDispatchHttpFixture() {
           await Promise.race([held.release.promise, stopped.promise]);
         }
         response.setHeader("content-type", "application/json");
-        // Idle keep-alive expiry must not race later fixture requests under load.
         response.setHeader("connection", "close");
         const rejection = await Promise.race([
           Promise.resolve(respondToCall?.(call)),
@@ -250,7 +250,6 @@ export function createTelegramDispatchHttpFixture() {
   });
 
   beforeEach(async () => {
-    // The fixture owns a loopback Bot API; inherited host proxies must not intercept it.
     vi.stubEnv("NO_PROXY", "127.0.0.1,localhost,::1");
     vi.stubEnv("no_proxy", "127.0.0.1,localhost,::1");
     state = await createOpenClawTestState({ label: "telegram-dispatch-http" });
@@ -290,7 +289,6 @@ export function createTelegramDispatchHttpFixture() {
       });
     });
     holdNextCall = undefined;
-    // SQLite workers share native hrtime deadlines with the dispatching thread.
     vi.useFakeTimers({
       shouldAdvanceTime: true,
       toFake: ["Date", "performance", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
@@ -312,7 +310,6 @@ export function createTelegramDispatchHttpFixture() {
   });
 
   async function settleDetachedDeletes() {
-    // Preview retirement is detached; finish it before reusing the fixture's message IDs.
     await vi.advanceTimersByTimeAsync(4_000);
     await Promise.allSettled(pendingDeletes.splice(0));
     await vi.advanceTimersByTimeAsync(0);
@@ -325,8 +322,6 @@ export function createTelegramDispatchHttpFixture() {
     await Promise.allSettled(pendingDispatches);
     await Promise.allSettled([...pendingRequests, typingSend]);
     await settleDetachedDeletes();
-    // Preview mirrors start before entering the writer queue; join their full
-    // lifetime so cleanup cannot delete a store that a late mirror recreates.
     await Promise.allSettled(pendingTranscriptMirrors.splice(0));
     restoreTranscriptMirror();
     for (const adapter of bindingAdapters.values()) {
@@ -348,7 +343,6 @@ export function createTelegramDispatchHttpFixture() {
     if (calls.some(predicate)) {
       return;
     }
-    // A wakeup may race another recorded request whose response is still held.
     while (!calls.some((call) => completedCalls.has(call) && predicate(call))) {
       await once(botApiCalls, "call", { signal: lifetime.signal });
     }
@@ -361,7 +355,6 @@ export function createTelegramDispatchHttpFixture() {
 
   function createContext(): TelegramMessageContext {
     const text = "Run the failing command.";
-    // Each turn is a new inbound message; a repeated id is dropped as a duplicate.
     const inboundMessageId = 456 + inboundSequence++;
     return {
       ctxPayload: {
@@ -433,9 +426,6 @@ export function createTelegramDispatchHttpFixture() {
         }
         await options?.onAssistantMessageStart?.();
         await emitEvents(options, channelOptions);
-        // The final answer follows the finished progress edit, as a model that
-        // answers after reading the command output does. Earlier edits may flush
-        // first (attention statuses bypass the edit throttle).
         if (!scenario) {
           await waitForBotApiCall(
             (call) =>
@@ -478,18 +468,18 @@ export function createTelegramDispatchHttpFixture() {
       scenario?.onDispatch?.(cfg);
       const errors: string[] = [];
       const context = scenario?.context ?? createContext();
-      context.sendTyping = () => {
-        typingSend = bot.api.sendChatAction(context.chatId, "typing").then(() => undefined);
-        return typingSend;
-      };
+      if (!scenario?.preserveSendTyping) {
+        context.sendTyping = () => {
+          typingSend = bot.api.sendChatAction(context.chatId, "typing").then(() => undefined);
+          return typingSend;
+        };
+      }
       if (scenario?.accountId) {
         context.accountId = scenario.accountId;
         context.route.accountId = scenario.accountId;
         context.ctxPayload.AccountId = scenario.accountId;
       }
 
-      // This delivery fixture starts below createTelegramBot, which normally owns
-      // the account adapter even when thread bindings are disabled.
       if (!bindingAdapters.has(context.accountId)) {
         const adapter: SessionBindingAdapter = {
           channel: "telegram",

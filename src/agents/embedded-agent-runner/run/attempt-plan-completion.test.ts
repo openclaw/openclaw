@@ -6,8 +6,8 @@ import { createHookRunner } from "../../../plugins/hooks.js";
 import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
 import { createReplyOperation, type ReplyOperation } from "../../../sessions/session-controller.js";
 import { createOpenClawCodingToolsInternal } from "../../agent-tools.js";
+import { createAgentToolResultMiddlewareRunner } from "../../harness/tool-result-middleware.js";
 import { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
-import { MemoryScribeWork } from "../../knowledge-memory-scribe.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -17,11 +17,13 @@ import {
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
+import { snapshotToolSearchTargetTranscriptResult } from "../../tool-search-transcript.js";
 import * as gatewayTool from "../../tools/in-process-gateway.js";
 import { createProgressCardTool } from "../../tools/progress-card-tool.js";
 import { clearTestEmbeddedRun as clearActiveEmbeddedRun } from "../runs.test-support.js";
 import { prepareCatalogExecutor } from "./attempt-stream-prepare.test-support.js";
 import { buildEmbeddedRunPayloads } from "./payloads.js";
+import type { EmbeddedRunCompletionCheck } from "./terminal-retry-state.js";
 
 registerAgentSessionLoopTestLifecycle();
 const streams: ReturnType<typeof prepareCatalogExecutor>[] = [];
@@ -83,8 +85,6 @@ function payloadsFor({ subscription }: ReturnType<typeof prepareCatalogExecutor>
   });
 }
 
-// The check of an unfinished saved plan is the reply owner's next turn, after this answer is
-// delivered. Continuing here let a follow-up's text replace the answer on run-end channels.
 it.each([
   { nested: false, nonStreamedMedia: false },
   { nested: true, nonStreamedMedia: false },
@@ -194,7 +194,6 @@ it.each([
   },
 );
 
-// A plugin's explicit finalization ends the turn for good: no plan follow-up is requested.
 it("does not report an unfinished plan after a plugin finalizes the turn", async () => {
   const completionCheck = { unfinishedPlan: false };
   const plan = [{ step: "Remaining repair", status: "pending" as const }];
@@ -229,9 +228,6 @@ it("does not report an unfinished plan after a plugin finalizes the turn", async
   expect(completionCheck.unfinishedPlan).toBe(false);
 });
 
-// `openclaw agent` has no follow-up queue (accepted loss): a one-shot turn that saves an
-// unfinished plan and ends tool-only stops there. No hidden recheck runs; the terminal owner's
-// one-shot missing-answer warning (terminal-resolution.settled-request.test.ts) reports it.
 it("ends a one-shot CLI turn that saved an unfinished plan without a hidden recheck", async () => {
   const completionCheck = { unfinishedPlan: false };
   const plan = [{ step: "Remaining repair", status: "pending" as const }];
@@ -261,9 +257,6 @@ it("ends a one-shot CLI turn that saved an unfinished plan without a hidden rech
   expect(session.messages.filter((message) => message.role === "custom")).toHaveLength(0);
 });
 
-// A channel turn (Telegram-style: delivery deferred until the run ends) that used a tool
-// and answered is finished: that answer is delivered once, with no hidden follow-up turn
-// whose text could replace it.
 it("delivers a channel tool turn's final answer once", async () => {
   const repair = vi.fn(async (_id: string) => ({
     content: [{ type: "text" as const, text: "ok" }],
@@ -292,7 +285,6 @@ it("delivers a channel tool turn's final answer once", async () => {
   expect(payloadsFor(prepared).map((p) => p.text)).toEqual(["Fixed the failing check."]);
 });
 
-// A parent turn woken by a settled child delivers its reply without a hidden follow-up.
 it("ends a parent turn after a child settles at its reply", async () => {
   const { session } = await createTestSession();
   const prepared = prepare({
@@ -321,6 +313,55 @@ it("ends a parent turn after a child settles at its reply", async () => {
   expect(payloadsFor(prepared).map((p) => p.text)).toEqual([
     "The child finished: both checks pass.",
   ]);
+});
+
+it("tracks scheduled conversation checkpoints without continuing an optional reply", async () => {
+  const key = "agent:main:source";
+  const prompt = "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.";
+  const completionCheck: EmbeddedRunCompletionCheck = { unfinishedPlan: false };
+  const tool = (name: string, details: Record<string, unknown>) => ({
+    ...createStubTool(name),
+    execute: async () => ({
+      content: [{ type: "text" as const, text: JSON.stringify(details) }],
+      details,
+    }),
+  });
+  const { session } = await createTestSession({
+    customTools: [
+      tool("sessions_list", { sessions: [{ key, updatedAt: 2000 }], hasMore: false }),
+      tool("knowledge_plan_conversations", {
+        pending: [key],
+        covered: [],
+        previousCursors: [{ sessionKey: key, through: 500 }],
+      }),
+      tool("sessions_history", {
+        sessionKey: key,
+        offset: 0,
+        messages: [{ timestamp: 1000 }],
+        hasMore: false,
+      }),
+    ],
+  });
+  const prepared = prepare({
+    activeSession: session,
+    attempt: {
+      prompt,
+      completionCheck,
+      terminalReplyExpectation: "optional",
+      toolBindings: { knowledge_scribe: "conversations" },
+    },
+  });
+  const requests = mockTurns(
+    [toolCall("list", "sessions_list")],
+    [toolCall("plan", "knowledge_plan_conversations")],
+    [toolCall("read", "sessions_history")],
+    "Scribe status: done",
+  );
+  await session.prompt(prompt);
+  await prepared.subscription.waitForPendingEvents();
+  expect(completionCheck.conversationScribe?.historyAfter(key)).toBe(500);
+  expect(completionCheck.conversationScribe?.publicationWindow(key, 1000)).toBe(2000);
+  expect(requests()).toBe(4);
 });
 
 it.each(["missing", "incomplete"])("finishes readable work after a %s source", async (kind) => {
@@ -460,17 +501,26 @@ it("does not checkpoint a final history page reached across a gap", () => {
   expect(() => work.publicationWindow(key, 1000)).toThrow("No complete read");
   page(1, false);
   expect(work.publicationWindow(key, 1000)).toBe(1046);
+  observe("sessions_history", { sessionKey: key, offset: 0, windowReset: true, messages: [] });
+  expect(() => work.publicationWindow(key, 1000)).toThrow("No complete read");
+  expect(work.check()).toContain("offset 0");
+  page(0, false);
+  expect(work.publicationWindow(key, 1000)).toBe(1046);
 });
 
-it("skips a complete empty source and still checkpoints the readable source", () => {
+it.each([false, true, "unstamped", "stale", "lost"])("slots: %s", async (emptyRefill) => {
   const empty = "agent:main:empty";
   const readable = "agent:main:readable";
   const work = ConversationScribeWork.fromPrompt(
     "agent:main:scribe",
-    "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+    "- Conversations: active only, from any time.\n- Each run: learn up to 2 pending conversations.\nUse knowledge_plan_conversations.",
   )!;
-  const observe = (name: string, details: Record<string, unknown>) =>
+  const observe = (name: string, details: Record<string, unknown>) => {
+    if (name === "sessions_history" && typeof details.sessionKey === "string") {
+      work.historyAfter(details.sessionKey, details);
+    }
     work.observe(name, { details }, false);
+  };
   observe("sessions_list", {
     sessions: [
       { key: empty, updatedAt: 2000 },
@@ -478,7 +528,10 @@ it("skips a complete empty source and still checkpoints the readable source", ()
     ],
     hasMore: false,
   });
+  work.inventory();
   observe("knowledge_plan_conversations", {
+    remaining: 0,
+    coveredCount: 0,
     pending: [empty, readable],
     covered: [],
     previousCursors: [{ sessionKey: empty, through: 500 }],
@@ -491,6 +544,11 @@ it("skips a complete empty source and still checkpoints the readable source", ()
     nextOffset: 1,
   });
   observe("sessions_history", { sessionKey: empty, messages: [], offset: 1, hasMore: false });
+  work.resumeAfterRefresh();
+  work.inventory();
+  work.observe("knowledge_plan_conversations", { details: { status: "error" } }, true);
+  expect(work.formatReport("Scribe status: on — 0 remaining")).toContain("1 remaining");
+  expect(work.check()).toContain(readable);
   observe("sessions_history", {
     sessionKey: readable,
     messages: [{ timestamp: 1234 }],
@@ -501,14 +559,161 @@ it("skips a complete empty source and still checkpoints the readable source", ()
   expect(() => work.publicationWindow(empty, 0)).toThrow("No complete read");
   expect(work.check()).toContain(readable);
   expect(work.publicationWindow(readable, 1234)).toBe(3000);
-  observe("knowledge_finish_conversation", {
+  const refresh = (updatedAt?: number) =>
+    observe("sessions_list", {
+      sessions: [
+        { key: empty, updatedAt: 2000 },
+        { key: readable, updatedAt },
+      ],
+      listOffset: 0,
+      archived: false,
+      fullInventory: true,
+      hasMore: false,
+    });
+  refresh();
+  expect(work.inventory()).toMatchObject({ outstanding: [], unavailable: 1 });
+  expect(() => work.publicationWindow(readable, 1234)).toThrow("No complete read");
+  refresh(3000);
+  expect(work.inventory()?.outstanding).toEqual([readable]);
+  observe("knowledge_plan_conversations", {
+    pending: [readable],
+    covered: [],
+    coveredCount: 0,
+    remaining: 0,
+  });
+  const receipt = {
     state: "published",
     sessionKey: readable,
     through: 1234,
     items: [{ key: "checkpoint" }],
-  });
+  };
+  observe("knowledge_finish_conversation", receipt);
+  observe("knowledge_finish_conversation", { ...receipt, alreadyPublished: true });
   expect(work.check()).toBeUndefined();
   expect(work.failure).toBeUndefined();
+  expect(
+    work.formatReport("Scribe status: on — 91 learned, 92 skipped, 93 incomplete, 0 remaining"),
+  ).toBe("Scribe status: on — 1 learned, 1 skipped, 0 incomplete, 0 remaining");
+  observe("sessions_list", { sessions: [{ key: readable, updatedAt: 4000 }], hasMore: false });
+  expect(work.inventory()?.sources).toEqual([{ sessionKey: readable, updatedAt: 4000 }]);
+  observe("knowledge_plan_conversations", {
+    pending: [readable],
+    covered: [],
+    remaining: 0,
+    coveredCount: 0,
+  });
+  expect(work.formatReport("Scribe status: on")).toContain("1 remaining");
+  expect(work.check()).toContain(readable);
+  observe("sessions_history", {
+    sessionKey: readable,
+    offset: 0,
+    messages: [],
+    hasMore: true,
+    nextOffset: 1,
+  });
+  expect(work.check()).toContain("offset 1");
+  const listing = { fullInventory: true, archived: false, sessions: [] };
+  observe("sessions_list", { ...listing, listOffset: 0, hasMore: true, nextOffset: 200 });
+  expect(work.check()).toContain("offset 200");
+  observe("sessions_list", { ...listing, listOffset: 200, hasMore: false });
+  expect(work.inventory()).toMatchObject({ outstanding: [], sources: [] });
+  const repeated = { ...listing, sessions: [{ key: empty, updatedAt: 2000 }] };
+  observe("sessions_list", { ...repeated, listOffset: 0, hasMore: true, nextOffset: 200 });
+  observe("sessions_list", { ...repeated, listOffset: 200, hasMore: false });
+  const finish = () => {
+    expect(work.inventory()).toMatchObject({ sources: [], outstanding: [] });
+    observe("knowledge_plan_conversations", {
+      pending: [],
+      covered: [],
+      coveredCount: 0,
+      remaining: 0,
+    });
+    expect(work.check()).toBeUndefined();
+  };
+  finish();
+  expect(work.formatReport("Scribe status: on")).toContain("remaining unknown");
+  observe("sessions_list", { ...listing, listOffset: 0, hasMore: false });
+  finish();
+  expect(work.formatReport("Scribe status: on")).toContain("0 remaining");
+
+  const replacement = "agent:main:replacement";
+  const refill = (keys: string[], updatedAt = 5000) => {
+    const sessions = keys.map((key) => ({ key, updatedAt }));
+    observe("sessions_list", { ...listing, listOffset: 0, hasMore: false, sessions });
+    const batch = work.inventory();
+    observe("knowledge_plan_conversations", {
+      pending: [replacement],
+      covered: [],
+      remaining: 0,
+      coveredCount: 0,
+    });
+    return batch;
+  };
+  refill([replacement]);
+  const unstamped = {
+    sessionKey: readable,
+    offset: 0,
+    messages: [{ timestamp: 4900 }],
+    hasMore: false,
+  };
+  work.historyAfter(readable, unstamped);
+  expect(refill([readable, replacement])).toMatchObject({
+    outstanding: [replacement],
+    batchLimit: 0,
+  });
+  expect(work.check()).toContain(replacement);
+  observe("sessions_history", {
+    sessionKey: replacement,
+    offset: 0,
+    messages: emptyRefill ? [] : [{ timestamp: 1234 }],
+    hasMore: false,
+  });
+  if (emptyRefill) {
+    expect(work.check()).toContain(`"${readable}" with offset 0`);
+    if (emptyRefill === "unstamped" || emptyRefill === "lost") {
+      const details = emptyRefill === "lost" ? { ...unstamped } : unstamped;
+      work.observe(
+        "sessions_history",
+        snapshotToolSearchTargetTranscriptResult({ content: [], details }),
+        false,
+      );
+      expect(() => work.publicationWindow(readable, 4900)).toThrow("No complete read");
+      return;
+    }
+    const page = { ...unstamped };
+    const continuation = { ...page, offset: 1, messages: [{ timestamp: 3000 }] };
+    work.historyAfter(readable, continuation);
+    refresh(5500);
+    work.inventory();
+    work.historyAfter(readable, page);
+    if (emptyRefill === "stale") {
+      Object.assign(page, { hasMore: true, nextOffset: 1 });
+      work.observe("sessions_history", { details: page }, false);
+      work.observe("sessions_history", { details: continuation }, false);
+      expect(() => work.publicationWindow(readable, 4900)).toThrow("No complete read");
+      return;
+    }
+    refresh(6000);
+    const runner = createAgentToolResultMiddlewareRunner({ runtime: "openclaw" }, [
+      ({ result }) => ({ result: structuredClone(result) }),
+    ]);
+    const copied = await runner.applyToolResultMiddleware({
+      toolCallId: "history",
+      toolName: "sessions_history",
+      args: {},
+      result: { content: [], details: page },
+    });
+    work.observe("sessions_history", snapshotToolSearchTargetTranscriptResult(copied), false);
+    expect(work.publicationWindow(readable, 4900)).toBe(5500);
+    refill([replacement], 7000);
+    expect(work.inventory()?.outstanding).toEqual([replacement]);
+    observe("knowledge_finish_conversation", { ...receipt, through: 4900 });
+    expect(work.inventory()).toMatchObject({ outstanding: [], batchLimit: 0 });
+    return;
+  }
+  observe("knowledge_finish_conversation", { ...receipt, sessionKey: replacement });
+  expect(work.check()).toBeUndefined();
+  expect(work.formatReport("Scribe status: on")).toContain("1 remaining");
 });
 
 it("does not skip a terminal empty page after readable messages", () => {
@@ -539,6 +744,11 @@ it("rejects repeated Scribe success with an unread planned source", async () => 
     "agent:main:scribe",
     "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
   )!;
+  for (const nextOffset of [200, 400, 600]) {
+    work.observe("sessions_list", { details: { sessions: [], hasMore: true, nextOffset } }, false);
+    expect(work.check()).toContain(`offset ${nextOffset}`);
+  }
+  expect(work.failure).toBeUndefined();
   work.observe("sessions_list", { details: { sessions: [{ key }], hasMore: false } }, false);
   work.observe("knowledge_plan_conversations", { details: { pending: [key], covered: [] } }, false);
   const { session } = await createTestSession();
@@ -554,28 +764,4 @@ it("rejects repeated Scribe success with an unread planned source", async () => 
   expect(requests()).toBe(3);
   expect(work.failure).toMatch(/^Scribe status: failed/);
   expect(prepared.getBeforeAgentFinalizeRevisionReason()).toBe(work.failure);
-});
-
-it("returns the unread daily note to the same Memory scribe turn once", async () => {
-  const work = new MemoryScribeWork(["daily-notes"]);
-  const note = { path: "memory/2026-10-04.md", sha256: "a".repeat(64) };
-  await work.observe({ files: [note], completed: [] }, undefined, [note.path], async () => [
-    note.path,
-  ]);
-  const { session } = await createTestSession();
-  const prepared = prepare({
-    activeSession: session,
-    attempt: { completionCheck: { unfinishedPlan: false, memoryScribe: work } },
-  });
-  const premature = work.formatReport("Scribe status: done")!;
-  const requests = mockTurns(premature, (model, context) => {
-    const followUp = JSON.stringify(context.messages.at(-1));
-    expect(followUp).toContain(note.path);
-    expect(followUp).toContain(note.sha256);
-    return respond(model, premature);
-  });
-  await session.prompt("Import my daily notes.");
-  await prepared.subscription.waitForPendingEvents();
-  expect(requests()).toBe(2);
-  expect(work.report()).toMatch(/^Scribe status: needs attention/);
 });

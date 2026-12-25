@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { vi } from "vitest";
+import { afterEach, beforeEach, vi } from "vitest";
 import { resetChatThreadState } from "../chat-thread.ts";
 import { resetThreadPresentation, type ChatThreadProps } from "./chat-thread-interactions.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
@@ -131,13 +131,24 @@ export function mockScrolledRects(height: number): void {
   });
 }
 
+export function useTranscriptDom(resetView?: () => void): void {
+  beforeEach(installTranscriptDomMocks);
+  if (!resetView) {
+    afterEach(resetTranscriptTestDom);
+    return;
+  }
+  afterEach(() => {
+    resetView();
+    resetTranscriptTestDom();
+  });
+}
+
 export function installTranscriptDomMocks(): void {
   observedElements.clear();
   resizeObservers.clear();
   transcriptDomState.measuredRowHeight = 100;
   transcriptDomState.detachedRowHeight = 100;
   vi.stubGlobal("ResizeObserver", RecordingResizeObserver);
-  // These geometry fixtures publish native offsets and observer receipts explicitly.
   vi.spyOn(Element.prototype, "scrollTo").mockImplementation(() => {});
   const clientHeight = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight")!;
   vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {

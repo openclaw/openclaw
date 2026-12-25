@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { getAgentDir } from "../agents/config.js";
 import { resolveInstallAgentDir } from "../agents/install-agent-dir.js";
 import { readCurrentConfigForResolution } from "../config/io.runtime.js";
@@ -11,6 +11,7 @@ import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-en
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { EMPTY_LEGACY_SESSION_SURFACES } from "../plugins/legacy-session-surfaces.types.js";
 import { createColdPluginFixture } from "../plugins/test-helpers/cold-plugin-fixtures.js";
+import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
@@ -23,7 +24,6 @@ import {
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { createTrackedTempDirs } from "../test-utils/tracked-temp-dirs.js";
 import { deriveMeetingTranscriptSessionColumns } from "../transcripts/store-columns.js";
 import { meetingTranscriptDb } from "../transcripts/store-sqlite.js";
 import { executeSqliteQuerySync } from "./kysely-sync.js";
@@ -39,7 +39,9 @@ import {
 import type { LegacyStateMigrationPlan } from "./state-migrations.types.js";
 import { buildUpdateRehearsalPathEnv } from "./update-rehearsal-paths.js";
 
-const tempDirs = createTrackedTempDirs();
+const tempDirs = useAgentDatabaseDirectories(() => {
+  vi.restoreAllMocks();
+});
 
 function migrationOptions(cfg: OpenClawConfig, env: NodeJS.ProcessEnv, home: string) {
   return { cfg, env, homedir: () => home, legacySessionSurfaces: EMPTY_LEGACY_SESSION_SURFACES };
@@ -52,9 +54,8 @@ function withState(
   return withOpenClawTestState({ layout, agentEnv: "clear" }, run);
 }
 
-async function makeFixture() {
-  const root = await tempDirs.make("openclaw-doctor-caller-mode-");
-  // Storage receipts need a real candidate inventory, not unrelated bundled Doctor runtimes.
+function makeFixture() {
+  const root = tempDirs.make("openclaw-doctor-caller-mode-");
   const bundledRoot = path.join(root, "extensions");
   const pluginRoot = path.join(bundledRoot, "candidate-plugin");
   fs.mkdirSync(pluginRoot, { recursive: true });
@@ -84,13 +85,6 @@ function installCase(
 ) {
   return { name, agentId, ...installDefaults, ...overrides };
 }
-
-afterEach(async () => {
-  closeOpenClawAgentDatabasesForTest();
-  closeOpenClawStateDatabaseForTest();
-  await tempDirs.cleanup();
-  vi.restoreAllMocks();
-});
 
 it("reports legacy-main session repairs without migrating when other detectors are empty", async () => {
   await withState(async (state) => {
@@ -219,7 +213,6 @@ it.each([
             expect(Boolean(resolution.configDiagnostics)).toBe(malformed);
             const options = migrationOptions(cfg, env, state.home);
             const detected = await detectLegacyStateMigrations(options);
-            // Doctor's invalid-config gate is separate from its selected directory repair.
             const migration = malformed
               ? await migrateLegacyAgentDir(detected, () => 1234)
               : (
@@ -277,7 +270,7 @@ it.each([
 it.each(["before detection", "after detection"])(
   "keeps rehearsal state-root sources confined when an ancestor symlink escapes %s",
   async (timing) => {
-    const fixture = await makeFixture();
+    const fixture = makeFixture();
     const externalParent = path.join(fixture.homeDir, ".openclaw", "agent");
     const externalBinary = path.join(externalParent, "bin/fd");
     writeFile(externalBinary, "uncopied SDK binary");
@@ -329,7 +322,7 @@ it.each(["before detection", "after detection"])(
 );
 
 it("binds WAL-backed shared-auth and meeting-transcript inputs as SQLite", async () => {
-  const fixture = await makeFixture();
+  const fixture = makeFixture();
   const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
   fs.writeFileSync(fixture.configPath, `${JSON.stringify(cfg)}\n`);
   const agentDatabasePath = path.join(fixture.stateDir, "agents/main/agent/openclaw-agent.sqlite");
@@ -414,7 +407,7 @@ it("binds WAL-backed shared-auth and meeting-transcript inputs as SQLite", async
 });
 
 it("plans managed-worktree owners that remain after state-schema repair", async () => {
-  const fixture = await makeFixture();
+  const fixture = makeFixture();
   const stateDatabase = openOpenClawStateDatabase({ env: fixture.env });
   stateDatabase.db
     .prepare(`

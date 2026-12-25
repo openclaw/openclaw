@@ -1,6 +1,9 @@
 {
   "id": "liquid-ai",
   "categories": ["models"],
+  "homepage": "https://www.liquid.ai/",
+  "privacyPolicyUrl": "https://www.liquid.ai/privacy-policy",
+  "termsOfServiceUrl": "https://www.liquid.ai/terms-conditions",
   "activation": { "onStartup": false },
   "enabledByDefault": true,
   "providers": ["liquid-ai"],

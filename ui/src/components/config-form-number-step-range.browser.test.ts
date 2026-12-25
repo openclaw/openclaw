@@ -12,7 +12,6 @@ it.each(["0", "-"])(
     const container = document.body.appendChild(document.createElement("div"));
     const onPatch = vi.fn();
     const path = ["channels", "whatsapp", "mediaMaxMb"];
-    // Input JSON schema from WhatsAppConfigSchema; the source config omits the default.
     const analysis = analyzeConfigSchema({
       type: "object",
       properties: {

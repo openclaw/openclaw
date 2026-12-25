@@ -182,3 +182,30 @@ test.each([
     }
   },
 );
+
+test.each([false, true])(
+  "exports chat.send phase session identity only with content capture (capture=%s)",
+  async (captureContent) => {
+    const { service, ctx } = await startOtelService({ traces: true, captureContent });
+    emit({
+      type: "diagnostic.phase.completed",
+      name: "chat.send.persist",
+      startedAt: Date.now() - 10,
+      endedAt: Date.now(),
+      durationMs: 10,
+      details: { stage: "request", sessionId: "session-capture", runId: "run-capture" },
+    });
+    await waitForDiagnosticEventsDrained();
+    await service.stop?.(ctx);
+    const span = sdk.exporter
+      .getFinishedSpans()
+      .find((candidate) => candidate.name === "openclaw.diagnostic.phase");
+    expect(span?.attributes["openclaw.phase.detail.stage"]).toBe("request");
+    expect(span?.attributes["openclaw.phase.detail.sessionId"]).toBe(
+      captureContent ? "session-capture" : undefined,
+    );
+    expect(span?.attributes["openclaw.phase.detail.runId"]).toBe(
+      captureContent ? "run-capture" : undefined,
+    );
+  },
+);

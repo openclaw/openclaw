@@ -1,4 +1,4 @@
-import { randomInt } from "node:crypto";
+import { createHash, randomInt } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -50,6 +50,17 @@ it("inherits current host identity on cold compilation and real cache restoratio
       lifetime.createTempDir("worker-host-", os.tmpdir()),
       "build-info.json",
     );
+    const localeRoot = path.join(path.dirname(metadata), "locales");
+    const localeSource = path.join(localeRoot, "src/gateway/control-ui-public-session-locales.ts");
+    fs.mkdirSync(path.dirname(localeSource), { recursive: true });
+    fs.writeFileSync(localeSource, "export const PUBLIC_SESSION_LOCALES = {};\n");
+    fs.mkdirSync(path.join(localeRoot, "src/shared"));
+    for (const name of ["public-session-copy.ts", "control-ui-locale.ts"]) {
+      fs.copyFileSync(
+        path.join(root, "src/shared", name),
+        path.join(localeRoot, "src/shared", name),
+      );
+    }
     const firstHost = {
       version: "2026.11.1",
       commit: "a".repeat(40),
@@ -63,7 +74,7 @@ it("inherits current host identity on cold compilation and real cache restoratio
       modelCatalogUpdatedAt: "2026-10-31T00:00:00.000Z",
       buildId: "host-second",
     };
-    const run = async (mode: "cold" | "restore") => {
+    const run = async (mode: "cold" | "restore" | "changed") => {
       joined = false;
       const result = await lifetime.track(
         runNodeScript(
@@ -73,6 +84,7 @@ it("inherits current host identity on cold compilation and real cache restoratio
             directory,
             metadata,
             mode,
+            localeRoot,
           ],
           testRunnerFixtureEnv({
             CI: "1",
@@ -98,13 +110,17 @@ it("inherits current host identity on cold compilation and real cache restoratio
       const observed = JSON.parse(result.stdout) as { builds: number; execArgv: string[] };
       expect(observed.execArgv).toEqual([]);
       expect(result.stderr).toContain(
-        `[vitest-workers] local cache ${mode === "cold" ? "miss" : "hit"}`,
+        `[vitest-workers] local cache ${mode === "restore" ? "hit" : "miss"}`,
       );
-      if (mode === "cold") {
+      if (mode !== "restore") {
         expect(observed.builds).toBeGreaterThan(0);
+        expect(result.stderr).toContain(
+          `[vitest-workers] cache miss reason: ${mode === "cold" ? "record-unavailable" : "input-validation"}`,
+        );
       } else {
         expect(observed.builds).toBe(0);
         expect(result.stderr).toContain("[vitest-workers] reused local compiler outputs");
+        expect(result.stderr).not.toContain("[vitest-workers] cache miss reason:");
       }
       await verifyVitestWorkerArtifacts(directory);
       return JSON.parse(
@@ -120,8 +136,6 @@ it("inherits current host identity on cold compilation and real cache restoratio
       type: "module",
     });
     expect(await retainVitestWorkerArtifacts(root, directory, cold)).toBe(true);
-    // Retention transfers outputs, leaving this exclusive slot ready for a new
-    // invocation. Its unchanged path remains part of the real cache signature.
     fs.writeFileSync(metadata, JSON.stringify(secondHost));
     const restored = await run("restore");
     expect(readIdentity()).toEqual(secondHost);
@@ -133,5 +147,32 @@ it("inherits current host identity on cold compilation and real cache restoratio
       );
     expect(compiledOutputs(restored)).toEqual(compiledOutputs(cold));
     expect(restored.inputs).toEqual(cold.inputs);
+    expect(await retainVitestWorkerArtifacts(root, directory, restored)).toBe(true);
+    const memory = path.join(localeRoot, "ui/src/i18n/.i18n/fr.tm.jsonl");
+    fs.mkdirSync(path.dirname(memory), { recursive: true });
+    fs.writeFileSync(
+      memory,
+      JSON.stringify({
+        cache_key: "publicReader.copy",
+        segment_id: "publicReader.copy",
+        source_path: "fixture.ts",
+        src_lang: "en",
+        tgt_lang: "fr",
+        text: "Copy",
+        text_hash: createHash("sha256").update("Copy").digest("hex"),
+        translated: "Copier",
+        updated_at: "2026-01-01T00:00:00Z",
+      }) + "\n",
+    );
+    const changed = await run("changed");
+    expect(changed.outputs["gateway/control-ui-public-session-locales.js"]).not.toBe(
+      cold.outputs["gateway/control-ui-public-session-locales.js"],
+    );
+    expect(
+      fs.readFileSync(
+        path.join(directory, "dist/gateway/control-ui-public-session-locales.js"),
+        "utf8",
+      ),
+    ).toContain("Copier");
   });
 });

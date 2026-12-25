@@ -2,6 +2,7 @@ import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import {
   asOptionalRecord,
   asOptionalObjectRecord,
+  isStringArray,
 } from "@openclaw/normalization-core/record-coerce";
 import {
   extractAssistantPhaseText,
@@ -41,9 +42,9 @@ export type SessionRecentConversationText = {
   sourceChannel?: string;
 };
 
-/** Internal channel-history evidence, not part of the Plugin SDK text projection. */
 export type SessionRecentConversationTurn = SessionRecentConversationText & {
   messageId?: string;
+  messageIds?: string[];
   isCompletedAnswer?: true;
   runId?: string;
   steerTargetRunId?: string;
@@ -62,10 +63,6 @@ export type ReadRecentSessionConversationTextOptions = {
 
 export type ReadRecentSessionConversationTurnOptions = ReadRecentSessionConversationTextOptions & {
   includeTurnIdentity?: boolean;
-  /**
-   * Internal history candidates; stop at their newest occurrences within the bounded tail.
-   * With candidates, the first message older than `minTimestampMs` also ends the lookup.
-   */
   candidateMessageIds?: readonly string[];
 };
 
@@ -117,7 +114,6 @@ function extractRecentConversationText(
     message.role === "assistant"
       ? extractAssistantPhaseText(message)
       : (upstreamUserText ?? extractFirstTextBlock(message)?.trim());
-  // Private attribution must not pair an earlier request across a textless user.
   if (!text && !(options.includeTurnIdentity && message.role === "user")) {
     return undefined;
   }
@@ -144,12 +140,13 @@ function extractRecentConversationText(
     ) {
       entry.steerTargetRunId = metadata.steerTargetRunId;
     }
-    const messageId =
-      message.role === "user" ? asOptionalRecord(metadata?.transport)?.messageId : undefined;
-    if (typeof messageId === "string" && messageId) {
-      entry.messageId = messageId;
+    const transport = message.role === "user" ? asOptionalRecord(metadata?.transport) : undefined;
+    if (typeof transport?.messageId === "string" && transport.messageId) {
+      entry.messageId = transport.messageId;
+      if (isStringArray(transport.messageIds) && transport.messageIds.includes(entry.messageId)) {
+        entry.messageIds = transport.messageIds;
+      }
     }
-    // Native narration can stop too; only a terminal mirror or final reply proves completion.
     if (
       message.role === "assistant" &&
       (readTerminalSourceReplyDeliveryMirror(message) ||
@@ -166,7 +163,6 @@ function extractRecentConversationText(
   return { deliveryOnly, entry };
 }
 
-/** Select recent text inside the caller's single transcript snapshot. */
 export function readRecentTranscriptConversationText(
   readPage: (
     options: SessionTranscriptBoundedMessageTailOptions,
@@ -179,8 +175,6 @@ export function readRecentTranscriptConversationText(
     options.includeTurnIdentity && options.candidateMessageIds
       ? new Set(options.candidateMessageIds)
       : undefined;
-  // Reuse the transcript reader's physical-message ceiling. Missing candidates
-  // retain their platform context instead of turning this into an unbounded scan.
   const maxMessages = pending ? MAX_VISIBLE_MESSAGE_MAX_MESSAGES : Number.POSITIVE_INFINITY;
   let remainingBytes = MAX_VISIBLE_MESSAGE_MAX_BYTES;
   const recent: ExtractedRecentConversationText[] = [];
@@ -194,14 +188,10 @@ export function readRecentTranscriptConversationText(
       maxBytes: pending ? remainingBytes : Number.MAX_SAFE_INTEGER,
       offset,
     });
-    // Never bridge a skipped message: an omitted user may separate this answer
-    // from a candidate. The byte-limited reader can also return older sparse rows.
     const events = pending
       ? page.events.slice(page.events.length - page.newestContiguousEventCount)
       : page.events;
     for (const event of events.toReversed()) {
-      // Candidates that never reached this session (other people's channel
-      // messages) would otherwise scan the whole bounded tail on every turn.
       const timestamp = asFiniteNumber(
         asOptionalRecord(asOptionalRecord(event.event)?.message)?.timestamp,
       );
@@ -223,11 +213,11 @@ export function readRecentTranscriptConversationText(
           extracted.entry.timestamp === undefined ||
           extracted.entry.timestamp >= options.minTimestampMs)
       ) {
-        // Preserve intervening user rows: they prevent unrelated later answers
-        // from suppressing an earlier unanswered candidate.
         recent.push(extracted);
-        if (extracted.entry.messageId) {
-          pending?.delete(extracted.entry.messageId);
+        if (pending && extracted.entry.messageId) {
+          for (const id of extracted.entry.messageIds ?? [extracted.entry.messageId]) {
+            pending.delete(id);
+          }
         }
         if (pending ? pending.size === 0 : recent.length >= limit) {
           break;

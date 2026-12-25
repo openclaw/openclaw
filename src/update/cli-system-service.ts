@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import path from "node:path";
+import { text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { satisfies } from "semver";
 import { ExpectedCliError } from "../cli/expected-cli-error.js";
@@ -30,7 +31,6 @@ import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { runGlobalPackageUpdateSteps } from "../infra/package-update-steps.js";
 import { isSupportedBunVersion } from "../infra/runtime-guard.js";
 import { resolveEffectiveUpdateChannel } from "../infra/update-channels.js";
-import { fetchNpmPackageTargetStatus } from "../infra/update-check-package-target.js";
 import {
   createGlobalInstallEnv,
   detectGlobalInstallManagerForRoot,
@@ -44,25 +44,15 @@ import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS } from "./run.js";
 import { resolveTarget } from "./target.js";
 
-/** Whether the listener answers the Gateway's unauthenticated startup probe as started. */
 async function answersStarted(host: string, port: number): Promise<boolean> {
-  // The service's TLS choice lives in its state; plain HTTP is refused by a TLS listener.
   for (const request of [httpRequest, httpsRequest]) {
     const started = await new Promise<boolean | undefined>((resolve) => {
       const req = request(
         { host, port, path: "/startupz", agent: false, rejectUnauthorized: false, timeout: 2_000 },
-        (res) => {
-          let body = "";
-          res.setEncoding("utf8");
-          res.on("data", (chunk: string) => (body += chunk));
-          res.on("end", () => {
-            try {
-              resolve(res.statusCode === 200 && JSON.parse(body).status === "started");
-            } catch {
-              resolve(false);
-            }
-          });
-        },
+        (res) =>
+          void text(res)
+            .then((body) => res.statusCode === 200 && JSON.parse(body).status === "started")
+            .then(resolve, () => resolve(false)),
       );
       req.on("timeout", () => req.destroy());
       req.on("error", () => resolve(undefined));
@@ -75,7 +65,6 @@ async function answersStarted(host: string, port: number): Promise<boolean> {
   return false;
 }
 
-/** The port on which the unit's main process or a child serves a started Gateway, read from /proc. */
 async function findStartedGatewayPort(mainPid: string): Promise<number | undefined> {
   const listening = new Map<string, { host: string; port: number }>();
   for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
@@ -84,11 +73,9 @@ async function findStartedGatewayPort(mainPid: string): Promise<number | undefin
       const fields = row.trim().split(/\s+/u);
       const [address = "", port = ""] = (fields[1] ?? "").split(":");
       const inode = fields[9];
-      // State 0A is LISTEN.
       if (fields[3] !== "0A" || !inode) {
         continue;
       }
-      // /proc prints each 32-bit address word little-endian.
       const bytes = Buffer.from(address, "hex");
       for (let word = 0; word < bytes.length; word += 4) {
         bytes.subarray(word, word + 4).reverse();
@@ -118,10 +105,6 @@ async function findStartedGatewayPort(mainPid: string): Promise<number | undefin
   return undefined;
 }
 
-/**
- * Restart the unit, then wait until one of its processes answers /startupz as started
- * without systemd restarting it. Root reads only /proc and the listener, never the state.
- */
 async function restartUntilStarted(
   unitName: string,
   budgetMs: number,
@@ -131,7 +114,6 @@ async function restartUntilStarted(
     execSystemctl(["--system", ...args], process.env, Math.max(1_000, deadline - Date.now())).catch(
       (error: unknown) => ({ code: 1, stdout: "", stderr: formatErrorMessage(error) }),
     );
-  // systemctl waits for the stop/start job; RestartUnit alone only queues it.
   const restarted = await systemctl(["restart", unitName]);
   if (restarted.code !== 0) {
     return {
@@ -166,7 +148,6 @@ async function restartUntilStarted(
   }
 }
 
-/** The identified system unit owns boot and state; root replaces only its package. */
 export async function updateSystemServicePackage(
   opts: UpdateCommandOptions,
   root: string,
@@ -180,7 +161,11 @@ export async function updateSystemServicePackage(
     }
     return timeoutMs;
   };
-  const channel = parseUpdateChannel(opts.channel);
+  const { channel } = resolveEffectiveUpdateChannel({
+    configChannel: parseUpdateChannel(opts.channel),
+    currentVersion: VERSION,
+    installKind: "package",
+  });
   if (
     opts.sha ||
     opts.reapplyLocalOverrides ||
@@ -206,11 +191,7 @@ export async function updateSystemServicePackage(
         target: {
           spec: requested,
           source: path.isAbsolute(requested) ? "artifact" : "registry",
-          channel: resolveEffectiveUpdateChannel({
-            configChannel: channel,
-            currentVersion: VERSION,
-            installKind: "package",
-          }).channel,
+          channel,
         },
       },
       unit,
@@ -233,21 +214,14 @@ export async function updateSystemServicePackage(
   await assertGlobalUpdateOwner({ root, installKind: "package", timeoutMs: remaining() });
   const target = await resolveTarget({
     kind: "package",
-    channel: resolveEffectiveUpdateChannel({
-      configChannel: channel,
-      currentVersion: VERSION,
-      installKind: "package",
-    }).channel,
+    channel,
     tag: normalizeTag(opts.tag) ?? undefined,
     timeoutMs: remaining(),
   });
   if (target.kind !== "package") {
     throw new Error("A system-service package update requires a package target.");
   }
-  const nodeEngine =
-    target.engines?.node ??
-    (await fetchNpmPackageTargetStatus({ target: target.version, timeoutMs: remaining() }))
-      .nodeEngine;
+  const nodeEngine = target.engines?.node;
   if (!nodeEngine) {
     throw new Error("Could not read the target's Node requirements. The package was not changed.");
   }
@@ -276,12 +250,12 @@ export async function updateSystemServicePackage(
       `The recorded executable ${JSON.stringify(executable)} is not an absolute Node/Bun runtime. Use a direct runtime command, for example ExecStart=/usr/bin/node /usr/lib/node_modules/openclaw/openclaw.mjs gateway run (or an absolute compatible Bun path), not ExecStart=/usr/bin/openclaw gateway run. Preserve the unit's existing arguments and selectors. ${nextStep}`,
     );
   }
-  const account = await resolveServiceAccountName(unit.serviceUser).catch((cause: unknown) => {
-    throw new Error(`Service account lookup failed: ${formatErrorMessage(cause)}. ${nextStep}`, {
-      cause,
-    });
-  });
-  // Never execute a service-account-owned runtime or its loader environment as root.
+  const failed = (check: string) => (cause: unknown) => {
+    throw new Error(`${check} failed: ${formatErrorMessage(cause)}. ${nextStep}`, { cause });
+  };
+  const account = await resolveServiceAccountName(unit.serviceUser).catch(
+    failed("Service account lookup"),
+  );
   const probe = await runCommandWithTimeout(
     serviceAccountArgv({ runuser, account, argv: [executable, "--version"] }),
     {
@@ -291,11 +265,7 @@ export async function updateSystemServicePackage(
       timeoutMs: Math.min(remaining(), 10_000),
       killProcessTree: true,
     },
-  ).catch((cause: unknown) => {
-    throw new Error(`Service runtime check failed: ${formatErrorMessage(cause)}. ${nextStep}`, {
-      cause,
-    });
-  });
+  ).catch(failed("Service runtime check"));
   if (probe.code !== 0) {
     throw new Error(
       `Service runtime check failed: ${probe.stderr.trim() || probe.stdout.trim() || `exit ${probe.code}`}. ${nextStep}`,
@@ -332,14 +302,12 @@ export async function updateSystemServicePackage(
     runStep: (step) =>
       runUpdateStep({
         ...step,
-        timeoutMs:
-          step.timeoutMs === undefined ? remaining() : Math.min(step.timeoutMs, remaining()),
+        timeoutMs: Math.min(step.timeoutMs ?? Infinity, remaining()),
       }),
     timeoutMs: remaining(),
     workTimeoutMs: remaining(),
     env,
     resolveLifecycleNodeRunner: () => process.execPath,
-    // The swap still holds the previous package here and restores it when this step fails.
     postVerifyStep:
       opts.restart === false
         ? undefined
@@ -370,7 +338,6 @@ export async function updateSystemServicePackage(
         `openclaw ${target.version} did not start: ${start.stderrTail} The previous package could not be verified as restored; ${unit.unitName} needs manual recovery. Check: ${checks}`,
       );
     }
-    // Recovery gets its own budget: the forward deadline may already have run out.
     const restored = await restartUntilStarted(unit.unitName, TRIAL_BUDGET_MS);
     throw new Error(
       `openclaw ${target.version} did not start: ${start.stderrTail} Restored openclaw ${VERSION}; ${"port" in restored ? `${unit.unitName} serves a started Gateway on port ${restored.port} again.` : `${unit.unitName} did not restart on it: ${restored.failure}`} State the new version already migrated stays migrated. Check: ${checks}`,
@@ -399,7 +366,6 @@ export async function updateSystemServicePackage(
           { ...process.env, LC_ALL: "C" },
           remaining(),
         );
-        // Linux rename refreshes ctime but preserves mtime.
         const changedAt = (await fs.lstat(installed.activePackageRoot ?? root)).ctimeMs;
         unchanged =
           started.code === 0 && changedAt > 0 && Date.parse(started.stdout.trim()) > changedAt;

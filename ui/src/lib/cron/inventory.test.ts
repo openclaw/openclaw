@@ -15,6 +15,7 @@ import {
   createGatewayRequestMock,
   createTestGatewayClient,
 } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { createInitialCronState } from "./editor-state.ts";
 import {
   bindCronInventory,
@@ -63,27 +64,23 @@ function runtime(
   > & { previousRunAtMs?: number } = {},
 ): GatewayEventFrame {
   const { previousRunAtMs, ...delivery } = options;
-  return {
-    type: "event",
-    event: "cron",
-    payload: {
-      jobId,
-      action,
-      runAtMs: updatedAtMs,
-      ...delivery,
-      job: {
-        id: jobId,
-        name: "Held automation",
-        agentId: "ops",
-        enabled: true,
-        updatedAtMs,
-        state:
-          action === "started"
-            ? { runningAtMs: updatedAtMs, lastRunAtMs: previousRunAtMs }
-            : { lastRunAtMs: updatedAtMs, lastRunStatus: "ok" },
-      },
+  return gatewayEventFrame("cron", {
+    jobId,
+    action,
+    runAtMs: updatedAtMs,
+    ...delivery,
+    job: {
+      id: jobId,
+      name: "Held automation",
+      agentId: "ops",
+      enabled: true,
+      updatedAtMs,
+      state:
+        action === "started"
+          ? { runningAtMs: updatedAtMs, lastRunAtMs: previousRunAtMs }
+          : { lastRunAtMs: updatedAtMs, lastRunStatus: "ok" },
     },
-  };
+  });
 }
 afterEach(() => {
   clients.splice(0).forEach(clearCronInventory);
@@ -321,11 +318,9 @@ it("ignores unrelated run churn and keeps known runtime facts without rereads", 
   expect(finished?.runningAtMs).toBeUndefined();
   expect(finished?.lastRunStatus).toBe("ok");
   expect(finished?.lastDeliveryError).toBe("Destination unavailable");
-  // The manual request finished, but its condition did not fire another payload run.
-  receiveCronInventoryEvent(client, {
-    type: "event",
-    event: "cron",
-    payload: {
+  receiveCronInventoryEvent(
+    client,
+    gatewayEventFrame("cron", {
       jobId: "held",
       action: "finished",
       status: "skipped",
@@ -333,8 +328,8 @@ it("ignores unrelated run churn and keeps known runtime facts without rereads", 
       triggerFired: false,
       deliveryStatus: "not-requested",
       job: { ...fullJob, updatedAtMs: 63, state: { lastRunAtMs: 62, lastRunStatus: "ok" } },
-    },
-  });
+    }),
+  );
   expect((await readCronInventory(client, query)).jobs[0]?.lastDeliveryStatus).toBe(
     "not-delivered",
   );
@@ -371,10 +366,9 @@ it("derives runtime-filtered pages from complete admitted membership without a l
     lastRunStatus: "ok",
   } as const;
   expect((await readCronInventory(client, filtered)).jobs.map((job) => job.id)).toEqual(["first"]);
-  receiveCronInventoryEvent(client, {
-    type: "event",
-    event: "cron",
-    payload: {
+  receiveCronInventoryEvent(
+    client,
+    gatewayEventFrame("cron", {
       action: "finished",
       jobId: "second",
       runAtMs: 2,
@@ -385,8 +379,8 @@ it("derives runtime-filtered pages from complete admitted membership without a l
         updatedAtMs: 2,
         state: { lastRunAtMs: 2, lastRunStatus: "ok", nextRunAtMs: 1 },
       },
-    },
-  });
+    }),
+  );
   const updated = await readCronInventory(client, filtered);
   expect(updated.jobs.map((job) => job.id)).toEqual(["second"]);
   expect(updated.jobs[0]).toMatchObject({
@@ -428,11 +422,10 @@ it("retires cached visibility when the connection's profile access changes", asy
     .mockResolvedValue(page([]));
   const { client } = fixture(request);
   expect((await readCronInventory(client, query)).jobs).toHaveLength(1);
-  receiveCronInventoryEvent(client, {
-    type: "event",
-    event: "sessions.changed",
-    payload: { reason: "profile-identity" },
-  });
+  receiveCronInventoryEvent(
+    client,
+    gatewayEventFrame("sessions.changed", { reason: "profile-identity" }),
+  );
   const current = readCronInventory(client, query);
   await vi.advanceTimersByTimeAsync(50);
   expect((await current).jobs).toEqual([]);

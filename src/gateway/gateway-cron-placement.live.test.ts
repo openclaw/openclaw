@@ -308,7 +308,6 @@ describeLive("cron placement identity through production Gateway routing", () =>
             "cron placement: fresh root admitted to new run; old transcript unchanged",
           );
 
-          // The same real Gateway now pauses a registered reply hook before its final HTTP effect.
           let hookTarget = second;
           for (const marker of ["HOOK_ALLOWED", "HOOK_QUEUED"]) {
             const accepted = await connected.request<{ runId: string; status: string }>("agent", {
@@ -344,7 +343,6 @@ describeLive("cron placement identity through production Gateway routing", () =>
                 }>("cron.run", { id: job.id, mode: "force" });
                 expect(queued).toMatchObject({ ok: true, enqueued: true });
                 queuedRunId = queued.runId;
-                // Force bypasses the schedule, not the active root's FIFO admission.
                 expect((await describeRoot()).session.sessionId).toBe(oldRun.sessionId);
                 expect(
                   await connected.request("cron.runs", { id: job.id, runId: queuedRunId }),

@@ -105,6 +105,15 @@ function expectProtected(value: string | null | undefined, plaintext: string): v
   expect(resolveSecretSentinel(value ?? "")).toBe(plaintext);
 }
 
+async function createControllerDirectory() {
+  const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-auth-controller-"));
+  onTestFinished(async () => {
+    await cleanupSessionStateForTest({ stateDir: agentDir });
+    await fs.rm(agentDir, { recursive: true, force: true });
+  });
+  return agentDir;
+}
+
 type ControllerParams = Parameters<typeof createEmbeddedRunAuthController>[0];
 function createController(params: Partial<ControllerParams> = {}) {
   return createEmbeddedRunAuthController({
@@ -114,8 +123,6 @@ function createController(params: Partial<ControllerParams> = {}) {
     authStore: { version: 1, profiles: {} },
     authStorage: { setRuntimeApiKey },
     profileCandidates: ["default"],
-    initialThinkLevel: "medium",
-    attemptedThinking: new Set(),
     fallbackConfigured: false,
     allowTransientCooldownProbe: false,
     provider: harness.models.runtime.provider,
@@ -131,7 +138,6 @@ function createController(params: Partial<ControllerParams> = {}) {
 }
 
 beforeAll(() => {
-  // Load lazy auth metadata before fake timers can capture tsx's disk-cache maintenance.
   isNonSecretApiKeyMarker("synthetic-runtime");
 });
 
@@ -143,7 +149,6 @@ beforeEach(() => {
     runtimeAuthState: null,
     runtimeAuthRefreshCancelled: false,
     profileIndex: 0,
-    thinkLevel: "medium",
   };
   setRuntimeApiKey = vi.fn();
   mocks.prepareProviderRuntimeAuth.mockReset();
@@ -313,8 +318,7 @@ it.each([false, true])(
 it.each([false, true])(
   "recovers mid-turn 401 auth errors for refreshable stored OAuth profiles (refresh fails: %s)",
   async (refreshFails) => {
-    const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-auth-controller-"));
-    onTestFinished(() => fs.rm(agentDir, { recursive: true, force: true }));
+    const agentDir = await createControllerDirectory();
     harness.models.runtime.provider = "google";
     const profileId = "google:default";
     const auth = {
@@ -366,7 +370,6 @@ it.each([false, true])(
       "google",
       refreshFails ? "synthetic-old-oauth-access" : "synthetic-renewed-oauth-access",
     );
-    // Bounded 1-shot retry: a second 401 after refresh does not refresh again.
     await expect(controller.maybeRefreshRuntimeAuthForAuthError(error, true)).resolves.toBe(false);
     expect(mocks.getApiKeyForModelCore).toHaveBeenCalledTimes(2);
     expect(harness.lastProfileId).toBe(profileId);
@@ -374,8 +377,7 @@ it.each([false, true])(
 );
 
 it("does not force-refresh a stored OAuth profile without a refreshable grant", async () => {
-  const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-auth-controller-"));
-  onTestFinished(() => fs.rm(agentDir, { recursive: true, force: true }));
+  const agentDir = await createControllerDirectory();
   harness.models.runtime.provider = "google";
   const profileId = "google:no-refresh";
   const authStore: AuthProfileStore = {
@@ -628,8 +630,7 @@ it.each([
 ] satisfies [string, string[], string[], boolean, boolean][])(
   "records a failed OAuth refresh for the %s and prefers the healthy profile next",
   async (_label, profileCandidates, expectedOrder, advanceAfterInitialization, retryable) => {
-    const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-auth-controller-"));
-    onTestFinished(() => fs.rm(agentDir, { recursive: true, force: true }));
+    const agentDir = await createControllerDirectory();
     const authStore: AuthProfileStore = {
       version: 1,
       profiles: {
@@ -667,6 +668,7 @@ it.each([
       agentDir,
       log: { debug() {}, info() {}, warn },
     });
+    onTestFinished(() => controller.close());
 
     await controller.initializeAuthProfile();
     if (advanceAfterInitialization) {
@@ -858,6 +860,33 @@ it("preserves selected-profile identity through auth exhaustion bookkeeping", as
     "second",
   ]);
   expect(harness.profileIndex).toBe(2);
+});
+
+it("uses the candidate cooldown reason for an embedded probe", () => {
+  const now = Date.now();
+  const authStore: AuthProfileStore = {
+    version: 1,
+    profiles: { first: keyProfile("first-key") },
+    usageStats: {
+      first: {
+        cooldownUntil: now + 60_000,
+        cooldownReason: "model_not_found",
+        cooldownModel: "missing",
+        otherModelCooldowns: [{ model: "limited", at: now + 10_000, reason: "rate_limit" }],
+      },
+    },
+  };
+  const probe = (modelId: string) =>
+    resolveEmbeddedAuthCooldownProbePolicy({
+      authStore,
+      profileCandidates: ["first"],
+      modelId,
+      allowTransientCooldownProbe: true,
+    });
+  expect(probe("limited").unavailableReason).toBe("rate_limit");
+  expect([...probe("limited").probeProfileIds]).toEqual(["first"]);
+  expect([...probe("missing").probeProfileIds]).toEqual([]);
+  expect(probe("healthy").unavailableReason).toBeNull();
 });
 
 it("only enables transient cooldown probing when every automatic profile is transiently cooled", () => {
@@ -1091,7 +1120,6 @@ it.each([
     const authStore: AuthProfileStore = { version: 1, profiles: { [profileId]: credential } };
     saveAuthProfileStore(authStore, agentDir, { filterExternalAuthProfiles: false });
     mockOAuthProviderOperations({
-      // Only provider-owned evidence restores the claimed grant; the caller policy owns health writes.
       refreshCredential: async () => {
         throw createOAuthRefreshError("token endpoint unavailable", {
           version: 1,

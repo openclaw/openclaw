@@ -279,6 +279,18 @@ it("renders terminal control bytes in journal fallback source metadata inertly",
   expectText(stdout, ["Log source: journal", "Service Unit: openclaw.service", "line"]);
 });
 
+it.each([
+  ["--timeout", "abc", "--json"],
+  ["--follow", "--timeout", ""],
+  ["--follow", "--timeout", "   "],
+  ["--timeout", "0"],
+])("rejects invalid timeouts before reading config or logs (%#)", async (...args) => {
+  await expect(runFailure(args)).rejects.toThrow("Invalid --timeout");
+  expect(readGatewayDispatchConfig).not.toHaveBeenCalled();
+  expect(callGatewayFromCli).not.toHaveBeenCalled();
+  expect(readConfiguredLogTail).not.toHaveBeenCalled();
+});
+
 it("rejects combining --local-time with --utc", async () => {
   const flags = ["--local-time", "--utc"];
   const failure = await runLogsCli(["logs", ...flags]).catch((error: unknown) => error);
@@ -362,7 +374,6 @@ it("keeps journal polling responsive while a Gateway recovery probe is pending",
   callGatewayFromCli.mockRejectedValueOnce(closeError).mockImplementationOnce(
     (...args: Parameters<typeof import("./gateway-rpc.js").callGatewayFromCli>) =>
       new Promise<never>((_resolve, reject) => {
-        // Model the RPC cancellation contract: final teardown joins the probe.
         const signal = args[3]?.signal;
         signal?.addEventListener(
           "abort",

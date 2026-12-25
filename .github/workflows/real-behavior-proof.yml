@@ -35,6 +35,15 @@ jobs:
           # Old PR events can carry a stale base SHA that predates current
           # trusted checker scripts. Use the workflow revision instead.
           ref: ${{ github.workflow_sha }}
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: |
+            /scripts/github/real-behavior-proof-check.mjs
+            /scripts/github/real-behavior-proof-policy.mjs
+            /scripts/lib/bounded-response.mjs
+            /scripts/lib/regexp.mjs
+            /scripts/lib/timeout-error.mjs
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3
         id: app-token
@@ -56,7 +65,7 @@ jobs:
       - name: Setup supported Node runtime
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           package-manager-cache: false
 
       - name: Check PR context and evidence

@@ -2,7 +2,9 @@ import { streamSimpleOpenAIResponses } from "@openclaw/ai/internal/openai";
 import {
   createAssistantMessageEventStream,
   streamSimple,
+  type Context,
   type Model,
+  type SimpleStreamOptions,
 } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it, vi } from "vitest";
 import { OPENAI_API_BASE_URL, OPENAI_CODEX_RESPONSES_BASE_URL } from "./base-url.js";
@@ -32,6 +34,53 @@ vi.mock("openai", () => ({
   },
 }));
 
+function catalogModel(
+  row: (typeof manifest.modelCatalog.providers.openai.models)[number],
+  id: string,
+): Model<"openai-responses"> {
+  return {
+    id,
+    name: row.name,
+    reasoning: row.reasoning,
+    contextWindow: row.contextWindow,
+    maxTokens: row.maxTokens,
+    compat: row.compat,
+    api: "openai-responses",
+    provider: "openai",
+    baseUrl: "https://api.openai.com/v1",
+    input: ["text"],
+    cost: {
+      input: row.cost.input,
+      output: row.cost.output,
+      cacheRead: row.cost.cacheRead,
+      cacheWrite: row.cost.cacheWrite,
+    },
+  };
+}
+
+function responsesStream(model: Model, extraParams: Record<string, unknown>) {
+  return wrapOpenAIResponsesStream({
+    provider: "openai",
+    modelId: model.id,
+    model,
+    streamFn: streamSimple,
+    nativeWebSearchAllowedByToolPolicy: false,
+    extraParams,
+  });
+}
+
+async function send(
+  model: Model,
+  extraParams: Record<string, unknown>,
+  context: Context,
+  options: SimpleStreamOptions = { apiKey: "synthetic-test-key" },
+) {
+  const before = params.length;
+  const stream = responsesStream(model, extraParams);
+  const result = await (await stream(model, context, options)).result();
+  return { result, requests: params.slice(before) };
+}
+
 describe("Daybreak Responses requests", () => {
   it.each(["gpt-daybreak-blue-latest", "gpt-daybreak-red-latest"])(
     "preserves %s and its advanced efforts through simple Responses requests",
@@ -40,24 +89,7 @@ describe("Daybreak Responses requests", () => {
       if (!row) {
         throw new Error("Missing Daybreak catalog row");
       }
-      const model: Model<"openai-responses"> = {
-        id: row.id,
-        name: row.name,
-        reasoning: row.reasoning,
-        contextWindow: row.contextWindow,
-        maxTokens: row.maxTokens,
-        compat: row.compat,
-        api: "openai-responses",
-        provider: "openai",
-        baseUrl: "https://api.openai.com/v1",
-        input: ["text"],
-        cost: {
-          input: row.cost.input,
-          output: row.cost.output,
-          cacheRead: row.cost.cacheRead,
-          cacheWrite: row.cost.cacheWrite,
-        },
-      };
+      const model = catalogModel(row, row.id);
       for (const fastMode of [
         false,
         true,
@@ -68,27 +100,18 @@ describe("Daybreak Responses requests", () => {
         () => true,
         () => "ultrafast",
       ] as const) {
-        const stream = wrapOpenAIResponsesStream({
-          provider: "openai",
-          modelId: id,
+        const { requests } = await send(
           model,
-          streamFn: streamSimple,
-          nativeWebSearchAllowedByToolPolicy: false,
-          extraParams: { fastMode },
-        });
-        const output = await stream(
-          model,
+          { fastMode },
           { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
-          { apiKey: "synthetic-test-key" },
         );
-        await output.result();
-        expect(params.at(-1)).toMatchObject({ model: id });
-        expect(params.at(-1)).not.toHaveProperty("access_programs");
+        expect(requests.at(-1)).toMatchObject({ model: id });
+        expect(requests.at(-1)).not.toHaveProperty("access_programs");
         const requested = typeof fastMode === "function" ? fastMode() : fastMode;
         if (id === "gpt-daybreak-blue-latest" && requested !== false) {
-          expect(params.at(-1)).toHaveProperty("service_tier", "priority");
+          expect(requests.at(-1)).toHaveProperty("service_tier", "priority");
         } else {
-          expect(params.at(-1)).not.toHaveProperty("service_tier");
+          expect(requests.at(-1)).not.toHaveProperty("service_tier");
         }
       }
       for (const reasoning of ["xhigh", "max"] as const) {
@@ -194,22 +217,82 @@ describe("configured speed defaults", () => {
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   };
 
+  it.each([
+    { tiers: ["default", "priority"], requested: "ultrafast", expected: "priority" },
+    { tiers: ["default"], requested: "ultrafast", expected: "default" },
+    { tiers: ["default"], requested: true, expected: "default" },
+    { tiers: ["default", "priority"], requested: true, expected: "priority" },
+    { tiers: ["default", "ultrafast"], requested: true, expected: "default" },
+    { tiers: ["default", "ultrafast"], requested: "ultrafast", expected: "ultrafast" },
+  ])(
+    "sends $expected for a saved $requested speed on $tiers",
+    async ({ tiers, requested, expected }) => {
+      const selected = { ...model, compat: { supportedServiceTiers: tiers } };
+      const { requests } = await send(selected, { fastMode: () => requested }, { messages: [] });
+      expect(requests).toMatchObject([{ service_tier: expected }]);
+    },
+  );
+
+  it("refuses an explicit service tier excluded by the selected model", async () => {
+    const astra = {
+      ...model,
+      id: "fast-only-model",
+      compat: { supportedServiceTiers: ["default", "priority"] },
+    };
+    for (const extraParams of [{ serviceTier: "ultrafast" }, { service_tier: "ultrafast" }]) {
+      const { result, requests } = await send(astra, extraParams, { messages: [] });
+      expect(result.errorMessage).toContain("does not support Ultrafast");
+      expect(result.errorType).toBe("invalid_request_error");
+      expect(result.errorCode).toBe("unsupported_service_tier");
+      expect(requests).toHaveLength(0);
+    }
+  });
+
+  it.each([
+    ["gpt-daybreak-blue-latest", ["default"], { serviceTier: "priority" }],
+    ["gpt-daybreak-red-latest", ["default", "priority", "ultrafast"], { serviceTier: "priority" }],
+    [
+      "gpt-daybreak-blue-latest",
+      ["default", "priority", "ultrafast"],
+      { serviceTier: "ultrafast" },
+    ],
+  ] as const)(
+    "rejects a paid speed outside either the alias or the account ceiling on %s",
+    async (id, tiers, extraParams) => {
+      const selected = { ...model, id, compat: { supportedServiceTiers: [...tiers] } };
+      const { result, requests } = await send(selected, extraParams, { messages: [] });
+      expect(result.errorMessage).toContain("does not support");
+      expect(requests).toHaveLength(0);
+    },
+  );
+
+  it("adopts the declared tiers without substituting a paid tier on withdrawal", async () => {
+    for (const allowed of [["priority"], ["priority", "ultrafast"], [], ["priority"]]) {
+      const selected = {
+        ...model,
+        id: "future-platform-model",
+        compat: { supportedServiceTiers: allowed },
+      };
+      for (const tier of ["ultrafast", "priority", "default"]) {
+        const { result, requests } = await send(selected, { serviceTier: tier }, { messages: [] });
+        if (tier === "default" || allowed.includes(tier)) {
+          expect(requests).toMatchObject([{ service_tier: tier }]);
+        } else {
+          expect(result.errorMessage).toContain("does not support");
+          expect(requests).toHaveLength(0);
+        }
+      }
+    }
+  });
+
   it("snapshots speed until the current payload finishes, then reads the next preference", async () => {
     let fastMode: boolean | "ultrafast" = "ultrafast";
-    const stream = wrapOpenAIResponsesStream({
-      provider: "openai",
-      modelId: model.id,
-      model,
-      streamFn: streamSimple,
-      nativeWebSearchAllowedByToolPolicy: false,
-      extraParams: { serviceTier: "flex", fastMode: () => fastMode },
-    });
+    const stream = responsesStream(model, { serviceTier: "flex", fastMode: () => fastMode });
     const context = { messages: [{ role: "user" as const, content: "hello", timestamp: 0 }] };
     const first = await stream(model, context, {
       apiKey: "synthetic-test-key",
       onPayload: async (payload) => {
         fastMode = false;
-        // Async callers can replace a payload; the in-flight speed must not change.
         await Promise.resolve();
         if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
           throw new Error("Expected a Responses request object");
@@ -238,21 +321,13 @@ describe("configured speed defaults", () => {
           [true, "priority"],
           ["ultrafast", "ultrafast"],
         ] as const) {
-          const stream = wrapOpenAIResponsesStream({
-            provider: "openai",
-            modelId: model.id,
+          const { result, requests } = await send(
             model,
-            streamFn: streamSimple,
-            nativeWebSearchAllowedByToolPolicy: false,
-            extraParams: { [key]: tier, fastMode },
-          });
-          const output = await stream(
-            model,
+            { [key]: tier, fastMode },
             { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
-            { apiKey: "synthetic-test-key" },
           );
-          expect((await output.result()).errorMessage).toBe("captured before sending");
-          expect(params.at(-1)).toMatchObject({ model: model.id, service_tier: expected });
+          expect(result.errorMessage).toBe("captured before sending");
+          expect(requests.at(-1)).toMatchObject({ model: model.id, service_tier: expected });
         }
       }
     },
@@ -272,44 +347,20 @@ it.each([
     if (!row) {
       throw new Error("Missing synthetic model template");
     }
-    const model: Model<"openai-responses"> = {
-      name: row.name,
-      reasoning: row.reasoning,
-      contextWindow: row.contextWindow,
-      maxTokens: row.maxTokens,
-      compat: row.compat,
-      cost: {
-        input: row.cost.input,
-        output: row.cost.output,
-        cacheRead: row.cost.cacheRead,
-        cacheWrite: row.cost.cacheWrite,
-      },
-      id: "gpt-daybreak-fixture-2026-10-01",
-      api: "openai-responses",
-      provider: "openai",
-      baseUrl: "https://api.openai.com/v1",
-      input: ["text"],
-    };
-    const stream = wrapOpenAIResponsesStream({
-      provider: "openai",
-      modelId: model.id,
+    const model = catalogModel(row, "gpt-daybreak-fixture-2026-10-01");
+    const { result, requests } = await send(
       model,
-      streamFn: streamSimple,
-      nativeWebSearchAllowedByToolPolicy: false,
-      extraParams: { serviceTier, fastMode, accessPrograms },
-    });
-    const output = await stream(
-      model,
+      { serviceTier, fastMode, accessPrograms },
       { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
       { apiKey: "synthetic-test-key", reasoning: "max" },
     );
-    expect((await output.result()).errorMessage).toBe("captured before sending");
-    expect(params.at(-1)).toMatchObject({
+    expect(result.errorMessage).toBe("captured before sending");
+    expect(requests.at(-1)).toMatchObject({
       model: "gpt-daybreak-fixture-2026-10-01",
       reasoning: { effort: "max" },
       service_tier: serviceTier,
     });
-    expect(params.at(-1)).toHaveProperty("access_programs", accessPrograms);
+    expect(requests.at(-1)).toHaveProperty("access_programs", accessPrograms);
   },
 );
 
@@ -332,14 +383,7 @@ it.each([
   const context = { messages: [{ role: "user" as const, content: "hello", timestamp: 0 }] };
   const options = { apiKey: "synthetic-test-key" };
   for (const cyber of ["standard", "daybreak_blue", "daybreak_red"] as const) {
-    const stream = wrapOpenAIResponsesStream({
-      provider: "openai",
-      modelId: model.id,
-      model,
-      streamFn: streamSimple,
-      nativeWebSearchAllowedByToolPolicy: false,
-      extraParams: { accessPrograms: { cyber } },
-    });
+    const stream = responsesStream(model, { accessPrograms: { cyber } });
     const before = params.length;
     if (cyber === "standard") {
       const output = await stream(model, context, options);
@@ -413,3 +457,62 @@ it.each(["priority", "ultrafast"])(
     expect(underlying.mock.calls[0]?.[0]).toBe(model);
   },
 );
+
+it("inlines input_audio as audio_url for official Platform and ChatGPT Responses endpoints only", async () => {
+  const wavBlock = {
+    type: "input_audio",
+    input_audio: { data: "UklGRgQAAABXQVZF", format: "wav" },
+  };
+  for (const [api, baseUrl, expectedAudio] of [
+    [
+      "openai-responses",
+      "https://api.openai.com/v1",
+      { type: "input_audio", audio_url: "data:audio/wav;base64,UklGRgQAAABXQVZF" },
+    ],
+    [
+      "openai-chatgpt-responses",
+      "https://chatgpt.com/backend-api/codex",
+      { type: "input_audio", audio_url: "data:audio/wav;base64,UklGRgQAAABXQVZF" },
+    ],
+    ["openai-responses", "https://proxy.example/v1", wavBlock],
+    ["openai-chatgpt-responses", "https://proxy.example/v1", wavBlock],
+  ] as const) {
+    const model: Model<typeof api> = {
+      id: "gpt-6.3-astra",
+      name: "GPT-6.3 Astra",
+      provider: "openai",
+      api,
+      baseUrl,
+      reasoning: true,
+      input: ["text", "image"],
+      contextWindow: 1_050_000,
+      maxTokens: 16384,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    };
+    const captured: unknown[] = [];
+    const underlying = vi.fn<typeof streamSimple>((_model, _context, options) => {
+      const payload = {
+        model: model.id,
+        input: [{ role: "user", content: [wavBlock] }],
+      };
+      void Promise.resolve(options?.onPayload?.(payload, model)).then((next) =>
+        captured.push(next ?? payload),
+      );
+      return createAssistantMessageEventStream();
+    });
+    const stream = wrapOpenAIResponsesStream({
+      provider: "openai",
+      modelId: model.id,
+      model,
+      streamFn: underlying,
+      nativeWebSearchAllowedByToolPolicy: false,
+    });
+    await stream(model, { messages: [] }, {});
+    await vi.waitFor(() =>
+      expect(captured.at(-1)).toMatchObject({
+        model: model.id,
+        input: [{ role: "user", content: [expectedAudio] }],
+      }),
+    );
+  }
+});

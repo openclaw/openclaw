@@ -14,8 +14,6 @@ const runtime = vi.hoisted(() => ({
   prepareUpdateRepairInference: vi.fn(),
   runUpdateRepairTurn: vi.fn(),
 }));
-// Native process binding has its own real-child proof. This suite exercises the
-// worker's requester checks with inert inference, never tools or child processes.
 vi.mock("../cli/update-cli/update-command-executor.js", () => ({
   withDelegatedUpdateCommandExecutor: vi.fn(async (_grant, _runId, _root, operation) =>
     operation({ assertCurrent() {} }),
@@ -133,7 +131,6 @@ it.each<AuthorityCase>([
 it("keeps in-turn liveness cheap and refuses revoked authority before tool effects", async () => {
   await withRun("chat", requester, async (state, runId) => {
     await state.writeConfig({ commands: { ownerAllowFrom: ["owner"] } });
-    // Like the delegated worker, read the updater's ledger without holding its writer.
     await closeOpenClawStateDatabaseAsync();
     const snapshots = vi.spyOn(sqliteSnapshotSource, "prepareSqliteReadOnlyLocationSync");
     runtime.runUpdateRepairTurn.mockImplementationOnce(async ({ isCurrent, isLive }) => {
@@ -144,7 +141,6 @@ it("keeps in-turn liveness cheap and refuses revoked authority before tool effec
       expect(snapshots).not.toHaveBeenCalled();
       expect(isCurrent()).toBe(true);
       await state.writeConfig({ commands: { ownerAllowFrom: ["other-owner"] } });
-      // Tool admission uses the full predicate, so a revoked owner stops the next effect.
       expect(isCurrent).toThrow(revoked);
       return completed;
     });

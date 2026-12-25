@@ -1,12 +1,7 @@
-// Synthetic turn-shaped dispatcher workload; run timing and allocation separately.
-// Runtime phase owner comparison, Node 26.12+ (untraced; four events per turn):
-// node --import ./scripts/tsx.mjs scripts/perf/diagnostic-event-clone-measure.ts --mode phases --turns 5000
-// Two metadata-only listeners; checks emitted content in an untimed turn, then
-// measures thread CPU and cumulative V8 allocation including bounded queue drain.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { monitorEventLoopDelay, PerformanceObserver, type PerformanceEntry } from "node:perf_hooks";
@@ -29,10 +24,9 @@ import {
   registerDiagnosticTracePropagationBridge,
 } from "../../src/infra/diagnostic-trace-propagation.js";
 import { writeGatewayGcTraceMarker, readGatewayGcTrace } from "../lib/gateway-bench-profile.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.js";
 
-// Also usable as transcript-broadcast-measure's --entry for a counting-only pass.
 if (process.argv[2] === "gateway") {
   const configPath = process.env.OPENCLAW_CONFIG_PATH;
   assert(configPath, "Gateway counting requires the isolated harness config");
@@ -61,7 +55,6 @@ if (process.argv[2] === "gateway") {
       return;
     }
     clearInterval(activation);
-    // Enable OTel metrics and traces in the fixture: its real filter accepts all events.
     onTrustedInternalDiagnosticEvent(
       (event) => deliveries.set(event.type, (deliveries.get(event.type) ?? 0) + 1),
       undefined,
@@ -307,7 +300,6 @@ async function run(count: number) {
     for (const event of events) {
       emitTrustedDiagnosticEvent(event);
     }
-    // Bound the queue to a normal turn cohort; never benchmark drops as savings.
     if (turn % 32 === 31) {
       await waitForDiagnosticEventsDrained();
     }
@@ -347,7 +339,6 @@ if (values.mode === "counts") {
   prepared = 0;
   const inspector = new Session();
   if (values.mode === "allocation") {
-    // Sampler startup must finish before the shared workload deadline.
     await startCollectedHeapSampling(inspector, 16384);
   }
   if (startAt) {
@@ -386,9 +377,7 @@ if (values.mode === "counts") {
   if (values.mode === "allocation") {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
     inspector.disconnect();
-    const allocated = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((sum, child) => sum + allocated(child), 0);
-    sampledBytes = allocated(profile.head);
+    sampledBytes = sumSampledHeapBytes(profile.head);
     allocationSamples = profile.samples.length;
   } else {
     await immediate();

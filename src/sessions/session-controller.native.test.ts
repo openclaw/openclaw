@@ -88,7 +88,6 @@ describe("controller/native admission boundary", () => {
           await expect(ordinary.outcome).resolves.toEqual({ status: "accepted" });
           expect(native.queueMessage).toHaveBeenCalledOnce();
 
-          // Commit support is required only when the caller requests transcript waiting.
           const committed = await beginReplyMessageInjectionTarget(target, "committed input", {
             waitForTranscriptCommit: true,
           });

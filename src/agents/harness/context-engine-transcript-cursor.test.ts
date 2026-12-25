@@ -55,7 +55,6 @@ describe("context engine transcript cursor contract", () => {
       .spyOn(transcriptAnchors, "readActiveTranscriptEntryAnchorAsync")
       .mockImplementation(async (...args) => {
         const anchor = await readAnchor(...args);
-        // Append after the snapshot is read, before finalization consumes its terminal anchor.
         await appendTurnMessage(target, "assistant", "later reply", 3_000);
         return anchor;
       });
@@ -72,10 +71,15 @@ describe("context engine transcript cursor contract", () => {
         record,
       },
     });
+    const {
+      displaySeq: _displaySeq,
+      recordTimestampMs: _recordedAt,
+      ...identity
+    } = terminal!.anchor!;
     expect(read).toHaveBeenCalledOnce();
     expect(record).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
-        boundary: expect.objectContaining({ terminal: terminal!.anchor }),
+        boundary: expect.objectContaining({ terminal: identity }),
       }),
     );
   });

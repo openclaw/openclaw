@@ -96,8 +96,6 @@ type AgentDeleteFailedPath = NonNullable<AgentsDeleteResult["failed"]>[number];
 export class AgentSharedAuthStoreOwnerError extends Error {}
 
 function withAgentDeletionCommit<T>(run: (config: OpenClawConfig) => Promise<T>): Promise<T> {
-  // Removing the last agent that selects a plugin can reload it. Keep its deletion
-  // hooks live through cleanup, taking the locks in the same order as plugin management.
   return withPluginLifecycleLeaseAsync({ processBound: true }, () =>
     withConfigMutationExclusive(run),
   );
@@ -113,14 +111,12 @@ async function agentOwnsSharedAuthStore(cfg: OpenClawConfig, agentId: string): P
   });
 }
 
-/** RPC and restart recovery share the exact journal, retirement, and filesystem owner. */
 export async function deleteGatewayAgent(
   agentId: string,
   requestedDeleteFiles: boolean,
   context: GatewayRequestContext,
   options: { recoveryOperationId?: string; writeOptions?: ConfigWriteOptions } = {},
 ): Promise<AgentsDeleteResult> {
-  // Post-commit ownership reads retry in place, sharing the whole request's retry budget.
   let retriesLeft = 2;
   const retry: RetryOptions = {
     attempts: retriesLeft + 1,
@@ -136,7 +132,6 @@ export async function deleteGatewayAgent(
       retriesLeft--;
     },
   };
-  // Each attempt releases its lease; retain only the journal identity it actually acquired.
   const attemptOptions = { ...options, retry };
   const reportFailure = (reason: string) =>
     context.logGateway.warn(
@@ -193,13 +188,17 @@ async function deleteGatewayAgentAttempt(
           throw new Error(`Agent ${agentId} deletion recovery no longer owns its journal.`);
         }
         const configured = isConfiguredAgent(lockedConfig, agentId);
-        // A retired agent (removed from config, still registered) is deleted like a configured one.
         const retired = !configured && (await readRegisteredAgentDatabasePaths(agentId)).length > 0;
         if (await agentOwnsSharedAuthStore(lockedConfig, agentId)) {
           throw new AgentSharedAuthStoreOwnerError(formatSharedAuthStoreOwnerDeleteError(agentId));
         }
         if (!configured && !retired && (!lockedJournal || lockedJournal.cleanupCompleted)) {
           throw new AgentConfigPreconditionError(`agent "${agentId}" not found`);
+        }
+        if (agentId === context.startupRequiredAgentId) {
+          throw new AgentConfigPreconditionError(
+            `Agent "${agentId}" is required by --dangerously-allow-worker-messages-as-user and cannot be deleted. Restart the Gateway without that option, then retry.`,
+          );
         }
         if (agentId === tryResolveSoleAgentId(lockedConfig)) {
           throw new AgentConfigPreconditionError(
@@ -211,10 +210,8 @@ async function deleteGatewayAgentAttempt(
             `Agent "${agentId}" owns inherited credentials through agents.defaults.authInheritance.agentId and cannot be deleted. Relocate those credentials, then re-point or remove that binding before retrying.`,
           );
         }
-        // A retired agent is no longer in config; only its completed deletion records its paths.
         const recorded = retired && lockedJournal?.cleanupCompleted ? lockedJournal : undefined;
         if (recorded && !requestedDeleteFiles) {
-          // The completed deletion kept the registration; a repeat without files changes nothing.
           return undefined;
         }
         if ((configured || retired) && lockedJournal?.cleanupCompleted) {
@@ -247,7 +244,6 @@ async function deleteGatewayAgentAttempt(
         return { deletion, lockedJournal, config: lockedConfig };
       });
       if (!prepared) {
-        // Nothing was written, so the caller's config-application receipt has nothing to apply.
         if (writeOptions) {
           getRuntimeConfigWriteApplication(writeOptions)?.claim()?.settle("applied");
         }
@@ -437,8 +433,6 @@ async function deleteGatewayAgentAttempt(
         };
         const nextConfig = committed?.nextConfig ?? lockedConfig;
 
-        // A journaled path is trash-eligible only while registry ownership still points at the
-        // deleted agent; recovery must not consume a path claimed by a surviving agent.
         const agentDirRegistryPath = normalizeAgentDirRegistryPath(deleteResult.agentDir);
         const failed: AgentDeleteFailedPath[] = [];
         const purgeFailed = await purgeAgentSessionStoreEntries(lockedConfig, agentId, {
@@ -461,8 +455,6 @@ async function deleteGatewayAgentAttempt(
           const unclaimedBySurvivor = (pathname: string) =>
             !isPathOwnedBySurvivingAgent(nextConfig, agentId, pathname, survivingDatabaseFilePaths);
           const workspaceTrashEligible = unclaimedBySurvivor(deleteResult.workspaceDir);
-          // The config mutation lock and durable journal fence block new roster and database
-          // claims across this final ownership recheck and the filesystem cleanup below.
           const agentDirTrashEligible =
             resolveRegisteredAgentIdForDir(deleteResult.agentDir) === agentId &&
             unclaimedBySurvivor(deleteResult.agentDir);
@@ -639,9 +631,7 @@ async function deleteGatewayAgentAttempt(
               });
               await deletion.assertCurrentAsync();
               await deleteWorkspaceState(statePlan, { deletion });
-            } catch {
-              // Best-effort cleanup. A later explicit reset can remove stale rows.
-            }
+            } catch {}
           }
           await deletion.assertCurrentAsync();
           const agentDirCleanupPaths = cleanupPaths.filter((cleanupPath) =>

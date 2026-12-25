@@ -75,7 +75,6 @@ function createOriginatingRun(currentChat = CURRENT) {
     toolContext,
   });
   return {
-    // Runtime admission does not replace the caller's live turn fence.
     assert: () => {
       if (
         !resolveMessageActionTurnCapability({
@@ -148,7 +147,6 @@ function expectResult(result: ActionResult | null, details: Record<string, unkno
 }
 
 beforeAll(async () => {
-  // TLS trust is fixture-owned; the real SDK can connect only to this loopback host.
   transport.agent = new Agent({ rejectUnauthorized: false });
   const connect = transport.agent.createConnection.bind(transport.agent);
   transport.agent.createConnection = (options, callback) => {
@@ -330,7 +328,6 @@ function createFixture(
     runtime: {} as PluginRuntime,
     activateGlobalSideEffects: false,
   });
-  // Registrar trust is a fixture; the prerequisite owns installer provenance proof.
   const record = createPluginRecord({
     id: "feishu",
     origin: options.bundled ? "bundled" : "global",
@@ -342,7 +339,6 @@ function createFixture(
       ...feishuPlugin.actions!,
       handleAction: async (ctx) => {
         const result = await feishuPlugin.actions!.handleAction!(ctx);
-        // Revoke at the registered handler's return boundary after a real local consumer.
         afterProviderResult?.(result);
         return result;
       },

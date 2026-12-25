@@ -18,15 +18,12 @@ import {
 } from "../../lib/update-compat-contract.mjs";
 import { readJson } from "./fixtures/common.mjs";
 
-// Frozen candidates predating the recorded inventory retain their original fixture contract.
 export const LEGACY_UPDATE_COMPAT_CHUNKS = [
   "shared-DTaQo6Hi.js",
   "shared-Y6bNiw2w.js",
   "shared-DFJEouXv.js",
 ];
 
-// Candidates through 2026.10.5-beta.1 packed their inventory; later candidates leave it
-// in the source tree, which this harness checkout carries as release tooling.
 const PACKED_UPDATE_COMPAT_INVENTORY = path.join("dist", "update-compat-inventory.json");
 const HARNESS_UPDATE_COMPAT_INVENTORY = fileURLToPath(
   new URL("../../lib/update-compat-inventory.json", import.meta.url),
@@ -81,10 +78,23 @@ export function inspectFirstHopSource(packageRoot, tarball, options = {}) {
   if (options.version && (!release || release.integrity !== integrity)) {
     throw new Error(`first-hop source integrity mismatch for ${options.version}`);
   }
-  // Verify recorded bytes before asking tar to read any package member.
-  const manifest = JSON.parse(
-    execFileSync("tar", ["-xOf", tarball, "package/package.json"], { encoding: "utf8" }),
-  );
+  let manifest;
+  if (options.version && options.metadataDir) {
+    fs.mkdirSync(options.metadataDir);
+    execFileSync("tar", [
+      "-xzf",
+      tarball,
+      "-C",
+      options.metadataDir,
+      "package/package.json",
+      "package/dist/build-info.json",
+    ]);
+    manifest = readJson(path.join(options.metadataDir, "package/package.json"));
+  } else {
+    manifest = JSON.parse(
+      execFileSync("tar", ["-xOf", tarball, "package/package.json"], { encoding: "utf8" }),
+    );
+  }
   if (releases.some((entry) => entry.version === manifest.version) && !release) {
     throw new Error(`first-hop source integrity mismatch for ${manifest.version}`);
   }
@@ -102,7 +112,6 @@ export function inspectFirstHopSource(packageRoot, tarball, options = {}) {
         entry.exports.includes("resolveNodeRunner"),
     ),
   );
-  // The original lane's published baseline predates the recorded inventory.
   const legacyMissingChunk =
     !release && manifest.version === "2026.8.2" ? "shared-Y6bNiw2w.js" : undefined;
   const expectedMissingChunk =
@@ -114,6 +123,7 @@ export function inspectFirstHopSource(packageRoot, tarball, options = {}) {
     version: manifest.version,
     integrity,
     recorded: Boolean(release),
+    bridgeFreeFirstHop: release?.chunks?.length === 0,
     expectedMissingChunk,
     negativeControl: expectedMissingChunk
       ? { status: "required", missingChunk: expectedMissingChunk }
@@ -157,7 +167,6 @@ export function updateFixtureContentInventory(paths, update) {
     }
     throw error;
   }
-  // Change only fixture-authored members; unrelated corruption must remain detectable.
   writeJson(file, update(parsePackageDistContentInventory(content)));
 }
 
@@ -168,20 +177,6 @@ export function removeLegacyUpdateCompatChunks(packageRoot, expectedMissingChunk
     throw new Error("package fixture inventory is not a string array");
   }
 
-  const recordedChunks = readFirstHopReleases(paths.root).flatMap((release) =>
-    (release.chunks ?? []).map((chunk) => chunk.path),
-  );
-  if (
-    recordedChunks.some(
-      (name) =>
-        typeof name !== "string" ||
-        path.isAbsolute(name) ||
-        name.includes("\\") ||
-        name.split("/").includes(".."),
-    )
-  ) {
-    throw new Error("package fixture compatibility inventory has an invalid path");
-  }
   if (expectedMissingChunk) {
     if (
       path.isAbsolute(expectedMissingChunk) ||
@@ -192,15 +187,19 @@ export function removeLegacyUpdateCompatChunks(packageRoot, expectedMissingChunk
       throw new Error("package fixture expected missing chunk has an invalid path");
     }
   }
-  // Harness records may name chunks this candidate never built; only its own bridges count.
-  const bridges = recordedChunks.filter((name) => {
-    const filePath = path.join(paths.root, "dist", name);
-    return (
-      /-[A-Za-z0-9_-]{8}\.m?js$/.test(name) &&
-      fs.existsSync(filePath) &&
-      isUpdateCompatibilityChunk(fs.readFileSync(filePath, "utf8"))
-    );
-  });
+  const dist = path.join(paths.root, "dist");
+  const bridges = [];
+  if (!expectedMissingChunk) {
+    visitPackageFiles(dist, (file, entry) => {
+      if (
+        entry.isFile() &&
+        /\.m?js$/.test(file) &&
+        isUpdateCompatibilityChunk(fs.readFileSync(file, "utf8"))
+      ) {
+        bridges.push(path.relative(dist, file).split(path.sep).join("/"));
+      }
+    });
+  }
   const hasRecordedCompatibility =
     fs.existsSync(path.join(paths.root, PACKED_UPDATE_COMPAT_INVENTORY)) || bridges.length > 0;
   const chunks = new Set(
@@ -251,7 +250,6 @@ export function stampFixtureVersion(packageRoot, version) {
   const buildInfo = readJson(paths.buildInfo);
   packageJson.version = version;
   buildInfo.version = version;
-  // The unchanged compiled UI still carries the prepared artifact's opaque build ID.
   writeJson(paths.packageJson, packageJson);
   writeJson(paths.buildInfo, buildInfo);
   updateFixtureContentInventory(paths, (entries) => {
@@ -283,25 +281,26 @@ export function markFutureUpdateFixture(packageRoot, sequence = 0) {
   };
 }
 
+function visitPackageFiles(directory, visit) {
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const file = path.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      visitPackageFiles(file, visit);
+    } else {
+      visit(file, entry);
+    }
+  }
+}
+
 function packageMembers(root) {
   const members = new Map();
-  const visit = (directory) => {
-    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-      const file = path.join(directory, entry.name);
-      if (entry.isDirectory()) {
-        visit(file);
-      } else {
-        const bytes = entry.isSymbolicLink()
-          ? `link:${fs.readlinkSync(file)}`
-          : fs.readFileSync(file);
-        members.set(
-          path.relative(root, file).split(path.sep).join("/"),
-          createHash("sha256").update(bytes).digest("hex"),
-        );
-      }
-    }
-  };
-  visit(root);
+  visitPackageFiles(root, (file, entry) => {
+    const bytes = entry.isSymbolicLink() ? `link:${fs.readlinkSync(file)}` : fs.readFileSync(file);
+    members.set(
+      path.relative(root, file).split(path.sep).join("/"),
+      createHash("sha256").update(bytes).digest("hex"),
+    );
+  });
   return new Map([...members].toSorted(([left], [right]) => left.localeCompare(right)));
 }
 
@@ -311,15 +310,18 @@ export function packTransformedFixture(candidateTarball, outputTarball, transfor
   if (source === output || fs.existsSync(output)) {
     throw new Error("future fixture output must be a new tarball path");
   }
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-future-update-"));
+  const root = fs.mkdtempSync(path.resolve(os.tmpdir(), "openclaw-future-update-"));
   try {
-    execFileSync("tar", ["-xzf", source, "-C", root]);
+    const compression =
+      process.platform === "linux" ? ["-I", "node update-fixture-gzip.mjs"] : ["-z"];
+    execFileSync("tar", [...compression, "-xf", source, "-C", root], { cwd: import.meta.dirname });
     const packageRoot = path.join(root, "package");
     const sourceVersion = readJson(path.join(packageRoot, "package.json")).version;
     const before = packageMembers(packageRoot);
     const details = transform(packageRoot, sourceVersion);
     const after = packageMembers(packageRoot);
-    execFileSync("tar", ["-czf", output, "-C", root, "package"], {
+    execFileSync("tar", [...compression, "-cf", output, "-C", root, "package"], {
+      cwd: import.meta.dirname,
       env: { ...process.env, COPYFILE_DISABLE: "1" },
     });
     return {
@@ -355,10 +357,24 @@ export function packFirstHopUpdateFixture(
   outputTarball,
   sequence = 0,
   targetVersion = "",
+  originalMetadataDir = "",
 ) {
   return {
     method: "candidate-same-schema-first-hop-fixture",
     ...packTransformedFixture(candidateTarball, outputTarball, (root, sourceVersion) => {
+      if (originalMetadataDir) {
+        fs.mkdirSync(path.join(originalMetadataDir, "dist"), { recursive: true });
+        for (const file of [
+          "package.json",
+          "dist/build-info.json",
+          PACKED_UPDATE_COMPAT_INVENTORY,
+        ]) {
+          const source = path.join(root, file);
+          if (file !== PACKED_UPDATE_COMPAT_INVENTORY || fs.existsSync(source)) {
+            fs.copyFileSync(source, path.join(originalMetadataDir, file));
+          }
+        }
+      }
       stampFixtureVersion(root, targetVersion || futureFixtureVersion(sourceVersion, sequence));
     }),
   };
@@ -373,12 +389,25 @@ function packNegativeUpdateFixture(candidateTarball, outputTarball, expectedMiss
   };
 }
 
-export function packFutureUpdateFixture(candidateTarball, outputTarball, sequence = 0) {
+export function packFutureUpdateFixture(
+  candidateTarball,
+  outputTarball,
+  sequence = 0,
+  diagnosticsDir = "",
+) {
   return {
     method: "candidate-same-schema-self-update-fixture",
-    ...packTransformedFixture(candidateTarball, outputTarball, (root) =>
-      markFutureUpdateFixture(root, sequence),
-    ),
+    ...packTransformedFixture(candidateTarball, outputTarball, (root) => {
+      const buildInfo = path.join(root, "dist/build-info.json");
+      if (diagnosticsDir) {
+        fs.copyFileSync(buildInfo, path.join(diagnosticsDir, "candidate-build-info.json"));
+      }
+      const details = markFutureUpdateFixture(root, sequence);
+      if (diagnosticsDir) {
+        fs.copyFileSync(buildInfo, path.join(diagnosticsDir, "future-build-info.json"));
+      }
+      return details;
+    }),
   };
 }
 
@@ -393,8 +422,6 @@ export function packUnsupportedAdmissionFixture(candidateTarball, outputTarball,
       }
       delete manifest.openclaw.updateAdmissionProtocol;
       writeJson(manifestPath, manifest);
-      // Frozen legacy updaters use the marker. The release-aware updater checks
-      // for candidate-side command modules instead and refuses this target.
       const paths = resolveFixturePaths(root);
       const removed = new Set();
       for (const file of fs.readdirSync(path.join(root, "dist"))) {
@@ -418,10 +445,6 @@ export function packUnsupportedAdmissionFixture(candidateTarball, outputTarball,
   };
 }
 
-/**
- * A future plugin package. `targetVersion`, when given, is the core version it is served beside;
- * otherwise the plugin's own release is advanced, which matches only a core cut from that release.
- */
 export function packFuturePluginFixture(
   candidateTarball,
   outputTarball,
@@ -464,7 +487,7 @@ export function packFuturePluginFixture(
 }
 
 function main() {
-  const [mode, packageRoot, outputTarball, sequence] = process.argv.slice(2);
+  const [mode, packageRoot, outputTarball, sequence, originalMetadataDir] = process.argv.slice(2);
   if (mode === "pack-filename" && packageRoot) {
     const entries = resolveNpmJsonEntries(readJson(packageRoot));
     const entry = entries[0];
@@ -492,6 +515,7 @@ function main() {
       `${JSON.stringify(
         inspectFirstHopSource(packageRoot, outputTarball, {
           version: sequence || undefined,
+          metadataDir: process.argv[6],
           expectedMissingChunk: sequence
             ? undefined
             : process.env.OPENCLAW_UPDATE_FIRST_HOP_EXPECTED_MISSING_CHUNK,
@@ -503,13 +527,13 @@ function main() {
     return;
   }
   const packers = {
-    "first-hop-tarball": packFirstHopUpdateFixture,
+    "first-hop-tarball": (source, output, fixtureSequence) =>
+      packFirstHopUpdateFixture(source, output, fixtureSequence, "", originalMetadataDir),
     "negative-tarball": packNegativeUpdateFixture,
-    "future-tarball": packFutureUpdateFixture,
+    "future-tarball": (source, output, fixtureSequence) =>
+      packFutureUpdateFixture(source, output, fixtureSequence, process.argv[6]),
     "unsupported-admission-tarball": packUnsupportedAdmissionFixture,
     "future-plugin-tarball": packFuturePluginFixture,
-    // The v2026.9.7 extended-stable survivor calls this mode against trusted tooling.
-    // Retire the alias with that frozen lane, retaining its Codex-only identity check.
     "future-runtime-tarball": (source, output, fixtureSequence) =>
       packFuturePluginFixture(source, output, fixtureSequence, "@openclaw/codex"),
   };

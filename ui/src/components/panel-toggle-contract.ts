@@ -55,11 +55,13 @@ export type BrowserPanelToggleDetail = {
   newTab?: boolean;
   open?: boolean;
   url?: string;
-  /** User-opened WKWebView tab on the native macOS host. */
   native?: boolean;
 };
 
 export type DesktopPanelToggleDetail = {
+  /** Exact pending question request; opening is not its completion. */
+  requestId?: string;
+  sessionKey?: string;
   dock?: "bottom" | "right";
   expanded?: boolean;
   open?: boolean;

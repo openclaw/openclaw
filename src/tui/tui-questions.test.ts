@@ -56,7 +56,7 @@ const secretStore = {
   allowedHosts: ["api.example.test"],
 } satisfies NonNullable<Question["secretStore"]>;
 
-function textQuestion(overrides: Partial<Question> = {}): QuestionRecord {
+function textQuestion(overrides: Partial<Question>): QuestionRecord {
   return questionRecord({
     questions: [question({ questionId: "value", options: [], ...overrides })],
   });
@@ -334,6 +334,27 @@ describe("TUI questions", () => {
     expect(harness.render()).toContain("Draft answer");
     await harness.answer();
     harness.expectAnswers({ target: ["Draft answer"] });
+  });
+
+  it("awaits a typed answer only for an open question in this session", async () => {
+    const { harness, submission } = startSubmission();
+    expect(harness.controller.awaitsAnswer()).toBe(false);
+    submission.resolve(answered);
+    await settle();
+    expect(harness.controller.awaitsAnswer()).toBe(false);
+
+    harness.request(questionRecord({ id: "second" }));
+    harness.input(ESC);
+    expect(harness.controller.awaitsAnswer()).toBe(true);
+    harness.selectSession("other", "agent:other:main");
+    expect(harness.controller.awaitsAnswer()).toBe(false);
+  });
+
+  it("never awaits a typed answer for a masked secret", () => {
+    const harness = createHarness(
+      questionRecord({ questions: [question({ options: [], isSecret: true, secretStore })] }),
+    );
+    expect(harness.controller.awaitsAnswer()).toBe(false);
   });
 
   it("sanitizes terminal controls and bidirectional overrides in authored text", () => {

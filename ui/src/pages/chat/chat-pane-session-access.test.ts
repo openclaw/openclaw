@@ -9,6 +9,7 @@ import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import {
   createModalDialogTestFixture,
   submitInputDialog,
@@ -402,3 +403,23 @@ it.each(["FORBIDDEN", "UNAVAILABLE"])(
     expect(state.lastErrorDetail).toBe(code === "FORBIDDEN" ? undefined : failure);
   },
 );
+
+it.each([
+  [undefined, "label already in use: A new title"],
+  [
+    { code: "ARCHIVED_SESSION_LABEL_IN_USE" },
+    "An archived session uses this name. Look in Sessions → Archived.",
+  ],
+])("shows the label conflict in the chat header (%j)", async (details, message) => {
+  const { pane, state, patch } = createPatchPane();
+  pane.context.gateway.snapshot.hello = hello();
+  patch.mockRejectedValue(
+    gatewayRequestError("INVALID_REQUEST", "label already in use: A new title", { details }),
+  );
+  const row = sessionRow({ sessionId: "session-a", sharingRole: "owner" });
+  state.sessionsResult = sessionsResult([row], 0);
+  pane.beginHeaderRename(row);
+  pane.headerPresentation.renameValue = "A new title";
+  pane.commitHeaderRename();
+  await vi.waitFor(() => expect(state.chatError).toBe(message));
+});

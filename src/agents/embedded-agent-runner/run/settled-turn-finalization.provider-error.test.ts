@@ -71,7 +71,7 @@ it.each(["no prior text", "prior NO_REPLY", "cross-chat send", "cron tool NO_REP
     if (kind === "no prior text" || kind === "prior NO_REPLY") {
       request.runParams.terminalReplyExpectation = "result-required";
     }
-    expect(resolveRequest(request)).toContain("Do not call tools in this step.");
+    expect(resolveRequest(request)).toContain("Answer from the results already recorded.");
   },
 );
 

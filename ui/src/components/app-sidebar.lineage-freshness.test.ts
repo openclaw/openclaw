@@ -3,6 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../test/helpers/promise.js";
 import { createRequireRecord } from "../../../test/helpers/record.js";
+import { GatewayRequestError } from "../api/gateway.ts";
 import type { AgentsListResult, GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { selectApplicationSession } from "../app/agent-selection.ts";
 import { makeBootRoster } from "../app/bootstrap.test-support.ts";
@@ -26,7 +27,6 @@ import {
 } from "./app-sidebar-freshness.test-support.ts";
 import { setSessionsStatusFilter } from "./session-organizer-menu.runtime.ts";
 import "./app-sidebar.tsx";
-// Load the lazy Show more module up front so paging loops see its buttons.
 import "./app-sidebar-session-pagination.tsx";
 
 const mainAgents: AgentsListResult = makeBootRoster();
@@ -69,6 +69,184 @@ function selectChat(sidebar: SidebarLifecycleState, key: string) {
   sidebar.sessionKey = key;
 }
 
+it.each([
+  ["INVALID_REQUEST", "roster"],
+  ["FORBIDDEN", "navigation"],
+] as const)(
+  "keeps a %s lineage read dormant until relevant %s evidence",
+  async (code, recovery) => {
+    vi.useFakeTimers();
+    const key = "agent:main:unavailable";
+    const nextKey = "agent:main:available";
+    const row = mainRow(key, "restored-session", 1);
+    let visible = false;
+    const describe = vi.fn((params: Params) => {
+      if (params.key !== key) {
+        return { session: null };
+      }
+      if (!visible) {
+        throw new GatewayRequestError({
+          code,
+          message: code === "FORBIDDEN" ? "Session read denied" : `Session "${key}" was not found.`,
+        });
+      }
+      return { session: row };
+    });
+    const roster: GatewaySessionRow[] = [];
+    const { sidebar, provider, sessions, data } = await mountRoster(
+      lineageRequest(() => sessionsResult([...roster], 1), describe),
+      mainAgents,
+    );
+    const reads = () => describe.mock.calls.filter(([params]) => params.key === key).length;
+    try {
+      selectChat(sidebar, key);
+      await data.loadActiveSessionLineage(key);
+      expect(reads()).toBe(1);
+      await vi.advanceTimersByTimeAsync(15_000);
+      roster.push(mainRow(nextKey, "other-session", 1));
+      const revision = sessions.canonicalListRevision;
+      await sessions.refresh({ agentId: "main", force: true });
+      expect(sessions.canonicalListRevision).toBeGreaterThan(revision);
+      await data.loadActiveSessionLineage(key);
+      expect(reads()).toBe(1);
+
+      visible = true;
+      if (recovery === "roster") {
+        roster.push(row);
+        await sessions.refresh({ agentId: "main", force: true });
+      } else {
+        selectChat(sidebar, nextKey);
+        await data.loadActiveSessionLineage(nextKey);
+        selectChat(sidebar, key);
+      }
+      await data.loadActiveSessionLineage(key);
+      expect(reads()).toBe(recovery === "roster" ? 1 : 2);
+      expect(data.activeSessionLineageSelectedRow?.sessionId).toBe(row.sessionId);
+    } finally {
+      disposeRoster({ provider, sessions });
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each(["INVALID_REQUEST", "FORBIDDEN"] as const)(
+  "retries a %s lineage read when the Gateway marks it retryable",
+  async (code) => {
+    vi.useFakeTimers();
+    const key = "agent:main:unavailable";
+    const describe = vi.fn(() => {
+      throw new GatewayRequestError({ code, message: "Session read denied", retryable: true });
+    });
+    const mounted = await mountRoster(
+      lineageRequest(() => sessionsResult([], 1), describe),
+      mainAgents,
+    );
+    const { sidebar, data } = mounted;
+    try {
+      selectChat(sidebar, key);
+      await data.loadActiveSessionLineage(key);
+      expect(describe).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(4_999);
+      await data.loadActiveSessionLineage(key);
+      expect(describe).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await data.loadActiveSessionLineage(key);
+      expect(describe).toHaveBeenCalledTimes(2);
+    } finally {
+      disposeRoster(mounted);
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each(["before", "after"] as const)(
+  "recovers from a child page published %s the ancestor rejection",
+  async (arrival) => {
+    const root = mainRow("agent:main:root", "root-session", 1);
+    const parent = mainRow("agent:main:parent", "parent-session", 1, { spawnedBy: root.key });
+    const child = mainRow("agent:main:child", "child-session", 1, { spawnedBy: parent.key });
+    const pendingParent = deferred<{ session: GatewaySessionRow }>();
+    const rejection = new GatewayRequestError({
+      code: "FORBIDDEN",
+      message: "Session read denied",
+    });
+    const describe = vi.fn((params: Params) => {
+      if (params.key === parent.key) {
+        if (arrival === "before") {
+          return pendingParent.promise;
+        }
+        throw rejection;
+      }
+      return describeRow(params, [root, child]);
+    });
+    const mounted = await mountRoster(
+      lineageRequest(
+        (params) => sessionsResult(params.spawnedBy === root.key ? [parent] : [root, child], 1),
+        describe,
+      ),
+      mainAgents,
+    );
+    const { sidebar, data } = mounted;
+    const parentReads = () => describe.mock.calls.filter(([params]) => params.key === parent.key);
+    try {
+      selectChat(sidebar, child.key);
+      const loading = data.loadActiveSessionLineage(child.key);
+      if (arrival === "after") {
+        await loading;
+        expect(data.activeSessionLineageRoot?.key).toBe(child.key);
+      }
+      await waitForFast(() => expect(parentReads()).toHaveLength(1));
+
+      await data.loadChildSessions(root.key);
+      expect(data.childSessionRowsByParent[root.key]?.map((row) => row.key)).toContain(parent.key);
+      if (arrival === "before") {
+        pendingParent.reject(rejection);
+        await loading;
+      }
+      await data.loadActiveSessionLineage(child.key);
+      expect(data.activeSessionLineageRoot?.key).toBe(root.key);
+      expect(parentReads()).toHaveLength(1);
+    } finally {
+      disposeRoster(mounted);
+      pendingParent.resolve({ session: parent });
+    }
+  },
+);
+
+it("reopens a rejected walk when an admitted ancestor changes parent", async () => {
+  const rejected = "agent:main:unavailable";
+  const root = mainRow("agent:main:replacement", "replacement-session", 1);
+  let parent = mainRow("agent:main:parent", "parent-session", 1, { spawnedBy: rejected });
+  const child = mainRow("agent:main:child", "child-session", 1, { spawnedBy: parent.key });
+  const describe = vi.fn((params: Params) => {
+    if (params.key === rejected) {
+      throw new GatewayRequestError({ code: "FORBIDDEN", message: "Session read denied" });
+    }
+    return describeRow(params, [root, parent, child]);
+  });
+  const mounted = await mountRoster(
+    lineageRequest(() => sessionsResult([root, parent, child], parent.updatedAt ?? 1), describe),
+    mainAgents,
+  );
+  const { sidebar, sessions, data } = mounted;
+  try {
+    selectChat(sidebar, child.key);
+    await data.loadActiveSessionLineage(child.key);
+    expect(data.activeSessionLineageRoot?.key).toBe(parent.key);
+
+    parent = { ...parent, updatedAt: 2, spawnedBy: root.key };
+    await sessions.refresh({ agentId: "main", force: true });
+    await data.loadActiveSessionLineage(child.key);
+    expect(data.activeSessionLineageRoot?.key).toBe(root.key);
+    const ancestorReads = describe.mock.calls
+      .map(([params]) => params.key)
+      .filter((key) => key === rejected || key === root.key);
+    expect(ancestorReads).toEqual([rejected]);
+  } finally {
+    disposeRoster(mounted);
+  }
+});
+
 function sessionTree(sidebar: SidebarLifecycleState, selected: string) {
   const row = (key: string) => rowElement(sidebar, key);
   const parent = () =>
@@ -91,6 +269,39 @@ function sessionTree(sidebar: SidebarLifecycleState, selected: string) {
   };
   return { row, parent, expand, reveal };
 }
+
+it.each([
+  ["automation", "agent:main:cron:review:run:daily", {}],
+  ["dock", "agent:main:dock", { isDock: true }],
+  ["archived", "agent:main:archived", { archived: true }],
+  ["system", "agent:main:system", { createdActor: { type: "system" as const } }],
+] as const)(
+  "keeps the selected chat at the top level when its hidden %s parent loads",
+  async (_, key, fields) => {
+    const child = mainRow("agent:main:dashboard:report", "report", 20, { parentSessionKey: key });
+    const parent = mainRow(key, "review", 10, { ...fields, childSessions: [child.key] });
+    const mounted = await mountRoster(
+      lineageRequest(
+        () => sessionsResult([child], 20),
+        (params) => describeRow(params, [child, parent]),
+      ),
+      mainAgents,
+    );
+    try {
+      const { sidebar, data } = mounted;
+      selectChat(sidebar, child.key);
+      await data.loadActiveSessionLineage(child.key);
+      await sidebar.updateComplete;
+      expect(data.activeSessionLineageRoot?.key).toBe(key);
+      expect(rowElement(sidebar, key)).toBeNull();
+      expect(rowElement(sidebar, child.key)?.querySelector("a")?.getAttribute("aria-current")).toBe(
+        "page",
+      );
+    } finally {
+      disposeRoster(mounted);
+    }
+  },
+);
 
 it("uses admitted row observations when switching held root sessions", async () => {
   const first = mainRow("agent:main:first-held", "first-held", 10, { label: "First held" });
@@ -558,7 +769,6 @@ it("resolves the routed child's former global ancestor over a foreign cached row
     await waitForFast(() => expect(sessions.state.result?.sessions).toHaveLength(workRows.length));
     expect(sessions.state.agentId).toBe("work");
 
-    // Startup recovery can publish an unscoped primary snapshot while Work stays selected.
     await sessions.refresh({ force: true, backgroundHydrate: true });
     expect(sessions.state.agentId).toBeNull();
     expect(sessions.state.result?.sessions.find((row) => row.key === "global")?.agentId).toBe(
@@ -570,7 +780,6 @@ it("resolves the routed child's former global ancestor over a foreign cached row
     selectChat(sidebar, child.key);
     await data.loadActiveSessionLineage(child.key);
     await sidebar.updateComplete;
-    // Reveal the loaded section without fetching the next Gateway page.
     for (let page = 0; page < 20; page += 1) {
       const showMore = sidebar.querySelector<HTMLButtonElement>(
         '.sidebar-session-pagination__button[aria-label="Show more"]',

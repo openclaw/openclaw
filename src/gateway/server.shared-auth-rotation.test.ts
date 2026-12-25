@@ -1,10 +1,10 @@
-// Shared auth rotation uses the real config writer and managed publication owner.
 import fs from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { HelloOk } from "../../packages/gateway-protocol/src/index.js";
 import { withinTest, withTestTimeout } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -79,7 +79,7 @@ describe("gateway shared auth rotation", () => {
   });
 
   async function startGateway(
-    token: GatewayAuthConfig["token"] = OLD_TOKEN,
+    token: GatewayAuthConfig["token"] | null = OLD_TOKEN,
     readerEnabled = false,
     overrides?: OpenClawConfig["gateway"],
   ) {
@@ -91,7 +91,7 @@ describe("gateway shared auth rotation", () => {
           publicationWriteEnabled: readerEnabled,
         },
         bind: "loopback",
-        auth: { mode: "token", token },
+        auth: { mode: "token", token: token ?? undefined },
         controlUi: { enabled: false, allowedOrigins: [`http://127.0.0.1:${port}`] },
         reload: { mode: "hybrid" },
         ...overrides,
@@ -101,6 +101,16 @@ describe("gateway shared auth rotation", () => {
     });
     server = await startGatewayServerCore(port, { controlUiEnabled: false });
     await server.startupSettled;
+  }
+
+  async function startWithGeneratedToken(token: string | null) {
+    await startGateway(token);
+    const generatedToken = getRuntimeConfigSnapshot()?.gateway?.auth?.token;
+    if (typeof generatedToken !== "string" || generatedToken === token) {
+      throw new Error("expected a generated startup token");
+    }
+    const source: OpenClawConfig = JSON.parse(await fs.readFile(state.configPath, "utf8"));
+    return { generatedToken, source };
   }
 
   async function connect(
@@ -122,7 +132,6 @@ describe("gateway shared auth rotation", () => {
       deviceIdentity: null,
       scopes: ["operator.admin"],
       ...options,
-      // Each connection presents only its declared credential, never a cached fallback.
       hostDeps: {
         loadDeviceAuthToken: () => null,
         storeDeviceAuthToken: () => {},
@@ -208,13 +217,17 @@ describe("gateway shared auth rotation", () => {
     return generation;
   }
 
-  async function rotateSharedToken(client: GatewayClient) {
+  async function patchToken(client: GatewayClient, token: string | null) {
     const before = await client.request<ConfigSnapshot>("config.get");
-    const ack = await client.request<ConfigAck>("config.patch", {
+    return client.request<ConfigAck>("config.patch", {
       baseHash: before.hash,
-      raw: JSON.stringify({ gateway: { auth: { token: NEW_TOKEN } } }),
+      raw: JSON.stringify({ gateway: { auth: { token } } }),
       restartDelayMs: 1_000,
     });
+  }
+
+  async function rotateSharedToken(client: GatewayClient) {
+    const ack = await patchToken(client, NEW_TOKEN);
     expect(ack).toMatchObject({
       hash: expect.any(String),
       sentinel: { payload: { stats: { requiresRestart: false } } },
@@ -234,6 +247,48 @@ describe("gateway shared auth rotation", () => {
     const connection = await connect({ token: OLD_TOKEN });
     await rotateSharedToken(connection.client);
     await expectAuthChangedClose(connection);
+  });
+
+  it("keeps generated auth across a live edit with an unresolved inline token", async () => {
+    const { generatedToken, source } = await startWithGeneratedToken(
+      "prefix-${OPENCLAW_SHARED_AUTH_ROTATION_SECRET_REF}",
+    );
+    const connection = await connect({ token: generatedToken });
+    await state.writeConfig({
+      ...source,
+      messages: { ...source.messages, visibleReplies: "message_tool" },
+    });
+    await expect
+      .poll(() => getRuntimeConfigSnapshot()?.messages?.visibleReplies, { timeout: 10_000 })
+      .toBe("message_tool");
+    const fresh = await connect({ token: generatedToken });
+    await expect(fresh.client.request("health")).resolves.toBeDefined();
+    expect(connection.closeEvents).toEqual([]);
+  });
+
+  it("adopts the first saved token on a running Gateway and retires its startup credential", async () => {
+    const { generatedToken, source } = await startWithGeneratedToken(null);
+    const connection = await connect({ token: generatedToken });
+    await expect(patchToken(connection.client, "   ")).rejects.toThrow(
+      /gateway auth token is blank/,
+    );
+    const paired = await openDeviceTokenClient();
+    expect(source.gateway?.auth?.token).toBeUndefined();
+
+    await state.writeConfig({
+      ...source,
+      gateway: { ...source.gateway, auth: { mode: "token", token: NEW_TOKEN } },
+    });
+
+    await expectAuthChangedClose(connection);
+    const updated = await connect({ token: NEW_TOKEN });
+    await expect(updated.client.request("health")).resolves.toBeDefined();
+    await expect(connect({ token: generatedToken })).rejects.toThrow(/gateway token mismatch/);
+    await expect(paired.client.request("health")).resolves.toBeDefined();
+    expect(paired.closeEvents).toEqual([]);
+
+    await expect(patchToken(updated.client, null)).rejects.toThrow(/no token was configured/);
+    await expect(updated.client.request("health")).resolves.toBeDefined();
   });
 
   it("keeps existing device-token websocket sessions connected after shared token rotation", async () => {

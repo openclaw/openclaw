@@ -1,7 +1,6 @@
 import type { ModelCatalogResult } from "../api/types.ts";
 import { modelCatalogCache, type ModelCatalogClient } from "./model-catalog-cache.ts";
 
-/** Presentation derives from this connection's admitted catalog, never routing state. */
 export function readCachedProviderPresentation(
   client: ModelCatalogClient | null | undefined,
   provider: string,
@@ -12,13 +11,11 @@ export function readCachedProviderPresentation(
   }
   for (const entry of [...cache.entries.values()].toReversed()) {
     if (!entry.invalidated) {
-      const presentation = entry.result?.providerPresentations?.[provider];
+      const presentation =
+        entry.result.providerPresentations?.[provider] ||
+        entry.result.models.find((row) => row.provider === provider);
       if (presentation) {
         return presentation;
-      }
-      const model = entry.result?.models.find((row) => row.provider === provider);
-      if (model) {
-        return model;
       }
     }
   }
