@@ -1690,6 +1690,7 @@ describe("systemd service install and uninstall", () => {
     const { env, unitPath, nodeEnvFilePath } = await fixture("node");
     await writeUnit(unitPath, "[Unit]\nDescription=OpenClaw Node\n");
     await writeUnit(nodeEnvFilePath, "OPENCLAW_GATEWAY_TOKEN=preserved-token\n", 0o600);
+    vi.spyOn(serviceFiles, "readSystemdServiceExecStart").mockResolvedValue(null);
     execFileMock
       .mockImplementationOnce(userCommand("status"))
       .mockImplementationOnce(userFailure(detail, "disable", "--now", NODE_SERVICE));
@@ -1701,6 +1702,30 @@ describe("systemd service install and uninstall", () => {
     );
     await expect(fs.readFile(unitPath, "utf8")).resolves.toContain("OpenClaw Node");
     await expect(fs.readFile(nodeEnvFilePath, "utf8")).resolves.toContain("preserved-token");
+  });
+
+  it("cleans node credentials saved in the installed service's home", async () => {
+    const { env, stateDir, unitPath, nodeEnvFilePath } = await fixture("node");
+    const shellFile = path.join(stateDir, "claw", "node.systemd.env");
+    env.OPENCLAW_STATE_DIR = path.dirname(shellFile);
+    await writeUnit(unitPath, "[Unit]\nDescription=OpenClaw Node\n");
+    for (const file of [nodeEnvFilePath, shellFile]) {
+      await writeUnit(file, "OPENCLAW_GATEWAY_TOKEN=stale-token\n", 0o600);
+    }
+    vi.spyOn(serviceFiles, "readSystemdServiceExecStart").mockResolvedValue({
+      programArguments: [],
+      environment: { HOME: expectDefined(env.HOME, "fixture home") },
+    });
+    queueUserCommands(
+      ["status"],
+      ["disable", "--now", NODE_SERVICE],
+      ["daemon-reload"],
+      ["reset-failed", NODE_SERVICE],
+    );
+
+    await uninstallSystemdService({ env, stdout: captureOutput().stdout });
+
+    await expectFiles({ [unitPath]: null, [nodeEnvFilePath]: null, [shellFile]: null });
   });
 
   it("keeps missing or inactive systemd unit removal idempotent", async () => {
@@ -1726,6 +1751,7 @@ describe("systemd service install and uninstall", () => {
     "uninstalls the selected node unit and cleans credentials only after removal: %s",
     async (scenario) => {
       const { env, unitPath, nodeEnvFilePath } = await fixture("node");
+      vi.spyOn(serviceFiles, "readSystemdServiceExecStart").mockResolvedValue(null);
       await writeUnit(unitPath, "[Unit]\nDescription=OpenClaw Node\n");
       if (scenario !== "password-only") {
         await writeUnit(`${unitPath}.bak`, "[Unit]\nDescription=Previous OpenClaw Node\n");
@@ -1762,6 +1788,9 @@ describe("systemd service install and uninstall", () => {
             "daemon-reload",
           ),
         );
+        if (scenario !== "reload-failed") {
+          queueUserCommands(["reset-failed", NODE_SERVICE]);
+        }
       }
       const { write, stdout } = captureOutput();
       const operation = uninstallSystemdService({ env, stdout });
@@ -1791,12 +1820,12 @@ describe("systemd service install and uninstall", () => {
           expect(requireFirstWrite(write)).toContain("Removed systemd service");
         }
       }
-      expect(execFileMock).toHaveBeenCalledTimes(
-        scenario === "unlink-refused" || scenario === "read-refused" ? 2 : 3,
+      expectActions(
+        "status",
+        "disable",
+        ...(scenario === "unlink-refused" || scenario === "read-refused" ? [] : ["daemon-reload"]),
+        ...(scenario === "operator-values" || scenario === "password-only" ? ["reset-failed"] : []),
       );
-      if (scenario !== "unlink-refused" && scenario !== "read-refused") {
-        expectActions("status", "disable", "daemon-reload");
-      }
     },
   );
 });

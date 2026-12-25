@@ -12,6 +12,7 @@ import {
   resolveGatewayServiceDescription,
 } from "./constants.js";
 import { formatLine, writeFormattedLines } from "./output.js";
+import { mergeGatewayServiceEnv } from "./service-env-merge.js";
 import { assertServiceInspectionFallbackAllowed } from "./service-inspection-error.js";
 import {
   hasEnvironmentFileSource,
@@ -632,6 +633,15 @@ export async function uninstallSystemdService({
   await assertSystemdAvailable(env);
   const installed = await findSystemdGatewayScope(env, "user");
   const unitName = installed?.unitName ?? `${resolveSystemdServiceName(env)}.service`;
+  const command =
+    installed && isNodeSystemdEnvironment(env)
+      ? await readSystemdServiceExecStart(env, { systemdReadTarget: installed }).catch(
+          (error: unknown) => {
+            assertServiceInspectionFallbackAllowed(error);
+            return null;
+          },
+        )
+      : null;
   await disableSystemdUserUnitForRemoval(env, unitName);
 
   const unitPath = installed?.unitPath ?? resolveSystemdUnitPath(env);
@@ -648,11 +658,15 @@ export async function uninstallSystemdService({
   await fs.unlink(`${unitPath}.bak`).catch(ignoreMissingPath);
   await removeReconcileBackups(unitPath);
   await removeNodeSystemdManagedEnvironmentKeys(env);
+  if (command) {
+    await removeNodeSystemdManagedEnvironmentKeys(mergeGatewayServiceEnv(env, command));
+  }
   if (removed) {
     stdout.write(`${formatLine("Removed systemd service", unitPath)}\n`);
     // The manager keeps a deleted unit loaded until it reloads. A retry after a
     // failed reload finds no unit file and skips this; accepted, rare.
     await reloadSystemdUserManager(env);
+    await execSystemctlUser(env, ["reset-failed", unitName]);
   } else {
     stdout.write(`Systemd service not found at ${unitPath}. Other services were left unchanged.\n`);
   }
