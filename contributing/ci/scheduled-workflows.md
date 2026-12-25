@@ -266,7 +266,7 @@ group so they cannot displace a pending run. Other backends still qualify
 runner canary manually at any time.
 
 Scheduled Boat runs send npm preflight to GitHub-hosted Ubuntu runners.
-Manual runs retain their usual runner selection. Each validation uses the
+Manual runs retain their usual npm preflight runners. Each validation uses the
 `stable` profile with soak and blocking performance, `reuse_evidence=true`,
 `rerun_group=all`, and `main-qualification` purpose. The workflow pins the
 same commit for validation and tooling. It runs the helper
@@ -277,11 +277,13 @@ parent queues behind an active validation with the same target and tooling
 SHAs, profile, rerun group and soak setting. Only eligible child receipts
 with a matching target and dispatch inputs can be reused.
 
-The nightly watcher has 720 minutes to observe the parent's Release Decision
-and verify the evidence. While it runs, GitHub keeps only the newest pending
-validation in the shared scheduled and manual group. Find the parent URL in
-the watcher log. The `full-release-validation-nightly-request` artifact holds
-the helper's request record for
+The nightly watcher has a 720-minute budget. It can exit successfully when
+the parent reports `blocked_diagnostics_running`. The remaining jobs still
+consume runner time. Follow the parent URL in the watcher log to check the
+final result. Use `pnpm frv status --run <parent-id>` to inspect blockers.
+While the watcher runs, GitHub keeps only the newest pending validation in the
+shared scheduled and manual group. The `full-release-validation-nightly-request`
+artifact holds the helper's request record for
 `node scripts/full-release-validation-at-sha.mjs --reconcile-request <path>`.
 After a failure the helper keeps both transport refs for reruns and diagnosis.
 Publication candidates also use `release-ci/*` refs. To find scheduled runs,
