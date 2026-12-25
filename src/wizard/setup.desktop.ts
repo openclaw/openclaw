@@ -33,6 +33,10 @@ const checkGuidance = new Map([
   ["cancelled", "The test was interrupted. Check the desktop session and retry."],
 ]);
 
+function hasInactiveProvider(enabled: boolean | undefined, selection: string | undefined) {
+  return !selection && enabled !== true;
+}
+
 async function readDesktopTarget(
   configPath: string,
   enabled: boolean | undefined,
@@ -76,7 +80,7 @@ async function readDesktopTarget(
           effects.assertCurrent();
           if (
             computer === "off" &&
-            (selection === "off" || (!selection && enabled === undefined))
+            (selection === "off" || hasInactiveProvider(enabled, selection))
           ) {
             await beforeCommit?.();
             return current;
@@ -129,7 +133,7 @@ export async function setupGatewayDesktop(params: {
   let retryOff = false;
   if (
     selection === "off" ||
-    (manage && !selection && enabled === undefined && !hasManagedComputerOverride(config))
+    (manage && hasInactiveProvider(enabled, selection) && !hasManagedComputerOverride(config))
   ) {
     const { hasStoredComputerConsent } = await import("../gateway/desktop/computer-consent.js");
     retryOff = await hasStoredComputerConsent(params.configPath);

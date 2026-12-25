@@ -337,27 +337,38 @@ it("revokes the previous approval even after restoring manual provider settings"
   });
 });
 
-it("offers cleanup after a restore removes both the provider and selection", async () => {
-  await fixture({}, async ({ attempt, check, read, restore }) => {
-    const choose = vi.fn(async () => "main");
-    const off = expect.objectContaining({
-      options: expect.arrayContaining([expect.objectContaining({ value: "off" })]),
+it.each([
+  {},
+  { plugins: { entries: { [provider]: { enabled: false } } } },
+] satisfies OpenClawConfig[])(
+  "offers cleanup after restoring an inactive provider without a selection: %j",
+  async (restored) => {
+    await fixture(restored, async ({ attempt, check, read, restore }) => {
+      const choose = vi.fn(async () => "main");
+      const off = expect.objectContaining({
+        options: expect.arrayContaining([expect.objectContaining({ value: "off" })]),
+      });
+      expect((await attempt(["skip"])).select).not.toHaveBeenCalledWith(off);
+      check.mockResolvedValueOnce();
+      await attempt(["allow"]);
+      const approved = await read();
+      const selection = approved.desktop!.computer!;
+      await restore(restored);
+      await closeOpenClawStateDatabaseAsync();
+      expect(await hasComputerConsent(selection)).toBe(true);
+      using save = vi.spyOn(shared, "writeWizardConfigFile");
+      const prompts = await attempt(["off"], undefined, choose);
+      expect(prompts.select).toHaveBeenCalledWith(off);
+      expect(save).not.toHaveBeenCalled();
+      expect(await read()).toEqual(restored);
+      expect(choose).not.toHaveBeenCalled();
+      expect(check).toHaveBeenCalledOnce();
+      await restore(approved);
+      await closeOpenClawStateDatabaseAsync();
+      expect(await hasComputerConsent(selection)).toBe(false);
     });
-    expect((await attempt(["skip"])).select).not.toHaveBeenCalledWith(off);
-    check.mockResolvedValueOnce();
-    await attempt(["allow"]);
-    const approved = await read();
-    await restore({});
-    const prompts = await attempt(["off"], undefined, choose);
-    expect(prompts.select).toHaveBeenCalledWith(off);
-    expect(await read()).toEqual({});
-    expect(choose).not.toHaveBeenCalled();
-    expect(check).toHaveBeenCalledOnce();
-    await restore(approved);
-    await closeOpenClawStateDatabaseAsync();
-    expect(await hasComputerConsent(approved.desktop!.computer!)).toBe(false);
-  });
-});
+  },
+);
 
 it.each(["cancel", "revoke"])("rejects a queued desktop approval on %s", async (phase) => {
   await fixture({}, async ({ attempt, check, read }) => {
