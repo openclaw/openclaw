@@ -46,8 +46,9 @@ export async function sweepUnreachableSessionYields(
   resolveGatewayContext: GatewayContextResolver,
   signal: AbortSignal,
 ): Promise<void> {
-  const projection = getSessionRowProjection(resolveGatewayContext());
-  if (!projection) {
+  const context = resolveGatewayContext();
+  const projection = getSessionRowProjection(context);
+  if (!projection || context?.unavailableGatewayMethods?.size) {
     return;
   }
   await projection.prepareSelection({ metadataOnly: true, includeCatalog: false });
@@ -68,6 +69,7 @@ export async function sweepUnreachableSessionYields(
     }
     discoveredKeys?.add(sessionKey);
     if (
+      context?.agentDatabaseStartup?.isAgentInputRecoveryPending(storeTarget.agentId, sessionKey) ||
       hasAgentRunContextExecutionOwner(entry.lifecycleRunId!) ||
       isSessionControllerWorkActive(
         storeTarget.storePath,

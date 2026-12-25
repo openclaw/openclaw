@@ -11,10 +11,7 @@ import {
 import { createAnthropicMessagesTransportStreamFn } from "../../packages/ai/src/transports/anthropic-transport-stream.js";
 import "../../src/agents/ai-transport-runtime-host.js";
 import { applyExtraParamsToAgent } from "../../src/agents/embedded-agent-runner/extra-params.js";
-import {
-  mapThinkingLevel,
-  mapThinkingLevelForProvider,
-} from "../../src/agents/embedded-agent-runner/utils.js";
+import { prepareEmbeddedThinking } from "../../src/agents/embedded-agent-runner/utils.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
 import { resolveThinkingSelectionCore } from "../../src/agents/model-thinking-default-core.js";
@@ -220,7 +217,10 @@ it.each(["api.minimax.io", "api.minimaxi.com"])(
         supported: true,
         ...(fromProfile ? { requestedProfileDefault: true } : {}),
       });
-      const effective = mapThinkingLevelForProvider(selected.level, model);
+      const { providerThinkingLevel: effective, agentCoreThinkingLevel } = prepareEmbeddedThinking(
+        selected.level,
+        model,
+      );
       const agent = { streamFn: createAnthropicMessagesTransportStreamFn() };
       applyExtraParamsToAgent(
         agent,
@@ -238,7 +238,7 @@ it.each(["api.minimax.io", "api.minimaxi.com"])(
         maxTokens: 128,
         temperature: 0.2,
         cacheRetention: "none",
-        reasoning: resolveAgentReasoningOption(model, mapThinkingLevel(effective)),
+        reasoning: resolveAgentReasoningOption(model, agentCoreThinkingLevel),
       });
       const completion = await stream.result();
       expect(completion).toMatchObject({ provider, model: id, stopReason: "stop" });

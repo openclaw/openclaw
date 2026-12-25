@@ -70,6 +70,7 @@ import {
   needsRequesterSettleFindings,
   captureRequesterRunOwner,
   isRequesterSettleDeliveryClosed,
+  isRequesterStopped,
   resolveRequesterSettlePolicy,
   waitForRequesterDescendants,
   type RequesterSettleWakeParams,
@@ -343,6 +344,16 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     const requester = await loadRequesterSessionEntry(requesterSessionKey, requesterAgentId);
     const requesterEntry = requester.entry;
     if (!hasUsableSessionEntry(requesterEntry)) {
+      return false;
+    }
+    if (
+      params.isRecovering &&
+      settledBatch.some(params.isRecovering) &&
+      isRequesterStopped(requester)
+    ) {
+      if (params.isSourceCurrent() && isBatchCurrent()) {
+        await completeBatch(settledBatch, selectedState);
+      }
       return false;
     }
 

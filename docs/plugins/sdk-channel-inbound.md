@@ -246,6 +246,10 @@ Low-level `createReplyDispatcher(...)` callbacks from `openclaw/plugin-sdk/reply
 return `ambiguous: true` when a send may have completed but you cannot confirm it. OpenClaw then
 does not send a duplicate fallback.
 
+When a final answer fails after sending started, OpenClaw sends the person one notice that part of
+the reply may be missing. Set `handlesFinalDeliveryFailure: true` in the dispatcher options only
+when your channel tells the person itself. OpenClaw then sends no notice for that failure.
+
 Your delivery result can contain:
 
 | Field                    | Contract                                                                                                                                       |

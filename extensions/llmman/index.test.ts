@@ -24,12 +24,17 @@ type StubServer = {
   release: () => Promise<void>;
 };
 
-async function startStubServer(models: string[]): Promise<StubServer> {
+async function startStubServer(
+  models: Array<string | Record<string, unknown>>,
+): Promise<StubServer> {
   const requests: http.IncomingHttpHeaders[] = [];
   let status = 200;
   let body = JSON.stringify({
     object: "list",
-    data: models.map((id) => ({ id, object: "model" })),
+    data: models.map((row) => ({
+      object: "model",
+      ...(typeof row === "string" ? { id: row } : row),
+    })),
   });
   const server = http.createServer((req, res) => {
     requests.push(req.headers);
@@ -95,7 +100,7 @@ function wildcardConfig(baseUrl: string, headers?: ModelProviderConfig["headers"
 }
 
 const servers: StubServer[] = [];
-async function stub(models: string[]) {
+async function stub(models: Array<string | Record<string, unknown>>) {
   const server = await startStubServer(models);
   servers.push(server);
   return server;
@@ -163,6 +168,21 @@ it("discovers models, keeping their ids and shortening only the display names", 
   expect(models.map((model) => [model.id, model.name])).toEqual([
     ["docker.io/ai/gemma4:latest", "gemma4"],
     ["hf.co/unsloth/Qwen3.5-0.8B-GGUF", "hf.co/unsloth/Qwen3.5-0.8B-GGUF"],
+  ]);
+});
+
+it("sizes a model by the trained context llmman reports", async () => {
+  const server = await stub([
+    { id: "explicit", contextWindow: 8192, meta: { n_ctx_train: 65536 } },
+    { id: "qwen3.8", meta: { n_ctx: 32768, n_ctx_train: 262144 } },
+    { id: "trained-only", context_window: null, meta: { n_ctx_train: 65536 } },
+  ]);
+  const result = await catalog(wildcardConfig(server.baseUrl), "llmman-local");
+  const models = result && "provider" in result ? result.provider.models : [];
+  expect(models).toMatchObject([
+    { id: "explicit", contextWindow: 8192 },
+    { id: "qwen3.8", contextWindow: 262144 },
+    { id: "trained-only", contextWindow: 65536 },
   ]);
 });
 

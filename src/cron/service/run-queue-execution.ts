@@ -4,7 +4,11 @@ import { waitForSessionRunIdle } from "../../sessions/session-controller.wait.js
 import type { createDeferredCore } from "../../shared/deferred.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
-import { clearCronJobActive, isCronActiveJobMarkerCurrent } from "../active-jobs.js";
+import {
+  clearCronJobActive,
+  isCronActiveJobMarkerCurrent,
+  noteActiveCronJobOperator,
+} from "../active-jobs.js";
 import { describeUnavailableCronAgent } from "../agent-availability.js";
 import { cronEventPayload } from "../event-source.js";
 import { CRON_QUEUED_JOB_REMOVED } from "../execution-error-constants.js";
@@ -63,6 +67,7 @@ async function takeRunSlot(
     onGranted: (extra: boolean) => void;
   },
 ): Promise<ConditionFiredRunSlot> {
+  noteActiveCronJobOperator(run.job.id, undefined);
   const { context } = pending;
   const signal = wait.signal ?? new AbortController().signal;
   const ended = () =>

@@ -119,6 +119,37 @@ describe("Codex workspace instruction snapshots", () => {
     expect(resumed.instructions).not.toContain(initial);
   });
 
+  it("refreshes and withdraws shared rules without touching the saved workspace rules", async () => {
+    const { params, agentsPath } = await workspace(initial);
+    const sharedAgentsDir = path.join(tempDir, "shared-agents");
+    const sharedPath = path.join(sharedAgentsDir, "AGENTS.md");
+    await fs.mkdir(sharedAgentsDir);
+    await fs.writeFile(sharedPath, "First shared rules.");
+    const agents = params.config?.agents;
+    params.config = {
+      ...params.config,
+      agents: {
+        ...agents,
+        entries: {
+          ...agents?.entries,
+          main: { ...agents?.entries?.main, sharedAgentsDir },
+        },
+      },
+    };
+    const started = await attempt(params);
+    expect(started.instructions).toContain("First shared rules.");
+    expect(started.instructions).toContain(initial);
+    await fs.writeFile(sharedPath, "Second shared rules.");
+    const edited = await attempt(params, true);
+    expect(edited.instructions).toContain("Second shared rules.");
+    expect(edited.instructions).not.toContain("First shared rules.");
+    await fs.rm(sharedPath);
+    await fs.writeFile(agentsPath, "");
+    const removed = await attempt(params, true);
+    expect(removed.instructions).not.toContain("shared rules.");
+    expect(removed.instructions).toContain(initial);
+  });
+
   it("refreshes an empty legacy snapshot when AGENTS.md appears", async () => {
     const { params, agentsPath } = await workspace();
     const started = await attempt(params);
