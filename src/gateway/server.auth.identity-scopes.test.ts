@@ -1165,7 +1165,12 @@ test.each(["trusted-proxy", "tailscale"])(
         return await admitScheduledRequesterGrant(config, "main", requester);
       };
       expect((await admit(identityScopes))?.grant.owner).toBe(true);
-      for (const scopes of [{ [email]: READ_WRITE }, { "other@example.test": READ_WRITE }, undefined]) {
+      const later: Array<Record<string, OperatorScope[]> | undefined> = [
+        { [email]: READ_WRITE },
+        { "other@example.test": READ_WRITE },
+        undefined,
+      ];
+      for (const scopes of later) {
         expect((await admit(scopes))?.grant.owner).toBe(true);
       }
     });

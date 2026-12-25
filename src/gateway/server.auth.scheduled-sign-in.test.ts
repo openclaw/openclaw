@@ -39,7 +39,6 @@ afterEach(() => {
 
 const ADMIN: OperatorScope[] = ["operator.admin"];
 const READ: OperatorScope[] = ["operator.read"];
-const LIMITED: OperatorScope[] = ["operator.read", "operator.cron"];
 const CLI_CLIENT = {
   id: GATEWAY_CLIENT_NAMES.CLI,
   version: "1.0.0",
@@ -164,21 +163,23 @@ function stubGitHub() {
   });
 }
 
+const AUTOMATION = {
+  name: "Garden check",
+  schedule: { kind: "every", everyMs: 3_600_000 },
+  sessionTarget: "isolated",
+  wakeMode: "now",
+  payload: { kind: "agentTurn", message: "Check the garden." },
+  delivery: { mode: "none" },
+};
+
 async function saveAutomation(ws: WebSocket): Promise<string> {
-  const added = await rpcReq<{ id: string }>(ws, "cron.add", {
-    name: "Garden check",
-    schedule: { kind: "every", everyMs: 3_600_000 },
-    sessionTarget: "isolated",
-    wakeMode: "now",
-    payload: { kind: "agentTurn", message: "Check the garden." },
-    delivery: { mode: "none" },
-  });
+  const added = await rpcReq<{ id: string }>(ws, "cron.add", AUTOMATION);
   expect(added, JSON.stringify(added.error)).toMatchObject({ ok: true });
   expect(added.payload).not.toHaveProperty("scopeLimit");
   return expectDefined(added.payload, "automation").id;
 }
 
-async function admitSaved(id: string) {
+async function savedRequester(id: string) {
   const { jobs } = await loadCronJobsStore(await resolveCronJobsStorePathAsync());
   const requester = resolveScheduledRequester(
     expectDefined(
@@ -189,7 +190,7 @@ async function admitSaved(id: string) {
   if (requester.kind !== "profile") {
     throw new Error(`unexpected requester ${requester.kind}`);
   }
-  return await admitScheduledRequesterGrant(getRuntimeConfig(), "main", requester);
+  return requester;
 }
 
 test.each(SIGN_INS)("runs an automation saved through $name", async (signIn) => {
@@ -266,27 +267,33 @@ test.each(SIGN_INS)("runs an automation saved through $name", async (signIn) => 
     expect((connected.payload as HelloOk).auth?.scopes).toContain("operator.admin");
     const id = await saveAutomation(ws);
     ws.close();
-    expect((await admitSaved(id))?.grant.owner).toBe(true);
+    const admitted = await admitScheduledRequesterGrant(
+      getRuntimeConfig(),
+      "main",
+      await savedRequester(id),
+    );
+    expect(admitted?.grant.owner).toBe(true);
   });
 });
 
 test("keeps each automation at the access of the sign-in that saved it", async () => {
-  const user = "person@example.test";
-  await configureBrowserAuth(browserProxyAuth({ identityScopes: { [user]: ADMIN } }));
+  await configureBrowserAuth(
+    browserProxyAuth({ identityScopes: { "capped@example.test": ADMIN } }),
+  );
   const { origin: _origin, ...proxyHeaders } = TRUSTED_BROWSER_HEADERS as Record<string, string>;
-  const headers = { ...proxyHeaders, "x-forwarded-user": user };
   await withGatewayServer(async ({ port }) => {
-    const signIn = async (cap?: string) => {
+    const signIn = async (user: string, scopes: OperatorScope[], cap?: string) => {
       const ws = await openWs(port, {
-        ...headers,
+        ...proxyHeaders,
         origin: BROWSER_ORIGIN,
+        "x-forwarded-user": user,
         ...(cap ? { "x-openclaw-scopes": cap } : {}),
       });
       const connected = await connectReq(ws, {
         skipDefaultAuth: true,
         client: CONTROL_UI_CLIENT,
         browserOrigin: BROWSER_ORIGIN,
-        scopes: LIMITED,
+        scopes,
         prePairDevice: true,
         deviceIdentityPath: path.join(
           tempDirs.make("scheduled-device-"),
@@ -295,15 +302,24 @@ test("keeps each automation at the access of the sign-in that saved it", async (
         ),
       });
       expect(connected.ok, JSON.stringify(connected.error)).toBe(true);
-      return { ws, scopes: (connected.payload as HelloOk).auth?.scopes };
+      return { ws, scopes: (connected.payload as HelloOk).auth?.scopes ?? [] };
     };
-    const capped = await signIn(LIMITED.join(","));
-    expect(capped.scopes?.toSorted()).toEqual(LIMITED.toSorted());
-    const full = await signIn();
-    expect(full.scopes).toContain("operator.admin");
-    const limited = await admitSaved(await saveAutomation(capped.ws));
-    expect(limited?.grant.owner).toBe(false);
-    expect(limited?.ceiling?.scopes.toSorted()).toEqual(LIMITED.toSorted());
-    expect((await admitSaved(await saveAutomation(full.ws)))?.grant.owner).toBe(true);
+    const capped = await signIn("capped@example.test", READ, "operator.read");
+    const phone = await signIn("person@example.test", READ);
+    const laptop = await signIn("person@example.test", ADMIN);
+    const requester = await savedRequester(await saveAutomation(laptop.ws));
+    const admit = (scopeLimit?: string[]) =>
+      admitScheduledRequesterGrant(getRuntimeConfig(), "main", { ...requester, scopeLimit });
+    expect((await admit(requester.scopeLimit?.slice()))?.grant.owner).toBe(true);
+    for (const limited of [capped, phone]) {
+      expect(limited.scopes).toEqual(READ);
+      expect(await rpcReq(limited.ws, "cron.add", AUTOMATION)).toMatchObject({
+        ok: false,
+        error: { details: { missingScope: "operator.admin" } },
+      });
+      const admitted = await admit(limited.scopes);
+      expect(admitted?.grant.owner).toBe(false);
+      expect(admitted?.ceiling?.scopes).toEqual(READ);
+    }
   });
 });
