@@ -385,6 +385,10 @@ export function captureApiRejection(
   const text = (value: string) =>
     stripRetryTiming(extractErrorHttpStatus(value, "rejection")?.rest ?? value.trim());
   const actual = text(message);
+  // The transport may prepend one status to an already wrapped SDK message.
+  // Match that exact remainder before normalizing both sides independently,
+  // or the extra prefix can detach the field or the final proxy attempt.
+  const unwrapped = extractErrorHttpStatus(stripRetryTiming(message.trim()))?.rest;
   // A proxy attempt is self-contained. Prefer the complete SDK attempt
   // when available since a bounded preview may contain only its labels.
   const attached = asOptionalRecord(sdk?.error) ?? sdk;
@@ -413,12 +417,13 @@ export function captureApiRejection(
     // Responses adds the provider code to error and response.failed events.
     // Match only that diagnostic's code so a different error cannot supply the field.
     const detail = info.message && text(info.message);
+    const matchesDetail = detail && (detail === actual || info.message === unwrapped);
     const tagged = detail && info.code && `${info.code}: ${detail}`;
     const matched =
       body === rendered ||
-      (detail && detail === actual) ||
+      matchesDetail ||
       (tagged && (tagged === actual || `Error Code ${tagged}` === actual)) ||
-      (wrapped && text(wrapped) === actual);
+      (wrapped && (wrapped === unwrapped || text(wrapped) === actual));
     if (!matched) {
       continue;
     }
@@ -453,14 +458,7 @@ export function captureApiRejection(
     // The SDK can print a second JSON error as the entire message of a
     // named field. Keep the outer field and message together so a quoted
     // effort offer cannot override it. A proxy still owns its final attempt.
-    if (
-      rendered &&
-      body !== rendered &&
-      !proxy &&
-      info.param &&
-      info.message &&
-      detail === actual
-    ) {
+    if (rendered && body !== rendered && !proxy && info.param && info.message && matchesDetail) {
       directField ??= { param: info.param, message: info.message };
     }
     const selected = proxy ? prior : (directField ?? prior);

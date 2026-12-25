@@ -360,6 +360,10 @@ describe("formatAssistantErrorText", () => {
       undefined,
       new Headers(),
     );
+    return validationCopies(error);
+  }
+
+  function validationCopies(error: Error) {
     const projected = projectProviderError(error);
     const assistant = makeAssistantMessageFixture(projected);
     const saved = structuredClone(assistant);
@@ -429,22 +433,50 @@ describe("formatAssistantErrorText", () => {
     ).toBeUndefined();
   });
 
-  it("keeps a confirmed summary field when the SDK message is a complete effort error", () => {
-    const message = JSON.stringify({
-      error: {
-        param: "reasoning.effort",
-        message: "Unsupported value. Supported values are: low.",
-      },
-    });
-    const { failures, replies } = sdkValidationCopies("reasoning.summary", message);
-    for (const failure of failures) {
-      expect(failure.rejection).toMatchObject({ param: "reasoning.summary", message });
-      expect(
-        pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) }),
-      ).toBeUndefined();
-    }
-    for (const text of replies) {
-      expect(text).toContain("reasoning summary setting");
+  it.each(["", "422: OpenAI API error (400): "])(
+    'keeps the summary field for a quoted effort error with prefix "%s"',
+    (prefix) => {
+      const param = "reasoning.summary";
+      const message =
+        prefix +
+        JSON.stringify({
+          error: {
+            param: "reasoning.effort",
+            message: "Unsupported value. Supported values are: low.",
+          },
+        });
+      const typed = Object.assign(new Error(message), { status: 400, error: { param, message } });
+      for (const { failures, replies } of [
+        validationCopies(typed),
+        sdkValidationCopies(param, message),
+      ]) {
+        for (const failure of failures) {
+          expect(failure.rejection).toMatchObject({ param, message });
+          expect(
+            pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) }),
+          ).toBeUndefined();
+        }
+        for (const text of replies) {
+          expect(text).toContain("reasoning summary setting");
+        }
+      }
+    },
+  );
+
+  it("uses the final attempt when transport adds a status to a proxy message", () => {
+    const error = { param: "reasoning.effort", message: "Supported values are: low." };
+    const message = "422: OpenAI API error (400): " + JSON.stringify({ error });
+    for (const status of [400, 503]) {
+      const proxy = Object.assign(new Error(message), {
+        status: 400,
+        error: { message, attempts: [{ status, details: { error } }] },
+      });
+      for (const failure of validationCopies(proxy).failures) {
+        expect(failure.rejection?.upstreamStatus).toBe(status);
+        expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) })).toBe(
+          status === 400 ? "low" : undefined,
+        );
+      }
     }
   });
 
