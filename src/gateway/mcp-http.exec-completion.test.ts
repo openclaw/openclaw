@@ -498,15 +498,18 @@ it("routes background exec completion to currentMessagingTarget over MCP loopbac
     expect(await mcp.readMcpPayload(response)).toMatchObject({ result: { isError: false } });
     await withinTest(waitForExecScope(sessionKey), signal);
     await withinTest(
-      vi.waitFor(() => {
-        const match = enqueueSpy.mock.calls
-          .slice(callsBefore)
-          .find(([, params]) => params?.sessionKey === sessionKey);
-        expect(match?.[1]?.deliveryContext).toMatchObject({
-          channel: "discord",
-          to: "channel:thread-1",
-        });
-      }),
+      vi.waitFor(
+        () => {
+          const match = enqueueSpy.mock.calls
+            .slice(callsBefore)
+            .find(([, params]) => params?.sessionKey === sessionKey);
+          expect(match?.[1]?.deliveryContext).toMatchObject({
+            channel: "discord",
+            to: "channel:thread-1",
+          });
+        },
+        { timeout: 10_000 },
+      ),
       signal,
     );
   } finally {

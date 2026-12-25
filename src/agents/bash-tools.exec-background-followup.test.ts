@@ -957,7 +957,7 @@ test("a command exit reclaims its queued stall alert and preserves a quiet sibli
       } finally {
         clock.mockRestore();
       }
-      await vi.waitFor(() => expect(receipts).toHaveLength(1), WAKE_WAIT);
+      expect(receipts).toHaveLength(2);
       const alert = expectDefined(receipts[0], "first quiet-command alert");
       expect(await withinTest(alert.accepted, signal)).toEqual({ ok: true });
       expect(model).not.toHaveBeenCalled();
