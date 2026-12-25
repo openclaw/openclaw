@@ -1000,7 +1000,8 @@ enum ChatMarkdownBlockSegmenter {
                 if let code = child as? Markdown.CodeBlock {
                     content.append(.code(self.codeBlock(
                         code,
-                        isComplete: isComplete || self.fenceIsClosed(code, source: source))))
+                        isComplete: isComplete || self.fenceIsClosed(code, source: source),
+                        endsInPartialFence: self.endsInPartialFence(code, in: item, source: source))))
                 } else if child is Markdown.OrderedList || child is Markdown.UnorderedList {
                     guard let nested = self.list(
                         child,
@@ -1031,6 +1032,21 @@ enum ChatMarkdownBlockSegmenter {
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         guard let first = lines.first, let opener = FenceOpener.parse(first) else { return true }
         return lines.count > 1 && opener.isClose(lines[lines.count - 1])
+    }
+
+    private static func endsInPartialFence(
+        _ code: Markdown.CodeBlock,
+        in item: Markdown.ListItem,
+        source: SourceBuffer) -> Bool
+    {
+        guard let range = code.range, range.upperBound.line == source.lines.count,
+              range.upperBound.line > range.lowerBound.line,
+              let content = item.children.first(where: { _ in true })?.range?.lowerBound.column,
+              let first = source.dedentedText(in: range)?.split(separator: "\n", maxSplits: 1).first,
+              let opener = FenceOpener.parse(String(first)),
+              let last = source.lines.last
+        else { return false }
+        return opener.isPartialClose(source.droppingIndent(columns: content - 1, from: last))
     }
 
     fileprivate struct SourceBuffer {
@@ -1129,7 +1145,7 @@ enum ChatMarkdownBlockSegmenter {
             }
         }
 
-        private func droppingIndent(columns target: Int, from line: String) -> String {
+        func droppingIndent(columns target: Int, from line: String) -> String {
             var index = line.startIndex
             var column = 0
             while index < line.endIndex, column < target {

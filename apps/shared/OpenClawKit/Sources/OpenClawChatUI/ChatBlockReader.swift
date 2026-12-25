@@ -28,12 +28,22 @@ final class ChatBlockReader {
         }
     }
 
+    struct Drawing: Equatable {
+        let svg: String
+        let isDark: Bool
+    }
+
+    struct Failure {
+        let text: String
+        var retry: (() -> Void)?
+    }
+
     struct Item: Identifiable {
         let id = UUID()
         var source: Source
         var block: ChatCodeBlock
-        var svg: String?
-        var failure: String?
+        var drawing: Drawing?
+        var failure: Failure?
         let isShort: Bool
     }
 
@@ -42,18 +52,18 @@ final class ChatBlockReader {
     func open(
         _ block: ChatCodeBlock,
         from source: Source,
-        svg: String? = nil,
-        failure: String? = nil,
+        drawing: Drawing? = nil,
+        failure: Failure? = nil,
         isShort: Bool)
     {
-        self.item = Item(source: source, block: block, svg: svg, failure: failure, isShort: isShort)
+        self.item = Item(source: source, block: block, drawing: drawing, failure: failure, isShort: isShort)
     }
 
     func follow(
         _ block: ChatCodeBlock,
         from source: Source,
-        svg: @autoclosure () -> String? = nil,
-        failure: String? = nil)
+        drawing: @autoclosure () -> Drawing? = nil,
+        failure: Failure? = nil)
     {
         guard let item, source.matches(item.source), item.block.language == block.language else { return }
         if item.block != block {
@@ -63,9 +73,8 @@ final class ChatBlockReader {
             self.item?.block = block
         }
         if source.reply != item.source.reply { self.item?.source = source }
-        guard item.svg == nil else { return }
-        if let svg = svg() { self.item?.svg = svg }
-        if failure != item.failure { self.item?.failure = failure }
+        if let drawing = drawing(), drawing.isDark != item.drawing?.isDark { self.item?.drawing = drawing }
+        self.item?.failure = self.item?.drawing == nil ? failure : nil
     }
 }
 
@@ -92,13 +101,13 @@ private struct ChatBlockReaderSheet: View {
     @State private var showsSecondView = false
     @State private var tree: [ChatJSONRow]?
     @State private var diagramFailed = false
-    @State private var loadedDiagram: String?
+    @State private var loadedDiagram: ChatBlockReader.Drawing?
 
     var body: some View {
         NavigationStack {
             ZStack {
-                if let svg = self.diagram {
-                    self.drawing(svg)
+                if let diagram = self.diagram {
+                    self.drawing(diagram)
                 }
                 if let tree = self.tree, self.showsSecondView {
                     ChatJSONTree(rows: tree)
@@ -112,10 +121,20 @@ private struct ChatBlockReaderSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge: .bottom) {
                 if let failure = self.failure {
-                    Text(verbatim: failure)
-                        .font(OpenClawChatTypography.footnote)
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 12)
+                    HStack(spacing: 12) {
+                        Text(verbatim: failure.text).font(OpenClawChatTypography.footnote)
+                        if let retry = failure.retry {
+                            Button(action: retry) {
+                                Text("Try again").font(OpenClawChatTypography.footnoteSemiBold)
+                                    .frame(minHeight: ChatBlockFooterLabel.height)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: ChatBlockFooterLabel.height)
                 }
             }
             .toolbar {
@@ -126,7 +145,7 @@ private struct ChatBlockReaderSheet: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     ChatCopyButton(
                         text: self.item.block.code,
-                        label: self.item.svg == nil ? "Copy code" : "Copy diagram source")
+                        label: self.item.drawing == nil ? "Copy code" : "Copy diagram source")
                         .tint(.primary)
                 }
             }
@@ -138,29 +157,38 @@ private struct ChatBlockReaderSheet: View {
         .task(id: self.item.block) { await self.readTree() }
     }
 
-    private var failure: String? {
-        self.diagramFailed ? String(localized: "Couldn’t render this diagram") : self.item.failure
+    private var failure: ChatBlockReader.Failure? {
+        guard self.diagramFailed else { return self.item.failure }
+        return .init(text: String(localized: "Couldn’t render this diagram")) { self.diagramFailed = false }
     }
 
-    private var diagram: String? {
-        self.diagramFailed ? nil : self.item.svg
+    private var diagram: ChatBlockReader.Drawing? {
+        self.diagramFailed ? nil : self.item.drawing
     }
 
-    private func drawing(_ svg: String) -> some View {
+    private func drawing(_ diagram: ChatBlockReader.Drawing) -> some View {
         ChatMermaidSvgView(
-            svg: svg,
-            background: "transparent",
-            onLoad: { self.loadedDiagram = svg },
+            svg: diagram.svg,
+            background: Self.canvas(isDark: diagram.isDark),
+            onLoad: { self.loadedDiagram = diagram },
             onFailure: { self.diagramFailed = true })
-            .id(svg)
+            .id(diagram.svg)
             .ignoresSafeArea(edges: .bottom)
             .accessibilityLabel("Diagram")
             .overlay {
-                if self.loadedDiagram != svg { ProgressView() }
+                if self.loadedDiagram != diagram { ProgressView() }
             }
             .opacity(self.showsSecondView ? 0 : 1)
             .allowsHitTesting(!self.showsSecondView)
             .accessibilityHidden(self.showsSecondView)
+    }
+
+    private static func canvas(isDark: Bool) -> String {
+        let traits = UITraitCollection(userInterfaceStyle: isDark ? .dark : .light)
+        var (red, green, blue): (CGFloat, CGFloat, CGFloat) = (0, 0, 0)
+        OpenClawIOSBrand.canvas.resolvedColor(with: traits).getRed(&red, green: &green, blue: &blue, alpha: nil)
+        let parts = [red, green, blue].map { Int((min(max($0, 0), 1) * 255).rounded()) }
+        return String(format: "#%02x%02x%02x", parts[0], parts[1], parts[2])
     }
 
     private var picker: some View {

@@ -73,11 +73,11 @@ struct ChatBlockReaderTests {
             from: source,
             isShort: false)
         let finished = self.block("flowchart LR\n  A --> B", isComplete: true, language: "mermaid")
-        reader.follow(finished, from: source, svg: "<svg/>")
+        reader.follow(finished, from: source, drawing: .init(svg: "<svg/>", isDark: false))
         #expect(reader.item?.block == finished)
-        #expect(reader.item?.svg == "<svg/>")
-        reader.follow(finished, from: source, svg: "<svg width='2'/>")
-        #expect(reader.item?.svg == "<svg/>")
+        #expect(reader.item?.drawing?.svg == "<svg/>")
+        reader.follow(finished, from: source, drawing: .init(svg: "<svg width='2'/>", isDark: false))
+        #expect(reader.item?.drawing?.svg == "<svg/>")
     }
 
     @Test func `a sheet opened on diagram source says why there is no drawing`() {
@@ -85,10 +85,13 @@ struct ChatBlockReaderTests {
         let source = ChatBlockReader.Source(reply: .init(isLatest: true), path: [0, 1])
         let block = self.block("flowchart LR\n  A[", isComplete: true, language: "mermaid")
         reader.open(block, from: source, isShort: false)
-        reader.follow(block, from: .init(reply: .init(isLatest: true), path: [0, 3]), svg: "<svg/>")
-        #expect(reader.item?.svg == nil)
-        reader.follow(block, from: source, failure: "Check its syntax.")
-        #expect(reader.item?.failure == "Check its syntax.")
+        reader.follow(
+            block,
+            from: .init(reply: .init(isLatest: true), path: [0, 3]),
+            drawing: .init(svg: "<svg/>", isDark: false))
+        #expect(reader.item?.drawing?.svg == nil)
+        reader.follow(block, from: source, failure: .init(text: "Check its syntax."))
+        #expect(reader.item?.failure?.text == "Check its syntax.")
     }
 
     @Test func `an earlier reply never takes over when the live one ends without a row`() {
@@ -102,6 +105,63 @@ struct ChatBlockReaderTests {
             self.block("{}", isComplete: true),
             from: .init(reply: .init(row: earlier, isLatest: true), path: [1]))
         #expect(reader.item?.block.code == "{")
+    }
+
+    @Test func `an open drawing follows the appearance but not a resize`() {
+        let reader = ChatBlockReader()
+        let source = ChatBlockReader.Source(reply: .init(row: .live), path: [1])
+        let block = self.block("flowchart LR\n  A", isComplete: true, language: "mermaid")
+        reader.open(block, from: source, drawing: .init(svg: "light", isDark: false), isShort: false)
+        reader.follow(block, from: source, drawing: .init(svg: "resized", isDark: false))
+        #expect(reader.item?.drawing?.svg == "light")
+        reader.follow(block, from: source, drawing: .init(svg: "dark", isDark: true))
+        #expect(reader.item?.drawing == .init(svg: "dark", isDark: true))
+    }
+
+    @Test func `a failed diagram can be tried again from the sheet`() {
+        let reader = ChatBlockReader()
+        let source = ChatBlockReader.Source(reply: .init(row: .live), path: [1])
+        let block = self.block("flowchart LR\n  A", isComplete: true, language: "mermaid")
+        var tries = 0
+        reader.open(block, from: source, failure: .init(text: "Unavailable") { tries += 1 }, isShort: false)
+        reader.item?.failure?.retry?()
+        #expect(tries == 1)
+        reader.follow(block, from: source, drawing: .init(svg: "<svg/>", isDark: false))
+        #expect(reader.item?.drawing != nil)
+        #expect(reader.item?.failure == nil)
+    }
+
+    @Test(arguments: [
+        "1. run\n\n   ```sh\n   ls\n   `",
+        "- run\n\n  ```sh\n  ls\n  ``",
+        "1. a\n   - b\n\n     ```sh\n     ls\n     `",
+    ])
+    func `a half-streamed closing fence in a list is left out`(markdown: String) {
+        #expect(Self.listCode(markdown) == "ls")
+    }
+
+    @Test(arguments: ["1. run\n\n   ```sh\n   ls\n       `", "1. run\n\n     ```sh\n     ls\n       `"])
+    func `a literal marker in a list stays`(markdown: String) {
+        #expect(Self.listCode(markdown)?.contains("`") == true)
+    }
+
+    private static func listCode(_ markdown: String) -> String? {
+        func find(_ list: ChatMarkdownList) -> String? {
+            for content in list.items.flatMap(\.content) {
+                switch content {
+                case let .code(code): return code.code
+                case let .list(list): if let code = find(list) { return code }
+                case .markdown: continue
+                }
+            }
+            return nil
+        }
+        let blocks = ChatMarkdownBlockSegmenter.segments(markdown: markdown, isComplete: false)
+        return blocks.lazy.compactMap {
+            if case let .list(list) = $0 {
+                find(list)
+            } else { nil }
+        }.first
     }
 
     @Test func `an indented closing fence still completes the open sheet`() {
@@ -123,10 +183,17 @@ struct ChatBlockReaderTests {
         let reader = ChatBlockReader()
         let first = ChatBlockReader.Reply(row: .row(UUID()))
         let block = self.block("flowchart LR\n  A[", isComplete: true, language: "mermaid")
-        reader.open(block, from: .init(reply: first, path: [1]), failure: "Check its syntax.", isShort: false)
-        reader.follow(block, from: .init(reply: .init(row: .row(UUID())), path: [1]), svg: "<svg/>")
-        #expect(reader.item?.svg == nil)
-        #expect(reader.item?.failure == "Check its syntax.")
+        reader.open(
+            block,
+            from: .init(reply: first, path: [1]),
+            failure: .init(text: "Check its syntax."),
+            isShort: false)
+        reader.follow(
+            block,
+            from: .init(reply: .init(row: .row(UUID())), path: [1]),
+            drawing: .init(svg: "<svg/>", isDark: false))
+        #expect(reader.item?.drawing?.svg == nil)
+        #expect(reader.item?.failure?.text == "Check its syntax.")
     }
 
     @Test func `a live reply without a run hands its sheet to the finished row once`() {

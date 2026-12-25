@@ -143,7 +143,7 @@ struct ChatBlockFooterLabel: View {
 struct ChatClippedSourceTap: ViewModifier {
     let block: ChatCodeBlock?
     let source: ChatBlockReader.Source
-    var failure: String?
+    var failure: ChatBlockReader.Failure?
     @Environment(\.openClawChatBlockReader) private var reader
 
     func body(content: Content) -> some View {

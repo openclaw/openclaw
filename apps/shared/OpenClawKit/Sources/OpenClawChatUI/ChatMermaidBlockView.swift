@@ -182,8 +182,8 @@ struct ChatMermaidBlockView: View {
         self.reader?.follow(
             self.codeBlock,
             from: self.readerSource,
-            svg: self.rendered.map { Self.readerSVG($0.svg) },
-            failure: self.failure)
+            drawing: self.rendered.map(Self.readerDrawing),
+            failure: self.readerFailure)
     }
 
     private var failure: String? {
@@ -213,7 +213,7 @@ struct ChatMermaidBlockView: View {
             self.reader?.open(
                 self.codeBlock,
                 from: self.readerSource,
-                svg: Self.readerSVG(rendered.svg),
+                drawing: Self.readerDrawing(rendered),
                 isShort: !isPartial)
         } label: {
             ChatContentBlock {
@@ -265,7 +265,7 @@ struct ChatMermaidBlockView: View {
                 .modifier(ChatClippedSourceTap(
                     block: isClipped ? self.codeBlock : nil,
                     source: self.readerSource,
-                    failure: self.failure))
+                    failure: self.readerFailure))
             if let failure = self.failure {
                 HStack(spacing: 6) {
                     Text(verbatim: failure)
@@ -290,7 +290,7 @@ struct ChatMermaidBlockView: View {
                         self.reader?.open(
                             self.codeBlock,
                             from: self.readerSource,
-                            failure: self.failure,
+                            failure: self.readerFailure,
                             isShort: false)
                     }
                 }
@@ -298,8 +298,15 @@ struct ChatMermaidBlockView: View {
         }
     }
 
-    private static func readerSVG(_ svg: String) -> String {
-        svg.replacing(/<rect x="0" y="0" width="100%" height="100%"[^>]*\/>/, with: "", maxReplacements: 1)
+    private static func readerDrawing(_ rendered: ChatMermaidRenderedImage) -> ChatBlockReader.Drawing {
+        let background = /<rect x="0" y="0" width="100%" height="100%"[^>]*\/>/
+        return .init(svg: rendered.svg.replacing(background, with: "", maxReplacements: 1), isDark: rendered.isDark)
+    }
+
+    private var readerFailure: ChatBlockReader.Failure? {
+        self.failure.map { text in
+            .init(text: text, retry: self.canRetry ? { self.render(self.request, retry: true) } : nil)
+        }
     }
     #endif
 

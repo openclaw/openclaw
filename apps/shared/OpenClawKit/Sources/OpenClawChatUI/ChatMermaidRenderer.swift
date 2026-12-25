@@ -13,6 +13,7 @@ struct ChatMermaidRenderedImage {
     let size: CGSize
     let byteCount: Int
     let scale: Double
+    let isDark: Bool
 
     static func scale(svg: String, width: Double) -> Double {
         guard let match = svg.prefix(2000).firstMatch(of: /viewBox="[-\d.]+ [-\d.]+ ([\d.]+)/),
@@ -278,7 +279,8 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
                     svg: response.svg,
                     size: response.size,
                     byteCount: byteCount + response.svg.utf8.count + job.request.source.utf8.count,
-                    scale: ChatMermaidRenderedImage.scale(svg: response.svg, width: response.size.width))))
+                    scale: ChatMermaidRenderedImage.scale(svg: response.svg, width: response.size.width),
+                    isDark: job.request.theme.darkMode)))
             }
         }
     }

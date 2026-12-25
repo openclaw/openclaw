@@ -6429,6 +6429,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatBlockReader.swift","kind":"ui-call","surface":"apple","id":"native.apple.649e6748080b4252","source":"Source"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatBlockReader.swift","kind":"ui-call","surface":"apple","id":"native.apple.8cc6c7a4f35fad1e","source":"Text"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatBlockReader.swift","kind":"ui-call","surface":"apple","id":"native.apple.09ac8a63cc67ae9a","source":"Tree"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatBlockReader.swift","kind":"ui-call","surface":"apple","id":"native.apple.d4d40add2415ce06","source":"Try again"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatBlockReader.swift","kind":"ui-call","surface":"apple","id":"native.apple.d7d5a5796ba0f5d8","source":"View"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatBlockReader.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.55f595c015db3037","source":"Couldn’t render this diagram"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatBlockReader.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.d36bd190ab001fc3","source":"Diagram"},
