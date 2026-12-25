@@ -201,28 +201,6 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
       );
       await attachInstallerGitWrapper(trial.previous, prefix);
       await settleOwedServiceDefinition(trial.runId);
-      if (process.platform === "win32") {
-        try {
-          const [{ resolveGatewayService }, terminal] = await Promise.all([
-            import("../daemon/service.js"),
-            import("../daemon/terminal-cli.js"),
-          ]);
-          const command = await resolveGatewayService().readCommand(process.env, {
-            requireEffective: true,
-          });
-          if (command) {
-            await terminal.installGatewayTerminalCli({
-              env: process.env,
-              command,
-              warn: (message) => log.warn(message),
-            });
-          } else {
-            log.warn("Terminal command setup skipped: the Gateway command could not be read.");
-          }
-        } catch (error) {
-          log.warn(`Terminal command setup failed: ${String(error)}`);
-        }
-      }
     }
     if (!trial.reported) {
       trial.reported = true;
@@ -241,6 +219,34 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
       return;
     }
     wakeUpdateRunWatcher(trial.runId);
+    if (trial.outcome.status === "succeeded" && process.platform === "win32") {
+      try {
+        await withCommandProcessScope(async () => {
+          getAsyncWorkSignal()?.throwIfAborted();
+          const [{ resolveGatewayService }, terminal] = await Promise.all([
+            import("../daemon/service.js"),
+            import("../daemon/terminal-cli.js"),
+          ]);
+          const command = await resolveGatewayService().readCommand(process.env, {
+            requireEffective: true,
+          });
+          getAsyncWorkSignal()?.throwIfAborted();
+          if (command) {
+            await terminal.installGatewayTerminalCli({
+              env: process.env,
+              command,
+              warn: (message) => log.warn(message),
+            });
+          } else {
+            log.warn("Terminal command setup skipped: the Gateway command could not be read.");
+          }
+        }, getAsyncWorkSignal());
+      } catch (error) {
+        if (!getAsyncWorkSignal()?.aborted) {
+          log.warn(`Terminal command setup failed: ${String(error)}`);
+        }
+      }
+    }
     return;
   }
   if (trial && ["pending", "trial", "restoring"].includes(trial.phase)) {

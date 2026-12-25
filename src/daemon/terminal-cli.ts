@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { lstatSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -31,6 +30,7 @@ import {
   decodeWindowsLauncherScript,
   encodeWindowsLauncherScript,
 } from "../infra/windows-launcher-encoding.js";
+import { runExec } from "../process/exec.js";
 import { parseCmdScriptCommandLine, quoteCmdScriptArg } from "./cmd-argv.js";
 import { renderCmdSetAssignment } from "./cmd-set.js";
 import { isDisposableInstallPath, resolveDurableLayout } from "./durable-service-entrypoint.js";
@@ -468,17 +468,18 @@ async function installTerminalPath(params: Parameters<typeof installShellPath>[0
       "$result = [IntPtr]::Zero",
       "if ([OpenClaw.TerminalEnvironment]::SendMessageTimeout([IntPtr]0xffff, 0x1a, [IntPtr]::Zero, 'Environment', 2, 5000, [ref]$result) -eq [IntPtr]::Zero) { throw 'User PATH saved, but environment notification failed. Sign out and back in before opening a terminal.' }",
     ].join("\n");
-    execFileSync(
-      getWindowsPowerShellExePath(env),
-      ["-NoProfile", "-NonInteractive", "-Command", script],
-      {
-        env,
-        encoding: "utf8",
-        timeout: 15000,
-        windowsHide: true,
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    );
+    try {
+      await runExec(
+        getWindowsPowerShellExePath(env),
+        ["-NoProfile", "-NonInteractive", "-Command", script],
+        { baseEnv: env, timeoutMs: 15000, logOutput: false },
+      );
+    } catch (error) {
+      if (isRecord(error) && typeof error.stderr === "string" && error.stderr.trim()) {
+        throw new Error(error.stderr.trim(), { cause: error });
+      }
+      throw error;
+    }
   } else {
     await installShellPath({ home, bin, env, warn });
   }

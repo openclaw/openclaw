@@ -10,7 +10,11 @@ import {
   retainGatewayResponsePayload,
 } from "../../packages/gateway-client/src/protocol-request.js";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  nextEventLoopTurn,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import type * as PluginLifecycleClient from "../cli/plugins-lifecycle-client.js";
 import { resolvePluginBatchReload } from "../cli/plugins-lifecycle-client.js";
 import { collectPluginReloadTargets } from "../cli/update-cli/update-command-plugin-records.js";
@@ -27,6 +31,7 @@ import {
   createGatewayReadyAnnouncer,
   logGatewayReady,
 } from "../gateway/server-startup-readiness.js";
+import { createReadinessChecker } from "../gateway/server/readiness.js";
 import { createPreparedReadinessFixture } from "../gateway/server/readiness.test-support.js";
 import {
   checkGatewayInstallationReplacement,
@@ -238,10 +243,10 @@ afterEach(async () => {
   }
 });
 
-async function bootReady(): Promise<void> {
+async function bootReady(getReadiness = createPreparedReadinessFixture()): Promise<void> {
   const dispose = registerGatewayInstallationReplacementHandler(() => {});
   await logGatewayReady({
-    getReadiness: createPreparedReadinessFixture(),
+    getReadiness,
     log: { info: vi.fn() },
   }).finally(dispose);
 }
@@ -636,14 +641,14 @@ it("lets a launcher child exit naturally while its IPC peer remains connected", 
   }
 }, 15_000);
 
-it.each([
+it.for([
   ["succeeded", undefined],
   ["rolled-back", undefined],
   ["rolled-back", false],
   ["rolled-back", true],
 ] as const)(
   "settles a %s activation run at readiness (already settled: %s)",
-  async (status, reported) => {
+  async ([status, reported], { signal }) => {
     await useState("openclaw-trial-");
     const serviceCommand = {
       programArguments: [
@@ -687,10 +692,48 @@ it.each([
     const historical = reported === undefined ? undefined : await settleTrialHistory(trial);
     await seedDeadPreparationLock(run.runId);
     const work = new AsyncWorkScope();
-    await work.run(bootReady);
-    expect(await readUpdateLock()).toBeNull();
-    await Promise.all(backgroundWork);
-    await work.drain();
+    const terminalPending = process.platform === "win32" && status === "succeeded";
+    const terminalStarted = Promise.withResolvers<void>();
+    const terminalRelease = Promise.withResolvers<void>();
+    if (terminalPending) {
+      installGatewayTerminalCli.mockImplementationOnce(async () => {
+        terminalStarted.resolve();
+        await terminalRelease.promise;
+      });
+    }
+    const getReadiness = createReadinessChecker({
+      startedAt: Date.now(),
+      channelManager: {
+        getRuntimeSnapshot: () => ({ channels: {}, channelAccounts: {} }),
+        getAutostartSuppression: () => null,
+        isAmbientAutostartSuppressed: () => false,
+      },
+    });
+    const ready = work.run(() => bootReady(getReadiness));
+    try {
+      if (terminalPending) {
+        await withinTest(
+          awaitGateBeforeSettlement(terminalStarted.promise, ready, "PATH setup was skipped"),
+          signal,
+        );
+        await nextEventLoopTurn();
+        expect(getReadiness()).toMatchObject({ ready: true, coreReady: true, failing: [] });
+        expect(await readTrial()).toMatchObject({ reported: true });
+        expect(await getUpdateRunAsync(run.runId, options)).toMatchObject({
+          status: "succeeded",
+          phase: "finished",
+          verification: { coreReady: true },
+        });
+      } else {
+        await withinTest(ready, signal);
+      }
+      expect(await readUpdateLock()).toBeNull();
+    } finally {
+      terminalRelease.resolve();
+      await ready;
+      await Promise.all(backgroundWork);
+      await work.drain();
+    }
     const finished = await getUpdateRunAsync(run.runId, options);
     if (historical) {
       expect(historical.verification.coreReady).toBeUndefined();
