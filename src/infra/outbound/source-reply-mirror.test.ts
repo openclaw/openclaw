@@ -173,7 +173,13 @@ it.each([
   ["a failed first reply", {}, { ok: false, status: "failed" }, false],
   ["another chat", {}, { channelId: "C999" }, false],
   ["a top-level post from a real thread", { required: true }, {}, false],
-  ["a top-level post in batched mode", { mode: "batched" }, {}, false],
+  ["a top-level answer after the first batched reply", { mode: "batched" }, {}, true],
+  [
+    "a top-level answer before the first batched reply",
+    { mode: "batched", value: false },
+    {},
+    false,
+  ],
 ] as const)("judges %s by where it went", (_name, context, payload, expected) => {
   const {
     value = true,
