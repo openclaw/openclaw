@@ -61,16 +61,22 @@ import ai.openclaw.app.voice.TalkModeManager
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ContentProvider
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ProviderInfo
+import android.database.MatrixCursor
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -81,6 +87,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inspector.WindowInspector
+import android.webkit.MimeTypeMap
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.ComponentDialog
@@ -230,6 +237,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowContentResolver
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowSpeechRecognizer
 import org.robolectric.util.ReflectionHelpers
@@ -5213,6 +5221,63 @@ class ChatComposerLayoutTest {
     val directory = File(app.cacheDir, "chat-files").apply { mkdirs() }
     val rejected = File.createTempFile("notes-", ".txt", directory)
     val supported = File.createTempFile("sheet-", ".csv", directory)
+    val pickerAuthority = "ai.openclaw.test.picker-documents"
+    val files = listOf(rejected, supported).associateBy { it.name }
+    val provider =
+      object : ContentProvider() {
+        private fun document(uri: Uri): File = files.getValue(requireNotNull(uri.lastPathSegment))
+
+        override fun onCreate(): Boolean = true
+
+        override fun getType(uri: Uri): String? = MimeTypeMap.getSingleton().getMimeTypeFromExtension(document(uri).extension)
+
+        override fun query(
+          uri: Uri,
+          projection: Array<out String>?,
+          selection: String?,
+          selectionArgs: Array<out String>?,
+          sortOrder: String?,
+        ): MatrixCursor {
+          val file = document(uri)
+          val columns = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+          return MatrixCursor(columns).apply {
+            addRow(
+              columns.map { column ->
+                when (column) {
+                  OpenableColumns.DISPLAY_NAME -> file.name
+                  OpenableColumns.SIZE -> file.length()
+                  else -> null
+                }
+              },
+            )
+          }
+        }
+
+        override fun openFile(
+          uri: Uri,
+          mode: String,
+        ): ParcelFileDescriptor = ParcelFileDescriptor.open(document(uri), ParcelFileDescriptor.MODE_READ_ONLY)
+
+        override fun insert(
+          uri: Uri,
+          values: ContentValues?,
+        ): Uri = throw UnsupportedOperationException()
+
+        override fun delete(
+          uri: Uri,
+          selection: String?,
+          selectionArgs: Array<out String>?,
+        ): Int = throw UnsupportedOperationException()
+
+        override fun update(
+          uri: Uri,
+          values: ContentValues?,
+          selection: String?,
+          selectionArgs: Array<out String>?,
+        ): Int = throw UnsupportedOperationException()
+      }
+    provider.attachInfo(app, ProviderInfo().apply { authority = pickerAuthority })
+    ShadowContentResolver.registerProviderInternal(pickerAuthority, provider)
     val warning = nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.")
 
     fun pick(file: File?) {
@@ -5221,7 +5286,7 @@ class ChatComposerLayoutTest {
       val request = checkNotNull(shadowOf(chatActivity).nextStartedActivityForResult)
       assertEquals(Intent.ACTION_OPEN_DOCUMENT, request.intent.action)
       assertEquals(listOf("*/*"), request.intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)?.toList())
-      val data = file?.let { Intent().setData(FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", it)) }
+      val data = file?.let { Intent().setData(Uri.parse("content://$pickerAuthority/${it.name}")) }
       composeRule.runOnIdle {
         assertTrue(
           (chatActivity as ComponentActivity).activityResultRegistry.dispatchResult(
