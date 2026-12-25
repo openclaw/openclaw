@@ -17,12 +17,12 @@ The lock clears by itself after a normal stop. After a crash, the next start tak
 
 ## When startup fails
 
-| Error                                                                                                | What to do                                                                                                                                                                 |
-| ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `failed to acquire gateway state ownership; waited <ms>ms for Gateway state ownership at <lockPath>` | Another OpenClaw process uses this state. Stop it, or let Doctor or the update finish, then retry. Startup waits up to five minutes before it fails.                       |
-| `another gateway instance is already listening on ws://127.0.0.1:<port>`                             | The port is in use, by a Gateway or by another program. Free it, or choose another port with `openclaw gateway --port <port>`. Startup retries for about 10 seconds first. |
-| `failed to bind gateway socket on ws://127.0.0.1:<port>: <cause>`                                    | Fix the cause in the message.                                                                                                                                              |
-| `openat2 beneath root: Function not implemented (os error 38) \| ENOSYS`                             | See [Hardened systemd units](#hardened-systemd-units).                                                                                                                     |
+| Error                                                                                                | What to do                                                                                                                                                                                                                                                                       |
+| ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `failed to acquire gateway state ownership; waited <ms>ms for Gateway state ownership at <lockPath>` | Another OpenClaw process uses this state. Stop it, or let Doctor or the update finish, then retry. Startup waits up to five minutes before it fails.                                                                                                                             |
+| `another gateway instance is already listening on ws://127.0.0.1:<port>`                             | The port is in use, by a Gateway or by another program. Free it, or [save a different port](/help/faq/gateway-ports-and-remote-mode#what-does-another-gateway-instance-is-already-listening-mean). `--port` applies to one run only. Startup retries for about 10 seconds first. |
+| `failed to bind gateway socket on ws://127.0.0.1:<port>: <cause>`                                    | Fix the cause in the message.                                                                                                                                                                                                                                                    |
+| `openat2 beneath root: Function not implemented (os error 38) \| ENOSYS`                             | See [Hardened systemd units](#hardened-systemd-units).                                                                                                                                                                                                                           |
 
 <Warning>
 Do not delete lock files. If the old process is still running, two Gateways can write to the same data.
@@ -38,7 +38,7 @@ Under a service supervisor, a new process first checks `/healthz` on the running
 | Windows         | `AppData/Local/OpenClaw/locks/openclaw-state-owners` in your user folder |
 
 - `TMPDIR` does not change the location.
-- `OPENCLAW_ALLOW_MULTI_GATEWAY=1` allows several Gateways, but each one still needs its own `OPENCLAW_STATE_DIR`.
+- Give each [Gateway](/gateway/multiple-gateways) its own state directory, config file and port. `OPENCLAW_ALLOW_MULTI_GATEWAY` no longer has any effect.
 - Do not use symlinks for the database or lock directory inside the state directory. Cleanup refuses them. A symlink to the whole state directory is fine.
 
 <a id="recover-a-crashed-foreign-owner" />

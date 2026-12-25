@@ -10,6 +10,7 @@ import {
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import * as authRuntime from "openclaw/plugin-sdk/provider-auth-runtime";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import {
   jsonResponse,
   mockPinnedHostnameResolution,
@@ -40,12 +41,16 @@ beforeEach(() => {
   );
 });
 afterEach(async () => {
-  resetPluginStateStoreForTests();
-  for (const directory of directories.splice(0)) {
-    await rm(directory, { recursive: true, force: true });
+  try {
+    await closeOpenClawStateDatabaseAsync();
+    resetPluginStateStoreForTests();
+    for (const directory of directories.splice(0)) {
+      await rm(directory, { recursive: true, force: true });
+    }
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   }
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
 });
 
 async function fixture(

@@ -1,4 +1,9 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
+import {
+  AgentSelectionRequiredError,
+  tryResolveAmbientOwnerAgentId,
+} from "../../agents/agent-scope-config.js";
 import { applyChannelAccountRemoval } from "../../channels/plugins/account-config-mutation.js";
 import { getChannelPlugin, normalizeChannelId } from "../../channels/plugins/index.js";
 import { listReadOnlyChannelPluginsForConfigAsync } from "../../channels/plugins/read-only.js";
@@ -18,6 +23,7 @@ import { defaultRuntime, type RuntimeEnv } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../../utils/message-channel.js";
 import { createClackPrompter } from "../../wizard/clack-prompter.js";
+import { resolveChannelSetupOwner } from "../channel-setup/owner.js";
 import { withCommandPluginMetadata } from "../config-validation.js";
 import { parseAccountSelector } from "./account-selector.js";
 import { persistChannelPluginConfig } from "./plugin-config-persistence.js";
@@ -70,7 +76,44 @@ export async function channelsRemoveCommand(
       let accountId = selectedAccountId;
       const deleteConfig = Boolean(opts.delete);
 
+      const buildNonTtyRetry = () => {
+        const ambientOwner = tryResolveAmbientOwnerAgentId(cfg);
+        const agentSupplied = opts.agent !== undefined;
+        const requestedAgent = normalizeOptionalString(opts.agent);
+        let agentFlag: string;
+        let ownerHint: string;
+        let retryAgentId: string | undefined;
+        try {
+          retryAgentId = resolveChannelSetupOwner(cfg, opts.agent).agentId;
+          agentFlag = agentSupplied ? ` --agent ${retryAgentId}` : "";
+          ownerHint = "";
+        } catch (error) {
+          retryAgentId = undefined;
+          agentFlag = " --agent <id>";
+          if (error instanceof AgentSelectionRequiredError) {
+            ownerHint = ` This profile has several explicit agents and no system agent, so replace <id> with one from ${formatRecoveryCommand("openclaw agents list")}.`;
+          } else if (agentSupplied && !requestedAgent) {
+            ownerHint = ` --agent must not be blank; replace <id> with one from ${formatRecoveryCommand("openclaw agents list")}.`;
+          } else {
+            ownerHint = ` "${sanitizeTerminalText(requestedAgent ?? "")}" is not a configured agent, so replace <id> with one from ${formatRecoveryCommand("openclaw agents list")}.`;
+          }
+        }
+        const listScopeHint =
+          retryAgentId === undefined || ambientOwner === undefined || ambientOwner !== retryAgentId
+            ? ` (it can omit channels that are installed only in another agent's workspace)`
+            : "";
+        return { agentFlag, ownerHint, listScopeHint };
+      };
+
       if (useWizard && prompter) {
+        if (!isTerminalInteractive()) {
+          const { agentFlag, ownerHint, listScopeHint } = buildNonTtyRetry();
+          runtime.error(
+            `Removing a channel account interactively requires a TTY. Run ${formatRecoveryCommand("openclaw channels list")}${listScopeHint} to find the channel and account, then re-run ${formatRecoveryCommand(`openclaw channels remove${agentFlag} --channel <id> --account <id>`)} from an interactive terminal to disable it, or add ${formatCliCommand("--delete")} to remove its config instead.${ownerHint}`,
+          );
+          runtime.exit(1);
+          return;
+        }
         await prompter.intro("Remove channel account");
         const readOnlyPlugins = await listReadOnlyChannelPluginsForConfigAsync(cfg, {
           includeSetupFallbackPlugins: true,

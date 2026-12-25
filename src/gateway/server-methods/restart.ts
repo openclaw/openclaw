@@ -9,6 +9,7 @@ import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-fac
 import { isRestartEnabled } from "../../config/commands.flags.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
+import { resolveGatewayUpdateRefusal } from "../../infra/process-respawn.js";
 import {
   createSafeGatewayRestartPreflight,
   scheduleSafeGatewayRestart,
@@ -18,6 +19,7 @@ import {
   writeRestartSentinel,
 } from "../../infra/restart-sentinel.js";
 import { requestGatewayRestartWithSignalAdmission } from "../../infra/restart.js";
+import { LAUNCHER_NODE_UNAVAILABLE } from "../../shared/update-outcome.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import {
   parseRestartRequestParams,
@@ -154,8 +156,16 @@ export const restartHandlers: GatewayRequestHandlers = {
         await clearRestartSentinelIfRevision(revision);
       }
     };
+    const refusal = reason === "update.run" ? await resolveGatewayUpdateRefusal() : undefined;
     assertOwnerCurrent();
     readGatewayRequestMutationAuthority(options).assertCurrent();
+    if (refusal?.reason === LAUNCHER_NODE_UNAVAILABLE) {
+      const message =
+        "The Gateway launcher's Node.js is missing or can't run OpenClaw. Restart the Gateway with a supported Node.js installation to finish the update.";
+      options.context.logGateway?.warn(`update restart refused: ${message}`);
+      respond(true, { ok: false, message });
+      return;
+    }
     const result = scheduleSafeGatewayRestart({
       reason,
       skipDeferral: params.skipDeferral === true,

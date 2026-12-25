@@ -116,6 +116,14 @@ export function projectGatewayQueuedDeliveryResult(error: unknown) {
     return undefined;
   }
   const details = asResultRecord(asResultRecord(error)?.details);
+  if (details?.reason === "REVIEW_PENDING") {
+    return {
+      status: "review_pending",
+      reviewId: details.reviewId,
+      delivered: false as const,
+      message: "Not sent. Waiting for review in Inbox. Do not resend.",
+    };
+  }
   if (details?.code !== GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED) {
     return undefined;
   }

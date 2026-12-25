@@ -160,7 +160,7 @@ No service URL has a production default yet. The Gateway reports `unconfigured` 
 ### Turn on remote access
 
 1. Open the account menu (your avatar, bottom left).
-   - **v2:** choose **Set up remote access**, then sign in. If setup can't start yet, OpenClaw says why first.
+   - **v2:** choose **Set up remote access**, then sign in. If setup can't start, OpenClaw says why.
    - **v1** (`protocol: "v1"`): choose **Sign in with OpenClaw ID**, then **Turn on remote access**. If setup asks for a **Link code**, get one from **Add a claw** at `https://claws.<loaderDomain>/link`.
 2. Choose a name. The address is `<name>-<account tag>.<loaderDomain>`.
 3. Save the recovery kit (`OCK1-…` on v1, `OCK2-…` on v2) and confirm that you saved it. The kit never leaves the browser.
@@ -172,7 +172,7 @@ Through a personal sign-in, setup also tries to [link OpenClaw ID to your profil
 
 The Gateway log records who ran each step (`openclaw-id: remote access …`).
 
-New setups use v2 unless you [select v1](/gateway/config-gateway#openclaw-id-protocol). V2 setup needs HTTPS or localhost and refuses an OpenClaw ID linked to another profile. Upgrades and resets need a local connection. Without a personal sign-in, [connect over SSH](/gateway/remote#set-up-openclaw-id-over-ssh).
+New setups use v2 unless you [select v1](/gateway/config-gateway#openclaw-id-protocol). V2 setup needs HTTPS or localhost and refuses an OpenClaw ID linked to another profile. [Upgrades](/cli/id#upgrade-remote-access) work the same way. Resets must be local. Without a personal sign-in, [connect over SSH](/gateway/remote#set-up-openclaw-id-over-ssh).
 
 ### Sign in with OpenClaw ID
 
@@ -208,7 +208,7 @@ Adding presets rewrites the config file as JSON and removes JSON5 comments. The 
 
 **Choose a role.** On **Access**, pick the invite's role from the defined roles. **Operator** is preselected when defined; otherwise the first role alphabetically. Roles with `operator.admin` are marked **Administrator access** and need confirmation. With no roles defined, add one in config first. Role names use 1–64 lowercase letters, digits, `-`, or `_`, and start with a letter.
 
-**Change a role.** An owner or `operator.admin` administrator uses **Settings → Team → Roles** (`users.setRole`). The member's connections and active work stop, and they reconnect with the new permissions without another device approval. Editing a role definition also reconnects affected members.
+**Change a role.** An owner or `operator.admin` administrator uses **Settings → Team → Roles** (`users.setRole`). The member's connections close, and they reconnect with the new permissions without another device approval. Lowering the role also [stops their running work](/concepts/multi-user#lowering-someones-role). Editing a role definition also reconnects affected members.
 
 **Missing role.** A member whose role has no definition cannot connect and shows as **Blocked** with the missing role's name. Assign another role to restore access.
 

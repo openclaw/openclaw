@@ -3,6 +3,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsPatchResult } from "../../api/types.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
+import { undoHeldArchive } from "../../components/session-archive-hold.ts";
 /* @vitest-environment jsdom */
 import { sessionRequest as mockSessionRequests } from "../../lib/sessions/hydration-family.test-support.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
@@ -295,4 +296,32 @@ describe("sessions page archived deletion", () => {
       expect(sessions.deleteMany).not.toHaveBeenCalled();
     },
   );
+});
+
+it("keeps a different selection made while bulk archive is waiting for confirmation", async () => {
+  const garden = {
+    key: "agent:main:garden",
+    kind: "direct",
+    sessionId: "garden",
+    hasActiveRun: true,
+  } as const;
+  const library = { key: "agent:main:library", kind: "direct", sessionId: "library" } as const;
+  const result = sessionsResult([garden, library]);
+  const request = mockSessionRequests({
+    "sessions.list": () => result,
+    "sessions.subscribe": () => ({ subscribed: true }),
+  });
+  const { sessions, context } = createLiveSessionContext({
+    request,
+  } as unknown as GatewayBrowserClient);
+  onTestFinished(() => sessions.dispose());
+  const page = await createRenderedPage(context, result);
+  onTestFinished(() => undoHeldArchive(garden.key));
+  selectRows(page, garden);
+  const archive = page.onArchiveSelected();
+  selectRows(page, library);
+  const outcome = await archive;
+  expect([...page.selectedSessions.keys()]).toEqual([library.key]);
+  expect(outcome).toBe("stale");
+  expect(sessions.archiveVisibility(garden.key)).toBe("pending");
 });

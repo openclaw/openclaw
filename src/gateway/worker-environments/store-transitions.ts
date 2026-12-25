@@ -82,7 +82,7 @@ export function createWorkerEnvironmentTransitionOps(db: EngineConnection, now: 
             .selectFrom("worker_session_placements")
             .selectAll()
             .where("environment_id", "=", environmentId)
-            .where("state", "=", input.expectedReclaimResult ? "draining" : "active"),
+            .where("state", "=", input.expectedRecoveryResult ? "draining" : "active"),
         ).rows;
         const placement = placements.length === 1 ? placements[0] : undefined;
         if (
@@ -102,14 +102,12 @@ export function createWorkerEnvironmentTransitionOps(db: EngineConnection, now: 
             .selectAll()
             .where("session_id", "=", placement.session_id),
         );
-        if (input.expectedReclaimResult) {
+        if (input.expectedRecoveryResult) {
           const retained = readWorkerWorkspaceReconciliationFacts(db, [placement.session_id]);
           const pending = retained.pendingResults.get(placement.session_id);
           if (
             !pending ||
-            pending.claimId !== pending.runId ||
-            !pending.claimId.startsWith("reclaim-") ||
-            !isDeepStrictEqual(pending, input.expectedReclaimResult) ||
+            !isDeepStrictEqual(pending, input.expectedRecoveryResult) ||
             !isCurrentWorkerWorkspacePendingResultOwner(
               retained.placements.get(placement.session_id),
               pending,
