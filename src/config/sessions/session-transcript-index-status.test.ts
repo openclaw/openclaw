@@ -18,7 +18,7 @@ import {
   resumeTranscriptIndexScan,
   type TranscriptIndexScan,
 } from "./session-transcript-index-maintenance.js";
-import { scanTranscriptIndexPages } from "./session-transcript-index-scan.js";
+import { scanTranscriptIndexPages } from "./session-transcript-index-scan.worker.js";
 import { maintainSessionTranscriptIndexStatus } from "./session-transcript-index-status.worker.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
 import {

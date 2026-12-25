@@ -29,7 +29,7 @@ import {
   trackedPageSeeks,
   TRANSCRIPT_INDEX_PAGE_SESSIONS as MAX_SESSIONS,
   type StatusDatabase,
-} from "./session-transcript-index-scan.js";
+} from "./session-transcript-index-scan.worker.js";
 import {
   deleteOrphanedTranscriptIndexRowsInTransaction,
   listSessionsNeedingTranscriptIndexReconcile,

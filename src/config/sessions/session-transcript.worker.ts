@@ -539,7 +539,8 @@ export const startHostedWorker = serveOwnedWorkerTasks(
       if (request.kind === "projection-scan") {
         const { withOpenClawAgentDatabaseReadOnly } =
           await import("../../state/openclaw-agent-db-readonly.js");
-        const { scanTranscriptIndexPages } = await import("./session-transcript-index-scan.js");
+        const { scanTranscriptIndexPages } =
+          await import("./session-transcript-index-scan.worker.js");
         const result = withOpenClawAgentDatabaseReadOnly(
           ({ db }) => scanTranscriptIndexPages(db, request.after),
           { ...request.database, env: request.env },
