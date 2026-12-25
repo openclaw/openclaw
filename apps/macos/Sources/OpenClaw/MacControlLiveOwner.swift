@@ -163,7 +163,8 @@ final class MacControlLiveOwner: MacControlOwner {
                 address: request.url ?? "",
                 token: request.token ?? "",
                 password: request.password ?? "",
-                progress: progress)
+                progress: progress,
+                verifyConnection: false)
         }
         let gateway = try await self.gateway(id: profile.id)
         return try await Self.connectSavedGateway(gateway, deadline: request.deadline) {

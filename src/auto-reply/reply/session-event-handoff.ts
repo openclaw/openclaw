@@ -168,6 +168,7 @@ export function enqueueSessionEventForHost(
   const scriptWake =
     options.source === "cron" ? options.expectedTarget?.retainedScriptWake : undefined;
   const recovery = options.recoverScriptWake;
+  const recoveredInput = recovery?.row ?? options.recoverQueuedInput;
   const beforeNoticeExposure = options.scheduledAutomation
     ? scheduledNoticePreparations.get(options.scheduledAutomation.assertCurrent)
     : undefined;
@@ -561,7 +562,13 @@ export function enqueueSessionEventForHost(
         sourceDeliveryOutcome,
         automationResult,
         ...(failure ? { error: String(failure) } : {}),
-        ...(failure instanceof SessionWorkStartError ? { retryable: failure.retryable } : {}),
+        ...(failure instanceof SessionWorkStartError
+          ? {
+              retryable:
+                failure.retryable ||
+                (options.execResultStored === true && failure.reason === "provider_review"),
+            }
+          : {}),
         ...(startedAtMs === undefined && !signal.aborted && isOperatorAuthorityUnavailable(failure)
           ? { retryable: true }
           : {}),
@@ -850,8 +857,8 @@ export function enqueueSessionEventForHost(
                 occurrenceId,
                 assertInputCurrent,
                 retry.attempt,
-                recovery
-                  ? { recoverQueuedInput: recovery.row }
+                recoveredInput
+                  ? { recoverQueuedInput: recoveredInput }
                   : scriptOrigin && { scriptWakeOrigin: scriptOrigin },
               );
               assertInputCurrent();

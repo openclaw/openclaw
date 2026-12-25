@@ -1,8 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
-import { afterEach, expect, it, vi } from "vitest";
-import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { expect, it, vi } from "vitest";
 import type { AnyAgentTool } from "../agents/agent-tools.types.js";
 import {
   filterLocalModelLeanTools,
@@ -11,11 +10,9 @@ import {
 } from "../agents/local-model-lean.js";
 import { prepareCandidateModelProfile } from "../agents/model-profile-selection.js";
 import { formatOpenClawPathLookupCommand } from "../infra/openclaw-path-lookup.js";
-import {
-  closeOpenClawStateDatabaseAsync,
-  closeOpenClawStateDatabaseForTest,
-} from "../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { createPathResolutionEnv, withEnvAsync } from "../test-utils/env.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { VERSION } from "../version.js";
 import { createConfigIO } from "./io.factory.js";
@@ -37,8 +34,7 @@ vi.mock("../plugins/plugin-metadata-snapshot.js", async (importOriginal) => ({
   }),
 }));
 
-const roots = createTempDirTracker();
-afterEach(() => roots.cleanup());
+const roots = useStateDatabaseTempDirs();
 
 async function fixture(authored: unknown, extra: ConfigIoFactoryOptions = {}) {
   const home = roots.make("openclaw-config-compat-");
@@ -287,8 +283,7 @@ it("preserves selector-free config and Lean behavior when model profile selectio
       ]);
       assertBehavior(after.config, true);
     } finally {
-      await closeOpenClawStateDatabaseAsync();
-      closeOpenClawStateDatabaseForTest();
+      await closeStateDatabaseForTest();
     }
   });
 });

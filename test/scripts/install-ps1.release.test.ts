@@ -143,7 +143,7 @@ describe("install.ps1 failure handling", () => {
     runPowerShell(["-NonInteractive", "-File", SCRIPT_PATH, ...args], {
       env: { ...process.env, ...env },
     });
-  const runPowerShellAsync = (args: string[]) => {
+  const runPowerShellAsync = (args: string[], env?: NodeJS.ProcessEnv) => {
     if (!powershell) {
       throw new Error("PowerShell is not available");
     }
@@ -151,6 +151,7 @@ describe("install.ps1 failure handling", () => {
       (resolve, reject) => {
         const child = spawn(powershell, [...POWERSHELL_ARGS, ...args], {
           stdio: ["ignore", "pipe", "pipe"],
+          env,
         });
         let stdout = "";
         let stderr = "";
@@ -167,13 +168,13 @@ describe("install.ps1 failure handling", () => {
       },
     );
   };
-  async function runFixtureFile(fixture: string) {
+  async function runFixtureFile(fixture: string, env?: NodeJS.ProcessEnv) {
     const tempDir = mkdtempSync(join(tmpdir(), "openclaw-install-ps1-"));
     const scriptPath = join(tempDir, "install.ps1");
     try {
       writeFileSync(scriptPath, fixture);
       chmodSync(scriptPath, 0o755);
-      return await runPowerShellAsync(["-ExecutionPolicy", "Bypass", "-File", scriptPath]);
+      return await runPowerShellAsync(["-ExecutionPolicy", "Bypass", "-File", scriptPath], env);
     } finally {
       rmSync(tempDir, { force: true, recursive: true });
     }
@@ -1579,15 +1580,14 @@ try {
           "function Install-OpenClaw { return $true }",
           "function Ensure-OpenClawOnPath { return $true }",
           "function Add-ToUserPath { param([string]$Path) }",
-          "function Get-OpenClawCommandPath { return 'cmd.exe' }",
-          "function Start-Process {",
-          "  param([string]$FilePath, [string[]]$ArgumentList, [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru)",
-          "  [pscustomobject]@{ ExitCode = 17 }",
-          "}",
+          "[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'onboard'), 'process.exit(17);')",
+          "function Get-OpenClawCommandPath { return $env:OPENCLAW_TEST_NODE }",
+          "Set-Location -LiteralPath $PSScriptRoot",
           "$InstallMethod = 'npm'",
           "$NoOnboard = $false",
           ...entrypointLines,
         ),
+        { ...process.env, OPENCLAW_TEST_NODE: process.execPath },
       );
       expect(result.status).toBe(1);
       expect(`${result.stdout}\n${result.stderr}`).toContain(

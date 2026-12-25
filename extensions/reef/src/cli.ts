@@ -144,7 +144,9 @@ type RegisterOptions = {
 async function writeReefRegistration(candidate: ReefChannelConfig): Promise<void> {
   await mutateConfigFile({
     afterWrite: { mode: "auto" },
-    mutate(draft: OpenClawConfig) {
+    async mutate(draft: OpenClawConfig) {
+      const { configureNewReefChats } = await import("./setup.js");
+      await configureNewReefChats(draft);
       draft.channels = {
         ...draft.channels,
         reef: candidate,
