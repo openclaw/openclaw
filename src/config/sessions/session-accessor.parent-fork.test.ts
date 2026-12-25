@@ -1010,17 +1010,22 @@ it.each<{
   expect(helper.context).toEqual(full.context);
 });
 
-it.each(["cancelled", "too large"] as const)(
+it.each(["cancelled", "too large", "without a compaction or reset"] as const)(
   "stops a helper waiting for the index rebuild when %s",
   async (stop) => {
     const { root, storePath } = await createStore();
     const sessionId = "parent-waiting";
     const usage = createUsageFixture(stop === "too large" ? 150_000 : 10, 10, 0);
+    const cut =
+      stop === "without a compaction or reset"
+        ? []
+        : [{ ...compaction("cut", "only-user"), parentId: "only-user" }];
     await seedParentTranscript(storePath, sessionId, [
       header(sessionId, root),
       messageEvent("only-user", null, "user", "only question"),
+      ...cut,
       event("message", "only-reply", {
-        parentId: "only-user",
+        parentId: cut.length > 0 ? "cut" : "only-user",
         message: { role: "assistant", content: [{ type: "text", text: "only answer" }], usage },
       }),
     ]);
@@ -1054,8 +1059,12 @@ it.each(["cancelled", "too large"] as const)(
         sessionTarget: { canonicalKey: "agent:main:child", storeKeys: ["agent:main:child"] },
         fallbackEntry: { sessionId: "", updatedAt: 1 },
       });
-      if (stop === "too large") {
-        await expect(fork).resolves.toMatchObject({ status: "skipped", reason: "decision-skip" });
+      if (stop !== "cancelled") {
+        await expect(fork).resolves.toMatchObject(
+          stop === "too large"
+            ? { status: "skipped", reason: "decision-skip" }
+            : { status: "forked" },
+        );
         expect(wait).not.toHaveBeenCalled();
         return;
       }

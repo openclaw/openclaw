@@ -325,11 +325,15 @@ export async function forkParentEntryInWorker(
       if (!skipExisting) {
         const { sessionId } = prepared.parentEntry;
         await owner.restore(sessionId);
-        const tail =
+        const index =
           planned.contextOnly && isSessionTranscriptIndexReconcileRunning(owner.database)
-            ? await owner.readSource({ sessionId, decideFor: prepared.parentEntry })
+            ? await owner.readSource({
+                sessionId,
+                decideFor: prepared.parentEntry,
+                contextOnly: true,
+              })
             : undefined;
-        if (tail !== undefined && !(tail && "status" in tail && tail.status === "skip")) {
+        if (index && "waitForIndex" in index && index.waitForIndex) {
           const timeout = AbortSignal.timeout(PROJECTION_WAIT_TIMEOUT_MS);
           await waitForPreparedSessionTranscriptProjection(
             sessionId,

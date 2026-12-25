@@ -20,7 +20,10 @@ import {
   resolveLifecyclePrimaryEntry,
   writeSessionEntry,
 } from "./session-accessor.sqlite-entry-store.js";
-import { decideSqliteParentForkFromTail } from "./session-accessor.sqlite-parent-fork-tail.worker.js";
+import {
+  decideSqliteParentForkFromTail,
+  needsParentForkIndex,
+} from "./session-accessor.sqlite-parent-fork-tail.worker.js";
 import {
   buildForkedChildTranscriptEvents,
   hasCommittedParentFork,
@@ -82,6 +85,9 @@ export function readParentForkSource(
   { open }: Pick<AgentWorkerOperationContext, "open">,
 ) {
   const database = open();
+  if (input.decideFor && input.contextOnly) {
+    return { waitForIndex: needsParentForkIndex(database, input.decideFor, input) };
+  }
   if (input.decideFor) {
     return decideSqliteParentForkFromTail(database, input.decideFor, input) ?? null;
   }
