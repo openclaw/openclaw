@@ -15,6 +15,7 @@ import {
 function buildSlackPresentationMessageToolArgs<T>(summaryText: string, block: T) {
   return {
     action: "send",
+    final: false,
     message: summaryText,
     presentation: { blocks: [block] },
   };
