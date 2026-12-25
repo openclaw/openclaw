@@ -77,6 +77,7 @@ describe("plugins cli lazy runtime boundary", () => {
     "rejects an empty init directory (%j) before dispatching the scaffolder",
     async (...dirArgs) => {
       const runPluginsInitCommand = vi.fn();
+      // mock-isolation: Keep the real scaffolder unloaded even if parsing dispatches init with --force.
       vi.doMock("./plugins-authoring-command.js", () => ({ runPluginsInitCommand }));
 
       const { registerPluginsCli } = await import("./plugins-cli.js");
