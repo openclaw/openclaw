@@ -1,8 +1,7 @@
 import { appendSessionTranscriptReport } from "../../../config/sessions/session-accessor.js";
-import { resolveSqliteScope } from "../../../config/sessions/session-accessor.sqlite-read-scope.js";
-import { toDatabaseOptions } from "../../../config/sessions/session-accessor.sqlite-scope-helpers.js";
 import type { TranscriptPin } from "../../../config/sessions/session-delivery-generation.types.js";
 import { readSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
+import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import {
   acquireTranscriptLease,
   type TranscriptLease,
@@ -14,7 +13,6 @@ import { chatRef } from "../../../sessions/chat-ref.js";
 import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
 import { waitForReplyRunEndBySessionId } from "../../../sessions/session-controller.settlement.js";
 import { createKeyedPendingPromiseTracker } from "../../../shared/pending-promises.js";
-import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 
 const UNADDED_RESULTS_CUSTOM_TYPE = "subagent-results-not-added";
@@ -55,9 +53,7 @@ async function appendUnaddedResultsNotice(params: {
   };
   const scope = {
     ...requester,
-    storePath:
-      params.storePath?.trim() ||
-      resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolveSqliteScope(requester))),
+    storePath: params.storePath?.trim() || resolvePhysicalSessionStorePath(requester),
   };
   const content =
     params.count === 1

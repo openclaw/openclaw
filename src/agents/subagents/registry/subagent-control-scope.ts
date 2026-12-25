@@ -81,7 +81,15 @@ export async function prepareSessionSubagentKillSelection(params: {
       ...listRunsForControllerFromRuns(subagentRuns, params.sessionKey, params.agentId),
     ].map((entry) => [entry.runId, entry]),
   );
-  const resultRuns = [...runs.values()];
+  const resultRuns = [...runs.values()].filter(
+    (entry) =>
+      entry.requesterStorePath === undefined ||
+      isSystemEventStoreCurrent(
+        entry.requesterSessionKey,
+        entry.requesterStorePath,
+        entry.requesterAgentId,
+      ),
+  );
   const preparationErrors: string[] = [];
   const hasRetainedWork = captureSubagentRetainedWork();
   for (const entry of runs.values()) {

@@ -60,14 +60,18 @@ export async function releaseOrphanedSubagentResults(): Promise<void> {
   const byRequester = new Map<string, SubagentRunRecord[]>();
   for (const entry of subagentRuns.values()) {
     if (keepsUndeliveredSubagentResult(entry)) {
-      const key = JSON.stringify([entry.requesterStorePath, entry.requesterSessionKey]);
+      const key = JSON.stringify([
+        entry.requesterStorePath,
+        entry.requesterSessionKey,
+        entry.requesterAgentId,
+      ]);
       byRequester.set(key, [...(byRequester.get(key) ?? []), entry]);
     }
   }
   for (const runs of byRequester.values()) {
     const requesterSessionKey = runs[0]?.requesterSessionKey;
     const requesterStorePath = runs[0]?.requesterStorePath;
-    const agentId = parseAgentSessionKey(requesterSessionKey)?.agentId;
+    const agentId = runs[0]?.requesterAgentId ?? parseAgentSessionKey(requesterSessionKey)?.agentId;
     if (
       !requesterSessionKey ||
       !agentId ||

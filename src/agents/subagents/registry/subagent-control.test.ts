@@ -19,6 +19,7 @@ import {
 } from "../../../config/config.js";
 import {
   loadSessionEntry,
+  loadTranscriptEvents,
   replaceSessionEntrySync,
 } from "../../../config/sessions/session-accessor.js";
 import { applySessionEntryExactReplacements } from "../../../config/sessions/session-accessor.sqlite-replacement-projection.js";
@@ -114,6 +115,7 @@ import {
   getSubagentRunByChildSessionKey as latestRun,
 } from "./subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { recordUnaddedSubagentResults } from "./subagent-unadded-results-notice.js";
 
 const fixture = useSubagentControlFixture({ reuseStateDir: true });
 const { cfgWithSessionStore, writeSessionStoreFixture: writeSessionStore } =
@@ -2077,6 +2079,13 @@ describe("killSubagentRunAdmin", () => {
     publishSystemEventStoreResolver(() => storePath);
     onTestFinished(() => publishSystemEventStoreResolver(undefined));
     const elsewhere = await nested("reused-subagent-other-store", run.runId, "/other/store.sqlite");
+    const earlierStore = await addRun(
+      runFixture("requester-other-store", {
+        ...adminOwner,
+        ...pendingCompletion(Date.now() - 500),
+        requesterStorePath: "/other/store.sqlite",
+      }),
+    );
 
     await killSessionSubagentRuns({
       cfg: cfgWithSessionStore(storePath),
@@ -2088,7 +2097,25 @@ describe("killSubagentRunAdmin", () => {
     expect(subagentRuns.get(own.runId)?.delivery?.status).toBe("not_required");
     expect(subagentRuns.get(foreign.runId)?.delivery?.status).toBe("pending");
     expect(subagentRuns.get(elsewhere.runId)?.delivery?.status).toBe("pending");
+    expect(subagentRuns.get(earlierStore.runId)?.delivery?.status).toBe("pending");
     expect(subagentRuns.get(helper.runId)?.delivery?.status).toBe("pending");
+  });
+
+  it("writes the note into the configured session store", async () => {
+    const target = { agentId: "main", sessionKey: "agent:main:main", sessionId: "stopped-chat" };
+    const storePath = await writeSession("note-store", target.sessionKey, {
+      sessionId: target.sessionId,
+      updatedAt: Date.now(),
+    });
+    setRuntimeConfigSnapshot(cfgWithSessionStore(storePath));
+    await recordUnaddedSubagentResults({
+      requesterSessionKey: target.sessionKey,
+      requesterAgentId: target.agentId,
+      count: 2,
+    });
+    expect(JSON.stringify(await loadTranscriptEvents({ ...target, storePath }))).toContain(
+      "2 finished subagents",
+    );
   });
 
   it("counts a finished result that was queued to wake the stopped parent", async () => {
