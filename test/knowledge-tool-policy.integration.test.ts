@@ -2012,7 +2012,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
       },
     ]),
   ).toMatchObject({ state: "published" });
-  expect((await plan(assistantOnly)).pending).toEqual([]);
+  expect(await plan(assistantOnly)).toMatchObject({ pending: [] });
   msgs.splice(0, msgs.length, ...originalMessages);
   src = "agent:main:readable";
   const s1 = await open("codex-scribe-1");
