@@ -24,6 +24,24 @@ function trackPlacementOperation<T extends WorkerDispatchPlacement | void>(
   let current: WorkerPlacementReclaimSource | undefined;
   let completed: WorkerPlacementReclaimSource | undefined;
   const setup = new AbortController();
+  const queuedRemovals: { environmentId: string; reason: Error; authorize?: () => void }[] = [];
+  const cancelQueuedSetup = () => {
+    if (current?.state !== "syncing") {
+      return;
+    }
+    for (const { environmentId, reason, authorize } of queuedRemovals) {
+      if (environmentId !== current.environmentId) {
+        continue;
+      }
+      try {
+        authorize?.();
+      } catch {
+        continue;
+      }
+      setup.abort(reason);
+      return;
+    }
+  };
   const record = (placement: WorkerDispatchPlacement) => {
     current = {
       state: placement.state,
@@ -36,9 +54,17 @@ function trackPlacementOperation<T extends WorkerDispatchPlacement | void>(
   return {
     currentPlacement: () => current,
     completedPlacement: () => completed,
-    cancelSetup: (reason: Error) => setup.abort(reason),
+    cancelSetup: (environmentId: string, reason: Error, authorize?: () => void) => {
+      if (current?.state === "syncing") {
+        authorize?.();
+        setup.abort(reason);
+      } else {
+        queuedRemovals.push({ environmentId, reason, authorize });
+      }
+    },
     operation: run((placement) => {
       record(placement);
+      cancelQueuedSetup();
       onTransition?.({ ...placement });
     }, setup.signal).then((placement) => {
       if (placement) {
@@ -261,20 +287,16 @@ export function coordinateWorkerPlacementDispatch(
     },
     isPlacementOperationInFlight: (sessionId) => operationsInFlight.has(sessionId),
     cancelEnvironmentSetup(environmentId, authorize) {
-      const setups = [...operationsInFlight.values()]
-        .flatMap((operations) => Array.from(operations))
-        .filter((operation) => {
-          const placement = operation.currentPlacement();
-          return placement?.environmentId === environmentId && placement.state === "syncing";
-        });
-      if (setups.length === 0) {
-        return;
-      }
-      authorize?.();
-      for (const setup of setups) {
-        setup.cancelSetup(
-          new Error("Worker setup ended because its environment was removed. Start it again."),
-        );
+      for (const operations of operationsInFlight.values()) {
+        for (const operation of operations) {
+          if (operation.currentPlacement()?.environmentId === environmentId) {
+            operation.cancelSetup(
+              environmentId,
+              new Error("Worker setup ended because its environment was removed. Start it again."),
+              authorize,
+            );
+          }
+        }
       }
     },
     getPendingDeviceDispatchCount(deviceId, excludeSessionId) {

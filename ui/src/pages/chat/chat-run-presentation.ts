@@ -49,7 +49,10 @@ function sameStartupPresentation(
   if (left.phase !== right.phase || left.fallbackModel !== right.fallbackModel) {
     return false;
   }
-  if (left.phase === "waiting_for_model" && right.phase === "waiting_for_model") {
+  if (
+    (left.phase === "waiting_for_model" && right.phase === "waiting_for_model") ||
+    (left.phase === "provisioning_environment" && right.phase === "provisioning_environment")
+  ) {
     return left.waitReason === right.waitReason;
   }
   if (

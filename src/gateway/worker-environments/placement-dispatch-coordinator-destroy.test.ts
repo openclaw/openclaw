@@ -131,3 +131,62 @@ it("ends an interrupted copy before an authorized force-destroy and leaves it al
     message: expect.stringContaining("its environment was removed"),
   });
 });
+
+it.each([true, false])(
+  "handles a force-destroy queued before the copy starts (authorized=%s)",
+  async (authorized) => {
+    const provisioning = createDeferredCore();
+    const startCopy = createDeferredCore();
+    let aborted: boolean | undefined;
+    const coordinated = coordinateWorkerPlacementDispatch(
+      createCoordinatorTestService({
+        dispatch: async (_request, report, _authorize, signal) => {
+          report?.({ ...PROVISIONING_PLACEMENT, ...REQUEST });
+          provisioning.resolve();
+          await startCopy.promise;
+          report?.({
+            ...PROVISIONING_PLACEMENT,
+            ...REQUEST,
+            state: "syncing",
+            workerBundleHash: "bundle",
+          });
+          aborted = signal?.aborted;
+          signal?.throwIfAborted();
+          return { ...ACTIVE_PLACEMENT, ...REQUEST };
+        },
+        readEnvironmentSessionIds: async () => [REQUEST.sessionId],
+        forceDestroyEnvironment: async (_environmentId, _onCleanupError, authorize) => {
+          authorize?.();
+          return createDispatchEnvironmentFixtures().destroyedEnvironment(2);
+        },
+      }),
+      (_request, run, _authorize, signal) => run(signal),
+    );
+    const setup = coordinated.dispatch(REQUEST).catch((error: unknown) => error);
+    await provisioning.promise;
+    const refusal = new Error("access was removed");
+    const queued = createDeferredCore();
+    const destroying = coordinated
+      .forceDestroyEnvironment(PROVISIONING_PLACEMENT.environmentId, undefined, () => {
+        if (!authorized) {
+          throw refusal;
+        }
+      })
+      .catch((error: unknown) => error);
+    setImmediate(() => queued.resolve());
+    await queued.promise;
+    startCopy.resolve();
+    await expect(setup).resolves.toMatchObject(
+      authorized
+        ? { message: expect.stringContaining("its environment was removed") }
+        : { state: "active" },
+    );
+    expect(aborted).toBe(authorized);
+    const result = await destroying;
+    if (authorized) {
+      expect(result).toMatchObject({ state: "destroyed" });
+    } else {
+      expect(result).toBe(refusal);
+    }
+  },
+);

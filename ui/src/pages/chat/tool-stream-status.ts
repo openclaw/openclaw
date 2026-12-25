@@ -330,6 +330,16 @@ export function handleStreamStatus(host: ToolStreamHost, payload: AgentEventPayl
     });
     return true;
   }
+  if (payload.stream === "run_status" && payload.data.phase === "provisioning_environment") {
+    reconcileChatRunStartup(host, {
+      state: "status",
+      runId: payload.runId,
+      phase: "provisioning_environment",
+      ...(payload.data.reason === "device" ? { waitReason: "device" as const } : {}),
+      seq: payload.seq,
+    });
+    return true;
+  }
   if (
     payload.stream === "lifecycle" &&
     payload.data.phase === "start" &&

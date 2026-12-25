@@ -509,7 +509,6 @@ export const ChatRunStartupPhaseSchema = stringLiteralUnion([
   "creating_worktree",
   "running_setup",
   "provisioning_environment",
-  "waiting_for_device",
   "preparing_context",
   "memory_flushing",
   "starting_model",

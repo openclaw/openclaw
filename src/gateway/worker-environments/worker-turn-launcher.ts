@@ -162,7 +162,8 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
           const reportProvisioning = (waitingForDevice = false) =>
             emitAgentRunStatusEvent({
               runId: claim.runId,
-              phase: waitingForDevice ? "waiting_for_device" : "provisioning_environment",
+              phase: "provisioning_environment",
+              ...(waitingForDevice ? { reason: "device" as const } : {}),
               sessionKey: identity.sessionKey,
               agentId: identity.agentId,
             });

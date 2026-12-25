@@ -84,7 +84,6 @@ export const GATEWAY_CLIENT_CAPS = {
   CHAT_HISTORY_QUEUE_OBSERVATION: "chat-history-queue-observation",
   CHAT_HISTORY_COMPACT_DELTA: "chat-history-compact-delta-v1",
   CHAT_HISTORY_SILENT_REPLY: "chat-history-silent-reply",
-  DEVICE_WAIT_STATUS: "device-wait-status",
   EXEC_APPROVALS: "exec-approvals",
   HEALTH_SUMMARY: "health-summary",
   HELLO_HEALTH_ON_DEMAND: "hello-health-on-demand",

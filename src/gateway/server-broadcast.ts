@@ -319,16 +319,11 @@ export function createGatewayBroadcaster(params: {
       // SAFETY: Internal presence producers emit { presence: SystemPresence[] }; wire input cannot publish events.
       event === "presence" ? (payload as { presence: SystemPresence[] }) : undefined;
     const metadataInvalidation = metadataInvalidationFragment(event, payload);
-    const statusPhase =
-      event === "chat" && isPlainEventPayload(payload) && payload.state === "status"
-        ? payload.phase
-        : undefined;
-    const requiredStatusCap =
-      statusPhase === "waiting_for_model"
-        ? GATEWAY_CLIENT_CAPS.MODEL_WAIT_STATUS
-        : statusPhase === "waiting_for_device"
-          ? GATEWAY_CLIENT_CAPS.DEVICE_WAIT_STATUS
-          : undefined;
+    const modelWaitStatus =
+      event === "chat" &&
+      isPlainEventPayload(payload) &&
+      payload.state === "status" &&
+      payload.phase === "waiting_for_model";
     const isUpdateShutdown =
       event === "shutdown" && isPlainEventPayload(payload) && Object.hasOwn(payload, "updateRunId");
     let sessionReadContext: boolean | undefined;
@@ -377,7 +372,8 @@ export function createGatewayBroadcaster(params: {
         opts?.excludeConnIds?.has(c.connId) ||
         !isOpen(c) ||
         (event === "presence" && c.presenceDeferred) ||
-        (requiredStatusCap && !hasGatewayClientCap(c.connect.caps, requiredStatusCap)) ||
+        (modelWaitStatus &&
+          !hasGatewayClientCap(c.connect.caps, GATEWAY_CLIENT_CAPS.MODEL_WAIT_STATUS)) ||
         (opts?.excludeClientCapability &&
           hasGatewayClientCap(c.connect.caps, opts.excludeClientCapability))
       ) {

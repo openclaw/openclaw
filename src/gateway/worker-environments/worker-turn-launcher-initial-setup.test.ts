@@ -191,7 +191,7 @@ describe("initial worker setup admission", () => {
       const phases: unknown[] = [];
       const stopListening = onAgentEventForRun("initial-long-wait", (event) => {
         if (event.stream === "run_status") {
-          phases.push(event.data.phase);
+          phases.push(event.data);
         }
       });
       let reportWait: ((waiting: boolean) => void) | undefined;
@@ -218,9 +218,9 @@ describe("initial worker setup admission", () => {
       expect(operation.watchdog.snapshot().waits).toEqual([]);
       stopListening();
       expect(phases).toEqual([
-        "provisioning_environment",
-        "waiting_for_device",
-        "provisioning_environment",
+        { phase: "provisioning_environment" },
+        { phase: "provisioning_environment", reason: "device" },
+        { phase: "provisioning_environment" },
       ]);
       fixture.finish.resolve();
       await expect(held.run).resolves.toMatchObject({ meta: { durationMs: 1 } });

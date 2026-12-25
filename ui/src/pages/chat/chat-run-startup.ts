@@ -16,7 +16,7 @@ export type ChatRunStartupState =
       state: "status";
       runId: string;
       phase: ChatRunStartupPhase;
-      waitReason?: "response" | "slot";
+      waitReason?: "response" | "slot" | "device";
       fallbackModel?: string;
       fallbackCause?: { route: string; reason: string };
       seq?: number;
@@ -54,6 +54,13 @@ export function reconcileChatRunStartup(
     return;
   }
   const current = host.chatRunStartup;
+  const addsDeviceWait =
+    current?.state === "status" &&
+    current.phase === "provisioning_environment" &&
+    next.state === "status" &&
+    next.phase === "provisioning_environment" &&
+    next.waitReason === "device" &&
+    next.seq === current.seq;
   if (current?.runId === next.runId) {
     const nextIsStatus = next.state === "status";
     const currentIsStatus = current.state === "status";
@@ -87,7 +94,7 @@ export function reconcileChatRunStartup(
       (current.seq !== undefined &&
         (next.seq === undefined
           ? nextIsStatus && next.phase !== "answer" && next.phase !== "finishing"
-          : next.seq <= current.seq))
+          : next.seq <= current.seq && !addsDeviceWait))
     ) {
       return;
     }
@@ -120,7 +127,6 @@ const STARTUP_LABEL_KEYS = {
   creating_worktree: "chat.startupStatus.creatingWorktree",
   running_setup: "chat.startupStatus.runningSetup",
   provisioning_environment: "chat.startupStatus.provisioningEnvironment",
-  waiting_for_device: "chat.startupStatus.waitingForDevice",
   preparing_context: "chat.startupStatus.preparingContext",
   memory_flushing: "chat.startupStatus.memoryFlushing",
   starting_model: "chat.startupStatus.startingModel",
@@ -136,6 +142,9 @@ export function chatStartupStatusLabel(
   placement: ApplicationPlacementStartupStatus | null | undefined,
   environmentStartStatus: WorkerEnvironmentStartStatus | undefined = placement?.startStatus,
 ): string | undefined {
+  if (run?.phase === "provisioning_environment" && run.waitReason === "device") {
+    return t("chat.startupStatus.waitingForDevice");
+  }
   const startStatus = environmentStartStatus;
   if (
     startStatus &&
