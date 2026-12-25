@@ -54,6 +54,7 @@ import type { AgentMessage } from "../../../../packages/agent-core/src/types.js"
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { type ApiRejection, captureApiRejection } from "../../../shared/assistant-error-format.js";
 import { extractObservedOverflowTokenCount } from "../../embedded-agent-helpers/context-overflow-observation.js";
+import { dropStaleOpenAIReasoning } from "../../embedded-agent-helpers/openai.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
 import {
@@ -700,6 +701,35 @@ function nativeToolNames(
     resolveFailedAssistantReplay(assistant, { pairingAware: false }) === "keep";
 }
 
+function replayedReasoningTokens(message: AgentMessage, model: Model): number {
+  return message.role === "assistant" &&
+    message.provider === model.provider &&
+    message.model === model.id &&
+    message.api === model.api &&
+    dropStaleOpenAIReasoning([message], Number.POSITIVE_INFINITY)[0] !== message
+    ? (normalizeUsage(message.usage)?.reasoningTokens ?? 0)
+    : 0;
+}
+
+function sumReplayedReasoningTokens(messages: readonly AgentMessage[], model: Model): number {
+  return messages.reduce((sum, message) => sum + replayedReasoningTokens(message, model), 0);
+}
+
+function dropOldestReasoning(
+  messages: AgentMessage[],
+  model: Model,
+  maxTokens: number,
+): AgentMessage[] {
+  let tokens = sumReplayedReasoningTokens(messages, model);
+  return messages.flatMap((message) => {
+    const reasoning = tokens > maxTokens ? replayedReasoningTokens(message, model) : 0;
+    tokens -= reasoning;
+    return reasoning > 0
+      ? dropStaleOpenAIReasoning([message], Number.POSITIVE_INFINITY)
+      : [message];
+  });
+}
+
 export function createColdCheckpointRequest(params: {
   pathEntries: readonly SessionEntry[];
   model: Model;
@@ -722,6 +752,7 @@ export function createColdCheckpointRequest(params: {
     },
   );
   let retryHistoryLimit = Number.POSITIVE_INFINITY;
+  let retryReasoningLimit = Number.POSITIVE_INFINITY;
   return async (instruction, signal, onProgress) => {
     const request: AgentMessage = {
       role: "user",
@@ -738,7 +769,11 @@ export function createColdCheckpointRequest(params: {
       paired,
       Math.min(retryHistoryLimit, params.promptTokens - estimateMessageTokenPressure(request)),
     );
-    const messages = isNative ? pairNativeToolResults(fitted, isNative) : fitted;
+    const messages = dropOldestReasoning(
+      isNative ? pairNativeToolResults(fitted, isNative) : fitted,
+      params.model,
+      retryReasoningLimit,
+    );
     if (messages.length === 0 && paired.length > 0) {
       throw new Error(
         "the system prompt, tools and checkpoint instruction leave no room for history in the context window",
@@ -801,6 +836,9 @@ export function createColdCheckpointRequest(params: {
         0,
       );
       retryHistoryLimit = Math.floor(sentHistory / SAFETY_MARGIN);
+      retryReasoningLimit = Math.floor(
+        sumReplayedReasoningTokens(messages, params.model) / SAFETY_MARGIN,
+      );
     }
     const reply = dropped ? { ...response, historyDropped: true } : response;
     return requestKey && response.stopReason === "error" && response.api === requestApi
