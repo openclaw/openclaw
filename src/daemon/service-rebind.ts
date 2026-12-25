@@ -3,7 +3,10 @@ import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { sha256Hex } from "../infra/crypto-digest.js";
 import { settleWithCleanup } from "../infra/error-graph-internal.js";
 import { readServiceFileState, resolveServiceInputPath } from "./service-stage.js";
-import type { GatewayServiceCommandConfig } from "./service-types.js";
+import type {
+  GatewayServiceCommandConfig,
+  GatewayServiceCommandSnapshot,
+} from "./service-types.js";
 
 export type GatewayServiceRebindReceipt = {
   before: string;
@@ -20,6 +23,37 @@ type RebindCapture = {
   receipt?: GatewayServiceRebindReceipt;
 };
 const captures = new AsyncLocalStorage<RebindCapture>();
+
+function omitMallocArenaMaxUnset<T extends GatewayServiceCommandSnapshot>(
+  snapshot: T,
+): Omit<T, "mallocArenaMaxUnset"> {
+  const { mallocArenaMaxUnset: _mallocArenaMaxUnset, ...rest } = snapshot;
+  return rest;
+}
+
+function normalizeCommandForFingerprint(command: GatewayServiceCommandConfig) {
+  const stableCommand = omitMallocArenaMaxUnset(command);
+  const managedDefinition = stableCommand.managedDefinition
+    ? omitMallocArenaMaxUnset(stableCommand.managedDefinition)
+    : undefined;
+  const managedOverrides =
+    stableCommand.managedOverrides?.environment &&
+    stableCommand.managedOverrides.environment !== true
+      ? {
+          ...stableCommand.managedOverrides,
+          environment: (() => {
+            const { unsetOnlyKeys: _unsetOnlyKeys, ...rest } =
+              stableCommand.managedOverrides.environment;
+            return rest;
+          })(),
+        }
+      : stableCommand.managedOverrides;
+  return {
+    ...stableCommand,
+    ...(managedDefinition !== undefined ? { managedDefinition } : {}),
+    ...(managedOverrides !== undefined ? { managedOverrides } : {}),
+  };
+}
 
 export async function fingerprintGatewayServiceDefinition(
   command: GatewayServiceCommandConfig | null,
@@ -42,7 +76,7 @@ export async function fingerprintGatewayServiceDefinition(
   if (files.some((file) => !file.state)) {
     throw new Error("Managed service definition disappeared.");
   }
-  return sha256Hex(stableStringify({ command, files }));
+  return sha256Hex(stableStringify({ command: normalizeCommandForFingerprint(command), files }));
 }
 
 export async function withGatewayServiceRebindCapture<T>(

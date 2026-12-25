@@ -204,3 +204,30 @@ it.each<[string, boolean, string?]>([
   );
   expect(receipt()).toBeUndefined();
 });
+
+it("keeps definition fingerprints stable across allocator unset metadata fields", async () => {
+  const baseCommand: GatewayServiceCommandConfig = {
+    programArguments: ["/usr/bin/node", "/opt/openclaw/dist/index.js", "gateway"],
+    environment: { PATH: "/usr/bin:/bin" },
+    managedDefinition: {
+      programArguments: ["/usr/bin/node", "/opt/openclaw/dist/index.js", "gateway"],
+      environment: { PATH: "/usr/bin:/bin" },
+    },
+    managedOverrides: {
+      environment: { keys: ["MALLOC_ARENA_MAX"] },
+    },
+  };
+  const annotatedCommand: GatewayServiceCommandConfig = {
+    ...baseCommand,
+    mallocArenaMaxUnset: ["8"],
+    managedDefinition: {
+      ...baseCommand.managedDefinition!,
+      mallocArenaMaxUnset: "any",
+    },
+    managedOverrides: {
+      environment: { keys: ["MALLOC_ARENA_MAX"], unsetOnlyKeys: ["MALLOC_ARENA_MAX"] },
+    },
+  };
+
+  expect(await fingerprint(annotatedCommand)).toBe(await fingerprint(baseCommand));
+});

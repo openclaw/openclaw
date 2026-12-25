@@ -394,6 +394,8 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
         stdout = runtimeRepair
           ? "After=network-online.target\nWants=network-online.target\nRestartUSec=5s\nKillMode=mixed\nTimeoutStopUSec=330s\n"
           : "After=network-online.target\nWants=network-online.target\nRestartUSec=5s\nKillMode=control-group\n";
+      } else if (binary === "systemctl" && args.includes("show-environment")) {
+        stdout = "";
       } else if (binary === "systemctl" && args.includes("status")) {
         stdout = "running\n";
       } else if (binary === "systemctl" && args.includes("is-enabled")) {

@@ -189,7 +189,10 @@ it.skipIf(process.platform === "win32")(
 );
 
 function mockSystemdManagerSnapshot(
-  snapshot: SystemdManagerSnapshotFixture & { fragmentPath: string },
+  snapshot: SystemdManagerSnapshotFixture & {
+    fragmentPath: string;
+    managerEnvironment?: string[];
+  },
 ) {
   vi.mocked(execFileUtf8).mockImplementation(async (command, args) => {
     let stdout: string;
@@ -206,6 +209,8 @@ function mockSystemdManagerSnapshot(
     } else if (command === "systemctl" && args[0] === "--user" && args[1] === "show") {
       stdout =
         "After=network-online.target\nWants=network-online.target\nRestartUSec=5s\nKillMode=mixed\nLoadState=loaded\nTimeoutStopUSec=330s\nDelegate=yes\nDelegateSubgroup=gateway\n";
+    } else if (command === "systemctl" && args[0] === "--user" && args[1] === "show-environment") {
+      stdout = (snapshot.managerEnvironment ?? []).join("\n");
     } else if (
       command === "systemctl" &&
       args[0] === "--user" &&
@@ -496,12 +501,47 @@ it.skipIf(process.platform === "win32").each([
     baseUnset: undefined,
     dropInLines: ["Environment=MALLOC_ARENA_MAX=8", "UnsetEnvironment=MALLOC_ARENA_MAX=8"],
     effectiveUnset: ["MALLOC_ARENA_MAX=8"],
+    managerEnvironment: undefined as string[] | undefined,
+    expectMissing: false,
+    expectRepairable: false,
+  },
+  {
+    name: "manager inherits MALLOC_ARENA_MAX=8 without unit unset",
+    baseUnset: undefined,
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: ["MALLOC_ARENA_MAX=8", "SYNTHETIC_MANAGER_SECRET=manager-secret-value-456"],
+    expectMissing: false,
+    expectRepairable: false,
+  },
+  {
+    name: "manager inherits MALLOC_ARENA_MAX=8 cleared by drop-in UnsetEnvironment=MALLOC_ARENA_MAX=8",
+    baseUnset: undefined,
+    dropInLines: ["UnsetEnvironment=MALLOC_ARENA_MAX=8"],
+    effectiveUnset: ["MALLOC_ARENA_MAX=8"],
+    managerEnvironment: ["MALLOC_ARENA_MAX=8", "SYNTHETIC_MANAGER_SECRET=manager-secret-value-456"],
+    expectMissing: true,
+    expectRepairable: true,
+  },
+  {
+    name: "manager inherits MALLOC_ARENA_MAX=8 suppressed by drop-in bare UnsetEnvironment=MALLOC_ARENA_MAX",
+    baseUnset: undefined,
+    dropInLines: ["UnsetEnvironment=MALLOC_ARENA_MAX"],
+    effectiveUnset: ["MALLOC_ARENA_MAX"],
+    managerEnvironment: ["MALLOC_ARENA_MAX=8"],
     expectMissing: false,
     expectRepairable: false,
   },
 ])(
   "evaluates effective systemd unset semantics for MALLOC_ARENA_MAX ($name)",
-  async ({ baseUnset, dropInLines, effectiveUnset, expectMissing, expectRepairable }) => {
+  async ({
+    baseUnset,
+    dropInLines,
+    effectiveUnset,
+    managerEnvironment,
+    expectMissing,
+    expectRepairable,
+  }) => {
     const home = await fs.realpath(tempDirs.make("systemd-malloc-unset-"));
     const stateDir = path.join(home, "state");
     const env = { HOME: home, OPENCLAW_STATE_DIR: stateDir };
@@ -510,7 +550,7 @@ it.skipIf(process.platform === "win32").each([
     const wrapperPath = path.join(home, "openclaw-wrapper");
     const servicePath = "/usr/local/bin:/usr/bin:/bin";
     await fs.mkdir(stateDir, { mode: 0o700 });
-    await fs.mkdir(path.dirname(dropInPath), { recursive: true, mode: 0o755 });
+    await fs.mkdir(path.dirname(unitPath), { recursive: true, mode: 0o755 });
     await fs.writeFile(wrapperPath, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     const programArguments = [wrapperPath, "gateway", "--port", "18789"];
     const baseUnit = buildSystemdUnit({
@@ -526,19 +566,23 @@ it.skipIf(process.platform === "win32").each([
           )
         : baseUnit,
     );
-    const dropInContent = `[Service]\n${dropInLines.join("\n")}\n`;
-    await fs.writeFile(dropInPath, dropInContent);
+    const dropInContent = dropInLines ? `[Service]\n${dropInLines.join("\n")}\n` : undefined;
+    if (dropInContent) {
+      await fs.mkdir(path.dirname(dropInPath), { recursive: true, mode: 0o755 });
+      await fs.writeFile(dropInPath, dropInContent);
+    }
     mockSystemdManagerSnapshot({
       programArguments,
       fragmentPath: unitPath,
-      dropInPaths: [dropInPath],
+      dropInPaths: dropInContent ? [dropInPath] : [],
       environment: [
         `PATH=${servicePath}`,
         `OPENCLAW_STATE_DIR=${stateDir}`,
-        ...(dropInLines.includes("Environment=MALLOC_ARENA_MAX=8") ? ["MALLOC_ARENA_MAX=8"] : []),
+        ...(dropInLines?.includes("Environment=MALLOC_ARENA_MAX=8") ? ["MALLOC_ARENA_MAX=8"] : []),
       ],
       environmentFiles: [],
       unsetEnvironment: [...effectiveUnset, "SYNTHETIC_TOKEN=secret-value-123"],
+      managerEnvironment,
     });
 
     const command = expectDefined(
@@ -547,7 +591,7 @@ it.skipIf(process.platform === "win32").each([
     );
     expect(command.environment?.MALLOC_ARENA_MAX).toBeUndefined();
     expect(JSON.stringify(command)).not.toMatch(
-      /SYNTHETIC_TOKEN|secret-value-123|unsetEnvironment/,
+      /SYNTHETIC_TOKEN|secret-value-123|SYNTHETIC_MANAGER_SECRET|manager-secret-value-456|unsetEnvironment/,
     );
     const audit = await auditGatewayServiceConfig({
       env,
@@ -557,6 +601,9 @@ it.skipIf(process.platform === "win32").each([
       platform: "linux",
     });
 
+    expect(JSON.stringify(audit)).not.toMatch(
+      /SYNTHETIC_TOKEN|secret-value-123|SYNTHETIC_MANAGER_SECRET|manager-secret-value-456/,
+    );
     expect(
       audit.issues.some((issue) => issue.code === SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing),
     ).toBe(expectMissing);
@@ -582,7 +629,9 @@ it.skipIf(process.platform === "win32").each([
       await stageSystemdService({ env, stdout: new PassThrough(), ...plan });
       const repairedUnit = await fs.readFile(unitPath, "utf8");
       expect(parseSystemdInlineEnvironment(repairedUnit).MALLOC_ARENA_MAX).toBe("2");
-      await expect(fs.readFile(dropInPath, "utf8")).resolves.toBe(dropInContent);
+      if (dropInContent) {
+        await expect(fs.readFile(dropInPath, "utf8")).resolves.toBe(dropInContent);
+      }
     }
   },
 );

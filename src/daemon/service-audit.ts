@@ -21,6 +21,7 @@ import { auditScheduledTaskDefinition } from "./service-audit-schtasks.js";
 import {
   auditSystemdUnit,
   isUnmanagedSystemdDefinition,
+  readInheritedSystemdMallocArenaMaxState,
   SYSTEMD_SERVICE_AUDIT_CODES,
 } from "./service-audit-systemd.js";
 import type {
@@ -553,7 +554,12 @@ export async function auditGatewayServiceConfig(params: {
       !definitionDriftError &&
       !params.command.stateIdentityUnverified &&
       !Object.hasOwn(environment, "MALLOC_ARENA_MAX") &&
-      !hasOperatorMallocArenaMaxReset(params.command, expectedMallocArenaMax)
+      !hasOperatorMallocArenaMaxReset(params.command, expectedMallocArenaMax) &&
+      (await readInheritedSystemdMallocArenaMaxState(
+        params.env,
+        params.command.mallocArenaMaxUnset,
+        params.timeoutMs,
+      )) === "absent"
     ) {
       issues.push({
         code: SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing,

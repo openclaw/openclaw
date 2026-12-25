@@ -367,9 +367,16 @@ describe("auditGatewayServiceConfig systemd", () => {
       ].join("\n"),
     );
   }
-  function manager(lines: string[]) {
-    execSystemctlUserMock.mockResolvedValueOnce(
-      nativeExit(["Delegate=yes", "DelegateSubgroup=gateway", ...lines].join("\n")),
+  function manager(lines: string[], managerEnv: string[] | null = []) {
+    const showOutput = nativeExit(
+      ["Delegate=yes", "DelegateSubgroup=gateway", ...lines].join("\n"),
+    );
+    execSystemctlUserMock.mockImplementation(async (_env, args) =>
+      args[0] === "show-environment"
+        ? managerEnv === null
+          ? { stdout: "", stderr: "systemd unavailable", code: 1, termination: "exit" }
+          : nativeExit(managerEnv.join("\n"))
+        : showOutput,
     );
   }
   async function drainingUnit() {
@@ -977,6 +984,76 @@ describe("auditGatewayServiceConfig systemd", () => {
       expect(result.definitionDrift ?? []).not.toContainEqual(
         expect.objectContaining({ key: "Environment.MALLOC_ARENA_MAX" }),
       );
+    },
+  );
+
+  it.each([
+    {
+      name: "inherited value without unit unset",
+      managerEnv: ["MALLOC_ARENA_MAX=8", "SYNTHETIC_MANAGER_SECRET=manager-secret-canary"],
+      command: {},
+      expectMissing: false,
+    },
+    {
+      name: "inherited empty value without unit unset",
+      managerEnv: ["MALLOC_ARENA_MAX="],
+      command: {},
+      expectMissing: false,
+    },
+    {
+      name: "ANSI-C quoted inherited value with non-matching UnsetEnvironment",
+      managerEnv: ["MALLOC_ARENA_MAX=$'8 '"],
+      command: { mallocArenaMaxUnset: ["4"] },
+      expectMissing: false,
+    },
+    {
+      name: "inherited value cleared by matching UnsetEnvironment",
+      managerEnv: ["MALLOC_ARENA_MAX=8"],
+      command: { mallocArenaMaxUnset: ["8"] },
+      expectMissing: true,
+    },
+    {
+      name: "inherited empty value cleared by matching UnsetEnvironment",
+      managerEnv: ["MALLOC_ARENA_MAX="],
+      command: { mallocArenaMaxUnset: [""] },
+      expectMissing: true,
+    },
+    {
+      name: "unavailable user manager environment fails closed",
+      managerEnv: null,
+      command: {},
+      expectMissing: false,
+    },
+  ])(
+    "evaluates systemd user manager inherited MALLOC_ARENA_MAX ($name)",
+    async ({ managerEnv, command, expectMissing }) => {
+      await drainingUnit();
+      manager(
+        [
+          "LoadState=loaded",
+          ...network.slice(0, 2),
+          "RestartUSec=5s",
+          "KillMode=mixed",
+          "TimeoutStopUSec=5min 30s",
+        ],
+        managerEnv,
+      );
+      const result = await audit(
+        {
+          ...command,
+          sourcePath: unitPath,
+          definitionPaths: [unitPath],
+        },
+        {
+          env: env(),
+          expectedDurableEnvironment: { MALLOC_ARENA_MAX: "2" },
+        },
+      );
+      expect(hasIssue(result, codes.gatewayMallocArenaMaxMissing)).toBe(expectMissing);
+      expect(
+        (result.definitionDrift ?? []).some((fact) => fact.key === "Environment.MALLOC_ARENA_MAX"),
+      ).toBe(expectMissing);
+      expect(JSON.stringify(result)).not.toMatch(/SYNTHETIC_MANAGER_SECRET|manager-secret-canary/);
     },
   );
 
