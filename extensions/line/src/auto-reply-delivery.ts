@@ -1,5 +1,9 @@
 import type { messagingApi } from "@line/bot-sdk";
-import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
+import {
+  createChannelPartialDeliveryError,
+  isChannelPartialDeliveryError,
+} from "openclaw/plugin-sdk/channel-inbound";
+import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import type { OutboundMediaLoadOptions } from "openclaw/plugin-sdk/outbound-media";
@@ -16,14 +20,9 @@ import {
   canCarryLineQuoteToken,
   reportLineQuoteCarrierMissing,
   resolveLineQuoteToken,
-  withoutLineQuoteTokens,
 } from "./quote-tokens.js";
 import { createLineQuickReply } from "./rich-messages.js";
-import {
-  explainLineRefusal,
-  isDefinitiveLineBadRequest,
-  lineReplyFailureAction,
-} from "./send-retry.js";
+import { explainLineRefusal, lineReplyFailureAction } from "./send-retry.js";
 import { pushMessagesLine, replyMessageLine } from "./send.js";
 import {
   buildTemplateMessageFromPayload,
@@ -178,10 +177,7 @@ export async function deliverLineAutoReply(params: {
         }
         if (action === "push") {
           params.onReplyError?.(error);
-          const retryBatch = isDefinitiveLineBadRequest(error)
-            ? (withoutLineQuoteTokens(replyBatch) ?? replyBatch)
-            : replyBatch;
-          pending = [...retryBatch, ...pending];
+          pending = [...replyBatch, ...pending];
         } else {
           deliveryError ??= toLineDeliveryError(error);
           pending = getLineRecoveryText(pending, quickReplyLabels);
@@ -189,15 +185,29 @@ export async function deliverLineAutoReply(params: {
       }
     }
     if (pending.length > 0) {
-      await deliverLinePushBatches({
+      const pushed = await deliverLinePushBatches({
         messages: pending,
         quickReplyLabels,
         push: (batch) => pushMessagesLine(to, batch, options),
       });
       visibleReplySent = true;
+      if (deliveryError !== undefined) {
+        const receipt =
+          pushed.receipt ?? createMessageReceiptFromOutboundResults({ results: [pushed] });
+        deliveryError = createChannelPartialDeliveryError(deliveryError, {
+          messageIds: receipt.platformMessageIds,
+          receipt,
+          visibleReplySent: true,
+        });
+      }
     }
   } catch (error) {
-    visibleReplySent ||= isChannelPartialDeliveryError(error);
+    if (isChannelPartialDeliveryError(error)) {
+      visibleReplySent = true;
+      if (deliveryError !== undefined) {
+        deliveryError = createChannelPartialDeliveryError(deliveryError, error.deliveryResult);
+      }
+    }
     deliveryError ??= toLineDeliveryError(error);
   }
 
