@@ -1,13 +1,10 @@
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import {
-  createOperationalRunInstanceRef,
-  prepareAgentRunAdmission,
-  type PreparedAgentRunAdmission,
-} from "../agents/admitted-run-context.js";
+import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
 import {
   buildCliMcpGrantContext,
   finalizeCliMcpGrant,
 } from "../agents/cli-runner/mcp-grant-context.js";
+import { buildThreadingToolContext } from "../auto-reply/reply/agent-runner-utils.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -24,13 +21,10 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import {
-  activateMcpLoopbackClientGrantCapture,
-  mintMcpLoopbackClientGrant,
-  revokeMcpLoopbackClientGrant,
-} from "./mcp-grant-store.js";
+import { mintMcpLoopbackClientGrant, revokeMcpLoopbackClientGrant } from "./mcp-grant-store.js";
 import { closeMcpLoopbackServer } from "./mcp-http.js";
 import {
+  captureGrant,
   readOkMcpPayload,
   sendLoopbackToolCall,
   startLoopbackServerForTest,
@@ -54,7 +48,6 @@ const identity = {
   sessionId: "cli-message-threading-session",
 };
 const sendText = vi.fn(async () => ({ channel: "zulip" as const, messageId: "sent" }));
-// A third-party stream adapter's public contract, without loading its transport.
 const plugin: ChannelPlugin = {
   ...createChannelTestPluginBase({
     id: "zulip",
@@ -68,6 +61,7 @@ const plugin: ChannelPlugin = {
     },
   },
   threading: {
+    threadAddressing: "address",
     buildToolContext: ({ context, hasRepliedRef }) => ({
       currentChannelId: context.To,
       currentMessagingTarget: `stream:team:${context.MessageThreadId}`,
@@ -94,10 +88,8 @@ const plugin: ChannelPlugin = {
   },
 };
 let state: OpenClawTestState;
-let admission: PreparedAgentRunAdmission;
-let capability: string;
-let grantToken: string;
-let registry: ReturnType<typeof captureActivePluginRegistrySnapshot>;
+let registry: ReturnType<typeof captureActivePluginRegistrySnapshot> | undefined;
+let runtimeOwnerToken: string;
 const captureKey = "cli-message-threading-capture";
 
 beforeAll(async () => {
@@ -114,110 +106,134 @@ beforeAll(async () => {
   registry = captureActivePluginRegistrySnapshot();
   setActivePluginRegistry(createTestRegistry([{ pluginId: "zulip", plugin, source: "test" }]));
   const { runtime } = await startLoopbackServerForTest();
-  const toolContext = {
-    ...plugin.threading!.buildToolContext!({
-      cfg: runtimeConfig.value,
-      context: {
-        To: `stream:18:${topic}`,
-        MessageThreadId: topic,
-        ThreadLabel: `#team > ${topic}`,
-      },
-      hasRepliedRef: { value: false },
-    }),
-    currentChannelProvider: "zulip",
-  };
-  capability = mintMessageActionTurnCapability({ ...identity, toolContext });
-  admission = prepareAgentRunAdmission({
-    cfg: runtimeConfig.value,
-    operationalRunInstance: createOperationalRunInstanceRef(identity.runId),
-    facts: {
-      runId: identity.runId,
-      agentId: identity.agentId,
-      ingress: { kind: "system", boundary: "cli-message-threading-test", state: "present" },
-    },
-  });
-  const admittedRunContext = await admission.admit("gateway");
-  const context = buildCliMcpGrantContext({
-    run: {
-      ...identity,
-      sessionFile: state.path("session.jsonl"),
-      workspaceDir: state.workspaceDir,
-      provider: "claude-cli",
-      prompt: "Send an update",
-      timeoutMs: 1000,
-      messageProvider: "zulip",
-      currentChannelId: toolContext.currentChannelId,
-      currentThreadTs: topic,
-    },
-    config: runtimeConfig.value,
-    requireExplicitMessageTarget: false,
-    agentId: "main",
-    modelProvider: "claude-cli",
-    modelId: "test",
-  });
-  const prepared = finalizeCliMcpGrant(context, ["message"], false, {
-    admittedRunContext,
-    messageActionTurnCapability: capability,
-  });
-  if (!prepared) {
-    throw new Error("Expected CLI grant");
-  }
-  const grant = mintMcpLoopbackClientGrant({ ...prepared, runtimeOwnerToken: runtime.ownerToken });
-  grantToken = grant.token;
-  activateMcpLoopbackClientGrantCapture({
-    token: grantToken,
-    runtimeOwnerToken: runtime.ownerToken,
-    captureKey,
-  });
-});
-beforeEach(() => {
-  setActivePluginRegistry(createTestRegistry([{ pluginId: "zulip", plugin, source: "test" }]));
-});
-afterAll(async () => {
-  revokeMcpLoopbackClientGrant(grantToken);
-  revokeMessageActionTurnCapability(capability);
-  admission?.close();
-  await closeMcpLoopbackServer();
-  clearRuntimeConfigSnapshot();
-  restoreActivePluginRegistrySnapshot(registry);
-  await state?.cleanup();
+  runtimeOwnerToken = runtime.ownerToken;
 });
 
-it.each([
-  ["named alias", { target: "stream:team" }, topic],
-  ["numeric stream", { target: "stream:18" }, topic],
-  ["different named stream", { target: "stream:other" }, undefined],
-  ["different numeric stream", { target: "stream:19" }, undefined],
-  ["explicit thread", { target: "stream:team", threadId: "Chosen topic" }, "Chosen topic"],
-  ["explicit top level", { target: "stream:team", topLevel: true }, undefined],
-  ["explicit null thread", { target: "stream:team", threadId: null }, undefined],
-])("preserves %s across CLI MCP delivery", async (_name, args, expectedThread) => {
+beforeEach(() => {
   sendText.mockClear();
-  const payload = await readOkMcpPayload(
-    await sendLoopbackToolCall({
-      token: grantToken,
-      name: "message",
-      args: { action: "send", channel: "zulip", message: "Update", ...args },
-      headers: { "x-openclaw-cli-capture-key": captureKey },
-    }),
+  setActivePluginRegistry(createTestRegistry([{ pluginId: "zulip", plugin, source: "test" }]));
+});
+
+afterAll(async () => {
+  try {
+    await closeMcpLoopbackServer();
+  } finally {
+    try {
+      clearRuntimeConfigSnapshot();
+      if (registry) {
+        restoreActivePluginRegistrySnapshot(registry);
+      }
+    } finally {
+      await state?.cleanup();
+    }
+  }
+});
+
+async function sendMessage(args: Record<string, unknown>, options?: { revokeTurn: boolean }) {
+  const toolContext = buildThreadingToolContext({
+    config: runtimeConfig.value,
+    sessionCtx: {
+      Provider: "zulip",
+      To: `stream:18:${topic}`,
+      MessageThreadId: topic,
+      ThreadLabel: `#team > ${topic}`,
+    },
+    hasRepliedRef: { value: false },
+  });
+  const admission = prepareSystemAgentRunAdmission(
+    runtimeConfig.value,
+    identity.runId,
+    identity.agentId,
+    "cli-message-threading-test",
   );
-  expect(payload.result?.isError, JSON.stringify(payload)).not.toBe(true);
-  expect(sendText).toHaveBeenCalledOnce();
-  expect(sendText).toHaveBeenCalledWith(
+  let capability: string | undefined;
+  let token: string | undefined;
+  try {
+    capability = mintMessageActionTurnCapability({ ...identity, toolContext });
+    const admittedRunContext = await admission.admit("gateway");
+    const context = buildCliMcpGrantContext({
+      run: {
+        ...identity,
+        sessionFile: state.path("session.jsonl"),
+        workspaceDir: state.workspaceDir,
+        provider: "claude-cli",
+        prompt: "Send an update",
+        timeoutMs: 1000,
+        messageProvider: "zulip",
+        currentChannelId: toolContext.currentChannelId,
+        currentMessagingTarget: toolContext.currentMessagingTarget,
+        currentThreadTs: toolContext.currentThreadTs,
+      },
+      config: runtimeConfig.value,
+      requireExplicitMessageTarget: false,
+      agentId: "main",
+      modelProvider: "claude-cli",
+      modelId: "test",
+    });
+    const prepared = finalizeCliMcpGrant(context, ["message"], false, {
+      admittedRunContext,
+      messageActionTurnCapability: capability,
+    });
+    if (!prepared) {
+      throw new Error("Expected CLI grant");
+    }
+
+    token = mintMcpLoopbackClientGrant({ ...prepared, runtimeOwnerToken }).token;
+    captureGrant(token, captureKey, runtimeOwnerToken);
+    if (options?.revokeTurn) {
+      expect(revokeMessageActionTurnCapability(capability)).toBe(true);
+    }
+    return await readOkMcpPayload(
+      await sendLoopbackToolCall({
+        token,
+        name: "message",
+        args: { action: "send", message: "Update", ...args },
+        headers: { "x-openclaw-cli-capture-key": captureKey },
+      }),
+    );
+  } finally {
+    if (token) {
+      revokeMcpLoopbackClientGrant(token);
+    }
+    revokeMessageActionTurnCapability(capability);
+    admission.close();
+  }
+}
+
+it.each([
+  ["named alias", { target: "stream:team", channel: "zulip" }, topic],
+  ["numeric stream", { target: "stream:18", channel: "zulip" }, topic],
+  ["named alias without channel", { target: "stream:team" }, topic],
+  ["numeric stream without channel", { target: "stream:18" }, topic],
+  ["different named stream", { target: "stream:other", channel: "zulip" }, undefined],
+  ["different numeric stream", { target: "stream:19", channel: "zulip" }, undefined],
+  [
+    "explicit thread",
+    { target: "stream:team", channel: "zulip", threadId: "Chosen topic" },
+    "Chosen topic",
+  ],
+  ["explicit top level", { target: "stream:team", channel: "zulip", topLevel: true }, undefined],
+  ["explicit null thread", { target: "stream:team", channel: "zulip", threadId: null }, undefined],
+])("preserves %s across CLI MCP delivery", async (_name, args, expectedThread) => {
+  const payload = await sendMessage(args);
+  expect(payload.result?.isError, JSON.stringify(payload)).toBe(false);
+  expect(sendText).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ to: args.target, threadId: expectedThread }),
   );
 });
 
+it("uses the named topic once when the CLI omits the destination", async () => {
+  const payload = await sendMessage({});
+  expect(payload.result?.isError, JSON.stringify(payload)).toBe(false);
+  expect(sendText).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ to: `stream:team:${topic}`, threadId: undefined }),
+  );
+});
+
 it("rejects a revoked capability instead of using the projected fallback", async () => {
-  revokeMessageActionTurnCapability(capability);
-  sendText.mockClear();
-  const payload = await readOkMcpPayload(
-    await sendLoopbackToolCall({
-      token: grantToken,
-      name: "message",
-      args: { action: "send", channel: "zulip", target: "stream:18", message: "Do not send" },
-      headers: { "x-openclaw-cli-capture-key": captureKey },
-    }),
+  const payload = await sendMessage(
+    { channel: "zulip", target: "stream:18" },
+    { revokeTurn: true },
   );
   expect(payload.result?.isError).toBe(true);
   expect(payload.result?.content?.[0]?.text).toContain(
