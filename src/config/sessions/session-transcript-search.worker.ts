@@ -726,67 +726,75 @@ export function readSearchExchanges(
   const kysely = getNodeSqliteKysely<DB>(db);
   const { fullText, textIndex } = transcriptIndex(db);
   const rowId = fullText.identity(textIndex);
-  const exchanges = new Map<string, number[][]>();
-  for (let offset = 0; offset < sessions.length; offset += SESSION_SEARCH_COLD_FILTER_BATCH_SIZE) {
-    const batch = sessions.slice(offset, offset + SESSION_SEARCH_COLD_FILTER_BATCH_SIZE);
-    const query = kysely
+  const states = executeSqliteQuerySync(
+    db,
+    kysely
       .selectFrom("session_windows as w")
       .innerJoin("session_transcript_index_state as s", "s.session_id", "w.session_id")
-      .innerJoin("session_transcript_fts_rows as f", "f.session_id", "w.session_id")
-      .crossJoin("session_transcript_fts")
-      .where("f.id", "=", fullText.identity(textIndex))
-      .where("session_transcript_fts.role", "in", ["user", "assistant"])
       .leftJoin("session_transcript_cold_archives as c", "c.session_id", "w.session_id")
       .where("c.session_id", "is", null)
-      .where("s.needs_rebuild", "=", 0)
       .where((eb) =>
         eb(
           eb.refTuple("w.session_id", "w.session_key"),
           "in",
-          batch.map(({ sessionId, sessionKey }) => eb.tuple(sessionId, sessionKey)),
+          sessions.map(({ sessionId, sessionKey }) => eb.tuple(sessionId, sessionKey)),
         ),
       )
-      .select(["w.session_id", "session_transcript_fts.role", "f.id"])
-      .where("session_transcript_fts.text", "!=", "")
-      .orderBy("f.id");
-    const rows = isPostgresSqlConnection(db)
-      ? executeSqliteQuerySync(db, query).rows
-      : iterateSqliteQuerySync(db, query);
-    const pending = new Set<string>();
-    for (const { session_id, role, id } of rows) {
-      const parts = exchanges.get(session_id) ?? [];
-
-      if (role === "assistant" && pending.delete(session_id)) {
+      .select(["w.session_id", "w.session_key", "s.active_message_count", "s.needs_rebuild"]),
+  ).rows;
+  const samples = sessions.map(({ sessionId, sessionKey }) => {
+    const state = states.find((s) => s.session_id === sessionId && s.session_key === sessionKey);
+    if (state?.needs_rebuild) {
+      return null;
+    }
+    const count = state?.active_message_count;
+    if (!count) {
+      return undefined;
+    }
+    const positions = new Set<number>();
+    const width = 16;
+    for (const start of [0, Math.floor((count - width) / 2), count - width]) {
+      for (let i = Math.max(0, start); i < Math.min(count, start + width); i++) {
+        positions.add(i);
+      }
+    }
+    const rows = executeSqliteQuerySync(
+      db,
+      kysely
+        .selectFrom("session_transcript_active_events as a")
+        .crossJoin("transcript_event_identities as e")
+        .crossJoin("session_transcript_fts_rows as f")
+        .crossJoin("session_transcript_fts")
+        .where("a.session_id", "=", sessionId)
+        .where("a.message_position", "in", [...positions])
+        .whereRef("e.session_id", "=", "a.session_id")
+        .whereRef("e.seq", "=", "a.event_seq")
+        .whereRef("f.session_id", "=", "a.session_id")
+        .whereRef("f.message_id", "=", "e.event_id")
+        .where("f.id", "=", rowId)
+        .where("session_transcript_fts.role", "in", ["user", "assistant"])
+        .select(["session_transcript_fts.role", "f.id", "a.message_position"])
+        .orderBy("a.message_position"),
+    ).rows;
+    const parts: number[][] = [];
+    let userPosition: number | null = null;
+    for (const { role, id, message_position } of rows) {
+      if (
+        role === "assistant" &&
+        userPosition !== null &&
+        message_position !== null &&
+        message_position - userPosition < width
+      ) {
         parts.at(-1)!.push(id);
       } else {
         parts.push([id]);
-        if (role === "user") {
-          pending.add(session_id);
-        }
       }
-      exchanges.set(session_id, parts);
+      userPosition = role === "user" ? message_position : null;
     }
-  }
-  const missing = sessions.filter(({ sessionId }) => !exchanges.has(sessionId));
-  const rebuilding = new Set(
-    missing.length
-      ? executeSqliteQuerySync(
-          db,
-          kysely
-            .selectFrom("session_transcript_index_state")
-            .select("session_id")
-            .where(
-              "session_id",
-              "in",
-              missing.map(({ sessionId }) => sessionId),
-            )
-            .where("needs_rebuild", "!=", 0),
-        ).rows.map((row) => row.session_id)
-      : [],
-  );
-  const samples = sessions.map(({ sessionId }) => {
-    const parts = exchanges.get(sessionId);
-    return !parts || parts.length <= 3
+    if (!parts.length) {
+      return undefined;
+    }
+    return parts.length <= 3
       ? parts
       : [parts[0]!, parts[Math.floor(parts.length / 2)]!, parts.at(-1)!];
   });
@@ -801,9 +809,7 @@ export function readSearchExchanges(
           .select([rowId.as("id"), "text"]),
       ).rows;
   const texts = new Map(selected.map(({ id, text }) => [id, text?.slice(0, 1024)]));
-  return samples.map((parts, i) =>
-    rebuilding.has(sessions[i]!.sessionId)
-      ? null
-      : parts?.map((pair) => pair.map((id) => texts.get(id)).join("\n")),
+  return samples.map(
+    (parts) => parts && parts.map((pair) => pair.map((id) => texts.get(id)).join("\n")),
   );
 }
