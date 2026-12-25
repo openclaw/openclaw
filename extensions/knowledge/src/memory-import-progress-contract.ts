@@ -56,7 +56,7 @@ const file = Type.Object(
   { path: MemoryImportPath, sha256: Type.Optional(hash) },
   { additionalProperties: false },
 );
-export const MemoryImportProgressInput = Type.Union([
+const noteImportOperations = [
   Type.Object(
     {
       operation: Type.Literal("check"),
@@ -85,11 +85,17 @@ export const MemoryImportProgressInput = Type.Union([
     },
     { additionalProperties: false },
   ),
+] as const;
+export const MemoryImportProgressInput = Type.Union([
+  ...noteImportOperations,
   Type.Object({ operation: Type.Literal("import_history") }, { additionalProperties: false }),
 ]);
 export const SavedMemoryImportInput = Type.Union([
-  ...MemoryImportProgressInput.anyOf,
-  Type.Object({ operation: Type.Literal("import_lancedb") }, { additionalProperties: false }),
+  ...noteImportOperations,
+  Type.Object(
+    { operation: Type.Enum(["import_history", "import_lancedb"] as const, { type: "string" }) },
+    { additionalProperties: false },
+  ),
 ]);
 
 const lanceDbRecovery = Type.Union([
