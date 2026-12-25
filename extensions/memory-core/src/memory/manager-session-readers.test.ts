@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
@@ -70,6 +71,36 @@ it("indexes chats on the first request when notes were indexed without them", as
     { source: "sessions" },
   ]);
   expect(searchable.status().custom).toMatchObject({ indexIdentity: { status: "valid" } });
+});
+
+it("starts chat indexing for a requested search outside the request's context", async () => {
+  await seedChat("earlier-chat", "The recall canary is NEBULA-47.");
+  const notesOnly = await fixture.getFreshManager(recallConfig(false));
+  await notesOnly.sync({ reason: "test", force: true });
+  const request = new AsyncLocalStorage<string>();
+  const seen: Record<string, string | undefined> = {};
+  const sessionOps = notesOnly as unknown as Record<
+    "ensureSessionListener" | "ensureSessionStartupCatchup",
+    () => unknown
+  >;
+  for (const name of ["ensureSessionListener", "ensureSessionStartupCatchup"] as const) {
+    const original = sessionOps[name].bind(notesOnly);
+    vi.spyOn(sessionOps, name).mockImplementation(() => {
+      seen[name] ??= request.getStore() ?? "detached";
+      return original();
+    });
+  }
+
+  await request.run("operator read", () =>
+    notesOnly.search("NEBULA-47", { minScore: 0, sources: ["sessions"] }),
+  );
+
+  await vi.waitFor(() =>
+    expect(seen).toEqual({
+      ensureSessionListener: "detached",
+      ensureSessionStartupCatchup: "detached",
+    }),
+  );
 });
 
 it("removes only deleted chats from an index nothing reads", async () => {
