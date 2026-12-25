@@ -109,11 +109,10 @@ Path rules:
 
 ## Rooms (groups)
 
-`channels.nextcloud-talk.groupPolicy` defaults to `"allowlist"` (mention-gated). Allow each room by room token (`"*"` sets a wildcard default) and its senders by [user ID](#access-control-dms), and set a [mention pattern](/channels/groups#mention-gating-default):
+`channels.nextcloud-talk.groupPolicy` defaults to `"allowlist"` (mention-gated). Allow each room by room token (`"*"` sets a wildcard default) and its senders by [user ID](#access-control-dms). Once `rooms` has entries, rooms that match none are dropped:
 
 ```json5
 {
-  messages: { groupChat: { mentionPatterns: ["@openclaw"] } },
   channels: {
     "nextcloud-talk": {
       rooms: {
@@ -124,7 +123,7 @@ Path rules:
 }
 ```
 
-- Use a mention pattern that matches the text people type to address your bot. `mentionPatterns` is global and can affect group chats on other channels, so keep patterns you already use. Restart the Gateway after changing only this setting.
+- For typed mentions such as `@openclaw`, set `messages.groupChat.mentionPatterns: ["@openclaw"]` ([mention gating](/channels/groups#mention-gating-default)). This setting is global and replaces the patterns derived from each agent's name and emoji, so keep your existing entries and add regular expressions that preserve the name and emoji matches you rely on. Restart the Gateway after changing only this setting.
 - Per-room keys: `requireMention` (default true), `enabled` (false disables the room), `allowFrom` (sender allowlist), `tools` (allow/deny overrides), `skills` (limit loaded skills), `systemPrompt`.
 - A room with its own non-empty `allowFrom` admits only those senders, even under `groupPolicy: "open"`. Otherwise `"open"` admits every sender.
 - Under `"allowlist"`, a non-empty `groupAllowFrom` (or `allowFrom` when it is unset or empty) applies to every room; senders must also match a room's non-empty `allowFrom`.
