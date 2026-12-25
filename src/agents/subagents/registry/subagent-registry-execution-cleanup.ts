@@ -231,26 +231,64 @@ export function captureSubagentRetainedWork() {
     group.push(entry);
     children.set(key, group);
   }
-  const hasRetainedWork = (entry: SubagentRunRecord, visited = new Set<string>()): boolean => {
-    if (visited.has(entry.runId)) {
-      return false;
+  const hasDirectWork = (entry: SubagentRunRecord) =>
+    entry.execution.status !== "terminal" ||
+    !entry.execution.endedAt ||
+    entry.pauseReason === "sessions_yield" ||
+    Boolean(entry.requesterSettleWake) ||
+    captureSubagentEmbeddedExecution(entry) !== undefined ||
+    hasRetainedControllerExecution(entry) ||
+    captureExecRequestCancellation({
+      runId: entry.runId,
+      sessionKey: entry.childSessionKey,
+      sessionId: entry.childSessionIdentity?.sessionId,
+      agentId: entry.childAgentId,
+    }).owners.length > 0;
+  const descendantWork = new Map<string, boolean>();
+  const scanDescendants = (root: string) => {
+    const parents = new Map<string, string[]>([[root, []]]);
+    const live = new Set<string>();
+    // Preserve registration order and stop at the first live descendant.
+    const open = (key: string) => ({
+      key,
+      rows: (children.get(key) ?? []).values(),
+    });
+    const stack = [open(root)];
+    while (stack.length) {
+      const { key, rows } = stack.at(-1)!;
+      const row = rows.next();
+      if (row.done) {
+        stack.pop();
+        continue;
+      }
+      const child = row.value;
+      const next = child.childSessionKey;
+      if (hasDirectWork(child) || descendantWork.get(next)) {
+        live.add(key);
+        break;
+      }
+      if (descendantWork.has(next)) {
+        continue;
+      }
+      const incoming = parents.get(next);
+      if (incoming) {
+        incoming.push(key);
+      } else {
+        parents.set(next, [key]);
+        stack.push(open(next));
+      }
     }
-    visited.add(entry.runId);
-    return (
-      entry.execution.status !== "terminal" ||
-      !entry.execution.endedAt ||
-      entry.pauseReason === "sessions_yield" ||
-      Boolean(entry.requesterSettleWake) ||
-      captureSubagentEmbeddedExecution(entry) !== undefined ||
-      hasRetainedControllerExecution(entry) ||
-      captureExecRequestCancellation({
-        runId: entry.runId,
-        sessionKey: entry.childSessionKey,
-        sessionId: entry.childSessionIdentity?.sessionId,
-        agentId: entry.childAgentId,
-      }).owners.length > 0 ||
-      (children.get(entry.childSessionKey) ?? []).some((child) => hasRetainedWork(child, visited))
-    );
+    for (const key of live) {
+      for (const parent of parents.get(key)!) {
+        live.add(parent);
+      }
+    }
+    for (const key of parents.keys()) {
+      descendantWork.set(key, live.has(key));
+    }
+    return live.has(root);
   };
-  return (entry: SubagentRunRecord) => hasRetainedWork(entry);
+  return (entry: SubagentRunRecord) =>
+    hasDirectWork(entry) ||
+    (descendantWork.get(entry.childSessionKey) ?? scanDescendants(entry.childSessionKey));
 }

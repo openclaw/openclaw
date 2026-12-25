@@ -10,6 +10,7 @@ import * as generations from "../../../config/sessions/session-delivery-generati
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import { runSessionMutation } from "../../../sessions/session-controller.lifecycle.js";
 import { createEmbeddedRunHandle } from "../../embedded-agent-runner/runs.test-support.js";
+import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { releaseSwarmRun } from "../swarm/swarm-scheduler.js";
 import * as killScope from "./subagent-control-kill-scope.js";
 import {
@@ -27,6 +28,7 @@ import {
 import { killAllControlledSubagentRuns } from "./subagent-control.js";
 import type { KillScope } from "./subagent-control.types.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
+import { captureSubagentRetainedWork } from "./subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import * as registryState from "./subagent-registry-state.js";
@@ -482,3 +484,40 @@ it.each([
     }
   },
 );
+
+function addHistoryRun(id: string, parent: string, status: "terminal" | "queued" = "terminal") {
+  const run = createSubagentRunRecord({
+    runId: id,
+    childSessionKey: "agent:main:subagent:" + id,
+    controllerSessionKey: "agent:main:subagent:" + parent,
+    execution: status === "queued" ? { status } : { status, endedAt: 2 },
+    createdAt: 1,
+  });
+  subagentRuns.set(id, run);
+  return run;
+}
+
+it("propagates a live exit back through a cycle but not into an inert sibling", () => {
+  const a = addHistoryRun("a", "b");
+  const b = addHistoryRun("b", "a");
+  const inert = addHistoryRun("inert", "a");
+  const exit = addHistoryRun("exit", "b");
+  expect(captureSubagentRetainedWork()(a)).toBe(false);
+  const queued = { ...exit, execution: { status: "queued" as const } };
+  subagentRuns.set(exit.runId, queued);
+  for (const roots of [
+    [a, b],
+    [b, a],
+  ]) {
+    const retained = captureSubagentRetainedWork();
+    expect([...roots, inert, exit, queued].map(retained)).toEqual([true, true, false, false, true]);
+  }
+  subagentRuns.set(exit.runId, exit);
+  expect([a, b].map(captureSubagentRetainedWork())).toEqual([false, false]);
+});
+
+it("walks overlapping terminal histories without recursing on the call stack", () => {
+  const roots = Array.from({ length: 12000 }, (_, i) => addHistoryRun(String(i), String(i - 1)));
+  const retained = captureSubagentRetainedWork();
+  expect(roots.some(retained)).toBe(false);
+});
