@@ -756,6 +756,22 @@ describe("runDaemonInstall", () => {
     });
   });
 
+  it("leaves an nvm service with its own CA installed", async () => {
+    resolveNodeStartupTlsEnvironmentMock.mockReturnValue({
+      NODE_EXTRA_CA_CERTS: "/etc/ssl/certs/ca-certificates.crt",
+      NODE_USE_SYSTEM_CA: undefined,
+    });
+    loadedService({
+      programArguments: ["/home/test/.nvm/versions/node/v22.19.0/bin/node", "dist/entry.js"],
+      environment: { NODE_EXTRA_CA_CERTS: "/opt/private-ca.pem" },
+    });
+
+    await runDaemonInstall({ json: true });
+
+    expect(installDaemonServiceAndEmitMock).not.toHaveBeenCalled();
+    expect(actionState.emitted.at(-1)).toMatchObject({ result: "already-installed" });
+  });
+
   describe("legacy macOS CA bundle drift check", () => {
     const staleBundleWarning =
       "Gateway service trusts the outdated macOS CA bundle; refreshing the install.";
