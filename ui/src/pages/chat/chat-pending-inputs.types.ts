@@ -8,7 +8,7 @@ export type ChatPendingInputAction =
 export type PendingInputRequest = {
   before?: number;
   kind: "navigation" | "refresh" | "discovery";
-  refreshAfterDiscovery?: boolean;
+  refreshAfterRequest?: boolean;
   accepted?: Pick<ChatPendingInputView, "page" | "queuedInputs">;
   client: GatewayBrowserClient;
   connectionEpoch: number;

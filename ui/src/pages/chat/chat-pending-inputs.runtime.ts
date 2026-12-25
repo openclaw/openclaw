@@ -68,7 +68,7 @@ export async function executePendingInputAction(
   if (action.kind === "steer") {
     await client.request("chat.steerNow", { ...scope, sessionId, runId: action.runId });
     if (current()) {
-      await requestPendingInputPage(state, view.before, "refresh");
+      await requestPendingInputPage(state, view.before, "after-steer");
     }
     return;
   }

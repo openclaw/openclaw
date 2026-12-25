@@ -101,7 +101,7 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
       setChatError(host, t("chat.pendingInputs.steerUnconfirmed"));
       return;
     }
-    await requestPendingInputPage(host, view.before, "refresh");
+    await requestPendingInputPage(host, view.before, result ? "after-steer" : "refresh");
     return;
   }
   const source = locateVisibleQueuedMessage(host, id);

@@ -275,26 +275,28 @@ export function applyChatPendingInputs(
 export async function requestPendingInputPage(
   state: ChatState,
   before: number | undefined,
-  kind: PendingInputRequest["kind"],
+  kind: PendingInputRequest["kind"] | "after-steer",
 ): Promise<void> {
   const view = getChatPendingInputs(state);
   const client = state.client;
   if (!view || !client || !state.connected) {
     return;
   }
+  const active = view.request;
+  const replacesBackground = kind === "navigation" || kind === "after-steer";
   if (
-    view.request &&
-    ownsPendingInputRequest(state, view, view.request) &&
-    (kind !== "navigation" || view.request.kind === "navigation")
+    active &&
+    ownsPendingInputRequest(state, view, active) &&
+    (active.kind === "navigation" || !replacesBackground)
   ) {
-    if (kind === "refresh" && view.request.kind === "discovery") {
-      view.request.refreshAfterDiscovery = true;
+    if (kind === "after-steer" || (kind === "refresh" && active.kind === "discovery")) {
+      active.refreshAfterRequest = true;
     }
     return;
   }
   const request: PendingInputRequest = {
     before,
-    kind,
+    kind: kind === "after-steer" ? "refresh" : kind,
     client,
     connectionEpoch: state.connectionEpoch,
   };
@@ -313,7 +315,7 @@ export async function requestPendingInputPage(
     }
   } finally {
     if (view.request === request) {
-      const refresh = request.refreshAfterDiscovery && current();
+      const refresh = request.refreshAfterRequest && current();
       view.request = undefined;
       if (refresh) {
         void requestPendingInputPage(state, view.before, "refresh");
