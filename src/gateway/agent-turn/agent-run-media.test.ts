@@ -483,6 +483,42 @@ it.each([true, false])(
     }),
 );
 
+it("does not disclose pre-hook caption when before_message_write clears text on a structured attachment", () =>
+  withImage(async (state, { imagePath }) => {
+    const preHookCaption = "Sensitive pre-hook caption.";
+    const hookSpy = vi.spyOn(hookRunnerGlobal, "getGlobalHookRunner").mockReturnValue(
+      createHookRunnerWithRegistry([
+        {
+          hookName: "before_message_write",
+          handler: (event: unknown) => {
+            const message = asOptionalRecord(asOptionalRecord(event)?.message);
+            return message?.role === "assistant"
+              ? { message: { ...message, content: [] } }
+              : undefined;
+          },
+        },
+      ]).runner,
+    );
+    try {
+      const turn = await runMediaTurn(state, assistantText(preHookCaption), {
+        payloads: [
+          {
+            text: preHookCaption,
+            mediaUrls: [imagePath],
+            attachments: [{ path: imagePath, mimeType: "image/png" }],
+          },
+        ],
+      });
+      expectSuccess(turn);
+      expect(turn.message?.content).toEqual([]);
+      expectDisplay(turn.messageAtFinal, managedImage());
+      expect(JSON.stringify(turn.messageAtFinal)).not.toContain(preHookCaption);
+      await storedImage(turn.sessionKey);
+    } finally {
+      hookSpy.mockRestore();
+    }
+  }));
+
 it.each<MediaFinal & { name: string; payload?: Partial<ReplyPayload> }>([
   { name: "sensitive media", payload: { sensitiveMedia: true } },
   { name: "reasoning media", payload: { isReasoning: true } },

@@ -41,7 +41,10 @@ import {
   emitSessionTranscriptUpdate,
 } from "../../sessions/transcript-events.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { projectChatDisplayMessage } from "../chat-display-projection.js";
+import {
+  projectChatDisplayMessage,
+  projectChatDisplayMessages,
+} from "../chat-display-projection.js";
 import { buildAssistantReplyContentFromInputs } from "./chat-assistant-content.js";
 import {
   buildTranscriptReplyTextFromInputs,
@@ -1045,3 +1048,161 @@ it.each([
     });
   },
 );
+
+it("preserves signed final media caption beside commentary and responsePrefix through history projection", async () => {
+  await withOpenClawTestState({ label: "reply-phased-media-history" }, async (state) => {
+    await state.writeConfig({ messages: { responsePrefix: "[Agent]" } });
+    const { dispatch, scope, userTurnRecorder, append } = await createReplyTranscriptFixture(
+      "agent:main:phased-media-history",
+      true,
+    );
+    const filename = state.statePath("media", "phased-media.md");
+    await mkdir(path.dirname(filename), { recursive: true });
+    await writeFile(filename, "# Phased media checklist\n");
+    const idempotencyKey = "cli-assistant:phased-media-history";
+    await dispatch.runAgentMediaTranscript(admission, async () => {
+      dispatch.captureAgentTranscriptStart();
+      const capturePrompt = userTurnRecorder.captureModelPromptProjection;
+      assert(capturePrompt, "Expected the real user-turn prompt projection owner");
+      await capturePrompt("Inspect the phased fixture.", () => {});
+      const dispatcher = createReplyDispatcher(dispatch.dispatcherOptions);
+      await append("cli-phased-answer", {
+        ...answerMessage([
+          {
+            ...textBlock("Checking files..."),
+            textSignature: JSON.stringify({ v: 1, id: "c1", phase: "commentary" }),
+          },
+          {
+            ...textBlock(`Caption.\n\nMEDIA:${filename}\n\nFOOTER LINE`),
+            textSignature: JSON.stringify({ v: 1, id: "f1", phase: "final_answer" }),
+          },
+        ]),
+        api: "cli",
+        provider: "claude-cli",
+        idempotencyKey,
+      });
+      dispatcher.sendFinalReply(
+        setReplyPayloadMetadata(
+          {
+            text: "Caption.",
+            mediaUrl: filename,
+            mediaUrls: [filename],
+            trustedLocalMedia: true,
+          },
+          {
+            assistantTranscriptOwned: true,
+            assistantTranscriptIdempotencyKey: idempotencyKey,
+          },
+        ),
+      );
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+    });
+    const assistants = loadTranscriptEventsSync(scope)
+      .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
+      .filter((message): message is Record<string, unknown> => message?.role === "assistant");
+    expect(assistants).toHaveLength(1);
+    const history = projectChatDisplayMessages(assistants);
+    expect(history).toHaveLength(1);
+    const displayContent = Array.isArray(history[0]?.content)
+      ? history[0].content.map(asOptionalRecord)
+      : [];
+    expect(displayContent.map((block) => block?.type)).toEqual(["text", "attachment", "text"]);
+    expect(displayContent[0]?.text).toBe("[Agent] Caption.\n");
+    expect(displayContent[2]?.text).toBe("FOOTER LINE");
+    expect(JSON.stringify(history)).not.toContain("Checking files...");
+    expect(JSON.stringify(history)).not.toContain("MEDIA:");
+  });
+});
+
+it("does not disclose pre-hook caption when before_message_write clears all text beside a separate attachment", async () => {
+  await withReplyTranscript(async ({ dispatch, scope, runId, userTurnRecorder }, state) => {
+    const filename = state.statePath("media", "hook-cleared-separate.md");
+    await mkdir(path.dirname(filename), { recursive: true });
+    await writeFile(filename, "# Hook cleared attachment\n");
+    const preHookCaption = "Sensitive pre-hook caption.";
+    const hookSpy = vi.spyOn(hookRunnerGlobal, "getGlobalHookRunner").mockReturnValue(
+      createHookRunnerWithRegistry([
+        {
+          hookName: "before_message_write",
+          handler: (event: unknown) => {
+            const message = asOptionalRecord(asOptionalRecord(event)?.message);
+            return message?.role === "assistant"
+              ? { message: { ...message, content: [] } }
+              : undefined;
+          },
+        },
+      ]).runner,
+    );
+    try {
+      await dispatch.runAgentMediaTranscript(admission, async () => {
+        dispatch.captureAgentTranscriptStart();
+        const capturePrompt = userTurnRecorder.captureModelPromptProjection;
+        assert(capturePrompt, "Expected the real user-turn prompt projection owner");
+        await capturePrompt("Inspect the cleared-caption fixture.", () => {});
+        const manager = guardSessionManager(await SessionManager.openAsync(scope), {
+          agentId: scope.agentId,
+          sessionKey: scope.sessionKey,
+          runId,
+          prepareAssistantTranscriptMessage: dispatch.prepareAssistantTranscriptMessage,
+        });
+        const dispatcher = createReplyDispatcher(dispatch.dispatcherOptions);
+        const { emit, subscription } = createSubscribedSessionHarness({
+          runId,
+          blockReplyBreak: "message_end",
+        });
+        const message = answerMessage([textBlock(preHookCaption)]);
+        try {
+          emit({ type: "message_start", message });
+          emit({ type: "message_end", message });
+          await subscription.waitForPendingEvents();
+          const completed = subscription.getCurrentAttemptAssistant();
+          const committedMessageId = await manager.appendMessageAsync(message);
+          assert(typeof committedMessageId === "string" && committedMessageId.length > 0);
+          const payloads = buildEmbeddedRunPayloads({
+            assistantTexts: [preHookCaption],
+            lastAssistant: message,
+            currentAssistant: completed,
+            keptAnswer: subscription.getKeptAnswer(),
+            assistantMessageIndex: 1,
+            isCronTrigger: false,
+            sessionKey: scope.sessionKey,
+            verboseLevel: "off",
+            reasoningLevel: "off",
+            toolResultFormat: "plain",
+          });
+          expect(payloads).toHaveLength(1);
+          dispatcher.sendFinalReply(
+            setReplyPayloadMetadata(
+              copyReplyPayloadMetadata(payloads[0]!, {
+                ...payloads[0]!,
+                mediaUrl: filename,
+                mediaUrls: [filename],
+                trustedLocalMedia: true,
+              }),
+              { assistantTranscriptSource: { committedMessageId } },
+            ),
+          );
+        } finally {
+          subscription.unsubscribe();
+        }
+        dispatcher.markComplete();
+        await dispatcher.waitForIdle();
+      });
+    } finally {
+      hookSpy.mockRestore();
+    }
+    const assistants = loadTranscriptEventsSync(scope)
+      .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
+      .filter((message): message is Record<string, unknown> => message?.role === "assistant");
+    expect(assistants).toHaveLength(1);
+    expect(assistants[0]?.content).toEqual([]);
+    const history = projectChatDisplayMessages(assistants);
+    expect(history).toHaveLength(1);
+    const displayContent = Array.isArray(history[0]?.content)
+      ? history[0].content.map(asOptionalRecord)
+      : [];
+    expect(displayContent.map((block) => block?.type)).toEqual(["attachment"]);
+    expect(JSON.stringify(history)).not.toContain(preHookCaption);
+  });
+});
