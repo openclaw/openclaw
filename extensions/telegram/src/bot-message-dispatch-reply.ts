@@ -14,7 +14,6 @@ import {
 } from "openclaw/plugin-sdk/interactive-runtime";
 import type { dispatchReplyWithBufferedBlockDispatcher } from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import {
-  copyReplyPayloadMetadata,
   hasOutboundReplyContent,
   isFastModeAutoProgressPayload,
   isReplyPayloadNonTerminalToolErrorWarning,
