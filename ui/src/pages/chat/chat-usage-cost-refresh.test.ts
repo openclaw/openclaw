@@ -247,6 +247,30 @@ describe("runUsageCostCardRefresh", () => {
     expect(publishChatSessionProjectionMessages).toHaveBeenCalledTimes(1);
   });
 
+  it("ignores failed usage publications and converges on the next committed one", async () => {
+    const { client, request, dispatch } = makeClient(() => usageWindow(freshCacheStatus));
+    const pending = runUsageCostCardRefresh({
+      host: cardHost("card-1"),
+      client,
+      sessionKey: "agent:main:main",
+      agentId: "main",
+      cardMessageId: "card-1",
+      isCurrent: () => true,
+    });
+    dispatch({
+      event: "chat.metadata.changed",
+      payload: { agentId: "main", usageUpdatedAt: 1, usageRefreshFailed: true },
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(request).not.toHaveBeenCalled();
+    expect(publishChatSessionProjectionMessages).not.toHaveBeenCalled();
+    dispatch(usagePublication("main", 2));
+    await vi.advanceTimersByTimeAsync(1_000);
+    await pending;
+    expect(windowReadCount(request)).toBe(1);
+    expect(publishChatSessionProjectionMessages).toHaveBeenCalledTimes(1);
+  });
+
   it("gives up at the bounded deadline without reading", async () => {
     const { client, request, dispatch, listeners } = makeClient(() =>
       usageWindow(freshCacheStatus),
@@ -267,5 +291,54 @@ describe("runUsageCostCardRefresh", () => {
     dispatch(usagePublication("main", 1));
     await vi.advanceTimersByTimeAsync(1_000);
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it("keeps the refresh window across in-flight reads and late results", async () => {
+    let releaseWindow: ((value: unknown) => void) | undefined;
+    let windowSignal: AbortSignal | undefined;
+    const listeners = new Set<(event: GatewayEventStub) => void>();
+    const request = vi.fn(
+      (method: string, params?: { range?: string }, options?: { signal?: AbortSignal }) => {
+        if (method !== "sessions.usage") {
+          throw new Error(`unexpected method: ${method}`);
+        }
+        if (params?.range === "all") {
+          return Promise.resolve(usageLifetime());
+        }
+        windowSignal = options?.signal;
+        return new Promise((resolve) => {
+          releaseWindow = resolve;
+        });
+      },
+    );
+    const client = {
+      request,
+      addEventListener: (listener: (event: GatewayEventStub) => void) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    } as unknown as GatewayBrowserClient;
+    const pending = runUsageCostCardRefresh({
+      host: cardHost("card-1"),
+      client,
+      sessionKey: "agent:main:main",
+      agentId: "main",
+      cardMessageId: "card-1",
+      isCurrent: () => true,
+    });
+    await vi.advanceTimersByTimeAsync(14_000);
+    for (const listener of listeners) {
+      listener(usagePublication("main", 1));
+    }
+    await vi.advanceTimersByTimeAsync(500);
+    expect(windowSignal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(windowSignal?.aborted).toBe(true);
+    releaseWindow?.(usageWindow(freshCacheStatus));
+    await vi.advanceTimersByTimeAsync(100);
+    await pending;
+    expect(publishChatSessionProjectionMessages).not.toHaveBeenCalled();
   });
 });

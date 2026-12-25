@@ -739,6 +739,7 @@ function isLocalPresentationMessage(message: unknown): boolean {
 function retainLocalPresentationEntryOrder(
   previous: SessionProjectionState,
   projection: SessionProjectionState,
+  anchorSource?: SessionProjectionState,
 ): SessionProjectionState {
   let entries = projection.entries;
   let changed = false;
@@ -756,9 +757,16 @@ function retainLocalPresentationEntryOrder(
     if (previousIndex < 0) {
       continue;
     }
+    const walkEntries = anchorSource?.entries ?? previous.entries;
+    const walkFrom =
+      anchorSource === undefined
+        ? previousIndex
+        : walkEntries.findIndex(
+            (entry) => readSessionMessageIdentity(entry.message)?.id === cardId,
+          );
     let anchorSequence: number | null = null;
-    for (let index = previousIndex - 1; index >= 0; index -= 1) {
-      const priorEntry = previous.entries[index];
+    for (let index = walkFrom - 1; index >= 0; index -= 1) {
+      const priorEntry = walkEntries[index];
       let sequence = priorEntry?.identity?.sequence;
       if (sequence === undefined || sequence === null) {
         const sendKey = priorEntry?.identity?.idempotencyKey;
@@ -1073,6 +1081,7 @@ export function reduceChatSessionProjection(
   } = {},
 ): SessionProjectionState {
   const scope = options.scope ?? readChatSessionProjectionScope(owner);
+  const preCarryoverProjection = chatSessionProjections.get(owner)?.projection;
   const current = getChatSessionProjection(owner, scope);
   const submissions = readChatSubmissionBatch(owner, scope);
   const handoff = submissions?.initial;
@@ -1116,7 +1125,13 @@ export function reduceChatSessionProjection(
       admitRetainedSubmissionProjection(owner, projection),
       submissions,
     );
-    projection = retainLocalPresentationEntryOrder(current, projection);
+    projection = retainLocalPresentationEntryOrder(
+      current,
+      projection,
+      preCarryoverProjection !== undefined && preCarryoverProjection !== current
+        ? preCarryoverProjection
+        : undefined,
+    );
   } else if (event.type === "sendPending" && event.runId && isPendingSendMessage(event.message)) {
     projection = retainChatInputOrder(current, projection, submissions, event.runId);
   }

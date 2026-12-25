@@ -553,17 +553,18 @@ function requestUsageCostReads(
   client: GatewayBrowserClient,
   sessionKey: string,
   agentQuery: { agentId?: string },
+  signal?: AbortSignal,
 ) {
   return Promise.all([
     requestSessionUsage(
       client,
       { range: "all", scope: "instance", timeZone: "local", ...agentQuery },
-      { key: sessionKey },
+      { key: sessionKey, signal },
     ),
     requestSessionUsage(
       client,
       { range: "30d", scope: "instance", timeZone: "local", ...agentQuery },
-      { projection: "overview" },
+      { projection: "overview", signal },
     ),
   ]);
 }
@@ -572,9 +573,15 @@ export async function refreshUsageCostCard(
   client: GatewayBrowserClient,
   sessionKey: string,
   agentId: string | undefined,
+  signal?: AbortSignal,
 ): Promise<{ content: string; fresh: boolean }> {
   const agentQuery = agentId ? { agentId } : {};
-  const [lifetime, usageWindow] = await requestUsageCostReads(client, sessionKey, agentQuery);
+  const [lifetime, usageWindow] = await requestUsageCostReads(
+    client,
+    sessionKey,
+    agentQuery,
+    signal,
+  );
   const fresh = !usageWindow.cacheStatus || usageWindow.cacheStatus.status === "fresh";
   return { content: renderUsageCostCard(lifetime, usageWindow, sessionKey), fresh };
 }

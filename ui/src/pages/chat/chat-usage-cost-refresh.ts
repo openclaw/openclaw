@@ -35,6 +35,9 @@ async function refreshUsageCostCardInBackground(options: UsageCostRefreshOptions
     if (typeof publishedAgentId !== "string" || typeof usageUpdatedAt !== "number") {
       return;
     }
+    if (publication?.usageRefreshFailed === true) {
+      return;
+    }
     if (options.agentId !== undefined && publishedAgentId !== options.agentId) {
       return;
     }
@@ -68,13 +71,26 @@ async function refreshUsageCostCardInBackground(options: UsageCostRefreshOptions
         }
       }
       publicationPending = false;
-      let refreshed;
-      try {
-        refreshed = await refreshUsageCostCard(options.client, options.sessionKey, options.agentId);
-      } catch {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
         return;
       }
-      if (!options.isCurrent()) {
+      const controller = new AbortController();
+      const abortTimer = setTimeout(() => controller.abort(), remaining);
+      let refreshed;
+      try {
+        refreshed = await refreshUsageCostCard(
+          options.client,
+          options.sessionKey,
+          options.agentId,
+          controller.signal,
+        );
+      } catch {
+        return;
+      } finally {
+        clearTimeout(abortTimer);
+      }
+      if (!options.isCurrent() || deadline - Date.now() <= 0) {
         return;
       }
       if (!refreshed.fresh) {
