@@ -24,6 +24,11 @@ export type SessionTranscriptCorpusEntry = {
   storePath?: string;
   transcriptSource?: "sqlite";
   updatedAtMs?: number;
+  /**
+   * When the transcript last changed, in epoch milliseconds. Present only for SQLite
+   * transcripts listed with `includeRetainedSqlite`. Use it only as a freshness hint;
+   * when it is absent, assume nothing about whether the transcript changed.
+   */
   transcriptUpdatedAtMs?: number;
   generatedByDreamingNarrative?: boolean;
   generatedByCronRun?: boolean;
