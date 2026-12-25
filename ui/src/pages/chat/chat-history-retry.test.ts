@@ -2967,6 +2967,7 @@ describe("shared chat history transient recovery", () => {
     "manual receipt before own",
     "manual receipt after own",
     "manual receipt late refresh",
+    "manual receipt populated refresh",
     "refresh before own",
     "refresh after own",
     "page consumed before own",
@@ -2988,7 +2989,8 @@ describe("shared chat history transient recovery", () => {
     });
     const history = () => reads().filter((frame) => frame.method === "chat.history");
     const { first, later } = queuedPair();
-    const lateRefresh = kind === "manual receipt late refresh";
+    const populated = kind === "manual receipt populated refresh";
+    const lateRefresh = kind === "manual receipt late refresh" || populated;
     const manualReceipt = kind.startsWith("manual receipt ");
     const refresh = manualReceipt || kind.startsWith("refresh ");
     const consumedPage = kind.startsWith("page consumed ");
@@ -3064,7 +3066,11 @@ describe("shared chat history transient recovery", () => {
       socket.emitMessage(
         gatewaySuccessFrame(request.id, {
           sessionId: "s",
-          pendingInputs: { ...page, nextBefore: 12 },
+          pendingInputs: {
+            ...page,
+            items: populated ? [later, stopped] : page.items,
+            nextBefore: 12,
+          },
         }),
       );
       await earlier;
@@ -3135,9 +3141,28 @@ describe("shared chat history transient recovery", () => {
       const current = history().at(-1)!;
       expect(current.params.limit).toBe(20);
       expect(current.params.pendingBefore).toBe(lateRefresh ? 21 : undefined);
-      socket.emitMessage(gatewaySuccessFrame(current.id, { sessionId: "s" }));
+      const earlier = { ...stopped, id: "earlier", runId: "earlier" };
+      socket.emitMessage(
+        gatewaySuccessFrame(current.id, {
+          sessionId: "s",
+          ...(populated
+            ? {
+                pendingInputs: {
+                  items: [earlier, later, stopped],
+                  total: 22,
+                  queuedCount: 1,
+                  nextBefore: 12,
+                },
+                inputReceipts: [{ runId: later.runId, state: "pending", queued: true }],
+              }
+            : {}),
+        }),
+      );
       await vi.advanceTimersByTimeAsync(0);
       expect(view.request).toBeUndefined();
+      if (populated) {
+        expect(view.page.items).toContainEqual(earlier);
+      }
     };
     if (kind === "manual receipt before own") {
       await finishRefresh();

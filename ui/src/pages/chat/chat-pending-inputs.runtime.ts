@@ -480,8 +480,11 @@ export async function fetchPendingInputPage(
     if (!current() || result.sessionId !== view.sessionId) {
       return;
     }
-    let recovered = request.recoveredRevocations;
-    if (!result.pendingInputs || recovered || view.ownCancellationRuns) {
+    let recovered =
+      request.before === view.before
+        ? view.page.items.filter((row) => row.endCause === "revoked")
+        : request.recoveredRevocations;
+    if (!result.pendingInputs || recovered?.length || view.ownCancellationRuns) {
       const confirmed = confirmedInputReceipts(result.inputReceipts, inputRunIds);
       observePendingInputs({ receipts: confirmed }, observed);
       if (observed.consumed) {
