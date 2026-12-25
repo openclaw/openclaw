@@ -1,4 +1,3 @@
-import type { ProgressCardStep } from "@openclaw/gateway-protocol";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { Errored, Loading, Show, createMemo, lazy, useContext } from "solid-js";
 import { readNodePermissionRequest } from "../../../../../packages/gateway-protocol/src/node-permissions.js";
@@ -39,46 +38,33 @@ export const ToolCardBody = lazy(() => import("./chat-tool-card-row.solid.tsx"),
   export: "ToolCardBody",
 });
 
-function progressReceiptSteps(value: unknown): ProgressCardStep[] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-  return value.flatMap((entry) => {
-    const step = asNullableRecord(entry);
-    if (
-      typeof step?.step !== "string" ||
-      (step.status !== "pending" && step.status !== "in_progress" && step.status !== "completed")
-    ) {
-      return [];
-    }
-    return [{ step: step.step, status: step.status }];
-  });
-}
-
 function progressReceiptLabel(card: ToolCard, outcome: ToolCardOutcome) {
   const args = asNullableRecord(card.args);
-  const steps = progressReceiptSteps(args?.plan);
-  const markdown = typeof args?.markdown === "string" ? args.markdown.trim() : "";
-  const completed = steps.filter((step) => step.status === "completed").length;
-  const current =
-    steps.find((step) => step.status === "in_progress") ??
-    steps.find((step) => step.status === "pending") ??
-    steps.findLast((step) => step.status === "completed");
-  return outcome === "skipped"
-    ? t("sessionProgressCard.receipt.skipped")
-    : outcome === "failed"
-      ? t("sessionProgressCard.receipt.failed")
+  const plan: unknown[] = Array.isArray(args?.plan) ? args.plan : [];
+  const steps = (status: string) =>
+    plan.flatMap((entry) => {
+      const step = asNullableRecord(entry);
+      return typeof step?.step === "string" && step.status === status ? [step.step] : [];
+    });
+  const current = steps("in_progress");
+  const pending = steps("pending");
+  const completed = steps("completed");
+  const total = current.length + pending.length + completed.length;
+  const receipt =
+    outcome === "skipped" || outcome === "failed"
+      ? outcome
       : outcome === "running"
-        ? t("sessionProgressCard.receipt.updating")
-        : steps.length > 0
-          ? t("sessionProgressCard.receipt.updated", {
-              completed: String(completed),
-              current: current?.step ?? "",
-              total: String(steps.length),
-            })
-          : markdown
-            ? t("sessionProgressCard.receipt.noteUpdated")
-            : t("sessionProgressCard.receipt.cleared");
+        ? "updating"
+        : total > 0
+          ? "updated"
+          : typeof args?.markdown === "string" && args.markdown.trim()
+            ? "noteUpdated"
+            : "cleared";
+  return t(`sessionProgressCard.receipt.${receipt}`, {
+    completed: String(completed.length),
+    current: current[0] ?? pending[0] ?? completed.at(-1) ?? "",
+    total: String(total),
+  });
 }
 
 const ApprovalReviews = lazy(() => import("./chat-tool-card-row.solid.tsx"), {

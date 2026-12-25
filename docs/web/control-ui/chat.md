@@ -208,11 +208,11 @@ tool output shows its first 2,000 characters; choose **Show full output** for th
 
 ### Tool activity
 
-Expand activity for inputs, outputs, errors, and exit codes. **Ran tests** doesn’t imply success.
+Expand activity for inputs, outputs, and errors. **Ran tests** doesn’t imply success.
 After edits and retries, the summary highlights **Updated files**.
 
 **1 sent · 1 failed** counts attempts. Expand for recipients. Check before retrying unconfirmed
-sends. A reply timeout can follow a successful send.
+sends. Replies can time out after a successful send.
 
 After a reply from an OpenAI model, the work folds into one **Worked for…** line above the
 answer. Other models keep it in place.
