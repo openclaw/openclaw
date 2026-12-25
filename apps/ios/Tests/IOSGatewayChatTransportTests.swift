@@ -441,7 +441,7 @@ struct IOSGatewayChatTransportTests {
                         "users.self",
                         "session.reactions.list",
                         "session.reactions.set",
-                    ] + extraMethods,
+                    ] + extraMethods + (config == nil ? [] : ["config.get"]),
                     capabilities: (unreadAckAdvertisement == true ? ["session-unread-ack-contract"] : []) +
                         (streamDeltas ? ["session-scoped-stream-deltas"] : []) +
                         (modelCatalog != nil ? ["published-model-catalog"] : []),
