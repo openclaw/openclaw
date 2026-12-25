@@ -6426,7 +6426,8 @@ describeLive("gateway live (dev agent, profile keys)", () => {
     let tempStateDir: string | undefined;
     try {
       const providerIds = ["anthropic", "zai"];
-      if (PROVIDERS && providerIds.some((id) => !PROVIDERS.has(id))) {
+      const allowedProviders = PROVIDERS && new Set([...PROVIDERS].map(normalizeProviderId));
+      if (allowedProviders && providerIds.some((id) => !allowedProviders.has(id))) {
         throw new Error("z.ai fallback requires both providers in the live provider allowlist");
       }
       const sourcePlugins = normalizePluginsConfig(sourceConfig.plugins);
