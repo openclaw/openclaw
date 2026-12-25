@@ -60,10 +60,37 @@ function isStandaloneVisibleText(text: string): boolean {
   return ir.text === text && !ir.styles.length && !ir.links.length && !ir.listItems?.length;
 }
 
+export type CliTranscriptRow =
+  | CliNativeReply
+  | CliPreToolText
+  | { interimIndex: number; text: string };
+
+function mergeInterimAnswers(replies: CliNativeReply[], parts: string[]) {
+  const rows: (CliNativeReply | { interimIndex: number; text: string })[] = [];
+  let next = 0;
+  for (const [interimIndex, text] of parts.entries()) {
+    if (!text) {
+      continue;
+    }
+    const match = replies.findIndex(
+      (reply, index) =>
+        index >= next && reply.phase !== "commentary" && reply.text.trim() === text.trim(),
+    );
+    if (match === -1) {
+      rows.push({ interimIndex, text });
+    } else {
+      rows.push(...replies.slice(next, match + 1));
+      next = match + 1;
+    }
+  }
+  rows.push(...replies.slice(next));
+  return rows;
+}
+
 export function resolveCliAssistantRows(params: {
   output: CliOutput;
   finalMessageText?: string;
-  nativeFallbackText?: string;
+  nativeFallbackParts?: string[];
   deliveryText?: string;
   cliSessionId?: string;
   nativeReplies: Iterable<CliNativeReply>;
@@ -72,15 +99,33 @@ export function resolveCliAssistantRows(params: {
 }): {
   text: string;
   nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId">;
-  nativeReplies: (CliNativeReply | CliPreToolText)[];
+  nativeReplies: CliTranscriptRow[];
   sourceReplyCheckpointKey?: string;
-  interimAnswer?: string;
 } {
   const { output } = params;
   let replies = output.yielded ? [] : [...params.nativeReplies];
   if (replies.length && output.messagingToolSourceReplyPayloads?.length) {
     const mirrored = new Set(output.messagingToolSourceReplyPayloads.map((p) => p.text?.trim()));
     replies = replies.filter((reply) => !mirrored.has(reply.text.trim()));
+  }
+  if (
+    params.nativeFallbackParts &&
+    !params.sourceReplyWasDelivered &&
+    !output.terminalInterruption &&
+    !output.yielded
+  ) {
+    const rows = mergeInterimAnswers(replies, params.nativeFallbackParts);
+    const last = rows.at(-1);
+    if (last && "interimIndex" in last) {
+      return { text: last.text, nativeReplies: rows.slice(0, -1) };
+    }
+    if (last) {
+      return {
+        text: last.text,
+        nativeIdentity: { cliSessionId: last.cliSessionId, externalId: last.externalId },
+        nativeReplies: rows,
+      };
+    }
   }
   const receipt = params.sourceReplyWasDelivered ? output.sourceReplyCheckpoint : undefined;
   const checkpointId = receipt?.resultId ?? output.resumeCheckpointId;
@@ -139,20 +184,8 @@ export function resolveCliAssistantRows(params: {
       replies = replies.filter((reply) => !matches(reply));
     }
   }
-  const interimAnswer =
-    params.nativeFallbackText &&
-    terminal &&
-    !params.sourceReplyWasDelivered &&
-    !output.terminalInterruption &&
-    replies.every(
-      (reply) =>
-        prepareAgentRunTerminalReply({ rawText: reply.text }).terminalReply.disposition ===
-        "silent",
-    )
-      ? params.nativeFallbackText
-      : undefined;
   const fallbackText = output.pendingUserReply
-    ? (params.nativeFallbackText ?? params.finalMessageText ?? output.text)
+    ? (params.finalMessageText ?? output.text)
     : output.text;
   return {
     text: params.sourceReplyWasDelivered
@@ -161,7 +194,7 @@ export function resolveCliAssistantRows(params: {
     ...(terminal
       ? { nativeIdentity: { cliSessionId: terminal.cliSessionId, externalId: terminal.externalId } }
       : {}),
-    ...(interimAnswer ? { interimAnswer } : {}),
+
     ...(terminal && receipt ? { sourceReplyCheckpointKey: receipt.mirrorKey } : {}),
     nativeReplies:
       terminal &&

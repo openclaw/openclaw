@@ -121,7 +121,7 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
       completedFinalSource,
       text: earlierText,
       textParts: earlierParts,
-      nativeFallbackText: output.pendingUserReply ? earlierText : undefined,
+      nativeFallbackParts: output.pendingUserReply ? earlierParts : undefined,
       terminalReply,
     };
   }

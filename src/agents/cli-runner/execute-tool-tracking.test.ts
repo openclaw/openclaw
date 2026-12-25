@@ -5,6 +5,7 @@ import {
   recordMcpLoopbackToolCallResult,
   updateMcpLoopbackToolCallCapture,
 } from "../../gateway/mcp-http.loopback-runtime.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { isProgressSend } from "../embedded-agent-helpers/messaging-dedupe.js";
 import { resolveOpenClawPluginToolInputs } from "../openclaw-tools.plugin-context.js";
@@ -14,6 +15,13 @@ import { createCliToolTracking } from "./execute-tool-tracking.js";
 import { prepareCliRunTerminalReply } from "./terminal-reply.js";
 
 type Tracking = ReturnType<typeof createCliToolTracking>;
+
+function createSteerRecorder(content = "Follow-up") {
+  return createUserTurnTranscriptRecorder({
+    message: { role: "user", content, timestamp: 1 },
+    target: async () => undefined,
+  });
+}
 
 function createTracking() {
   const context = buildPreparedCliRunContext();
@@ -338,7 +346,7 @@ describe("CLI message send evidence", () => {
 
   it("keeps the original request open after a final reply to a steered input", async () => {
     const { context, tracking, send, interrupt } = startSteeredTurn();
-    tracking.onInputSubmitted({ getPersistedMessage: () => undefined } as never);
+    tracking.onInputSubmitted(createSteerRecorder());
     send("Progress", false);
     send("Steered answer");
     await tracking.waitForTurnInterrupt();
@@ -375,7 +383,7 @@ describe("CLI message send evidence", () => {
 
   it("does not assume two final sends answer two different requests", async () => {
     const { tracking, send, interrupt } = startSteeredTurn();
-    tracking.onInputSubmitted({ getPersistedMessage: () => undefined } as never);
+    tracking.onInputSubmitted(createSteerRecorder());
     send("Steered answer", true);
     send("Steered details", true);
     await tracking.waitForTurnInterrupt();
@@ -389,7 +397,7 @@ describe("CLI message send evidence", () => {
     "keeps completed answers when the closing result is %s",
     (closing) => {
       const { context, tracking, send } = startSteeredTurn();
-      tracking.onInputSubmitted({ getPersistedMessage: () => undefined } as never);
+      tracking.onInputSubmitted(createSteerRecorder());
       send("Steered answer", true);
       const output = tracking.withExecutionEvidence({
         text: ["Original answer", closing].join("\n"),
@@ -415,7 +423,7 @@ describe("CLI message send evidence", () => {
       const rowParams = {
         output,
         cliSessionId: "session",
-        nativeFallbackText: preparedReply.nativeFallbackText,
+        nativeFallbackParts: preparedReply.nativeFallbackParts,
         finalMessageText: preparedReply.nativeFinalText,
         sourceReplyWasDelivered: preparedReply.sourceReplyMirror.delivered,
       };
@@ -439,7 +447,7 @@ describe("CLI message send evidence", () => {
     "keeps a separate silent checkpoint when the interim answer has a native row: %s",
     (hasOriginal) => {
       const { context, tracking, send } = startSteeredTurn();
-      tracking.onInputSubmitted({ getPersistedMessage: () => undefined } as never);
+      tracking.onInputSubmitted(createSteerRecorder());
       send("Steered answer", true);
       const output = tracking.withExecutionEvidence({
         text: "Original answer\nNO_REPLY",
@@ -466,14 +474,62 @@ describe("CLI message send evidence", () => {
         output,
         cliSessionId: "session",
         nativeReplies,
-        nativeFallbackText: prepared.nativeFallbackText,
+        nativeFallbackParts: prepared.nativeFallbackParts,
         finalMessageText: prepared.nativeFinalText,
         sourceReplyWasDelivered: prepared.sourceReplyMirror.delivered,
       });
-      expect(rows.nativeReplies).toEqual(nativeReplies);
+      expect(rows.nativeReplies).toEqual(
+        hasOriginal ? nativeReplies : [{ text: "Original answer", interimIndex: 0 }, closing],
+      );
       expect(rows.nativeIdentity?.externalId).toBe("closing");
       expect(rows.text).toBe("NO_REPLY");
-      expect(rows.interimAnswer).toBe(hasOriginal ? undefined : "Original answer");
+    },
+  );
+
+  it.each([
+    [true, false],
+    [false, true],
+    [false, false],
+    [true, true],
+  ])(
+    "persists each completed answer in order (first native %s, second native %s)",
+    (first, second) => {
+      const { context, tracking, send } = startSteeredTurn();
+      tracking.onInputSubmitted(createSteerRecorder());
+      send("Steered answer", true);
+      const textParts = ["First", "Second", "NO_REPLY"];
+      const output = tracking.withExecutionEvidence({
+        text: textParts.join("\n"),
+        textParts,
+        answerTextParts: [0, 1],
+        rawFinalText: "NO_REPLY",
+        resumeCheckpointId: "closing",
+      });
+      const prepared = prepareCliRunTerminalReply(context, output);
+      const native = (text: string, externalId: string) => ({
+        text,
+        externalId,
+        cliSessionId: "session",
+        timestamp: 1,
+      });
+      const closing = native("NO_REPLY", "closing");
+      const one = native("First", "one");
+      const two = native("Second", "two");
+      const rows = resolveCliAssistantRows({
+        output,
+        cliSessionId: "session",
+        nativeReplies: [...(first ? [one] : []), ...(second ? [two] : []), closing],
+        nativeFallbackParts: prepared.nativeFallbackParts,
+        finalMessageText: prepared.nativeFinalText,
+        sourceReplyWasDelivered: prepared.sourceReplyMirror.delivered,
+      });
+      expect(rows.nativeReplies).toEqual([
+        first ? one : { text: "First", interimIndex: 0 },
+        second ? two : { text: "Second", interimIndex: 1 },
+        closing,
+      ]);
+      expect(rows.nativeIdentity?.externalId).toBe("closing");
+      expect(rows.text).toBe("NO_REPLY");
     },
   );
 
@@ -530,12 +586,10 @@ describe("CLI user message excerpt capture", () => {
       };
       const tracking = createCliToolTracking(context);
       tracking.beginGatewayCapture("excerpt-test", () => {});
-      const getCurrentUserMessages = activate.mock.calls[0]?.[2] as
-        | (() => readonly unknown[])
-        | undefined;
+      const getCurrentUserMessages = activate.mock.calls[0]?.[2];
       tracking.finalizeCapture(() => {});
       return resolveOpenClawPluginToolInputs({
-        options: { getCurrentUserMessages: getCurrentUserMessages as never },
+        options: { getCurrentUserMessages },
       }).context;
     };
 
@@ -564,6 +618,7 @@ describe("CLI user message excerpt capture", () => {
 
   it("keeps the opener quotable after steering and leaves host and unsaved input out", () => {
     const saved = (content: string) => ({
+      ...createSteerRecorder(content),
       getPersistedMessage: () => ({ role: "user" as const, content, timestamp: 1 }),
     });
     const context = buildPreparedCliRunContext();
@@ -584,9 +639,9 @@ describe("CLI user message excerpt capture", () => {
     const { resolveUserMessageExcerpt: quote } = resolveOpenClawPluginToolInputs({
       options: { getCurrentUserMessages: activate.mock.calls[0]?.[2] },
     }).context;
-    tracking.onInputSubmitted(saved("Attach the signed copy.") as never);
+    tracking.onInputSubmitted(saved("Attach the signed copy."));
     tracking.onInputSubmitted();
-    tracking.onInputSubmitted({ getPersistedMessage: () => undefined } as never);
+    tracking.onInputSubmitted(createSteerRecorder());
 
     expect(quote?.("Send it from the billing account.")).toBe("Send it from the billing account.");
     expect(quote?.("Attach the signed copy.")).toBe("Attach the signed copy.");
