@@ -1,4 +1,5 @@
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import {
   clearPluginInteractiveHandlers,
   registerPluginInteractiveHandler,
@@ -244,6 +245,18 @@ it("lets someone allowed only through commands.allowFrom stop a live run", async
   expect(answerCallbackQuerySpy.mock.invocationCallOrder[0]).toBeLessThan(
     sendMessageSpy.mock.invocationCallOrder[0] ?? 0,
   );
+});
+
+it("stops without waiting for Telegram to confirm the tap", async () => {
+  const confirmed = createDeferred<boolean>();
+  answerCallbackQuerySpy.mockImplementationOnce(() => confirmed.promise);
+  const tapped = tap(STOP_TAP.data, LIVE_STOP_MESSAGE);
+  try {
+    await vi.waitFor(() => expect(sendMessageSpy).toHaveBeenCalledOnce());
+  } finally {
+    confirmed.resolve(true);
+    await tapped;
+  }
 });
 
 it("leaves removing the button to the run that owns the live message", async () => {

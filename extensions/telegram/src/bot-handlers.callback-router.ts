@@ -129,6 +129,7 @@ export function createTelegramCallbackRouter({
   ) => {
     let answerText: string | undefined;
     let stop: (() => Promise<unknown>) | undefined;
+    let answered: Promise<void> | undefined;
     try {
       if (!base) {
         return;
@@ -195,9 +196,9 @@ export function createTelegramCallbackRouter({
           },
         });
     } finally {
-      await answer(answerText);
+      answered = answer(answerText);
     }
-    await stop?.();
+    await Promise.all([answered, stop?.()]);
   };
 
   const handleCallback = async (ctx: Context) => {
