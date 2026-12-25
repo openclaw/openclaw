@@ -93,16 +93,19 @@ it("reads bounded samples from the start, middle and end of a long chat", async 
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const database = { agentId: "main", path: state.statePath("samples.sqlite"), env: state.env };
     const session = { sessionKey: "agent:main:samples", sessionId: "samples" };
-    await replaceTranscriptEvents({ ...session, ...database, storePath: database.path }, [
-      { type: "session", id: session.sessionId, version: 3 },
-      ...Array.from({ length: 96 }, (_, i) =>
-        timedMessageEvent(String(i), i ? String(i - 1) : null, i + 1, {
-          role: i % 2 ? "assistant" : "user",
-          content: String(i),
-        }),
-      ),
-    ]);
-    await waitForSessionTranscriptIndexReconcile(database);
+    async function write(roles: string[]) {
+      await replaceTranscriptEvents({ ...session, ...database, storePath: database.path }, [
+        { type: "session", id: session.sessionId, version: 3 },
+        ...roles.map((role, i) =>
+          timedMessageEvent(String(i), i ? String(i - 1) : null, i + 1, {
+            role,
+            content: String(i),
+          }),
+        ),
+      ]);
+      await waitForSessionTranscriptIndexReconcile(database);
+    }
+    await write(Array.from({ length: 96 }, (_, i) => (i % 2 ? "assistant" : "user")));
     runOpenClawAgentWriteTransaction(({ db }) => {
       const reads = trackSqliteStatementExecutions(
         requireNativeSqliteDatabase(db),
@@ -115,6 +118,12 @@ it("reads bounded samples from the start, middle and end of a long chat", async 
       } finally {
         reads.restore();
       }
+    }, database);
+    const roles = Array.from({ length: 52 }, () => "toolResult");
+    roles.splice(15, 4, "user", "assistant", "user", "assistant");
+    await write(roles);
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      expect(readSearchExchanges(db, [session])).toEqual([["15", "18"]]);
     }, database);
   });
 });

@@ -777,19 +777,15 @@ export function readSearchExchanges(
         .orderBy("a.message_position"),
     ).rows;
     const parts: number[][] = [];
-    let userPosition: number | null = null;
+    let replyPosition: number | undefined;
     for (const { role, id, message_position } of rows) {
-      if (
-        role === "assistant" &&
-        userPosition !== null &&
-        message_position !== null &&
-        message_position - userPosition < width
-      ) {
+      if (role === "assistant" && message_position === replyPosition) {
         parts.at(-1)!.push(id);
       } else {
         parts.push([id]);
       }
-      userPosition = role === "user" ? message_position : null;
+      replyPosition =
+        role === "user" && message_position !== null ? message_position + 1 : undefined;
     }
     if (!parts.length) {
       return undefined;
