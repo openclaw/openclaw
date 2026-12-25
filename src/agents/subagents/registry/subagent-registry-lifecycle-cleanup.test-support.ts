@@ -1,10 +1,16 @@
-import { expect, it, vi, type Mock } from "vitest";
+import { expect, it, onTestFinished, vi, type Mock } from "vitest";
+import { createMemorySessionActorOwner } from "../../../config/sessions/session-actor-memory.js";
+import {
+  getSessionActorStorageBinding,
+  runWithSessionActorStorage,
+} from "../../../config/sessions/session-actor-storage-binding.js";
 import * as transcripts from "../../../config/sessions/transcript-write-context.js";
 import type { CallGatewayOptions } from "../../../gateway/call.js";
 import { dispatchGatewayMethodInProcess } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import { createContext as createGatewayContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import * as rootWork from "../../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { resolveIncognitoOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { getOpenClawStateWorkerOwner } from "../../../state/openclaw-state-worker-owner.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
 import { createRequesterTranscriptWriter } from "../../test-helpers/requester-transcript-writer.test-support.js";
@@ -109,6 +115,17 @@ export function registerDetachedCleanupAuthorityTest({
 }: Pick<fixtures.LifecycleTestDrivers, "createRunEntry" | "createLifecycleController">) {
   it("delivers detached cleanup after its requester tool and transcript owners retire", async () => {
     const sessionKey = "agent:main:disposed-cleanup-owner";
+    const agentId = "main";
+    const path = resolveIncognitoOpenClawAgentSqlitePath({ agentId });
+    const owner = createMemorySessionActorOwner({ agentId, path });
+    const actor = await owner.acquire(
+      { database: owner.identity, sessionKey },
+      { assertCurrent() {}, assertReadable() {} },
+    );
+    onTestFinished(async () => {
+      await actor.release();
+      owner.close();
+    });
     const entry = createRunEntry({
       requesterSessionKey: sessionKey,
       endedAt: 4_000,
@@ -140,8 +157,11 @@ export function registerDetachedCleanupAuthorityTest({
         },
       ),
     );
+    let inheritedStorage: boolean | undefined;
     const runSubagentAnnounceFlow = vi.fn(async () => {
       await cleanupReady.promise;
+      // Check before dispatch, which independently detaches an agent turn.
+      inheritedStorage = Boolean(getSessionActorStorageBinding({}));
       await dispatch();
       await transcripts.runWithOwnedSessionTranscriptWrite({ sessionKey }, freshTranscriptWrite);
       return "delivered" as const;
@@ -151,30 +171,41 @@ export function registerDetachedCleanupAuthorityTest({
       runSubagentAnnounceFlow,
     });
 
-    await withGatewayToolCallerIdentity(
-      {
-        agentId: "main",
-        sessionKey,
-        operationalRunInstance:
-          createTestAdmittedRunContext("cleanup-requester").operationalRunInstance,
-        receiptAuthority: () => {
-          if (disposed) {
-            throw new Error("agent tool caller authority is no longer active");
-          }
-        },
-      },
+    const assertCurrent = () => {
+      if (disposed) {
+        throw new Error("requester storage is no longer active");
+      }
+    };
+    await runWithSessionActorStorage(
+      { agentId, path, actor, authority: { assertCurrent, authorize: assertCurrent } },
       () =>
-        transcripts.withOwnedSessionTranscriptWrites(
-          { sessionKey, withTranscriptWrite: withRequesterTranscriptWrite },
-          async () => {
-            expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+        withGatewayToolCallerIdentity(
+          {
+            agentId: "main",
+            sessionKey,
+            operationalRunInstance:
+              createTestAdmittedRunContext("cleanup-requester").operationalRunInstance,
+            receiptAuthority: () => {
+              if (disposed) {
+                throw new Error("agent tool caller authority is no longer active");
+              }
+            },
           },
+          () =>
+            transcripts.withOwnedSessionTranscriptWrites(
+              { sessionKey, withTranscriptWrite: withRequesterTranscriptWrite },
+              async () => {
+                expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+              },
+            ),
         ),
     );
 
     disposed = true;
     cleanupReady.resolve();
     await joinCleanup();
+    expect(inheritedStorage).toBe(false);
+    expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce();
     await expect(dispatch.mock.results[0]?.value).resolves.toEqual(delivered);
     expect(freshTranscriptWrite).toHaveBeenCalledOnce();
     expect(fixtures.readLifecycleRun(entry).delivery?.status).toBe("delivered");

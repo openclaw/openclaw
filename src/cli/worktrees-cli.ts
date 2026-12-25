@@ -83,8 +83,11 @@ function mutateWorktree<T>(
 }
 
 async function readExactStateRequest(filename: string | undefined) {
-  if (!filename) {
+  if (filename === undefined) {
     return undefined;
+  }
+  if (filename === "") {
+    throwExpectedCliError("Exact-state request filename must not be empty.");
   }
   const { readRegularFile } = await import("../infra/fs-safe.js");
   const { exactStateRetirementSchema } =

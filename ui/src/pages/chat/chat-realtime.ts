@@ -57,14 +57,13 @@ type ChatRealtimeSnapshot = {
   realtimeTalkConversationState: RealtimeTalkConversationState;
 } & ChatRealtimeView;
 
-class ChatRealtimeOwner {
-  private value: ChatRealtimeSnapshot = {
+function idleTalkState() {
+  return {
     realtimeTalkActive: false,
-    realtimeTalkStatus: "idle",
+    realtimeTalkStatus: "idle" as const,
     realtimeTalkDetail: null,
     realtimeTalkInputNotice: null,
     realtimeTalkUseSystemDefault: null,
-    realtimeTalkInputLevel: new RealtimeTalkLevelSignal(),
     realtimeTalkVideoStream: null,
     realtimeTalkCameraDevices: [],
     realtimeTalkVideoCapable: false,
@@ -73,6 +72,13 @@ class ChatRealtimeOwner {
     realtimeTalkSession: null,
     realtimeTalkVoiceController: null,
     realtimeTalkPlayback: null,
+  };
+}
+
+class ChatRealtimeOwner {
+  private value: ChatRealtimeSnapshot = {
+    ...idleTalkState(),
+    realtimeTalkInputLevel: new RealtimeTalkLevelSignal(),
     realtimeTalkConversationState: createRealtimeTalkConversationState(),
   };
   private readonly listeners = createChangeListeners();
@@ -117,19 +123,7 @@ export function stopChatRealtimeTalk(
   state.realtimeTalk.snapshot.realtimeTalkVoiceController?.dispose();
   state.realtimeTalk.snapshot.realtimeTalkInputLevel.set(0);
   state.realtimeTalk.update({
-    realtimeTalkVoiceController: null,
-    realtimeTalkPlayback: null,
-    realtimeTalkSession: null,
-    realtimeTalkUseSystemDefault: null,
-    realtimeTalkActive: false,
-    realtimeTalkStatus: "idle",
-    realtimeTalkDetail: null,
-    realtimeTalkInputNotice: null,
-    realtimeTalkVideoStream: null,
-    realtimeTalkCameraDevices: [],
-    realtimeTalkVideoCapable: false,
-    realtimeTalkVideoPending: false,
-    realtimeTalkCameraError: false,
+    ...idleTalkState(),
     realtimeTalkConversationState: options.preserveConversation
       ? continueRealtimeTalkConversation(state.realtimeTalk.snapshot.realtimeTalkConversationState)
       : createRealtimeTalkConversationState(),
@@ -161,27 +155,18 @@ export function dismissRealtimeTalkError(state: ChatRealtimeState) {
   if (state.realtimeTalk.snapshot.realtimeTalkStatus !== "error") {
     return;
   }
-  stopChatRealtimeTalk(state);
+  stopChatRealtimeTalk(state, {
+    preserveConversation: !state.realtimeTalk.snapshot.realtimeTalkSession,
+  });
 }
 
 export function attachChatRealtimePageActions(
   state: ChatRealtimeState & Parameters<typeof adoptTalkConsultRun>[0],
-  ...options: [
-    canStart: () => boolean,
-    sendMessage: SplitTalkOptions["sendMessage"],
-    maxSpeechTextLength: () => number | Promise<number>,
-  ]
+  canStart: () => boolean,
+  sendMessage: SplitTalkOptions["sendMessage"],
+  maxSpeechTextLength: () => number | Promise<number>,
 ) {
-  attachChatRealtimeActions(state, ...options);
   state.adoptTalkConsultRun = (run) => adoptTalkConsultRun(state, run);
-}
-
-function attachChatRealtimeActions(
-  state: ChatRealtimeState,
-  canStart: () => boolean = () => true,
-  sendMessage?: SplitTalkOptions["sendMessage"],
-  maxSpeechTextLength?: () => number | Promise<number>,
-) {
   let conversationGeneration = 0;
   let actionsRuntime: typeof import("./talk/chat-actions-runtime.ts") | undefined;
   state.resetRealtimeTalkConversation = () => {
@@ -277,23 +262,12 @@ function attachChatRealtimeActions(
       state.resetRealtimeTalkConversation();
     }
     let split: SplitTalkOptions | undefined;
-    let runtime: typeof import("./talk/chat-actions-runtime.ts");
     try {
       playback.prepare(client, onSuperseded);
       const [result, maxTextLength, loaded] = await Promise.all([
         voiceChange ? undefined : client.request<TalkConfigResult>("talk.config", {}),
-        voiceChange ? undefined : maxSpeechTextLength?.(),
-        retryControlUiImport(() => import("./talk/chat-actions-runtime.ts")).then(
-          ({
-            startChatRealtimeSession,
-            setRealtimeTalkCameraEnabled,
-            switchRealtimeTalkCamera,
-          }) => ({
-            startChatRealtimeSession,
-            setRealtimeTalkCameraEnabled,
-            switchRealtimeTalkCamera,
-          }),
-        ),
+        voiceChange ? undefined : maxSpeechTextLength(),
+        retryControlUiImport(() => import("./talk/chat-actions-runtime.ts")),
         closed,
       ]);
       if (
@@ -309,21 +283,8 @@ function attachChatRealtimeActions(
         }
         return undefined;
       }
-      runtime = loaded;
       actionsRuntime = loaded;
-      const talk = result?.config?.talk;
-      if (talk?.realtime?.mode === "stt-tts") {
-        if (!sendMessage) {
-          throw new Error(t("chat.voice.replyFailed"));
-        }
-        split = {
-          silenceTimeoutMs: talk.silenceTimeoutMs ?? 900,
-          speechMethod: talk.provider || talk.resolved?.provider ? "talk.speak" : "tts.speak",
-          sendMessage,
-          playback,
-          maxTextLength,
-        };
-      }
+      split = loaded.resolveSplitTalkOptions(result, sendMessage, playback, maxTextLength);
     } catch (error) {
       playback.stop();
       if (voiceChange) {
@@ -338,7 +299,7 @@ function attachChatRealtimeActions(
       }
       return undefined;
     }
-    return runtime.startChatRealtimeSession(state, {
+    return actionsRuntime.startChatRealtimeSession(state, {
       client,
       sessionKey,
       voiceController,

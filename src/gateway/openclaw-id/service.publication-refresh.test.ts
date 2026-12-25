@@ -82,6 +82,7 @@ beforeEach(() => {
 function startService(): OpenClawIdService {
   return createOpenClawIdService({
     getConfig: () => ({
+      protocol: "v1",
       enabled,
       loaderDomain: "claws.test",
       discoveryUrl: "https://discovery.test",

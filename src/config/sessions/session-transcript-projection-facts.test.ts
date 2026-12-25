@@ -280,10 +280,6 @@ it.each([
       const f = fixture();
       const retained = f.receipt();
       f.write(() => f.append([event]));
-      if (kind === "rewind") {
-        expect(f.read(retained)).toEqual({ kind: "unavailable" });
-        f.write(() => reconcileIndex(f.database.db, f.scope.sessionId));
-      }
       withObservedSnapshot(f, (observed) => {
         expect(f.read(retained)).toMatchObject(
           expectedProjection(2, { indexedSeq: 2, leafEventId: leaf }),

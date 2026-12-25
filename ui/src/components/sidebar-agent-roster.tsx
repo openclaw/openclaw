@@ -27,7 +27,6 @@ import { Menu, type MenuEntry } from "./solid/menu.tsx";
 import {
   SessionGlyph,
   TeamSessionSlots,
-  sessionRunVisibility,
   type TeamSessionSlotsProps,
 } from "./solid/session-presentation.tsx";
 import "../styles/sidebar-agent-roster.css";
@@ -306,7 +305,6 @@ export function SidebarAgentRoster(props: {
                               circular
                               content={<AgentIdentityAvatar agent={card()} />}
                               running={card().activeNow}
-                              runVisibility={sessionRunVisibility}
                             />
                           </span>
                           <span class="sidebar-pinned-agent__name">{card().name}</span>
@@ -441,7 +439,6 @@ export function SidebarAgentRoster(props: {
                     circular
                     content={<AgentIdentityAvatar agent={card()} />}
                     running={card().activeNow}
-                    runVisibility={sessionRunVisibility}
                   />
                 }
               >

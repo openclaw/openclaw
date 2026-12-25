@@ -303,6 +303,74 @@ it.each([400, 503])(
   },
 );
 
+it.each([false, true])(
+  "checks authority before recovering only the standalone caption (retired=%s)",
+  async (retired) => {
+    recordLineQuoteToken({
+      accountId: "default",
+      chatId: to,
+      messageId: "image-source",
+      quoteToken: "image-quote",
+    });
+    onRequest = () => {
+      if (requests.length === 1) {
+        if (retired) {
+          retire();
+        }
+        return 400;
+      }
+      return 200;
+    };
+    const sending = send("outbound-media", { text: "Caption", replyToId: "image-source" });
+    if (retired) {
+      await expect(sending).rejects.toThrow("LINE handoff retired");
+    } else {
+      await expect(sending).rejects.toMatchObject({
+        code: "CHANNEL_PARTIAL_DELIVERY",
+        deliveryResult: { messageIds: ["sent-1"], receipt: { platformMessageIds: ["sent-1"] } },
+      });
+    }
+    const caption = { type: "text", text: "Caption" };
+    expect(requests.map((request) => request.messages)).toEqual([
+      [
+        { type: "image", originalContentUrl: mediaUrl, previewImageUrl: mediaUrl },
+        { ...caption, quoteToken: "image-quote" },
+      ],
+      ...(retired ? [] : [[caption]]),
+    ]);
+    expect(startedWhileActive).toEqual(retired ? [true] : [true, true]);
+  },
+);
+
+it("does not retry unquoted or recover text when an ambiguous mixed push later returns 400", async () => {
+  recordLineQuoteToken({
+    accountId: "default",
+    chatId: to,
+    messageId: "mixed-source",
+    quoteToken: "mixed-quote",
+  });
+  onRequest = () => (requests.length === 1 ? 503 : 400);
+  const sendPayload = expectDefined(plugin.outbound?.sendPayload, "payload send");
+  await expect(
+    sendPayload({
+      cfg,
+      to,
+      text: "Caption",
+      replyToId: "mixed-source",
+      payload: {
+        text: "Caption",
+        channelData: { line: { flexMessage: { altText: "Card", contents: { type: "bubble" } } } },
+      },
+      assertDirectAdapterHandoff,
+    }),
+  ).rejects.toMatchObject({ status: 400 });
+  const batch = [
+    expect.objectContaining({ type: "flex" }),
+    { type: "text", text: "Caption", quoteToken: "mixed-quote" },
+  ];
+  expect(requests.map((request) => request.messages)).toEqual([batch, batch]);
+});
+
 it("stops later payload batches and retains the accepted batch observation", async () => {
   const accepted: string[] = [];
   const sendPayload = expectDefined(plugin.outbound?.sendPayload, "payload send");

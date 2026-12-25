@@ -17,7 +17,11 @@ import {
   toDatabaseOptions,
   type ResolvedSqliteScope,
 } from "./session-accessor.sqlite-scope.js";
-import type { ForkSessionFromParentTranscriptParams } from "./session-accessor.types.js";
+import type {
+  ForkSessionFromParentTranscriptParams,
+  SessionParentForkDecision,
+} from "./session-accessor.types.js";
+import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import { restoreSessionColdTranscript } from "./session-cold-storage.js";
 import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
 import { executeSessionForkOperation } from "./session-fork-domain.js";
@@ -26,12 +30,15 @@ import type {
   ParentForkCommit,
   ParentForkEntryParams,
   ParentForkEntryPatch,
+  ParentForkTailOptions,
+  SessionForkOperations,
 } from "./session-parent-fork.types.js";
 import {
   prepareSessionStoreReaderCandidates,
   withSessionStoreTarget,
 } from "./session-store-target-runtime.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
+import type { SessionEntry } from "./types.js";
 
 type ForkStoreScope = { agentId?: string; sessionKey: string; storePath: string };
 type ForkOwner = Pick<
@@ -216,7 +223,7 @@ async function captureForkWorker(
           }),
         );
       }),
-    readSource: (input: { sessionId: string; forkFrom?: "last-completed" }) =>
+    readSource: (input: SessionForkOperations["session.parentFork.source"]["input"]) =>
       read(async (reader, source) => {
         await reader.prepare(source);
         return reader.runExisting(source, (worker) =>
@@ -258,6 +265,27 @@ async function captureForkWorker(
       });
     },
   };
+}
+
+/** Undefined when the end of the parent is not enough and the whole chat has to be read. */
+export async function decideParentForkFromTail(
+  params: Omit<ForkStoreScope, "sessionKey"> &
+    ParentForkTailOptions & { parentEntry: SessionEntry; parentSessionKey?: string },
+): Promise<SessionParentForkDecision | undefined> {
+  const { parentEntry, parentSessionKey: sessionKey = "", ...rest } = structuredClone(params);
+  const { sessionId } = parentEntry;
+  const source = { ...rest, sessionKey, sessionId };
+  if (
+    !sessionId ||
+    captureSessionActorStorageOwner(source, { assertCurrent() {}, authorize() {} })
+  ) {
+    return undefined;
+  }
+  const { forkFrom, maxTokens } = rest;
+  const result = await withForkWorkers({ source }, undefined, (owner) =>
+    owner.readSource({ sessionId, forkFrom, maxTokens, decideFor: parentEntry }),
+  );
+  return result && "status" in result ? result : undefined;
 }
 
 export async function forkParentEntryInWorker(
@@ -347,7 +375,8 @@ export async function forkParentTranscriptInWorker(params: ForkSessionFromParent
         kind: "transcript",
         agentId: destination.scope.agentId,
         params: planned,
-        source: crossDatabase ? (snapshot ?? null) : undefined,
+        source:
+          snapshot && "branchEntries" in snapshot ? snapshot : crossDatabase ? null : undefined,
         parentSessionFile: formatLegacySqliteSessionMarkerForScope({
           ...source.scope,
           sessionId: planned.parentEntry.sessionId,

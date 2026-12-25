@@ -24,6 +24,12 @@ export async function waitForSettledFormControls(
   await waitForStableValue(page, readControls, expected);
 }
 
+export async function waitForChatMenuWarmup(page: Page): Promise<void> {
+  await page
+    .locator('link[rel="modulepreload"][href*="/new-session-page-entry-"]')
+    .waitFor({ state: "attached" });
+}
+
 type CommittedStateArgs = Record<string, boolean | null | number | string>;
 
 export async function waitForCommittedState<Arg>(

@@ -272,8 +272,15 @@ export function createAgentEventHandler({
     };
   };
 
+  const terminalOutcomeFor = (evt: AgentEventRuntimePayload, phase: "end" | "error") =>
+    buildAgentRunTerminalOutcomeFromLifecycleEvent({
+      phase,
+      data: evt.data,
+      endedAt: evt.data.endedAt ?? evt.ts,
+    });
   type TerminalLifecycleOptions = {
     publishLifecycle: boolean;
+    terminalOutcome?: ReturnType<typeof terminalOutcomeFor>;
     skipChatErrorFinal?: boolean;
     failureNotice?: Promise<string | null | undefined>;
   };
@@ -410,11 +417,7 @@ export function createAgentEventHandler({
           clientRunId: terminalRunId,
           agentId: terminalAgentId,
         } = chatDelivery;
-        const terminalOutcome = buildAgentRunTerminalOutcomeFromLifecycleEvent({
-          phase: lifecyclePhase,
-          data: evt.data,
-          endedAt: evt.data.endedAt ?? evt.ts,
-        });
+        const terminalOutcome = opts.terminalOutcome ?? terminalOutcomeFor(evt, lifecyclePhase);
         const yieldedWaiting = isAgentLifecycleYieldedWaiting({
           phase: lifecyclePhase,
           yielded: evt.data.yielded,
@@ -1255,9 +1258,13 @@ export function createAgentEventHandler({
     }
 
     if (lifecyclePhase === "error") {
-      const delegate = delegateChatError(evt.runId, evt, Boolean(chatLink));
+      const terminalOutcome = terminalOutcomeFor(evt, lifecyclePhase);
+      const delegate =
+        classifyAgentRunTerminalOutcome(terminalOutcome) !== "cancellation" &&
+        delegateChatError(evt.runId, evt, Boolean(chatLink));
       const options = {
         publishLifecycle,
+        terminalOutcome,
         skipChatErrorFinal: !chatLink && delegate === true,
         failureNotice: typeof delegate === "boolean" ? undefined : delegate,
       };

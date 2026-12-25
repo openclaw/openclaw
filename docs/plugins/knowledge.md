@@ -206,7 +206,9 @@ Windows, a power failure can lose a save that was already confirmed.
 ## Writes and authority
 
 - Agents save records immediately. There is no approval step.
-- The Control UI is read-only. **Ask** sends a change request to the agent in a new chat.
+- In the Control UI, **Restore** brings back an
+  [earlier version of a page](/plugins/knowledge/control-ui). **Ask** sends any other change
+  request to the agent in a new chat.
 - Page bodies have a [size budget](/plugins/knowledge/tools#page-budgets). A write that
   exceeds it saves nothing and explains how to split the page. Claims are not limited.
 

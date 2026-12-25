@@ -5,6 +5,7 @@ import type {
   ForkSessionEntryFromParentTargetResult,
   ForkSessionFromParentTranscriptParams,
   ForkSessionFromParentTranscriptResult,
+  SessionParentForkDecision,
 } from "./session-accessor.types.js";
 import type { SessionEntryPatchReceipt } from "./session-entry-patch.types.js";
 import type { SessionMessageCutIntent } from "./session-message-cut.types.js";
@@ -16,6 +17,7 @@ export type ParentForkEntryPatch = {
   skipped?: Partial<SessionEntry>;
   forked?: Partial<SessionEntry>;
 };
+export type ParentForkTailOptions = { forkFrom?: "last-completed"; maxTokens?: number };
 export type ParentForkEntryParams = Omit<ForkSessionEntryFromParentTargetParams, "commitGuard">;
 export type ParentForkEntryPreparation = {
   parentEntry?: SessionEntry;
@@ -54,8 +56,8 @@ export type SessionForkOperations = {
     output: ParentForkEntryPreparation;
   };
   "session.parentFork.source": {
-    input: { sessionId: string; forkFrom?: "last-completed" };
-    output: ParentForkSourceTranscript | null;
+    input: ParentForkTailOptions & { sessionId: string; decideFor?: SessionEntry };
+    output: ParentForkSourceTranscript | SessionParentForkDecision | null;
   };
   "session.parentFork.commit": { input: ParentForkCommit; output: SessionEntryPatchReceipt };
   "session.messageCut.fork": {

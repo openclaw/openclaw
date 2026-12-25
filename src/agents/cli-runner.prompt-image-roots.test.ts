@@ -145,6 +145,7 @@ it("applies the same policy to steered structured images", async () => {
       signal: new AbortController().signal,
       context: {
         params: {
+          runId: "run",
           workspaceDir: fixture.workspaceDir,
           agentId: "mail",
           config: fixture.config(workspaceOnly),

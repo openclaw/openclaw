@@ -324,7 +324,10 @@ export function buildGatewaySessionRow(
 }
 
 export function refreshSessionRowProfiles(materialized: ReturnType<typeof materializeSessionRow>) {
-  return replaceSessionRowFacts(materialized, projectSessionRowProfiles(materialized.source));
+  return replaceSessionRowFacts(
+    materialized,
+    projectSessionRowProfiles({ ...materialized.source, key: materialized.row.key }),
+  );
 }
 
 export function materializeSessionRow(

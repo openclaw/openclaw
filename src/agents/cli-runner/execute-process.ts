@@ -37,7 +37,7 @@ import { CLI_STREAM_JSON_OUTPUT_LIMITS } from "../cli-output-stream-limits.js";
 import { createCliJsonlStreamingParser } from "../cli-output-stream.js";
 import { formatCliOutputError, parseCliOutput } from "../cli-output.js";
 import { EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS } from "../embedded-agent-runner/run/lane-runtime.js";
-import { FailoverError, resolveFailoverStatus } from "../failover-error.js";
+import type { FailoverError } from "../failover-error.js";
 import { classifyFailoverReason } from "../failover/classify.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
@@ -162,13 +162,7 @@ export async function executeCliProcess(params: {
       : reason === "context_overflow"
         ? "cli_context_overflow"
         : outputErrorContext.classifyErrorCode?.(output.errorText);
-    return new FailoverError(message, {
-      reason,
-      provider: outputErrorContext.provider,
-      model: outputErrorContext.model,
-      sessionId: outputErrorContext.sessionId,
-      lane: outputErrorContext.lane,
-      status: resolveFailoverStatus(reason),
+    return createCliFailoverError(message, reason, failoverContext, {
       code,
       rawError: output.errorText,
     });
@@ -268,6 +262,7 @@ export async function executeCliProcess(params: {
         providerId: context.backendResolved.id,
         captureWebSearch: Boolean(webSearch),
         omitPreToolText: runParams.omitPreToolText,
+        turnTaint: context.turnTaint,
         parseJsonlEvent: context.backendResolved.parseJsonlEvent,
         onJsonlLine: compactionValidator?.observeLine.bind(compactionValidator),
         parseJsonlLifecycleEvent: context.backendResolved.parseJsonlLifecycleEvent,
@@ -338,6 +333,7 @@ export async function executeCliProcess(params: {
           if (!params.toolTracking.shouldSuppressAssistantOutput()) {
             params.options?.onNativeReply?.({
               ...reply,
+              tainted: context.turnTaint?.observed,
               text: applyPluginTextReplacements(
                 reply.text,
                 context.backendResolved.textTransforms?.output,

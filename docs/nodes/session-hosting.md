@@ -36,15 +36,14 @@ Do not start a second CLI node on a Mac that runs the app.
 
 - **Foreground process:** run `openclaw connect <join-url> --session-host`. The join URL is single-use; later, use `openclaw node run --session-host`. See [Reconnect a paired node](/cli/connect#reconnect-a-paired-node).
 
-The node downloads the worker build from its Gateway. It does not install packages or run lifecycle scripts. Workers use the node's HTTP or HTTPS forward proxy, if any. Plugin `before_agent_run` policies run on the Gateway before a node turn starts; see [hook boundaries](/plugins/hooks#choose-a-hook).
+A paired node can host a chat as soon as it connects. It runs its own installed OpenClaw, and the Gateway never sends it a build. Workers use the node's HTTP or HTTPS forward proxy, if any. Plugin `before_agent_run` policies run on the Gateway before a node turn starts; see [hook boundaries](/plugins/hooks#choose-a-hook).
 
 ### Node and Gateway versions
 
-| Device status                          | Action                                                                            |
-| -------------------------------------- | --------------------------------------------------------------------------------- |
-| **Update required** in the picker      | Run `openclaw update` and `openclaw node restart` on the node, then reconnect it. |
-| **worker missing** on the Devices page | Start an explicit new session; it installs the current worker bundle.             |
-| Devices shows the node needs an update | Update and reconnect it to restore requester-scoped background-process Stop.      |
+| Device status                          | Action                                                                                                                              |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Update required** in the picker      | [Update the node by hand](/install/updating/automatic-updates#update-a-node-by-hand), or select **Update** if the picker offers it. |
+| Devices shows the node needs an update | Update and reconnect it to restore requester-scoped background-process Stop.                                                        |
 
 Update the node and Gateway to the same release where you can. Older combinations keep working without some newer features.
 

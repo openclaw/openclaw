@@ -1,7 +1,8 @@
+import type { messagingApi } from "@line/bot-sdk";
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-export function buildLineQuickReplyFallbackText(labels: readonly string[] | undefined): string {
-  const normalized = normalizeStringEntries(labels).slice(0, 13);
+export function buildLineQuickReplyFallbackText(quickReply: messagingApi.QuickReply): string {
+  const normalized = normalizeStringEntries(quickReply.items?.map((item) => item.action?.label));
   if (normalized.length === 0) {
     return "Choose an option.";
   }

@@ -251,15 +251,19 @@ async function executeJobCoreWithTimeoutUnfinalized(
       throw new Error("Gateway restarting.");
     }
   };
-  const deliveryAttemptFence = opts?.runReceipt
-    ? createCronCompletionDeliveryFence({
-        state,
-        job,
-        handle: opts.runReceipt,
-        activeJobMarker: opts.activeJobMarker,
-        signal: runAbortController.signal,
-      })
-    : undefined;
+  const createDeliveryFence = (signal: AbortSignal) =>
+    opts?.runReceipt
+      ? createCronCompletionDeliveryFence({
+          state,
+          job,
+          handle: opts.runReceipt,
+          activeJobMarker: opts.activeJobMarker,
+          signal,
+        })
+      : undefined;
+  const deliveryAttemptFence = createDeliveryFence(runAbortController.signal);
+  const timeoutReportController = new AbortController();
+  const timeoutReportFence = createDeliveryFence(timeoutReportController.signal);
   const operatorCancellationMarker = Symbol("cron-operator-cancelled");
   const operatorCancellation = createDeferredCore<typeof operatorCancellationMarker>();
   const createInterruptionOutcome = async (
@@ -351,7 +355,10 @@ async function executeJobCoreWithTimeoutUnfinalized(
     runId: opts?.runId ?? `cron-active:${job.id}`,
     controller: runAbortController,
     activeJobMarker: opts?.activeJobMarker,
-    onCancel: () => operatorCancellation.resolve(operatorCancellationMarker),
+    onCancel: (reason) => {
+      timeoutReportController.abort(reason);
+      operatorCancellation.resolve(operatorCancellationMarker);
+    },
   });
   const jobTimeoutMs = resolveCronJobTimeoutMs(job);
   const cancelRun = (reason: unknown) => {
@@ -512,13 +519,40 @@ async function executeJobCoreWithTimeoutUnfinalized(
       const first = await Promise.race([runPromise, timeout.promise, operatorCancellation.promise]);
       const cancelled = first === operatorCancellationMarker;
       const completed = !cancelled && "status" in first;
-      const result = completed
+      let result = completed
         ? first
         : await createInterruptionOutcome(
             cancelled ? "cancelled" : first,
             watchdog?.activeExecution() ?? untimedExecution,
             watchdog,
           );
+      if (
+        !cancelled &&
+        !completed &&
+        result.status === "error" &&
+        result.deliveryState?.status === "not-delivered" &&
+        !progress.webhookDelivery?.rejected
+      ) {
+        const reportDeadline = setTimeout(() => {
+          const error = new Error("cron timeout webhook delivery deadline exceeded");
+          error.name = "TimeoutError";
+          timeoutReportController.abort(error);
+        }, 10_000);
+        try {
+          result = await deliverPrimaryWebhook(
+            state,
+            job,
+            result,
+            timeoutReportController.signal,
+            {},
+            undefined,
+            opts?.activeJobMarker,
+            timeoutReportFence,
+          );
+        } finally {
+          clearTimeout(reportDeadline);
+        }
+      }
       const pending = !completed && executionPending;
       const effectReported =
         pending &&

@@ -182,6 +182,20 @@ describe("DailyChartCompact", () => {
     }
   });
 
+  it.each([
+    { cost: 0, missing: 1, expected: "Unpriced" },
+    { cost: 0.22, missing: 1, expected: "$0.22 (Partial results)" },
+    { cost: 0, missing: 0, expected: "$0.00" },
+  ])("labels a $cost day with $missing missing prices", ({ cost, missing, expected }) => {
+    const { container, bars } = renderDailyChart([
+      { ...dailyEntry("2026-05-01", 1_000, cost), missingCostEntries: missing },
+    ]);
+    expect(bars[0]!.getAttribute("aria-label")?.endsWith(`, ${expected}`)).toBe(true);
+    bars[0]!.focus();
+    flush();
+    expect(texts(container, ".daily-chart-tip strong")[0]?.endsWith(`· ${expected}`)).toBe(true);
+  });
+
   it("stacks each day by provider", () => {
     const daily = [dailyEntry("2026-05-01", 400), dailyEntry("2026-05-02", 100)];
     const series = buildProviderSeries([
@@ -206,6 +220,26 @@ describe("DailyChartCompact", () => {
     expect(texts(container, ".daily-chart-tip span", false)).toEqual(["OpenAI300", "Anthropic100"]);
     expect(texts(container, ".daily-chart-legend li")).toEqual(["OpenAI60%", "Anthropic40%"]);
   });
+
+  it.each([
+    { mode: "cost", missing: 0, legend: ["Anthropic60%", "OpenAI40%"] },
+    { mode: "cost", missing: 1, legend: ["Anthropic", "OpenAI"] },
+    { mode: "tokens", missing: 1, legend: ["OpenAI75%", "Anthropic25%"] },
+  ] as const)(
+    "shows $mode shares only when they are exact with $missing missing prices",
+    ({ mode, missing, legend }) => {
+      const daily = [
+        { ...dailyEntry("2026-05-01", 300, 0.4), missingCostEntries: missing },
+        dailyEntry("2026-05-02", 100, 0.6),
+      ];
+      const series = buildProviderSeries([
+        { date: "2026-05-01", provider: "openai", model: "a", tokens: 300, cost: 0.4, count: 1 },
+        { date: "2026-05-02", provider: "anthropic", model: "b", tokens: 100, cost: 0.6, count: 1 },
+      ]);
+      const { container } = renderDailyChart(daily, mode, "by-provider", () => series);
+      expect(texts(container, ".daily-chart-legend li")).toEqual(legend);
+    },
+  );
 
   it("retains provider segments and updates their values, colors and order across reports", () => {
     const date = "2026-05-01";

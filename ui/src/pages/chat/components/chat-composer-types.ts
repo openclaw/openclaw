@@ -19,6 +19,7 @@ import type {
   ChatQueueItem,
   ChatQueueDisplayItem,
   ChatReplyTarget,
+  ChatRunError,
   HumanMention,
 } from "../../../lib/chat/chat-types.ts";
 import type { ComposerDraftSource } from "../../../lib/chat/composer-draft-changes.ts";
@@ -36,7 +37,7 @@ import type { ChatSessionStateSnapshot } from "../chat-session-state-snapshot.ts
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import type { ComposerMicrophoneOwner } from "../composer-microphone-picker.ts";
 import type { ChatInputHistoryKeyInput } from "../input-history.ts";
-import type { ChatRunError, ChatRunUiStatus } from "../run-lifecycle.ts";
+import type { ChatRunUiStatus } from "../run-lifecycle.ts";
 import type { CompactionStatus, FallbackStatus } from "../tool-stream-contract.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
@@ -75,7 +76,7 @@ type ChatMobileActivities = {
 };
 
 export type ChatComposerDisabledBanner = {
-  kind: "above-composer" | "composer-replacement";
+  kind: "above-composer" | "conversation" | "composer-replacement";
   presentation?: "compact" | "hidden";
   title?: string;
   text: string;
@@ -110,6 +111,7 @@ type ReplyAuthorProps = Parameters<typeof createReplyPreviewResolver>[1];
 
 export type ChatComposerProps = ChatAttachmentControlsProps & {
   paneId: string;
+  ownsRouteComposer?: () => boolean;
   getTranscriptElement?: () => HTMLElement | null;
   getScrollToLatestElement?: () => HTMLButtonElement | null;
   onComposerShellRef?: (element: HTMLElement) => void | (() => void);
@@ -180,6 +182,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   sendShortcut?: ChatSendShortcut;
   canSteerNow?: boolean;
   followUpMode?: ControlUiFollowUpMode;
+  steersPastQuestion?: boolean;
   pendingAttachmentReads?: number;
   attachmentReadRevision?: number;
   getPendingAttachmentReads?: () => number;
@@ -192,6 +195,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   senderAgentAvatars?: ReplyAuthorProps["senderAgentAvatars"];
   mediaReadAllowed?: boolean;
   gatewayClient?: GatewayBrowserClient | null;
+  prepareDictationSession?: () => Promise<string | undefined>;
   dictationRecovery?: import("../composer-dictation-recovery.ts").ComposerDictationRecoveryTarget;
   chatMessageMaxWidth?: string | null;
   onComposerWidthChange?: (value: string | undefined) => void;

@@ -58,10 +58,12 @@ import {
   writeCachedTelegramBotInfo,
 } from "./bot-info-cache.js";
 import type { TelegramBotInfo } from "./bot-info.js";
+import { telegramBotSettings } from "./bot-settings-adapter.js";
 import { buildTelegramRoutingTarget } from "./bot/helpers.js";
 import { telegramMessageActions } from "./channel-actions.js";
 import {
   buildTelegramCommandsListChannelData,
+  buildTelegramSkillsListChannelData,
   buildTelegramModelBrowseChannelData,
   buildTelegramModelsAddProviderChannelData,
   buildTelegramModelsListChannelData,
@@ -278,6 +280,7 @@ export const telegramPlugin = createChatChannelPlugin({
       nativeCommandsAutoEnabled: true,
       nativeSkillsAutoEnabled: true,
       buildCommandsListChannelData: buildTelegramCommandsListChannelData,
+      buildSkillsListChannelData: buildTelegramSkillsListChannelData,
       buildModelsMenuChannelData: buildTelegramModelsProviderChannelData,
       buildModelsProviderChannelData: buildTelegramModelsProviderChannelData,
       buildModelsAddProviderChannelData: buildTelegramModelsAddProviderChannelData,
@@ -600,6 +603,7 @@ export const telegramPlugin = createChatChannelPlugin({
       listGroups: async (params) => listTelegramDirectoryGroupsFromConfig(params),
     }),
     actions: telegramMessageActions,
+    botSettings: telegramBotSettings,
     message: telegramMessageAdapter,
     status: createComputedAccountStatusAdapter<ResolvedTelegramAccount, TelegramProbe>({
       defaultRuntime: createDefaultChannelRuntimeState(DEFAULT_ACCOUNT_ID),

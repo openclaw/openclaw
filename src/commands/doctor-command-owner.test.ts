@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { beforeEach, expect, it, vi } from "vitest";
 import { withEnv } from "../test-utils/env.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import {
   formatCommandOwnerFromChannelSender,
   formatCommandOwnerHint,
@@ -48,13 +49,31 @@ it.each([{}, { channels: {} }, owners(), owners("*"), owners("telegram:*")])(
 );
 
 it("explains opt-in owner bootstrap and setup for an already-approved sender", () => {
-  noteCommandOwnerHealth({});
+  withMockedPlatform("linux", () => noteCommandOwnerHealth({}));
 
   const message = note.mock.calls[0]?.[0];
   expect(message).toContain("pairing approve <channel> <code> --owner");
   expect(message).toContain("only when no command owner is configured");
   expect(message).toContain("Without --owner, approval grants DM access only");
   expect(message).toContain("For an existing channel sender");
+  expect(message).toContain(`openclaw config set commands.ownerAllowFrom '["telegram:123456789"]'`);
+});
+
+it("shows the Windows owner configuration command", () => {
+  withEnv({ MSYSTEM: undefined }, () => {
+    withMockedPlatform("win32", () => noteCommandOwnerHealth({}));
+  });
+
+  const message = note.mock.calls[0]?.[0];
+  expect(message).toContain(`openclaw config set commands.ownerAllowFrom "['telegram:123456789']"`);
+});
+
+it("shows the Git Bash owner configuration command on Windows", () => {
+  withEnv({ MSYSTEM: "MINGW64" }, () => {
+    withMockedPlatform("win32", () => noteCommandOwnerHealth({}));
+  });
+
+  const message = note.mock.calls[0]?.[0];
   expect(message).toContain(`openclaw config set commands.ownerAllowFrom '["telegram:123456789"]'`);
 });
 

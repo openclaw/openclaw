@@ -114,6 +114,25 @@ export function decodeClaimPlan(serialized: string, members: string[]): Plan {
   return { ...group, record: records[0]!, records, members };
 }
 export type JournalPlan = Plan | DuplicateRememberPlan | ClaimMemberPlan;
+export function isSingleRecordUpdate(
+  plan: JournalPlan,
+  receipt: Pick<Receipt, "operation" | "items">,
+): plan is Plan {
+  return (
+    !("bulk" in plan) &&
+    !("duplicateOnly" in plan) &&
+    !plan.members &&
+    !plan.restored &&
+    !plan.rememberPlan &&
+    !plan.memoryImportRows &&
+    !plan.source &&
+    !plan.conversationWindow &&
+    plan.changes.length === 2 &&
+    plan.records?.length === 1 &&
+    !receipt.operation &&
+    !receipt.items
+  );
+}
 export type Row = {
   scope: string;
   request: string;

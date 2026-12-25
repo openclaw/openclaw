@@ -12,6 +12,7 @@ import type { OpenClawConfig } from "../api.js";
 import { createQuickReply } from "./auto-reply-delivery.test-helpers.js";
 import { linePlugin } from "./channel.js";
 import { createRuntime, lineResult } from "./channel.sendPayload.test-support.js";
+import { quotesLineBotMessage } from "./outbound-message-log.js";
 import { lineOutboundAdapter } from "./outbound.js";
 import {
   createPendingLineResponse,
@@ -32,9 +33,9 @@ function lineConfig(line: LineConfig): OpenClawConfig {
 const cfg = lineConfig({});
 const to = "line:user:U123";
 const sendOptions = { accountId: "default", cfg };
-const videoUrl = "https://example.com/video.mp4";
-const imageUrl = "https://example.com/photo.png";
-const previewImageUrl = "https://example.com/preview.jpg";
+const videoUrl = "https://example.test/video.mp4";
+const imageUrl = "https://example.test/photo.png";
+const previewImageUrl = "https://example.test/preview.jpg";
 const locationFixture = {
   title: "Meet here",
   address: "1 Main Street",
@@ -59,10 +60,6 @@ function send({ line, ...payload }: Payload, context: SendOverrides = {}) {
 
 function expectBatch(messages: readonly unknown[], target = to) {
   expect(mocks.pushMessagesLine).toHaveBeenCalledWith(target, messages, sendOptions);
-}
-
-function order(mock: { mock: { invocationCallOrder: number[] } }) {
-  return expectDefined(mock.mock.invocationCallOrder[0], "delivery invocation");
 }
 
 function delivery(messageIds: readonly string[], chatId = "c1") {
@@ -117,7 +114,7 @@ beforeEach(() => {
   vi.setSystemTime(1_800_000_000_000);
   ssrfMocks.resolvePinnedHostnameWithPolicy.mockReset();
   ssrfMocks.resolvePinnedHostnameWithPolicy.mockResolvedValue({
-    hostname: "example.com",
+    hostname: "example.test",
     addresses: ["93.184.216.34"],
   });
   const fixture = createRuntime();
@@ -137,21 +134,31 @@ it("orders oversized tables and puts quick replies on the final card", async () 
   mocks.resolveTextChunkLimit.mockReturnValue(5000);
   mocks.chunkMarkdownText.mockImplementation(chunkMarkdownTextForLine);
   const markdown = `First\n\n| Small | Value |\n|---|---|\n| Kept | card |\n\nBetween\n\n| Name | Value |\n|---|---|\n| Large | ${"x".repeat(30_000)} |\n\nAfter\n\n\`\`\`js\nconsole.log("still a card")\n\`\`\``;
-  await send({ text: markdown, line: { quickReplies: ["Continue"] } });
-  expect(mocks.pushFlexMessage).toHaveBeenCalledOnce();
-  const oversized = mocks.pushMessageLine.mock.calls.flatMap((args, index) =>
-    args[1].includes("Large") ? [mocks.pushMessageLine.mock.invocationCallOrder[index]] : [],
+  const result = await send({ text: markdown, line: { quickReplies: ["Continue"] } });
+  const batches = mocks.pushMessagesLine.mock.calls.map(([, messages]) => messages);
+  const messages = batches.flat();
+  expect(batches.length).toBeGreaterThan(1);
+  expect(result.receipt?.platformMessageIds).toEqual(messages.map((_, i) => `m-${i + 1}`));
+  expect(result.receipt?.parts.map((part) => part.index)).toEqual(messages.map((_, i) => i));
+  expect(batches.every((batch) => batch.length <= 5)).toBe(true);
+  expect(messages.filter((message) => message.type === "flex").map((card) => card.altText)).toEqual(
+    ["Table", "Code"],
+  );
+  const oversized = messages.filter(
+    (message) => message.type === "text" && message.text.includes("Large"),
   );
   expect(oversized).toHaveLength(1);
-  expect(oversized[0]).toBeGreaterThan(order(mocks.pushFlexMessage));
-  expect(oversized[0]).toBeLessThan(order(mocks.pushMessagesLine));
-  expect(mocks.pushMessageLine.mock.calls.every((args) => args[1].length <= 5000)).toBe(true);
-  expect(mocks.pushMessagesLine).toHaveBeenCalledExactlyOnceWith(
-    to,
-    [expect.objectContaining({ altText: "Code", quickReply: createQuickReply("Continue") })],
-    expect.any(Object),
+  const oversizedIndex = messages.indexOf(expectDefined(oversized[0], "oversized text"));
+  expect(oversizedIndex).toBeGreaterThan(messages.findIndex((message) => message.type === "flex"));
+  expect(oversizedIndex).toBeLessThan(messages.length - 1);
+  expect(messages.every((message) => message.type !== "text" || message.text.length <= 5000)).toBe(
+    true,
   );
-  expect(mocks.pushTextMessageWithQuickReplies).not.toHaveBeenCalled();
+  expect(messages.filter((message) => message.quickReply)).toEqual([messages.at(-1)]);
+  expect(messages.at(-1)).toMatchObject({
+    altText: "Code",
+    quickReply: createQuickReply("Continue"),
+  });
 });
 
 it("rejects whitespace instead of fabricating a delivery", async () => {
@@ -163,8 +170,10 @@ it("rejects whitespace instead of fabricating a delivery", async () => {
 it("delivers a blank-title location instead of dropping it", async () => {
   const location = { ...locationFixture, title: " " };
   await send({ text: "Meet me there.", line: { location } });
-  expect(mocks.pushLocationMessage).toHaveBeenCalledWith(to, location, expect.any(Object));
-  expect(mocks.pushMessageLine).toHaveBeenCalledWith(to, "Meet me there.", expect.any(Object));
+  expectBatch([
+    { type: "text", text: "1 Main Street\n35.6895, 139.6917" },
+    { type: "text", text: "Meet me there." },
+  ]);
 });
 
 it("keeps a degraded location in the quick-reply inline batch", async () => {
@@ -176,26 +185,86 @@ it("keeps a degraded location in the quick-reply inline batch", async () => {
   });
   const text = `${"A".repeat(100)}\n35.6895, 139.6917`;
   expectBatch([{ type: "text", text, quickReply: createQuickReply("Continue") }]);
-  expect(mocks.pushTextMessageWithQuickReplies).not.toHaveBeenCalled();
+  expect(mocks.pushMessagesLine).toHaveBeenCalledOnce();
 });
 
-it("preserves receipts when the delivery observer rejects", async () => {
-  const failure = new Error("delivery observer unavailable");
-  mocks.chunkMarkdownText.mockReturnValueOnce(["First", "Second", "Third"]);
-  mocks.pushMessageLine
-    .mockResolvedValueOnce(lineResult("m-first"))
-    .mockResolvedValueOnce(lineResult("m-second"));
-  const onDeliveryResult = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(failure);
-  const caught = await send({ text: "Hello" }, { onDeliveryResult }).catch(
-    (error: unknown) => error,
-  );
-  if (!isChannelPartialDeliveryError(caught)) {
-    throw new Error("expected partial delivery");
-  }
-  expect(caught.cause).toBe(failure);
-  expect(caught.deliveryResult).toMatchObject(partialDelivery(["m-first", "m-second"]));
-  expect(mocks.pushMessageLine).toHaveBeenCalledTimes(2);
-  expect(onDeliveryResult).toHaveBeenCalledTimes(2);
+it.each([false, true])(
+  "preserves only LINE receipts when the observer rejects (partial=%s)",
+  async (partial) => {
+    const rejected = refusal(400);
+    const failure = partial
+      ? createChannelPartialDeliveryError(rejected, {
+          messageIds: ["observer-id"],
+          visibleReplySent: true,
+        })
+      : rejected;
+    mocks.chunkMarkdownText.mockReturnValueOnce(Array.from({ length: 11 }, (_, i) => String(i)));
+    const onDeliveryResult = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(failure);
+    const caught = await send(
+      { text: "Hello", mediaUrls: Array(6).fill(imageUrl), line: { quickReplies: ["Continue"] } },
+      { onDeliveryResult },
+    ).catch((error: unknown) => error);
+    if (!isChannelPartialDeliveryError(caught)) {
+      throw new Error("expected partial delivery");
+    }
+    expect(caught.cause).toBe(failure);
+    expect(caught.deliveryResult).toMatchObject(
+      partialDelivery(Array.from({ length: 10 }, (_, i) => `m-${i + 1}`)),
+    );
+    expect(mocks.pushMessagesLine).toHaveBeenCalledTimes(2);
+    expect(onDeliveryResult).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("recovers only the text and controls after the accepted prefix of a rejected mixed push", async () => {
+  const rejected = refusal(400);
+  const prefixIds = ["image-1", "image-2", "image-3", "image-4", "image-5"];
+  const chunks = ["one", "two", "three", "four", "five", "six"];
+  mocks.chunkMarkdownText.mockReturnValueOnce(chunks);
+  mocks.pushMessagesLine
+    .mockResolvedValueOnce(lineResult("image-1", "c1", prefixIds))
+    .mockRejectedValueOnce(rejected);
+  const onDeliveryResult = vi.fn();
+  const caught = await send(
+    {
+      text: "answer\n\n```js\nunattemptedCard()\n```",
+      mediaUrls: Array(6).fill(imageUrl),
+      line: { quickReplies: ["Continue"] },
+    },
+    { onDeliveryResult },
+  ).catch((error: unknown) => error);
+  const image = { type: "image", originalContentUrl: imageUrl, previewImageUrl: imageUrl };
+  const text = chunks.map((value) => ({ type: "text", text: value }));
+  expect(mocks.pushMessagesLine.mock.calls.map(([, batch]) => batch)).toEqual([
+    Array.from({ length: 5 }, () => ({ ...image })),
+    [image, ...text.slice(0, 4)],
+    text.slice(0, 5),
+    [{ type: "text", text: "six", quickReply: createQuickReply("Continue") }],
+  ]);
+  const recoveredIds = ["m-1", "m-2", "m-3", "m-4", "m-5", "m-6"];
+  expect(caught).toMatchObject(expectPartial(rejected, [...prefixIds, ...recoveredIds]));
+  expect(onDeliveryResult.mock.calls.map(([result]) => result.receipt.platformMessageIds)).toEqual([
+    prefixIds,
+    recoveredIds.slice(0, 5),
+    ["m-6"],
+  ]);
+});
+
+it("stops when LINE also refuses the text carrier for recovered controls", async () => {
+  const second = refusal(400);
+  mocks.pushMessagesLine.mockRejectedValueOnce(refusal(400)).mockRejectedValueOnce(second);
+  await expect(send({ line: { flexMessage, quickReplies: ["Continue"] } })).rejects.toMatchObject({
+    name: "PlatformMessageNotDispatchedError",
+    cause: second,
+    retryable: false,
+  });
+  expect(mocks.pushMessagesLine).toHaveBeenCalledTimes(2);
+  expectBatch([
+    { type: "text", text: "Options:\n- Continue", quickReply: createQuickReply("Continue") },
+  ]);
 });
 
 it("publishes Flex receipts before a later legacy send fails", async () => {
@@ -206,14 +275,14 @@ it("publishes Flex receipts before a later legacy send fails", async () => {
     .mockResolvedValueOnce(Response.json({ sentMessages: [{ id: "m-first-flex" }] }))
     .mockRejectedValueOnce(laterFailure);
   vi.stubGlobal("fetch", fetch);
-  mocks.pushFlexMessage
+  mocks.pushMessagesLine
     .mockResolvedValueOnce(lineResult("m-first-flex"))
     .mockRejectedValueOnce(laterFailure);
   const onDeliveryResult = vi.fn();
   await expect(
     lineOutboundAdapter.sendText!({
       to,
-      text: "```js\nfirst()\n```\n\n```js\nsecond()\n```",
+      text: Array(6).fill("```js\ncard()\n```").join("\n\n"),
       accountId: "default",
       cfg: tokenCfg,
       onDeliveryResult,
@@ -228,13 +297,14 @@ it.each([
   { kind: "template", line: { templateMessage }, target: to, text: "Choose one:" },
 ])("sends $kind without dropping text", async ({ kind, line, target, text }) => {
   await send({ text, line }, { to: target });
-  expect(
-    kind === "flex" ? mocks.pushFlexMessage : mocks.pushTemplateMessage,
-  ).toHaveBeenCalledOnce();
+  expect(mocks.pushMessagesLine).toHaveBeenCalledExactlyOnceWith(
+    target,
+    [expect.objectContaining({ type: kind }), { type: "text", text }],
+    sendOptions,
+  );
   if (kind === "template") {
     expect(mocks.buildTemplateMessageFromPayload).toHaveBeenCalledOnce();
   }
-  expect(mocks.pushMessageLine).toHaveBeenCalledWith(target, text, sendOptions);
 });
 
 it("preserves batch receipts and bounds Flex alternative text", async () => {
@@ -264,7 +334,7 @@ it("preserves batch receipts and bounds Flex alternative text", async () => {
     },
     { to: "line:group:C123", onDeliveryResult },
   );
-  expect(mocks.pushFlexMessage).not.toHaveBeenCalled();
+  expect(mocks.pushMessagesLine).toHaveBeenCalledOnce();
   expectBatch(
     [
       { type: "flex", altText: "a".repeat(1500), contents: bubble },
@@ -282,13 +352,10 @@ it("preserves batch receipts and bounds Flex alternative text", async () => {
 
 it("sends quick-reply-only payloads with fallback text", async () => {
   const result = await send({ line: { quickReplies: ["One", "Two"] } });
-  expect(mocks.pushTextMessageWithQuickReplies).toHaveBeenCalledWith(
-    to,
-    "Options:\n- One\n- Two",
-    ["One", "Two"],
-    sendOptions,
-  );
-  expect(result).toEqual(delivery(["m-quick"]));
+  expectBatch([
+    { type: "text", text: "Options:\n- One\n- Two", quickReply: createQuickReply("One", "Two") },
+  ]);
+  expect(result).toEqual(delivery(["m-1"]));
 });
 
 it("carries video tracking and quick replies to a user", async () => {
@@ -322,14 +389,17 @@ it("reports caption and media receipts through the media adapter", async () => {
     mediaUrl: imageUrl,
     onDeliveryResult,
   });
-  const options = { ...sendOptions, accountId: "primary", mediaUrl: imageUrl };
-  expect(mocks.pushMessageLine).toHaveBeenCalledWith(to, "", options);
-  expect(result.receipt.platformMessageIds).toEqual(["m-media"]);
-  expect(onDeliveryResult).toHaveBeenCalledTimes(2);
-  expect(onDeliveryResult.mock.calls.map(([receipt]) => receipt.messageId)).toEqual([
-    "m-text",
-    "m-media",
-  ]);
+  expect(mocks.pushMessagesLine).toHaveBeenCalledExactlyOnceWith(
+    to,
+    [
+      { type: "text", text: "image" },
+      { type: "image", originalContentUrl: imageUrl, previewImageUrl: imageUrl },
+    ],
+    { ...sendOptions, accountId: "primary" },
+  );
+  expect(result.receipt.platformMessageIds).toEqual(["m-1", "m-2"]);
+  expect(onDeliveryResult).toHaveBeenCalledTimes(1);
+  expect(onDeliveryResult.mock.calls[0]?.[0].receipt.platformMessageIds).toEqual(["m-1", "m-2"]);
 });
 
 it.each([
@@ -337,12 +407,14 @@ it.each([
   { status: 429, retryable: true },
 ])("reports an initial LINE $status as a non-dispatch", async ({ status, retryable }) => {
   const rejection = refusal(status);
-  mocks.pushMessageLine.mockRejectedValueOnce(rejection);
+  mocks.chunkMarkdownText.mockReturnValueOnce(Array.from({ length: 6 }, (_, i) => String(i)));
+  mocks.pushMessagesLine.mockRejectedValueOnce(rejection);
   await expect(send({ text: "hello" })).rejects.toMatchObject({
     name: "PlatformMessageNotDispatchedError",
     retryable,
     cause: rejection,
   });
+  expect(mocks.pushMessagesLine).toHaveBeenCalledOnce();
 });
 
 it.each<[string, number | undefined, number | undefined, boolean, number]>([
@@ -352,7 +424,7 @@ it.each<[string, number | undefined, number | undefined, boolean, number]>([
   ["unlimited", undefined, undefined, true, 1],
 ])("classifies a refusal with %s quota", async (_label, limit, used, retryable, requests) => {
   const rejection = refusal(429, true);
-  mocks.pushMessageLine.mockRejectedValueOnce(rejection);
+  mocks.pushMessagesLine.mockRejectedValueOnce(rejection);
   const fetchMock = quotaResponses(limit, used);
   await expect(send({ text: "hello" }, LINE_QUOTA_ACCOUNT)).rejects.toMatchObject({
     name: "PlatformMessageNotDispatchedError",
@@ -362,7 +434,7 @@ it.each<[string, number | undefined, number | undefined, boolean, number]>([
       retryable ? "429 - Too Many Requests" : "200/200 monthly messages used",
     ),
   });
-  expect(mocks.pushMessageLine).toHaveBeenCalledOnce();
+  expect(mocks.pushMessagesLine).toHaveBeenCalledOnce();
   expect(fetchMock.mock.calls.map(([input]) => resolveRequestUrl(input))[0]).toBe(
     "https://api.line.me/v2/bot/message/quota",
   );
@@ -378,7 +450,7 @@ it("does not stall retryable refusals on an allowance lookup", async () => {
   const fetchMock = stubLineApiFetch(pending.response);
   let delivered: Promise<unknown> | undefined;
   try {
-    mocks.pushMessageLine.mockRejectedValueOnce(refusal(429, true));
+    mocks.pushMessagesLine.mockRejectedValueOnce(refusal(429, true));
     delivered = send({ text: "hello" }, LINE_QUOTA_ACCOUNT);
     const settled = expect(delivered).rejects.toMatchObject({
       name: "PlatformMessageNotDispatchedError",
@@ -399,19 +471,29 @@ it("does not stall retryable refusals on an allowance lookup", async () => {
 it.each([false, true])("keeps media receipts (observer=%s)", async (observed) => {
   const rejection = refusal(429);
   const onDeliveryResult = observed ? vi.fn() : undefined;
-  mocks.pushTextMessageWithQuickReplies.mockRejectedValueOnce(rejection);
+  const firstIds = ["m1", "m2", "m3", "m4", "m5"];
+  mocks.pushMessagesLine
+    .mockResolvedValueOnce(lineResult("m1", "c1", firstIds))
+    .mockRejectedValueOnce(rejection);
   const fetchMock = quotaResponses(200, 200);
   await expect(
     send(
-      { text: "Caption", mediaUrl: imageUrl, line: { quickReplies: ["Continue"] } },
+      {
+        text: "Caption",
+        mediaUrls: Array.from({ length: 5 }, (_, i) => `https://example.test/${i}.png`),
+        line: { quickReplies: ["Continue"] },
+      },
       { ...LINE_QUOTA_ACCOUNT, onDeliveryResult },
     ),
-  ).rejects.toMatchObject(expectPartial(rejection, ["m-media"]));
-  expect(mocks.pushMessageLine).toHaveBeenCalledOnce();
-  expect(mocks.pushTextMessageWithQuickReplies).toHaveBeenCalledOnce();
+  ).rejects.toMatchObject(expectPartial(rejection, firstIds));
+  expect(
+    mocks.pushMessagesLine.mock.calls.map(([, batch]) => batch.map((message) => message.type)),
+  ).toEqual([Array(5).fill("image"), ["text"]]);
   if (onDeliveryResult) {
-    expect(order(onDeliveryResult)).toBeLessThan(order(mocks.pushTextMessageWithQuickReplies));
-    expect(onDeliveryResult).toHaveBeenCalledExactlyOnceWith(delivery(["m-media"]));
+    expect(onDeliveryResult.mock.invocationCallOrder[0]).toBeLessThan(
+      expectDefined(mocks.pushMessagesLine.mock.invocationCallOrder[1], "second batch"),
+    );
+    expect(onDeliveryResult).toHaveBeenCalledExactlyOnceWith(delivery(firstIds));
   }
   expect(fetchMock).not.toHaveBeenCalled();
 });
@@ -424,16 +506,47 @@ it.each([false, true])("keeps nested partial evidence (accepted=%s)", async (acc
     visibleReplySent: true,
   });
   if (accepted) {
-    mocks.chunkMarkdownText.mockReturnValueOnce(["First", "Second"]);
-    mocks.pushMessageLine.mockResolvedValueOnce(lineResult("accepted-first"));
+    mocks.pushMessagesLine.mockResolvedValueOnce(lineResult("accepted-first"));
   }
-  mocks.pushMessageLine.mockRejectedValueOnce(partial);
-  const caught = await send({ text: "hello" }).catch((error: unknown) => error);
+  mocks.pushMessagesLine.mockRejectedValueOnce(partial);
+  const caught = await send({
+    text: "hello",
+    mediaUrls: Array(accepted ? 6 : 1).fill(imageUrl),
+    line: { quickReplies: ["Continue"] },
+  }).catch((error: unknown) => error);
+  expect(mocks.pushMessagesLine).toHaveBeenCalledTimes(accepted ? 2 : 1);
   if (!accepted) {
     expect(caught).toBe(partial);
     return;
   }
   expect(caught).toMatchObject(expectPartial(rejection, ["accepted-first", "accepted-child"]));
+  expect(caught).toMatchObject({
+    deliveryResult: { receipt: { parts: [{ index: 0 }, { index: 1 }] } },
+  });
+});
+
+it("delivers valid siblings and the caption with buttons when another media URL cannot be prepared", async () => {
+  const error = await send({
+    text: "Caption",
+    mediaUrls: ["http://example.test/bad.png", imageUrl],
+    line: { quickReplies: ["Continue"] },
+  }).catch((cause: unknown) => cause);
+  expect(isChannelPartialDeliveryError(error)).toBe(true);
+  expect(error).toMatchObject({
+    cause: { message: expect.stringContaining("HTTPS") },
+    deliveryResult: partialDelivery(["m-1", "m-2"]),
+  });
+  expectBatch([
+    { type: "image", originalContentUrl: imageUrl, previewImageUrl: imageUrl },
+    { type: "text", text: "Caption", quickReply: createQuickReply("Continue") },
+  ]);
+});
+
+it("does not fabricate a quick-reply carrier when the only media fails", async () => {
+  await expect(
+    send({ mediaUrl: "http://example.test/bad.png", line: { quickReplies: ["Continue"] } }),
+  ).rejects.toThrow("HTTPS");
+  expect(mocks.pushMessagesLine).not.toHaveBeenCalled();
 });
 
 const pairingCfg = lineConfig({
@@ -445,10 +558,21 @@ const pairingCfg = lineConfig({
 });
 
 it("pushes the approval from the approved account", async () => {
+  mocks.pushMessageLine.mockRestore();
+  const id = "pairing-approval";
+  const fetchMock = stubLineApiFetch(Response.json({ sentMessages: [{ id }] }));
   await linePlugin.pairing!.notifyApproval!({ cfg: pairingCfg, id: "U-paired", accountId: "beta" });
-  expect(mocks.pushMessageLine).toHaveBeenCalledExactlyOnceWith(
-    "U-paired",
-    expect.any(String),
-    expect.objectContaining({ accountId: "beta", channelAccessToken: "token-beta" }),
-  );
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  const [input, init] = expectDefined(fetchMock.mock.calls[0], "pairing push");
+  expect(resolveRequestUrl(input)).toBe("https://api.line.me/v2/bot/message/push");
+  expect(new Headers(init?.headers).get("authorization")).toBe("Bearer token-beta");
+  if (typeof init?.body !== "string") {
+    throw new Error("Expected a JSON string body for the LINE pairing push");
+  }
+  expect(JSON.parse(init.body)).toEqual({
+    to: "U-paired",
+    messages: [{ type: "text", text: "OpenClaw: your access has been approved." }],
+  });
+  expect(quotesLineBotMessage("beta", id)).toBe(true);
+  expect(quotesLineBotMessage("alpha", id)).toBe(false);
 });

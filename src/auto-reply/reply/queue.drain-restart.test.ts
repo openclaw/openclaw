@@ -303,7 +303,7 @@ it.each(["open", "draining", "pending restart"] as const)(
 );
 
 it.each(["followup", "collect"] as const)(
-  "waits for a normal drain kick after a restart signal rolls back (%s)",
+  "resumes by itself after a restart signal rolls back (%s)",
   async (mode) => {
     resetGatewayWorkAdmission();
     const queueKey = `test-restart-signal-rollback-${mode}`;
@@ -323,10 +323,6 @@ it.each(["followup", "collect"] as const)(
       expect(execute).not.toHaveBeenCalled();
       expect(getExistingFollowupQueue(queueKey)?.items).toEqual([run]);
       expect(signal.rollback()).toBe(true);
-      await vi.waitFor(() => expect(getExistingFollowupQueue(queueKey)?.draining).toBe(false));
-      expect(getActiveGatewayRootWorkCount()).toBe(0);
-      expect(execute).not.toHaveBeenCalled();
-      scheduleFollowupDrain(queueKey, execute);
       await delivered.promise;
       await run.controllerInput!.settlement.promise;
       await run.controllerInput!.claim?.settlement.promise;

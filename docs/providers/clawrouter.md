@@ -195,12 +195,13 @@ Google/Gemini and WebSocket OpenCode transports are not supported.
 
 ## Hosted web search
 
-On a Responses route, OpenClaw uses OpenAI's hosted `web_search` only when the catalog
-advertises both:
+OpenAI Responses and first-party Anthropic Messages routes can use the upstream provider's
+hosted `web_search`. The catalog for your key must advertise both:
 
-- `nativeCapabilities.version` `clawrouter.native-capabilities.v1` with `web_search`
-  in `nativeCapabilities.endpoints.responses.hostedTools`
-- on the `/v1/responses` offer, `hostedToolAdmission.version`
+- `nativeCapabilities.version` `clawrouter.native-capabilities.v1` with `web_search` in the
+  selected endpoint's `hostedTools` (`nativeCapabilities.endpoints.responses.hostedTools` or
+  `nativeCapabilities.endpoints.messages.hostedTools`)
+- on the eligible Responses offer or the native `/v1/native/anthropic/v1/messages` offer, `hostedToolAdmission.version`
   `clawrouter.hosted-tool-admission.v1` and `hostedToolAdmission.web_search`
   `admitted`
 

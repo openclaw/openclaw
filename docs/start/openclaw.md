@@ -36,30 +36,27 @@ If you link your personal WhatsApp to OpenClaw, every message to you becomes "ag
 
 ## 5-minute quick start
 
-1. Pair WhatsApp Web (shows QR; scan with the assistant phone):
+1. Scan the QR code with the assistant phone:
 
 ```bash
-openclaw channels login
+openclaw channels login --channel whatsapp
 ```
 
-2. Start the Gateway (leave it running):
+2. To enable DMs, list your number and any others to keep:
+
+```bash
+openclaw config set channels.whatsapp '{"dmPolicy":"allowlist","allowFrom":["+15555550123"]}' --merge
+```
+
+3. Start the Gateway and leave it running:
 
 ```bash
 openclaw gateway --port 18789
 ```
 
-3. Put a minimal config in `~/.openclaw/openclaw.json`:
+Message the assistant from your phone.
 
-```json5
-{
-  gateway: { mode: "local" },
-  channels: { whatsapp: { allowFrom: ["+15555550123"] } },
-}
-```
-
-Now message the assistant number from your allowlisted phone.
-
-To open the dashboard, run `openclaw dashboard`. If it asks for auth, paste the Gateway token (`gateway.auth.token`) or password into the Control UI settings.
+To open the dashboard, run `openclaw dashboard`. If the dashboard asks for a token, run `openclaw gateway auth-token --show` in an interactive terminal on the Gateway host and paste the output into **Gateway secret**. If it asks for a password, enter the value of `gateway.auth.password` (or `OPENCLAW_GATEWAY_PASSWORD`) there. If the dashboard asks for a token and none is configured yet, follow the [Dashboard](/web/dashboard) recovery steps.
 
 ## Give the agent a workspace (AGENTS)
 

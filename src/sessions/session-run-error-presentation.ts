@@ -12,8 +12,11 @@ import {
 import {
   formatRunFailurePresentationText,
   HARNESS_UPDATE_REQUIRED_CODE,
+  HISTORY_SUMMARY_FAILED_MESSAGE,
+  HISTORY_SUMMARY_FAILED_PRESENTATION,
   readRunFailureCause,
   requestedFailureRecoveries,
+  RUNNER_OFFLINE_PRESENTATION,
   SESSION_REFRESH_PRESENTATION,
   STATE_CONTENTION_PRESENTATION,
   type RunFailurePresentation,
@@ -50,7 +53,7 @@ const hostRecoveryBySummary = new Map<string, RunFailurePresentation>([
     ...Object.values(managedWorktreeRecovery),
     ...skillReadRecovery,
   ].map((copy) => [formatRunFailurePresentationText(copy), copy] as const),
-  ...skillReadRecovery.map(
+  ...[RUNNER_OFFLINE_PRESENTATION, ...skillReadRecovery].map(
     (copy) => [`⚠️ ${formatRunFailurePresentationText(copy)}`, copy] as const,
   ),
 ]);
@@ -136,6 +139,9 @@ export function projectSessionRunFailurePresentation(params: {
   if (harnessUpdate) {
     return HARNESS_UPDATE_PRESENTATION;
   }
+  if (params.summary?.replace(/^⚠️ /u, "") === HISTORY_SUMMARY_FAILED_MESSAGE) {
+    return HISTORY_SUMMARY_FAILED_PRESENTATION;
+  }
   if (
     params.summary &&
     params.summaryAsTitle &&
@@ -149,7 +155,9 @@ export function projectSessionRunFailurePresentation(params: {
     return { title: plainTextProviderRejection(params.summary).replace(/^⚠️ /u, "") };
   }
   if (params.summary && !params.summaryAsTitle) {
-    const hostRecovery = hostRecoveryBySummary.get(params.summary);
+    const hostRecovery =
+      hostRecoveryBySummary.get(params.summary) ??
+      readSessionWorktreeFailurePresentation(params.summary);
     if (hostRecovery && !readRunFailureCause(observation)) {
       return hostRecovery;
     }
@@ -157,7 +165,18 @@ export function projectSessionRunFailurePresentation(params: {
   return readProviderRunFailurePresentation(observation, { names: params.names });
 }
 
+function readSessionWorktreeFailurePresentation(text: string): RunFailurePresentation | undefined {
+  const [, title, description] =
+    /^((?:Session ".{1,40}": its|This session's) worktree (?:was removed(?: and could not be restored)?|storage is temporarily unavailable)\.) (\S.*)$/su.exec(
+      text,
+    ) ?? [];
+  return title && description ? { title, description } : undefined;
+}
+
 export function renderManagedWorktreeFailureCopy(diagnostic: string): string | undefined {
+  if (readSessionWorktreeFailurePresentation(diagnostic)) {
+    return diagnostic;
+  }
   if (
     diagnostic === "Managed worktree binding changed." ||
     diagnostic === "Managed worktree binding source changed." ||

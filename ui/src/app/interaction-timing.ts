@@ -1,6 +1,7 @@
 import { routeIdFromPath } from "../app-route-paths.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { peekSessionNavigationKey } from "../lib/sessions/navigation-handoff.ts";
 import { CONFIG_PAGE_IDS } from "../pages/config/config-sections.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 
@@ -39,7 +40,10 @@ export type ControlUiInteractionHandle = {
 type GatewaySnapshot = ApplicationGateway["snapshot"];
 
 type TimingRouter = {
-  getState: () => { location?: { pathname?: string } | null };
+  getState: () => {
+    location?: { pathname?: string } | null;
+    matches?: readonly { location: { pathname: string }; data?: unknown }[];
+  };
   subscribe: (listener: () => void) => () => void;
 };
 
@@ -227,11 +231,22 @@ export function startControlUiInteractionTiming(
     { handle: ControlUiInteractionHandle; setKey: (next: string) => void }
   >();
   let visibilityEpoch = 0;
+  // Kept after a claim: leaving the chat cancels a switch that has not settled.
   let pendingSwitch: ControlUiInteractionHandle | null = null;
+  let switchClaimed = false;
   let pendingSettingsOpen: ControlUiInteractionHandle | null = null;
   let paletteHandle: ControlUiInteractionHandle | null = null;
   let flushInFlight = false;
   let retryBackoffActive = false;
+
+  // A title change rewrites the address of the chat that is already open.
+  const rewritesOpenChat = (prevPath: string, nextPath: string): boolean => {
+    const sessionKey = peekSessionNavigationKey(gateway, nextPath);
+    const open = router.getState().matches?.find((match) => match.location.pathname === prevPath);
+    // SAFETY: Only session routes carry a session key; other route data leaves it undefined.
+    const data = open?.data as { sessionKey?: string } | undefined;
+    return sessionKey !== undefined && data?.sessionKey === sessionKey;
+  };
 
   const isEligible = (snapshot: GatewaySnapshot): boolean =>
     !serverDisabled &&
@@ -487,9 +502,11 @@ export function startControlUiInteractionTiming(
         return createHandle("app_open", bootStartedAtMs);
       },
       claimSessionSwitch: () => {
-        const handle = pendingSwitch;
-        pendingSwitch = null;
-        return handle;
+        if (switchClaimed) {
+          return null;
+        }
+        switchClaimed = true;
+        return pendingSwitch;
       },
       claimSettingsOpen: () => {
         const handle = pendingSettingsOpen;
@@ -547,9 +564,13 @@ export function startControlUiInteractionTiming(
         }
       }
 
-      if (nextSessionRouteKey !== prevSessionRouteKey) {
+      if (
+        nextSessionRouteKey !== prevSessionRouteKey &&
+        !(nextSessionRouteKey && rewritesOpenChat(prevPath, nextPath))
+      ) {
         pendingSwitch?.cancel();
         pendingSwitch = null;
+        switchClaimed = false;
         if (prevSessionRouteKey && nextSessionRouteKey && !isDocumentHidden()) {
           pendingSwitch = createHandle("switch_session", performance.now());
         }

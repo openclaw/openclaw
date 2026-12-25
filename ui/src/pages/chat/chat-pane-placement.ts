@@ -169,7 +169,7 @@ export function resolvePlacementComposer(params: {
   }
   if (state.kind === "move-failed") {
     const banner: ChatComposerDisabledBanner = {
-      kind: "above-composer",
+      kind: "conversation",
       title: t("sessionsView.moveSessionFailed"),
       text: state.message,
       icon: "warning",
@@ -195,7 +195,7 @@ export function resolvePlacementComposer(params: {
   return {
     ...common,
     disabledBanner: {
-      kind: "above-composer",
+      kind: "conversation",
       title: t(
         dispatchRequired
           ? "sessionsView.repositoryWorkerRequiredTitle"

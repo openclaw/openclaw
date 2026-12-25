@@ -91,7 +91,10 @@ export function applyJobResult(
   state: CronJobPolicyContext,
   job: CronStoredJob,
   result: CronJobRunResult &
-    Pick<CronRunFinalizationOutcome, "errorReason" | "hasNoticeOverflow" | "onceDisarmBlocked">,
+    Pick<
+      CronRunFinalizationOutcome,
+      "errorReason" | "hasNoticeOverflow" | "onceDisarmBlocked" | "triggerEval"
+    >,
   opts: {
     eventPlan?: CronRunEventPlan;
     primaryDelivery?: CronFailureNotificationDelivery;
@@ -113,6 +116,11 @@ export function applyJobResult(
     });
   const previousScheduleState = {
     enabled: job.enabled,
+    lastRunAtMs: job.state.lastRunAtMs,
+    lastRunIncomplete:
+      job.state.lastRunStatus === "skipped" ||
+      job.state.lastDeliveryStatus === "not-delivered" ||
+      job.state.lastDeliveryStatus === "unknown",
     nextRunAtMs: job.state.nextRunAtMs,
     pacedNextRunAtMs: job.state.pacedNextRunAtMs,
     forcePreservedNextRunAtMs: job.state.forcePreservedNextRunAtMs,
@@ -214,7 +222,12 @@ export function applyJobResult(
       return undefined;
     }
   };
-  const alertConfig = resolveFailureAlert(state, job, result.delivery?.resolved);
+  const alertConfig = resolveFailureAlert(
+    state,
+    job,
+    result.delivery?.resolved,
+    result.triggerEval?.fired !== false,
+  );
   if (result.status === "error") {
     if (runFailed) {
       job.state.consecutiveErrors = previousConsecutiveErrors + 1;
@@ -460,27 +473,38 @@ export function applyJobResult(
       job.state.nextRunAtMs = undefined;
       terminalOneShot = result.errorClassification?.kind !== "aborted";
     } else if (opts.scheduleMode === "preserve") {
-      const preservedNextRunAtMs = previousScheduleState.nextRunAtMs;
+      const { nextRunAtMs, lastRunAtMs, lastRunIncomplete, forcePreservedNextRunAtMs } =
+        previousScheduleState;
       const naturalNext =
-        preservedNextRunAtMs !== undefined &&
+        nextRunAtMs !== undefined &&
+        nextRunAtMs > result.startedAt &&
+        nextRunAtMs !== job.state.startupCatchupAtMs &&
         result.status === "ok" &&
-        previousConsecutiveErrors > 0 &&
+        (previousConsecutiveErrors > 0 || lastRunIncomplete) &&
         isJobEnabled(job) &&
         isRecurringTimeSchedule(job.schedule) &&
         job.pacing === undefined &&
         !job.trigger
-          ? computeNaturalNext(true, result.endedAt)
+          ? computeNaturalNext(true, Math.min(result.endedAt, nextRunAtMs - 1))
           : undefined;
-      if (
-        preservedNextRunAtMs !== undefined &&
+      const earlyRetry =
+        nextRunAtMs !== undefined &&
         naturalNext !== undefined &&
-        naturalNext < preservedNextRunAtMs
+        nextRunAtMs < naturalNext &&
+        nextRunAtMs !== forcePreservedNextRunAtMs &&
+        (job.schedule.kind !== "every" ||
+          (lastRunAtMs !== undefined && nextRunAtMs < lastRunAtMs + job.schedule.everyMs));
+      if (
+        naturalNext !== undefined &&
+        nextRunAtMs !== undefined &&
+        ((previousConsecutiveErrors > 0 && naturalNext < nextRunAtMs) ||
+          (earlyRetry && completionStatus === "succeeded"))
       ) {
         job.state.nextRunAtMs = naturalNext;
       } else {
-        job.state.nextRunAtMs = preservedNextRunAtMs;
+        job.state.nextRunAtMs = nextRunAtMs;
         job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
-        job.state.forcePreservedNextRunAtMs = preservedNextRunAtMs;
+        job.state.forcePreservedNextRunAtMs = nextRunAtMs;
       }
     } else if (result.status === "error" && isJobEnabled(job)) {
       const retryDecision = resolveTransientCronRetryDecision({

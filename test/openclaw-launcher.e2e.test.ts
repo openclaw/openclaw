@@ -431,7 +431,7 @@ exec "$0.real" --import 'data:text/javascript,Object.defineProperty(process.vers
               fs.mkdirSync(path.dirname(${JSON.stringify(nodePath)}), { recursive: true });
               fs.symlinkSync(process.execPath, ${JSON.stringify(nodePath)});
             }
-            return { status: 0 };
+            return original(process.execPath, ["-e", 'console.log("installer progress"); console.error("installer diagnostic");'], options);
           };
           syncBuiltinESMExports();
         }
@@ -612,6 +612,8 @@ exec "$0.real" --import 'data:text/javascript,Object.defineProperty(process.vers
       expect(result.status, result.stdout + result.stderr).toBe(17);
       expect(result.stderr).toContain("Update NodeJS: Y/N");
       expect(result.stderr).toContain("Node.js updated. Retrying your command.");
+      expect(result.stderr).toContain("installer progress");
+      expect(result.stderr).toContain("installer diagnostic");
       expect(result.stderr).not.toContain("legacy lifecycle loaded");
       const output = JSON.parse(result.stdout);
       expect(output).toEqual({

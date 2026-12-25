@@ -80,12 +80,7 @@ const meterProviderCtor = vi.hoisted(() => vi.fn());
 const meterProviderShutdown = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 const diagWarn = vi.hoisted(() => vi.fn());
 const detectResourcesMock = vi.hoisted(() =>
-  vi.fn((_options: { detectors?: unknown[] }) => ({
-    attributes: { "openclaw.test.detected": "1" },
-    merge: vi.fn((configured: { attributes?: Record<string, unknown> }) => ({
-      attributes: { "openclaw.test.detected": "1", ...configured.attributes },
-    })),
-  })),
+  vi.fn<typeof import("@opentelemetry/resources").detectResources>(),
 );
 const logEmit = vi.hoisted(() => vi.fn<(record: LogRecord) => void>());
 const logShutdown = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
@@ -208,17 +203,19 @@ vi.mock("@opentelemetry/sdk-trace", () => ({
   TraceIdRatioBasedSampler: function TraceIdRatioBasedSampler() {},
 }));
 
-vi.mock("@opentelemetry/resources", () => ({
-  detectResources: detectResourcesMock,
-  envDetector: { detector: "env" },
-  hostDetector: { detector: "host" },
-  osDetector: { detector: "os" },
-  processDetector: { detector: "process" },
-  serviceInstanceIdDetector: { detector: "serviceinstance" },
-  resourceFromAttributes: vi.fn((attrs: Record<string, unknown>) => ({ attributes: attrs })),
-}));
-
-vi.mock("@opentelemetry/semantic-conventions", () => ({ ATTR_SERVICE_NAME: "service.name" }));
+vi.mock("@opentelemetry/resources", async (importOriginal) => {
+  const { resourceFromAttributes } =
+    await importOriginal<typeof import("@opentelemetry/resources")>();
+  return {
+    detectResources: detectResourcesMock.mockReturnValue(resourceFromAttributes({})),
+    envDetector: { detector: "env" },
+    hostDetector: { detector: "host" },
+    osDetector: { detector: "os" },
+    processDetector: { detector: "process" },
+    serviceInstanceIdDetector: { detector: "serviceinstance" },
+    resourceFromAttributes,
+  };
+});
 
 import {
   createDiagnosticTraceContext,
@@ -671,7 +668,6 @@ afterAll(() => {
   vi.doUnmock("@opentelemetry/sdk-trace");
   vi.doUnmock("openclaw/plugin-sdk/fetch-runtime");
   vi.doUnmock("@opentelemetry/resources");
-  vi.doUnmock("@opentelemetry/semantic-conventions");
   vi.resetModules();
 });
 

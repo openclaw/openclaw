@@ -49,19 +49,19 @@ const ANNOUNCE_RETRY_BACKOFF = {
   jitter: ANNOUNCE_RETRY_JITTER,
 };
 
-const FROZEN_RESULT_TEXT_MAX_BYTES = 100 * 1024;
+export const FROZEN_RESULT_TEXT_MAX_BYTES = 100 * 1024;
 
-export function capFrozenResultText(resultText: string): string {
+export function capFrozenResultText(
+  resultText: string,
+  maxBytes = FROZEN_RESULT_TEXT_MAX_BYTES,
+): string {
   const trimmed = resultText.trim();
   const totalBytes = Buffer.byteLength(trimmed, "utf8");
-  if (totalBytes <= FROZEN_RESULT_TEXT_MAX_BYTES) {
+  if (totalBytes <= maxBytes) {
     return trimmed;
   }
   const notice = `\n\n[truncated: frozen completion output exceeded ${Math.round(FROZEN_RESULT_TEXT_MAX_BYTES / 1024)}KB (${Math.round(totalBytes / 1024)}KB)]`;
-  const maxPayloadBytes = Math.max(
-    0,
-    FROZEN_RESULT_TEXT_MAX_BYTES - Buffer.byteLength(notice, "utf8"),
-  );
+  const maxPayloadBytes = Math.max(0, maxBytes - Buffer.byteLength(notice, "utf8"));
   const payload = truncateUtf8Prefix(trimmed, maxPayloadBytes);
   return `${payload}${notice}`;
 }

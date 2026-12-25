@@ -370,11 +370,9 @@ An update tries to keep a copy of your original config, databases, and plugin da
 Captures are not a rollback point. The update proceeds after **NO ORIGINAL-STATE SNAPSHOT** or, when space is short, **this update has no original-state snapshot to restore from**. Take a [verified backup](#before-updating-create-a-verified-backup).
 </Warning>
 
-Preview what can be removed with [`openclaw update cleanup --dry-run`](#update-cleanup). Never delete protected captures by hand.
+Preview removals with [`openclaw update cleanup --dry-run`](#update-cleanup). Never delete protected captures by hand.
 
 ### Inspect migration preservation
-
-To compare captures from before and after a migration:
 
 ```bash
 openclaw database verify-preservation /path/to/original/manifest.json /path/to/candidate/manifest.json \
@@ -399,13 +397,13 @@ openclaw update repair --channel beta
 | `--full-integrity-check`                         | Run full database integrity checks during migrations.                                                                  |
 | `--yes`                                          | Skip prompts. Does not accept capability changes.                                                                      |
 | `--accept-capabilities`                          | Accept reviewed plugin capability changes for this run.                                                                |
-| `--no-restart`                                   | No effect. Repair always restarts a Gateway that it or the update stopped.                                             |
+| `--no-restart`                                   | No effect. Repair always restarts a Gateway that it stopped itself.                                                    |
 
 ### What repair does
 
 Repair finishes an interrupted update. It runs `openclaw doctor --fix`, syncs tracked plugins, and reinstalls missing plugin files, which needs registry access. It does not install a new core package. Use the same profile, state overrides, and account as the failed update.
 
-It stops the managed Gateway, then restarts and verifies it, even when Doctor fails. It also starts a Gateway that the update stopped (`restart: true`), but not one you stopped.
+It stops the managed Gateway, then restarts and verifies it, even when Doctor fails. It also starts a Gateway that the update stopped (`restart: true`), but not one you stopped. After a failed update from an older version, the Gateway can stay stopped. If repair succeeded, run `openclaw gateway start`.
 
 If only an old history entry was unfinished, repair closes it and leaves the service alone.
 
@@ -448,7 +446,7 @@ Otherwise repair changes nothing and names the problem. Run `openclaw triage`, o
 | `2`           | Not finished: another OpenClaw process uses the state or owns the update. Stop it, then rerun. |
 | other nonzero | `repair-failed`, an unverified Gateway, unreadable state, or invalid configuration.            |
 
-In JSON, `coreUpdate: "completed"` means everything finished and `"pending"` means work remains. After a timeout, `stuckPhase`, `phaseTimings`, `doctorOutput`, and `childProcesses` show where it stopped. Include them when you report a problem.
+In JSON, `coreUpdate: "completed"` means everything finished and `"pending"` means work remains. After a timeout, `stuckPhase`, `phaseTimings`, `doctorOutput`, and `childProcesses` show where it stopped.
 
 ### Plugins during repair
 

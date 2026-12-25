@@ -81,20 +81,36 @@ function skillRows(
       ),
     ];
     for (const skill of group) {
+      const learnedNote =
+        skill.learned && skill.enabled ? t("agents.skillsPanel.learnedAlwaysOn") : undefined;
+      const row = renderCapabilityToggleRow({
+        value: `skill:${skill.key}`,
+        label: skill.name,
+        emoji: skill.emoji,
+        skill: true,
+        checked: skill.enabled,
+        disabled: unavailable || skill.learned || menu.mutationBlockedReason !== null,
+        title: skill.missingDeps
+          ? t("chat.composer.menu.depsMissing")
+          : skill.blocked
+            ? t("chat.composer.menu.skillBlocked")
+            : (learnedNote ?? menu.mutationBlockedReason),
+      });
       groupRows.push({
-        ...renderCapabilityToggleRow({
-          value: `skill:${skill.key}`,
-          label: skill.name,
-          emoji: skill.emoji,
-          skill: true,
-          checked: skill.enabled,
-          disabled: unavailable || menu.mutationBlockedReason !== null,
-          title: skill.missingDeps
-            ? t("chat.composer.menu.depsMissing")
-            : skill.blocked
-              ? t("chat.composer.menu.skillBlocked")
-              : menu.mutationBlockedReason,
-        }),
+        ...row,
+        ...(learnedNote
+          ? {
+              class: [row.class, "agent-chat__capability-menu-item--learned"],
+              focusableWhenDisabled: true,
+              attributes: { ...row.attributes, "aria-description": learnedNote },
+              content: (
+                <span class="agent-chat__capability-menu-label">
+                  <span>{skill.name}</span>
+                  <span class="agent-chat__capability-menu-note">{learnedNote}</span>
+                </span>
+              ),
+            }
+          : {}),
         ...(unavailable ? { type: undefined, checked: undefined, details: undefined } : {}),
       });
     }
@@ -109,6 +125,28 @@ function skillRows(
           t(query ? "chat.composer.menu.noMatches" : "chat.composer.menu.noSkills"),
         ),
       ];
+}
+
+function UnresolvedSkillStatus(props: { read: ChatComposerPlusMenuContentProps["skillsRead"] }) {
+  const skills = createMemo(() => props.read);
+  const failed = () => (
+    <div class="agent-chat__capability-menu-state" role="alert">
+      {t("chat.composer.menu.skillsLoadFailed")}
+    </div>
+  );
+  return (
+    <Errored fallback={failed}>
+      <Loading
+        fallback={
+          <div class="agent-chat__capability-menu-state" role="status">
+            {t("chat.composer.menu.loadingSkills")}
+          </div>
+        }
+      >
+        <Show when={skills() === null}>{failed()}</Show>
+      </Loading>
+    </Errored>
+  );
 }
 
 function sessionToolSettings(menu: ChatComposerPlusMenuContentProps): MenuEntry[] {
@@ -127,8 +165,20 @@ function sessionToolSettings(menu: ChatComposerPlusMenuContentProps): MenuEntry[
       ),
     );
   }
-  for (const [key, enabled] of Object.entries(overrides?.skills ?? {})) {
-    const skill = menu.skills?.find((entry) => entry.key === key);
+  const savedSkills = Object.entries(overrides?.skills ?? {});
+  for (const [key, enabled] of savedSkills) {
+    if (menu.skills === null) {
+      settings.push(menuSection(`skill-setting:${key}`, key));
+      continue;
+    }
+    const skill = menu.skills.find((entry) => entry.key === key);
+    if (skill?.learned) {
+      settings.push(
+        menuSection(`skill-setting:${key}`, skill.name),
+        renderCapabilityMenuState(`learned-skill:${key}`, t("agents.skillsPanel.learnedAlwaysOn")),
+      );
+      continue;
+    }
     settings.push(
       menuSection(
         `skill-setting:${key}`,
@@ -138,6 +188,13 @@ function sessionToolSettings(menu: ChatComposerPlusMenuContentProps): MenuEntry[
           : state(enabled),
       ),
     );
+  }
+  if (savedSkills.length > 0 && menu.skills === null) {
+    settings.push({
+      kind: "content",
+      id: "skill-settings-status",
+      content: <UnresolvedSkillStatus read={menu.skillsRead} />,
+    });
   }
   for (const [name, enabled] of Object.entries(overrides?.mcpServers ?? {})) {
     settings.push(menuSection(`plugin-setting:${name}`, name, state(enabled)));

@@ -30,6 +30,12 @@ export function searchForm(ui: Page, compact = false) {
   const searchIcon = el("span", undefined, "knowledge-search-icon");
   searchIcon.append(icon("search", compact ? 14 : 16));
   form.append(searchIcon, input, submit, suggestions);
+  const dismissSuggestions = () => {
+    clearTimeout(s.timer);
+    s.timer = undefined;
+    ++s.suggestGeneration;
+    suggestions.replaceChildren();
+  };
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     s.query = input.value.trim();
@@ -37,16 +43,14 @@ export function searchForm(ui: Page, compact = false) {
     s.browseBack = [];
     s.searchSnapshot = undefined;
     s.tab = "search";
-    suggestions.replaceChildren();
     renderToolbar();
     void load();
   });
   input.addEventListener("input", () => {
     s.query = input.value;
     submit.replaceChildren(s.query ? icon("cornerDownLeft", 14) : el("kbd", "/"));
-    const token = ++s.suggestGeneration;
-    clearTimeout(s.timer);
-    suggestions.replaceChildren();
+    dismissSuggestions();
+    const token = s.suggestGeneration;
     if (!s.query.trim()) {
       return;
     }
@@ -86,13 +90,25 @@ export function searchForm(ui: Page, compact = false) {
             ),
           );
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          if (token === s.suggestGeneration) {
+            s.timer = undefined;
+          }
+        });
     }, 200);
   });
-  input.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") {
-      ++s.suggestGeneration;
-      suggestions.replaceChildren();
+  suggestions.addEventListener("mousedown", (event) => event.preventDefault());
+  form.addEventListener("focusout", (event) => {
+    if (!(event.relatedTarget instanceof Node && form.contains(event.relatedTarget))) {
+      dismissSuggestions();
+    }
+  });
+  form.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && (s.timer !== undefined || suggestions.childElementCount)) {
+      event.preventDefault();
+      input.focus();
+      dismissSuggestions();
     }
   });
   return form;

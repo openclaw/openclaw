@@ -1,8 +1,8 @@
 import { prepareHistoryStream as prepareLiveHistoryStream } from "./chat-history-live-stream.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
+import { reconcileNativeToolPreambles } from "./chat-history-tool-reconciliation.ts";
 import { loadChatLiveTools } from "./chat-live-tools.ts";
 import { isChatRunStartupPhase, reconcileChatRunStartup } from "./chat-run-startup.ts";
-import { reconcileNativeToolPreambles } from "./stream-segment-pruning.ts";
 import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 import { bindTextBeforeRootTool } from "./tool-stream-preamble.ts";
 import { acceptsToolStreamSession } from "./tool-stream-status.ts";

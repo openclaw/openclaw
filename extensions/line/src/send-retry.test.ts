@@ -1,7 +1,7 @@
 import { HTTPFetchError } from "@line/bot-sdk";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveLineNonDispatchRetryable, runLinePushWithRetries } from "./send-retry.js";
+import { explainLineRefusal, runLinePushWithRetries } from "./send-retry.js";
 import * as sendModule from "./send.js";
 const { requireConfig, resolveAccount, resolveToken, activity, verbose } = vi.hoisted(() => ({
   requireConfig: vi.fn((cfg: unknown) => cfg ?? {}),
@@ -108,7 +108,7 @@ describe("LINE push retries", () => {
       },
     };
     await expect(
-      sendModule.pushFlexMessage(LINE_TARGET, "card", contents, {
+      sendModule.pushMessagesLine(LINE_TARGET, [{ type: "flex", altText: "card", contents }], {
         cfg: LINE_TEST_CFG,
         authorize: () => active,
       }),
@@ -136,6 +136,41 @@ describe("LINE push retries", () => {
       expect(retryKeys[0]).toMatch(UUID_PATTERN);
       expect(retryKeys[1]).toBe(retryKeys[0]);
       expect(activity).toHaveBeenCalledTimes(1);
+    },
+  );
+  it.each(["ECONNREFUSED", "ECONNRESET"])(
+    "only retries unquoted after proven non-delivery: %s then HTTP 400",
+    async (code) => {
+      fetchMock
+        .mockRejectedValueOnce(transportFailure(code))
+        .mockResolvedValueOnce(jsonResponse({ message: "invalid quote" }, 400))
+        .mockResolvedValueOnce(delivered("unquoted"));
+      const text = { type: "text" as const, text: "Here you go" };
+      const quoteToken = "stale-quote";
+      const sending = resolveRetryRun(
+        sendModule.pushMessagesLine(LINE_TARGET, [text], { cfg: LINE_TEST_CFG, quoteToken }),
+      );
+      const refused = code === "ECONNREFUSED";
+      if (refused) {
+        await expect(sending).resolves.toMatchObject({ messageId: "unquoted" });
+      } else {
+        await expect(sending).rejects.toMatchObject({ status: 400 });
+      }
+      const attempts = fetchMock.mock.calls.map(([, init]) => {
+        if (typeof init?.body !== "string") {
+          throw new Error("Expected a serialized LINE request");
+        }
+        return JSON.parse(init.body);
+      });
+      const quoted = { messages: [{ ...text, quoteToken }] };
+      expect(attempts).toMatchObject([quoted, quoted, ...(refused ? [{ messages: [text] }] : [])]);
+      if (refused) {
+        expect(attempts[2]).toEqual({
+          to: LINE_TARGET.slice("line:user:".length),
+          messages: [text],
+        });
+      }
+      expect(new Set(retryKeysOf(fetchMock)).size).toBe(1);
     },
   );
   it("keys each push separately so an unrelated send cannot be deduplicated away", async () => {
@@ -168,7 +203,7 @@ describe("LINE push retries", () => {
     expect(retryKeysOf(fetchMock)).toEqual([null]);
   });
 });
-it("keeps a push ambiguous when an earlier attempt never reached LINE", async () => {
+it("keeps a later HTTP 400 ambiguous after a connection reset", async () => {
   const rejected = new HTTPFetchError("400 - provider answered", {
     status: 400,
     statusText: "provider answered",
@@ -183,8 +218,9 @@ it("keeps a push ambiguous when an earlier attempt never reached LINE", async ()
       : rejected;
   }, "line:push").catch((error: unknown) => error);
   expect(attempt).toBeGreaterThan(1);
-  expect(resolveLineNonDispatchRetryable(failure)).toBeUndefined();
-  expect(
-    resolveLineNonDispatchRetryable(new Error("wrapped send failure", { cause: failure })),
-  ).toBeUndefined();
+  for (const error of [failure, new Error("wrapped send failure", { cause: failure })]) {
+    await expect(explainLineRefusal({ error, cfg: LINE_TEST_CFG })).resolves.toMatchObject({
+      retryable: undefined,
+    });
+  }
 });

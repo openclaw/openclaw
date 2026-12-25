@@ -91,6 +91,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { isRecord } from "../utils.js";
 import { diffConfigPaths, diffGatewayReloadPaths } from "./config-diff.js";
 import {
@@ -1463,6 +1464,7 @@ describe("managed reload transaction ownership", () => {
     expect(options).toEqual({
       catalogMode: "static",
       joinSupersedingPublication: true,
+      retryRetiredPluginGeneration: true,
       allowGatewaySubagentBinding: true,
       pluginMetadataSnapshot,
     });
@@ -1483,6 +1485,7 @@ describe("gateway hot reload model state", () => {
       allowGatewaySubagentBinding: true,
       catalogMode: "static",
       joinSupersedingPublication: true,
+      retryRetiredPluginGeneration: true,
       ...(agentIds ? { agentIds } : {}),
     });
   }
@@ -1622,7 +1625,7 @@ describe("gateway hot reload model state", () => {
 
   it("keeps a supervised on-exit child alive exactly once across lazy cron reload", ({ signal }) =>
     fixtureLifetime.run(async () => {
-      const fixtureDir = autoCleanupTempDirs.make("openclaw-cron-exit-reload-");
+      const fixtureDir = fixtureLifetime.createTempDir("openclaw-cron-exit-reload-");
       const { markerPath, releasePath, command, childStarted, spawning, spawn } =
         await createSupervisedExitWatcherFixture(fixtureDir);
       const config = {
@@ -1722,10 +1725,14 @@ describe("gateway hot reload model state", () => {
         await fixtureLifetime.verifyCleanup(async () => {
           hoisted.buildGatewayCronService.mockImplementation(previousCronFactory);
           await writeFile(releasePath, "release").catch(() => {});
-          await state?.cronState.cron.stopAndDrain?.();
-          await scheduler.stop();
-          spawn.mockRestore();
-          vi.unstubAllEnvs();
+          try {
+            await state?.cronState.cron.stopAndDrain?.();
+            await scheduler.stop();
+            await cleanupSessionStateForTest({ stateDir: fixtureDir });
+          } finally {
+            spawn.mockRestore();
+            vi.unstubAllEnvs();
+          }
         });
       }
     }));
@@ -4001,6 +4008,36 @@ describe("gateway Gmail hot reload handlers", () => {
 });
 
 describe("gateway plugin hot reload handlers", () => {
+  it("returns bare status when plugin reload supplies no runtime receipt", async () => {
+    const { applyHotReload } = createReloadHandlersForTest({
+      reloadPlugins: async () => makePluginReloadResult({ runtime: undefined }),
+    });
+    await expect(applyHotReload(createPluginReloadPlan(), {})).resolves.toBe("applied");
+  });
+
+  it("rejects the retired model gate when fallback config publication fails", async () => {
+    const { applyHotReload } = createReloadHandlersForTest();
+    const failure = new Error("publication refused");
+    await expect(
+      applyHotReload(
+        createPluginReloadPlan(),
+        {},
+        {
+          ...createHotReloadPublication(),
+          publish: async () => {
+            throw failure;
+          },
+        },
+      ),
+    ).rejects.toBe(failure);
+    const gate = hoisted.markPreparedModelRuntimeSnapshotsStale.mock.results[0]?.value;
+    expect(gate).toBeDefined();
+    expect(hoisted.rejectPendingPreparedModelRuntimeReplacement).toHaveBeenCalledWith(
+      gate,
+      failure,
+    );
+  });
+
   it.each([false, true])(
     "omits install re-stamps from plugin replacement paths (explicit: %s)",
     async (explicit) => {
@@ -4559,12 +4596,68 @@ describe("deferred channel reload lifecycle cancellation", () => {
     }
   });
 
-  it("requests recovery when prepared model refresh fails after commit", async () => {
-    const failure = new Error("prepared runtime refresh failed");
-    hoisted.refreshPreparedModelRuntimeSnapshots.mockRejectedValueOnce(failure);
+  it("emits recovery restart when plugin runtime restoration fails", async () => {
+    const { PluginInstance } = await import("../plugins/plugin-instance.js");
+    const instance = new PluginInstance("firecrawl");
+    const failure = new PluginRuntimeApplicationError(
+      "Plugin operation failed during drain: rollback failed",
+      {
+        ...makePluginReloadResult().runtime,
+        phase: "drain",
+        committed: false,
+        runtimeRestorationFailed: true,
+      },
+    );
     const channels = makeChannels();
     const logReload = createInfoWarnErrorLogger();
     const { requestRecoveryRestart, restartEmitted } = createRecoveryRestartMock();
+    const handlers = createTestHandlers(createInfoWarnErrorLogger(), channels, {
+      logReload,
+      requestRecoveryRestart,
+      reloadPlugins: async () => {
+        hoisted.activeAgentRunCount.value = 1;
+        throw failure;
+      },
+    });
+
+    try {
+      await instance.run(async () => {
+        await withChannelReloadsEnabled(async () => {
+          await expect(
+            handlers.applyHotReload(
+              createPluginReloadPlan(),
+              {},
+              {
+                ...createHotReloadPublication(),
+                prepareRestartRuntimeConfig: async () => ({}) as OpenClawConfig,
+              },
+            ),
+          ).rejects.toBe(failure);
+        });
+      });
+      expect(requestRecoveryRestart).not.toHaveBeenCalled();
+      hoisted.activeAgentRunCount.value = 0;
+      await restartEmitted;
+      expect(requestRecoveryRestart).toHaveBeenCalledOnce();
+      expect(logReload.warn).not.toHaveBeenCalledWith(
+        "gateway restart preparation failed; reapply the config or restart the Gateway manually",
+      );
+    } finally {
+      hoisted.activeAgentRunCount.value = 0;
+      handlers.stopRestartRetries();
+      await instance.dispose();
+    }
+  });
+
+  it("defers recovery until active work drains when prepared model refresh fails after commit", async () => {
+    const failure = new Error("Prepared plugin generation retired before publication");
+    hoisted.refreshPreparedModelRuntimeSnapshots.mockImplementationOnce(async () => {
+      hoisted.activeAgentRunCount.value = 1;
+      throw failure;
+    });
+    const channels = makeChannels();
+    const logReload = createInfoWarnErrorLogger();
+    const { requestRecoveryRestart } = createRecoveryRestartMock();
     const handlers = createTestHandlers(createInfoWarnErrorLogger(), channels, {
       logReload,
       requestRecoveryRestart,
@@ -4584,11 +4677,18 @@ describe("deferred channel reload lifecycle cancellation", () => {
           ),
         ).resolves.toBe("applied-restart-required");
       });
-      await restartEmitted;
+      expect(requestRecoveryRestart).not.toHaveBeenCalled();
+      expect(logReload.warn).toHaveBeenCalledWith(
+        expect.stringContaining("deferring until 1 admitted agent run(s) complete"),
+      );
+      hoisted.activeAgentRunCount.value = 0;
+      await vi.waitFor(() => expect(requestRecoveryRestart).toHaveBeenCalledOnce(), {
+        timeout: 5_000,
+      });
       expectCalls(1, requestRecoveryRestart, hoisted.rejectPendingPreparedModelRuntimeReplacement);
       expectCalls(0, channels.stop, channels.start);
       expect(logReload.warn).toHaveBeenCalledWith(
-        "prepared model runtime reload failed after config commit: prepared runtime refresh failed; restarting gateway",
+        "prepared model runtime reload failed after config commit: Prepared plugin generation retired before publication; restarting gateway",
       );
     } finally {
       handlers.stopRestartRetries();

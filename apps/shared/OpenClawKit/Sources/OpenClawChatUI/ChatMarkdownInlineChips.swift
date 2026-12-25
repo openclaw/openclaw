@@ -1,4 +1,5 @@
 import Foundation
+import Markdown
 import SwiftUI
 
 enum ChatInlineChipKind: Hashable, Sendable {
@@ -409,6 +410,62 @@ enum ChatMarkdownInlineChips {
     private nonisolated(unsafe) static let linkDetector = try? NSDataDetector(
         types: NSTextCheckingResult.CheckingType.link.rawValue)
 
+    static func faviconHosts(in excerpt: String) -> Set<String> {
+        var hosts = Set<String>()
+        func collect(_ node: any Markup) {
+            if let link = node as? Markdown.Link {
+                if let target = link.destination, let host = URL(string: target)?.host {
+                    hosts.insert(host.lowercased())
+                }
+            } else if let text = node as? Markdown.Text {
+                let range = NSRange(text.string.startIndex..., in: text.string)
+                for match in self.linkDetector?.matches(in: text.string, range: range) ?? [] {
+                    if let host = match.url?.host { hosts.insert(host.lowercased()) }
+                }
+            } else if !(node is Markdown.Image) {
+                for child in node.children {
+                    collect(child)
+                }
+            }
+        }
+        let processed = ChatMarkdownPreprocessor.preprocess(markdown: excerpt, preserveImagePositions: true)
+        func collectBlocks(_ blocks: [ChatMarkdownBlock]) {
+            for block in blocks {
+                switch block {
+                case let .disclosure(details):
+                    if let summary = details.summary { collect(Document(parsing: summary)) }
+                    collectBlocks(details.blocks)
+                case let .quote(nested): collectBlocks(nested)
+                case let .prose(text): collect(Document(parsing: text))
+                case let .heading(heading): collect(Document(parsing: heading.markdown))
+                case let .table(table):
+                    for cell in table.header + table.rows.flatMap(\.self) {
+                        collect(Document(parsing: cell))
+                    }
+                case let .list(list): collectList(list)
+                case .code, .math, .thematicBreak: break
+                }
+            }
+        }
+        func collectList(_ list: ChatMarkdownList) {
+            for item in list.items.flatMap(\.content) {
+                switch item {
+                case let .markdown(text): collectText(text)
+                case let .list(nested): collectList(nested)
+                case .code: break
+                }
+            }
+        }
+        func collectText(_ markdown: String) {
+            collectBlocks(ChatMarkdownBlockSegmenter.segments(markdown: markdown, isComplete: true))
+        }
+        collectText(processed.cleaned)
+        for part in processed.parts {
+            if case let .text(markdown) = part { collectText(markdown) }
+        }
+        return hosts
+    }
+
     /// Turns GitHub item references into chips and marks file references in rendered prose.
     /// File references keep their source text: they become chips only where the renderer enables
     /// file links, labelled across the whole message (`resolvingFiles`).
@@ -715,19 +772,6 @@ enum ChatMarkdownInlineChips {
             if let link {
                 let kind = attributed[range].runs.first?[ChatInlineChipAttribute.self]
                 #if os(iOS)
-                if case let .person(profileID) = kind {
-                    hasChip = true
-                    let name = String(attributed[range].characters)
-                        .trimmingCharacters(in: CharacterSet(charactersIn: "@"))
-                    prefix = ChatInlineGlyph.initials(
-                        name,
-                        hue: OpenClawChatParticipantColors.hue(for: profileID),
-                        font: font,
-                        environment: environment)
-                        + SwiftUI.Text(verbatim: "\u{00A0}")
-                    text = text + prefix + slice.fontWeight(.semibold)
-                    continue
-                }
                 let githubInk: Color? = if fileLabels != nil, kind == .pullRequest || kind == .issue {
                     environment.colorScheme == .dark ? OpenClawChatTheme.desktopAccent(in: .dark) : OpenClawChatTheme
                         .accent
@@ -771,7 +815,16 @@ enum ChatMarkdownInlineChips {
                         ink: githubInk)
                         + SwiftUI.Text(verbatim: "\u{00A0}")
                 }
-                if fileLabels != nil, kind != nil || session == true {
+                if case let .person(profileID) = kind {
+                    hasChip = true
+                    let label = attributed[range].characters
+                    let name = String(label.dropFirst(label.first == "@" ? 1 : 0))
+                    slice = ChatInlineGlyph.personText(
+                        name,
+                        profileID: profileID,
+                        font: font,
+                        environment: environment)
+                } else if fileLabels != nil, kind != nil || session == true {
                     let label = self.resourceLabel(in: attributed, range: range, githubInk: githubInk)
                     slice = (Text(verbatim: "\u{202F}") + prefix + Text(label).fontWeight(.medium))
                         .customAttribute(ChatInlineResourceMark(link: link, isGitHub: githubInk != nil))

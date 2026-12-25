@@ -16,6 +16,7 @@ import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.
 import { isSteeredTurnInput } from "../../sessions/user-turn-transcript.metadata.js";
 import { isSchedulerNoticeContextMessage } from "../../shared/transcript-model-context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
+import { endsTurnWithFinalSend } from "../embedded-agent-message-tool-source-reply.js";
 import { createReplayAnswerPredicate } from "../embedded-agent-runner/replay-history-sanitization.js";
 import { deriveContextPromptTokens, normalizeUsage } from "../usage.js";
 
@@ -766,17 +767,24 @@ export function selectSwitchView(params: {
     ) {
       return false;
     }
+    // The model's last reply, before its tool results and OpenClaw's own delivery rows.
     const last = messages.findLastIndex(
-      (message, index) => index < pendingStart && message.role !== "user",
+      (message, index) => index < pendingStart && messageRoute(message) !== undefined,
     );
     const reply = messages[last];
+    const results = messages
+      .slice(last + 1, pendingStart)
+      .filter((message) => message.role === "toolResult");
     // Only after a finished turn: a turn handed off to subagents resumes on their results. A
     // reply kept by a later compaction reports the prompt before it, not the history now sent.
     if (
       reply?.role !== "assistant" ||
       reply.timestamp <= compactedAt ||
       messageRoute(reply) !== route ||
-      reply.stopReason !== "stop"
+      !(
+        (reply.stopReason === "stop" && results.length === 0) ||
+        (reply.stopReason === "toolUse" && endsTurnWithFinalSend(reply, results))
+      )
     ) {
       return false;
     }

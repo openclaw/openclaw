@@ -110,9 +110,15 @@ Larger reasoning models use it faster. Other Gemini models, such as
 | Memory embeddings, audio and video understanding       | No                  | Yes                            |
 | Text-to-speech, server-side Deep Research, File Search | No                  | Yes                            |
 
-When both are configured, model requests use the plan. A plan request never
-moves to your API key, even on allowance limits or an expired sign-in, unless
-your auth order lists both:
+With both accounts saved, automatic selection prefers the plan. If your sign-in
+expires, plan models can disappear from `/model` even with a working API key.
+
+To use API billing in one session, send
+`/model google/gemini-4-neon@<key-profile> -s`. Replace `<key-profile>` with the
+saved profile ID from `openclaw models status`. Never paste the key into chat.
+
+To let OpenClaw switch from the plan to API billing when you reach the allowance
+or your sign-in expires, list both accounts in your auth order.
 
 ```bash
 openclaw models auth order set --provider google <plan-profile> <key-profile>

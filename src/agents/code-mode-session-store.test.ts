@@ -3,13 +3,20 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { makeUserMessage } from "../../test/helpers/user-message.js";
+import {
+  deleteSessionEntryLifecycle,
+  resetSessionEntryLifecycle,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
 import { withPreparedTranscriptCorrection } from "../config/sessions/session-transcript-correction.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../state/openclaw-agent-db.js";
 import * as codeModeJson from "./code-mode-json.js";
+import { CODE_MODE_STORE_CUSTOM_TYPE } from "./code-mode-session-store-replay.js";
 import {
   bindCodeModeSessionStore,
   createCodeModeSessionStoreAccess,
 } from "./code-mode-session-store.js";
+import { createParticipationTestAuthority } from "./participation-ceiling.test-support.js";
 import { withSessionState } from "./sessions/session-manager-fixtures.test-support.js";
 import { withSelectedTranscriptReader } from "./sessions/session-manager-reader.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
@@ -547,3 +554,174 @@ it("checks total replay capacity after the whole entry, including deletions", as
   await expect(cell.load("e")).resolves.toEqual({ value, networkContent: true });
   await expect(cell.load("a")).resolves.toEqual({ networkContent: false });
 });
+
+function turn(manager: SessionManager, participant?: string) {
+  const catalogRef: ToolSearchCatalogRef = {
+    current: { entries: [], counterScope: "store", searchCount: 0, describeCount: 0, callCount: 0 },
+  };
+  owners.push(catalogRef);
+  bindCodeModeSessionStore(catalogRef, manager);
+  const ctx = {
+    catalogRef,
+    sessionId: manager.getSessionId(),
+    runId: `run-${owners.length}`,
+    ...(participant && {
+      pluginExecutionAuthority: createParticipationTestAuthority({
+        kind: "send",
+        profileId: participant,
+        sessionKey: "agent:main:shared",
+      }),
+    }),
+  };
+  const cell = () => createCodeModeSessionStoreAccess(ctx, new AbortController().signal);
+  return {
+    cell,
+    async save(key: string, value: unknown) {
+      const access = cell();
+      await access.save(key, value, false);
+      await access.commit();
+    },
+    async load(key: string) {
+      return (await cell().load(key)).value;
+    },
+  };
+}
+
+function storeEntries(manager: SessionManager) {
+  return manager
+    .getBranch()
+    .flatMap((entry) =>
+      entry.type === "custom" && entry.customType === CODE_MODE_STORE_CUSTOM_TYPE
+        ? [entry.data]
+        : [],
+    );
+}
+
+it("gives the owner and each participant a separate namespace for the same keys", async () => {
+  const manager = SessionManager.inMemory();
+  await turn(manager).save("plan", "owner plan");
+  await turn(manager, "alice").save("plan", "alice plan");
+  await turn(manager, "bob").save("plan", "bob plan");
+  await turn(manager, "alice").save("note", "alice only");
+
+  await expect(turn(manager).load("plan")).resolves.toBe("owner plan");
+  await expect(turn(manager, "alice").load("plan")).resolves.toBe("alice plan");
+  await expect(turn(manager, "bob").load("plan")).resolves.toBe("bob plan");
+  await expect(turn(manager).load("note")).resolves.toBeUndefined();
+  await expect(turn(manager, "bob").load("note")).resolves.toBeUndefined();
+
+  const alice = turn(manager, "alice").cell();
+  await alice.delete("plan");
+  await alice.commit();
+  await expect(turn(manager).load("plan")).resolves.toBe("owner plan");
+  await expect(turn(manager, "bob").load("plan")).resolves.toBe("bob plan");
+  await expect(turn(manager, "alice").load("plan")).resolves.toBeUndefined();
+
+  expect(storeEntries(manager)).toEqual([
+    { set: { plan: "owner plan" }, delete: [], networkContent: { plan: false } },
+    {
+      set: { plan: "alice plan" },
+      delete: [],
+      networkContent: { plan: false },
+      participantProfileId: "alice",
+    },
+    {
+      set: { plan: "bob plan" },
+      delete: [],
+      networkContent: { plan: false },
+      participantProfileId: "bob",
+    },
+    {
+      set: { note: "alice only" },
+      delete: [],
+      networkContent: { note: false },
+      participantProfileId: "alice",
+    },
+    { set: {}, delete: ["plan"], networkContent: {}, participantProfileId: "alice" },
+  ]);
+});
+
+it("charges the total capacity to each person separately", async () => {
+  const manager = SessionManager.inMemory();
+  const quarter = "x".repeat(250 * 1024);
+  const alice = turn(manager, "alice").cell();
+  for (const key of ["a", "b", "c", "d"]) {
+    await alice.save(key, quarter, false);
+  }
+  await alice.commit();
+  await expect(turn(manager, "alice").save("e", quarter)).rejects.toThrow(RangeError);
+
+  await turn(manager).save("owner", quarter);
+  await expect(turn(manager).load("owner")).resolves.toBe(quarter);
+});
+
+it("loads owner values saved before namespaces existed and keeps them from participants", () =>
+  withSessionState("store-participant-legacy", async ({ scope }) => {
+    const admitted = <T>(operation: () => Promise<T>) =>
+      withSelectedTranscriptReader(scope, operation, true);
+    await admitted(async () => {
+      const manager = await SessionManager.openAsync(scope);
+      await manager.appendCustomEntryAsync(CODE_MODE_STORE_CUSTOM_TYPE, {
+        set: { saved: { before: true } },
+        delete: [],
+        networkContent: { saved: true },
+      });
+    });
+
+    await admitted(async () => {
+      const manager = await SessionManager.openAsync(scope);
+      await expect(turn(manager).cell().load("saved")).resolves.toEqual({
+        value: { before: true },
+        networkContent: true,
+      });
+      await expect(turn(manager, "alice").load("saved")).resolves.toBeUndefined();
+      await turn(manager, "alice").save("saved", "alice value");
+    });
+
+    await admitted(async () => {
+      const manager = await SessionManager.openAsync(scope);
+      await expect(turn(manager).load("saved")).resolves.toEqual({ before: true });
+      await expect(turn(manager, "alice").load("saved")).resolves.toBe("alice value");
+    });
+  }));
+
+it.each(["reset", "delete"])(
+  "clears every namespace when %s replaces the session transcript",
+  (lifecycle) =>
+    withSessionState(`store-participant-${lifecycle}`, async ({ scope }) => {
+      const admitted = <T>(target: typeof scope, operation: () => Promise<T>) =>
+        withSelectedTranscriptReader(target, operation, true);
+      await admitted(scope, async () => {
+        const manager = await SessionManager.openAsync(scope);
+        await turn(manager).save("key", "owner");
+        await turn(manager, "alice").save("key", "alice");
+      });
+
+      const target = { canonicalKey: scope.sessionKey, storeKeys: [scope.sessionKey] };
+      let next = scope;
+      if (lifecycle === "reset") {
+        next = { ...scope, sessionId: "store-participant-reset-next" };
+        await resetSessionEntryLifecycle({
+          agentId: scope.agentId,
+          storePath: scope.storePath,
+          target,
+          buildNextEntry: () => ({ sessionId: next.sessionId, updatedAt: 2 }),
+        });
+      } else {
+        await deleteSessionEntryLifecycle({
+          agentId: scope.agentId,
+          storePath: scope.storePath,
+          target,
+          archiveTranscript: false,
+          deleteTranscriptWithoutArchive: true,
+        });
+        await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 2 });
+      }
+
+      await admitted(next, async () => {
+        const manager = await SessionManager.openAsync(next);
+        await expect(turn(manager).load("key")).resolves.toBeUndefined();
+        await expect(turn(manager, "alice").load("key")).resolves.toBeUndefined();
+      });
+    }),
+);

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import type { AgentsDeleteResult } from "../../packages/gateway-protocol/src/schema/agents-models-skills.js";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
   AgentSharedStoreOwnerError,
   assertAgentSessionStoreDeletionSafe,
@@ -193,6 +194,8 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
         ].join("\n")
       : undefined;
 
+  const localTarget = await isImplicitLocalGatewayTarget({ config: cfg });
+
   if (opts.force) {
     if (heldNotice) {
       runtime.error(heldNotice);
@@ -212,7 +215,16 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
           sessionsDir,
           ...registeredDatabasePaths,
         ])
-      : `Delete agent "${agentId}" and prune workspace/state?`;
+      : configured
+        ? [
+            `Delete agent "${agentId}"? Its state and transcripts will move to Trash, and so will its workspace unless another agent uses it.`,
+            ...(localTarget
+              ? [
+                  terminalText`Workspace in this machine's config: ${resolveAgentWorkspaceDir(cfg, agentId)}`,
+                ]
+              : []),
+          ].join("\n")
+        : `Delete agent "${agentId}" and prune workspace/state?`;
     const confirmed = await prompter.confirm({
       message: heldNotice ? `${heldNotice}\n${question}` : question,
       initialValue: false,
@@ -269,7 +281,6 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
 
   let gatewayAttempt: AgentsDeleteResult | "unreachable" | "credentials-required";
   const { url } = buildGatewayConnectionDetails({ config: cfg });
-  const localTarget = await isImplicitLocalGatewayTarget({ config: cfg });
   try {
     gatewayAttempt = await callGateway<AgentsDeleteResult>({
       config: cfg,

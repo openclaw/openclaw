@@ -1,3 +1,4 @@
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { requestExitAfterOneShotOutput } from "../cli/one-shot-exit.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { withConsoleSubsystemsSuppressed } from "../logging/console.js";
@@ -80,7 +81,7 @@ export async function runSystemAgentWithInference(
   }
 
   if (oneShot) {
-    const guidance = "Run `openclaw onboard` to connect and live-test AI first.";
+    const guidance = `Run \`${formatRecoveryCommand("openclaw onboard")}\` to connect and live-test AI first.`;
     if (opts.json) {
       writeRuntimeJson(runtime, {
         ok: false,

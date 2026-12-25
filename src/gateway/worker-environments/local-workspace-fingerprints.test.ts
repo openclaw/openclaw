@@ -18,6 +18,8 @@ import {
 import type { LocalWorkspaceCapture } from "./local-workspace-store.types.js";
 import { scanActualWorkspaceManifest } from "./workspace-actual-manifest.js";
 import { withWorkspaceHashMemo } from "./workspace-hash-memo.js";
+import { executeWorkspaceManifestComputation } from "./workspace-manifest-computation.runtime.js";
+import { parseWorkerWorkspaceManifest } from "./workspace-manifest.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
@@ -251,6 +253,44 @@ it("hashes a same-size edit with a recent identical ctime after restart", async 
   expect(reusable.metrics.contentHashCount).toBe(0);
   expect(reusable.treeRoot).toBe(modified.treeRoot);
 });
+
+it.each([
+  { scanMs: 3_000, content: "AAAA", rehashed: 0 },
+  { scanMs: 1_000, content: "CCCC", rehashed: 2 },
+])(
+  "rehashes $rehashed files after a $scanMs ms scan of a new private checkout",
+  async ({ scanMs, content, rehashed }) => {
+    const checkedOutAtMs = Date.now();
+    let now = checkedOutAtMs;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const { root } = await fixture(BigInt(checkedOutAtMs) * 1_000_000n);
+    const open = vi.mocked(fs.open).getMockImplementation()!;
+    vi.mocked(fs.open).mockImplementation(async (...args) => {
+      now = checkedOutAtMs + scanMs;
+      return await open(...args);
+    });
+    const { value } = await executeWorkspaceManifestComputation({
+      type: "workspace.manifest.initial",
+      input: { payload: new TextEncoder().encode(JSON.stringify({ root, baseCommit: null })) },
+    });
+    const { entries, directories = [] } = parseWorkerWorkspaceManifest(
+      value.rawManifest,
+      value.manifestRef,
+    );
+    const records = createLocalWorkspaceManifestTree([
+      ...entries,
+      ...directories.map((entryPath) => ({ path: entryPath, type: "directory" as const })),
+    ]);
+    const treeRoot = records.get("")!.treeRef;
+    const blob = value.projectionFingerprints ? Buffer.from(value.projectionFingerprints) : null;
+
+    now += 60_000;
+    await fs.writeFile(path.join(root, "a/file.txt"), content);
+    const next = await capture(root, { records, treeRoot, blob });
+    expect(next.metrics.contentHashCount).toBe(rehashed);
+    expect(next.records.get("a/file.txt")!.node).toMatchObject({ sha256: hash(content) });
+  },
+);
 
 it("ignores an older valid blob entirely after the baseline root changes", async () => {
   const { root, baseline } = await fixture();

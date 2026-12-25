@@ -11,6 +11,7 @@ import {
   createEmbeddedRunHandle,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
 import { resolveAgentRunAbortLifecycleFields } from "../../agents/run-termination.js";
+import { captureSubagentRetainedWork } from "../../agents/subagents/registry/subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { mutateSubagentRuns } from "../../agents/subagents/registry/subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "../../agents/subagents/registry/subagent-registry-publication.js";
@@ -32,7 +33,9 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { emitAgentEvent, getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
+import { createExecRequestOwner, withExecRequestOwners } from "../../infra/exec-request-context.js";
 import { isPathInside } from "../../infra/path-guards.js";
+import * as systemEvents from "../../infra/system-events.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { listRpcSourceEntries } from "../../sessions/session-controller.rpc-sources.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db.js";
@@ -439,6 +442,48 @@ it.each(["replaced", "unreadable"] as const)(
     expect(subagentRuns.get("finished-history")).toEqual(finished);
   },
 );
+
+it("session Stop finds routed commands without scanning all queues for each finished child", async () => {
+  await fixture.writeSession(parentKey, parentId);
+  const { finished } = await seedFinishedChild(childRunId, childKey);
+  const historySize = 24;
+  for (let i = 0; i < historySize; i++) {
+    const runId = `history-${i}`;
+    subagentRuns.set(runId, {
+      ...finished,
+      runId,
+      childSessionKey: `agent:main:subagent:${runId}`,
+      childSessionIdentity: { sessionId: `${runId}-session`, lifecycleRevision: "original" },
+    });
+  }
+  const sessionKey = "agent:main:other";
+  const command = createExecRequestOwner({
+    runId: childRunId,
+    sessionKey: childKey,
+    sessionId: finished.childSessionIdentity?.sessionId,
+    agentId: "main",
+  });
+  const other = createExecRequestOwner({ runId: "other", sessionKey, agentId: "main" });
+  const scans = vi.spyOn(systemEvents, "peekExecRequestSystemEventEntries");
+  try {
+    systemEvents.enqueueSystemEvent("routed", withExecRequestOwners({ sessionKey }, [command]));
+    systemEvents.enqueueSystemEvent("unrelated", withExecRequestOwners({ sessionKey }, [other]));
+    const hasWork = captureSubagentRetainedWork();
+    expect(hasWork(finished)).toBe(true);
+    expect(scans).toHaveBeenCalledTimes(1);
+    expect(hasWork({ ...finished, childSessionKey: sessionKey })).toBe(false);
+    scans.mockClear();
+    const respond = vi.fn();
+    await stopSession(parentKey, respond, abortContext(), { clearQueued: true });
+    expect(command.signal.aborted).toBe(true);
+    expect(systemEvents.peekSystemEvents(sessionKey)).toEqual(["unrelated"]);
+    expectStopResult(respond, "no-active-run");
+    expect(scans.mock.calls.length).toBeLessThan(historySize);
+  } finally {
+    scans.mockRestore();
+    systemEvents.drainSystemEvents(sessionKey);
+  }
+});
 
 it("session Stop still stops work spawned beneath finished history during a sibling drain", async () => {
   const finishedKey = "agent:main:subagent:finished";

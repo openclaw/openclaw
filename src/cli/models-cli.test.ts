@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   modelsStatusCommand: vi.fn().mockResolvedValue(undefined),
   modelsSetCommand: vi.fn().mockResolvedValue(undefined),
   modelsAliasesListCommand: vi.fn().mockResolvedValue(undefined),
+  modelsAliasesAddCommand: vi.fn().mockResolvedValue(undefined),
+  modelsAliasesRemoveCommand: vi.fn().mockResolvedValue(undefined),
   modelsAuthListCommand: vi.fn().mockResolvedValue(undefined),
   modelsAuthLoginCommand: vi.fn().mockResolvedValue(undefined),
   modelsAuthLogoutCommand: vi.fn().mockResolvedValue(undefined),
@@ -53,6 +55,8 @@ vi.mock("../commands/models/auth-order.js", async (importOriginal) => ({
 // mock-isolation: Observe alias command routing without reading stored model configuration.
 vi.mock("../commands/models/aliases.js", () => ({
   modelsAliasesListCommand: mocks.modelsAliasesListCommand,
+  modelsAliasesAddCommand: mocks.modelsAliasesAddCommand,
+  modelsAliasesRemoveCommand: mocks.modelsAliasesRemoveCommand,
 }));
 // mock-isolation: Observe CLI routing without changing stored model configuration.
 vi.mock("../commands/models/set.js", () => ({ modelsSetCommand: mocks.modelsSetCommand }));
@@ -303,4 +307,48 @@ describe("models cli", () => {
       expect(mocks.modelsAccountsLoginCommand).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    {
+      args: ["models", "aliases", "add", "fast", "openai/gpt-4o", "--json"],
+      command: "modelsAliasesAddCommand" as const,
+      expectedArgs: ["fast", "openai/gpt-4o"],
+      json: true,
+    },
+    {
+      args: ["models", "aliases", "remove", "fast", "--json"],
+      command: "modelsAliasesRemoveCommand" as const,
+      expectedArgs: ["fast"],
+      json: true,
+    },
+    {
+      args: ["models", "--json", "aliases", "add", "fast", "openai/gpt-4o"],
+      command: "modelsAliasesAddCommand" as const,
+      expectedArgs: ["fast", "openai/gpt-4o"],
+      json: true,
+    },
+    {
+      args: ["models", "--json", "aliases", "remove", "fast"],
+      command: "modelsAliasesRemoveCommand" as const,
+      expectedArgs: ["fast"],
+      json: true,
+    },
+    {
+      args: ["models", "aliases", "add", "fast", "openai/gpt-4o"],
+      command: "modelsAliasesAddCommand" as const,
+      expectedArgs: ["fast", "openai/gpt-4o"],
+      json: false,
+    },
+    {
+      args: ["models", "aliases", "remove", "fast"],
+      command: "modelsAliasesRemoveCommand" as const,
+      expectedArgs: ["fast"],
+      json: false,
+    },
+  ])("forwards JSON mode for $args", async ({ args, command, expectedArgs, json }) => {
+    await runModelsCommand(args);
+    expect(mocks[command]).toHaveBeenCalledExactlyOnceWith(...expectedArgs, expect.any(Object), {
+      json,
+    });
+  });
 });

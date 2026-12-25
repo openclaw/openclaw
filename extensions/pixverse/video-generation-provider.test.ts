@@ -9,7 +9,7 @@ import {
 } from "openclaw/plugin-sdk/provider-http-test-mocks";
 import { expectExplicitVideoGenerationCapabilities } from "openclaw/plugin-sdk/provider-test-contracts";
 import type { VideoGenerationRequest } from "openclaw/plugin-sdk/video-generation";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const {
   postJsonRequestMock: post,
@@ -84,6 +84,21 @@ describe("pixverse video generation provider", () => {
     );
     await expect(generateVideo({ cfg: mockTenantConfig() })).rejects.toThrow(
       "PixVerse video generation failed (HTTP 400): bad tenant ***",
+    );
+  });
+
+  it("names the submitted task when generation times out", async () => {
+    let monotonicMs = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => monotonicMs);
+    onTestFinished(() => clock.mockRestore());
+    post.mockResolvedValueOnce(releasedResponse(successfulResponse({ video_id: 123 })));
+    poll.mockImplementationOnce(async () => {
+      monotonicMs = 7_000;
+      return successfulResponse({ id: 123, status: 5 });
+    });
+
+    await expect(generateVideo({ timeoutMs: 7_000 })).rejects.toThrow(
+      "PixVerse video generation task 123 timed out after 7000ms",
     );
   });
 

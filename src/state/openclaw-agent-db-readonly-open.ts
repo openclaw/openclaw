@@ -2,6 +2,7 @@ import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { isMainThread } from "node:worker_threads";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
+import { registerSessionTranscriptSearchSqlite } from "../config/sessions/session-transcript-search-sqlite.js";
 import { isDeletedAgentDatabasePath } from "../infra/agent-database-readers.js";
 import { assertEngineStoreExecutionAllowed } from "../infra/database-engine/admission-scope.js";
 import { observeConnection } from "../infra/database-engine/observation.js";
@@ -224,6 +225,7 @@ export function openOpenClawAgentDatabaseReadOnly(
       registerOpenClawAgentDatabaseIdentity(selected);
       database = { agentId, db: selected, path: pathname, close };
     } else {
+      registerSessionTranscriptSearchSqlite(db);
       observeConnection(db);
       enableNodeSqliteKyselyStatementCache(db);
       applySqlitePerformancePragmas(db, { databasePath: pathname });

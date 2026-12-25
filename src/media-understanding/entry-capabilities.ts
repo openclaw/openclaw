@@ -81,6 +81,7 @@ export function mediaModelMatchRank(
 export function preferredMediaModelRank(
   entry: MediaUnderstandingModelConfig,
   preferred: string,
+  pinned = false,
 ): number {
   if (entry.type === "cli" || entry.command) {
     return preferred === `cli:${entry.command ?? ""}` ? 6 : 0;
@@ -101,5 +102,5 @@ export function preferredMediaModelRank(
       return 3 + match;
     }
   }
-  return preferred === model ? 3 : mediaModelMatchRank(provider, model, preferred);
+  return !pinned && preferred === model ? 3 : mediaModelMatchRank(provider, model, preferred);
 }

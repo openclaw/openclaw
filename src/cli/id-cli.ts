@@ -47,10 +47,12 @@ const authority = (opts: IdCliOpts, params: Record<string, unknown>) =>
 type KeysStatus = {
   protocol?: { active: string | null; offered: string };
   upgrade?: { state: string; hostname: string; reason?: string } | null;
+  setupProblem?: string;
   status?: {
     state?: string;
     key?: string;
     reason?: string;
+    missing?: string[];
     tunnel?: { relayOnline?: boolean; relayError?: string | null };
   };
   link?: {
@@ -108,6 +110,13 @@ export function describeKeysState(status: KeysStatus["status"]): string {
   }
   if (status?.state === "standby") {
     return "Remote access is off: another copy of this claw is running on another computer and is serving it. Two copies drift apart and can run scheduled work twice. Stop the copy you don't want. If you moved this claw here, stop the Gateway on the old computer. This copy takes over automatically. If the old Gateway stopped without releasing its registration, you may need to wait up to 5 minutes.";
+  }
+  if (status?.state === "failed" && status.reason) {
+    return `Remote access is off: ${sanitizeTerminalText(status.reason)}`;
+  }
+  if (status?.state === "unconfigured" && status.missing?.length) {
+    const keys = status.missing.map((key) => `gateway.openclawId.${sanitizeTerminalText(key)}`);
+    return `Remote access isn't configured. Set ${keys.join(", ")}, then restart the Gateway.`;
   }
   if (status?.state !== "keys_refused") {
     return `Remote access: ${status?.state ?? "unknown"}`;
@@ -176,6 +185,15 @@ function write(opts: IdCliOpts, json: unknown, text: string) {
   process.stdout.write(opts.json ? `${JSON.stringify(json, null, 2)}\n` : `${text}\n`);
 }
 
+function describeSetupState({ status, link, protocol }: KeysStatus): string | undefined {
+  if (link?.linked !== false || status?.state !== "standby" || status.reason !== "checking") {
+    return undefined;
+  }
+  return protocol?.active
+    ? "Remote access setup isn't finished. Open the Control UI and sign in with the OpenClaw ID that started it."
+    : "Remote access isn't set up. To set it up, open the Control UI and choose Set up remote access.";
+}
+
 async function runStatus(opts: IdCliOpts, signal?: AbortSignal) {
   const raw = await callGatewayFromCli(
     "openclawId.status",
@@ -186,7 +204,11 @@ async function runStatus(opts: IdCliOpts, signal?: AbortSignal) {
   // SAFETY: openclawId.status answers the status shape KeysStatus reads a subset of.
   const status = raw as KeysStatus;
   const link = status.link?.linked ? await readPeopleLink(opts, signal) : undefined;
-  const lines = [describeKeysState(status.status)];
+  const lines = [
+    status.setupProblem
+      ? `Remote access can't be set up yet: ${sanitizeTerminalText(status.setupProblem)}`
+      : (describeSetupState(status) ?? describeKeysState(status.status)),
+  ];
   if (status.link?.hostname) {
     lines.push(`Claw: ${sanitizeTerminalText(status.link.hostname)}`);
   }

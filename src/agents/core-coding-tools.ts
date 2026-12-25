@@ -184,6 +184,7 @@ type CoreCodingToolsOptions = {
   modelContextWindowTokens?: number;
   imageSanitization?: ImageSanitizationLimits;
   modelHasVision?: boolean;
+  onReadAudio?: import("./sessions/tools/read.js").ReadToolOptions["onReadAudio"];
   prepareHostFileMutation?: HostFileMutationPreparer;
   applyPatchEnabled: boolean;
   applyPatchWorkspaceOnly: boolean;
@@ -330,6 +331,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           modelContextWindowTokens: options.modelContextWindowTokens,
           imageSanitization: options.imageSanitization,
           modelHasVision: options.modelHasVision,
+          onReadAudio: options.onReadAudio,
         })
       : createSkillRootReadTool(
           options.codingRoot,
@@ -337,6 +339,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
             maxBytes: resolveAdaptiveReadMaxBytes(options),
             modelBudget: resolveToolResultBudget(options.modelContextWindowTokens),
             modelHasVision: options.modelHasVision,
+            onReadAudio: options.onReadAudio,
           },
           resolveSelectedSkillRead,
         );

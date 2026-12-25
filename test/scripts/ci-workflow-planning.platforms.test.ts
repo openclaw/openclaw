@@ -2335,15 +2335,15 @@ describe("ci workflow guards", () => {
       }
       const rows = readJsonOutput(manifest.outputs, "ui_e2e_matrix").include;
       expect(rows.map((row: { shard: number }) => row.shard)).toEqual([
-        ...(control ? [1, 2, 3, 4, 5, 6, 7, 8, 9] : []),
+        ...(control ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] : []),
         ...(browser && manifest.outputs.reuse_browser_extension_build !== "true"
-          ? [control ? 10 : 1]
+          ? [control ? 11 : 1]
           : []),
       ]);
       for (const row of rows) {
         expect(row).toMatchObject({
-          shard_count: control ? 10 : 1,
-          vitest_shard_count: control ? 9 : 0,
+          shard_count: control ? 11 : 1,
+          vitest_shard_count: control ? 10 : 0,
           vitest_max_workers: 4,
         });
       }

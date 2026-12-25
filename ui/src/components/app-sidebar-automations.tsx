@@ -136,7 +136,10 @@ export function SidebarAutomations(props: {
     const defaultAgentId = app.agents.state.agentsList?.defaultId;
     return inventory().jobs.filter(
       (job) =>
-        agentId === null || normalizeAgentId(job.agentId ?? defaultAgentId ?? agentId) === agentId,
+        agentId === null ||
+        ("effectiveAgentId" in job
+          ? job.effectiveAgentId === agentId
+          : normalizeAgentId(job.agentId ?? defaultAgentId ?? agentId) === agentId),
     );
   });
   const listed = createMemo(

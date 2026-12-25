@@ -56,7 +56,7 @@ export type SessionEntryCurrentSource = CapturedSessionEntryReadSource &
     databaseIdentity: string;
     sessionKey: string;
     sessionIdLookup?: string;
-    projection?: "capability";
+    projection?: "capability" | "lineage";
     readCustody?: SessionStoreReadCustody;
   }>;
 

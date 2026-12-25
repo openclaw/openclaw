@@ -751,6 +751,7 @@ describe("buildGatewayInstallPlan", () => {
     const env = isolatedPlanEnv({
       SYSTEMROOT: " ",
       SAFE_PASS_ENV: " safe-value ",
+      DOCKER_CONFIG: "/operator/current",
       BASH_ENV: "/tmp/openclaw-test-bashenv",
       XDG_CONFIG_HOME: "/tmp/openclaw-test-xdg-home",
       XDG_CONFIG_DIRS: "/etc/xdg:/opt/xdg",
@@ -763,6 +764,7 @@ describe("buildGatewayInstallPlan", () => {
     const warn = vi.fn();
     const plan = await buildNodePlan({
       env,
+      existingEnvironment: { DOCKER_CONFIG: "/operator/previous" },
       platform: "linux",
       warn,
       config: {
@@ -772,7 +774,7 @@ describe("buildGatewayInstallPlan", () => {
               source: "exec",
               command: "/usr/bin/op",
               args: ["read", "op://Private/Discord/password"],
-              passEnv: ["HOME", ...missing, "SAFE_PASS_ENV", ...blocked],
+              passEnv: ["HOME", ...missing, "SAFE_PASS_ENV", "DOCKER_CONFIG", ...blocked],
             },
           },
         },
@@ -782,6 +784,7 @@ describe("buildGatewayInstallPlan", () => {
 
     expect(plan.environment.HOME).toBe(isolatedHome);
     expect(plan.environment.SAFE_PASS_ENV).toBe("safe-value");
+    expect(plan.environment.DOCKER_CONFIG).toBe("/operator/current");
     for (const blockedName of [...missing, ...blocked]) {
       expect(plan.environment[blockedName]).toBeUndefined();
     }
@@ -1028,11 +1031,13 @@ describe("buildGatewayInstallPlan — dotenv merge", () => {
       env: { HOME: tmpDir },
       existingEnvironment: {
         TAVILY_API_KEY: "old-inline-value",
+        DOCKER_CONFIG: "/operator/docker",
         CUSTOM_TOOL_HOME: "/Users/test/.custom-tool",
       },
     });
     expect(plan.environment.TAVILY_API_KEY).toBeUndefined();
     expect(plan.environment.OPENCLAW_SERVICE_MANAGED_ENV_KEYS).toBe("TAVILY_API_KEY");
+    expect(plan.environment.DOCKER_CONFIG).toBe("/operator/docker");
     expect(plan.environment.CUSTOM_TOOL_HOME).toBe("/Users/test/.custom-tool");
   });
 

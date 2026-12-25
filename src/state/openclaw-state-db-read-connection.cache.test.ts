@@ -1,6 +1,8 @@
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { constants } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
@@ -10,6 +12,7 @@ import {
 } from "../acp/runtime/session-meta-keys.js";
 import * as executionIdentityContext from "../audit/execution-identity-context.js";
 import * as sqlite from "../infra/node-sqlite.js";
+import { resolveRuntimeWorkerThreadExecArgv } from "../infra/runtime-worker-url.js";
 import { SQLITE_IDLE_HANDLE_TTL_MS } from "../infra/sqlite-handle-lifecycle.js";
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
@@ -234,6 +237,40 @@ it("rejects a replacement content marker with a newer version after warm reads",
   }
   fs.renameSync(replacement, pathname);
   expect(version).toThrow(/newer schema version/iu);
+});
+
+it("closes an unscoped worker reader before the owner replaces the state database", async () => {
+  const { pathname } = fixture();
+  const entry = new URL("./openclaw-state-db-readonly.ts", import.meta.url);
+  const source = `
+    import { parentPort, workerData } from "node:worker_threads";
+    import { withOpenClawStateDatabaseReadOnly } from ${JSON.stringify(entry.href)};
+    parentPort.on("message", () => {
+      let reader;
+      const value = withOpenClawStateDatabaseReadOnly(({ db }) => {
+        reader = db;
+        return db.prepare("SELECT value FROM sample").get().value;
+      }, { path: workerData });
+      parentPort.postMessage({ value, open: reader.isOpen });
+    });
+  `;
+  const readerWorker = new Worker(new URL(`data:text/javascript,${encodeURIComponent(source)}`), {
+    execArgv: resolveRuntimeWorkerThreadExecArgv(entry),
+    workerData: pathname,
+  });
+  const read = async () => {
+    const response = once(readerWorker, "message");
+    readerWorker.postMessage("read", []);
+    return (await response)[0];
+  };
+  try {
+    expect(await read()).toEqual({ value: 1, open: false });
+    fs.renameSync(pathname, `${pathname}.original`);
+    seed(pathname, 2, true);
+    expect(await read()).toEqual({ value: 2, open: false });
+  } finally {
+    await readerWorker.terminate();
+  }
 });
 
 it("observes peer commits and closes only the invalidated physical identity", () => {

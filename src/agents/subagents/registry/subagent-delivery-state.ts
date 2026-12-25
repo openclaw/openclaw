@@ -2,6 +2,7 @@ import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coerc
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeAgentRunTerminalReplySnapshot } from "../../agent-run-terminal-reply.js";
 import type { SubagentAnnounceDeliveryResult } from "../announce/subagent-announce-dispatch.js";
+import { isSubagentCompletionCancelled } from "./subagent-control-kill-intent.js";
 import type {
   PendingFinalDeliveryPayload,
   SubagentCompletionDeliveryState,
@@ -75,6 +76,7 @@ export function projectSubagentRunForSessionList(entry: SubagentRunRecord): Suba
     runTimeoutSeconds: entry.runTimeoutSeconds,
     endedReason: entry.endedReason || undefined,
     cleanupCompletedAt: entry.cleanupCompletedAt,
+    pendingResult: getPendingSubagentResultState(entry),
     delivery: entry.delivery && {
       status: entry.delivery.status,
       requesterDelivery: entry.delivery.requesterDelivery,
@@ -342,6 +344,55 @@ export function isSubagentDeliveryClosed(
     entry?.suppressCompletionDelivery === true ||
     entry?.killReconciliation?.suppressTaskDelivery === true
   );
+}
+
+export function hasQueuedSubagentCompletion(entry: SubagentRunRecord): boolean {
+  return (
+    entry.requesterSettleWake !== undefined ||
+    entry.delivery?.status === "pending" ||
+    entry.delivery?.status === "in_progress"
+  );
+}
+
+export function hasOutstandingSubagentCompletion(entry: SubagentRunRecord): boolean {
+  if (
+    entry.execution.status !== "terminal" ||
+    !Number.isFinite(entry.execution.endedAt) ||
+    isSubagentDeliveryWithheld(entry) ||
+    isSubagentPausedByYield(entry)
+  ) {
+    return false;
+  }
+  if (entry.requesterSettleWake) {
+    return true;
+  }
+  if (entry.delivery?.status === "failed" && typeof entry.cleanupCompletedAt === "number") {
+    return false;
+  }
+  return (
+    entry.completion?.required === true &&
+    ["pending", "in_progress", "failed", "suspended"].includes(entry.delivery?.status ?? "pending")
+  );
+}
+
+export function getPendingSubagentResultState(
+  entry: SubagentRunRecord,
+): SubagentRunReadRecord["pendingResult"] {
+  if (!hasOutstandingSubagentCompletion(entry) || hasConsumedRequesterInput(entry)) {
+    return undefined;
+  }
+  if (
+    entry.expectsCompletionMessage === true &&
+    !entry.collect &&
+    !isTerminalDiscardedSubagentRun(entry) &&
+    !isSubagentCompletionCancelled(entry) &&
+    hasQueuedSubagentCompletion(entry)
+  ) {
+    return "queued";
+  }
+  return entry.delivery?.status === "failed" || entry.delivery?.status === "suspended"
+    ? "stalled"
+    : "unconfirmed";
 }
 
 export function hasPendingRequesterDelivery(entry: SubagentRunRecord): boolean {

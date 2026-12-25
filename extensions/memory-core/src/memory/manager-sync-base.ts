@@ -118,6 +118,7 @@ type MemoryFullReindexRetryBackoff = {
 };
 
 const VECTOR_LOAD_TIMEOUT_MS = 30_000;
+const GATEWAY_STOP_SYNC_GRACE_MS = 3_000;
 const FULL_REINDEX_RETRY_INITIAL_DELAY_MS = 30_000;
 const FULL_REINDEX_RETRY_MAX_DELAY_MS = 30 * 60_000;
 const log = createSubsystemLogger("memory");
@@ -128,7 +129,13 @@ const reindexDatabase = new AsyncLocalStorage<{
 }>();
 
 export abstract class MemoryManagerSyncBase {
-  constructor(protected readonly cliSignal?: AbortSignal) {}
+  private readonly stopController = new AbortController();
+  protected readonly cliSignal?: AbortSignal;
+
+  constructor(cliSignal?: AbortSignal) {
+    const stopSignal = this.stopController.signal;
+    this.cliSignal = cliSignal ? AbortSignal.any([cliSignal, stopSignal]) : stopSignal;
+  }
 
   protected abstract publishedDatabase: MemoryIndexDatabase;
   protected closed = false;
@@ -233,6 +240,25 @@ export abstract class MemoryManagerSyncBase {
   protected beginClosing(): void {
     this.closing = true;
     this.backgroundEmbeddingController?.abort(new Error("Memory index manager is closing"));
+  }
+
+  protected stopSyncWithGateway(gatewaySignal?: AbortSignal): () => void {
+    let timer: NodeJS.Timeout | undefined;
+    const startGrace = () => {
+      timer = setTimeout(
+        () => this.stopController.abort(new Error("Gateway is stopping; retry after it restarts")),
+        GATEWAY_STOP_SYNC_GRACE_MS,
+      );
+    };
+    if (gatewaySignal?.aborted) {
+      startGrace();
+    } else {
+      gatewaySignal?.addEventListener("abort", startGrace, { once: true });
+    }
+    return () => {
+      gatewaySignal?.removeEventListener("abort", startGrace);
+      clearTimeout(timer);
+    };
   }
 
   protected joinIndexSync(sync: Promise<void>, background = false): Promise<void> {

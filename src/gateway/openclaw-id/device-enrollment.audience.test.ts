@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   bytesToBase64url,
   formatIrohEndpointKey,
@@ -7,11 +7,14 @@ import {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { createCeremonyRelay, type EnrollRelay } from "./ceremony-relay.js";
 import { emptyRecord } from "./claw-store.js";
+import { advance } from "./client-recovery-operations.js";
 import { prepareClientRecovery } from "./client-recovery.js";
 import type { ClientTrust, Subject } from "./client-trust.js";
 import { createDeviceEnrollment } from "./device-enrollment.js";
-import { createMembershipApprovals } from "./membership-approval.js";
+import { createMembershipApprovals, MembershipApprovalExpired } from "./membership-approval.js";
 import { listOwnerAttention } from "./owner-attention.js";
+
+afterEach(() => vi.useRealTimers());
 
 const refused = { ok: false, refused: "no_matching_request" };
 
@@ -66,7 +69,7 @@ function fixture() {
       askOwner: accountId === "bob" ? true : undefined,
     }),
   );
-  const claim = vi.fn(async () => ({ proof: true }));
+  const claim = vi.fn<EnrollRelay["readProof"]>(async () => ({ proof: true }));
   const complete = vi.fn(async () => true);
   const relay: EnrollRelay = {
     listEnrollments: async () => items,
@@ -131,7 +134,7 @@ function fixture() {
       method: "openclawId.enrollment.approve",
       params: { operationId: request.operationId, code: "AAAA-BBBB" },
     });
-  return { open, items, claim, complete, attention, alice, bob, owner, prepare };
+  return { open, items, claim, complete, attention, alice, bob, owner, prepare, trust };
 }
 
 it("isolates self and owner decisions through listing, signature preparation, denial, approval and restart", async () => {
@@ -171,7 +174,13 @@ it("isolates self and owner decisions through listing, signature preparation, de
   expect(await api.approve(self.operationId, self.code, guard, signal, alice)).toEqual({
     ok: true,
   });
-  expect(f.claim).toHaveBeenCalledWith("claw", "holder", "alice", signal, self.operationId);
+  expect(f.claim).toHaveBeenCalledWith(
+    "claw",
+    "holder",
+    "alice",
+    expect.any(AbortSignal),
+    self.operationId,
+  );
   expect(await api.approve(askOwner.operationId, askOwner.code, guard, signal, owner)).toEqual({
     ok: true,
   });
@@ -191,6 +200,178 @@ it("retires cancelled owner attention and the exact persisted challenge on the n
   expect(f.attention()).toEqual([]);
   expect(await api.approve(request.operationId, request.code, guard)).toEqual(refused);
   expect(f.claim).not.toHaveBeenCalled();
+});
+
+it("keeps a waiting request through other people's changes and drops it when its own access changes", async () => {
+  const f = fixture();
+  await f.open().serve(signal);
+  const { trust, owner, alice, bob } = f;
+  const waiting = async (next?: Subject, binding = trust.binding) =>
+    (await advance(trust, binding, next ? [owner, next] : [owner])).subjects.find(
+      (s) => s.registration.accountId === "bob",
+    )?.pending;
+  expect(bob.pending).not.toBeNull();
+  expect(await waiting(bob)).toEqual(bob.pending);
+  expect((await advance(trust, trust.binding, [owner, alice])).subjects).toHaveLength(2);
+  expect(await waiting()).toBeUndefined();
+  const { registration, member } = bob;
+  for (const change of [
+    { registration: { ...registration, grantId: "rejoined" } },
+    { registration: { ...registration, recoveryKey: binary(2592) } },
+    { registration: { ...registration, bindingDigest: binary() } },
+    { member: { ...member!, role: "writer", scopeDigest: binary() } },
+    { devices: [] },
+  ]) {
+    expect(await waiting({ ...bob, ...change })).toBeNull();
+  }
+});
+
+it("keeps an owner request open across a late restart and refuses its code once replaced", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const f = fixture();
+  await f.open().serve(signal);
+  const operationId = f.bob.pending!.operationId;
+  vi.setSystemTime(Date.now() + 29 * 60_000);
+  const api = f.open();
+  await api.serve(signal);
+  const waiting = api.pending()!;
+  expect(waiting.operationId).toBe(operationId);
+  const item = f.items.find((entry) => entry.accountId === "bob")!;
+  Object.assign(item, { requestId: "replacement", keys: pair(), operationId: undefined });
+  await api.serve(signal);
+  const replacement = api.pending()!;
+  expect(replacement.code).not.toBe(waiting.code);
+  expect(await api.approve(operationId, waiting.code, guard)).toEqual(refused);
+  expect(await api.approve(replacement.operationId, waiting.code, guard)).toEqual(refused);
+  expect(await api.approve(replacement.operationId, replacement.code, guard)).toEqual({ ok: true });
+  expect(f.claim).toHaveBeenCalledExactlyOnceWith(
+    "claw",
+    "holder",
+    "replacement",
+    expect.any(AbortSignal),
+    replacement.operationId,
+  );
+});
+
+it.each(["while waiting", "during the last check", "before the write", "with its signature"])(
+  "asks for approval again when an approval expires %s",
+  async (when) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const f = fixture();
+    const api = f.open();
+    await api.serve(signal);
+    const waiting = api.pending()!;
+    const expire = () => vi.setSystemTime(Date.now() + 2 * 60_000);
+    if (when === "during the last check") {
+      f.claim.mockImplementationOnce(async () => {
+        expire();
+        return { proof: true };
+      });
+    } else if (when !== "before the write") {
+      f.claim.mockResolvedValueOnce(null);
+    }
+    const written = vi.fn();
+    f.complete.mockImplementation(async (...args: unknown[]) => {
+      if (when === "before the write" && !written.mock.calls.length) {
+        written("attempt");
+        expire();
+      }
+      (args[3] as { assertCurrent: () => void }).assertCurrent();
+      written("commit");
+      return true;
+    });
+    let checks = 0;
+    const approval = api.approve(waiting.operationId, waiting.code, () => {
+      if (when === "with its signature" && ++checks > 1) {
+        throw new MembershipApprovalExpired();
+      }
+    });
+    if (when === "while waiting") {
+      expire();
+    }
+    expect(await approval).toEqual({ ok: false, refused: "approval_expired" });
+    expect(written).not.toHaveBeenCalledWith("commit");
+    expect(api.pending()).toEqual(waiting);
+    expect(await api.approve(waiting.operationId, waiting.code, guard)).toEqual({ ok: true });
+    expect(written).toHaveBeenCalledWith("commit");
+  },
+);
+
+it.each(["fails", "hangs"])(
+  "asks for approval again when the last check %s past the approval deadline",
+  async (mode) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const f = fixture();
+    const api = f.open();
+    await api.serve(signal);
+    const waiting = api.pending()!;
+    const start = Date.now();
+    f.claim.mockImplementationOnce(async () => {
+      vi.setSystemTime(start + 2 * 60_000 - 20);
+      return null;
+    });
+    f.claim.mockImplementationOnce(async (_claw, _holder, _id, read) => {
+      if (mode === "hangs") {
+        await new Promise<void>((resolve) => {
+          read.addEventListener("abort", () => resolve(), { once: true });
+        });
+      }
+      vi.setSystemTime(start + 2 * 60_000);
+      throw new Error("Relay read failed");
+    });
+    expect(await api.approve(waiting.operationId, waiting.code, guard)).toEqual({
+      ok: false,
+      refused: "approval_expired",
+    });
+    expect(f.complete).not.toHaveBeenCalled();
+    expect(api.pending()).toEqual(waiting);
+    expect(await api.approve(waiting.operationId, waiting.code, guard)).toEqual({ ok: true });
+  },
+);
+
+it("stops a stalled check when the signed approval expires", async () => {
+  const f = fixture();
+  const api = f.open();
+  await api.serve(signal);
+  const waiting = api.pending()!;
+  const stall: EnrollRelay["readProof"] = (_claw, _holder, _id, read) =>
+    new Promise((_resolve, reject) => {
+      read.addEventListener("abort", () => reject(read.reason as Error), { once: true });
+    });
+  f.claim.mockImplementationOnce(stall);
+  const signedUntil = Date.now() + 50;
+  expect(
+    await api.approve(waiting.operationId, waiting.code, guard, signal, undefined, signedUntil),
+  ).toEqual({ ok: false, refused: "approval_expired" });
+  expect(api.pending()).toEqual(waiting);
+  f.claim.mockImplementationOnce(stall);
+  const caller = new AbortController();
+  const approval = api.approve(waiting.operationId, waiting.code, guard, caller.signal);
+  caller.abort(new Error("Owner left"));
+  await expect(approval).rejects.toThrow("Owner left");
+  expect(api.pending()).toEqual(waiting);
+  expect(f.complete).not.toHaveBeenCalled();
+});
+
+it("keeps relay failures distinct and reports a request that ended with its approval", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const f = fixture();
+  const api = f.open();
+  await api.serve(signal);
+  const waiting = api.pending()!;
+  f.claim.mockRejectedValueOnce(new Error("Relay read failed"));
+  await expect(api.approve(waiting.operationId, waiting.code, guard)).rejects.toThrow(
+    "Relay read failed",
+  );
+  f.claim.mockImplementationOnce(async () => {
+    vi.setSystemTime(waiting.expiresAtMs);
+    throw new Error("Relay read failed");
+  });
+  expect(await api.approve(waiting.operationId, waiting.code, guard)).toEqual({
+    ok: false,
+    refused: "device_not_confirmed",
+  });
+  expect(f.complete).not.toHaveBeenCalled();
 });
 
 it("claims only an exact approval and retains the read-only kit path", async () => {

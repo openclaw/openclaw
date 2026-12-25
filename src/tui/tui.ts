@@ -231,7 +231,10 @@ export function resolveInitialTuiAgentId(params: {
     : params.cfg.session?.scope === "global"
       ? "global"
       : undefined;
-  if (effectiveUnscopedSessionKey) {
+  // A fixed session store already has an owner; the working directory must not override it.
+  if (
+    resolvePersistedSessionStoreOwnerForKey(params.cfg, effectiveUnscopedSessionKey).kind !== "none"
+  ) {
     return resolveSessionAgentId({
       config: params.cfg,
       sessionKey: effectiveUnscopedSessionKey,
@@ -1441,6 +1444,7 @@ async function runTuiUnlocked(
     updateAutocompleteProvider,
     setActivityStatus,
     invalidateRunOwnership: invalidateSessionRunOwnership,
+    isLocalRunId: localRunIds.has,
     clearLocalRunIds: localRunIds.clear,
     rememberSessionKey: (sessionKey) =>
       sessionRestore.pending ? undefined : sessionMemory.remember(sessionKey),
@@ -1545,7 +1549,7 @@ async function runTuiUnlocked(
     isLocalBtwRunId: localBtwRunIds.has,
     forgetLocalBtwRunId: localBtwRunIds.forget,
     clearLocalBtwRunIds: localBtwRunIds.clear,
-    pauseMessageQueue: () => busyQueue.pause(),
+    pauseMessageQueue: (scope) => busyQueue.pause(scope),
   });
   let localCliInstance:
     | ReturnType<typeof import("./tui-local-cli.js").createTuiLocalCliRunner>

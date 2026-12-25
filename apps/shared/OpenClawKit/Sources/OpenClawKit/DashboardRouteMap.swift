@@ -34,6 +34,7 @@ public enum DashboardRouteMap {
     public static func dashboardURL(
         byAppendingSameAppPath path: String,
         search: String? = nil,
+        fragment: String? = nil,
         to baseURL: URL) -> URL?
     {
         guard self.isValidSameAppPath(path),
@@ -44,6 +45,12 @@ public enum DashboardRouteMap {
         if let search {
             guard self.isValidSameAppSearch(search) else { return nil }
             components.percentEncodedQuery = String(search.dropFirst())
+        }
+        if let fragment {
+            guard fragment.hasPrefix("#"),
+                  let value = URLComponents(string: fragment, encodingInvalidCharacters: false)?.percentEncodedFragment
+            else { return nil }
+            components.percentEncodedFragment = value
         }
         let basePath = components.percentEncodedPath.hasSuffix("/")
             ? components.percentEncodedPath : components.percentEncodedPath + "/"

@@ -70,11 +70,11 @@ it("keeps a focused draft independent of queued prompts while still announcing n
   flush();
   expect(props.draft).toBe("axb");
   expect(visits).toBe(0);
-  const last = { ...items[2]!, sendState: "waiting-model" as const, sendRunId: "run" };
+  const last = { ...items[2]!, sendState: "sending" as const, sendRunId: "run" };
   const updated = { ...props, queue: [...items.slice(0, 2), last] };
   const announcement = container.querySelector(".agent-chat__run-status-announcement")!;
   renderComposerInto(container, updated);
-  expect(announcement.textContent).toBe("Preparing model");
+  expect(announcement.textContent).toBe("Sending message");
   renderComposerInto(container, {
     ...updated,
     runStatus: { phase: "done", sessionKey: "main", runId: "run", occurredAt: 1 },

@@ -124,7 +124,7 @@ export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
   compactionForbidden?: boolean;
   sessionReadScopeKey?: string;
   admittedRunContext: NonNullable<RunEmbeddedAgentParams["admittedRunContext"]>;
-  prepareSessionProjectGuidance?: () => Promise<string | undefined>;
+  prepareSessionProjectGuidance?: (canCreateSessions?: boolean) => Promise<string | undefined>;
   sessionProjectMoveEligible?: boolean;
   startedAtMs?: number;
   contextEngineAgentId?: string;
@@ -151,6 +151,7 @@ export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
   contextWindowInfo?: ContextWindowInfo;
   resolvedApiKey?: string;
   authProfileId?: string;
+  recordingAccount?: string;
   authProfileIdSource?: "auto" | "user";
   provider: string;
   modelId: string;

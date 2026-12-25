@@ -206,6 +206,9 @@ private actor TalkReplyWire {
         case "talk.speak":
             self.speechVoices.append(params["voiceId"] as? String)
             self.speechModels.append(params["modelId"] as? String)
+            if params["voiceId"] as? String == "emptyVoice" {
+                return #"{"provider":"elevenlabs","audioBase64":"AQID","outputFormat":"mp3_44100"}"#
+            }
             if case let .gatewayPCM(truncated) = self.scenario {
                 let silence = Data(repeating: 0, count: truncated ? 1 : 4800).base64EncodedString()
                 return #"{"provider":"elevenlabs","audioBase64":"\#(silence)","outputFormat":"pcm_24000"}"#
@@ -305,7 +308,7 @@ private actor TalkReplyWire {
             """#
         }
         let messages: String = switch self.scenario {
-        case .voiceOverrides:
+        case .voiceOverrides, .elevenLabs:
             Self.message(
                 id: "matching",
                 runID: Self.runID,
@@ -572,10 +575,14 @@ struct TalkModeRuntimeReplyTests {
             let fixture = try await DashboardHTTPFixture.start(transportResponseHandler: { request in
                 let target = request.split(separator: " ").dropFirst().first.map(String.init) ?? ""
                 received.withLock { $0.append(target) }
+                if target.contains("/deletedVoice/") {
+                    let rejection = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    return .init(data: Data(rejection.utf8))
+                }
                 let voices = target.hasSuffix("/voices")
                 let body = voices
                     ? Data(#"{"voices":[{"voice_id":"EXAVITQu4vr4xnSDxMaL","name":"Fixture"}]}"#.utf8)
-                    : Data(repeating: 0, count: 4800)
+                    : Data(repeating: 0, count: target.contains("/emptyVoice/") ? 0 : 4800)
                 let type = voices ? "application/json" : "application/octet-stream"
                 let header = "HTTP/1.1 200 OK\r\nContent-Type: \(type)\r\n" +
                     "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
@@ -587,7 +594,21 @@ struct TalkModeRuntimeReplyTests {
             do {
                 try await withTalkReplyFixture(scenario) { runtime, wire, _ in
                     await runtime.sendAndSpeak("synthetic")
-                    if !configuredVoice {
+                    if configuredVoice {
+                        for reply in [
+                            #"{"voice":"acceptedVoice"}"# + "\nSwitch.",
+                            #"{"voice":"temporaryVoice","once":true}"# + "\nOnce.",
+                            "Resume.",
+                            #"{"voice":"deletedVoice"}"# + "\nTry.",
+                            "Continue.",
+                            #"{"voice":"emptyVoice"}"# + "\nTry again.",
+                            "Continue.",
+                        ] {
+                            try await wire.setReplyText(reply)
+                            await runtime._test_enableForReply()
+                            await runtime.sendAndSpeak("synthetic")
+                        }
+                    } else {
                         await wire.setElevenLabsEndpoint("https://api.eu.residency.elevenlabs.io/changed")
                         await runtime._test_enableForReply()
                         await runtime.sendAndSpeak("synthetic")
@@ -605,7 +626,15 @@ struct TalkModeRuntimeReplyTests {
             #expect(requests.allSatisfy { $0.host == "api.eu.residency.elevenlabs.io" })
             #expect(targets.contains("/proxy/v1/voices") == !configuredVoice)
             #expect(targets.contains { $0.hasPrefix("/proxy/v1/text-to-speech/EXAVITQu4vr4xnSDxMaL/stream?") })
-            if !configuredVoice {
+            if configuredVoice {
+                let voices = requests.filter { $0.query?.contains("output_format=pcm_") == true }
+                    .map { $0.deletingLastPathComponent().lastPathComponent }
+                #expect(voices == [
+                    "EXAVITQu4vr4xnSDxMaL", "acceptedVoice", "temporaryVoice",
+                    "acceptedVoice", "deletedVoice", "acceptedVoice",
+                    "emptyVoice", "acceptedVoice",
+                ])
+            } else {
                 #expect(targets.contains("/changed/v1/voices"))
                 #expect(targets.contains { $0.hasPrefix("/changed/v1/text-to-speech/EXAVITQu4vr4xnSDxMaL/stream?") })
             }

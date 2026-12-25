@@ -1003,6 +1003,7 @@ extension MacNodeModeCoordinator {
     }
 
     static func nodeGatewayConnectionPausesRetry(_ error: Error) -> Bool {
+        if case OpenClawIDRetirementError.retired = error { return true }
         guard error is GatewayConnectAuthError, let problem = GatewayConnectionProblemMapper.map(error: error)
         else { return false }
         return problem.pauseReconnect && !problem.needsPairingApproval
@@ -1471,6 +1472,11 @@ extension MacNodeModeCoordinator {
     private func prepareNodeEndpoint() async throws -> GatewayConnection.EndpointSnapshot {
         try Task.checkCancellation()
         if let target = try self.openClawIDSelection.get(), self.openClawIDRoute == nil {
+            if let device = MacOpenClawIDDeviceStore.shared.load(), device.nodeEnrollmentID == target.enrollmentID,
+               let retirement = MacOpenClawIDDeviceStore.shared.retirement()
+            {
+                throw OpenClawIDRetirementError.retired(retirement.kind)
+            }
             let authority = MacNodeOpenClawIDRouteAuthority()
             let task = Task { [weak self] in
                 try await MacNodeOpenClawIDTransport.prepare(
@@ -1522,6 +1528,12 @@ extension MacNodeModeCoordinator {
             if self.openClawIDRoute?.authority === route.authority {
                 route.authority.revoke()
                 self.openClawIDRoute = nil
+                if case OpenClawIDRetirementError.retired = error,
+                   let target = try? self.openClawIDSelection.get(),
+                   let device = MacOpenClawIDDeviceStore.shared.load(), device.nodeEnrollmentID == target.enrollmentID
+                {
+                    await MacOpenClawIDDeviceStore.shared.recordRouteCheck(error, of: device)
+                }
             }
             throw error
         }

@@ -238,8 +238,10 @@ async function runCronIsolatedAgentTurnInTrace(
                 throw new Error("Automation run owner is closed");
               }
             };
-            const resolveUnstartedTerminalMetadata = () =>
-              executionStarted ? undefined : { executionStarted: false, providerStarted: false };
+            const resolveExecutionStartedMetadata = () =>
+              executionStarted
+                ? { executionStarted: true }
+                : { executionStarted: false, providerStarted: false };
             let admissionDeferredReason: "busy" | "active-hours" | undefined;
             const ownReplyOperation = getCurrentSessionControllerOwner();
             const resolveRecoveryClassification = (includePendingTools = false) =>
@@ -463,7 +465,7 @@ async function runCronIsolatedAgentTurnInTrace(
                     capture: (phase, resultOrError, extraData) =>
                       lifecycle.capture(phase, resultOrError, {
                         ...extraData,
-                        ...resolveUnstartedTerminalMetadata(),
+                        ...resolveExecutionStartedMetadata(),
                       }),
                   },
                   onPromptAdmission: (admission) => {
@@ -505,7 +507,7 @@ async function runCronIsolatedAgentTurnInTrace(
                 operation: ownReplyOperation,
                 signal: abortSignal,
               });
-              lifecycle.emit("end", execution.runResult, resolveUnstartedTerminalMetadata());
+              lifecycle.emit("end", execution.runResult, resolveExecutionStartedMetadata());
               finalModelResponse = resolveDiagnosticModelContentCapturePolicy(params.cfg)
                 .outputMessages
                 ? resolveDiagnosticModelResponse(execution.runResult)
@@ -586,7 +588,7 @@ async function runCronIsolatedAgentTurnInTrace(
                 operation: ownReplyOperation,
                 signal: abortSignal,
               });
-              lifecycle.emit("error", err, resolveUnstartedTerminalMetadata());
+              lifecycle.emit("error", err, resolveExecutionStartedMetadata());
               interruptedByRestart =
                 resolveAgentRunErrorLifecycleFields(err, abortSignal).stopReason === "restart";
               await promptAdmission?.finish();
@@ -672,7 +674,7 @@ async function runCronIsolatedAgentTurnInTrace(
                   prepared.context.preflightDiagnostics,
                   createCronRunDiagnosticsFromError(
                     isCronLaneTimeout ? "cron-setup" : "agent-run",
-                    isCronLaneTimeout ? error : err,
+                    isCronLaneTimeout || (failover && !recoveryClassification) ? error : err,
                   ),
                 ),
               });

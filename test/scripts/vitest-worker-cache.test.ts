@@ -218,12 +218,15 @@ it("leaves incompatible preset generations available for their original borrower
       if (other === preset) {
         continue;
       }
-      expect(await f.restore(other)).toBeUndefined();
+      const borrower = await f.cache(other);
+      expect(await borrower.restore()).toBeUndefined();
+      expect(borrower.missReason, `${preset} -> ${other}`).toBe("environment-signature");
       f.expectAbsent("dist");
     }
 
-    const restored = await f.restore(preset === "full" ? undefined : preset);
-    expect(restored).toBeDefined();
+    const borrower = await f.cache(preset === "full" ? undefined : preset);
+    const restored = await borrower.restore();
+    expect(restored, `${preset} cache miss: ${borrower.missReason}`).toBeDefined();
     expect(f.observe()).toEqual({ value: "first", generation: pathToFileURL(f.directory).href });
   }
 });
@@ -441,26 +444,30 @@ it.each(["file", "directory", "symlink"] as const)(
   },
 );
 
-it.each(["timestamps and unrelated source", "runtime-written metadata", "CI transform cache"])(
-  "restores captured compiler facts despite changes to %s",
-  async (change) => {
-    const f = fixture();
-    const manifest = await f.compile();
-    if (change === "runtime-written metadata") {
-      fs.writeFileSync(path.join(f.directory, "manifest.json"), "{}");
-    }
-    await f.retain(manifest);
-    f.nextInvocation();
-    if (change === "timestamps and unrelated source") {
-      fs.utimesSync(path.join(f.root, "src/value.js"), new Date(1000), new Date(1000));
-      f.write("notes/unrelated.ts", 'export const unrelated = "second";\n');
-    } else if (change === "CI transform cache") {
-      f.write(".cache/openclaw-vitest-fs-cache/slots/project/0/_metadata.json", "{}\n");
-    }
-    const restored = await f.restore();
-    expect(restored?.outputs).toEqual(manifest.outputs);
-    expect(restored?.identity).toBe(manifest.identity);
-    expect(restored?.cacheSignature).toBe(manifest.cacheSignature);
-    expect(f.observe().value).toBe("first");
-  },
-);
+it.each([
+  "timestamps and unrelated source",
+  "runtime-written metadata",
+  "CI transform cache",
+  "Bun install",
+])("restores captured compiler facts despite changes to %s", async (change) => {
+  const f = fixture();
+  const manifest = await f.compile();
+  if (change === "runtime-written metadata") {
+    fs.writeFileSync(path.join(f.directory, "manifest.json"), "{}");
+  }
+  await f.retain(manifest);
+  f.nextInvocation();
+  if (change === "timestamps and unrelated source") {
+    fs.utimesSync(path.join(f.root, "src/value.js"), new Date(1000), new Date(1000));
+    f.write("notes/unrelated.ts", 'export const unrelated = "second";\n');
+  } else if (change === "CI transform cache") {
+    f.write(".cache/openclaw-vitest-fs-cache/slots/project/0/_metadata.json", "{}\n");
+  } else if (change === "Bun install") {
+    f.write(".cache/openclaw-bun/fixture/manifest.json", "{}\n");
+  }
+  const restored = await f.restore();
+  expect(restored?.outputs).toEqual(manifest.outputs);
+  expect(restored?.identity).toBe(manifest.identity);
+  expect(restored?.cacheSignature).toBe(manifest.cacheSignature);
+  expect(f.observe().value).toBe("first");
+});

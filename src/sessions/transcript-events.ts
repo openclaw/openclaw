@@ -27,11 +27,17 @@ export type InternalSessionTranscriptUpdate = {
   anchor?: TranscriptEntryAnchor;
   runId?: string;
   assistantItemIds?: readonly string[];
+  modelPromptProjectionOnly?: true;
 };
 
 export type SessionTranscriptUpdate = Omit<
   InternalSessionTranscriptUpdate,
-  "sessionFile" | "lifecycleRevision" | "target" | "assistantItemIds" | "anchor"
+  | "sessionFile"
+  | "lifecycleRevision"
+  | "target"
+  | "assistantItemIds"
+  | "anchor"
+  | "modelPromptProjectionOnly"
 > & {
   target: Omit<SessionTranscriptUpdateTarget, "storePath">;
 };
@@ -178,6 +184,7 @@ function normalizeSessionTranscriptUpdate(
     ...(anchor ? { anchor } : {}),
     ...(runId ? { runId } : {}),
     ...(update.assistantItemIds ? { assistantItemIds: update.assistantItemIds } : {}),
+    ...(update.modelPromptProjectionOnly ? { modelPromptProjectionOnly: true } : {}),
   };
 }
 

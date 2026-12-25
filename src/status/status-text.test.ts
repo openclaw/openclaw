@@ -410,7 +410,7 @@ describe("prepared status", () => {
   });
 
   it.each([
-    { marked: true, expected: "medium (requested high; clamped)" },
+    { marked: true, expected: "medium (profile prefers high)" },
     { marked: true, excluded: true, expected: "off" },
     { marked: false, expected: "medium" },
     { marked: true, explicit: true, expected: "low" },
@@ -443,6 +443,9 @@ describe("prepared status", () => {
       ...(fixture.session ? { sessionEntry: entry({ thinkingLevel: "low" }) } : {}),
     });
     expect(result.text).toContain(`think ${fixture.expected}`);
+    expect(result.text.includes("profile prefers")).toBe(
+      fixture.expected.includes("profile prefers"),
+    );
     if (!fixture.marked || fixture.excluded) {
       expect(result.text).not.toContain("requested high");
     }
@@ -725,7 +728,7 @@ describe("prepared status", () => {
       name: "uses the selected row to clamp the requested default",
       owner: "captured",
       disablesHigh: true,
-      expected: "medium (requested high; clamped)",
+      expected: "medium (profile prefers high)",
     },
     {
       name: "uses the active owner for the selected alias and backing model",

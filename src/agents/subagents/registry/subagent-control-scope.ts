@@ -30,6 +30,7 @@ import {
 } from "./subagent-exec-request-ownership.js";
 import { observeSubagentExecution } from "./subagent-execution-observation.js";
 import { captureSubagentListReadContext, type SubagentListReadContext } from "./subagent-list.js";
+import { readPendingSubagentResults } from "./subagent-pending-results.js";
 import { captureSubagentRetainedWork } from "./subagent-registry-execution-cleanup.js";
 import {
   getCurrentSubagentRunOwner,
@@ -51,7 +52,7 @@ import {
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import { getSubagentControlRunsSnapshotForRead } from "./subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { isRequesterSettleWakeForRun } from "./subagent-requester-settle-identity.js";
+import { createRequesterSettleWakeMatcher } from "./subagent-requester-settle-identity.js";
 import { isSubagentPausedByYield, hasRequesterTurn } from "./subagent-requester-turn-custody.js";
 import {
   isSameSubagentRun,
@@ -274,18 +275,14 @@ export function captureExecRequestSubagentSelection(params: {
         )
         .map((entry) => [entry.runId, entry]),
     );
+    const matchesWake = createRequesterSettleWakeMatcher({
+      requesterSessionKey: admittedController.controllerSessionKey,
+      requesterAgentId: admittedController.controllerAgentId,
+      runsById,
+    });
     for (const runId of turnIds) {
       for (const entry of controlled) {
-        if (
-          hasRequesterTurn(entry, runId) ||
-          isRequesterSettleWakeForRun({
-            entry,
-            runId,
-            requesterSessionKey: admittedController.controllerSessionKey,
-            requesterAgentId: admittedController.controllerAgentId,
-            runsById,
-          })
-        ) {
+        if (hasRequesterTurn(entry, runId) || matchesWake(entry, runId)) {
           capture(entry, admittedController);
         }
       }
@@ -375,6 +372,7 @@ export function isSubagentRunVisibleToSession(
 }
 
 export type ControlledSubagentRunsReadContext = {
+  pendingResults?: ReturnType<typeof readPendingSubagentResults>;
   runs: SubagentRunRecord[];
   list: SubagentListReadContext;
   getExecutionObservation(entry: SubagentRunRecord): ReturnType<typeof observeSubagentExecution>;
@@ -452,8 +450,15 @@ export async function buildControlledSubagentRunsReadContext(
   return withSubagentSessionListRead([key], select, (selection, snapshot, readIndex) => {
     const visibleIds = new Set(selection.runIds);
     const runs = [...snapshot.values()].filter((entry) => visibleIds.has(entry.runId));
-    const list = captureSubagentListReadContext(runs, readIndex(), snapshot, recentMinutes);
+    const index = readIndex();
+    const list = captureSubagentListReadContext(runs, index, snapshot, recentMinutes);
     return {
+      pendingResults: readPendingSubagentResults({
+        sessionKey: key,
+        agentId,
+        config: cfg,
+        runs: index.inputs.runs.values(),
+      }),
       runs: list.view.latest,
       list,
       getExecutionObservation: (entry: SubagentRunRecord) =>

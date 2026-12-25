@@ -17,6 +17,8 @@ import { sleepWithAbort } from "../../../infra/backoff.js";
 import { flushDiagnosticsTimeline } from "../../../infra/diagnostics-timeline.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { forceFullGc } from "../../../test-utils/retention.js";
+import { addSession, deleteSession, markExited } from "../../bash-process-registry.js";
+import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../prepared-model-runtime.errors.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
@@ -57,7 +59,10 @@ const requireRecord = createRequireRecord("record", "expected-label-object-capit
 const PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE =
   new PreparedModelRuntimePublicationSupersededError().code;
 beforeEach(() => vi.mocked(sleepWithAbort).mockClear());
-afterEach(() => tempDirs.cleanup());
+afterEach(() => {
+  deleteSession("background-command");
+  tempDirs.cleanup();
+});
 
 it.each(["ECONNREFUSED"])(
   "fails fast on %s for setup while normal runs retain connection retries",
@@ -220,7 +225,14 @@ function terminalRecoveryInput(
   attempt: ReturnType<typeof makeEmbeddedRunnerAttempt>,
   assistant: ReturnType<typeof buildEmbeddedRunnerAssistant>,
 ) {
+  const runtime = {
+    attemptedThinking: new Set(["off"]),
+    thinkLevel: "off",
+    agentHarness: { id: "codex" },
+    outerContextTokenMeta: {},
+  };
   return {
+    runtime,
     runInput: {
       runParams: { sessionId: `session:${id}`, runId: `run:${id}` },
       resolvedSessionKey: `agent:main:${id}`,
@@ -231,11 +243,7 @@ function terminalRecoveryInput(
       modelId: "synthetic-model",
       model: { id: "synthetic-model" },
       genericCompactionRecoveryAllowed: false,
-      snapshot: () => ({
-        thinkLevel: "off",
-        agentHarness: { id: "codex" },
-        outerContextTokenMeta: {},
-      }),
+      snapshot: () => runtime,
     },
     normalizedAttempt: {
       attempt,
@@ -286,6 +294,13 @@ function expectNoProfileFailure(fixture: Awaited<ReturnType<typeof recoverAfterT
 function expectNoContinuation(fixture: Awaited<ReturnType<typeof recoverAfterTransportDrop>>) {
   expect(fixture.recovery).toEqual({ action: "proceed" });
   expect(fixture.continueFromCurrentTranscript).not.toHaveBeenCalled();
+}
+
+function backgroundCommand(startedByRunId: string) {
+  const command = createProcessSessionFixture({ id: "background-command", backgrounded: true });
+  command.startedByRunId = startedByRunId;
+  addSession(command);
+  return command;
 }
 
 function failedBatch(toolName = "exec"): TransportDropScenario {
@@ -839,6 +854,12 @@ describe("recoverEmbeddedRunAttempt", () => {
       },
     );
 
+    it("hands off a recorded background launch while its command is running", async () => {
+      backgroundCommand(runId);
+      const fixture = await recoverAfterTransportDrop(overCap);
+      expect(fixture.recovery).toHaveProperty("settledToolContinuation", "model_fallback");
+    });
+
     it.each<[string, TransportDropScenario]>([
       ...unsettledBatches.filter(([, scenario]) => !scenario.asyncStarted),
       ["background work has no recorded result", { asyncStarted: true, missingToolResult: true }],
@@ -897,6 +918,19 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(recovery).toEqual({ action: "proceed", settledToolContinuation: "model_fallback" });
     });
 
+    it("waits for an ordinary background command but not for a started service", async () => {
+      const scenario = { ...silent, providerRetryMaxRetries: 0 };
+      const command = backgroundCommand(runId);
+      const fixture = await recoverAfterTransportDrop(scenario);
+      expectNoContinuation(fixture);
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+      command.independentService = true;
+      expect((await recoverAfterTransportDrop(scenario)).recovery).toEqual({
+        action: "proceed",
+        settledToolContinuation: "model_fallback",
+      });
+    });
+
     it.each<[string, Partial<TransportDropScenario>, number]>([
       ["no fallback", { fallbackConfigured: false, isFinalFallbackAttempt: undefined }, 3],
       ["the last fallback", { isFinalFallbackAttempt: true }, 3],
@@ -919,6 +953,116 @@ describe("recoverEmbeddedRunAttempt", () => {
     ])("does not hand off when %s", async (_name, scenario) => {
       const fixture = await recoverAfterTransportDrop({ ...silent, ...scenario });
       expectNoContinuation(fixture);
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+    });
+  });
+
+  describe("provider refusal after settled tool work", () => {
+    const runId = "run:transport-drop";
+    const refusalOf = (category: string, provider = "anthropic") =>
+      ({
+        errorMessage: `Anthropic refusal (category: ${category}).`,
+        diagnostics: [{ type: "provider_refusal", timestamp: 1, details: { provider, category } }],
+        content: [],
+        fallbackConfigured: true,
+        isFinalFallbackAttempt: false,
+      }) satisfies TransportDropScenario;
+    beforeEach(() => registerAgentRunContext(runId, {}));
+    afterEach(() => clearAgentRunContext(runId));
+
+    it.each<[string, TransportDropScenario]>([
+      ["finished tools", {}],
+      ["finished read-only tools and progress", { replaySafe: true, preToolText: "Checking." }],
+      ["an OpenAI cyber refusal", { ...refusalOf("cyber", "openai"), replaySafe: true }],
+      ["streamed progress text", { preToolText: "Checking now." }],
+      ...settledEffectsOwingReply.map(([name, priorEffects]): [string, TransportDropScenario] => [
+        name,
+        { priorEffects },
+      ]),
+    ])("hands the transcript to the next model after %s", async (_name, scenario) => {
+      const fixture = await recoverAfterTransportDrop({ ...refusalOf("bio"), ...scenario });
+      expect(fixture.recovery).toEqual({ action: "proceed", providerRefusalHandoff: true });
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeDefined();
+      expect(sleepWithAbort).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { evidence: "only the refused text", handsOff: true },
+      { evidence: "an earlier final answer", handsOff: false },
+    ])("decides from $evidence when partial text is refused", async ({ handsOff }) => {
+      const text = "The note was sa";
+      const fixture = await recoverAfterTransportDrop({
+        ...refusalOf("bio"),
+        content: [{ type: "text", text }],
+        assistantTexts: [text],
+        resolveReplyDelivery: async (_minimum, refused) =>
+          handsOff && refused === 2 ? "missing" : "delivered",
+      });
+      expect(fixture.recovery).toEqual(
+        handsOff ? { action: "proceed", providerRefusalHandoff: true } : { action: "proceed" },
+      );
+    });
+
+    it.each(
+      settledEffectsCoveringReply.filter(
+        ([, { priorEffects }]) => priorEffects?.didDeliverSourceReplyViaMessageTool,
+      ),
+    )("does not answer again when partial text is refused after %s", async (_name, scenario) => {
+      const text = "Anything el";
+      const fixture = await recoverAfterTransportDrop({
+        ...refusalOf("bio"),
+        ...scenario,
+        content: [{ type: "text", text }],
+        assistantTexts: [text],
+      });
+      expect(fixture.recovery).toEqual({ action: "proceed" });
+    });
+
+    it("keeps an earlier recorded answer when a later response is refused", async () => {
+      const fixture = await recoverAfterTransportDrop({
+        ...refusalOf("bio"),
+        postToolAnswer: "The note was saved.",
+        content: [{ type: "text", text: "Anything" }],
+        assistantTexts: ["The note was saved.", "Anything"],
+      });
+      expect(fixture.recovery).toEqual({ action: "proceed" });
+    });
+
+    it("waits for this run's background command, and only while it runs", async () => {
+      const recover = async () => (await recoverAfterTransportDrop(refusalOf("bio"))).recovery;
+      const command = backgroundCommand("another-run");
+      expect(await recover()).toHaveProperty("providerRefusalHandoff", true);
+      command.startedByRunId = runId;
+      clearAgentRunContext(runId);
+      registerAgentRunContext(runId, {});
+      expect(await recover()).toEqual({ action: "proceed" });
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+      command.independentService = true;
+      expect(await recover()).toHaveProperty("providerRefusalHandoff", true);
+      delete command.independentService;
+      clearAgentRunContext(runId);
+      registerAgentRunContext(runId, {});
+      expect(await recover()).toEqual({ action: "proceed" });
+      markExited(command, 0, null, "completed");
+      expect(await recover()).toHaveProperty("providerRefusalHandoff", true);
+    });
+
+    it.each<[string, TransportDropScenario]>([
+      ...unsettledBatches,
+      ...settledEffectsCoveringReply,
+      ["the category ends the turn", refusalOf("reasoning_extraction")],
+      ["Code Mode work is paused", { codeModeSuspended: true }],
+      [
+        "Code Mode work paused before the latest tools",
+        { codeModeSuspended: "before_latest_batch" },
+      ],
+      ["no finished tools", { noTools: true }],
+      ["this is the final fallback candidate", { isFinalFallbackAttempt: true }],
+      ["no model fallback is configured", { fallbackConfigured: false }],
+      ["the user stopped the run", { terminal: { kind: "aborted", source: "external" } }],
+    ])("ends the turn with %s", async (_name, scenario) => {
+      const fixture = await recoverAfterTransportDrop({ ...refusalOf("bio"), ...scenario });
+      expect(fixture.recovery).toEqual({ action: "proceed" });
       expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
     });
   });
@@ -1319,8 +1463,14 @@ describe("recoverEmbeddedRunAttempt", () => {
       itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
     });
     const input = terminalRecoveryInput("compaction-failure", attempt, assistant);
+    const runtime = {
+      ...input.runtime,
+      lastProfileId: "profile-1",
+      pluginHarnessOwnsTransport: false,
+    };
     const recovery = await recoverEmbeddedRunAttempt({
       ...input,
+      runtime,
       runInput: {
         ...input.runInput,
         runParams: { ...input.runInput.runParams, config: {}, agentId: "main" },
@@ -1328,11 +1478,7 @@ describe("recoverEmbeddedRunAttempt", () => {
       preparedRuntime: {
         ...input.preparedRuntime,
         maybeRefreshRuntimeAuthForAuthError: promptFailover,
-        snapshot: () => ({
-          ...input.preparedRuntime.snapshot(),
-          lastProfileId: "profile-1",
-          pluginHarnessOwnsTransport: false,
-        }),
+        snapshot: () => runtime,
       },
       failoverRetryController,
       compactionRuntime: disabledCompactionRuntime,

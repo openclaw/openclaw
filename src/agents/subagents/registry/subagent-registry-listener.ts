@@ -3,11 +3,17 @@ import {
   isAgentEventLifecycleGenerationCurrent,
   onAgentEvent,
 } from "../../../infra/agent-events.js";
-import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
+import {
+  buildProjectedAgentRunIndex,
+  getAgentRunContext,
+  resolveProjectedAgentRunProgressState,
+  type ProjectedAgentRunIndex,
+} from "../../../infra/agent-run-registry.js";
 import {
   isGatewayRestartDraining,
   runWithGatewayIndependentRootWorkContinuation,
 } from "../../../process/gateway-work-admission.js";
+import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../../../sessions/session-row-changes.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../../agent-run-terminal-outcome.js";
@@ -23,7 +29,10 @@ import {
   prepareSubagentTerminalObservation,
 } from "./subagent-registry-completion-runtime.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
-import { getSubagentRunsForRequesterSession } from "./subagent-registry-memory.js";
+import {
+  getSubagentRunsForChildSession,
+  getSubagentRunsForRequesterSession,
+} from "./subagent-registry-memory.js";
 import { createPendingLifecycleScheduler } from "./subagent-registry-pending-lifecycle.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
@@ -34,7 +43,7 @@ import {
   settleUnreachableYieldedSubagentRun,
 } from "./subagent-registry-sweep-settle.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
-import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
+import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 import { isYieldedSubagentRun } from "./subagent-run-liveness.js";
 import { shouldSuppressSubagentSessionEffects } from "./subagent-session-effects-policy.js";
 
@@ -56,9 +65,54 @@ export function createSubagentRegistryListener(config: {
     if (listenerStop) {
       return;
     }
+    const isRunning = (child: SubagentRunRecord, index: ProjectedAgentRunIndex) =>
+      resolveProjectedAgentRunProgressState({
+        sessionKeys: [child.childSessionKey],
+        agentId: child.childAgentId,
+        index,
+      }) === "running";
+    const collectors = [...runs.values()].filter((child) => child.collect);
+    const runningCollectors = new WeakSet<object>();
+    if (collectors.length > 0) {
+      const index = buildProjectedAgentRunIndex();
+      for (const child of collectors) {
+        if (isRunning(child, index)) {
+          runningCollectors.add(getSubagentRunRuntimeKey(child));
+        }
+      }
+    }
     const stopSession = sessionChanges.subscribe((evt) => {
       if ("all" in evt || evt.scope !== "runtime" || isGatewayRestartDraining()) {
         return;
+      }
+      const parents = new Map<string, { sessionKey: string; agentId: string }>();
+      let index: ProjectedAgentRunIndex | undefined;
+      for (const child of getSubagentRunsForChildSession(evt.sessionKey, evt.agentId)) {
+        if (
+          child.collect &&
+          child.swarmRequesterSessionKey &&
+          child.requesterAgentId &&
+          child.groupId
+        ) {
+          const running = isRunning(child, (index ??= buildProjectedAgentRunIndex()));
+          const runtimeKey = getSubagentRunRuntimeKey(child);
+          if (running === runningCollectors.has(runtimeKey)) {
+            continue;
+          }
+          if (running) {
+            runningCollectors.add(runtimeKey);
+          } else {
+            runningCollectors.delete(runtimeKey);
+          }
+          const target = {
+            sessionKey: child.swarmRequesterSessionKey,
+            agentId: child.requesterAgentId,
+          };
+          parents.set(JSON.stringify([target.sessionKey, target.agentId]), target);
+        }
+      }
+      for (const target of parents.values()) {
+        emitSessionLifecycleEvent({ ...target, reason: "subagent-status", scope: "runtime" });
       }
       void runWithGatewayIndependentRootWorkContinuation(async () => {
         for (const child of getSubagentRunsForRequesterSession(evt.sessionKey)) {

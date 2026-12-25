@@ -5,6 +5,26 @@ export const memoryImportResult = new AsyncContext<(complete: boolean, refusal?:
   Symbol.for("openclaw.memoryImportResult"),
 );
 
+export const conversationReadActivity = new WeakMap<
+  object,
+  { scan: object; activity: number | null }
+>();
+
+export function transferConversationReadActivity(source: unknown, target: unknown) {
+  if (
+    source &&
+    typeof source === "object" &&
+    target &&
+    typeof target === "object" &&
+    source !== target
+  ) {
+    const read = conversationReadActivity.get(source);
+    if (read) {
+      conversationReadActivity.set(target, read);
+    }
+  }
+}
+
 export const KNOWLEDGE_CONVERSATION_SCRIBE = "knowledge:scribe:conversations";
 
 export type MemoryScribeSource = "memory-md" | "lancedb" | "daily-notes";
@@ -60,4 +80,16 @@ export function scheduledKnowledgeScribeBindings(
   return job?.declarationKey === KNOWLEDGE_CONVERSATION_SCRIBE && job.payload.kind === "agentTurn"
     ? { knowledge_scribe: "conversations" as const }
     : undefined;
+}
+
+export function scribeStatusLine(text: string) {
+  return text
+    .split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i)
+    .map((line) =>
+      line
+        .replace(/[*\x60>]/g, "")
+        .trim()
+        .replace(/^_+|_+$/g, ""),
+    )
+    .findLast((line) => /^Scribe status\s*:\s*(?:on|done|failed|needs[ -]attention)\b/i.test(line));
 }

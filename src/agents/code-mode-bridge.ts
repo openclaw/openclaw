@@ -263,11 +263,6 @@ export async function runBridgeRequest(params: {
       case "resultSave":
       case "resultLoad":
       case "resultDelete": {
-        if (sessionStoreRequest && participationCeiling) {
-          throw new ToolInputError(
-            "Code Mode store/load is unavailable on a participant's turn; the conversation carries context instead.",
-          );
-        }
         const sessionStore = sessionStoreRequest ? params.sessionStore : undefined;
         if (sessionStoreRequest && !sessionStore) {
           throw new ToolInputError(
@@ -595,8 +590,11 @@ export async function runBridgeRequest(params: {
       bridgeDispatchStarted: true,
       bridgeRequestId: params.request.id,
       bridgeMethod: params.request.method,
-      ...(calledName && (code === "input_contract" || code === "invalid_input")
-        ? { callableName: calledName.slice(0, 80), ...contract?.input }
+      ...(calledName
+        ? {
+            callableName: calledName.slice(0, 80),
+            ...(code === "input_contract" || code === "invalid_input" ? contract?.input : {}),
+          }
         : {}),
     });
     params.reply.settle(false, {

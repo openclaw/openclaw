@@ -106,7 +106,7 @@ export function isChatCommandTargetCurrent(
   );
 }
 
-export function readChatResetTargetAccess(
+export function readChatCommandTargetAccess(
   host: ChatCommandHost,
   target: ChatCommandTarget,
 ): { allowed: true } | { allowed: false; reason: string } {

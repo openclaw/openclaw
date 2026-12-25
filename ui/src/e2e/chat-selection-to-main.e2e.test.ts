@@ -3,11 +3,17 @@ import type { BrowserContextOptions, Locator, Page } from "playwright";
 import { assert, expect, it } from "vitest";
 import { storedChatOutboxScopeKey } from "../lib/chat/outbox-store.ts";
 import {
+  waitForControlUiGatewayReady,
+  waitForControlUiGatewayReconnecting,
+} from "../test-helpers/control-ui-e2e-readiness.ts";
+import {
   controlUiSessionUrl,
   defaultControlUiFeatureMethods,
   installMockGateway,
+  waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
 import { waitForChatScrollIdle } from "./chat-flow.test-support.ts";
+import { seedChatSettings, splitColumns } from "./chat-layout-fixtures.test-support.ts";
 import { selectTextAndReleasePointer } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { catalog, pluginModule } from "./native-plugin-ui.test-support.ts";
@@ -471,7 +477,7 @@ suite.define(() => {
     });
   });
 
-  it("offers Add to Home agent instead of Ask in side chat only while the Home sidebar is open", async () => {
+  it("adds a selection to docked or full-page Home and keeps the source draft", async () => {
     await withPage(async ({ page, toolbar }) => {
       const workKey = "agent:main:work-selection";
       const homeKey = "agent:main:main";
@@ -484,7 +490,14 @@ suite.define(() => {
         ],
         sessions: [
           { key: workKey, label: "Deploy review", kind: "direct", updatedAt: 1_700_000_000_000 },
-          { key: homeKey, label: "Home", kind: "direct", updatedAt: 1_700_000_000_000 },
+          {
+            key: homeKey,
+            label: "Home",
+            kind: "direct",
+            updatedAt: 1_700_000_000_000,
+            visibility: "shared",
+            sharingRole: "viewer",
+          },
         ],
         historyMessages: [{ role: "assistant", content: selectedText }],
       });
@@ -555,11 +568,102 @@ suite.define(() => {
       expect(await button(toolbar, "Add to Home agent").count()).toBe(0);
       await page.keyboard.press("Escape");
 
+      await homeComposer.fill("Home draft");
       await panel.getByRole("button", { name: "Close assistant sidebar", exact: true }).click();
       await selectText(source);
       await toolbar.waitFor({ state: "visible" });
       expect(await button(toolbar, "Ask in side chat").count()).toBe(1);
       expect(await button(toolbar, "Add to Home agent").count()).toBe(0);
+      await page.keyboard.press("Escape");
+
+      await page.setViewportSize({ width: 820, height: 1090 });
+      await gateway.setOnline(false);
+      await gateway.closeLatest(1001, "mock Gateway restart");
+      await waitForControlUiGatewayReconnecting(page);
+      await selectText(source);
+      await button(toolbar, "Ask in side chat").waitFor();
+      await button(toolbar, "Add to Home agent").click();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main" });
+      const active = main.locator(".chat-pane-cache__pane--active");
+      const composer = active.getByRole("textbox", { name: "Chat composer" });
+      await active.locator(".chat-selection-annotations__chip").click();
+      expect(await composer.inputValue()).toBe("Home draft");
+      await active.getByRole("region", { name: "Comments" }).getByText(selectedText).waitFor();
+      await gateway.setOnline(true);
+      await waitForControlUiGatewayReady(page);
+      expect(await composer.inputValue()).toBe("Home draft");
+      expect(await active.locator(".chat-selection-annotations__chip").count()).toBe(1);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+      await page.goBack();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/work-selection" });
+      expect(await composer.inputValue()).toBe(draft);
+    });
+  });
+
+  it("attaches a quote to the selected agent’s Home in a saved global split", async () => {
+    await withPage(async ({ page, toolbar }) => {
+      await page.setViewportSize({ width: 820, height: 1090 });
+      const key = "agent:research:work";
+      const sessions = [{ key }, { key: "agent:research:main" }];
+      await seedChatSettings(page, suite.server.baseUrl, {
+        chatSplitLayout: splitColumns(sessions, 0),
+      });
+      await installMockGateway(page, {
+        sessionKey: key,
+        sessions,
+        sessionScope: "global",
+        defaultAgentId: "ops",
+        assistantAgentId: "research",
+        methodResponses: {
+          "agents.list": {
+            agents: [{ id: "ops" }, { id: "research" }],
+            defaultId: "ops",
+            mainKey: "main",
+            scope: "global",
+          },
+        },
+        historyMessages: [{ role: "assistant", content: selectedText }],
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+      const active = page.locator(".chat-pane-cache__pane--active");
+      await selectText(active.locator(selectedSource(page)));
+      await button(toolbar, "Add to Home agent").click();
+      await active.locator(".chat-selection-annotations__chip").waitFor();
+      expect(await active.evaluate((pane) => Reflect.get(pane, "sessionKey"))).toBe(
+        "agent:research:main",
+      );
+    });
+  });
+
+  it.each(["unused", "failed"])("quotes to Home when it is %s", async (status) => {
+    await withPage(async ({ page, toolbar, pendingChip }) => {
+      await page.setViewportSize({ width: 820, height: 1090 });
+      const key = "agent:main:work-selection";
+      const home = { sessionKey: "agent:main:main" };
+      const work = { key, label: "Deploy review", sharingRole: "owner" };
+      const failed = { key: home.sessionKey, sharingRole: "owner", placement: { state: "failed" } };
+      const gateway = await installMockGateway(page, {
+        sessionKey: key,
+        operatorScopes: ["operator.sessions.write"],
+        subscriptionInitialHistory: false,
+        sessions: status === "unused" ? [work] : [work, failed],
+        historyMessages: [{ role: "assistant", content: selectedText }],
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+      await selectText(selectedSource(page));
+      if (status === "unused") {
+        await gateway.deferNext("chat.startup", home);
+      }
+      await button(toolbar, "Add to Home agent").click();
+      if (status === "unused") {
+        await gateway.waitForRequest("chat.startup", { match: home });
+        await gateway.resolveDeferred("chat.startup", { ...home, messages: [] }, { match: home });
+        await pendingChip.waitFor();
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      } else {
+        await page.getByText("Couldn’t add the quote to Home", { exact: false }).waitFor();
+      }
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main" });
     });
   });
 

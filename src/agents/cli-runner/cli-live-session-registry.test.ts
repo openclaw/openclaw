@@ -17,7 +17,6 @@ import {
   closeCliLiveSession,
   createCliLiveSessionCapability,
   getCliLiveSessionGeneration,
-  hasCliLiveSession,
   restartCliLiveSession,
 } from "./cli-live-session-registry.js";
 import { settlePreparedCliRun } from "./cli-run-settlement.js";
@@ -227,14 +226,13 @@ describe("generic plugin-owned live session registry", () => {
       sessionKey: owner.sessionKey,
     };
 
-    expect(hasCliLiveSession(identity)).toBe(false);
+    expect(getCliLiveSessionGeneration(identity)).toBeUndefined();
     owner.register();
-    expect(hasCliLiveSession(identity)).toBe(true);
     expect(getCliLiveSessionGeneration(identity)).toBe("generation-exact");
 
     owner.capability.remove(owner.session);
     expect(owner.capability.current()).toBeUndefined();
-    expect(hasCliLiveSession(identity)).toBe(false);
+    expect(getCliLiveSessionGeneration(identity)).toBeUndefined();
   });
 
   it("reports only a process an earlier turn started as reused", async () => {
@@ -255,13 +253,13 @@ describe("generic plugin-owned live session registry", () => {
     owner.controller.abort();
     expect(() => owner.register()).toThrow();
     expect(
-      hasCliLiveSession({
+      getCliLiveSessionGeneration({
         backendId: "claude-cli",
         agentId: "main",
         sessionId: owner.sessionId,
         sessionKey: owner.sessionKey,
       }),
-    ).toBe(false);
+    ).toBeUndefined();
   });
 
   it.each(["current", "signal"] as const)(
