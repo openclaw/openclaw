@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { memoryFixture, useTestTempDirs } from "../extensions/knowledge/test-api.js";
 import { buildDefaultTestCliBackend } from "../src/agents/cli-runner.test-helpers.js";
 import { prepareCliTurnHookContext } from "../src/agents/cli-runner/prepare-hook-context.js";
@@ -12,12 +12,16 @@ import { resolvePromptBuildHookResult } from "../src/agents/embedded-agent-runne
 import { SessionManager } from "../src/agents/sessions/session-manager.js";
 import { projectManuallyCompactedSessionEntry } from "../src/config/sessions/session-manual-compact-entry.js";
 import { createHookRunnerWithRegistry } from "../src/plugins/hooks.test-fixtures.js";
+import {
+  PROJECT_MEMORY_BUDGET_MS,
+  ProjectMemoryBudget,
+} from "../src/plugins/project-memory-budget.js";
 
 const tempDirs = useTestTempDirs();
 
 it("keeps the Claude CLI system prompt byte-identical as its history window slides, then refreshes after a transcript trim", async () => {
   const f = await memoryFixture(tempDirs);
-  await f.save("Initial garden note");
+  const garden = await f.save("Initial garden note");
   const { runner } = createHookRunnerWithRegistry([
     {
       pluginId: "knowledge",
@@ -38,7 +42,7 @@ it("keeps the Claude CLI system prompt byte-identical as its history window slid
   const modelDisplay = `${provider}/${modelId}`;
   const backend = buildDefaultTestCliBackend({ systemPromptWhen: "always" }).config;
 
-  const prepare = async (sessionEntry = entry) => {
+  const prepare = async (sessionEntry = entry, projectMemoryBudget?: ProjectMemoryBudget) => {
     using resources = new DisposableStack();
     const run: RunCliAgentParams = {
       runId: "test-turn",
@@ -73,6 +77,7 @@ it("keeps the Claude CLI system prompt byte-identical as its history window slid
         assertMemoryAudienceCurrent: f.context.assertCurrent,
       },
       hookRunner: runner,
+      projectMemoryBudget,
     });
     const turn = await prepareCliTurnPromptContext({
       cfg: {},
@@ -118,7 +123,11 @@ it("keeps the Claude CLI system prompt byte-identical as its history window slid
   const claim = "The garden club meets every Tuesday.";
   f.tool.tool.resolveUserMessageExcerpt = (quote: string) => (quote === claim ? quote : undefined);
   const saved = await f.service.remember(
-    { attribution: "Owner", excerpt: claim, items: [{ kind: "fact", text: claim }] },
+    {
+      attribution: "Owner",
+      excerpt: claim,
+      items: [{ kind: "decision", text: claim, subject: garden.id }],
+    },
     f.tool,
   );
   expect(saved.items).toHaveLength(1);
@@ -140,7 +149,36 @@ it("keeps the Claude CLI system prompt byte-identical as its history window slid
   const trimmed = await prepare(trimmedEntry);
   expect(trimmed.promptCacheEpoch).not.toBe(first.promptCacheEpoch);
   expect(trimmed.systemPrompt).not.toBe(first.systemPrompt);
-  expect(trimmed.systemPrompt).toContain(claim);
+  expect(trimmed.systemPrompt).toContain(`  - decision: ${claim}`);
+
+  const prepareWithSpentBudget = async (sessionEntry = trimmedEntry) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const budget = new ProjectMemoryBudget();
+      await budget.run(async () => {
+        vi.advanceTimersByTime(PROJECT_MEMORY_BUDGET_MS);
+      });
+      const turn = prepare(sessionEntry, budget);
+      await vi.advanceTimersByTimeAsync(1);
+      return await turn;
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+
+  let saveFinished = false;
+  const busySave = Promise.resolve(f.save("Another garden note")).finally(() => {
+    saveFinished = true;
+  });
+  try {
+    const busy = await prepareWithSpentBudget();
+    expect(saveFinished).toBe(false);
+    expect(busy.systemPrompt, "spent budget must return the pinned index during a save").toBe(
+      trimmed.systemPrompt,
+    );
+  } finally {
+    await busySave;
+  }
 
   const target = f.fence(await f.current(saved.items[0]!.id));
   const otherChat = {
@@ -155,6 +193,8 @@ it("keeps the Claude CLI system prompt byte-identical as its history window slid
   expect((await prepare(trimmedEntry)).systemPrompt).toBe(trimmed.systemPrompt);
 
   expect((await withdraw(target)).state).toBe("published");
+  expect((await prepareWithSpentBudget()).systemPrompt).not.toContain("## Knowledge Index");
+  expect((await prepareWithSpentBudget(entry)).systemPrompt).toBe(first.systemPrompt);
   const refreshed = await prepare(trimmedEntry);
   expect(refreshed.promptCacheEpoch).toBe(trimmed.promptCacheEpoch);
   expect(refreshed.systemPrompt).not.toContain(claim);

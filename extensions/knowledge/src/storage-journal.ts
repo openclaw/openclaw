@@ -284,6 +284,11 @@ export class StorageJournal extends StorageBase {
       );
       if (result.state === "published") {
         const records = plan.records ?? [plan.record];
+        for (const record of records) {
+          if (record.lifecycle === "withdrawn") {
+            this.onWithdrawal?.(record.id);
+          }
+        }
         if (plan.originals) {
           cachePublishedRecords(scanCache, records, verified, plan.descriptors ?? {});
         }

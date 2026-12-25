@@ -9,6 +9,7 @@ import {
 } from "openclaw/plugin-sdk/process-runtime";
 import type { VaultAccess } from "./access.js";
 import type { LiveState } from "./live-state.js";
+import { dropWithdrawnMemoryIndexPins } from "./memory-index-hook.js";
 import { pluginFilesLocation } from "./plugin-files.js";
 import type { StoreConfig } from "./real-vault.js";
 import { KnowledgeRestartError } from "./restart-error.js";
@@ -146,6 +147,10 @@ export class StorageClient {
       if (this.worker === worker) {
         this.changed?.();
       }
+      return;
+    }
+    if (message.type === "withdrawn") {
+      dropWithdrawnMemoryIndexPins(this.config.vaultId, message.id);
       return;
     }
     const call = this.calls.get(message.id);

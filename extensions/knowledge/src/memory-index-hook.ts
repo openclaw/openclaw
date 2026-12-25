@@ -37,8 +37,16 @@ export function memoryIndexCutoff(messages: readonly unknown[], now: number): nu
 class IndexNotPinnedError extends Error {}
 
 const MAX_PINNED_INDEXES = 512;
-type PinnedIndex = { text: string; ids: string[] };
+type PinnedIndex = { vaultId: string; text: string; ids: string[] };
 const pinnedIndexes = new Map<string, PinnedIndex>();
+
+export function dropWithdrawnMemoryIndexPins(vaultId: string, id: string): void {
+  for (const [key, index] of pinnedIndexes) {
+    if (index.vaultId === vaultId && index.ids.includes(id)) {
+      pinnedIndexes.delete(key);
+    }
+  }
+}
 
 function pinIndex(key: string, index: PinnedIndex): void {
   pinnedIndexes.set(key, index);
@@ -118,13 +126,14 @@ export async function readMemoryIndex(
     runtime.vaultId,
     epoch || asOf,
   ]);
-  const hasWithdrawal = (index: PinnedIndex) =>
+  const cacheOnly = ctx.hookInvocation?.cacheOnly;
+  const hasWithdrawal = (index: { ids: string[] }) =>
     index.ids.length > 0 &&
     stores.recallRead(runtime.vaultId, "memoryIndexHasWithdrawal", access, index.ids);
   for (;;) {
     const pinned = pinnedIndexes.get(key);
     if (pinned) {
-      const withdrawn = await hasWithdrawal(pinned);
+      const withdrawn = !cacheOnly && (await hasWithdrawal(pinned));
       access.assertCurrent();
       if (pinnedIndexes.get(key) !== pinned) {
         continue;
@@ -138,14 +147,14 @@ export async function readMemoryIndex(
       }
       pinnedIndexes.delete(key);
     }
-    if (ctx.hookInvocation?.cacheOnly) {
+    if (cacheOnly) {
       throw new IndexNotPinnedError("project memory budget exhausted; no pinned Knowledge index");
     }
     const result = await stores.recallRead(runtime.vaultId, "memoryIndex", access, { asOf });
     const withdrawn = await hasWithdrawal(result);
     access.assertCurrent();
     if (!withdrawn) {
-      pinIndex(key, result);
+      pinIndex(key, { ...result, vaultId: runtime.vaultId });
       return result.text;
     }
   }

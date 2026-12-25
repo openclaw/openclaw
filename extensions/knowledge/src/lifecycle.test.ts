@@ -575,17 +575,31 @@ it("changed payload replay and concurrent edits preserve conflicts and proposed 
 
 for (const stage of ["after-accept", "after-link:vault.json", "before-receipt"]) {
   it(`withdrawal resumes safely after ${stage}`, async () => {
-    const f = await foundation(),
+    const on = vi.fn();
+    const f = await foundation({ on }),
       original = await f.service.create_claim(f.claim(), f.owner),
       input = withdrawal(original);
+    const hook = on.mock.calls.findLast(([name]) => name === "before_prompt_build")?.[1];
+    const ctx = {
+      agentId: "main",
+      sessionId: randomUUID(),
+      sessionKey: "agent:main:withdrawal-recovery",
+      memoryAudience: { kind: "owner-private", agentId: "main" },
+    };
+    const event = { prompt: "Review plan", messages: [], promptCacheEpoch: "recovery" };
+    const pinned = await hook(event, ctx);
+    expect(pinned?.appendSystemContext).toContain((await read(f, original.id)).title);
+    const cacheOnly = { ...ctx, hookInvocation: { cacheOnly: true, assertActive() {} } };
     const publisher = new KnowledgeStorage(f.config, f.store, (where) => {
       if (where === stage) {
         throw new Error("crash");
       }
     });
     await expect(publisher.withdraw(input, f.access(), "agent")).rejects.toThrow(/crash/);
+    expect(await hook(event, cacheOnly)).toStrictEqual(pinned);
     const result = await createKnowledgeService(f.api).withdraw(input, f.owner);
     expect(result.state).toBe("published");
+    expect(await hook(event, cacheOnly)).toBeUndefined();
     expect(await f.service.withdraw(input, f.owner)).toStrictEqual(result);
     expect((await f.service.lookup({ query: original.id, lifecycle: "all" }, f.owner)).total).toBe(
       0,

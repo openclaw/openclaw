@@ -257,7 +257,9 @@ export function serve(
   init: { config: StoreConfig; signal: SharedArrayBuffer; watch?: boolean },
 ) {
   const store = new SqliteIdentityStore(init.config.statePath, { keepOpenMs: 60_000 }),
-    storage = new KnowledgeStorage(init.config, store),
+    storage = new KnowledgeStorage(init.config, store, undefined, undefined, (id) =>
+      port.postMessage({ type: "withdrawn", id } satisfies WorkerMessage),
+    ),
     live = new LiveState(init.config.root, () =>
       port.postMessage({ type: "changed" } satisfies WorkerMessage),
     ),

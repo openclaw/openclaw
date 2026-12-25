@@ -52,6 +52,7 @@ export class StorageBase {
     protected readonly store = new SqliteIdentityStore(config.statePath),
     protected readonly hook: PublicationHook = () => {},
     git?: GitHistory,
+    protected readonly onWithdrawal?: (id: string) => void,
   ) {
     this.git = git ?? new GitHistory(config.root);
     this.real = new RealVault(
