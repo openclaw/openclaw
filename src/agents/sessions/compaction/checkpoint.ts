@@ -392,21 +392,21 @@ function renderCheckpointSummary(params: {
   summaryContentBudget?: number;
 }): string {
   const { historyTools } = params;
+  const opening = params.index.find((message) => message.origin === "User");
+  const checkpoint = params.checkpoint.replace(REF_PATTERN, (citation, ref) => {
+    const message = params.messages.get(Number(ref));
+    return opening && message?.origin === "User" && message.text === opening.text
+      ? `[m:${opening.ref}]`
+      : citation;
+  });
   const room =
     params.summaryContentBudget === undefined
       ? QUOTES_MAX_TOKENS
-      : params.summaryContentBudget - estimateTokens(params.checkpoint);
+      : params.summaryContentBudget - estimateTokens(checkpoint);
   const allowance = { tokens: Math.max(0, Math.min(QUOTES_MAX_TOKENS, room)) };
   const recentQuoteLines = (message: CheckpointMessage) => (text: string) =>
     `[m:${message.ref} ${message.origin}] ${text.replaceAll("\n", `\n${CONTINUATION}`)}`;
-  const opening = params.index.find((message) => message.origin === "User");
-  const citedMessage = (match: RegExpMatchArray) => {
-    const message = params.messages.get(Number(match[1]));
-    return message?.origin === "User" && message.text === opening?.text ? opening : message;
-  };
-  const openingCited =
-    opening !== undefined &&
-    [...params.checkpoint.matchAll(REF_PATTERN)].some((match) => citedMessage(match) === opening);
+  const openingCited = opening !== undefined && checkpoint.includes(`[m:${opening.ref}]`);
   const openingQuote =
     opening &&
     renderQuote(
@@ -418,14 +418,15 @@ function renderCheckpointSummary(params: {
   let omitted = 0;
   const quoted = new Set<number>();
   const lines: string[] = [];
-  for (const line of params.checkpoint.trim().split("\n")) {
+  for (const line of checkpoint.trim().split("\n")) {
     lines.push(line);
     for (const match of line.matchAll(REF_PATTERN)) {
-      const message = citedMessage(match);
-      if (message && !quoted.has(message.ref)) {
-        quoted.add(message.ref);
+      const ref = Number(match[1]);
+      const message = params.messages.get(ref);
+      if (message && !quoted.has(ref)) {
+        quoted.add(ref);
         const quote =
-          message === opening
+          ref === opening?.ref
             ? openingQuote
             : renderQuote(message, historyTools, allowance, citedQuoteLines(message));
         if (quote === undefined) {
