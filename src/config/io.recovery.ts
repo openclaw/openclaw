@@ -20,18 +20,35 @@ import { validateConfigObjectWithPlugins } from "./validation.js";
 import { captureConfigWriteLockGuard, withConfigWriteLock } from "./write-lock.js";
 
 export function findJsonRootSuffix(raw: string): { raw: string; parsed: unknown } | null {
-  if (/^\s*(?:\{|\[)/.test(raw)) {
-    return null;
-  }
+  let hasPrefix = false;
   let offset = 0;
   while (offset < raw.length) {
     const nextNewline = raw.indexOf("\n", offset);
     const lineEnd = nextNewline === -1 ? raw.length : nextNewline + 1;
-    const line = raw.slice(offset, lineEnd);
-    if (/^\s*(?:\{|\[)/.test(line)) {
+    let line = raw.slice(offset, lineEnd).trimStart();
+    while (line.startsWith("/*")) {
+      const end = line.indexOf("*/", 2);
+      if (end === -1) {
+        return null;
+      }
+      line = line.slice(end + 2).trimStart();
+    }
+    if (line.startsWith("[") && !/^\[(?:(?!\/\/|\/\*)[^"'`{[\],])+\](?:\s|$)/.test(line)) {
+      const array = parseConfigJson5(line);
+      if (!array.ok || !Array.isArray(array.parsed)) {
+        return null;
+      }
+    }
+    if (line.startsWith("{")) {
+      if (!hasPrefix) {
+        return null;
+      }
       const candidate = raw.slice(offset);
       const parsed = parseConfigJson5(candidate);
       return parsed.ok ? { raw: candidate, parsed: parsed.parsed } : null;
+    }
+    if (line && !line.startsWith("//")) {
+      hasPrefix = true;
     }
     offset = lineEnd;
   }
