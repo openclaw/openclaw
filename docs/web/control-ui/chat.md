@@ -149,23 +149,23 @@ cache**, such as `warm for 2:30` or `expired`. `/usage` reports the same.
 
 ### Send a recording
 
-In local workspaces, drop WAV or MP3 files into **Chat** or **New session** with an **Audio input** model. Labs optional. Direct audio requires account and connection support. Remote workspaces, worker inference and required cloud worker profiles prevent it.
+In local workspaces, drop WAV/MP3 files into **Chat** or **New session**. Labs optional. Direct audio requires a compatible **Audio input** model, account and connection. Remote workspaces, worker inference and required cloud worker profiles block it.
 
-If shared Codex can’t verify your account, select a verifiable ChatGPT account or use a local Codex process. Switching models can send a clip queued on the Gateway to the new model and account without another send. Check both before choosing **Retry** for older browser clips without a saved destination.
+If shared Codex can’t verify your account, choose a verifiable ChatGPT account or run Codex locally. Switching models can redirect Gateway-queued clips to the new model and account without resending. Check both before choosing **Retry** for older browser clips without saved destinations.
 
 Start existing device folder chats without attachments. Later, attach only supported images. Reference recordings by path.
 
-Provider and upload limits apply. Above 16 MiB of recognized WAV and MP3 audio per message, Chat rejects messages containing microphone clips. Uploads alone use [ordinary file handling](/nodes/audio) above that limit, for other formats or without direct audio.
+Upload and provider limits apply. Above 16 MiB of recognized WAV/MP3 audio per message, Chat rejects messages containing microphone clips. Uploads alone use [ordinary file handling](/nodes/audio) above that limit, for other formats or without direct audio.
 
-Administrators control **Settings → Labs → Audio recordings** Gateway-wide (default off). Choose **Record audio** and allow microphone access. **Send** while recording, stop to preview or press **Escape** to discard.
+Admins control **Settings → Labs → Audio recordings** Gateway-wide (default off). Choose **Record audio**, allow microphone access, then **Send** while recording, stop to preview or **Escape** to discard.
 
-Models receive direct audio and optional text, not captions. Choose a captioner under **Settings → Talk → Voice notes**. **Automatic** can transcribe locally.
+Models receive audio and optional text, not captions. Select a captioner in **Settings → Talk → Voice notes**. **Automatic** can transcribe locally.
 
 Later requests may omit older clips. Unconfirmed clips remain playable but won’t accompany later requests.
 
 ### Voice dictation
 
-When recording is off or unsupported, dictation needs browser support, microphone permission and Gateway transcription. Choose **Set up dictation** if prompted. Select input beside the microphone (mobile: **+ → Microphone options**). Tap once to start, again for editable text. **Escape** cancels. Backgrounding may interrupt capture.
+With recording off or unsupported, dictation requires browser support, microphone permission and Gateway transcription. If prompted, choose **Set up dictation**. Select input beside the mic (mobile: **+ → Microphone options**). Tap to start, again for editable text. **Escape** cancels. Backgrounding may interrupt capture.
 
 For possible recovery, reopen an eligible existing non-Incognito chat within 30 minutes using the same browser and account. Gateway restarts erase it.
 
