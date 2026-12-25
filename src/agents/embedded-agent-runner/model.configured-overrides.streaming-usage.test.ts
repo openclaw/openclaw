@@ -112,12 +112,12 @@ function withCurrent<T>(run: () => T): T {
 
 describe.each(entryPoints)("configured streaming usage: %s", (_, resolve) => {
   it.each([
-    [true, undefined],
-    [true, false],
-    [false, true],
+    [true, "no compat", undefined],
+    [true, "a published false", false],
+    [false, "a declared true", true],
   ] as const)(
     "keeps a configured %s over a live row with %s for a provider that honors it",
-    (saved, rowValue) => {
+    (saved, _rowLabel, rowValue) => {
       const live = liveRow(
         litellm,
         rowValue === undefined ? undefined : { supportsUsageInStreaming: rowValue },
@@ -135,7 +135,7 @@ describe.each(entryPoints)("configured streaming usage: %s", (_, resolve) => {
     expect(withCurrent(() => resolve(configured(), live))).toBe(true);
   });
 
-  it("leaves the row value in place for a row added with models add", () => {
+  it("leaves the row value in place for a row marked models-add", () => {
     const live = liveRow(litellm, { supportsUsageInStreaming: true });
     const added = configured({ supportsUsageInStreaming: false }, { metadataSource: "models-add" });
 
