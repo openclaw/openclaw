@@ -531,6 +531,8 @@ Examples:
 
 ### Restricting arguments with argPattern
 
+On POSIX, backslashes in a working directory are literal. Older generated approvals may still match the slash spelling instead. Pause affected jobs, remove the old entry for the enforcing host and agent, and request a fresh approval in the original directory before resuming.
+
 Add `argPattern` when an allowlist entry should match a binary and a
 specific argument shape. OpenClaw uses ECMAScript (JavaScript) regular
 expression semantics on every host and evaluates the expression against
