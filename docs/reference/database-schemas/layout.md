@@ -40,82 +40,54 @@ If OpenClaw reports that this file is damaged, follow these steps. Use the same 
 
 ##### Gateway in its own container
 
-Here, stopping the Gateway also stops its container, and `--container` works only with a running one. Use one-off containers with the same mounts instead.
+Here, stopping the Gateway also stops its container, and `--container` works only with a running one. Use one-off containers instead. The commands below work with and without Docker Compose. They take the image, mounts, environment, user, and network from the Gateway container itself, so a rebuilt image tag or changed Compose settings do not affect them.
 
-With Docker Compose, run the commands in the folder of your deployment, with the same settings as when you started the Gateway: options such as `-p`, `-f`, or `--env-file`, the `.env` file, and shell variables such as `OPENCLAW_CONFIG_DIR` or `COMPOSE_PROJECT_NAME`. Add the options to every `docker compose` command below. With other settings, Compose can use another folder or volume and change healthy data.
+Do not run `docker compose up` or remove the Gateway container until the repair is done. If it was already removed, first create it again with its original image, mounts, and settings.
 
-This check compares your current settings with the existing Gateway container, including which folder or volume is mounted at each path. It uses Node.js from the Gateway image in a temporary container without network or your data mounts. It does not change the Gateway or its data, and prints no secrets:
+Find the name of the damaged Gateway's container with `docker ps --all`. Put it in place of `my-gateway`, then paste this in Bash or Zsh:
 
 ```bash
-check_gateway() {
-  if id=$(docker compose ps --all --quiet openclaw-gateway) && [ -n "$id" ] &&
-    [ "$(docker compose config --hash openclaw-gateway)" = "$(docker inspect --format \
-      'openclaw-gateway {{index .Config.Labels "com.docker.compose.config-hash"}}' "$id")" ] &&
-    { docker inspect --format '{{json .Mounts}}' "$id" && docker compose config --format json; } |
-      docker run --rm -i --network none --entrypoint node \
-        "$(docker inspect --format '{{.Image}}' "$id")" -e '
-          process.on("uncaughtException", () => process.exit(1));
-          const input = require("fs").readFileSync(0, "utf8");
-          const end = input.indexOf("\n");
-          const mounts = JSON.parse(input.slice(0, end));
-          const { services, volumes } = JSON.parse(input.slice(end));
-          const actual = mounts
-            .filter((m) => m.Type === "volume")
-            .map((m) => [m.Destination, m.Name]);
-          const expected = (services["openclaw-gateway"].volumes ?? [])
-            .filter((v) => v.type === "volume")
-            .map((v) => [require("path").resolve(v.target), volumes?.[v.source]?.name]);
-          const same = JSON.stringify(actual.sort()) === JSON.stringify(expected.sort());
-          process.exit(mounts.length > 0 && same ? 0 : 1);'
-  then
-    docker inspect --format 'OK: {{.Name}}' "$id"
-  else
-    echo "STOP: no Gateway container with these settings" >&2
-    return 1
-  fi
+gateway=my-gateway
+repair() {
+  docker run --rm -i --volumes-from "${gateway:?}" \
+    --env-file <(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$gateway") \
+    --user "$(docker inspect --format '{{.Config.User}}' "$gateway")" \
+    --network "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$gateway")" \
+    --add-host host.docker.internal:host-gateway \
+    --entrypoint "$1" "$(docker inspect --format '{{.Image}}' "$gateway")" "${@:2}"
 }
-check_gateway
 ```
 
-Continue only if it prints `OK` and the name of the damaged Gateway's container. If it prints `STOP`, restore the original settings and run it again. It always prints `STOP` if the Gateway uses a volume without a name in the Compose files, because a one-off container would get a different volume. Do not use the commands below in that case. If the container was removed, first find the folder or volume that holds its data. Then create the container with those settings, using `docker compose create openclaw-gateway`, and run the check again.
-
-Each step repeats the check and does nothing if it fails. If you open a new shell, set the same variables and paste the check again.
-
-The commands take the state directory from `OPENCLAW_STATE_DIR` in the container. If that variable is not set, or Doctor printed a path in another folder, put the folder from Doctor's message in place of `${OPENCLAW_STATE_DIR:?}/control`. Go to the next step only after a command succeeds.
+If you open a new shell, paste it again. The commands take the state directory from `OPENCLAW_STATE_DIR` in the container. If that variable is not set, or Doctor printed a path in another folder, put the folder from Doctor's message in place of `${OPENCLAW_STATE_DIR:?}/control`. Go to the next step only after a command succeeds.
 
 1. Stop the Gateway and move the damaged files to a new `damaged-<time>` folder next to them:
 
    ```bash
-   check_gateway && docker compose stop openclaw-gateway &&
-     docker compose run --rm --no-deps --entrypoint sh openclaw-gateway -c '
-       cd "${OPENCLAW_STATE_DIR:?}/control" &&
-       old="damaged-$(date +%s)" && mkdir "$old" &&
-       for file in services.sqlite services.sqlite-wal services.sqlite-shm services.sqlite-journal; do
-         if [ -e "$file" ]; then mv "$file" "$old"/ || exit 1; fi
-       done'
+   docker stop "${gateway:?}" && repair sh -c '
+     cd "${OPENCLAW_STATE_DIR:?}/control" &&
+     old="damaged-$(date +%s)" && mkdir "$old" &&
+     for file in services.sqlite services.sqlite-wal services.sqlite-shm services.sqlite-journal; do
+       if [ -e "$file" ]; then mv "$file" "$old"/ || exit 1; fi
+     done'
    ```
 
 2. Copy in a [verified backup](/cli/backup#restore-a-full-archive) of the file. Replace `/path/to/backup` with its folder on the host. The command does not overwrite an existing file:
 
    ```bash
-   check_gateway && docker compose run -T --rm --no-deps --entrypoint sh openclaw-gateway -c '
+   repair sh -c '
      umask 077 && set -C &&
      cat > "${OPENCLAW_STATE_DIR:?}/control/services.sqlite"' < /path/to/backup/services.sqlite
    ```
 
    If you have no backup, skip this step only if no Gateway or node service is installed with this state directory.
 
-3. Run Doctor. The Gateway starts only if Doctor succeeds:
+3. Run Doctor. The same Gateway container starts again only if Doctor succeeds:
 
    ```bash
-   check_gateway && docker compose run --rm --no-deps --entrypoint node openclaw-gateway \
-     dist/index.js doctor --fix &&
-     docker compose up -d openclaw-gateway
+   repair node dist/index.js doctor --fix && docker start "$gateway"
    ```
 
 If Doctor says that the restored file is damaged too, repeat these steps with another backup.
-
-Without Compose, leave out `check_gateway` and run the same commands in one-off containers with the image, user, mounts, and environment of your Gateway container. Add `-i` for the copy in step 2. See the [Docker](/install/docker#upgrading-container-images) and [Podman](/install/podman#upgrading-images) examples.
 
 ### Retired Tasks and TaskFlow rows
 
