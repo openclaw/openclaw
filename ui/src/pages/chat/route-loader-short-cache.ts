@@ -30,17 +30,18 @@ export async function findSnapshotSessionReference(
   context: ApplicationContext,
   target: Extract<SessionPathTarget, { kind: "short" }>,
 ): Promise<{ key: string; agentId: string } | undefined> {
-  const reference =
-    target.shortId.length === 32
-      ? target.shortId
-      : (parseAgentSessionKey(target.literalSessionKey)?.rest ?? target.shortId);
-  const uuid = reference.toLowerCase().replaceAll("-", "");
+  const literalId =
+    parseAgentSessionKey(target.literalSessionKey)?.rest.toLowerCase().replaceAll("-", "") ?? "";
+  const reference = /^[0-9a-f]{32}$/u.test(literalId) ? literalId : target.shortId;
   const entry = peekPrewarmedChatSnapshot();
-  if (!/^[0-9a-f]{32}$/u.test(uuid) || !entry) {
+  if (!entry) {
     return undefined;
   }
   const key = entry.cacheKey.slice(entry.cacheKey.indexOf("\u0000") + 1);
-  if (sessionKeyUuid(key) !== uuid || parseAgentSessionKey(key)?.agentId !== target.agentId) {
+  if (
+    !sessionKeyUuid(key)?.startsWith(reference) ||
+    parseAgentSessionKey(key)?.agentId !== target.agentId
+  ) {
     return undefined;
   }
   const scopeKey = () =>

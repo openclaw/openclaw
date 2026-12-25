@@ -68,8 +68,13 @@ it("keeps cached roster admission ahead of a prewarmed full-UUID snapshot", asyn
   expect(request).not.toHaveBeenCalled();
 });
 
-it.each([sessionRouteUuid, sessionRouteUuid.replaceAll("-", "")])(
-  "admits an off-roster full UUID %s from the scoped snapshot and leaves it for the pane",
+it.each([
+  sessionRouteUuid,
+  sessionRouteUuid.replaceAll("-", ""),
+  "12345678",
+  "remembered-transcript-12345678",
+])(
+  "admits an off-roster address %s from the scoped snapshot and leaves it for the pane",
   async (id) => {
     const { context, request } = await setup();
     const resolving = createDeferred<"waiting for resolve">();
@@ -107,6 +112,12 @@ it.each([
     sessionRouteUuid,
   ],
   [
+    "other account with a short ID",
+    sessionRouteKey,
+    'scope:["ws://snapshot.example","account-b"]\u0000',
+    "12345678",
+  ],
+  [
     "other host",
     sessionRouteKey,
     'scope:["ws://other.example","account-a"]\u0000',
@@ -114,7 +125,7 @@ it.each([
   ],
   ["other agent", sessionRouteKey.replace("roboclaw", "other"), prefix, sessionRouteUuid],
   ["different UUID", sessionRouteKey.replace("12345678", "87654321"), prefix, sessionRouteUuid],
-  ["short prefix", sessionRouteKey, prefix, "12345678"],
+  ["different short ID", sessionRouteKey, prefix, "87654321"],
   ["slug only", sessionRouteKey, prefix, "remembered-transcript"],
 ])("waits for authority with %s", async (_name, key, storedPrefix, id) => {
   const { context, request } = await setup(key, storedPrefix);

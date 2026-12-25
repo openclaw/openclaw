@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
+import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import { pathForSession } from "../app-session-path-builder.ts";
 import { recordControlUiE2eFailureFacts } from "../test-helpers/control-ui-e2e-diagnostics.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
@@ -357,6 +358,32 @@ suite.define(() => {
         });
         await expect.poll(() => composer.inputValue()).toBe("");
         expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+      },
+    );
+  });
+
+  it("shows the saved chat for a short address before sign-in and removes it when sign-in is refused", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, serviceWorkers: "block" },
+      async ({ page }) => {
+        const gateway = await openCachedRoute(page);
+        await page.addInitScript(() => {
+          const mock: unknown = Reflect.get(window, "openclawControlUiE2eGateway");
+          Reflect.get(Object(mock), "deferNext")("connect");
+        });
+        await page.goto(
+          new URL(`/chat/main/snapshot-conversation-${id.slice(0, 8)}`, suite.server.baseUrl).href,
+        );
+        const saved = page.getByText(transcript, { exact: true });
+        await saved.waitFor();
+        await gateway.waitForRequest("connect");
+        await gateway.rejectDeferred("connect", {
+          code: "UNAUTHORIZED",
+          message: "unauthorized",
+          details: { code: ConnectErrorDetailCodes.AUTH_TOKEN_MISMATCH },
+        });
+        await page.locator("openclaw-login-gate").waitFor();
+        expect(await saved.count()).toBe(0);
       },
     );
   });
