@@ -147,7 +147,7 @@ describe("plugin setup registry artifact lifecycle", () => {
     cleanupTrackedTempDirs(tempDirs);
   });
 
-  it.each(["missing", "invalid", "dependency", "metadata", "syntax"] as const)(
+  it.each(["missing", "bundled-missing", "invalid", "dependency", "metadata", "syntax"] as const)(
     "keeps a healthy setup sibling after a %s source fails preparation without retrying",
     async (failure) => {
       const broken = writeSetupLifecycleFixture("broken", "module.exports = {};");
@@ -155,7 +155,10 @@ describe("plugin setup registry artifact lifecycle", () => {
         "healthy",
         'module.exports={register(api){api.registerProvider({id:"healthy",label:"Healthy",auth:[]});}};',
       );
-      if (failure === "missing") {
+      if (failure === "bundled-missing") {
+        broken.origin = "bundled";
+      }
+      if (failure === "missing" || failure === "bundled-missing") {
         fs.rmSync(broken.rootDir, { recursive: true });
       } else if (failure === "invalid") {
         fs.symlinkSync("loop", path.join(broken.rootDir, "loop"));
