@@ -1,5 +1,4 @@
 import fs from "node:fs/promises";
-import { MAX_VIDEO_BYTES } from "@openclaw/media-core/constants";
 import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -314,6 +313,8 @@ async function activeModelSupportsNativeVision(
   return modelSupportsVision(entry);
 }
 
+const NATIVE_VIDEO_ONLY_BYTES = 12 * 1024 * 1024;
+
 async function replyModelsReceiveVideo(params: RunCapabilityParams): Promise<boolean> {
   if (!params.replyModels?.length) {
     return false;
@@ -353,7 +354,7 @@ async function replyModelsReceiveVideo(params: RunCapabilityParams): Promise<boo
     }
     total += stat.size;
   }
-  return total <= MAX_VIDEO_BYTES;
+  return total <= NATIVE_VIDEO_ONLY_BYTES;
 }
 
 async function* resolveAutoMediaProviderEntries(

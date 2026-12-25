@@ -16,7 +16,7 @@ export function serializeGoogleRequest(
   originalContents?: GoogleGenerateContentRequest["contents"],
 ): string {
   let body = JSON.stringify(request);
-  for (const slot of videoSlots.toReversed()) {
+  for (const slot of videoSlots) {
     if (Buffer.byteLength(body, "utf8") < GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
       break;
     }

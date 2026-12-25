@@ -1,6 +1,7 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import * as hooks from "../../plugins/hook-runner-global.js";
 import { resolvePreprocessingReplyModels } from "./get-reply-turn-model.js";
 
 const gemini = { provider: "google", model: "gemini-3.5-flash" };
@@ -58,4 +59,15 @@ it("keeps configured fallbacks for a model the user selected in chat", () => {
     modelOverrideSource: "user" as const,
   };
   expect(resolve({ cfg, entry })).toContainEqual({ provider: "openai", model: "gpt-4.1" });
+});
+
+it("does not guess when a hook can still change the reply model", () => {
+  const spy = vi
+    .spyOn(hooks, "hasGlobalHooks")
+    .mockImplementation((name) => name === "before_model_resolve");
+  try {
+    expect(resolve({})).toBeUndefined();
+  } finally {
+    spy.mockRestore();
+  }
 });

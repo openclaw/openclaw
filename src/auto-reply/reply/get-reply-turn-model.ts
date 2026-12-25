@@ -14,6 +14,7 @@ import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
 
 export function resolveActiveMediaModel(
@@ -39,6 +40,7 @@ export function resolvePreprocessingReplyModels(params: {
 }): ModelRef[] | undefined {
   const { cfg, agentId, sessionKey, sessionEntry, ctx, aliasIndex, defaultProvider } = params;
   if (
+    hasGlobalHooks("before_model_resolve") ||
     cfg.channels?.modelByChannel ||
     ctx.ModelParentSessionKey ||
     ctx.ParentSessionKey ||

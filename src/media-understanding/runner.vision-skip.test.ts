@@ -294,6 +294,7 @@ describe("automatic media selection", () => {
       calls: 1,
     },
     { name: "keeps it when the video is too large to attach", size: 17, calls: 1 },
+    { name: "keeps it when encoding could exceed the request limit", size: 13, calls: 1 },
     { name: "keeps it when a fallback model cannot receive video", fallback: "gpt-4.1", calls: 1 },
     { name: "keeps it when the reply model is not settled", unsettled: true, calls: 1 },
     { name: "keeps it when a video prompt is configured", prompt: "Count the cars.", calls: 1 },
