@@ -343,6 +343,7 @@ async function processPluginArchive<
   params: {
     archivePath: string;
     verification?: ExtractedArchiveVerification<TFailure>;
+    verifyNativePackage?: ((manifest: PackageManifest | undefined) => TFailure | null) | null;
   } & InternalPackageInstallCommonParams,
 ): Promise<InstallPluginResult | NoInfer<TFailure>> {
   const runtime = await loadPluginInstallRuntime();
@@ -370,8 +371,9 @@ async function processPluginArchive<
     logger,
     verification: params.verification,
     rootMarkers: PLUGIN_ARCHIVE_ROOT_MARKERS,
-    onExtracted: async (sourceDir) =>
-      await installPluginFromSourceDir(
+    onExtracted: async (sourceDir): Promise<InstallPluginResult | TFailure> =>
+      params.verifyNativePackage?.(await detectNativePackageInstallSource(sourceDir)) ??
+      (await installPluginFromSourceDir(
         copyPluginInstallTransactionRequest(params, {
           sourceDir,
           sourceArchivePath: archivePath,
@@ -397,7 +399,7 @@ async function processPluginArchive<
             effectiveMode = resolvedMode;
           },
         }),
-      ),
+      )),
   });
   if (result.ok) {
     emitSuccessfulPluginInstallSecurityEvent(result, {
@@ -464,6 +466,7 @@ export async function installPluginFromArchive<
   params: {
     archivePath: string;
     verification?: ExtractedArchiveVerification<TFailure>;
+    verifyNativePackage?: ((manifest: PackageManifest | undefined) => TFailure | null) | null;
   } & PackageInstallCommonParams &
     Pick<InternalPackageInstallCommonParams, "repairDependencies">,
 ): Promise<InstallPluginResult | NoInfer<TFailure>> {

@@ -273,8 +273,26 @@ it.each<{
   installed: Record<string, string>;
   recorded?: string;
   release?: Record<string, string>;
+  refused?: string;
   status?: "updated" | "unchanged";
 }>([
+  {
+    name: "refuses a ClawPack whose package.json names an older version",
+    installed: nativeEntries("2026.12.12"),
+    recorded: "2026.12.12",
+    release: nativeEntries("2026.12.11"),
+    refused: "2026.12.11",
+  },
+  {
+    name: "refuses a ClawPack that contains a bundle",
+    installed: nativeEntries("2026.12.12"),
+    recorded: "2026.12.12",
+    release: {
+      ...bundleEntries("2026.12.11"),
+      "package.json": JSON.stringify({ name: "demo", version: "2026.12.13" }),
+    },
+    refused: "no native plugin",
+  },
   {
     name: "keeps a newer beta for a bare spec",
     installed: nativeEntries("2026.12.14-beta.1"),
@@ -368,13 +386,27 @@ it.each<{
       artifactKind: isBundle ? "legacy-zip" : "npm-pack",
       integrity,
     });
-    const result = await updateNpmInstalledPlugins({
-      config,
-      updateChannel: "beta",
-      onCapabilityConsent: acceptCapabilities,
-    });
     const versionFile = isBundle ? bundleManifest : "package.json";
+    const warn = vi.fn();
+    const update = (dryRun: boolean) =>
+      updateNpmInstalledPlugins({
+        config,
+        dryRun,
+        updateChannel: "beta",
+        onCapabilityConsent: acceptCapabilities,
+        logger: { warn },
+      });
+    const preview = await update(true);
+    expect(preview.outcomes).toMatchObject([{ status }]);
+    expect(await fs.readFile(path.join(installPath, versionFile), "utf8")).toBe(
+      installed[versionFile],
+    );
+    const result = await update(false);
     const updated = status === "updated";
+    if (scenario.refused) {
+      const refusal = `Keeping the installed plugin: ClawHub release demo@2026.12.13 does not contain native plugin version 2026.12.13 (found ${scenario.refused}).`;
+      expect(warn.mock.calls.filter(([message]) => message === refusal)).toHaveLength(2);
+    }
     expect(await fs.readFile(path.join(installPath, versionFile), "utf8")).toBe(
       updated ? nativeEntries("2026.12.13")["package.json"] : installed[versionFile],
     );

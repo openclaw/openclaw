@@ -2,7 +2,6 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { minVersion, validRange } from "semver";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { normalizeOpenClawVersionBase } from "../config/version.js";
@@ -81,7 +80,7 @@ import {
   type InstallPluginResult,
 } from "./install.js";
 import { checkMinHostVersion, parseMinHostVersionRequirement } from "./min-host-version.js";
-import { satisfiesPluginApiRange } from "./package-compat.js";
+import { isValidPluginApiRange, satisfiesPluginApiRange } from "./package-compat.js";
 
 export { CLAWHUB_INSTALL_ERROR_CODE };
 
@@ -528,8 +527,6 @@ async function resolveCompatibleCodePluginUpdate(
   const { latest, runtimeVersion, installedCodePluginVersion: installedVersion } = params;
   const pkg = params.detail.package;
   const { pluginApiRange, minGatewayVersion } = latest.compatibility ?? {};
-  const minPluginApi =
-    pluginApiRange && validRange(pluginApiRange) ? minVersion(pluginApiRange)?.version : undefined;
   if (
     pkg?.family !== "code-plugin" ||
     !installedVersion ||
@@ -537,7 +534,7 @@ async function resolveCompatibleCodePluginUpdate(
     (params.requestedVersion && params.requestedVersion.toLowerCase() !== "latest") ||
     params.expectedIntegrity ||
     !normalizeOpenClawVersionBase(runtimeVersion) ||
-    (pluginApiRange && !(minPluginApi && satisfiesPluginApiRange(minPluginApi, pluginApiRange))) ||
+    (pluginApiRange && !isValidPluginApiRange(pluginApiRange)) ||
     (minGatewayVersion &&
       !parseMinHostVersionRequirement(minGatewayVersion, { allowLegacyBareSemver: true }))
   ) {
@@ -752,6 +749,7 @@ export async function installPluginFromClawHub(
       ok: true as const,
       detail,
       versionState,
+      rejectedLatest: compatibilityFailure,
       expectedPluginId: resolvedExpectedPluginId,
       clawhubFamily,
     };
@@ -759,7 +757,13 @@ export async function installPluginFromClawHub(
   if (!resolved.ok) {
     return resolved;
   }
-  const { detail, versionState, expectedPluginId, clawhubFamily } = resolved;
+  const { detail, versionState, rejectedLatest, expectedPluginId, clawhubFamily } = resolved;
+  const refuseFallback =
+    rejectedLatest &&
+    ((reason: string) => {
+      params.logger?.warn?.(sanitizeTerminalText(`Keeping the installed plugin: ${reason}`));
+      return rejectedLatest;
+    });
   const expectedClawPackSha256 = normalizeClawHubClawPackInstallFields(
     versionState.clawpack,
   ).clawpackSha256;
@@ -830,6 +834,9 @@ export async function installPluginFromClawHub(
       );
     }
     const downloadErrorMessage = formatErrorMessage(error);
+    if (refuseFallback) {
+      return refuseFallback(`could not download ${releaseLabel}: ${downloadErrorMessage}`);
+    }
     return buildClawHubInstallFailure(
       expectedClawPackSha256 && error instanceof ClawHubRequestError
         ? `ClawHub artifact download for "${canonicalPackageName}@${versionState.version}" is not available yet (${downloadErrorMessage}). Use "npm:${canonicalPackageName}@${versionState.version}" for launch installs while ClawHub artifact routing is being rolled out.`
@@ -952,6 +959,14 @@ export async function installPluginFromClawHub(
           archivePath: archive.archivePath,
           repairDependencies: retention.repairDependencies,
           verification,
+          verifyNativePackage:
+            refuseFallback &&
+            ((manifest) =>
+              manifest?.version === versionState.version
+                ? null
+                : refuseFallback(
+                    `ClawHub release ${releaseLabel} does not contain native plugin version ${versionState.version} (found ${manifest ? String(manifest.version) : "no native plugin"}).`,
+                  )),
           onInstallPolicyWarning: params.onInstallPolicyWarning,
           trustedSourceLinkedOfficialInstall: officialClawHubPackage,
           config: params.config,

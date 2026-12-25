@@ -690,6 +690,7 @@ it.each<{
   latest?: { pluginApiRange: string; minGatewayVersion?: string };
   unreadable?: string;
   withoutClawPack?: string;
+  downloadError?: string;
   installs?: string;
   scans?: number;
 }>([
@@ -699,7 +700,15 @@ it.each<{
     withoutClawPack: "2026.12.13",
     installs: "2026.12.12",
   },
+  {
+    name: "reads partial versions in the latest range like the compatibility check",
+    host: "2026.11.30",
+    options: { installedCodePluginVersion: "2026.11.28" },
+    latest: { pluginApiRange: ">2026.12 <=2026.12.31" },
+    installs: "2026.11.30",
+  },
   { name: "stops when a candidate cannot be read", unreadable: "2026.12.14" },
+  { name: "stops when the candidate cannot be downloaded", downloadError: "Not Found" },
   {
     name: "needs a valid gateway version on latest",
     latest: { ...incompatibleApi, minGatewayVersion: "not-semver" },
@@ -736,7 +745,7 @@ it.each<{
   mocks.hostVersion.mockReturnValue(host);
   mocks.listVersions.mockImplementation(async ({ cursor }: { cursor?: string }) => ({
     items: (cursor
-      ? ["2026.12.13", "2026.12.12"]
+      ? ["2026.12.13", "2026.12.12", "2026.11.30"]
       : ["2026.12.15", "2026.12.18-beta.1", "2026.12.14"]
     ).map((version) => ({ version })),
     nextCursor: cursor ? null : "page-2",
@@ -756,7 +765,17 @@ it.each<{
           : { pluginApiRange: `>=${version}`, minGatewayVersion: "2026.6.8" },
     });
   });
-  mockDownload(npmDownload);
+  if (scenario.downloadError) {
+    mocks.download.mockRejectedValueOnce(
+      requestError(
+        404,
+        scenario.downloadError,
+        "/api/v1/packages/demo/versions/2026.12.13/artifact/download",
+      ),
+    );
+  } else {
+    mockDownload(npmDownload);
+  }
   const logger = createLoggerSpies();
   const result = await installDemo({
     mode: "update",
@@ -781,7 +800,8 @@ it.each<{
         `Could not inspect demo@${scenario.unreadable} while looking for a compatible plugin version: 503 Service Unavailable`,
       );
     }
-    expectUnused(mocks.download);
+    expect(mocks.download).toHaveBeenCalledTimes(scenario.downloadError ? 1 : 0);
+    expectUnused(mocks.installArchive);
   }
   expect(mocks.listVersions).toHaveBeenCalledTimes(scenario.scans ?? 2);
 });
