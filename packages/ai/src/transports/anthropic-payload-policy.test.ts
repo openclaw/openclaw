@@ -153,11 +153,7 @@ it.each([
       },
     ],
   };
-  const policy = resolveAnthropicPayloadPolicy({
-    ...model,
-    cacheRetention: "none",
-    cacheTtlPruning: { tools },
-  });
+  const policy = resolveAnthropicPayloadPolicy({ ...model, cacheTtlPruning: { tools } });
   applyAnthropicPayloadPolicyToParams(payload, policy, new Set());
   expect(payload.context_management).toEqual({
     edits: [expect.objectContaining({ type: "clear_tool_uses_20250919", exclude_tools: excluded })],

@@ -62,11 +62,6 @@ it("prewarms the cache with the unchanged request, no output and no checkpoint o
       role: "assistant",
       content: [],
       stop_reason: "max_tokens",
-      context_management: {
-        applied_edits: [
-          { type: "clear_tool_uses_20250919", cleared_tool_uses: 4, cleared_input_tokens: 14000 },
-        ],
-      },
       usage: { input_tokens: 3, output_tokens: 0, cache_read_input_tokens: 900 },
     }),
   );
@@ -86,10 +81,6 @@ it("prewarms the cache with the unchanged request, no output and no checkpoint o
   expect(result.content).toEqual([]);
   expect(result.usage.cacheRead).toBe(900);
   expect(result.usage.output).toBe(0);
-  expect(result.usage.toolResultClearing).toEqual({
-    clearedToolUses: 4,
-    clearedInputTokens: 14000,
-  });
 });
 
 it("refuses a prewarm that budget thinking would turn into a different request", async () => {

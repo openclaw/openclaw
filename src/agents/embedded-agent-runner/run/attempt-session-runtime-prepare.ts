@@ -581,7 +581,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     getPromptCache: () => state.promptCache,
     onCurrentTurnImageFailure: recordCurrentTurnImageFailure,
     getPromptCacheRetention: () => transport.effectivePromptCacheRetention,
-    getServerManagedPruning: () => transport.serverManagedPruning,
+    getSkipsClientPruning: () => transport.skipsClientPruning,
     getSupportsNativeAudio: () => transport.supportsNativeAudio,
     toolResultPromptProjectionState,
     getSystemPrompt: () => state.systemPromptText,

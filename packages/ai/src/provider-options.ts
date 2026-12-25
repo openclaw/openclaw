@@ -153,15 +153,7 @@ export type AnthropicEffort = "low" | "medium" | "high" | "xhigh" | "max";
 export type AnthropicThinkingDisplay = "summarized" | "omitted";
 
 export type AnthropicContextManagementOptions = {
-  cacheTtlPruning?: {
-    tools?: { allow?: string[]; deny?: string[] };
-    anthropicToolClearing?: {
-      enabled?: boolean;
-      triggerInputTokens?: number;
-      keepToolUses?: number;
-      clearAtLeastInputTokens?: number;
-    };
-  };
+  cacheTtlPruning?: { tools?: { allow?: string[]; deny?: string[] } };
 };
 
 export interface AnthropicOptions extends StreamOptions, AnthropicContextManagementOptions {

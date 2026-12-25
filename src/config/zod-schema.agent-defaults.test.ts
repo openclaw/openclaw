@@ -18,29 +18,6 @@ function expectSchemaFailurePath(result: SchemaParseResult, prefix: string): voi
 const validateAgents = (agents: OpenClawConfig["agents"]) => validateConfigObject({ agents });
 
 describe("agent defaults schema", () => {
-  it("validates Anthropic clearing overrides without enabling them implicitly", () => {
-    const anthropicToolClearing = {
-      triggerInputTokens: 150_000,
-      keepToolUses: 0,
-      clearAtLeastInputTokens: 40_000,
-    };
-    const contextPruning = { mode: "cache-ttl", anthropicToolClearing };
-    expect(AgentDefaultsSchema.parse({ contextPruning })?.contextPruning).toEqual(contextPruning);
-    for (const [key, value] of Object.entries({
-      enabled: "true",
-      triggerInputTokens: 0,
-      keepToolUses: -1,
-      clearAtLeastInputTokens: 1.5,
-    })) {
-      expectSchemaFailurePath(
-        AgentDefaultsSchema.safeParse({
-          contextPruning: { anthropicToolClearing: { [key]: value } },
-        }),
-        `contextPruning.anthropicToolClearing.${key}`,
-      );
-    }
-  });
-
   it("accepts up to 100 ordinary children per parent", () => {
     const subagents = { maxChildrenPerAgent: 100 };
     expect(AgentDefaultsSchema.parse({ subagents })?.subagents).toEqual(subagents);

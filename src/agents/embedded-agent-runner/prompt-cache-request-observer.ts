@@ -43,13 +43,6 @@ export type PromptCacheRequestObservation = {
   providerPrefix?: string;
   systemPromptSeries?: SystemPromptSeriesStatus;
   dropCause?: string;
-  toolResultClearing?: {
-    clearedToolUses: number;
-    clearedInputTokens: number;
-    estimatedResavedTokens?: number;
-    cacheWriteCostUsd?: number;
-    estimatedResavedCostUsd?: number;
-  };
   promptTokens?: number;
   responseId?: string;
   changes: PromptCacheChange[] | null;
@@ -58,48 +51,6 @@ export type PromptCacheRequestObservation = {
     current?: NonNullable<ProviderPromptState["lastAttempt"]>["wire"];
   };
 };
-
-function describeNewClearing(request: PromptCacheObservationStart, usage?: NormalizedUsage) {
-  const current = usage?.toolResultClearing;
-  if (!current || !current.clearedToolUses) {
-    return undefined;
-  }
-  const before = request.previousClearing;
-  const reset =
-    before &&
-    (current.clearedToolUses < before.clearedToolUses ||
-      current.clearedInputTokens < before.clearedInputTokens);
-  const clearedToolUses = current.clearedToolUses - (reset ? 0 : (before?.clearedToolUses ?? 0));
-  if (!clearedToolUses) {
-    return undefined;
-  }
-  const clearedInputTokens =
-    current.clearedInputTokens - (reset ? 0 : (before?.clearedInputTokens ?? 0));
-  const { cacheRead, cacheWrite, cost } = usage;
-  const estimatedResavedTokens =
-    !reset &&
-    request.reusableBeforeEdit != null &&
-    usage.cacheTelemetry?.state !== "unavailable" &&
-    cacheRead !== undefined &&
-    cacheWrite !== undefined
-      ? Math.min(
-          cacheWrite,
-          Math.max(0, request.reusableBeforeEdit - cacheRead - clearedInputTokens),
-        )
-      : undefined;
-  return {
-    clearedToolUses,
-    clearedInputTokens,
-    estimatedResavedTokens,
-    cacheWriteCostUsd: cacheWrite === 0 ? 0 : cost?.cacheWrite,
-    estimatedResavedCostUsd:
-      estimatedResavedTokens === 0
-        ? 0
-        : estimatedResavedTokens !== undefined && cacheWrite && cost?.cacheWrite !== undefined
-          ? (cost.cacheWrite * estimatedResavedTokens) / cacheWrite
-          : undefined,
-  };
-}
 
 export function shouldWarnPromptCacheDrop(observation: PromptCacheRequestObservation): boolean {
   return (
@@ -171,25 +122,22 @@ export function createPromptCacheRequestObserver(
         return;
       }
       const cacheBreak = completePromptCacheObservation({ ...params, usage, providerPrompt });
-      const toolResultClearing = describeNewClearing(request, usage);
       const providerPrefix = cacheBreak?.providerPrefix;
       const dropCause = !cacheBreak
         ? undefined
         : cacheBreak.changes?.some(({ code }) => code === "compaction")
           ? "compaction"
-          : toolResultClearing
-            ? "server-tool-result-clearing"
-            : cacheBreak.changes?.length
-              ? "tracked-input-change"
-              : !providerPrefix || providerPrefix === "unavailable"
-                ? "unattributed:provider-prompt-unavailable"
-                : providerPrefix === "prefix-match"
-                  ? "provider-cache-reuse-lost:unchanged-prefix"
-                  : providerPrefix.startsWith("continuation:")
-                    ? "unattributed:continuation-wire-input"
-                    : providerPrefix.startsWith("unverified-after:")
-                      ? "unattributed:bounded-prefix"
-                      : `provider-input-change:${providerPrefix}`;
+          : cacheBreak.changes?.length
+            ? "tracked-input-change"
+            : !providerPrefix || providerPrefix === "unavailable"
+              ? "unattributed:provider-prompt-unavailable"
+              : providerPrefix === "prefix-match"
+                ? "provider-cache-reuse-lost:unchanged-prefix"
+                : providerPrefix.startsWith("continuation:")
+                  ? "unattributed:continuation-wire-input"
+                  : providerPrefix.startsWith("unverified-after:")
+                    ? "unattributed:bounded-prefix"
+                    : `provider-input-change:${providerPrefix}`;
       const hasCacheTelemetry = usage?.cacheTelemetry?.state !== "unavailable";
       contextUsage =
         usage?.contextUsage?.state === "available"
@@ -212,7 +160,6 @@ export function createPromptCacheRequestObserver(
         providerPrefix,
         systemPromptSeries: request.systemPromptSeries,
         dropCause,
-        ...(toolResultClearing ? { toolResultClearing } : {}),
         requests: cacheBreak?.requests,
         promptTokens:
           usage?.contextUsage?.state === "available" ? usage.contextUsage.promptTokens : undefined,

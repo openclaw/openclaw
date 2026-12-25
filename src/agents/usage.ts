@@ -26,7 +26,6 @@ type UsageTokenFields = {
   cacheWrite?: number;
   cacheWrite1h?: number;
   cacheWrite5m?: number;
-  toolResultClearing?: Usage["toolResultClearing"];
   cacheTelemetry?: Usage["cacheTelemetry"];
   cacheUnmeasuredInput?: number;
   contextUsage?: ContextUsage;
@@ -288,23 +287,6 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
             : {}),
         }
       : undefined;
-  const clearedToolUses = raw.toolResultClearing?.clearedToolUses;
-  const clearedInputTokens = raw.toolResultClearing?.clearedInputTokens;
-  const toolResultClearing =
-    typeof clearedToolUses === "number" &&
-    Number.isSafeInteger(clearedToolUses) &&
-    clearedToolUses >= 0 &&
-    typeof clearedInputTokens === "number" &&
-    Number.isSafeInteger(clearedInputTokens) &&
-    clearedInputTokens >= 0
-      ? { clearedToolUses, clearedInputTokens }
-      : undefined;
-  if (cost && toolResultClearing) {
-    const writeCost = asFiniteNumber(raw.cost?.cacheWrite);
-    if (writeCost !== undefined && writeCost > 0) {
-      cost.cacheWrite = writeCost;
-    }
-  }
   if (cost?.total === 0) {
     for (const key of USAGE_COST_COMPONENTS) {
       const component = asFiniteNumber(raw.cost?.[key]);
@@ -336,7 +318,6 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
     output,
     cacheRead,
     cacheWrite,
-    ...(toolResultClearing ? { toolResultClearing } : {}),
     ...(cacheWrite1h !== undefined ? { cacheWrite1h } : {}),
     ...(cacheWrite5m !== undefined ? { cacheWrite5m } : {}),
     ...(raw.cacheTelemetry?.state === "unavailable" &&

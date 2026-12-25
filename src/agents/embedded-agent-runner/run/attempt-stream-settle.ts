@@ -839,21 +839,13 @@ export async function prepareEmbeddedAttemptTransport(input: {
   const effectiveAgentTransport = agentTransportOverride ?? session.agent.transport;
   session.agent.transport = effectiveAgentTransport;
   const contextPruning = attempt.config?.agents?.defaults?.contextPruning;
-  // The direct route owns pruning even when cache retention suppresses the edit.
-  // Falling back to a fresh local trim would also invalidate the cached prefix.
-  const serverManagedPruning =
+  const skipsClientPruning =
     contextPruning?.mode === "cache-ttl" &&
     isAnthropicServerToolClearingEnabled(attempt.model, transportApiKey);
-  if (serverManagedPruning) {
+  if (skipsClientPruning && contextPruning.anthropicToolClearing) {
     const baseStreamFn = session.agent.streamFn;
     session.agent.streamFn = (model, context, options) => {
-      const requestOptions = {
-        ...options,
-        cacheTtlPruning: {
-          tools: contextPruning.tools,
-          anthropicToolClearing: contextPruning.anthropicToolClearing,
-        },
-      };
+      const requestOptions = { ...options, cacheTtlPruning: { tools: contextPruning.tools } };
       return baseStreamFn(model, context, requestOptions);
     };
   }
@@ -866,7 +858,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
   });
   return {
     supportsNativeAudio,
-    serverManagedPruning,
+    skipsClientPruning,
     effectiveAgentTransport,
     effectiveExtraParams,
     effectivePromptCacheRetention,

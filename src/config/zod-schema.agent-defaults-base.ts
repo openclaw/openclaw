@@ -112,14 +112,7 @@ export const AgentDefaultsBaseSchema = z.strictObject({
           deny: z.array(z.string()).optional(),
         })
         .optional(),
-      anthropicToolClearing: z
-        .strictObject({
-          enabled: z.boolean().optional(),
-          triggerInputTokens: z.number().int().positive().optional(),
-          keepToolUses: z.number().int().nonnegative().optional(),
-          clearAtLeastInputTokens: z.number().int().positive().optional(),
-        })
-        .optional(),
+      anthropicToolClearing: z.boolean().optional(),
       hardClear: z
         .strictObject({
           enabled: z.boolean().optional(),

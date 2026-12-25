@@ -750,10 +750,9 @@ export async function prepareAnthropicRequest(
   model: Model<"anthropic-messages">,
   options: AnthropicOptions | undefined,
   directApiKeyBetaHeader: string | undefined,
-  profile: "provider" | "transport" = "provider",
 ) {
   let params = initialParams;
-  applyAnthropicContextManagementToRequest(params, model, options, directApiKeyBetaHeader, profile);
+  applyAnthropicContextManagementToRequest(params, model, options, directApiKeyBetaHeader);
   const hooked = await applyAnthropicPayloadHook(params, model, options);
   params = hooked.params;
   if (model.compat?.supportsTemperature === false) {

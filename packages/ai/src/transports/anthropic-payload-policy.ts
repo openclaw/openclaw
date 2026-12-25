@@ -1,6 +1,6 @@
 import type { BetaContextManagementConfig } from "@anthropic-ai/sdk/resources/beta/messages/messages.js";
 import type { TextBlockParam } from "@anthropic-ai/sdk/resources/messages.js";
-import type { Model, PreparedSystemPrompt, Usage } from "@openclaw/llm-core";
+import type { Model, PreparedSystemPrompt } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { getAiTransportHost } from "../host.js";
@@ -93,14 +93,6 @@ export function supportsAnthropicServerSideFallback(model: Model<"anthropic-mess
       resolveClaudeOpusSonnet56ModelIdentity(model) !== undefined) &&
     isDirectAnthropicModel(model)
   );
-}
-
-// Clearing can invalidate the entire cached prefix from the first edited result.
-function shouldClearToolResults(
-  retention: AnthropicPayloadPolicyInput["cacheRetention"],
-  enabled?: boolean,
-) {
-  return enabled ?? retention === "none";
 }
 
 export function isAnthropicServerToolClearingEnabled(
@@ -201,28 +193,19 @@ function supportsProfileCacheRetention(
   return (modelUrl === origin || modelUrl === origin + "/v1") && target === origin + "/v1/";
 }
 
-function resolveAnthropicRequestRetention(
-  model: Model,
-  options: AnthropicOptions | undefined,
-  profile: "provider" | "transport",
-) {
-  const fallback = options?.cacheRetentionDefault;
-  return options?.cacheRetention === undefined &&
-    fallback !== undefined &&
-    supportsProfileCacheRetention(model, options?.client, profile)
-    ? resolveCacheRetention(undefined, fallback)
-    : options?.cacheRetention;
-}
-
 export function resolveAnthropicRequestCache(
   model: Model<"anthropic-messages">,
   options: AnthropicOptions | undefined,
   profile: "provider" | "transport",
 ) {
-  return resolveAnthropicCacheOptions(
-    model,
-    resolveAnthropicRequestRetention(model, options, profile),
-  );
+  const fallback = options?.cacheRetentionDefault;
+  const retention =
+    options?.cacheRetention === undefined &&
+    fallback !== undefined &&
+    supportsProfileCacheRetention(model, options?.client, profile)
+      ? resolveCacheRetention(undefined, fallback)
+      : options?.cacheRetention;
+  return resolveAnthropicCacheOptions(model, retention);
 }
 
 const normalizedSystemBlocks = new WeakMap<PreparedSystemPrompt, Map<string, TextBlockParam[]>>();
@@ -462,7 +445,6 @@ export function resolveAnthropicPayloadPolicy(input: AnthropicPayloadPolicyInput
     },
     model,
   );
-  const clearing = input.cacheTtlPruning?.anthropicToolClearing;
   return {
     allowsServiceTier: capabilities.allowsAnthropicServiceTier,
     cacheControl:
@@ -471,18 +453,18 @@ export function resolveAnthropicPayloadPolicy(input: AnthropicPayloadPolicyInput
         : undefined,
     serviceTier: input.serviceTier,
     ...(input.cacheTtlPruning &&
-    shouldClearToolResults(input.cacheRetention, clearing?.enabled) &&
     normalizeOptionalLowercaseString(input.api) === "anthropic-messages" &&
     isDirectAnthropicModel(input)
       ? {
           toolClearing: {
-            keep: clearing?.keepToolUses ?? 3,
-            trigger:
-              clearing?.triggerInputTokens ??
-              Math.max(50_000, Math.floor((parsePositiveInteger(input.contextWindow) ?? 0) * 0.3)),
-            clearAtLeast:
-              clearing?.clearAtLeastInputTokens ??
-              Math.max(12_500, Math.floor((parsePositiveInteger(input.contextWindow) ?? 0) * 0.05)),
+            trigger: Math.max(
+              50_000,
+              Math.floor((parsePositiveInteger(input.contextWindow) ?? 0) * 0.3),
+            ),
+            clearAtLeast: Math.max(
+              12_500,
+              Math.floor((parsePositiveInteger(input.contextWindow) ?? 0) * 0.05),
+            ),
             tools: input.cacheTtlPruning.tools,
           },
         }
@@ -556,7 +538,7 @@ function applyAnthropicContextManagementEdits(
     edits.push({
       type: "clear_tool_uses_20250919",
       trigger: { type: "input_tokens", value: policy.toolClearing.trigger },
-      keep: { type: "tool_uses", value: policy.toolClearing.keep },
+      keep: { type: "tool_uses", value: 3 },
       clear_at_least: { type: "input_tokens", value: policy.toolClearing.clearAtLeast },
       exclude_tools: resolveToolClearingExclusions(payload, policy.toolClearing.tools),
       clear_tool_inputs: false,
@@ -570,9 +552,8 @@ function applyAnthropicContextManagementEdits(
 export function applyAnthropicContextManagementToRequest(
   payload: AnthropicContextManagementPayload,
   model: Model,
-  options: AnthropicOptions | undefined,
+  options: AnthropicContextManagementOptions | undefined,
   directApiKeyBetaHeader: string | undefined,
-  profile: "provider" | "transport" = "provider",
 ): void {
   if (directApiKeyBetaHeader === undefined || !options?.cacheTtlPruning) {
     return;
@@ -582,8 +563,7 @@ export function applyAnthropicContextManagementToRequest(
     resolveAnthropicPayloadPolicy({
       ...model,
       api: "anthropic-messages",
-      cacheRetention: resolveAnthropicRequestRetention(model, options, profile),
-      cacheTtlPruning: options.cacheTtlPruning,
+      cacheTtlPruning: options?.cacheTtlPruning,
     }),
   );
 }
@@ -616,12 +596,11 @@ export function resolveAnthropicRequestBetaHeader(
   return [...betas].join(",");
 }
 
-export function logAnthropicContextEdits(event: unknown, usage?: Usage): void {
+export function logAnthropicContextEdits(event: unknown): void {
   if (!isRecord(event) || !isRecord(event.context_management)) {
     return;
   }
   const edits = event.context_management.applied_edits;
-  let reported = false;
   let clearedTools = 0;
   let clearedTokens = 0;
   for (const edit of Array.isArray(edits) ? edits : []) {
@@ -637,17 +616,13 @@ export function logAnthropicContextEdits(event: unknown, usage?: Usage): void {
     ) {
       continue;
     }
-    reported = true;
     clearedTools = Math.min(Number.MAX_SAFE_INTEGER, clearedTools + edit.cleared_tool_uses);
     clearedTokens = Math.min(Number.MAX_SAFE_INTEGER, clearedTokens + edit.cleared_input_tokens);
-  }
-  if (reported && usage) {
-    usage.toolResultClearing = { clearedToolUses: clearedTools, clearedInputTokens: clearedTokens };
   }
   if (clearedTools > 0 || clearedTokens > 0) {
     getAiTransportHost().logInfo(
       "anthropic",
-      `server-side context edit: cumulative cleared ${clearedTools} tool results (${clearedTokens} input tokens)`,
+      `server-side context edit: cleared ${clearedTools} tool results (${clearedTokens} input tokens)`,
     );
   }
 }

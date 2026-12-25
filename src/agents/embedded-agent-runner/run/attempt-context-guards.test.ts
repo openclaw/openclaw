@@ -74,7 +74,7 @@ function createInput(overrides: Record<string, unknown> = {}) {
     computerContextEpoch: { value: 3 },
     dropThinkingBlocksForEstimate: false,
     effectiveWorkspace: "/tmp/workspace",
-    getServerManagedPruning: () => false,
+    getSkipsClientPruning: () => false,
     toolResultPromptProjectionState: createToolResultPromptProjectionState(),
     repairToolUseResultPairing: false,
     sessionAgentId: "main",
@@ -443,17 +443,17 @@ describe("installEmbeddedAttemptContextGuards", () => {
   });
 
   it.each([false, true])(
-    "keeps cache-TTL tool-loop bytes stable with server-managed pruning=%s",
-    async (serverManagedPruning) => {
+    "keeps cache-TTL tool-loop bytes stable with server clearing=%s",
+    async (serverClearing) => {
       const now = Date.now();
       hoisted.isCacheTtlEligibleProvider.mockReturnValue(true);
       hoisted.readLastCacheTtlTimestamp.mockReturnValue(now - 300_000);
       const input = createInput({
         activeContextEngine: { info: { id: "test-engine", ownsCompaction: true } },
-        getServerManagedPruning: () => serverManagedPruning,
+        getSkipsClientPruning: () => serverClearing,
       });
       const earlierProjection = "[trimmed by an earlier client-side prune]";
-      if (serverManagedPruning) {
+      if (serverClearing) {
         const key = "tool:old-tool:1";
         input.toolResultPromptProjectionState.replacements.set(key, {
           content: [{ type: "text", text: earlierProjection }],
@@ -495,9 +495,7 @@ describe("installEmbeddedAttemptContextGuards", () => {
       const firstTool = engineMessages?.find((message) => message.role === "toolResult");
       expect(firstTool?.content[0]).toMatchObject({
         type: "text",
-        text: serverManagedPruning
-          ? earlierProjection
-          : expect.stringContaining("[Tool result trimmed:"),
+        text: serverClearing ? earlierProjection : expect.stringContaining("[Tool result trimmed:"),
       });
 
       await input.activeSession.agent.transformContext?.(messages, new AbortController().signal);
