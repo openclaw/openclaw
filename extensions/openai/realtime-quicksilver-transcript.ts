@@ -1,7 +1,5 @@
-import {
-  type RealtimeVoiceAgentConsultTranscriptEntry,
-  truncateUtf16Safe,
-} from "openclaw/plugin-sdk/realtime-voice-provider";
+import type { RealtimeVoiceAgentConsultTranscriptEntry } from "openclaw/plugin-sdk/realtime-voice-provider";
+import { sliceUtf16Safe } from "openclaw/plugin-sdk/string-normalization-runtime";
 import type { OpenAIQuicksilverInboundEvent } from "./realtime-quicksilver-events.js";
 import {
   boundOpenAIQuicksilverContextItems,
@@ -12,6 +10,21 @@ import {
 // The Gateway consumes a verified delivery on its first final. Keep one
 // voice entry through the readback boundary, even across UTF-8 context chunks.
 const PUBLIC_READBACK_MAX_CHARS = 8_000;
+const PUBLIC_READBACK_PREFIX_CHARS = 256;
+const PUBLIC_READBACK_GAP = "\n…\n";
+
+// Match Chat's live Talk caption so the saved snapshot keeps the same opening,
+// omission marker and latest words. A split surrogate can shorten the prefix by one.
+function boundPublicReadback(text: string): string {
+  if (text.length <= PUBLIC_READBACK_MAX_CHARS) {
+    return text;
+  }
+  const gap = text.indexOf(PUBLIC_READBACK_GAP);
+  const end = gap === PUBLIC_READBACK_PREFIX_CHARS - 1 ? gap : PUBLIC_READBACK_PREFIX_CHARS;
+  const prefix = sliceUtf16Safe(text, 0, end).replace(/[\uD800-\uDBFF]$/, "");
+  const tailLength = PUBLIC_READBACK_MAX_CHARS - prefix.length - PUBLIC_READBACK_GAP.length;
+  return prefix + PUBLIC_READBACK_GAP + sliceUtf16Safe(text, -tailLength);
+}
 
 type TranscriptEvent = Extract<
   OpenAIQuicksilverInboundEvent,
@@ -96,8 +109,9 @@ export class OpenAIQuicksilverTranscript {
       }
       const aggregate = this.publication.find((entry) => entry.role === event.role);
       if (aggregate) {
-        if (!this.publicReadback || aggregate.text.length <= PUBLIC_READBACK_MAX_CHARS) {
-          aggregate.text += text;
+        aggregate.text += text;
+        if (this.publicReadback) {
+          aggregate.text = boundPublicReadback(aggregate.text);
         }
       } else {
         this.publication.push({ role: event.role, text });
@@ -175,10 +189,7 @@ export class OpenAIQuicksilverTranscript {
   private consumePublication(): RealtimeVoiceAgentConsultTranscriptEntry[] {
     const publication = this.publication;
     if (this.publicReadback) {
-      publication[0] = {
-        role: "assistant",
-        text: truncateUtf16Safe(publication[0]?.text ?? "", PUBLIC_READBACK_MAX_CHARS),
-      };
+      publication[0] ??= { role: "assistant", text: "" };
       this.publicReadback = undefined;
     }
     this.publication = [];
