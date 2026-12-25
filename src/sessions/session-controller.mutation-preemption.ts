@@ -49,7 +49,7 @@ export type SessionMutationPolicy =
     };
 
 export type SessionMutationPreemption = {
-  saveWait: Promise<{ save: Promise<unknown> }>;
+  saves: { waits: Promise<unknown>[]; onWait?: () => void };
   settlement: Promise<void>;
   timeoutMs: number | null;
   sessionKey: string;
@@ -128,7 +128,7 @@ export async function prepareSessionMutationCompetition(params: {
         ? cancel()
         : false;
     const stopChildren = options.stopChildren;
-    const saveWait = createDeferredCore<{ save: Promise<unknown> }>();
+    const saves: SessionMutationPreemption["saves"] = { waits: [] };
     const stop = stopSession({
       source: "mutation",
       assertCurrent,
@@ -150,26 +150,27 @@ export async function prepareSessionMutationCompetition(params: {
                 await applyParentStop();
                 return true;
               },
-              (save) => saveWait.resolve({ save }),
+              (save) => {
+                saves.waits.push(save);
+                saves.onWait?.();
+              },
             )
         : undefined,
     });
     const settlement = stop.completed.then((outcome) => outcome.settled);
     void settlement.catch(() => {});
-    return {
-      waitForCompetitors: true,
-      preemption: {
-        saveWait: saveWait.promise,
-        settlement,
-        timeoutMs:
-          options.settleTimeoutMs === undefined
-            ? REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS
-            : options.settleTimeoutMs,
-        sessionKey: params.targets[0]?.sessionKey ?? params.entries[0]?.key ?? "unknown",
-        kind: policy.kind,
-        reason: options.reason ?? new Error("Session mutation interrupted preparation"),
-      },
+    const preemption: SessionMutationPreemption = {
+      saves,
+      settlement,
+      timeoutMs:
+        options.settleTimeoutMs === undefined
+          ? REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS
+          : options.settleTimeoutMs,
+      sessionKey: params.targets[0]?.sessionKey ?? params.entries[0]?.key ?? "unknown",
+      kind: policy.kind,
+      reason: options.reason ?? new Error("Session mutation interrupted preparation"),
     };
+    return { waitForCompetitors: true, preemption };
   }
   if (policy.policy === "wait") {
     await waitUnlessAborted(
@@ -211,11 +212,20 @@ export async function runPreemptedSessionMutation<T>(params: {
     }, preemption.timeoutMs);
     timer.unref?.();
   };
-  startTimeout();
-  void preemption.saveWait.then(({ save }) => {
+  const pauseForSaves = () => {
     clearTimeout(timer);
-    void save.then(startTimeout, startTimeout);
-  });
+    const joined = preemption.saves.waits.length;
+    void Promise.allSettled(preemption.saves.waits).then(() => {
+      if (joined === preemption.saves.waits.length) {
+        startTimeout();
+      }
+    });
+  };
+  preemption.saves.onWait = pauseForSaves;
+  startTimeout();
+  if (preemption.saves.waits.length > 0) {
+    pauseForSaves();
+  }
   const task = (async () => {
     const settlements = await waitUnlessAborted(
       Promise.allSettled([preemption.settlement, params.effectsSettled]),

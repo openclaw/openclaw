@@ -615,8 +615,17 @@ async function killSelectedSubagentRuns(params: SelectedKill) {
           isSubagentPausedByYield(entry) ||
           pendingLateExecRunId(entry) !== undefined))) &&
     mark.covers(entry);
+  const selectPublishedRoot =
+    params.selectPublishedRoot &&
+    ((entry: SubagentRunRecord) => {
+      const selected = params.selectPublishedRoot?.(entry) === true;
+      if (selected) {
+        stop?.mark.addRoot(entry);
+      }
+      return selected;
+    });
   try {
-    const result = await killSubagentRunsOnce({ ...params, runs }, stop);
+    const result = await killSubagentRunsOnce({ ...params, runs, selectPublishedRoot }, stop);
     for (let pass = 0; stop?.mark.accepted && pass < MAX_LATE_STOP_PASSES; pass += 1) {
       const late = [...subagentRuns.values()].filter((entry) => isLate(entry, stop));
       if (late.length === 0) {

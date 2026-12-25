@@ -101,8 +101,8 @@ collectors, including queued ones. It does not stop visible child chats
 After a Stop:
 
 - Children keep the text they already produced, but do not report back. The parent sees which ones were cancelled on its next turn.
-- Results from sub-agents that had already finished, but were not yet added to the chat, are not added. The agent learns how many there were on its next turn. Open a sub-agent's chat to read its result.
-- Finished sub-agents that would normally be deleted after reporting back are kept for `agents.defaults.subagents.archiveAfterMinutes` after the Stop, or until you delete the parent chat.
+- Results from sub-agents that had already finished, but were not yet added to the chat, are not added. The agent usually learns how many there were on its next turn. If the parent was waiting with `sessions_yield`, the number can be too low or missing. Open a sub-agent's chat to read its result.
+- Finished sub-agents that would normally be deleted after reporting back are kept for `agents.defaults.subagents.archiveAfterMinutes` after the Stop, or until you delete the parent chat. A `cleanup: "delete"` sub-agent that finished while its parent was waiting with `sessions_yield` may already have been deleted before the Stop.
 - A tool call without a result may or may not have taken effect. Check before repeating it.
 - The child's commands are stopped, including `background: true` services.
 

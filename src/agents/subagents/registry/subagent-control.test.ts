@@ -3346,6 +3346,31 @@ describe("killAllControlledSubagentRuns", () => {
     },
   );
 
+  it("drops the result of a direct subagent registered after Stop began", async () => {
+    const input = runFixture("registered-late", {
+      ...adminOwner,
+      ...pendingCompletion(Date.now() - 1_000),
+    });
+    const storePath = await writeSession("registered-late", input.childSessionKey, {
+      ...input.childSessionIdentity,
+      updatedAt: Date.now(),
+    });
+    const result = await controlledKill([], storePath, {
+      suppressTaskDelivery: true,
+      requestSelection: {
+        runs: [],
+        ownsRoot: (entry) => entry.runId === input.runId,
+        selectPublishedRoot: (entry) => entry.runId === input.runId,
+      },
+      beforeKill: async () => {
+        await addRun(input);
+        return true;
+      },
+    });
+    expect(result).toMatchObject({ status: "ok", unaddedResults: 1 });
+    expect(subagentRuns.get(input.runId)?.delivery?.status).toBe("not_required");
+  });
+
   it("refuses resumes and starts in a stopped tree, but not new work", async () => {
     const { run, childSessionKey } = await storedRun("stop-mark", {
       ...adminOwner,

@@ -35,6 +35,7 @@ export type SubagentStopMark = {
   isRoot(entry: Pick<SubagentRunIdentity, "runId" | "taskRunId">): boolean;
   covers(entry: TreeMember): boolean;
   keepsRunning(entry: TreeMember): boolean;
+  addRoot(entry: SubagentRunRecord): void;
   accept(): void;
   lift(): void;
 };
@@ -112,6 +113,7 @@ export function markSubagentsStopping(
       return false;
     },
     keepsRunning,
+    addRoot: (entry) => tasks.set(taskId(entry), entry),
     accept: () => {
       for (const [task, root] of tasks) {
         const current = latestSubagentRun(

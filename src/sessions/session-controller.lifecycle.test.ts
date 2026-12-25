@@ -566,13 +566,14 @@ it("bounds preempt settlement with a typed mutation timeout", async () => {
 });
 
 it.each([
-  { stuck: "a child stop", saveMs: 0, refusedAfterMs: 1_000 },
-  { stuck: "a child stop after a slow save", saveMs: 5_000, refusedAfterMs: 6_000 },
-])("limits reset when $stuck never ends", async ({ saveMs, refusedAfterMs }) => {
+  { stuck: "a child stop", saveMs: 0, saves: 0, refusedAfterMs: 1_000 },
+  { stuck: "a child stop after a slow save", saveMs: 5_000, saves: 1, refusedAfterMs: 6_000 },
+  { stuck: "a child stop after two slow saves", saveMs: 5_000, saves: 2, refusedAfterMs: 11_000 },
+])("limits reset when $stuck never ends", async ({ saveMs, saves, refusedAfterMs }) => {
   vi.useFakeTimers();
   const run = vi.fn(async () => {});
   const mutation = mutate({
-    target: targetFixture(`preempt-stuck-${saveMs}`, `preempt-stuck-${saveMs}-session`),
+    target: targetFixture(`preempt-stuck-${saves}`, `preempt-stuck-${saves}-session`),
     kind: "reset",
     policy: "preempt",
     preempt: {
@@ -582,12 +583,12 @@ it.each([
       settleTimeoutMs: 1_000,
       stopChildren: async (applyParentStop, onSaveWait) => {
         await applyParentStop();
-        if (saveMs > 0) {
-          onSaveWait(
-            new Promise<void>((resolve) => {
-              setTimeout(resolve, saveMs);
-            }),
-          );
+        for (let index = 0; index < saves; index += 1) {
+          const save = new Promise<void>((resolve) => {
+            setTimeout(resolve, saveMs);
+          });
+          onSaveWait(save);
+          await save;
         }
         return await new Promise<never>(() => {});
       },
