@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { iterateSessionContextMessages } from "../../packages/agent-core/src/harness/session/session.js";
 import { sessionManagerReadTranscriptBranch } from "../agents/sessions/session-manager-view-types.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
+import { resolveConcreteSessionStorePath } from "../config/sessions/paths.js";
 import type { TranscriptMessageAppendResult } from "../config/sessions/session-accessor.js";
 import type { SessionTranscriptContextVersion } from "../config/sessions/session-accessor.sqlite-contract.js";
 import {
@@ -20,7 +21,6 @@ import type {
 } from "../config/sessions/session-accessor.types.js";
 import { getSessionActorStorageBinding } from "../config/sessions/session-actor-storage-binding.js";
 import { captureSessionActorTranscriptRead } from "../config/sessions/session-actor-transcript-read.js";
-import type { SessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import type { SessionTranscriptContextProjectionSource } from "../config/sessions/session-transcript-context-read.js";
 import type { SessionTranscriptContextReader } from "../config/sessions/session-transcript-context-reader.js";
 import {
@@ -33,10 +33,7 @@ import type {
   TranscriptEntryAnchor,
 } from "../config/sessions/transcript-entry-anchor.js";
 import { captureSessionTranscriptTargetBinding } from "../config/sessions/transcript-target-binding.js";
-import {
-  captureOwnedTranscriptWriteAssertion,
-  withSessionTranscriptWriteAssertion,
-} from "../config/sessions/transcript-write-context.js";
+import { captureOwnedTranscriptWriteAssertion } from "../config/sessions/transcript-write-context.js";
 import {
   assertExistingDatabaseIdentity,
   readDatabasePathIdentitySync,
@@ -283,15 +280,10 @@ export type CodexSessionTranscriptMirrorWriteContext = Omit<
 };
 
 export async function withCodexSessionTranscriptMirrorWrite<T>(
-  params: InternalSessionTranscriptWriteLockParams & { assertCurrent?: SessionSourceAssertion },
+  params: InternalSessionTranscriptWriteLockParams,
   run: (context: CodexSessionTranscriptMirrorWriteContext) => Promise<T> | T,
 ): Promise<T> {
-  const { assertCurrent, ...scope } = params;
-  return assertCurrent
-    ? withSessionTranscriptWriteAssertion(scope, assertCurrent, () =>
-        withMirrorWrite(scope, run, "sequence"),
-      )
-    : withMirrorWrite(scope, run, "sequence");
+  return withMirrorWrite(params, run, "sequence");
 }
 
 async function withMirrorWrite<T>(
@@ -302,17 +294,22 @@ async function withMirrorWrite<T>(
   ) => Promise<T> | T,
   mode: "lock" | "sequence",
 ): Promise<T> {
+  const { assertCurrent, ...locator } = params;
+  const storePath = resolveConcreteSessionStorePath(locator.storePath);
+  const scope = storePath
+    ? captureSessionTranscriptTargetBinding({ ...locator, storePath })
+    : locator;
   const { withProjectedSessionTranscriptWriteLock } =
     await import("./session-transcript-lock-runtime.js");
   return await withProjectedSessionTranscriptWriteLock(
-    params,
+    { ...scope, assertCurrent },
     run,
     (context, locked) => ({
       ...context,
       appendMessageWithMessageSequence: (options) =>
         locked.appendMessageWithMessageSequence({
           ...options,
-          ...(params.config !== undefined ? { config: params.config } : {}),
+          ...(scope.config !== undefined ? { config: scope.config } : {}),
         }),
       readMessageFacts: async (factParams) => {
         const facts = await locked.readMessageFacts(factParams);
