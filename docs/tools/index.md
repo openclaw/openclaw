@@ -140,8 +140,9 @@ characters left out. OpenClaw saves the full result to a file that the notice na
 `openclaw-tool-output-<uid>/` in the OS temp directory, or in the workspace for sandboxed sessions.
 Only that conversation can read it. Deleting the conversation with its transcript removes it, but
 `/reset` does not. Outside sandboxes, OpenClaw also removes a conversation's files after 7 days
-without activity there. If the agent then opens one, it is told that the saved output
-expired.
+without activity there, except those of running commands. If the agent then opens one, it is told
+that the saved output expired. Loose `openclaw-exec-*.log` files in the temp directory expire 7 days
+after their last write.
 
 <a id="extend-capabilities" />
 

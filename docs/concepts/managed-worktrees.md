@@ -301,25 +301,25 @@ Before OpenClaw removes a worktree, it saves a snapshot and keeps it for **30 da
 | Remove only after a session ended long enough ago | `--owner-terminal-before <ms>`: an epoch cutoff at least 24 hours old. Implies `--if-lossless` and rechecks session activity. |
 | Remove even if the snapshot fails                 | `openclaw worktrees remove <id> --force`. Unsaved work can be lost.                                                           |
 
-`--owner-terminal-before` keeps a worktree with any ignored or untracked files, including `node_modules`. If removal reports a pending integration, finish the `github_publish` action (`prepare_pr` or `refresh_base`) first.
+`--owner-terminal-before` keeps a worktree with ignored or untracked files, including `node_modules`. If removal reports a pending integration, finish the `github_publish` action (`prepare_pr` or `refresh_base`) first.
 
-Removal also deletes the branch, and restore recreates it. A worktree whose branch was renamed, moved, or checked out elsewhere is kept as `branch-moved`. Disk space can take a while to come back.
+Removal deletes the branch; restore recreates it. A worktree whose branch was renamed, moved, or checked out elsewhere is kept as `branch-moved`. Disk space may come back later.
 
 ### Cleanup rules
 
 Runs after startup, hourly, and when a session is archived:
 
-| Rule      | Behavior                                                                                                                                                                                                                                                                                       |
-| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Scratch   | Deletes `.openclaw/tmp/` entries after **24 hours** unchanged in worktrees, project checkouts, and agent and sandbox workspaces, plus `node-coverage-*` temp directories. Not configurable. Live or queued runs protect them. Shown as `file expired (scratch cleaned after 24 h)`.            |
-| Output    | [Saved tool and command output](/tools#large-tool-results) in the Gateway host's temporary directory is deleted after **7 days** without activity in its conversation, or 7 days after the last write for loose `openclaw-exec-*.log` files. Files of running commands stay. Not configurable. |
-| Run end   | Removes the worktree only when `git status --porcelain` and `git log HEAD --not --remotes --oneline` are empty.                                                                                                                                                                                |
-| Idle      | After 7 idle days, snapshots and removes Workboard and session worktrees, even with changes. Archived or missing owners qualify immediately. Manual worktrees are exempt.                                                                                                                      |
-| Count     | Enforces `worktreeMaxCount` ([eviction](#capacity-and-eviction)).                                                                                                                                                                                                                              |
-| Retention | Deletes snapshots after 30 days unless a sandbox has unaccepted edits.                                                                                                                                                                                                                         |
-| Locks     | Keeps worktrees with foreign Git locks and nested user repositories.                                                                                                                                                                                                                           |
+| Rule      | Behavior                                                                                                                                                                                                                                                                        |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Scratch   | Deletes `.openclaw/tmp/` entries after **24 hours** unchanged in worktrees, project checkouts, agent and sandbox workspaces, plus `node-coverage-*` temp directories. Not configurable. Live or queued runs protect them. Shown as `file expired (scratch cleaned after 24 h)`. |
+| Output    | [Saved output](/tools#large-tool-results) expires after **7 idle days**.                                                                                                                                                                                                        |
+| Run end   | Removes the worktree only when `git status --porcelain` and `git log HEAD --not --remotes --oneline` are empty.                                                                                                                                                                 |
+| Idle      | After 7 idle days, snapshots and removes Workboard and session worktrees, even with changes. Archived or missing owners qualify immediately. Manual worktrees are exempt.                                                                                                       |
+| Count     | Enforces `worktreeMaxCount` ([eviction](#capacity-and-eviction)).                                                                                                                                                                                                               |
+| Retention | Deletes snapshots after 30 days unless a sandbox has unaccepted edits.                                                                                                                                                                                                          |
+| Locks     | Keeps worktrees with foreign Git locks and nested user repositories.                                                                                                                                                                                                            |
 
-Live or queued work always protects a checkout. If `pending-merge` blocks an archived sandbox session, finish the original `github_publish` action and retry.
+Live or queued work protects a checkout. If `pending-merge` blocks an archived sandbox session, finish the original `github_publish` action and retry.
 
 ### Preserved worktrees
 
@@ -331,15 +331,15 @@ Live or queued work always protects a checkout. If `pending-merge` blocks an arc
 | Rejected sandbox checkpoint or oversize file | None. Files over 64 MiB must be moved or reduced. |
 | Unsafe path in a pending guest checkpoint    | None. Rename the entry and checkpoint again.      |
 
-To see the reasons, run `openclaw worktrees list`. Fix the cause, then run `openclaw worktrees gc --retry-deferred`, or `openclaw sandbox recover` if the error suggests it.
+Run `openclaw worktrees list` to see why, fix the cause, then run `openclaw worktrees gc --retry-deferred`, or `openclaw sandbox recover` if the error suggests it.
 
-If the checkout's parent directory or source repository goes offline, the worktree stays registered. Reconnect the original storage and retry the session.
+If the checkout's parent directory or source repository goes offline, the worktree stays registered. Reconnect the storage and retry the session.
 
 If a checkout's Git metadata is gone, cleanup keeps the files and lists them in `retiredCheckoutPaths`. You cannot restore that worktree. Copy the work into another checkout.
 
 ### Interrupted removal
 
-An interrupted deletion keeps a copy at `refs/openclaw/removals/<id>`. Keep the files, branch, refs, and state database, and do not force or prune. If the worktree was clean, stop editors and terminals, then run:
+Interrupted deletion keeps a copy at `refs/openclaw/removals/<id>`. Keep the files, branch, refs, and state database; do not force or prune. If the worktree was clean, stop editors and terminals, then run:
 
 ```bash
 openclaw worktrees recover-removal <id> --snapshot <pending-commit> --json
