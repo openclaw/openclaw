@@ -24,6 +24,7 @@ import {
   createPendingInputView,
   publishPendingInputs,
   getChatPendingInputs,
+  isRevokedUserInput,
   readChatInputRunIds,
   reconcilePendingInputPage,
   reconcileQueuedInputs,
@@ -82,9 +83,7 @@ export async function executePendingInputAction(
     }
     return;
   }
-  if (
-    view.page.items.some((input) => input.id === action.inputId && input.endCause === "revoked")
-  ) {
+  if (view.page.items.some((input) => input.id === action.inputId && isRevokedUserInput(input))) {
     const result = await client.request<{ pendingInputs: ChatPendingInputsPage }>(
       "chat.pendingInputs.own",
       { ...scope, inputIds: [action.inputId] },
@@ -437,8 +436,7 @@ function observeRevokedInputs(
   observed: ObservedPendingInputs,
 ) {
   const items =
-    view?.page.items.filter((row) => row.endCause === "revoked" && !view.dismissed?.has(row.id)) ??
-    [];
+    view?.page.items.filter((row) => isRevokedUserInput(row) && !view.dismissed?.has(row.id)) ?? [];
   if (items.length) {
     observePendingInputs({ page: { items, total: items.length } }, observed);
   }
