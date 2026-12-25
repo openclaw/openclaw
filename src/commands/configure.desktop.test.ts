@@ -410,7 +410,7 @@ it("offers a versioned recovery command from a disposable CLI", async () => {
     const argv = process.argv;
     try {
       process.argv = [
-        argv[0],
+        process.execPath,
         path.join(process.env.OPENCLAW_STATE_DIR!, "_npx", "fixture", "openclaw.mjs"),
       ];
       const prompts = await attempt(["skip"]);
