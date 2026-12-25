@@ -1,5 +1,4 @@
 import { serialize } from "node:v8";
-import { zstdCompressSync } from "node:zlib";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import type { WorkerTaskHandler } from "@openclaw/worker-runtime/worker";
 import { getSqliteRuntimeCapabilities } from "../infra/bun-sqlite-library.js";
@@ -231,7 +230,7 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
           ok: true,
           type: command.type,
           sourceAdmitted: true,
-          snapshot: ownedWorkerBytes(zstdCompressSync(serialize([snapshot, command.input.action]))),
+          snapshot: ownedWorkerBytes(serialize([snapshot, command.input.action])),
         };
       }
       if (command.type === "plugins.metadata.read") {
