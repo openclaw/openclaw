@@ -6,7 +6,7 @@ import { expectDefined, isRecord } from "@openclaw/normalization-core";
 import { Check } from "typebox/value";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { loadCodexDynamicToolBuildTestFixture } from "../extensions/codex/test-api.js";
-import { createToolResultsFixture } from "../extensions/knowledge/test-api.js";
+import { afterTest, createToolResultsFixture } from "../extensions/knowledge/test-api.js";
 import {
   captureAgent,
   makeCall,
@@ -90,6 +90,8 @@ import { resolveMemoryAudienceFromEntry } from "../src/plugins/memory-audience.j
 import { resetPluginRuntimeStateForTest } from "../src/plugins/runtime.js";
 import { shareVitestModuleGraphWithBundledPlugin } from "../src/plugins/test-helpers/vitest-plugin-host-graph.js";
 import { acquireStandalonePluginToolRegistry } from "../src/plugins/tools.js";
+import { closeOpenClawStateDatabaseByPathAsync } from "../src/state/openclaw-state-db.js";
+import { resolveDatabasePath } from "../src/state/openclaw-state-db.paths.js";
 
 vi.mock("../src/agents/participation-access-request.js", async (importOriginal) => {
   const actual =
@@ -136,6 +138,8 @@ async function openImport(text: string) {
   const f = await register();
   const workspace = f.f.root;
   vi.stubEnv("OPENCLAW_STATE_DIR", f.f.stateDir);
+  const databasePath = resolveDatabasePath();
+  afterTest(() => closeOpenClawStateDatabaseByPathAsync(databasePath));
   onTestFinished(() => {
     vi.unstubAllEnvs();
   });

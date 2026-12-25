@@ -21,9 +21,9 @@ export function stopAtTestEnd(service: { stop?: () => unknown }): void {
 }
 
 export function useTestTempDirs() {
+  const failures: unknown[] = [];
   return useAutoCleanupTempDirTracker((removeDirs) =>
     afterEach(async () => {
-      const failures: unknown[] = [];
       for (const cleanup of pendingCleanups.splice(0)) {
         try {
           await cleanup();
@@ -31,10 +31,10 @@ export function useTestTempDirs() {
           failures.push(error);
         }
       }
-      removeDirs();
       if (failures.length) {
         throw failures[0];
       }
+      removeDirs();
     }),
   );
 }
