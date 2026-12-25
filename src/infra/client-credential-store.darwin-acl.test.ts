@@ -20,6 +20,10 @@ const cases: [DarwinAclInspection, string][] = [
     "Client credential ACL inspection did not complete.",
   ],
   [
+    { kind: "unknown", reason: "native fs-safe helper is unavailable" },
+    "Client credential ACL inspection did not complete.",
+  ],
+  [
     { kind: "unknown", reason: "EACCES: permission denied" },
     "Client credential ACL inspection did not complete.",
   ],
