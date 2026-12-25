@@ -185,6 +185,10 @@ export function cronFailureDetailLines(
 
 export function redactWebhookAccounts(text: string): string {
   return text
+    .replace(
+      /No credentials found for profile "[^"\r\n]*"/gu,
+      "The selected account is unavailable",
+    )
     .replace(/(?:Selected auth|Auth) profile "[^"\r\n]*"/gu, "The selected account")
     .replace(/`openclaw models auth order set [^`\r\n]*`?/gu, "`openclaw models auth order set`")
     .replace(
