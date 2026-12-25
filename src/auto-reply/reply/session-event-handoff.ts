@@ -168,6 +168,8 @@ export function enqueueSessionEventForHost(
   const scriptWake =
     options.source === "cron" ? options.expectedTarget?.retainedScriptWake : undefined;
   const recovery = options.recoverScriptWake;
+  const recoveredInput =
+    recovery?.row ?? (retry.attempt === 0 ? options.recoverQueuedInput : undefined);
   const beforeNoticeExposure = options.scheduledAutomation
     ? scheduledNoticePreparations.get(options.scheduledAutomation.assertCurrent)
     : undefined;
@@ -850,8 +852,8 @@ export function enqueueSessionEventForHost(
                 occurrenceId,
                 assertInputCurrent,
                 retry.attempt,
-                recovery
-                  ? { recoverQueuedInput: recovery.row }
+                recoveredInput
+                  ? { recoverQueuedInput: recoveredInput }
                   : scriptOrigin && { scriptWakeOrigin: scriptOrigin },
               );
               assertInputCurrent();
