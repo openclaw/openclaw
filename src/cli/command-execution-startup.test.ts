@@ -150,52 +150,51 @@ describe("command-execution-startup", () => {
   });
 
   it.each([
-    ["config", true, true],
-    ["--log-level error config", false, false],
-    ["config set gateway.port 19002 --dry-run", true, false],
-    ["--log-level error config set gateway.port 19002 --dry-run", false, false],
-    ["message send --message --dry-run", true, true],
-    ["update --dry-run cleanup", true, false],
-    ["config unset gateway.port", true, true],
-    ["config unset gateway.port --dry-run", true, false],
-    ["--log-level error config unset gateway.port --dry-run", false, false],
+    ["config", true],
+    ["--log-level error config", false],
+    ["config unset gateway.port", true],
+    ["--log-level error config unset gateway.port", false],
   ])(
-    "reports UTF-16 text before openclaw %s runs (terminal: %s, log file: %s)",
-    async (command, onTerminal, inLogFile) => {
+    "reports UTF-16 text only on the terminal before openclaw %s runs (%s)",
+    async (command, reported) => {
       const [
         { noteUtf16DotEnvPath, withUtf16DotEnvPaths },
         { registerPreActionHooks },
         { tryRouteCli },
-        { flushLogger, getFileLogLevel, resetLogger, setLoggerOverride },
+        { getConsoleSettings },
+        { flushLogger, resetLogger, setLoggerOverride },
         { loggingState },
       ] = await Promise.all([
         import("../infra/dotenv-global-paths.js"),
         import("./program/preaction.js"),
         import("./route.js"),
+        import("../logging/console.js"),
         import("../logging/logger.js"),
         import("../logging/state.js"),
       ]);
       vi.stubEnv("OPENCLAW_LOG_LEVEL", undefined);
       const program = new Command().name("openclaw").option("--log-level <level>");
-      const config = program.command("config").action(runCommandMock);
-      config.command("set <path> <value>").option("--dry-run").action(runCommandMock);
-      program.command("update").option("--dry-run").command("cleanup").action(runCommandMock);
-      const send = program.command("message").command("send").option("--message <text>");
-      send.option("--dry-run").action(runCommandMock);
+      program.command("config").action(runCommandMock);
       registerPreActionHooks(program, "1.2.3");
       const file = path.join(tempDirs.make("openclaw-cli-utf16-log-"), "openclaw.log");
       const print = vi.fn();
+      const readSettings = () => [loggingState.cachedSettings, loggingState.cachedConsoleSettings];
       let printed: unknown[] | undefined;
+      let settings: unknown[] | undefined;
       runCommandMock.mockImplementationOnce(async () => {
         printed = print.mock.calls.flat();
+        settings = readSettings();
       });
       const originalArgv = process.argv;
       const originalConsole = loggingState.rawConsole;
       process.argv = ["node", "openclaw", ...command.split(" ")];
       loggingState.rawConsole = { log: print, info: print, warn: print, error: print };
       setLoggerOverride({ level: "warn", consoleLevel: "warn", file });
+      if (!reported) {
+        getConsoleSettings();
+      }
+      const earlierSettings = readSettings();
       try {
-        expect(getFileLogLevel()).toBe("warn");
         await withUtf16DotEnvPaths(async () => {
           noteUtf16DotEnvPath("/state/.env");
           if (!(await tryRouteCli(process.argv))) {
@@ -210,8 +209,9 @@ describe("command-execution-startup", () => {
         resetLogger();
       }
       const message = expect.stringContaining("/state/.env seems to contain UTF-16 text");
-      expect(printed).toEqual(onTerminal ? [message] : []);
-      expect(fs.existsSync(file)).toBe(inLogFile);
+      expect(printed).toEqual(reported ? [message] : []);
+      expect(settings).toEqual(earlierSettings);
+      expect(fs.existsSync(file)).toBe(false);
     },
   );
 

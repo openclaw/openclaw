@@ -1,9 +1,7 @@
 import type { Command } from "commander";
 import type { StartupConfigPreflightOptions } from "../../commands/startup-config-preflight.js";
 import { setVerbose } from "../../globals.js";
-import { setEnvLogLevelOverride } from "../../logging/env-log-level.js";
 import type { LogLevel } from "../../logging/levels.js";
-import { withoutFileLogging } from "../../logging/state.js";
 import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { isHelpOrVersionInvocation, resolveCliArgvInvocation } from "../argv-invocation.js";
@@ -13,7 +11,7 @@ import {
   applyCliExecutionStartupPresentation,
   ensureCliExecutionBootstrap,
 } from "../command-execution-startup.js";
-import { inheritOptionFromParent, isDryRunCommand } from "../command-options.js";
+import { inheritOptionFromParent } from "../command-options.js";
 import { resolveCliCommandPathPolicy } from "../command-path-policy.js";
 import { resolveCliStartupPolicy } from "../command-startup-policy.js";
 import { warnAboutUtf16DotEnvFiles } from "../dotenv-utf16-warning.js";
@@ -113,11 +111,9 @@ export function registerPreActionHooks(program: Command, programVersion: string)
       cliLogLevel = typeof logLevel === "string" ? (logLevel as LogLevel) : undefined;
     }
     if (cliLogLevel) {
-      setEnvLogLevelOverride(cliLogLevel);
+      process.env.OPENCLAW_LOG_LEVEL = cliLogLevel;
     }
-    await (isDryRunCommand(actionCommand)
-      ? withoutFileLogging(warnAboutUtf16DotEnvFiles)
-      : warnAboutUtf16DotEnvFiles());
+    await warnAboutUtf16DotEnvFiles();
     if (!verbose) {
       process.env.NODE_NO_WARNINGS ??= "1";
     }

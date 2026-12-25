@@ -4,12 +4,6 @@ import { ALLOWED_LOG_LEVELS, type LogLevel, tryParseLogLevel } from "./levels.js
 import { redactToolPayloadText } from "./redact.js";
 import { loggingState } from "./state.js";
 
-export function setEnvLogLevelOverride(level: LogLevel): void {
-  process.env.OPENCLAW_LOG_LEVEL = level;
-  loggingState.cachedSettings = null;
-  loggingState.cachedConsoleSettings = null;
-}
-
 export function resolveEnvLogLevelOverride(): LogLevel | undefined {
   const trimmed = normalizeOptionalString(process.env.OPENCLAW_LOG_LEVEL) ?? "";
   if (!trimmed) {

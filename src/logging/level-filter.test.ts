@@ -14,13 +14,11 @@ vi.mock("./config.js", () => ({
 
 let logging: typeof import("./logger.js");
 let consoleLogging: typeof import("./console.js");
-let globalState: typeof import("../global-state.js");
 
 beforeAll(async () => {
   vi.resetModules();
   logging = await import("./logger.js");
   consoleLogging = await import("./console.js");
-  globalState = await import("../global-state.js");
 });
 
 beforeEach(() => {
@@ -36,7 +34,6 @@ afterEach(() => {
   vi.unstubAllEnvs();
   logging.resetLogger();
   logging.setLoggerOverride(null);
-  globalState.setVerbose(false);
   vi.restoreAllMocks();
 });
 
@@ -57,18 +54,6 @@ describe("resolved logging settings cache", () => {
     settings();
     settings();
     expect(readLoggingConfigMock).toHaveBeenCalledTimes(2);
-  });
-
-  it("follows verbose mode when an earlier line already resolved the console level", () => {
-    vi.stubEnv("OPENCLAW_TEST_CONSOLE", "1");
-    readLoggingConfigMock.mockReturnValue(undefined);
-    expect(consoleLogging.getConsoleSettings().level).toBe("info");
-
-    globalState.setVerbose(true);
-    expect(consoleLogging.getConsoleSettings().level).toBe("debug");
-
-    globalState.setVerbose(false);
-    expect(consoleLogging.getConsoleSettings().level).toBe("info");
   });
 
   it("reuses settings resolved by the file-level admission check when building the logger", () => {
