@@ -510,6 +510,21 @@ test.each([
   ]);
 });
 
+test("a result that is already refused does not take the others down", async () => {
+  const refuse = async () => {
+    throw new OperatorRefusalError("access-ended");
+  };
+  const [first, refused, last] = [owed("a"), owed("b", { admit: refuse }), owed("c")];
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(turns()).toEqual(["a", "c"]);
+  expect(withheld).toEqual([["b", "revoked"]]);
+  await expect(Promise.all([first.settled, refused.settled, last.settled])).resolves.toEqual([
+    true,
+    false,
+    true,
+  ]);
+});
+
 test("a shared result waits while one part cannot be checked for now", async () => {
   mocks.enqueue.mockImplementationOnce(notStarted);
   owed("a");
