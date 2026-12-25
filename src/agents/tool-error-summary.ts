@@ -39,6 +39,26 @@ export function isExecLikeToolName(toolName: string): boolean {
   return EXEC_LIKE_TOOL_NAMES.has(normalizeOptionalLowercaseString(toolName) ?? "");
 }
 
+export function isSuccessfulCronExecExit(
+  status: unknown,
+  result: {
+    exitCode?: unknown;
+    exitSignal?: unknown;
+    exitReason?: unknown;
+    finalizationFailed?: unknown;
+    timedOut?: unknown;
+  },
+): boolean {
+  return (
+    status === "completed" &&
+    result.exitCode === 0 &&
+    result.exitSignal == null &&
+    (result.exitReason === undefined || result.exitReason === "exit") &&
+    result.timedOut !== true &&
+    result.finalizationFailed !== true
+  );
+}
+
 export function resolveCronExecDenial(
   failure?: ToolErrorSummary,
 ): EmbeddedRunFailureSignal | undefined {

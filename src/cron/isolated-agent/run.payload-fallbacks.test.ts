@@ -1,4 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
+import {
+  addSession,
+  deleteSession,
+  getExecYieldResume,
+  markExited,
+} from "../../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
 import type { RunModelWorkState } from "../../agents/embedded-agent-runner/run/retry-budget.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import {
@@ -6,6 +13,7 @@ import {
   runInitialModelFallbackAttempt,
   type TestModelFallbackRunnerParams,
 } from "../../agents/test-helpers/model-fallback-runner.test-support.js";
+import { createToolTerminalObserver } from "../../agents/tool-terminal-outcome.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
 import * as harness from "./run.test-harness.js";
@@ -69,9 +77,17 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
     expect(harness.runCliAgentMock).not.toHaveBeenCalled();
   });
 
-  it.each(["claude-cli", "anthropic"])(
-    "keeps an embedded command denial when %s returns only text",
-    async (fallback) => {
+  it.each([
+    { fallback: "claude-cli", failed: false },
+    { fallback: "anthropic", failed: false },
+    { fallback: "claude-cli", failed: true },
+    { fallback: "anthropic", failed: true },
+  ])(
+    "reports an embedded denial alongside the selected $fallback result (failed=$failed)",
+    async ({ fallback, failed }) => {
+      const { resolveCronPayloadOutcome } =
+        await vi.importActual<typeof import("./helpers.js")>("./helpers.js");
+      harness.resolveCronPayloadOutcomeMock.mockImplementation(resolveCronPayloadOutcome);
       harness.isCliProviderMock.mockImplementation((provider: string) => provider === "claude-cli");
       harness.runEmbeddedAgentMock.mockImplementationOnce(
         async ({ modelWorkState }: { modelWorkState: RunModelWorkState }) => {
@@ -90,7 +106,12 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
         fallback === "claude-cli" ? harness.runCliAgentMock : harness.runEmbeddedAgentMock;
       runner.mockResolvedValueOnce({
         payloads: [{ text: "done" }],
-        meta: { agentMeta: {} },
+        meta: {
+          agentMeta: {},
+          error: failed
+            ? { kind: "incomplete_turn", message: "fallback failed", fallbackSafe: false }
+            : undefined,
+        },
       });
       harness.runWithModelFallbackMock.mockImplementation(
         async (params: TestModelFallbackRunnerParams) => {
@@ -105,7 +126,63 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
       );
       const result = await runJob({});
       expect(harness.runCliAgentMock).toHaveBeenCalledTimes(fallback === "claude-cli" ? 1 : 0);
-      expect(result).toMatchObject({ status: "error", error: "allowlist miss" });
+      const expected = failed ? "cron isolated run failed: fallback failed" : "allowlist miss";
+      expect(result).toMatchObject({
+        status: "error",
+        error: expect.stringContaining(expected),
+        outputText: expected,
+        diagnostics: {
+          entries: expect.arrayContaining([
+            expect.objectContaining({ source: "tool", message: "allowlist miss" }),
+          ]),
+        },
+      });
+    },
+  );
+
+  it.each([0, 1])(
+    "settles a replacement command across a cron yield (exit %i)",
+    async (exitCode) => {
+      harness.mockRunCronFallbackPassthrough();
+      const session = createProcessSessionFixture({
+        id: `cron-recovery-${exitCode}`,
+        backgrounded: true,
+      });
+      harness.runEmbeddedAgentMock.mockImplementationOnce(
+        async ({ agentId, sessionKey, modelWorkState }) => {
+          session.agentId = agentId;
+          session.sessionKey = sessionKey;
+          addSession(session);
+          const observe = createToolTerminalObserver("cron-yield", modelWorkState);
+          observe({
+            toolName: "exec",
+            outcome: "failure",
+            failure: { errorCode: "SYSTEM_RUN_DENIED", error: "allowlist miss" },
+          });
+          observe({
+            toolName: "exec",
+            outcome: "success",
+            result: { details: { status: "running", sessionId: session.id } },
+          });
+          markExited(session, exitCode, null, "completed", "exit");
+          getExecYieldResume(session)?.exits.push("Command finished");
+          return { payloads: [], meta: { yielded: true, agentMeta: {} } };
+        },
+      );
+      harness.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: "done" }],
+        meta: { agentMeta: {} },
+      });
+      try {
+        const result = await runJob({});
+        expect(harness.runEmbeddedAgentMock).toHaveBeenCalledTimes(2);
+        expect(result.status).toBe(exitCode === 0 ? "ok" : "error");
+        if (exitCode !== 0) {
+          expect(result.error).toContain("allowlist miss");
+        }
+      } finally {
+        deleteSession(session.id);
+      }
     },
   );
 

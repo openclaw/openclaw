@@ -324,6 +324,8 @@ it.each([
   { retry: true, next: "provider-error", cron: true, code: "SYSTEM_RUN_DENIED", denied: true },
   { retry: false, next: "read", cron: true, code: "INVALID_REQUEST", denied: true },
   { retry: false, next: "exec", cron: true, code: "SYSTEM_RUN_DENIED", denied: false },
+  { retry: true, next: "running", cron: true, code: "SYSTEM_RUN_DENIED", denied: true },
+  { retry: true, next: "nonzero", cron: true, code: "SYSTEM_RUN_DENIED", denied: true },
   {
     retry: true,
     next: "approval-unavailable",
@@ -379,7 +381,12 @@ it.each([
             toolName: next === "read" ? next : "exec",
             outcome: "success",
             executionStarted: true,
-            result: { details: { status: next.startsWith("approval-") ? next : "completed" } },
+            result: {
+              details:
+                next === "exec" || next === "nonzero"
+                  ? { status: "completed", exitCode: next === "exec" ? 0 : 1 }
+                  : { status: next },
+            },
           });
         }
         return makeEmbeddedRunnerAttempt({
