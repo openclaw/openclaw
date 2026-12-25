@@ -147,6 +147,19 @@ export function selectProviderRejection(
   body = "",
 ): ProviderRejection {
   const raw = stripRetryTiming(failure.message?.trim() ?? "");
+  function classifySelected(rejection: ApiRejection["rejection"]): SelectedProviderRejection {
+    return {
+      kind: "selected",
+      message: failure.message ?? "",
+      rejection,
+      thinking: classifyThinkingRejection(
+        rejection?.message ?? raw,
+        rejection,
+        rejectionLabels(failure, rejection),
+      ),
+    };
+  }
+
   let selected = failure.rejection;
   for (let depth = 0; depth <= MAX_PROVIDER_ERROR_DEPTH; depth++) {
     const text = selected?.message ?? raw;
@@ -164,10 +177,7 @@ export function selectProviderRejection(
     // Keep a specific outer field authoritative without scanning its trace.
     const inline = /^[{[<]|\{\s*"/u.test(content);
     if (selected?.param && !isThinkingParentField(selected.param)) {
-      if (inline) {
-        selected = { ...selected, message: "" };
-      }
-      break;
+      return classifySelected(inline ? { ...selected, message: "" } : selected);
     }
     if (!inline && (selected || !/^[{[<]/u.test(body))) {
       break;
@@ -204,16 +214,7 @@ export function selectProviderRejection(
       ],
     };
   }
-  return {
-    kind: "selected",
-    message: failure.message ?? "",
-    rejection: selected,
-    thinking: classifyThinkingRejection(
-      selected?.message ?? raw,
-      selected,
-      rejectionLabels(failure, selected),
-    ),
-  };
+  return classifySelected(selected);
 }
 
 function classifyThinkingRejection(
