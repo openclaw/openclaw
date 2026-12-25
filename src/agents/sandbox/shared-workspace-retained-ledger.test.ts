@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { clearRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { DOCKER_SANDBOX_ENGINE, execContainer } from "./container-engine.js";
 import {
   readRegistry,
@@ -167,9 +168,22 @@ it.each(["parent", "descendant", "configured-checkout"])(
     const now = vi
       .spyOn(Date, "now")
       .mockReturnValue(ready.replacementReadyAtMs! + 2 * 60 * 60 * 1000);
+    const committed = Promise.withResolvers<void>();
+    using trial = vi
+      .spyOn(await import("../../infra/update-release-trial-migration.js"), "pendingReleaseTrial")
+      .mockImplementation((signal) =>
+        Promise.resolve({ committed: racePromiseWithAbortSignal(committed.promise, signal) }),
+      );
     try {
+      const calls = vi.mocked(execContainer).mock.calls.length;
+      await runRetainedSharedWorkspacePrune(config, guard);
+      expect(exists).toBe(true);
+      expect(vi.mocked(execContainer).mock.calls.length).toBe(calls);
+      trial.mockReturnValue(undefined);
+      committed.resolve();
       await runRetainedSharedWorkspacePrune(config, guard);
     } finally {
+      committed.resolve();
       now.mockRestore();
     }
     expect(exists).toBe(false);
