@@ -90,7 +90,7 @@ function queuedPair() {
   return { first: queued("first"), later: queued("later") };
 }
 
-async function connectHistoryClient() {
+async function connectHistoryClient({ holdOwn = false } = {}) {
   stubWindowGlobals();
   vi.stubGlobal("WebSocket", MockWebSocket);
   vi.stubGlobal("crypto", { randomUUID: () => "history-read-fixture" });
@@ -103,7 +103,7 @@ async function connectHistoryClient() {
   vi.spyOn(socket, "send").mockImplementation((data) => {
     send(data);
     const frame = JSON.parse(data);
-    if (frame.method === "chat.pendingInputs.own") {
+    if (frame.method === "chat.pendingInputs.own" && !holdOwn) {
       socket.emitMessage(
         gatewaySuccessFrame(frame.id, { sessionId: "s", pendingInputs: { items: [], total: 0 } }),
       );
@@ -2827,6 +2827,139 @@ describe("shared chat history transient recovery", () => {
       expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
     },
   );
+
+  it.each([
+    "missing page",
+    "empty page",
+    "retained failure",
+    "retained disconnect",
+    "last reader",
+    "queue arrived",
+    "hidden",
+    "manual retry",
+    "admin",
+    "unadvertised",
+  ] as const)("restores only missing own inputs after history times out (%s)", async (kind) => {
+    const { client, socket, reads, reply, timing } = await connectHistoryClient({ holdOwn: true });
+    const own = "chat.pendingInputs.own";
+    const methods = kind === "unadvertised" ? ["chat.history"] : ["chat.history", own];
+    const retained = kind === "retained failure" || kind === "retained disconnect";
+    const state = makeChatHost({
+      client,
+      hello: gatewayHelloForMethods(methods, [
+        kind === "admin" ? "operator.admin" : "operator.read",
+      ]),
+      sessionKey: "main",
+      currentSessionId: "s",
+      chatRunId: retained ? "run" : null,
+    });
+    if (kind !== "missing page") {
+      applyChatPendingInputs(state, { items: [], total: 0, queuedCount: 0 });
+    }
+    const history = () => reads().filter((frame) => frame.method === "chat.history");
+    const ownReads = () => reads().filter((frame) => frame.method === own);
+    const other =
+      kind === "last reader"
+        ? makeChatHost({
+            client,
+            sessions: state.sessions,
+            sessionKey: "main",
+            currentSessionId: "s",
+            chatRunId: "run",
+          })
+        : undefined;
+    const shared = other && loadChatHistory(other, { deferBranches: true });
+    const loading = loadChatHistory(state, { deferBranches: true });
+    await vi.advanceTimersByTimeAsync(31_000);
+    reply(history()[0].id, []);
+    expect(ownReads()).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(29_000);
+    await vi.dynamicImportSettled();
+    expect(state.chatLoading).toBe(false);
+    expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
+    await Promise.all([loading, shared]);
+    expect(history()).toHaveLength(2);
+    if (other) {
+      retireChatHistoryRead(other, true);
+      expect(timing).toHaveBeenCalledWith(
+        expect.objectContaining({ id: history()[1].id, errorCode: "CLIENT_ABORTED" }),
+      );
+    }
+    if (retained) {
+      expect(ownReads()).toHaveLength(0);
+      socket.emitMessage({ type: "event", event: "tick", payload: {} });
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(ownReads()).toHaveLength(0);
+      if (kind === "retained disconnect") {
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(socket.lastClose?.reason).toBe("gateway first reply timeout");
+        expect(client.connected).toBe(false);
+        expect(getChatPendingInputs(state)?.page.items).toEqual([]);
+        expect(getChatHistoryLoadState(state).phase).toBe("failed");
+        return;
+      }
+      socket.emitMessage({
+        type: "res",
+        id: history()[1].id,
+        ok: false,
+        error: { code: "UNAVAILABLE", message: "History unavailable" },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.dynamicImportSettled();
+      expect(client.connected).toBe(true);
+    }
+    if (kind === "admin" || kind === "unadvertised") {
+      expect(ownReads()).toHaveLength(0);
+      return;
+    }
+    expect(ownReads()).toHaveLength(1);
+    expect(ownReads()[0].params).toMatchObject({ sessionKey: "main" });
+    const { first, later } = queuedPair();
+    const page = { items: [later], total: 1, queuedCount: 1 };
+    if (kind === "queue arrived") {
+      applyChatPendingInputs(state, page);
+    } else if (kind === "hidden") {
+      retireChatHistoryRead(state);
+    } else if (kind === "manual retry") {
+      const retry = loadChatHistory(state, { deferBranches: true });
+      socket.emitMessage(
+        gatewaySuccessFrame(history()[2].id, { sessionId: "s", messages: [], pendingInputs: page }),
+      );
+      await retry;
+    }
+    const revoked = {
+      id: first.id,
+      runId: first.runId,
+      acceptedAt: first.acceptedAt,
+      message: first.message,
+      state: "cancelled",
+      endCause: "revoked",
+    };
+
+    socket.emitMessage(
+      gatewaySuccessFrame(ownReads()[0].id, {
+        sessionId: "s",
+        pendingInputs: { items: [revoked], total: 1 },
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    const view = getChatPendingInputs(state);
+    if (kind === "queue arrived" || kind === "manual retry") {
+      expect(view?.page).toEqual(page);
+      expect(view?.queuedInputs.map((item) => item.runId)).toEqual(["later"]);
+      expect(view?.ownOnly).toBeUndefined();
+    } else if (kind === "hidden") {
+      expect(view?.page.items).toEqual([]);
+    } else {
+      expect(view).toMatchObject({ ownOnly: true, page: { items: [revoked] }, queuedCount: 0 });
+      expect(view?.page.items[0]?.queued).toBeUndefined();
+      expect(view?.queuedInputs).toEqual([]);
+    }
+    expect(getChatHistoryLoadState(state).phase).toBe(
+      kind === "manual retry" ? "committed" : "failed",
+    );
+    expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+  });
 
   it.each([
     "held",
