@@ -137,7 +137,8 @@ function coalesceInterSessionUpdates(items: ChatRenderItem[]): ChatRenderItem[] 
     const first = pending[0];
     if (
       first &&
-      (first.senderSession?.sessionKey !== item.senderSession.sessionKey ||
+      (item.startsActivityGroup ||
+        first.senderSession?.sessionKey !== item.senderSession.sessionKey ||
         first.senderSession?.agentId !== item.senderSession.agentId ||
         first.senderSession?.label !== item.senderSession.label)
     ) {

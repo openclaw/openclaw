@@ -69,6 +69,7 @@ export function sameChatItemsStructuralInput(
     (previous.loading === next.loading ||
       hasContentBeforeProgress ||
       (!next.runWorking && !next.subagentWait)) &&
+    sameEntries(previous.breakAfterMessageIds, next.breakAfterMessageIds) &&
     sameEntries(previous.replyPeople, next.replyPeople) &&
     previous.replyLocalPerson === next.replyLocalPerson &&
     previous.searchOpen === next.searchOpen &&

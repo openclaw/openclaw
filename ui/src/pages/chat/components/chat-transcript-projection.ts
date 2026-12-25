@@ -142,6 +142,7 @@ export function projectChatTranscript(
     compactionStatus: props.compactionStatus,
     locale,
     messages: talkHistory.messages,
+    breakAfterMessageIds: realtimeConversation.pendingAnchors(),
     toolMessages: props.toolMessages,
     projectAutomations,
     guardianNotices: props.guardianNotices,

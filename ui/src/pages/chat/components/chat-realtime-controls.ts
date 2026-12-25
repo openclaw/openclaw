@@ -146,6 +146,16 @@ export function projectRealtimeTalkConversation(
   return {
     hasEntries,
     presented,
+    // Live content is placed between whole rows. Keep later messages from
+    // joining the row above a pending caption until history contains it.
+    pendingAnchors: createMemo(
+      () =>
+        captions().turns.flatMap(({ entry, replacement }) => {
+          const anchor = entry.afterMessageId;
+          return !replacement && anchor ? [displayedTails?.get(anchor) ?? anchor] : [];
+        }),
+      { equals: transcriptArraysEqual },
+    ),
     replacedCaptionIds: createMemo(() => captions().replaced, {
       equals: (left, right) => left.size === right.size && [...left].every((id) => right.has(id)),
     }),
