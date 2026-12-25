@@ -6,6 +6,7 @@ import {
   prepareClawBinding,
   proveOwnership,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { listDirectoryTreeStrict } from "../../infra/directory-walk.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import {
@@ -32,6 +33,11 @@ const network = vi.hoisted(() => {
   vi.stubGlobal("fetch", mock);
   return mock;
 });
+
+vi.mock("./tunnel-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./tunnel-runtime.js")>()),
+  tunnelTransportProblem: async () => undefined,
+}));
 
 const it = stateTest("id-v2-remote-setup");
 const issuerUrl = "https://issuer.example.test";
@@ -60,6 +66,7 @@ const config = {
 } as const;
 const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
 let onConfirm = async () => {};
+let onStopWork = async () => {};
 let sub = "account-pat";
 let accountEmail = email;
 let publishStatus = 201;
@@ -107,7 +114,10 @@ beforeEach(() => {
         return new Response(null, { status: 204 });
       case "/v2/claws": {
         expect(typeof init?.body).toBe("string");
-        const delivery = (await readStoredClaw())?.client_trust?.delivery;
+        const stored = await readStoredClaw();
+        const upgrade = stored?.upgrade;
+        const switching = upgrade && "change" in upgrade ? upgrade.change.successor : undefined;
+        const delivery = (switching ?? stored?.client_trust)?.delivery;
         return Response.json(delivery?.pending?.target, { status: publishStatus });
       }
       default:
@@ -116,7 +126,7 @@ beforeEach(() => {
   });
 });
 
-async function start(stateDir: string) {
+async function start(stateDir: string, loaderDomain = "example.test") {
   const profile = await ensureCanonicalUserProfileForEmail(email);
   await setCanonicalUserProfileRole(profile.id, "admin");
   const catalog = await prepareUserProfileCatalog();
@@ -126,11 +136,31 @@ async function start(stateDir: string) {
       ...config.gateway.openclawId,
       clientId: serviceClientId,
       discoveryUrl: serviceDiscoveryUrl,
+      loaderDomain,
+    }),
+    resetScheduler: () => ({
+      getLoadedJobs: () => [],
+      openClawIdResetImpact: () => ({ enabled: 0, disabled: 0 }),
+      prepareStoreKey: async () => "store",
+      getStoreKey: () => "store",
+      suspendOpenClawIdJobs: async () => ({ enabled: 0, disabled: 0, stopRequested: 0 }),
+      stopOpenClawIdRuns: async () => ({ stopRequested: 0 }),
     }),
     getGatewayServer: () => undefined,
     getStateDir: () => stateDir,
     log: { warn: vi.fn(), info: vi.fn() },
   });
+  service.bindEffects(async () => ({
+    captureConnections: () => [],
+    closeConnections: () => {},
+    removeNodePairings: async () => {},
+    reconcileNodePairings: async () => {},
+    revokeDeviceTokens: async (tokens) => [...tokens],
+    stopPredecessorWork: async () => {
+      await onStopWork();
+      return { status: "stopped" };
+    },
+  }));
   const client = {
     connId: "person",
     connect: { role: "operator", scopes: ["operator.admin", "operator.read"] },
@@ -170,8 +200,17 @@ async function start(stateDir: string) {
     const poll = { action: "device_poll", state: payload.state };
     return (await call(poll, "openclawId.account")).payload.idToken as string;
   };
-  const prepare = async (idToken: string, owner: { ownerAccountId?: string } = {}) => {
-    const { payload: target } = await call({ action: "setup_key", hostname, idToken, ...owner });
+  const prepare = async (
+    idToken: string,
+    owner: { ownerAccountId?: string } = {},
+    address = hostname,
+  ) => {
+    const { payload: target } = await call({
+      action: "setup_key",
+      hostname: address,
+      idToken,
+      ...owner,
+    });
     const issued = await issueOwnerKit(target, target.gatewayKeyId, nativeRecoveryMlDsa87);
     const keys = {
       ownerKey: issued.publicKey,
@@ -200,6 +239,7 @@ afterAll(() => {
 afterEach(() => {
   network.mockReset();
   onConfirm = async () => {};
+  onStopWork = async () => {};
   sub = "account-pat";
   accountEmail = email;
   publishStatus = 201;
@@ -376,28 +416,32 @@ it("refuses an OpenClaw ID that isn't this admin's", async ({ state }) => {
   }
 });
 
+function refusedCallers(client: Awaited<ReturnType<typeof start>>["client"]) {
+  return [
+    [{ ...client, connect: { role: "operator", scopes: ["operator.read"] } }, "not_admin"],
+    [
+      {
+        ...client,
+        authenticatedUserId: undefined,
+        authenticatedUserProfile: { profileId: "gateway-owner" },
+        authPolicy: { authMethod: "token" },
+      },
+      "not_local_operator",
+    ],
+    [
+      {
+        ...client,
+        internal: { ...client.internal, openclawIdPeerKey: `iroh:${"ab".repeat(32)}` },
+      },
+      "not_local_operator",
+    ],
+  ] as const;
+}
+
 it("refuses members, shared credentials and tunnel connections", async ({ state }) => {
   const { service, client, call } = await start(state.stateDir);
   try {
-    for (const [caller, code] of [
-      [{ ...client, connect: { role: "operator", scopes: ["operator.read"] } }, "not_admin"],
-      [
-        {
-          ...client,
-          authenticatedUserId: undefined,
-          authenticatedUserProfile: { profileId: "gateway-owner" },
-          authPolicy: { authMethod: "token" },
-        },
-        "not_local_operator",
-      ],
-      [
-        {
-          ...client,
-          internal: { ...client.internal, openclawIdPeerKey: `iroh:${"ab".repeat(32)}` },
-        },
-        "not_local_operator",
-      ],
-    ] as const) {
+    for (const [caller, code] of refusedCallers(client)) {
       for (const action of ["setup_key", "setup_prepare", "setup_commit", "setup_resume"]) {
         expect(await call({ action, idToken: "x" }, undefined, caller)).toMatchObject({
           ok: false,
@@ -412,17 +456,201 @@ it("refuses members, shared credentials and tunnel connections", async ({ state 
   }
 });
 
-it("keeps upgrades of a linked v1 claw on the Gateway's own computer", async ({ state }) => {
-  await linkedClaw({ read: readStoredClaw, write: writeStoredClaw });
-  const { service, call, signIn } = await start(state.stateDir);
+async function startUpgrade() {
+  const claw = await linkedClaw({ read: readStoredClaw, write: writeStoredClaw });
+  await claw.authority.recordDiscovery({
+    owner_account_id: "account-pat",
+    published_binding_seq: claw.prep.binding_seq,
+  });
+  const fixture = await start(claw.stateDir, claw.prep.hostname.split(".").slice(1).join("."));
+  return { ...fixture, claw, address: claw.prep.hostname };
+}
+
+it("upgrades a v1 claw for the admin who owns it, but never approves people that way", async ({
+  state: _state,
+}) => {
+  const { service, client, call, signIn, prepare, address } = await startUpgrade();
   try {
-    expect((await call({}, "openclawId.status")).payload.upgrade).toBeNull();
-    const before = await readStoredClaw();
-    expect(await call({ action: "setup_key", hostname, idToken: await signIn() })).toMatchObject({
-      ok: false,
-      code: "setup_refused",
+    expect((await call({}, "openclawId.status")).payload).toMatchObject({
+      remoteAccessSetup: "personal_admin",
+      owner: false,
+      upgrade: { state: "available", hostname: address, members: [] },
     });
+    expect(await call(await prepare(await signIn(), {}, address))).toMatchObject({
+      ok: true,
+      payload: { published: true, profileLink: "linked" },
+    });
+    expect((await readStoredClaw())?.client_trust?.publicBinding).toMatchObject({
+      accountId: "account-pat",
+      hostname: address,
+    });
+    expect((await call({}, "openclawId.status")).payload).toMatchObject({
+      protocol: { active: "v2" },
+      owner: false,
+      upgrade: null,
+    });
+    const people = "openclawId.formerPeople";
+    expect(await call({}, people)).toMatchObject({
+      ok: true,
+      payload: { ownerDevices: [{ label: "phone", state: "waiting" }] },
+    });
+    for (const method of [
+      "openclawId.membership",
+      "openclawId.enrollment.pending",
+      "openclawId.enrollment.approve",
+    ]) {
+      expect(await call({ action: "list" }, method)).toMatchObject({
+        ok: false,
+        code: "not_owner",
+      });
+    }
+    const reader = { ...client, connect: { role: "operator", scopes: ["operator.read"] } };
+    expect(await call({}, people, reader)).toMatchObject({ ok: false, code: "not_admin" });
+    expect(await call({ dismiss: true }, people)).toMatchObject({
+      ok: false,
+      code: "not_local_operator",
+    });
+    expect((await readStoredClaw())?.formerPeople).toBeTruthy();
+  } finally {
+    await service.stop();
+  }
+});
+
+it("leaves nothing behind when it refuses an upgrade", async ({ state: _state }) => {
+  sub = "account-other";
+  const { service, claw, call, signIn, address } = await startUpgrade();
+  const files = async () =>
+    (await listDirectoryTreeStrict(claw.stateDir)).map((entry) => entry.relativePath);
+  try {
+    const idToken = await signIn();
+    const before = { claw: await readStoredClaw(), files: await files() };
+    const code = "upgrade_account_mismatch";
+    const binding = { bindingDigest: "x", enrollmentCode: "x" };
+    for (const params of [
+      { action: "setup_key", hostname: address },
+      { action: "setup_prepare", keys: {} },
+      { action: "setup_commit", ...binding },
+      { action: "setup_resume", ...binding },
+    ]) {
+      expect(await call({ ...params, idToken })).toMatchObject({ ok: false, code });
+    }
+    vi.spyOn(service, "upgradeOwner").mockResolvedValueOnce(null);
+    const early = { action: "setup_key", hostname: address, idToken, ownerAccountId: sub };
+    expect(await call(early)).toMatchObject({ ok: false });
+    sub = "account-pat";
+    const owner = await signIn();
+    for (const params of [
+      { action: "setup_cancel", idToken },
+      { action: "setup_cancel", idToken: owner },
+      { action: "setup_resume", ...binding, idToken: owner },
+    ]) {
+      expect(await call(params)).toMatchObject({ ok: false });
+    }
+    expect({ claw: await readStoredClaw(), files: await files() }).toEqual(before);
+    const key = { action: "setup_key", hostname: address, idToken: owner };
+    expect(await call(key)).toMatchObject({ ok: true });
+    expect(await files()).not.toEqual(before.files);
+  } finally {
+    await service.stop();
+  }
+});
+
+it.for(["someone else's profile", "their profile's other account"] as const)(
+  "sends the claw's owner to its computer when the upgrade conflicts with %s",
+  async (conflict, { state: _state }) => {
+    const { service, profile, call, signIn, address } = await startUpgrade();
+    try {
+      const other = await ensureCanonicalUserProfileForEmail("other@example.test");
+      await linkCanonicalOpenClawIdUserProfile(
+        conflict === "someone else's profile"
+          ? { profileId: other.id, accountId: sub, email: null }
+          : { profileId: profile.id, accountId: "account-other", email: null },
+      );
+      const before = await readStoredClaw();
+      const key = { action: "setup_key", hostname: address };
+      expect(await call({ ...key, idToken: await signIn() })).toMatchObject({
+        ok: false,
+        code: "upgrade_profile_conflict",
+      });
+      sub = "account-other";
+      expect(await call({ ...key, idToken: await signIn() })).toMatchObject({
+        ok: false,
+        code: "upgrade_account_mismatch",
+      });
+      expect(await readStoredClaw()).toEqual(before);
+    } finally {
+      await service.stop();
+    }
+  },
+);
+
+it("hides and refuses an upgrade for members, shared credentials and the tunnel", async ({
+  state: _state,
+}) => {
+  const { service, client, call, address } = await startUpgrade();
+  try {
+    const before = await readStoredClaw();
+    for (const [caller, code] of refusedCallers(client)) {
+      expect((await call({}, "openclawId.status", caller)).payload.upgrade).toBeNull();
+      for (const action of ["setup_key", "setup_prepare", "setup_commit", "setup_cancel"]) {
+        const params = { action, hostname: address, idToken: "x" };
+        expect(await call(params, undefined, caller)).toMatchObject({ ok: false, code });
+      }
+    }
     expect(await readStoredClaw()).toEqual(before);
+  } finally {
+    await service.stop();
+  }
+});
+
+it.for(["Discovery confirms", "v1 sessions close"] as const)(
+  "stays on v1 when the admin is demoted while %s",
+  async (moment, { state: _state }) => {
+    const { service, profile, call, signIn, prepare, address } = await startUpgrade();
+    try {
+      const commit = await prepare(await signIn(), {}, address);
+      const demote = async () => {
+        await setCanonicalUserProfileRole(profile.id, "reader");
+      };
+      if (moment === "Discovery confirms") {
+        onConfirm = demote;
+      } else {
+        onStopWork = demote;
+      }
+      expect(await call(commit)).toMatchObject({ ok: false, code: "not_admin" });
+      const stored = await readStoredClaw();
+      expect(stored?.authority).toBeTruthy();
+      expect(stored?.upgrade).toBeUndefined();
+      expect(
+        network.mock.calls.map(([input]) =>
+          input instanceof Request ? input.url : input.toString(),
+        ),
+      ).not.toContain("https://discovery.example.test/v2/claws");
+    } finally {
+      await service.stop();
+    }
+  },
+);
+
+it("lets the owner cancel an upgrade from a new connection after the first one drops", async ({
+  state: _state,
+}) => {
+  const { service, client, call, signIn, address } = await startUpgrade();
+  try {
+    const dropped = new AbortController();
+    const first = { ...client, connectionSignal: dropped.signal };
+    const key = { action: "setup_key", hostname: address, idToken: await signIn() };
+    expect(await call(key, undefined, first)).toMatchObject({ ok: true });
+    expect((await call({}, "openclawId.status")).payload.upgrade.state).toBe("preparing");
+    dropped.abort();
+    await vi.waitFor(async () =>
+      expect((await call({}, "openclawId.status")).payload.upgrade.state).toBe("available"),
+    );
+    expect(await call(key)).toMatchObject({ ok: true });
+    expect(await call({ action: "setup_cancel", idToken: key.idToken })).toMatchObject({
+      ok: true,
+      payload: { cancelled: true },
+    });
   } finally {
     await service.stop();
   }

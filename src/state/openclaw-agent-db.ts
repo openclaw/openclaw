@@ -32,7 +32,7 @@ import { prepareSqliteDatabaseDirectory } from "../infra/sqlite-wal-filesystem.j
 import { flushLargeSqliteWal } from "../infra/sqlite-wal-flush.js";
 import { createSqliteWalReclamationResult } from "../infra/sqlite-wal-reclamation.js";
 import {
-  configureSqliteConnectionPragmas,
+  configureStateSqliteConnectionPragmas,
   configureSqlitePreSchemaPragmas,
   type SqliteWalMaintenance,
 } from "../infra/sqlite-wal.js";
@@ -431,7 +431,7 @@ function* openOpenClawAgentDatabaseSteps(
         configureSqlitePreSchemaPragmas(db, {
           busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
         });
-        walMaintenance = configureSqliteConnectionPragmas(db, {
+        walMaintenance = configureStateSqliteConnectionPragmas(db, {
           busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
           autoCheckpointPages: 0,
           flushLargeWal: () => flushLargeSqliteWal(pathname),

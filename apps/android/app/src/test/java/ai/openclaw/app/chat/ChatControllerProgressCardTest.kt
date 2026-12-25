@@ -643,7 +643,7 @@ class ChatControllerProgressCardTest {
   fun runTerminalAndStreamErrorPreserveCard() =
     runTest {
       val gateway = ScriptedGateway(chatControllerTestJson)
-      gateway.respondWith("progressCard.get", cardResponse())
+      gateway.respondWith("progressCard.get", cardResponse(steps = """[{"step":"Compare deployment notes","status":"in_progress"}]"""))
       gateway.respondWith("chat.history", historyResponse("session-1", emptyList()))
       gateway.respondChatSend(status = "started")
       val controller = newController(gateway)
@@ -664,6 +664,39 @@ class ChatControllerProgressCardTest {
       )
       runCurrent()
       assertEquals(1, controller.progressCard.value?.revision)
+      val savedCard = requireNotNull(controller.progressCard.value)
+      val idleFields = """"permissionMode":null,"permissionModePending":false,"hasActiveRun":false,"activeRunIds":[]"""
+      for (nested in listOf(false, true)) {
+        controller.handleGatewayEvent(
+          "sessions.changed",
+          """{"reason":"swarm","session":{"key":"main","agentId":"main",$idleFields,"hasActiveSubagentRun":true,"subagentRunState":"active"}}""",
+        )
+        val active = controller.sessions.value.single { it.key == "main" }
+        assertEquals(true, active.hasActiveSubagentRun)
+        val partialEvents =
+          listOf(
+            "sessions.changed" to """{"reason":"patch","session":{"key":"main","agentId":"main","label":"Working"}}""",
+            "sessions.changed" to """{"reason":"patch","key":"main","agentId":"main","permissionMode":null}""",
+            "session.message" to """{"session":{"key":"main","agentId":"main",$idleFields}}""",
+          )
+        for ((event, payload) in partialEvents) {
+          controller.handleGatewayEvent(event, payload)
+          val partial = controller.sessions.value.single { it.key == "main" }
+          assertEquals(true, partial.hasActiveSubagentRun)
+          assertEquals("active", partial.subagentRunState)
+        }
+        val snapshot =
+          if (nested) {
+            """{"reason":"swarm","sessionKey":"main","agentId":"main",$idleFields,"session":{"key":"main","agentId":"main","permissionModePending":false,"hasActiveRun":false,"activeRunIds":[]}}"""
+          } else {
+            """{"reason":"swarm","sessionKey":"main","agentId":"main",$idleFields}"""
+          }
+        controller.handleGatewayEvent("sessions.changed", snapshot)
+        val settled = controller.sessions.value.single { it.key == "main" }
+        assertNull(settled.hasActiveSubagentRun)
+        assertNull(settled.subagentRunState)
+        assertEquals(savedCard, controller.progressCard.value)
+      }
     }
 
   @Test

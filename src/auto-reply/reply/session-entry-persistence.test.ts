@@ -1,17 +1,19 @@
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as sessions from "../../config/sessions/session-accessor.js";
 import { clearSessionStoreCacheForTest } from "../../config/sessions/store-writer-state.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { persistReplySessionEntry } from "./session-entry-persistence.js";
 
-const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
-  afterEach(() => {
-    clearSessionStoreCacheForTest();
-    cleanup();
-  }),
+const tempDirs = useSessionStoreTempDirs(
+  (cleanup) =>
+    afterEach(async () => {
+      clearSessionStoreCacheForTest();
+      await cleanup();
+    }),
+  "openclaw-reply-session-store-",
 );
 const sessionKey = "agent:main:main";
 const baseEntry: SessionEntry = { sessionId: "session-1", updatedAt: 100 };
@@ -19,7 +21,7 @@ const baseEntry: SessionEntry = { sessionId: "session-1", updatedAt: 100 };
 function fixture(initialEntry: SessionEntry = baseEntry) {
   const scope = {
     sessionKey,
-    storePath: path.join(tempDirs.make("openclaw-reply-session-store-"), "sessions.json"),
+    storePath: path.join(tempDirs.make(), "sessions.json"),
   };
   return {
     ...scope,

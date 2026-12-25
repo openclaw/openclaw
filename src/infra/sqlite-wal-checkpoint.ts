@@ -180,13 +180,14 @@ const SQLITE_WAL_FLUSH_BUSY_WAIT_MS = 30_000;
 const SQLITE_WAL_FLUSH_BUSY_RETRY_MS = 50;
 
 // SQLite skips the database sync when a commit lands during a PASSIVE copy; repeat to cover it.
-export function flushSqliteWal(database: DatabaseSync): void {
+export function flushSqliteWal(database: DatabaseSync, beforeCheckpoint: () => void): void {
   enableMacosCheckpointFullfsync(database);
   const busyDeadline = readProcessTimeMs() + SQLITE_WAL_FLUSH_BUSY_WAIT_MS;
   const retry = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   let flushedFrames = 0;
   let passes = 0;
   while (passes < SQLITE_WAL_FLUSH_MAX_PASSES) {
+    beforeCheckpoint();
     const { busy, logFrames } = readCheckpointResult(checkpoint(database, "PASSIVE"));
     if (busy !== 0) {
       if (readProcessTimeMs() >= busyDeadline) {

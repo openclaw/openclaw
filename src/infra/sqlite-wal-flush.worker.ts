@@ -1,11 +1,16 @@
 import { workerData } from "node:worker_threads";
-import { openPrivateNodeSqliteDatabase, resolveExistingSqliteFileUri } from "./node-sqlite.js";
+import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "./node-sqlite.js";
 import { flushSqliteWal } from "./sqlite-wal-checkpoint.js";
+import { guardSqliteWalWriteback } from "./sqlite-wal.js";
 
 const databasePath: string = workerData;
-const database = openPrivateNodeSqliteDatabase(resolveExistingSqliteFileUri(databasePath));
+const database = openNodeSqliteDatabase(resolveExistingSqliteFileUri(databasePath));
 try {
-  flushSqliteWal(database);
+  const sidecars = guardSqliteWalWriteback(database, {
+    databasePath,
+    databaseLabel: "openclaw-agent",
+  });
+  flushSqliteWal(database, sidecars.check);
 } finally {
   database.close();
 }
