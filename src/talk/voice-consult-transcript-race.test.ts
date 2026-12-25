@@ -153,7 +153,7 @@ describe("spoken copy of a consult reply", () => {
     consultReply: ConsultReply | null = reply,
     findConsultReply: typeof findTalkConsultReply = findTalkConsultReply,
     retryLookup?: typeof findTalkConsultReply,
-    followUp?: string,
+    followUp?: { text: string; partial?: string },
   ) {
     const { appendConsultReply, scope, sessionKey, storePath } = await prepareConsultTurn(
       label,
@@ -172,13 +172,6 @@ describe("spoken copy of a consult reply", () => {
       runId,
     });
     const replyId = consultReply ? appendConsultReply(consultReply, runId) : undefined;
-    const nextTurn = followUp
-      ? SessionManager.open(scope, path.dirname(storePath)).appendMessageWithTranscriptAnchor({
-          role: "user",
-          content: followUp,
-          timestamp: 6,
-        }).anchor
-      : undefined;
     const transcript =
       line.consultDelivery && replyId
         ? { ...line, consultDelivery: { messageId: replyId, ...line.consultDelivery } }
@@ -189,6 +182,23 @@ describe("spoken copy of a consult reply", () => {
       sessionTarget: { sessionKey, storePath },
       voiceSessionId,
     };
+    if (followUp?.partial) {
+      await appendClientVoiceTranscript({
+        ...target,
+        ...transcript,
+        entryId: "sideband",
+        text: followUp.partial,
+        providerOwned: true,
+        findConsultReply,
+      });
+    }
+    const nextTurn = followUp
+      ? SessionManager.open(scope, path.dirname(storePath)).appendMessageWithTranscriptAnchor({
+          role: "user",
+          content: followUp.text,
+          timestamp: 6,
+        }).anchor
+      : undefined;
     const result = await appendClientVoiceTranscript({
       ...target,
       ...transcript,
@@ -420,7 +430,7 @@ describe("spoken copy of a consult reply", () => {
     expect(messages).toEqual(["earlier question", QUESTION, spoken]);
   });
 
-  it("preserves the next user turn when a previous spoken response arrives late", async () => {
+  it.each([false, true])("preserves the next user turn (partial %s)", async (partial) => {
     const { scope, nextTurn, result, replyId } = await speakAfterConsultReply(
       "voice-consult-overlap",
       { role: "assistant", text: spoken, consultDelivery: { runId } },
@@ -428,7 +438,7 @@ describe("spoken copy of a consult reply", () => {
       reply,
       findTalkConsultReply,
       undefined,
-      "What about tomorrow?",
+      { text: "What about tomorrow?", partial: partial ? "I found five files" : undefined },
     );
     expect(result).toEqual({ duplicateOf: replyId });
     if (!nextTurn) {

@@ -865,7 +865,8 @@ it("restores bounded relay history after the original voice provider finishes cl
   }
 });
 
-it("stores a public sideband readback and browser transcript on one saved answer", async () => {
+const readbackOrders = ["browser first", "sideband first", "sideband only"];
+it.each(readbackOrders)("stores one public readback (%s)", async (order) => {
   const voiceSessionId = expectDefined(
     (
       await createNativeTalkCall(dispatch, true, {
@@ -899,29 +900,49 @@ it("stores a public sideband readback and browser transcript on one saved answer
     },
   );
   const delegationItemId = "weather";
-  const text = "It is sunny.";
+  const text = "It is sunny this afternoon.";
+  const partial = "It is sunny";
   expectDefined(
     browserRequest?.onDelegationConsultDelivery,
     "delivery callback",
   )({ delegationItemId, runId, messageId });
-  expectOk(
-    await dispatch("talk.client.transcript", {
-      sessionKey: "main",
-      voiceSessionId,
-      role: "assistant",
-      entryId: "1",
-      text,
-      delegationItemId,
-    }),
+  const browserFinal = async () => {
+    expectOk(
+      await dispatch("talk.client.transcript", {
+        sessionKey: "main",
+        voiceSessionId,
+        role: "assistant",
+        entryId: "1",
+        text,
+        delegationItemId,
+      }),
+    );
+  };
+  const sideband = expectDefined(
+    browserRequest?.gatewayControl?.onTranscript,
+    "provider transcript",
   );
-  expectDefined(browserRequest?.gatewayControl?.onTranscript, "provider transcript")(
-    "assistant",
-    text,
-    true,
-  );
+  if (order === "browser first") {
+    await browserFinal();
+  }
+  sideband("assistant", partial, true);
+  sideband("user", "What about tomorrow?", true);
+  sideband("assistant", "Let me check.", true);
+  if (order === "sideband first") {
+    await browserFinal();
+  }
   expectOk(await dispatch("talk.client.close", { sessionKey: "main", voiceSessionId }));
+  const spokenResponse = order === "sideband only" ? partial : text;
   expect(readSessionTranscriptMessageEvents({ ...scope, sessionId })).toMatchObject([
-    { event: { message: { content, __openclaw: { runId, spokenResponse: text } } } },
+    { event: { message: { content, __openclaw: { runId, spokenResponse } } } },
+    {
+      event: {
+        message: { role: "user", content: [{ type: "text", text: "What about tomorrow?" }] },
+      },
+    },
+    {
+      event: { message: { role: "assistant", content: [{ type: "text", text: "Let me check." }] } },
+    },
   ]);
 });
 
