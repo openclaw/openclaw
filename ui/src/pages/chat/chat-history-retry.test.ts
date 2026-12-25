@@ -3624,6 +3624,7 @@ describe("shared chat history transient recovery", () => {
     "early Latest",
     "early consumed",
     "early last",
+    "early last empty",
     "early last consumed",
   ] as const)(
     "keeps a confirmed invitee revocation when a complete page omitted the chip (%s)",
@@ -3650,6 +3651,8 @@ describe("shared chat history transient recovery", () => {
           }
         : later;
       const count = last ? 0 : 1;
+      const empty = kind === "early last empty";
+      const selected = empty ? [] : [remaining];
       const sessionInfo = {
         key: "main",
         sessionId: "s",
@@ -3693,7 +3696,7 @@ describe("shared chat history transient recovery", () => {
           sessionId: "s",
           sessionInfo,
           messages: [],
-          pendingInputs: { items: [remaining], total: 1, queuedCount: count },
+          pendingInputs: { items: selected, total: selected.length, queuedCount: count },
           inputReceipts: [
             ...(last ? [] : [{ runId: later.runId, state: "pending", queued: true }]),
             ...(consumed
@@ -3703,7 +3706,7 @@ describe("shared chat history transient recovery", () => {
         }),
       );
       await fresh;
-      expect(view.page.items).toEqual([remaining]);
+      expect(view.page.items).toEqual(selected);
       expect(view.queuedInputs.map((row) => row.id)).toEqual(last ? [] : [later.id]);
       if (early) {
         await expire();
@@ -3716,16 +3719,33 @@ describe("shared chat history transient recovery", () => {
         return;
       }
       expect(lookup).toHaveLength(1);
-      const cancelled = { ...first, queued: undefined, state: "cancelled", endCause: "revoked" };
+      const { queued: _queued, ...original } = first;
+      const cancelled = { ...original, state: "cancelled", endCause: "revoked" };
+      const other = {
+        ...cancelled,
+        id: "second-tab",
+        runId: "other-run",
+        message: { role: "user", content: "Other draft" },
+      };
+      const items = empty ? [cancelled, other] : [cancelled];
       socket.emitMessage(
         gatewaySuccessFrame(lookup[0].id, {
           sessionId: "s",
-          pendingInputs: { items: [cancelled], total: 1, queuedCount: 0 },
+          pendingInputs: { items, total: items.length, queuedCount: 0 },
         }),
       );
       await vi.advanceTimersByTimeAsync(0);
-      expect(getChatPendingInputs(state)).toBe(view);
-      expect(view.page.items).toEqual(consumed ? [remaining] : [remaining, cancelled]);
+      if (empty) {
+        expect(getChatPendingInputs(state)).toMatchObject({
+          ownOnly: true,
+          page: { items, total: 2 },
+          queuedCount: 0,
+        });
+        expect(getChatPendingInputs(state)?.page.items).toStrictEqual(items);
+      } else {
+        expect(getChatPendingInputs(state)).toBe(view);
+        expect(view.page.items).toEqual(consumed ? [remaining] : [remaining, cancelled]);
+      }
       expect(view.queuedInputs.map((row) => row.id)).toEqual(last ? [] : [later.id]);
       expect(view.queuedCount).toBe(count);
       expect(view.ownCancellationRuns).toBeUndefined();

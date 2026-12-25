@@ -162,24 +162,23 @@ function restoreMissingOwnInputs(
 ) {
   const view = getChatPendingInputs(state);
   const candidates = view?.ownCancellationRuns;
+  const preservePage =
+    view &&
+    (view.request ||
+      view.error ||
+      view.before !== undefined ||
+      view.page.total ||
+      view.page.items.length ||
+      view.queuedCount);
   const queued =
     view &&
     (view.queuedInputs.length ||
       (candidates?.size &&
-        (view.before === undefined ||
+        ((preservePage && view.before === undefined) ||
           Array.from(candidates.values()).some((input) => input.confirmed))))
       ? view.queuedInputs
       : undefined;
-  if (
-    !mayRestoreOwnCancelledInputs(state) ||
-    (queued
-      ? !invited
-      : view?.request ||
-        view?.error ||
-        view?.before !== undefined ||
-        view?.page.total ||
-        view?.queuedCount)
-  ) {
+  if (!mayRestoreOwnCancelledInputs(state) || (queued ? !invited : preservePage)) {
     return undefined;
   }
   const requests = chatHistoryRequests(state);
