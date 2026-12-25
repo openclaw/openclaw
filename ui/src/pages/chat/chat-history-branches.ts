@@ -95,8 +95,6 @@ export function refreshChatBranches(
   state: ChatState,
   options: { ifStale?: boolean } = {},
 ): Promise<void> {
-  // Hidden-pane retirement and invalidation keep interest, but a new connection
-  // or conversation must earn its own demand before enumerating the full tree.
   const scopeKey = chatBranchesScopeKey(state);
   if (!scopeKey || chatHistoryRequests(state).branchInterest !== scopeKey) {
     return Promise.resolve();
@@ -105,8 +103,6 @@ export function refreshChatBranches(
 }
 
 async function requestChatBranches(state: ChatState, reuseSettled = false): Promise<void> {
-  // Reopening and passive hydration share a settled receipt. Mutations and
-  // explicit Retry own re-enumeration, including retrying errors.
   const query = getChatBranchesQueryState(state);
   if (reuseSettled && (query.status === "ready" || query.status === "error")) {
     return;
@@ -139,8 +135,6 @@ async function requestChatBranches(state: ChatState, reuseSettled = false): Prom
         if (JSON.stringify(state.chatBranches ?? []) !== JSON.stringify(branches)) {
           state.chatBranches = branches;
         }
-        // Retained rows survive a transient disconnect without retaining the old
-        // client. Account/agent replacement cannot display another scope's rows.
         requests.branchDataScope = branchDataScope(state);
         requests.branchQuery = { scopeKey, query: { status: "ready" } };
       }
