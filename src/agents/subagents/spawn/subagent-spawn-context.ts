@@ -72,6 +72,7 @@ export async function prepareSubagentSessionContext(params: {
     );
     const forkedResult = await forkSessionEntryFromParent({
       commitGuard: params.assertActive,
+      config: params.cfg,
       storePath: childTarget.readSource?.path ?? childTarget.storePath,
       parentSessionKey: parentTarget.canonicalKey,
       parentStoreKeys: parentTarget.storeKeys,

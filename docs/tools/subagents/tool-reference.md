@@ -18,6 +18,11 @@ Thread-bound spawns follow `threadBindings.defaultSpawnContext`, which defaults
 to `fork`. Pass `context: "isolated"` when the child must start clean. Use `fork`
 sparingly; it does not replace a clear task prompt.
 
+If the requester's conversation was compacted or reset, the child starts from the
+latest summary or reset and the messages kept with it. Earlier messages are not in
+the child's own history; they stay in the requester session. A child started with
+`visible: true` copies the whole conversation.
+
 <a id="tool-sessions-spawn" />
 
 ## Tool: `sessions_spawn`

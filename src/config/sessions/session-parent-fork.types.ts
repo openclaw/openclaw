@@ -18,7 +18,9 @@ export type ParentForkEntryPatch = {
   forked?: Partial<SessionEntry>;
 };
 export type ParentForkTailOptions = { forkFrom?: "last-completed"; maxTokens?: number };
-export type ParentForkEntryParams = Omit<ForkSessionEntryFromParentTargetParams, "commitGuard">;
+export type ParentForkEntryParams = Omit<ForkSessionEntryFromParentTargetParams, "commitGuard"> & {
+  contextOnly?: boolean;
+};
 export type ParentForkEntryPreparation = {
   parentEntry?: SessionEntry;
   base?: SessionEntry;

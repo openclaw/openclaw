@@ -37,8 +37,12 @@ import {
   prepareSessionStoreReaderCandidates,
   withSessionStoreTarget,
 } from "./session-store-target-runtime.js";
+import { prepareReconcileParams } from "./session-transcript-reconcile-readiness.js";
+import { waitForPreparedSessionTranscriptProjection } from "./session-transcript-reconcile.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 import type { SessionEntry } from "./types.js";
+
+const PROJECTION_WAIT_TIMEOUT_MS = 10_000;
 
 type ForkStoreScope = { agentId?: string; sessionKey: string; storePath: string };
 type ForkOwner = Pick<
@@ -316,7 +320,15 @@ export async function forkParentEntryInWorker(
       const skipExisting = plannedPatch?.skipExisting && prepared.base.sessionId?.trim();
       let cliForkProviders: string[] | undefined;
       if (!skipExisting) {
-        await owner.restore(prepared.parentEntry.sessionId);
+        const { sessionId } = prepared.parentEntry;
+        await owner.restore(sessionId);
+        if (planned.contextOnly) {
+          await waitForPreparedSessionTranscriptProjection(
+            sessionId,
+            prepareReconcileParams(owner.database),
+            AbortSignal.timeout(PROJECTION_WAIT_TIMEOUT_MS),
+          ).catch(() => {});
+        }
         const { cliBackendSupportsSessionFork } = await import("../../agents/cli-backends.js");
         owner.assertCurrent();
         cliForkProviders = Object.keys(
