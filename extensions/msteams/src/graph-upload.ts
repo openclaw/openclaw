@@ -29,8 +29,8 @@ const TEAM_SITE_CACHE_MAX_ENTRIES = 500;
 
 /**
  * Where a Teams file send stores its upload. A site's default library gets a sharing link; a
- * private or shared channel's own library already limits access to channel members, so it gets
- * none.
+ * private or shared channel's own library gets none, so the file inherits the permissions of its
+ * destination folder in that library.
  */
 export type MSTeamsSharePointDrive =
   | { siteId: string; driveId?: undefined }
@@ -279,7 +279,7 @@ export async function uploadAndShareSharePoint(
   }
   const itemId = data.id;
   if (params.driveId !== undefined) {
-    // The channel library already limits access to channel members; a link would widen it.
+    // The file inherits the channel library's folder permissions; a link would widen them.
     return { itemId };
   }
 
