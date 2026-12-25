@@ -1,5 +1,6 @@
 import { deepStrictEqual } from "node:assert";
 import { hash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { responsesPromptObserver } from "@openclaw/ai/internal/openai";
 import * as cjk from "@openclaw/normalization-core/cjk-chars";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
@@ -11,11 +12,15 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareModelRequestBody } from "../../../packages/ai/src/transports/model-request-body.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import type { WorkerTaskPool } from "../../infra/worker-task-pool.js";
+import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
+import { DEFAULT_WORKER_PENDING_BYTES } from "../../infra/worker-task-capacity.js";
+import { WorkerTaskError, WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import type { Message } from "../../llm/types.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
+import { log } from "./logger.js";
+import { fingerprintMessage, messageFingerprints } from "./prompt-cache-history.js";
 import { prepareProviderPrompt } from "./provider-prompt-serialization.js";
 import {
   beginThinkingAttempt,
@@ -38,6 +43,16 @@ import { applySessionForkRequest } from "./session-fork-request.js";
 vi.mock("@openclaw/normalization-core/cjk-chars", async (importOriginal) => {
   const actual = await importOriginal<typeof cjk>();
   return { ...actual, estimateStringTokenPressure: vi.fn(actual.estimateStringTokenPressure) };
+});
+
+vi.mock("./provider-prompt-serialization.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./provider-prompt-serialization.js")>();
+  return { ...actual, prepareProviderPrompt: vi.fn(actual.prepareProviderPrompt) };
+});
+
+vi.mock("./prompt-cache-history.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./prompt-cache-history.js")>();
+  return { ...actual, fingerprintMessage: vi.fn(actual.fingerprintMessage) };
 });
 
 const model = {
@@ -747,4 +762,478 @@ describe("final model request gate", () => {
     await expect(wrapped(model, context, { signal: controller.signal })).rejects.toThrow();
     expect(gate).toHaveBeenCalledTimes(3);
   });
+});
+
+describe("provider prompt worker capacity handling", () => {
+  beforeEach(() => {
+    vi.mocked(prepareProviderPrompt).mockClear();
+    vi.mocked(fingerprintMessage).mockClear();
+  });
+
+  function promptPool() {
+    return resolveGlobalSingleton<WorkerTaskPool<PromptPreparationTask, PromptPreparationResult>>(
+      Symbol.for("openclaw.providerPromptHashPool"),
+      () => {
+        throw new Error("Expected provider prompt state to initialize its worker pool");
+      },
+    );
+  }
+
+  function submitProviderPrompt(payload: unknown, signal?: AbortSignal) {
+    const wrapped = observe(state, async (_model, _context, options) => {
+      await options?.onPayload?.(payload, model);
+      return createResultStream("stop");
+    });
+    return wrapped(model, context, signal ? { signal } : {});
+  }
+
+  function overloadedError(capacityAvailable?: Promise<void>) {
+    return new WorkerTaskError("worker task capacity reached [pool pending bytes]", "overloaded", {
+      capacityAvailable,
+    });
+  }
+
+  it("waits for provider capacity recovery and resubmits to the worker instead of falling back", async () => {
+    const payload = { input: "provider capacity recovery 🦞".repeat(512), model: model.id };
+    const expected = prepareProviderPrompt({ payload, encode: false });
+    vi.mocked(prepareProviderPrompt).mockClear();
+    const capacity = createDeferred<void>();
+    const worker = vi
+      .spyOn(promptPool(), "run")
+      .mockRejectedValueOnce(overloadedError(capacity.promise))
+      .mockResolvedValueOnce({ kind: "provider", prompt: expected });
+
+    try {
+      const pending = submitProviderPrompt(payload);
+      const settled = Promise.allSettled([pending]);
+      await delay(20);
+
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(prepareProviderPrompt)).not.toHaveBeenCalled();
+
+      capacity.resolve();
+      await pending;
+
+      expect(worker).toHaveBeenCalledTimes(2);
+      const retriedInput = worker.mock.calls[1]?.[0];
+      expect(typeof retriedInput).toBe("function");
+      if (typeof retriedInput === "function") {
+        expect(retriedInput()).toEqual({ payload, encode: false });
+      }
+      expect(vi.mocked(prepareProviderPrompt)).not.toHaveBeenCalled();
+      expect(state.lastAttempt?.digest).toBe(expected.digest);
+      await settled;
+    } finally {
+      capacity.resolve();
+      worker.mockRestore();
+    }
+  });
+
+  it("falls back locally for the provider after 2000ms when capacity never recovers", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const payload = { input: "provider timeout fallback", model: model.id };
+    const capacity = createDeferred<void>();
+    const worker = vi
+      .spyOn(promptPool(), "run")
+      .mockRejectedValue(overloadedError(capacity.promise));
+
+    try {
+      const startedAt = performance.now();
+      const pending = submitProviderPrompt(payload);
+      const settled = Promise.allSettled([pending]);
+
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(vi.mocked(prepareProviderPrompt)).not.toHaveBeenCalled();
+      expect(worker).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+
+      expect(performance.now() - startedAt).toBe(2_000);
+      expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(state.lastAttempt?.digest).toBe(
+        vi.mocked(prepareProviderPrompt).mock.results[0]?.value.digest,
+      );
+      await settled;
+    } finally {
+      capacity.resolve();
+      worker.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops waiting on provider abort without executing local fallback", async () => {
+    const payload = { input: "provider abort while waiting", model: model.id };
+    const capacity = createDeferred<void>();
+    const controller = new AbortController();
+    const abortReason = new Error("provider capacity wait cancelled");
+    const worker = vi
+      .spyOn(promptPool(), "run")
+      .mockRejectedValue(overloadedError(capacity.promise));
+
+    try {
+      const pending = submitProviderPrompt(payload, controller.signal);
+      const outcome = Promise.allSettled([pending]);
+      await vi.waitFor(() => expect(worker).toHaveBeenCalledTimes(1));
+      await delay(10);
+
+      controller.abort(abortReason);
+
+      await expect(pending).rejects.toBe(abortReason);
+      expect(vi.mocked(prepareProviderPrompt)).not.toHaveBeenCalled();
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(state.lastAttempt).toBeUndefined();
+      capacity.resolve();
+      await delay(10);
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(prepareProviderPrompt)).not.toHaveBeenCalled();
+      await outcome;
+    } finally {
+      capacity.resolve();
+      worker.mockRestore();
+    }
+  });
+
+  it.each([
+    ["unavailable", new WorkerTaskError("worker unavailable", "unavailable")],
+    ["failed", new WorkerTaskError("worker failed", "failed")],
+    ["timeout", new WorkerTaskError("worker timed out", "timeout")],
+    ["plain error", new Error("ordinary preparation failure")],
+    ["oversized overloaded without capacityAvailable", overloadedError()],
+  ])("does not capacity-wait provider prompts on %s", async (_label, failure) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const payload = { input: "provider non-capacity fallback", model: model.id };
+    const worker = vi.spyOn(promptPool(), "run").mockRejectedValue(failure);
+    try {
+      const pending = submitProviderPrompt(payload);
+      await vi.advanceTimersByTimeAsync(0);
+      await pending;
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
+      expect(state.lastAttempt?.digest).toBe(
+        vi.mocked(prepareProviderPrompt).mock.results[0]?.value.digest,
+      );
+    } finally {
+      worker.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("history prompt worker capacity handling", () => {
+  beforeEach(() => {
+    vi.mocked(prepareProviderPrompt).mockClear();
+    vi.mocked(fingerprintMessage).mockClear();
+  });
+
+  function promptPool() {
+    return resolveGlobalSingleton<WorkerTaskPool<PromptPreparationTask, PromptPreparationResult>>(
+      Symbol.for("openclaw.providerPromptHashPool"),
+      () => {
+        throw new Error("Expected provider prompt state to initialize its worker pool");
+      },
+    );
+  }
+
+  function historyMessages(count: number, prefix: string): Message[] {
+    return Array.from({ length: count }, (_, index) => {
+      const message: Message = {
+        role: "user",
+        content: `${prefix} ${index} ${"history payload ".repeat(16)}`,
+        timestamp: index + 1,
+      };
+      freezeJsonSnapshot(message);
+      return message;
+    });
+  }
+
+  function overloadedError(capacityAvailable?: Promise<void>) {
+    return new WorkerTaskError("worker task capacity reached [shared compute]", "overloaded", {
+      capacityAvailable,
+    });
+  }
+
+  it("waits for history capacity recovery and resubmits the batch to the worker", async () => {
+    const messages = historyMessages(3, "capacity recovery");
+    const expected = messages.map((message, index) => ({
+      role: message.role,
+      identityLength: 1,
+      layout: "worker",
+      packed: `worker-fingerprint-${index}`,
+    }));
+    const capacity = createDeferred<void>();
+    const worker = vi
+      .spyOn(promptPool(), "run")
+      .mockRejectedValueOnce(overloadedError(capacity.promise))
+      .mockResolvedValueOnce({ kind: "history", fingerprints: expected });
+
+    try {
+      const pending = preparePromptCacheHistory(messages);
+      const settled = Promise.allSettled([pending]);
+      await delay(20);
+
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(fingerprintMessage)).not.toHaveBeenCalled();
+      expect(messages.every((message) => !messageFingerprints.has(message))).toBe(true);
+
+      capacity.resolve();
+      await pending;
+
+      expect(worker).toHaveBeenCalledTimes(2);
+      expect(worker.mock.calls[1]?.[0]).toMatchObject({ history: messages });
+      expect(vi.mocked(fingerprintMessage)).not.toHaveBeenCalled();
+      expect(messages.map((message) => messageFingerprints.get(message)?.packed)).toEqual(
+        expected.map((item) => item.packed),
+      );
+      await settled;
+    } finally {
+      capacity.resolve();
+      worker.mockRestore();
+    }
+  });
+
+  it("shares one 2000ms capacity deadline across all history batches", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const expectedPacked = historyMessages(257, "shared deadline").map(
+      (message) => fingerprintMessage(message).packed,
+    );
+    const messages = historyMessages(257, "shared deadline");
+    vi.mocked(fingerprintMessage).mockClear();
+    const capacity = createDeferred<void>();
+    const worker = vi
+      .spyOn(promptPool(), "run")
+      .mockRejectedValue(overloadedError(capacity.promise));
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
+
+    try {
+      const startedAt = performance.now();
+      let done = false;
+      const pending = preparePromptCacheHistory(messages);
+      const tracked = pending.then(() => {
+        done = true;
+      });
+      const settled = Promise.allSettled([pending]);
+
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(vi.mocked(fingerprintMessage)).not.toHaveBeenCalled();
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(done).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await tracked;
+
+      expect(done).toBe(true);
+      expect(performance.now() - startedAt).toBe(2_000);
+      expect(worker).toHaveBeenCalledTimes(3);
+      expect(vi.mocked(fingerprintMessage)).toHaveBeenCalledTimes(257);
+      expect(messages.map((message) => messageFingerprints.get(message)?.packed)).toEqual(
+        expectedPacked,
+      );
+      for (const call of warn.mock.calls) {
+        expect(String(call[0])).toMatch(/still saturated after wait/);
+        expect(String(call[0])).not.toMatch(/unavailable/i);
+      }
+      await settled;
+    } finally {
+      capacity.resolve();
+      worker.mockRestore();
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops waiting on history abort without local fallback or later batches", async () => {
+    const messages = historyMessages(130, "history abort");
+    const capacity = createDeferred<void>();
+    const controller = new AbortController();
+    const abortReason = new Error("history capacity wait cancelled");
+    const worker = vi
+      .spyOn(promptPool(), "run")
+      .mockRejectedValue(overloadedError(capacity.promise));
+
+    try {
+      const pending = preparePromptCacheHistory(messages, controller.signal);
+      const outcome = Promise.allSettled([pending]);
+      await vi.waitFor(() => expect(worker).toHaveBeenCalledTimes(1));
+      await delay(10);
+
+      controller.abort(abortReason);
+
+      await expect(pending).rejects.toBe(abortReason);
+      expect(vi.mocked(fingerprintMessage)).not.toHaveBeenCalled();
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(messages.every((message) => !messageFingerprints.has(message))).toBe(true);
+      capacity.resolve();
+      await delay(10);
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(fingerprintMessage)).not.toHaveBeenCalled();
+      await outcome;
+    } finally {
+      capacity.resolve();
+      worker.mockRestore();
+    }
+  });
+
+  it.each([
+    ["unavailable", new WorkerTaskError("worker unavailable", "unavailable"), /unavailable/],
+    ["failed", new WorkerTaskError("worker failed", "failed"), /unavailable/],
+    ["timeout", new WorkerTaskError("worker timed out", "timeout"), /unavailable/],
+    ["plain error", new Error("ordinary preparation failure"), /unavailable/],
+    [
+      "oversized overloaded without capacityAvailable",
+      overloadedError(),
+      /exceeds worker capacity/,
+    ],
+  ])(
+    "does not capacity-wait history on %s and logs accurate cause",
+    async (_label, failure, expectedLog) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const messages = historyMessages(130, "history non-capacity");
+      const worker = vi.spyOn(promptPool(), "run").mockRejectedValue(failure);
+      const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
+      try {
+        const startedAt = performance.now();
+        await preparePromptCacheHistory(messages);
+        expect(performance.now() - startedAt).toBe(0);
+        expect(worker).toHaveBeenCalledTimes(2);
+        expect(vi.mocked(fingerprintMessage)).toHaveBeenCalledTimes(130);
+        expect(warn).toHaveBeenCalledTimes(2);
+        for (const call of warn.mock.calls) {
+          expect(String(call[0])).toMatch(expectedLog);
+        }
+        for (const message of messages) {
+          expect(messageFingerprints.has(message)).toBe(true);
+        }
+      } finally {
+        worker.mockRestore();
+        warn.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
+});
+
+describe("shared worker pool saturation integration", () => {
+  const workerUrl = resolveRuntimeProcessEntrypointUrl("providerPromptState");
+
+  function startBlocker() {
+    const gate = createDeferred<void>();
+    const blockerPool = new WorkerTaskPool<PromptPreparationTask, PromptPreparationResult>({
+      workerUrl,
+      sharedCompute: true,
+      maxWorkers: 1,
+      idleTimeoutMs: 0,
+    });
+    const task = blockerPool.run(
+      async () => {
+        await gate.promise;
+        return { payload: { input: "blocker" }, encode: false };
+      },
+      { inputBytes: DEFAULT_WORKER_PENDING_BYTES },
+    );
+    expect(blockerPool.getSnapshot().pendingTasks).toBe(1);
+    return {
+      async release() {
+        gate.resolve();
+        await task;
+        await vi.waitFor(() => expect(blockerPool.getSnapshot().pendingTasks).toBe(0));
+      },
+      async close() {
+        gate.resolve();
+        await Promise.allSettled([task]);
+        await blockerPool.close();
+      },
+    };
+  }
+
+  beforeEach(() => {
+    vi.mocked(prepareProviderPrompt).mockClear();
+    vi.mocked(fingerprintMessage).mockClear();
+  });
+
+  it("runs provider prompt on the worker after real shared budget capacity recovers", async () => {
+    const blocker = startBlocker();
+    const payload = { input: "real shared provider capacity 🦞".repeat(128), model: model.id };
+    const expected = prepareProviderPrompt({ payload, encode: false });
+    vi.mocked(prepareProviderPrompt).mockClear();
+    const pool = resolveGlobalSingleton<
+      WorkerTaskPool<PromptPreparationTask, PromptPreparationResult>
+    >(Symbol.for("openclaw.providerPromptHashPool"), () => {
+      throw new Error("Expected provider prompt hash pool");
+    });
+    const workerRun = vi.spyOn(pool, "run");
+    const controller = new AbortController();
+    try {
+      const promptState: ProviderPromptState = {};
+      const wrapped = observe(promptState, async (_model, _context, options) => {
+        await options?.onPayload?.(payload, model);
+        return createResultStream("stop");
+      });
+      let done = false;
+      const pending = wrapped(model, context, { signal: controller.signal }).then((value) => {
+        done = true;
+        return value;
+      });
+      const settled = Promise.allSettled([pending]);
+      await delay(100);
+
+      expect(done).toBe(false);
+      expect(workerRun).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(prepareProviderPrompt)).not.toHaveBeenCalled();
+
+      await blocker.release();
+      await pending;
+
+      expect(done).toBe(true);
+      expect(workerRun.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(vi.mocked(prepareProviderPrompt)).not.toHaveBeenCalled();
+      expect(promptState.lastAttempt?.digest).toBe(expected.digest);
+      await settled;
+    } finally {
+      controller.abort();
+      workerRun.mockRestore();
+      await blocker.close();
+    }
+  }, 30_000);
+
+  it("runs prompt history on the worker after real shared budget capacity recovers", async () => {
+    const blocker = startBlocker();
+    const makeMessages = () =>
+      Array.from({ length: 2 }, (_, index) => {
+        const message: Message = {
+          role: "user",
+          content: `real shared history ${index} ${"shared saturation ".repeat(32)}`,
+          timestamp: index + 1,
+        };
+        freezeJsonSnapshot(message);
+        return message;
+      });
+    const expectedPacked = makeMessages().map((message) => fingerprintMessage(message).packed);
+    vi.mocked(fingerprintMessage).mockClear();
+    const messages = makeMessages();
+    try {
+      let done = false;
+      const pending = preparePromptCacheHistory(messages).then(() => {
+        done = true;
+      });
+      const settled = Promise.allSettled([pending]);
+      await delay(100);
+
+      expect(done).toBe(false);
+      expect(vi.mocked(fingerprintMessage)).not.toHaveBeenCalled();
+
+      await blocker.release();
+      await pending;
+
+      expect(done).toBe(true);
+      expect(vi.mocked(fingerprintMessage)).not.toHaveBeenCalled();
+      expect(messages.map((message) => messageFingerprints.get(message)?.packed)).toEqual(
+        expectedPacked,
+      );
+      await settled;
+    } finally {
+      await blocker.close();
+    }
+  }, 30_000);
 });

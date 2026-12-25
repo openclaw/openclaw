@@ -16,9 +16,13 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import type { ThinkLevel } from "../../auto-reply/thinking.js";
+import {
+  runSessionReadWithCapacityWait,
+  SESSION_READ_CAPACITY_WAIT_MS,
+} from "../../config/sessions/session-transcript-worker-resources.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
-import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
+import { WorkerTaskError, WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import type { Message } from "../../llm/types.js";
 import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../../sessions/nested-tool-activity.js";
 import type {
@@ -339,8 +343,11 @@ async function recordProviderPrompt(params: {
   const task = { payload: params.payload, encode: params.encode === true };
   const payload =
     inputBytes !== undefined
-      ? await promptHashPool
-          .run(() => task, { inputBytes, signal: params.signal })
+      ? await runSessionReadWithCapacityWait(
+          () => promptHashPool.run(() => task, { inputBytes, signal: params.signal }),
+          SESSION_READ_CAPACITY_WAIT_MS,
+          params.signal,
+        )
           .then((result) => {
             if (result.kind !== "provider") {
               throw new Error("Unexpected prompt preparation result");
@@ -701,6 +708,7 @@ export async function preparePromptCacheHistory(
     }
   }
   const batchCount = Math.max(missing.length, standaloneTexts.length);
+  const capacityWaitDeadline = performance.now() + SESSION_READ_CAPACITY_WAIT_MS;
   for (let start = 0; start < batchCount; start += 128) {
     const batch = missing.slice(start, start + 128);
     const texts = standaloneTexts.slice(start, start + 128);
@@ -712,14 +720,19 @@ export async function preparePromptCacheHistory(
     let fingerprints: PromptHistoryFingerprint[];
     try {
       const textSources = texts.map(({ source }) => source);
-      const result = await promptHashPool.run(
-        { history: batch, ...(textSources.length > 0 ? { textSources } : {}) },
-        {
-          signal,
-          inputBytes:
-            promptHistoryInputBytes(batch) +
-            (textSources.length > 0 ? promptHistoryInputBytes(textSources) : 0),
-        },
+      const result = await runSessionReadWithCapacityWait(
+        () =>
+          promptHashPool.run(
+            { history: batch, ...(textSources.length > 0 ? { textSources } : {}) },
+            {
+              signal,
+              inputBytes:
+                promptHistoryInputBytes(batch) +
+                (textSources.length > 0 ? promptHistoryInputBytes(textSources) : 0),
+            },
+          ),
+        Math.max(0, capacityWaitDeadline - performance.now()),
+        signal,
       );
       if (result.kind !== "history") {
         throw new Error("Unexpected history preparation result");
@@ -737,7 +750,13 @@ export async function preparePromptCacheHistory(
       if (signal?.aborted) {
         throw error;
       }
-      log.warn("[prompt-cache] history preparation worker unavailable; preparing locally");
+      log.warn(
+        error instanceof WorkerTaskError && error.code === "overloaded"
+          ? error.capacityAvailable
+            ? "[prompt-cache] history preparation worker capacity still saturated after wait; preparing locally"
+            : "[prompt-cache] history preparation input exceeds worker capacity; preparing locally"
+          : "[prompt-cache] history preparation worker unavailable; preparing locally",
+      );
       fingerprints = batch.map((message) => fingerprintMessage(message));
     }
     for (let index = 0; index < batch.length; index++) {
