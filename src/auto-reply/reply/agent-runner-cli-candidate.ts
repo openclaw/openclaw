@@ -461,13 +461,11 @@ export async function runCliFallbackCandidate(
               : undefined,
             beforePrompt:
               scheduledNoticePrompt(params.runId) ??
-              (turn.followupRun.run.scheduledAutomation
-                ? async () => {
-                    params.runAbortSignal?.throwIfAborted();
-                    assertSettlementCurrent();
-                    turn.followupRun.run.internalEventExecution?.onStarted(params.runId);
-                  }
-                : undefined),
+              (async () => {
+                params.runAbortSignal?.throwIfAborted();
+                assertSettlementCurrent();
+                turn.followupRun.run.internalEventExecution?.onStarted(params.runId);
+              }),
             scheduledToolPolicy: resolveReplyScheduledToolPolicy(turn.followupRun.run),
             config: params.runtimeConfig,
             persistAssistantTranscript:

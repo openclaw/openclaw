@@ -753,15 +753,23 @@ describe("ordinary session event execution", () => {
     },
   );
 
-  it.each([false, true])(
-    "records scheduled SDK prompt exposure before a slot refusal (reader: %s)",
-    async (reader) => {
+  it.each(
+    ["claude-cli", "fixture-sdk"].flatMap((provider) =>
+      [false, true].flatMap((scheduled) =>
+        [false, true].map((reader) => ({ provider, scheduled, reader })),
+      ),
+    ),
+  )(
+    "records session event prompt exposure before a slot refusal ($provider, scheduled: $scheduled, reader: $reader)",
+    async ({ provider, scheduled, reader }) => {
       const followupRun = createFollowupRun();
       const event = createEventExecution();
       event.onCliLaunch = vi.fn();
       followupRun.run.internalEventExecution = event;
-      followupRun.run.scheduledAutomation = createScheduledAutomation();
-      useCliFallback(followupRun, "fixture-sdk");
+      if (scheduled) {
+        followupRun.run.scheduledAutomation = createScheduledAutomation();
+      }
+      useCliFallback(followupRun, provider);
       const read = vi.fn();
       const terminal = vi.fn<NonNullable<SessionEventExecution["onTerminalEvent"]>>();
       event.onTerminalEvent = terminal;
@@ -776,9 +784,7 @@ describe("ordinary session event execution", () => {
         throw Object.assign(new Error("No CLI slot opened"), { code: "cli_live_session_limit" });
       });
       const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
-      expect(state.runCliAgentMock).toHaveBeenCalledWith(
-        expect.objectContaining({ provider: "fixture-sdk" }),
-      );
+      expect(state.runCliAgentMock).toHaveBeenCalledWith(expect.objectContaining({ provider }));
       expect(event.onTerminal).toHaveBeenCalledWith(result.runId, "failed", expect.anything());
       expect(event.onCliLaunch).not.toHaveBeenCalled();
       expect(terminal).toHaveBeenCalledOnce();
