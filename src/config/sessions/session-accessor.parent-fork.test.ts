@@ -1037,7 +1037,11 @@ it.each(["cancelled", "too large"] as const)(
       .mockImplementation((_id, _options, signal) => {
         waiting.resolve();
         return new Promise((_resolve, reject) => {
-          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+          signal?.addEventListener(
+            "abort",
+            () => reject(new Error("index wait cancelled", { cause: signal.reason })),
+            { once: true },
+          );
         });
       });
     const controller = new AbortController();
