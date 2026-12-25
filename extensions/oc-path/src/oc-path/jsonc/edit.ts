@@ -6,6 +6,7 @@ import {
   modify,
   type Node as JsoncParserNode,
   parseTree,
+  visit,
 } from "jsonc-parser/lib/esm/main.js";
 import { OcPathEditError } from "../edit-error.js";
 import { emitJsoncObjectEntries, guardedJsoncKeyPath } from "../emit.js";
@@ -38,7 +39,6 @@ export function setJsoncOcPath(ast: JsoncAst, path: OcPath, newValue: JsoncValue
   const content = JSON.stringify(
     jsoncValueToJson(newValue, `oc://${path.file}/${target.path.join("/")}`),
   );
-  // Replace the effective node, then format the new range as jsonc-parser's modify does.
   const replaced = applyEdits(ast.raw, [{ offset: node.offset, length: node.length, content }]);
   const range = { offset: node.offset, length: content.length };
   return reparse(
@@ -100,9 +100,33 @@ export function insertJsoncOcPath(
   return reparse(applyEdits(ast.raw, edits));
 }
 
-// modify() inserts beside the neighboring entry and reformats that whole line, which moves the
-// neighbor's trailing comment onto the new entry. When the neighbor owns its line, the new entry
-// gets its own line instead and every existing byte stays in place. Other layouts use modify().
+function leadingCommentStart(raw: string, from: number, lineStart: number): number {
+  const comments: Array<readonly [number, number]> = [];
+  visit(
+    raw,
+    {
+      onComment: (offset, length) => {
+        if (offset >= from && offset + length <= lineStart) {
+          comments.push([offset, offset + length]);
+        }
+      },
+    },
+    { allowTrailingComma: true },
+  );
+  let insertAt = lineStart;
+  for (const [start, end] of comments.toReversed()) {
+    const commentLine = raw.lastIndexOf("\n", start - 1) + 1;
+    if (
+      !/^[ \t]*\r?\n$/.test(raw.slice(end, insertAt)) ||
+      !/^[ \t]*$/.test(raw.slice(commentLine, start))
+    ) {
+      break;
+    }
+    insertAt = commentLine;
+  }
+  return insertAt;
+}
+
 function insertEntryOnOwnLine(
   raw: string,
   container: JsoncParserNode,
@@ -127,18 +151,11 @@ function insertEntryOnOwnLine(
   const text = JSON.stringify(value, null, FORMATTING.tabSize).replaceAll("\n", eol + indent);
   const entry = typeof segment === "string" ? `${JSON.stringify(segment)}: ${text}` : text;
   if (!appending) {
-    // Comment lines directly above an entry describe it, so the new entry goes above them.
-    let insertAt = lineStart;
-    for (
-      let above = raw.lastIndexOf("\n", insertAt - 2) + 1;
-      insertAt > 0 && /^[ \t]*\/\/.*\r?\n$/.test(raw.slice(above, insertAt));
-      above = raw.lastIndexOf("\n", above - 2) + 1
-    ) {
-      insertAt = above;
-    }
+    const previous = typeof segment === "number" ? entries[segment - 1] : undefined;
+    const from = previous ? previous.offset + previous.length : container.offset + 1;
+    const insertAt = leadingCommentStart(raw, from, lineStart);
     return `${raw.slice(0, insertAt)}${indent}${entry},${eol}${raw.slice(insertAt)}`;
   }
-  // Only a comma, whitespace and one comment may follow the last entry on its line.
   const tail = /^[ \t]*(,?)[ \t]*(?:\/\/.*|\/\*(?:(?!\*\/).)*\*\/[ \t]*)?$/.exec(
     raw.slice(anchorEnd, lineEnd),
   );

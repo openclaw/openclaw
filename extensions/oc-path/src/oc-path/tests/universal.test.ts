@@ -1,3 +1,4 @@
+import { parse as parseJsoncValue } from "jsonc-parser/lib/esm/main.js";
 import { describe, expect, it } from "vitest";
 import { parseJsonc } from "../jsonc/parse.js";
 import { parseJsonl } from "../jsonl/parse.js";
@@ -266,6 +267,40 @@ describe("setOcPath", () => {
       expect(edit(parseJsonc(raw), `oc://config.jsonc/${path}`, value).raw).toBe(expected);
     },
   );
+
+  it.each([
+    ["first", "items/+0", ["{", '  "items": [']],
+    ["middle", "items/+1", ["{", '  "items": [', '    { "id": "z" },']],
+  ] as const)(
+    "inserts a %s JSONC array item above a block comment that contains //",
+    (_position, path, head) => {
+      const tail = [
+        "    /* disabled old entries:",
+        "    // legacy fallback */",
+        '    { "id": "a" }',
+      ];
+      const raw = [...head, ...tail, "  ]", "}", ""].join("\n");
+      for (const [value, entry] of [
+        ['{"id":"new"}', ["    {", '      "id": "new"', "    },"]],
+        ['{"glob":"src/**/*.ts"}', ["    {", '      "glob": "src/**/*.ts"', "    },"]],
+      ] as const) {
+        const result = edit(parseJsonc(raw), `oc://c.jsonc/${path}`, value);
+        expect(result.raw).toBe([...head, ...entry, ...tail, "  ]", "}", ""].join("\n"));
+        const items = parseJsoncValue(result.raw).items;
+        expect(items).toHaveLength(head.length);
+        expect(items.at(-2)).toEqual(JSON.parse(value));
+        expect(items.at(-1)).toEqual({ id: "a" });
+      }
+    },
+  );
+
+  it("keeps a standalone block comment above the entry it describes", () => {
+    const raw =
+      '{\n  "items": [\n    { "id": "a" },\n    /* describes b */\n    { "id": "b" }\n  ]\n}\n';
+    expect(edit(parseJsonc(raw), "oc://c.jsonc/items/+1", '{"id":"new"}').raw).toBe(
+      '{\n  "items": [\n    { "id": "a" },\n    {\n      "id": "new"\n    },\n    /* describes b */\n    { "id": "b" }\n  ]\n}\n',
+    );
+  });
 
   it("appends a JSONC array item after a CRLF trailing comment", () => {
     const raw = '{\r\n  "items": [\r\n    1 // one\r\n  ]\r\n}\r\n';
