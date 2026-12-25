@@ -88,11 +88,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -102,6 +104,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.window.layout.DisplayFeature
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -154,6 +157,10 @@ fun ShellScreen(
       }
       val closeSidebar: () -> Unit = {
         if (!permanentSidebar) drawerScope.launch { sidebarDrawerState.close() }
+      }
+      val focusManager = LocalFocusManager.current
+      LaunchedEffect(sidebarDrawerState) {
+        snapshotFlow { sidebarDrawerState.targetValue }.drop(1).collect { focusManager.clearFocus() }
       }
       val openChat: () -> Unit = {
         nav.selectTab(Tab.Chat)

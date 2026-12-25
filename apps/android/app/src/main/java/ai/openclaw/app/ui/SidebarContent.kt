@@ -619,6 +619,11 @@ internal fun OpenClawSidebar(
     // Only the previously focused field may reclaim focus after moving out of the modal host.
     if (restoreSearchFocus) searchFocus.requestFocus()
   }
+  var searchRequested by remember { mutableStateOf(false) }
+  LaunchedEffect(searchRequested) {
+    if (searchRequested) searchFocus.requestFocus()
+    searchRequested = false
+  }
   var pagesExpanded by rememberSaveable { mutableStateOf(true) }
   var pagesMenuMode by rememberSaveable { mutableStateOf(SidebarPagesMenuMode.Closed) }
   val visibleLimits = remember(gatewayStableId, selectedAgentId) { mutableStateMapOf<String, Int>() }
@@ -716,7 +721,13 @@ internal fun OpenClawSidebar(
       attention = attentionFor(attentionRows.map { sidebarAttentionSessionKey(it.key, it.ownerAgentId ?: selectedAgentId ?: defaultAgentId) }),
       selected = session.key == activeSessionKey,
       palette = palette,
-      onClick = { onSelectSession(session) },
+      onClick = {
+        if (showCloseButton) {
+          query = ""
+          searchVisible = false
+        }
+        onSelectSession(session)
+      },
       onDragCommit =
         if (dragSource != null && pinAccess.nextSessionPin(session, sessionNowMs) != null) {
           { direction ->
@@ -884,6 +895,7 @@ internal fun OpenClawSidebar(
         onClick = {
           if (searchVisible) query = ""
           searchVisible = !searchVisible
+          searchRequested = searchVisible
         },
         modifier = Modifier.size(48.dp).testTag("sidebar-search-toggle"),
       ) {
