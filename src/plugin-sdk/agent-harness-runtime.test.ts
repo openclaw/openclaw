@@ -856,6 +856,19 @@ Other: reply with your own answer.`,
       "Packing\nmaps, tickets",
       ["Packing", "maps, tickets"],
     ],
+    [
+      "options have their own values",
+      {
+        isOther: false,
+        options: [
+          { label: "Packing", value: "pack" },
+          { label: "Forecast check", value: "forecast" },
+        ],
+      },
+      "pack, forecast",
+      ["pack", "forecast"],
+    ],
+    ["no options are listed", { options: [] }, "Lisbon, Porto", ["Lisbon", "Porto"]],
   ])("reads typed multi-select text when %s", (_name, overrides, text, expected) => {
     const lists = question("lists", {
       multiSelect: true,

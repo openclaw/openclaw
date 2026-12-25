@@ -291,25 +291,24 @@ function normalizeAgentHarnessUserInputAnswers(
   if (declaredAnswer) {
     return [declaredAnswer];
   }
-  if (question.answerFormat === "lines") {
-    const lines = answer
-      .split(/\r?\n/u)
-      .map((line) => normalizeAgentHarnessUserInputAnswer(line, question))
-      .filter((line): line is string => Boolean(line));
-    return question.presentation === "form" ? lines : [...new Set(lines)];
+  if (question.answerFormat !== "lines" && question.options?.length) {
+    const parts = answer.split(/[,;\n]/u).filter((part) => part.trim());
+    const matched = parts.filter((part) =>
+      normalizeAgentHarnessUserInputOption(
+        question.presentation === "form" ? part : part.trim(),
+        question,
+      ),
+    ).length;
+    if (matched < parts.length) {
+      const custom = matched > 0 ? answer : normalizeAgentHarnessUserInputAnswer(answer, question);
+      return custom ? [custom] : [];
+    }
   }
-  const parts = answer.split(/[,;\n]/u).filter((part) => part.trim());
-  const selected = parts
-    .map((part) => normalizeAgentHarnessUserInputOption(part, question))
-    .filter((option): option is string => Boolean(option));
-  if (selected.length === parts.length) {
-    return question.presentation === "form" ? selected : [...new Set(selected)];
-  }
-  if (selected.length > 0) {
-    return [answer];
-  }
-  const custom = normalizeAgentHarnessUserInputAnswer(answer, question);
-  return custom ? [custom] : [];
+  const normalized = answer
+    .split(question.answerFormat === "lines" ? /\r?\n/u : /[,;\n]/u)
+    .map((part) => normalizeAgentHarnessUserInputAnswer(part, question))
+    .filter((part): part is string => Boolean(part));
+  return question.presentation === "form" ? normalized : [...new Set(normalized)];
 }
 
 export function normalizeAgentHarnessUserInputAnswer(
