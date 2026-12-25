@@ -460,6 +460,32 @@ describe("shared read response dispatch", () => {
     );
   });
 
+  it("sends an unprepared response immediately and releases after the producer finishes", async () => {
+    const sent = createTestCheckpoint();
+    const finish = createDeferredCore();
+    const released = vi.fn();
+    const harness = createReadHarness(
+      createPreparedReadHandler(() => ({
+        async run(respond) {
+          respond(true, { models: ["available"] });
+          sent.resolve();
+          await finish.promise;
+        },
+        release: released,
+      })),
+    );
+    const request = harness.request("immediate");
+    try {
+      await sent.waitBefore(request.done, "producer did not send its response");
+      expectPayload(request, { models: ["available"] });
+      expect(released).not.toHaveBeenCalled();
+    } finally {
+      finish.resolve();
+      await request.done;
+    }
+    expect(released).toHaveBeenCalledExactlyOnceWith("returned");
+  });
+
   it("does not let a pre-invalidation completion replace the new shared result", async () => {
     const entered = createTestCheckpoint();
     const releaseOld = createDeferredCore();

@@ -1,7 +1,5 @@
 import type { GatewayRequestHandler, GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
-type PreparedReadRespond = (...response: Parameters<RespondFn>) => void | Promise<void>;
-
 export type GatewayPreparedRead = {
   shareable?: boolean;
   run: (respond: RespondFn) => Promise<void> | void;
@@ -12,10 +10,16 @@ export type GatewayPreparedRead = {
   beforeRespond?: () => void;
 };
 
-export function runPreparedRead(read: GatewayPreparedRead, respond: PreparedReadRespond) {
+export function runPreparedRead(
+  read: GatewayPreparedRead,
+  options: GatewayRequestHandlerOptions,
+  assertCurrent?: () => void,
+  publishResult?: (response: Parameters<RespondFn>) => void,
+) {
   if (!read.prepareResponse) {
     return read.run((...response) => {
-      void respond(...response);
+      publishResult?.(response);
+      sendPreparedRead(read, options, response, assertCurrent);
     });
   }
   let result: Parameters<RespondFn> | undefined;
@@ -23,7 +27,26 @@ export function runPreparedRead(read: GatewayPreparedRead, respond: PreparedRead
     read.run((...response) => {
       result = response;
     }),
-  ).then(() => result && respond(...result));
+  ).then(() => {
+    if (result) {
+      publishResult?.(result);
+      return deliverPreparedRead(read, options, result, assertCurrent);
+    }
+  });
+}
+
+function sendPreparedRead(
+  read: GatewayPreparedRead,
+  options: GatewayRequestHandlerOptions,
+  response: Parameters<RespondFn>,
+  assertCurrent?: () => void,
+): void {
+  assertCurrent?.();
+  if (response[0]) {
+    read.assertCurrent?.();
+    read.beforeRespond?.();
+  }
+  (read.respond ?? options.respond)(...response);
 }
 
 export function deliverPreparedRead(
@@ -32,19 +55,13 @@ export function deliverPreparedRead(
   response: Parameters<RespondFn>,
   assertCurrent?: () => void,
 ): void | Promise<void> {
-  const deliver = () => {
-    assertCurrent?.();
-    if (response[0]) {
-      read.assertCurrent?.();
-      read.beforeRespond?.();
-    }
-    (read.respond ?? options.respond)(...response);
-  };
   if (response[0] && read.prepareResponse) {
     assertCurrent?.();
-    return read.prepareResponse(response[1]).then(deliver);
+    return read
+      .prepareResponse(response[1])
+      .then(() => sendPreparedRead(read, options, response, assertCurrent));
   }
-  deliver();
+  sendPreparedRead(read, options, response, assertCurrent);
 }
 
 export type GatewayReadPreparation = (
@@ -88,7 +105,7 @@ export function createPreparedReadHandler(
   const handler = Object.assign(
     async (options: GatewayRequestHandlerOptions): Promise<void> =>
       withPreparedGatewayRead(handler, options, async (read) => {
-        await runPreparedRead(read, (...response) => deliverPreparedRead(read, options, response));
+        await runPreparedRead(read, options);
       }),
     { prepareRead, onReadError },
   );

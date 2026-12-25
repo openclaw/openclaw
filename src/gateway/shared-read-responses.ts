@@ -115,7 +115,7 @@ export async function dispatchSharedRead(
     const shareKey = sharing.shareKey(caller, options.params);
     assertCurrent();
     if (shareKey === null) {
-      await runPreparedRead(read, deliver);
+      await runPreparedRead(read, options, assertCurrent);
       return;
     }
     read.assertCurrent?.();
@@ -139,7 +139,7 @@ export async function dispatchSharedRead(
       } else {
         assertCurrent();
         read.assertCurrent?.();
-        await runPreparedRead(read, deliver);
+        await runPreparedRead(read, options, assertCurrent);
       }
       return;
     }
@@ -155,7 +155,7 @@ export async function dispatchSharedRead(
       ...captureRevision(options.context),
     });
     try {
-      await runPreparedRead(read, (...response) => {
+      await runPreparedRead(read, options, assertCurrent, (response) => {
         assertCurrent();
         if (response[0]) {
           read.assertCurrent?.();
@@ -177,7 +177,6 @@ export async function dispatchSharedRead(
             }
           }
         }
-        return deliver(...response);
       });
     } finally {
       if (!entry.result) {

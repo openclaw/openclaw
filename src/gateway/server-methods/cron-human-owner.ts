@@ -363,6 +363,7 @@ export function cronViewerAccess(
     current && currentRevision ? accountViewer?.accountSource(current, source) : undefined;
   const canAuthorize = Boolean(
     current &&
+    current.ownerTransferPending &&
     isCronReceivingOwnerSource(source, human.profileId, current) &&
     accountViewer?.canAccessTarget(current, "saved"),
   );
