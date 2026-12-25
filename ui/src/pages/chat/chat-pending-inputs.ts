@@ -432,7 +432,7 @@ export function mayRestoreOwnCancelledInputs(state: ChatState): boolean {
 export async function loadOwnCancelledInputs(
   state: ChatState,
   ownsRequest = () => true,
-  onRestored?: (revision: number) => void,
+  onRestored?: () => void,
 ): Promise<void> {
   if (!state.client || !state.connected) {
     return;

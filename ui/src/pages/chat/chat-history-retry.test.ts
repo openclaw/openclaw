@@ -3145,6 +3145,8 @@ describe("shared chat history transient recovery", () => {
   it.each([
     "missing page",
     "empty page",
+    "retry without page",
+    "retry with page",
     "different session",
     "retained failure",
     "retained incomplete",
@@ -3339,6 +3341,30 @@ describe("shared chat history transient recovery", () => {
     expect(getChatHistoryLoadState(state).phase).toBe(
       live ? "idle" : kind === "manual retry" ? "committed" : "failed",
     );
+    if (kind === "retry without page" || kind === "retry with page") {
+      const retry = loadChatHistory(state, { deferBranches: true });
+      expect(history()).toHaveLength(3);
+      socket.emitMessage(
+        gatewaySuccessFrame(history()[2].id, {
+          sessionId: "s",
+          messages: [{ role: "assistant", content: "Recovered" }],
+          ...(kind === "retry with page" ? { pendingInputs: page } : {}),
+        }),
+      );
+      await retry;
+      expect(getChatHistoryLoadState(state).phase).toBe("committed");
+      expect(state.chatMessages).toMatchObject([{ content: "Recovered" }]);
+      if (kind === "retry without page") {
+        expect(getChatPendingInputs(state)).toMatchObject({
+          ownOnly: true,
+          page: { items: [revoked] },
+        });
+      } else {
+        expect(getChatPendingInputs(state)?.queuedInputs.map((item) => item.id)).toEqual(["later"]);
+        expect(getChatPendingInputs(state)?.ownOnly).toBeUndefined();
+      }
+      expect(ownReads()).toHaveLength(1);
+    }
     expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
   });
 

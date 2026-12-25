@@ -519,7 +519,7 @@ export async function restoreOwnCancelledInputs(
   sessionKey: string,
   sessionId: ChatState["currentSessionId"],
   agentId: string | undefined,
-  onRestored?: (revision: number) => void,
+  onRestored?: () => void,
 ): Promise<void> {
   const current = () =>
     ownsRequest() &&
@@ -549,7 +549,7 @@ export async function restoreOwnCancelledInputs(
     const view = getChatPendingInputs(state);
     if (view) {
       view.ownOnly = true;
-      onRestored?.(view.revision);
+      onRestored?.();
     }
   } catch {}
 }
