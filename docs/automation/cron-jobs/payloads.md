@@ -79,10 +79,8 @@ Jobs created from a Discord account can use `channel-edit` only after an authent
 
 A signed-in operator can ask the agent to schedule an `agentTurn` back into the same conversation with `sessionTarget: "session:<same session key>"`, or link a new `isolated` or `current` job to it. The job can then finish authorized work, such as merging that conversation's PR, without another message from you. It never exceeds your original scopes, tool limits, or sandbox.
 
-- Each run checks your access and disables the job if revoked; recreate it from a signed-in turn.
-- In token or password mode, changing the shared secret disables jobs created through it. After signing in with the new one, check and re-enable them. Jobs created through [trusted-proxy authentication](/gateway/trusted-proxy-auth) are refused if you remove the user from `allowUsers`, change its identity scopes, or leave trusted-proxy mode.
-- Changing what the job runs from an unauthenticated context removes this access. Renaming, pausing, and enabling keep it.
-- Jobs created by guests, scripts, or `cron.add` from the CLI, and jobs for another conversation, do not get this access. To bind an older job, see [Binding older jobs](/cli/cron#binding-older-jobs-to-their-conversation).
+- Each run checks your current access. If you lost it, the run is refused and the job stays on. See [Who a job runs as](/automation/cron-jobs/managing-jobs#who-a-job-runs-as).
+- Jobs created by scripts or `cron.add` from the CLI, and jobs for another conversation, do not get this access. To bind an older job, see [Binding older jobs](/cli/cron#binding-older-jobs-to-their-conversation).
 - Resets keep the conversation link. Removing or archiving the conversation pauses the job.
 - Disabling or removing a job cancels its active run, but a turn it started in another session (for example with `sessions_send`) keeps running.
 
