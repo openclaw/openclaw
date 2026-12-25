@@ -6,7 +6,6 @@ import type {
   MatrixDirectRoomCandidate,
   repairMatrixDirectRooms,
 } from "./matrix/direct-management.js";
-import { getMatrixRuntime } from "./runtime.js";
 import type { CoreConfig } from "./types.js";
 
 type MatrixCliDirectRoomCandidate = Omit<MatrixDirectRoomCandidate, "explicit">;
@@ -63,10 +62,11 @@ function printDirectRoomInspection(result: MatrixCliDirectRoomInspection): void 
 
 async function runMatrixDirectRoomCommand(params: {
   accountId: string;
+  cfg: CoreConfig;
   userId: string;
   repair: boolean;
 }): Promise<MatrixCliDirectRoomInspection | MatrixCliDirectRoomRepair> {
-  const cfg = getMatrixRuntime().config.current() as CoreConfig;
+  const { cfg } = params;
   const accountConfig = params.repair
     ? resolveMatrixAccountConfig({ cfg, accountId: params.accountId })
     : undefined;
@@ -128,14 +128,16 @@ export function registerMatrixDirectCommands(root: Command): void {
       .option("--verbose", "Show detailed diagnostics")
       .option("--json", "Output as JSON")
       .action(async (options: cli.MatrixCliOptions & { userId: string }) => {
-        const accountId = cli.resolveMatrixCliAccountContext(options.account).accountId;
         await cli.runMatrixCliCommand(options, {
-          run: async () =>
-            await runMatrixDirectRoomCommand({
+          run: async () => {
+            const { accountId, cfg } = cli.resolveMatrixCliAccountContext(options.account);
+            return await runMatrixDirectRoomCommand({
               accountId,
+              cfg,
               userId: options.userId,
               repair,
-            }),
+            });
+          },
           onText: (result, verbose) => {
             printDirectRoomInspection(result);
             if (!("encrypted" in result)) {
