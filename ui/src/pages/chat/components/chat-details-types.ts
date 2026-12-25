@@ -56,6 +56,7 @@ type ChatDetailsDesktopDisclosures = {
 type ChatDetailsDesktopPresentation = {
   peopleLabel: string;
   outputsLabel: string;
+  subagentsWorkingLabel: string;
 };
 
 type ChatDetailsEnvironmentData = Pick<

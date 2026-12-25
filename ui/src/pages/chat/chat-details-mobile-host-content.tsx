@@ -357,6 +357,7 @@ function MobileHostContent(
       automations: { inventory, summary: { label: t("chat.sessionDetails.automations") } },
       processes: processData(),
       subagents: {
+        workingLabel: t("chat.subagentsPanel.desktopWorking"),
         onOpenSubagent: (key) => {
           const listed = props.details.subagentSessions?.some((session) => session.key === key);
           if (listed) {

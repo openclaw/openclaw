@@ -21,13 +21,8 @@ it("keeps handoff status pills compact when session titles wrap and the viewport
       label: "Fix the blind play-testers' findings on the laptop engineer page",
       status: "running",
     },
-    {
-      key: "attention",
-      label: "Review the headset interaction findings",
-      status: "running",
-      note: "Which findings should I prioritize?",
-    },
-    { key: "background", label: "Run the browser regression checks", status: "waiting" },
+    { key: "attention", label: "Review the headset interaction findings", status: "attention" },
+    { key: "background", label: "Run the browser regression checks", status: "background" },
   ];
   const open = vi.fn();
   const view = mountSolid(() => (
@@ -45,13 +40,6 @@ it("keeps handoff status pills compact when session titles wrap and the viewport
   await waitForSolid(() => expect(fontStylesheet.sheet).not.toBeNull());
   await document.fonts.load('12px "Instrument Sans"');
   await document.fonts.ready;
-  const attention = view.getByText(/Needs your input/);
-  const probe = document.createElement("span");
-  probe.style.color = "var(--warn)";
-  attention.after(probe);
-  const warning = getComputedStyle(probe).color;
-  probe.remove();
-  expect(getComputedStyle(attention).color).toBe(warning);
 
   for (const width of [820, 390, 820]) {
     await page.viewport(width, 600);

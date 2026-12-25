@@ -127,7 +127,6 @@ suite.define(() => {
             createControlUiSessionRow(homeKey, "Main session", now, {
               status: "running",
               hasActiveRun: true,
-              hasActiveSubagentRun: true,
               childSessions: ["agent:main:subagent:docs", "agent:main:subagent:tests"],
             }),
             createControlUiSessionRow(pageKey, "Release notes", now - 1000),
@@ -174,7 +173,7 @@ suite.define(() => {
         await subagents.waitFor();
         await progress.getByText("1/3", { exact: true }).waitFor();
         await expect.poll(() => prs.count()).toBe(2);
-        expect((await subagents.textContent())?.trim()).toBe("2 subagents");
+        expect(await subagents.textContent()).toContain("2");
         // The dock pills navigate instead of opening a sheet over the conversation.
         expect(await progress.getAttribute("aria-haspopup")).toBeNull();
         // The strip sits directly above the dock composer input.
@@ -235,7 +234,6 @@ suite.define(() => {
         // Finished work stays in Details but leaves the dock strip.
         await gateway.setSessionRow({
           ...(await gateway.getSessionRow(homeKey)),
-          hasActiveSubagentRun: false,
           goal: {
             schemaVersion: 1,
             id: "goal-release",

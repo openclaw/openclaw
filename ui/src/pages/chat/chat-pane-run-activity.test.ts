@@ -269,7 +269,7 @@ describe("resumed handoff list", () => {
       expiresAt: 9e15,
     };
     expect(await draw({ ...renamed, agentStatus })).toEqual([
-      "Docs and changelog Done · Needs your input",
+      "Docs and changelog Needs your input",
     ]);
   });
 });

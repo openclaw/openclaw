@@ -17,6 +17,7 @@ function mountSubagents(initial: readonly Row[], mobile = false) {
       rows={rows()}
       mobile={mobile}
       collapsed={collapsed()}
+      workingLabel="Working"
       onOpenSubagent={openChild}
       onOpenSubagents={openCollection}
     />
@@ -31,19 +32,13 @@ it.each([false, true])("shimmers only working names as status changes (mobile=%s
   );
   const name = () => view.container.querySelector(".chat-details-subagents__name")!;
   expect(name().classList.contains("text-shimmer")).toBe(true);
-  for (const status of [
-    "waiting",
-    "queued",
-    "paused",
-    "done",
-    "failed",
-    "stopped",
-    "running",
-  ] as const) {
+  for (const status of ["waiting", "queued", "done", "failed", "stopped", "running"] as const) {
     setRows([{ key: "child", label: "Review", status }]);
     flush();
     expect(name().textContent).toBe("Review");
-    expect(name().classList.contains("text-shimmer")).toBe(status === "running");
+    expect(name().classList.contains("text-shimmer")).toBe(
+      status === "running" || status === "waiting",
+    );
   }
 });
 
@@ -62,8 +57,8 @@ it.each([
     const { view, setRows, openChild, openCollection } = mountSubagents(initial, mobile);
     const buttons = view.getAllByRole("button");
     expect(buttons).toHaveLength(limit);
-    expect(buttons[0]!.getAttribute("aria-label")).toBe("Review Running");
-    expect(buttons[0]!.querySelector(".chat-details-subagents__status")?.classList).not.toContain(
+    expect(buttons[0]!.getAttribute("aria-label")).toBe("Review Working");
+    expect(buttons[0]!.querySelector(".chat-details-subagents__status")?.classList).toContain(
       "sr-only",
     );
     expect(buttons[0]!.querySelector(".chat-details-subagents__spinner")).not.toBeNull();
@@ -77,44 +72,72 @@ it.each([
     flush();
     expect(view.getAllByRole("button")).toHaveLength(1);
     view
-      .getByRole("button", { name: new RegExp(`All subagents.*1 running.*${limit} done`) })
+      .getByRole("button", { name: new RegExp(`All subagents.*1 Working.*${limit} Done`) })
       .click();
     expect(openCollection).toHaveBeenCalledExactlyOnceWith();
 
     setRows((previous) => previous.map(({ key, label }) => ({ key, label, status: "done" })));
     flush();
     expect(view.getAllByRole("button")).toHaveLength(1);
-    view.getByRole("button", { name: `All subagents. ${limit + 1} done` }).click();
+    view.getByRole("button", { name: `All subagents. ${limit + 1} Done` }).click();
     expect([openCollection, openChild].map((fn) => fn.mock.calls.length)).toEqual([2, 2]);
   },
 );
 
-it("keeps distinct totals in the collapsed badge", () => {
+it("shows the collapsed working count until the last child settles", () => {
   const { view, setRows, setCollapsed } = mountSubagents([]);
   expect(view.container.childElementCount).toBe(0);
   setCollapsed(true);
   setRows([{ key: "waiting-child", label: "Waiting child", status: "waiting" }]);
   flush();
-  expect(view.getByRole("img", { name: "1 waiting" })).toBeTruthy();
-  expect([view.queryByRole("button"), view.container.textContent]).toEqual([null, "1 waiting"]);
+  expect(view.getByRole("img", { name: "1 subagent running" })).toBeTruthy();
+  expect([view.queryByRole("button"), view.container.textContent]).toEqual([null, "1 Working"]);
   setRows([
     { key: "waiting-child", label: "Waiting child", status: "waiting" },
     { key: "running-child", label: "Running child", status: "running" },
     { key: "failed-child", label: "Failed child", status: "failed" },
   ]);
   flush();
-  expect(view.getByRole("img", { name: "1 running · 1 waiting · 1 failed" }).textContent).toBe(
-    "1 running · 1 waiting · 1 failed",
-  );
+  expect(view.getByRole("img", { name: "2 subagents running" }).textContent).toBe("2 Working");
   setRows([{ key: "waiting-child", label: "Waiting child", status: "done" }]);
   flush();
-  expect(view.getByRole("img", { name: "1 done" })).toBeTruthy();
+  expect(view.container.childElementCount).toBe(0);
   setCollapsed(false);
   flush();
   expect(view.getByRole("button", { name: "Waiting child Done" })).toBeTruthy();
 });
 
-it("shows all nonzero states and preserves finished outcomes", () => {
+it("summarizes at most two statuses and never shows Stopped", () => {
+  const working = (key: string): Row => ({ key, label: key, status: "running" });
+  const waiting = (key: string): Row => ({ key, label: key, status: "waiting" });
+  const queued = (key: string): Row => ({ key, label: key, status: "queued" });
+  const done = (key: string): Row => ({ key, label: key, status: "done" });
+  const stopped = (key: string): Row => ({ key, label: key, status: "stopped" });
+  const summary = () =>
+    [...view.container.querySelectorAll(".chat-details-subagents__count")].map(
+      (count) => count.textContent,
+    );
+  const { view, setRows } = mountSubagents([
+    working("a"),
+    waiting("b"),
+    queued("c"),
+    done("d"),
+    stopped("e"),
+    working("f"),
+  ]);
+  expect(summary()).toEqual(["3 Working", "1 Queued"]);
+  setRows([working("a"), waiting("b"), done("d"), stopped("e"), done("f"), working("g")]);
+  flush();
+  expect(summary()).toEqual(["3 Working", "3 Done"]);
+  setRows([done("a"), stopped("b"), done("c"), done("d"), done("e"), done("f")]);
+  flush();
+  expect(summary()).toEqual(["6 Done"]);
+  setRows(["a", "b", "c", "d", "e", "f"].map(stopped));
+  flush();
+  expect(summary()).toEqual(["6 Done"]);
+});
+
+it("folds failed runs into Done without changing child outcomes", () => {
   const initial: Row[] = [
     { key: "a", label: "A", status: "running" },
     { key: "b", label: "B", status: "waiting" },
@@ -122,11 +145,10 @@ it("shows all nonzero states and preserves finished outcomes", () => {
     { key: "d", label: "D", status: "done" },
     { key: "e", label: "E", status: "failed" },
     { key: "f", label: "F", status: "stopped" },
-    { key: "g", label: "G", status: "paused" },
   ];
   const { view, setRows, openChild } = mountSubagents(initial);
   view.getByRole("button", {
-    name: "All subagents. 1 running · 1 waiting · 1 queued · 1 paused · 1 done · 1 failed · 1 stopped",
+    name: "All subagents. 2 Working, 1 Queued",
   });
   const shimmering = view.container.querySelectorAll(".chat-details-subagents__count.text-shimmer");
   expect([...shimmering].map((count) => count.getAttribute("data-status"))).toEqual(["running"]);

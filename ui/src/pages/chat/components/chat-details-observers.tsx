@@ -4,7 +4,7 @@ import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { projectMutableSource } from "../../../lib/reactive/projection.ts";
 import { scopedSessionArtifactKey } from "../../../lib/sessions/session-key.ts";
 import { hasLoadedDetailsSubagents } from "../chat-spawned-subagent.ts";
-import { listSubagents } from "../chat-subagent-wait.ts";
+import { hasListedDetailsSubagents } from "../chat-subagent-wait.ts";
 import { ProcessesPanelData } from "../processes-panel-data.ts";
 import { hasDesktopEnvironment } from "./chat-details-environment-data.ts";
 import {
@@ -46,7 +46,7 @@ export function ChatDetailsObservers(props: {
       chat &&
       (hasEnvironment() ||
         people() === "shown" ||
-        listSubagents(chat).length > 0 ||
+        hasListedDetailsSubagents(chat) ||
         (!hasLoadedDetailsSubagents(chat) &&
           !chat.subagentSessionsUnavailable &&
           chat.cachedDetails?.subagents?.total)),

@@ -152,6 +152,7 @@ describe("chat Details presentation", () => {
           desktopPresentation: {
             peopleLabel: "People",
             outputsLabel: "Outputs",
+            subagentsWorkingLabel: "Working",
           },
           selectedSession: {
             key: card.sessionKey,

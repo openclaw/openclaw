@@ -4,11 +4,7 @@ import { formatDurationCompact } from "../../../lib/format-duration.ts";
 import { handleNavigationClick } from "../../../lib/navigation-click.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import type { HandoffDisplay } from "../chat-sessions-yield.ts";
-import {
-  subagentStatusLabel,
-  type ChatHandoffSession,
-  type HandoffSessionLinks,
-} from "../chat-subagent-wait.ts";
+import type { ChatHandoffSession, HandoffSessionLinks } from "../chat-subagent-wait.ts";
 import type { ProjectedContinuationSource } from "../chat-turn-boundary.ts";
 
 function HandoffSessionName(props: { session: ChatHandoffSession; links?: HandoffSessionLinks }) {
@@ -39,8 +35,7 @@ function HandoffSessionList(props: {
           <li data-status={session().status} title={session().note}>
             <HandoffSessionName session={session()} links={props.links} />{" "}
             <span class="chat-handoff-sessions__status">
-              {subagentStatusLabel(session().status)}
-              {session().note && " · " + t("chat.handoffSessionStatus.attention")}
+              {t(`chat.handoffSessionStatus.${session().status}`)}
             </span>
           </li>
         )}

@@ -371,8 +371,8 @@ export function projectChatTranscript(
           startedAt: workingIndicator?.request?.askedAt ?? subagents.wait.startedAt,
         }
       : undefined,
-    subagentLine: subagents.line,
-    onOpenSubagents: subagents.line ? actions.onOpenSubagents : undefined,
+    runningSubagents: subagents.running,
+    onOpenSubagents: subagents.listed ? actions.onOpenSubagents : undefined,
     runOutputTokens,
     questionPrompts,
     ...messageDisclosures,

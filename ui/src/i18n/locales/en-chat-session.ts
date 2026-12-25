@@ -48,6 +48,7 @@ const enChatSession = {
     workerRuntimeInstall: {},
     subagentsPanel: {
       title: "Subagents",
+      desktopWorking: "Working",
       stopConfirmTitle: "Stop subagent?",
       stopConfirmMessage:
         "This ends its current work. Messages already recorded will remain available.",
@@ -102,6 +103,7 @@ const enChatSession = {
       renameInputAria: "Session title",
       renameInputPlaceholder: "Session title",
       openParent: "Open parent session {title}",
+      subagentsRunning: "Subagents · {count} running",
       layout: "Layout",
       panels: "Panels",
       continueInTerminal: {

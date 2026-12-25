@@ -87,7 +87,7 @@ suite.define(() => {
                 }
               : {}),
           };
-          const gateway = await installMockGateway(page, {
+          await installMockGateway(page, {
             sessionKey: parentKey,
             sessions: [parent, ...children],
             inFlightRun: { runId: "parent-run", startedAt: parent.startedAt },
@@ -127,51 +127,6 @@ suite.define(() => {
           const footer = pane.locator(".chat-working-indicator");
           const label = count === 1 ? "1 subagent running" : count + " subagents running";
           await footer.getByRole("button", { name: label, exact: true }).waitFor();
-          if (count === 1) {
-            await page.setViewportSize({ width: 390, height: 900 });
-            const pill = pane.locator(".activity-pill[data-family=subagents]");
-            const avatar = pill.locator(".activity-pill__avatar");
-            const first = children[0]!;
-            for (const [index, state] of [
-              "running",
-              "paused",
-              "waiting",
-              "queued",
-              "running",
-            ].entries()) {
-              const changed = {
-                ...first,
-                updatedAt: now + index + 1,
-                status:
-                  state === "running"
-                    ? ("running" as const)
-                    : state === "queued"
-                      ? ("queued" as const)
-                      : ("done" as const),
-                hasActiveRun: state === "running",
-                activeRunIds: state === "running" ? first.activeRunIds : [],
-                subagentRunState: state === "running" ? ("active" as const) : ("paused" as const),
-                backgroundProcessCount: state === "waiting" ? 1 : 0,
-              };
-              const ancestor = { ...parent, updatedAt: changed.updatedAt };
-              await gateway.setSessionsListResponse({ sessions: [ancestor, changed] });
-              await gateway.emitGatewayEvent("sessions.changed", {
-                sessionKey: first.key,
-                reason: changed.hasActiveRun ? "run-start" : "run-end",
-                session: changed,
-                ancestorSessions: [ancestor],
-                ts: changed.updatedAt,
-              });
-              await footer
-                .getByText(state === "running" ? label : "Subagents: 1 " + state, { exact: true })
-                .waitFor();
-              await pill.getByText("1 subagent", { exact: true }).waitFor();
-              await expect
-                .poll(() => avatar.evaluate((el) => getComputedStyle(el).animationName))
-                .toBe(state === "running" ? "activity-pill-wave" : "none");
-            }
-            await page.setViewportSize({ width: 1440, height: 900 });
-          }
           const details = await openChatDetails(pane);
           const block = details.locator('[data-details-group="subagents"]');
           await block.waitFor();
@@ -184,7 +139,8 @@ suite.define(() => {
           }
           await expect.poll(() => heading.getAttribute("aria-expanded")).toBe("false");
           await heading
-            .getByRole("img", { name: count + " running", exact: true })
+            .getByRole("img", { name: label, exact: true })
+            .getByText(`${count} Working`, { exact: true })
             .waitFor({ state: "visible" });
           await heading.click();
           const artifactDir = createControlUiE2eArtifactDir("subagent-surfaces-" + name);

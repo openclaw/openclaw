@@ -202,11 +202,14 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
                 ? {
                     expanded: sectionExpanded("subagents"),
                     onExpandedChange: changeSubagentsExpanded,
+                    workingLabel: presentation.subagentsWorkingLabel,
                   }
                 : undefined;
             },
             {
-              equals: (before, after) => before?.expanded === after?.expanded,
+              equals: (before, after) =>
+                before?.expanded === after?.expanded &&
+                before?.workingLabel === after?.workingLabel,
             },
           );
           const requestsExpanded = () =>

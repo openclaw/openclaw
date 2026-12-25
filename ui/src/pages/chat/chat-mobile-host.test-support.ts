@@ -51,6 +51,6 @@ export function createMobileRootContentFixture(): Extract<
       onNavigate: vi.fn(),
     },
     processes: undefined,
-    subagents: { onOpenSubagent: vi.fn(), onOpenSubagents: vi.fn() },
+    subagents: { workingLabel: "Working", onOpenSubagent: vi.fn(), onOpenSubagents: vi.fn() },
   };
 }

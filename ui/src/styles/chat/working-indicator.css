@@ -727,6 +727,6 @@ button.chat-working-indicator__subagents {
   font-size: var(--control-ui-text-xs);
 }
 
-[title] > .chat-handoff-sessions__status {
+[data-status="attention"] > .chat-handoff-sessions__status {
   color: var(--warn);
 }

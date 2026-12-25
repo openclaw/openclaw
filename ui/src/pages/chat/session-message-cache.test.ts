@@ -2,10 +2,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import { cacheChatBoardSnapshotAfterHydration } from "./chat-board-snapshot.ts";
-import { captureChatDetailsSnapshot } from "./chat-details-snapshot.ts";
-import { listSubagents } from "./chat-subagent-wait.ts";
+import { captureChatDetailsSnapshot, projectDetailsSubagents } from "./chat-details-snapshot.ts";
 import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
-import { projectDetailsSubagents } from "./components/chat-details-subagent-projection.ts";
 import { MAX_CACHED_CHAT_SNAPSHOT_WEIGHT } from "./session-cache.ts";
 import {
   appendChatMessageToCache,
@@ -318,20 +316,17 @@ describe("session message cache", () => {
       transcript: "not display data",
       session: { startedAt: index + 1000, endedAt: index === 5 ? undefined : index + 2000 },
     }));
-    const unlisted = listSubagents({
-      selectedSession: { key: "agent:main:main", kind: "direct", hasActiveSubagentRun: true },
-      subagentSessionsHydrated: true,
-      subagentSessions: [
+    expect(
+      projectDetailsSubagents([
+        ...rows,
         {
           key: "agent:main:acp:coder",
-          kind: "direct",
-          spawnedBy: "agent:main:main",
+          label: "Coding subsession",
           status: "running",
-          hasActiveRun: true,
+          listed: false,
         },
-      ],
-    });
-    expect(projectDetailsSubagents([...rows, ...unlisted])).toEqual({
+      ]),
+    ).toEqual({
       total: 6,
       rows: [5, 0, 1, 2].map((index) => ({
         key: String(index),

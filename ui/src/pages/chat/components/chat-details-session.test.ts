@@ -68,6 +68,7 @@ it("hides only the authenticated viewer's complete self-only desktop People sect
       desktopPresentation: {
         peopleLabel: "People",
         outputsLabel: "Outputs",
+        subagentsWorkingLabel: "Working",
       },
     },
     context,
@@ -302,7 +303,9 @@ it("keeps immutable creator, mutable owner and participants distinct without cla
   for (const desktop of [false, true]) {
     element.desktop = desktop;
     await updateDetails(element, {
-      desktopPresentation: desktop ? { peopleLabel: "People", outputsLabel: "Outputs" } : undefined,
+      desktopPresentation: desktop
+        ? { peopleLabel: "People", outputsLabel: "Outputs", subagentsWorkingLabel: "Working" }
+        : undefined,
       desktopDisclosures: { expanded: { people: true }, onExpandedChange() {} },
     });
     const owners: NonNullable<GatewaySessionRow["owner"]>["actor"][] = [
@@ -416,6 +419,7 @@ it.each([false, true])(
       desktopPresentation: {
         peopleLabel: "People",
         outputsLabel: "Outputs",
+        subagentsWorkingLabel: "Working",
       },
     });
     element.desktop = desktop;
@@ -513,7 +517,7 @@ it("groups every direct subagent with counts, live activity first, and a bounded
   ).toBe("Failed");
   const review = live.querySelector('[data-subagent-session-key="agent:main:subagent:review"]')!;
   expect(review.querySelector(".chat-subagent-activity__status")?.textContent).toBe(
-    "Running · Comparing themes",
+    "Comparing themes",
   );
   expect(review.querySelector(".chat-subagent-activity__elapsed-compact")?.textContent).not.toBe(
     "",
@@ -539,15 +543,7 @@ it("groups every direct subagent with counts, live activity first, and a bounded
     expect(finished.querySelector(".chat-subagent-activity")).not.toBeNull(),
   );
   const completed = finished.querySelector(".chat-subagent-activity")!;
-  expect(completed.querySelector(".chat-subagent-activity__status")?.textContent).toBe("Done");
-  await updateDetails(element, {
-    selectedSession: { key: parent, kind: "direct", hasActiveSubagentRun: true },
-    subagentSessions: [child("paused", { status: "done", subagentRunState: "paused" })],
-  });
-  await waitForSolid(() => {
-    expect(lane.querySelector(".chat-details__tally-summary")?.textContent).toBe("1 paused");
-    expect(lane.querySelector(".chat-subagent-activity__status")?.textContent).toBe("Paused");
-  });
+  expect(completed.querySelector(".chat-subagent-activity__status")?.textContent).toBe("Completed");
   await updateDetails(element, { subagentSessionsHydrated: false });
   expect(element.querySelector('[data-details-group="subagents"]')).toBeNull();
 });
@@ -1004,6 +1000,7 @@ it("shows two members who have never sent, dedupes contributors, and removes rev
     desktopPresentation: {
       peopleLabel: "People",
       outputsLabel: "Outputs",
+      subagentsWorkingLabel: "Working",
     },
     desktopDisclosures: { expanded: { people: true }, onExpandedChange() {} },
   });
