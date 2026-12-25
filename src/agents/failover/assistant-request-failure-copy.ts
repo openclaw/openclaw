@@ -61,7 +61,7 @@ export const ERROR_PREFIX_RE =
   /^(?:error|(?:[a-z][\w-]*\s+)?api\s*error|openai\s*error|anthropic\s*error|gateway\s*error|codex\s*error|request failed|failed|exception)(?:\s+\d{3})?[:\s-]+/i;
 export { API_KEY_EXPIRED_ERROR_CODE, ERROR_DETAILS_HINT, PROVIDER_SCHEMA_REJECTION_USER_TEXT };
 const PROVIDER_OUTPUT_TOKEN_LIMIT_RE =
-  /^['"]?max_(?:tokens|output_tokens|completion_tokens|new_tokens)['"]?\s*(?:[:=]\s*)?\(?(\d[\d,]*)\)?\s+exceeds?\b.{0,120}?\b(?:maximum|max|limit)\b(?:\s+(?:output\s+)?tokens?)?(?:\s+(?:is|of)|\s*[:=])?\s*\(?(\d[\d,]*)\)?(?:\D|$)/i;
+  /^['"]?(max_(?:tokens|output_tokens|completion_tokens|new_tokens))['"]?\s*(?:[:=]\s*)?\(?(\d[\d,]*)\)?\s+exceeds?\b.{0,120}?\b(?:maximum|max|limit)\b(?:\s+(?:output\s+)?tokens?)?(?:\s+(?:is|of)|\s*[:=])?\s*\(?(\d[\d,]*)\)?(?:\D|$)/i;
 const PROVIDER_CACHE_CONTROL_LIMIT_RE =
   /^A maximum of (\d{1,6}) blocks with cache_control may be provided\. Found (\d{1,6})\.$/i;
 
@@ -502,28 +502,38 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
 
 // These diagnoses are fully specified by the headline. A clipped diagnostic
 // cannot establish the final cache or reasoning failure behind a proxy.
-function renderHeadlineRecovery(candidate: string): string | undefined {
-  if (isSessionTranscriptValidationErrorMessage(candidate)) {
+function renderHeadlineRecovery(candidate: string, field?: string): string | undefined {
+  // Transcript repair concerns local history. A quoted provider field
+  // cannot establish a fault in the local store.
+  if (!field && isSessionTranscriptValidationErrorMessage(candidate)) {
     return "OpenClaw couldn't read this conversation's history. Ask the Gateway operator to try `openclaw doctor --fix`. If it still fails, preserve the history and contact support with the Gateway logs.";
   }
   const embeddingModel = candidate.match(/^"([\w./:-]{1,200})" does not support chat$/u)?.[1];
-  if (embeddingModel) {
+  if (embeddingModel && (!field || field === "model")) {
     const model = escapeMarkdownText(redactSensitiveText(embeddingModel, { mode: "tools" }));
     return `${model} is an embedding model and cannot chat; pick a chat model with /model (or remove it from models.providers.ollama.models).`;
   }
-  if (candidate.length <= 300 && PROVIDER_OUTPUT_TOKEN_LIMIT_RE.test(candidate)) {
+  const limit = candidate.length <= 300 && candidate.match(PROVIDER_OUTPUT_TOKEN_LIMIT_RE)?.[1];
+  if (limit && (!field || field === limit.toLowerCase())) {
     return "The reply length is set too high for this model. Lower its reply limit in the OpenClaw app settings, or choose another model.";
   }
   return undefined;
 }
 
-export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions): string {
+export function renderFormatErrorCopy(
+  raw: string,
+  options?: FailureCopyOptions,
+  quotedField?: string,
+): string {
   const candidate = readProviderErrorMessage(raw);
-  const recovery = renderHeadlineRecovery(candidate);
+  // An explanation may mention a different parameter. Only prescribe
+  // recovery for the field the provider actually rejected.
+  const field = quotedField?.split(".").at(-1)?.toLowerCase();
+  const recovery = renderHeadlineRecovery(candidate, field);
   if (recovery) {
     return recovery;
   }
-  if (PROVIDER_CACHE_CONTROL_LIMIT_RE.test(candidate)) {
+  if ((!field || field === "cache_control") && PROVIDER_CACHE_CONTROL_LIMIT_RE.test(candidate)) {
     return "The AI service couldn't accept this conversation. Start a new conversation with /new, or choose another model in the OpenClaw app.";
   }
   if (!candidate || /^[{<]/u.test(candidate)) {
@@ -661,7 +671,7 @@ export function renderAssistantFormatFailureCopy(
   ) {
     return undefined;
   }
-  const detail = selected?.message;
+  const detail = failure.explanation ?? selected?.message;
   const visible =
     detail === undefined ||
     detail === raw ||
@@ -670,6 +680,7 @@ export function renderAssistantFormatFailureCopy(
   const copy = renderFormatErrorCopy(
     detail ?? raw,
     visible ? options : { includeRawFormatDetails: false },
+    failure.explanation ? selected?.param : undefined,
   );
   return copy === PROVIDER_SCHEMA_REJECTION_USER_TEXT ? undefined : copy;
 }

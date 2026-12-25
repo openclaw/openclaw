@@ -291,6 +291,20 @@ describe("formatAssistantErrorText", () => {
     },
   );
 
+  it("does not turn an explanation of the selected field into a separate effort offer", () => {
+    const param = "reasoning.effort";
+    for (const message of [
+      "Reasoning is required.",
+      "Unsupported value. Supported values are: low.",
+    ]) {
+      const rejection = {
+        param,
+        message: "400 Bad Request: " + JSON.stringify({ error: { param, message } }),
+      };
+      expect(pickFallbackThinkingLevel({ rejection, attempted: new Set(["off"]) })).toBeUndefined();
+    }
+  });
+
   it("does not switch effort when the recorded failure requires conversation recovery", () => {
     const message = "400 Reasoning is required.";
     const errorCode = "item_conflict";

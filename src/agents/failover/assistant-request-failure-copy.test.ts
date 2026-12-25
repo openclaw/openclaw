@@ -876,6 +876,106 @@ describe("renderAssistantRequestFailureCopy", () => {
     },
   );
 
+  it.each([
+    ["max_tokens", outputHeadline],
+    ["max_output_tokens", "max_output_tokens 4096 exceeds maximum output tokens: 2048"],
+    [
+      "max_completion_tokens",
+      "max_completion_tokens (4096) exceeds the maximum output tokens (2048)",
+    ],
+    ["max_new_tokens", "max_new_tokens 4096 exceeds maximum output tokens: 2048"],
+    ["service_tier", "The selected tier is unavailable for this model."],
+  ] as const)("keeps the bounded explanation for a wrapped %s failure", (param, message) => {
+    for (const field of [param, undefined]) {
+      const inner = { error: { param: field, message }, trace: "PRIVATE_TRACE" };
+      const outer = {
+        type: "invalid_request_error",
+        param,
+        message: "400 Bad Request: " + JSON.stringify(inner),
+      };
+      const error = Object.assign(new Error(JSON.stringify({ error: outer })), { status: 400 });
+      const projection = projectProviderError(error);
+      const live = makeAssistant(projection);
+      const saved = structuredClone(live);
+      const expected = renderFormatErrorCopy(message);
+      expect(expected).toContain(
+        param === "service_tier" ? "selected tier" : "Lower its reply limit",
+      );
+      for (const text of [
+        ...copies(live),
+        ...copies(saved),
+        resolveReplyFailoverFacts(error, projection.errorMessage).requestFailureText,
+      ]) {
+        expect(text).toBe(expected);
+      }
+      const hidden = renderRecordedAssistantFailureCopy(saved, { includeRawFormatDetails: false });
+      if (param === "service_tier") {
+        expect(hidden).not.toMatch(/selected tier|PRIVATE_TRACE/);
+      } else {
+        expect(hidden).toBe(expected);
+      }
+    }
+  });
+
+  it("requires a complete, compatible explanation before using a quoted reply limit", () => {
+    const detail = { param: "max_tokens", message: outputHeadline };
+    const nested = (error: object) => "422 Unprocessable Entity: " + JSON.stringify({ error });
+    for (const message of [
+      nested({ ...detail, param: "service_tier" }),
+      nested({ ...detail, code: "invalid_api_key" }),
+      nested({ ...detail, status: 503 }),
+      nested({ ...detail, message: nested({ ...detail, param: "other" }) }),
+      nested(detail).slice(0, -1),
+      JSON.stringify({ trace: detail }),
+      JSON.stringify({ message: outputHeadline }),
+    ]) {
+      const errorMessage = "400 " + JSON.stringify({ error: { param: detail.param, message } });
+      for (const text of copies(makeAssistant({ errorMessage }))) {
+        expect(text).toBeTruthy();
+        expect(text).not.toMatch(/reply limit|\/think|PRIVATE_TRACE/);
+      }
+    }
+  });
+
+  it.each(["429", "503"])(
+    "honors a nested %s on the same field before giving settings advice",
+    (code) => {
+      const param = "reasoning.summary";
+      const message =
+        "400 Bad Request: " +
+        JSON.stringify({ error: { code, param, message: "Reasoning is required." } });
+      const assistant = makeAssistant({
+        errorMessage: "400 " + JSON.stringify({ error: { param, message } }),
+      });
+      for (const text of copies(assistant)) {
+        expect(text).toBeTruthy();
+        expect(text).not.toMatch(/reasoning summary setting|\/think/);
+      }
+    },
+  );
+
+  it("does not prescribe a different setting from the text of a wrapped service tier error", () => {
+    const param = "service_tier";
+    for (const message of [
+      outputHeadline,
+      cacheHeadline,
+      '"bge-m3" does not support chat',
+      "Invalid session transcript entry",
+    ]) {
+      for (const field of [param, undefined]) {
+        const child = { error: { param: field, message } };
+        const error = { param, message: "400 Bad Request: " + JSON.stringify(child) };
+        const assistant = makeAssistant({ errorMessage: "400 " + JSON.stringify({ error }) });
+        for (const text of copies(assistant)) {
+          expect(text).toBeTruthy();
+          expect(text).not.toMatch(
+            /Lower its reply limit|is an embedding model|doctor --fix|Start a new conversation/,
+          );
+        }
+      }
+    }
+  });
+
   it("keeps a specific outer field when its message quotes another rejection", () => {
     const child = { param: "reasoning.summary", message: "Reasoning is required." };
     const message = "422 Unprocessable Entity: " + JSON.stringify({ error: child });

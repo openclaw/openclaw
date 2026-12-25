@@ -130,6 +130,7 @@ export type SelectedProviderRejection = {
   kind: "selected";
   message: string;
   rejection?: ApiRejection["rejection"];
+  explanation?: string;
   thinking?: ThinkingRejection;
 };
 
@@ -161,6 +162,7 @@ export function selectProviderRejection(
   }
 
   let selected = failure.rejection;
+  let specific: SelectedProviderRejection | undefined;
   for (let depth = 0; depth <= MAX_PROVIDER_ERROR_DEPTH; depth++) {
     const text = selected?.message ?? raw;
     const status = extractErrorHttpStatus(text, "rejection");
@@ -169,6 +171,9 @@ export function selectProviderRejection(
     if (rejectedStatus !== undefined) {
       return { kind: "upstream", status: rejectedStatus };
     }
+    if (specific && hasNonValidationError(rejectionLabels(failure, selected))) {
+      return { ...specific, thinking: undefined };
+    }
     if (isItemConflict(selected ? selected.code : failure.errorCode, headline)) {
       return { kind: "item-conflict" };
     }
@@ -176,9 +181,6 @@ export function selectProviderRejection(
     // A quoted object, even a truncated one, is not a plain-text offer.
     // Keep a specific outer field authoritative without scanning its trace.
     const inline = /^[{[<]|\{\s*"/u.test(content);
-    if (selected?.param && !isThinkingParentField(selected.param)) {
-      return classifySelected(inline ? { ...selected, message: "" } : selected);
-    }
     if (!inline && (selected || !/^[{[<]/u.test(body))) {
       break;
     }
@@ -186,6 +188,19 @@ export function selectProviderRejection(
       depth < MAX_PROVIDER_ERROR_DEPTH
         ? parseApiErrorInfo(inline ? content : body, "rejection")
         : null;
+    if (selected?.param && !isThinkingParentField(selected.param)) {
+      // A complete child may explain the same field, never offer a new
+      // effort. Without a field, require a recognized error envelope.
+      specific ??= classifySelected({ ...selected, message: "" });
+      if (
+        !detail ||
+        (detail.param
+          ? detail.param !== selected.param
+          : !detail.message || parseApiErrorInfo(content)?.message !== detail.message)
+      ) {
+        return specific;
+      }
+    }
     const unrelated =
       !inline && (!status || (headline !== "" && !VALIDATION_HEADER_RE.test(headline)));
     if (!detail || (unrelated && findNonValidationStatus(failure, detail) !== undefined)) {
@@ -213,6 +228,7 @@ export function selectProviderRejection(
     }
     selected = {
       ...detail,
+      param: specific?.rejection?.param ?? detail.param,
       message: detail.message ?? "",
       additionalLabels: [
         ...(detail.additionalLabels ?? []),
@@ -222,7 +238,7 @@ export function selectProviderRejection(
       ],
     };
   }
-  return classifySelected(selected);
+  return specific ? { ...specific, explanation: selected?.message } : classifySelected(selected);
 }
 
 function hasNonValidationError(values: (string | undefined)[]): boolean {
