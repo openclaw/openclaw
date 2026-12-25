@@ -25,6 +25,7 @@ import {
   SensitiveSnapshotValues,
 } from "./sensitive-field-values.js";
 import { appendRoleSnapshotDepthTruncationMarker } from "./snapshot-depth-limit.js";
+import type { AssignSnapshotRef } from "./snapshot-refs.js";
 import { CONTENT_ROLES, INTERACTIVE_ROLES } from "./snapshot-roles.js";
 import {
   appendSnapshotUrls,
@@ -432,6 +433,7 @@ async function buildCdpRoleSnapshot(params: {
 }
 
 type CdpRoleSnapshotRequest = {
+  assignRef?: AssignSnapshotRef;
   urlEntries?: SnapshotUrlEntry[];
   options?: RoleSnapshotOptions;
   urls?: boolean;
@@ -478,6 +480,7 @@ export async function snapshotRoleViaCdpSession(
     recurseIframes: opts.recurseIframes ?? true,
     nextRef: { value: 1 },
   });
+  const refs: Record<string, CdpRoleRef> = {};
   for (const tree of built.trees) {
     redactAXLabels(
       tree.map((node) => {
@@ -500,6 +503,13 @@ export async function snapshotRoleViaCdpSession(
         ref.name = node.name;
       }
       const role = ref.role;
+      if (opts.assignRef) {
+        node.ref = opts.assignRef(
+          "e",
+          ref.backendDOMNodeId ? [ref.frameId, ref.backendDOMNodeId, role, node.name] : undefined,
+        );
+      }
+      refs[node.ref] = ref;
       const key = `${role}:${node.name}`;
       const nth = counts.get(key) ?? 0;
       counts.set(key, nth + 1);
@@ -508,7 +518,7 @@ export async function snapshotRoleViaCdpSession(
     }
     for (const node of tree) {
       if (node.ref && counts.get(`${node.role.toLowerCase()}:${node.name}`) === 1) {
-        delete built.refs[node.ref]?.nth;
+        delete refs[node.ref]?.nth;
       }
     }
   }
@@ -527,7 +537,7 @@ export async function snapshotRoleViaCdpSession(
       await maskSnapshotAnchors(opts.send, built.trees[0] ?? [], opts.urlEntries ?? []),
       sensitive,
     ),
-    refs: built.refs,
+    refs,
     maxChars: opts.maxChars,
     limit: opts.limit,
     delta: opts.delta,

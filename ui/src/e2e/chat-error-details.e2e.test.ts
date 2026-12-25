@@ -3,7 +3,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page, Locator } from "playwright";
 import { assert, expect, it } from "vitest";
-import { renderFormatErrorCopy } from "../../../src/agents/failover/assistant-request-failure-copy.js";
+import { renderAssistantFormatFailureCopy } from "../../../src/agents/failover/assistant-request-failure-copy.js";
 import { projectChatDisplayMessage } from "../../../src/gateway/chat-display-projection.core.js";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
@@ -196,9 +196,15 @@ suite.define(() => {
 
   it("keeps literal provider diagnostics out of the failed-reply DOM while preserving channel Markdown", async () => {
     const diagnostic = String.raw`Service tier fast is not allowed for example/chat-2.1; allowed tiers: default, priority. Path: C:\models\chat_1.`;
-    const content = renderFormatErrorCopy(
-      JSON.stringify({ error: { type: "invalid_request_error", message: diagnostic } }),
+    const content = renderAssistantFormatFailureCopy(
+      {
+        errorMessage: JSON.stringify({
+          error: { type: "invalid_request_error", message: diagnostic },
+        }),
+      },
+      "format",
     );
+    assert(content);
     const runId = "provider-rejection";
     const receipt = projectChatDisplayMessage({
       role: "custom",

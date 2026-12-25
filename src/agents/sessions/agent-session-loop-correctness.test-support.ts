@@ -124,6 +124,7 @@ type TestSessionOptions = Partial<
     | "resourceLoader"
     | "customTools"
     | "resolveCompactionThinkingLevel"
+    | "rejectedCompactionRequests"
     | "preserveSignedThinkingBeforeCompaction"
     | "withSessionWriteSettlement"
     | "callableToolNames"

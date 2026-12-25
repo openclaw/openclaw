@@ -1,17 +1,15 @@
 import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useSqliteWorkerFault } from "../../test/helpers/sqlite-worker-fault.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import type { SqliteWorkerRequest } from "../infra/sqlite-worker-contract.js";
 import { withSqliteWorkerReservationObservation } from "../infra/worker-request-diagnostics.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import {
   closeOpenClawStateDatabaseAsync,
-  closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
   type OpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
@@ -19,6 +17,7 @@ import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worke
 import { executeOpenClawStateWorker } from "../state/openclaw-state-worker-store.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { progressInput } from "./audit-event-retention.test-support.js";
 import { listAuditEvents, recordAuditEventInDatabase } from "./audit-event-store.js";
 import { createAuditEventWriter, type AuditEventWriter } from "./audit-event-writer.js";
@@ -59,12 +58,7 @@ const pruneFault = useSqliteWorkerFault([
   { match: /^insert into audit_events\b/u, exitOnMatch: 1 },
 ]);
 
-afterEach(async () => {
-  vi.restoreAllMocks();
-  await closeOpenClawStateDatabaseAsync();
-  closeOpenClawStateDatabaseForTest();
-});
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useStateDatabaseTempDirs();
 
 function databaseFixture() {
   return { env: { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-audit-writer-") } };

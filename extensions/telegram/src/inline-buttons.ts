@@ -48,6 +48,15 @@ export function resolveTelegramInlineButtonsScope(params: {
   return resolveTelegramInlineButtonsScopeFromCapabilities(account.config.capabilities);
 }
 
+export function isTelegramInlineButtonsAvailableInChat(params: {
+  cfg: OpenClawConfig;
+  accountId?: string | null;
+  isGroup: boolean;
+}): boolean {
+  const scope = resolveTelegramInlineButtonsScope(params);
+  return scope !== "off" && scope !== (params.isGroup ? "dm" : "group");
+}
+
 export function isTelegramInlineButtonsEnabled(params: {
   cfg: OpenClawConfig;
   accountId?: string | null;

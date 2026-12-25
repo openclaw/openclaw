@@ -55,6 +55,7 @@ import {
   createChatPaneSendActions,
   dismissChatError,
   resolveChatPaneFollowUpMode,
+  waitsBehindQuestion,
 } from "./chat-pane-state.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { createChatQuestionActions } from "./chat-question-actions.ts";
@@ -395,6 +396,14 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       selectedSession,
       this.context.runtimeConfig.state,
     );
+    const activeRunIds = selectedSession?.activeRunIds;
+    const steersPastQuestion =
+      pendingControls.canSteerNow &&
+      waitsBehindQuestion(
+        mode,
+        conversationAttention.gatewayQuestionPrompts,
+        projectionRunId ?? (activeRunIds?.length === 1 ? activeRunIds[0] : undefined),
+      );
     state.chatFollowUpMode =
       state.connected && !pendingControls.canSteerNow && mode === "steer" ? "followup" : mode;
     const props: ChatProps = {
@@ -479,6 +488,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         questionState: this.questionPromptState,
         sendActions: createChatPaneSendActions(state, {
           canSend: composerAvailability.canSend,
+          followUpMode: steersPastQuestion ? "steer" : undefined,
           modelRequiredReason: composerAvailability.modelRequiredReason,
           continueSession: catalogKey ? () => this.continueCatalogSession(catalogKey) : undefined,
           addSuggestion: suggestionViewer ? () => this.addCurrentSessionSuggestion() : undefined,
@@ -518,7 +528,9 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       runId: catalog ? null : projectionRunId,
       runUsageById: catalog ? undefined : state.chatRunUsageById,
       sendShortcut: state.settings.chatSendShortcut,
-      followUpMode: state.chatFollowUpMode,
+      followUpMode: steersPastQuestion ? "steer" : state.chatFollowUpMode,
+      steersPastQuestion,
+      ownsRouteComposer: () => this.ownsRouteComposer,
       draft: state.chatMessage,
       draftSource: this.chatState.composerDraft,
       composerPredictions: {

@@ -187,8 +187,19 @@ export function createProductionSetup(
           }
         };
         assertCurrent();
+        const admitted = () => {
+          try {
+            guard();
+            return true;
+          } catch {
+            return false;
+          }
+        };
         const { api, authority } = owner;
         if (upgrade && accountId !== upgrade.accountId) {
+          if (params.action === "setup_key") {
+            throw new OpenClawIdSetupError("upgrade_account_mismatch");
+          }
           return null;
         }
         if (params.action === "setup_cancel") {
@@ -367,7 +378,7 @@ export function createProductionSetup(
             upgrade &&
             candidate &&
             published === undefined &&
-            authority.current()?.client_trust?.binding.clawId === clawId
+            (authority.current()?.client_trust?.binding.clawId === clawId || !admitted())
           ) {
             await rollbackAttempt(candidate);
           }

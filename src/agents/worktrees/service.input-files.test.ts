@@ -1,12 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { stageSandboxMedia } from "../../auto-reply/reply/stage-sandbox-media.js";
-import {
-  createSandboxWorkspacePreparation,
-  withSandboxMediaTempHome,
-} from "../../auto-reply/stage-sandbox-media.test-harness.js";
+import { createSandboxWorkspacePreparation } from "../../auto-reply/stage-sandbox-media.test-harness.js";
 import {
   resetConfigRuntimeState,
   setRuntimeConfigSnapshot,
@@ -23,7 +21,6 @@ import {
   captureManifest,
   runWorkspaceCommand,
 } from "../../node-host/node-worker-workspace-commands.js";
-import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
 import { requireGit } from "./git.js";
 import { ManagedWorktreeService } from "./service.js";
 import { initializeManagedWorktreeTestRepository } from "./service.test-support.js";
@@ -38,12 +35,11 @@ vi.mock("../sandbox/context.js", () => ({
 
 afterEach(() => {
   resetConfigRuntimeState();
-  closeOpenClawStateDatabaseForTest();
   vi.restoreAllMocks();
 });
 
 it("retains private staged inputs through reconciliation and restore without publishing them", async () => {
-  await withSandboxMediaTempHome("private-input-lifecycle-", async (home) => {
+  await withTempHome(async (home) => {
     const repo = await initializeManagedWorktreeTestRepository(home);
     const png = createSolidPngBuffer(3, 3, { r: 255, g: 0, b: 0 });
     await fs.mkdir(path.join(repo, "media/inbound"), { recursive: true });
@@ -220,6 +216,5 @@ it("retains private staged inputs through reconciliation and restore without pub
       `${explicitInput}\n`,
     );
     await assertPublication(cwd);
-    closeOpenClawStateDatabaseForTest();
   });
 });
