@@ -249,12 +249,12 @@ A probed scan writes config, even without `--set-default`. It replaces `agents.d
 
 ```bash
 openclaw models aliases list [--json] [--plain]
-openclaw models aliases add <alias> <model-or-alias>
-openclaw models aliases remove <alias>
+openclaw models aliases add <alias> <model-or-alias> [--json]
+openclaw models aliases remove <alias> [--json]
 ```
 
 Aliases are stored per model entry as `agents.defaults.models.<key>.alias`. `add` resolves `<model-or-alias>` to a full provider/model key first, so aliasing an alias repoints it rather than chaining.
-Adding an alias does not change `agents.defaults.modelPolicy.allow` or restrict model overrides.
+Each model has one alias; adding another replaces it. Adding an alias does not change `agents.defaults.modelPolicy.allow` or restrict model overrides.
 
 ## Fallbacks
 
