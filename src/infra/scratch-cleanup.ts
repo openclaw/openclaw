@@ -249,7 +249,7 @@ export async function cleanScratch(params: {
           throw new Error(next.type === "failed" ? next.message : "Invalid scratch worker receipt");
         }
         progress(next);
-        if (next.error) {
+        if (next.error !== undefined) {
           if (next.retry !== undefined) {
             throw new ScratchBudgetExhausted(next.retry);
           }
