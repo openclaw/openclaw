@@ -294,32 +294,13 @@ class ChatMessageViewsTest {
   fun onlyAStoppedReplyShowsTheInterruptedLabel() {
     composeRule.setContent {
       Column {
-        listOf("stopped reply" to true, "finished reply" to false).forEach { (body, interrupted) ->
-          ChatBubble(
-            messageId = body,
-            entryId = null,
-            role = "assistant",
-            live = false,
-            content = listOf(ChatMessageContent(type = "text", text = body)),
-            timestampMs = null,
-            interrupted = interrupted,
-            onReplyMessage = {},
-            sessionActionsEnabled = true,
-            onRewindMessage = {},
-            onForkMessage = {},
-            speechState = null,
-            onToggleListen = { _, _ -> },
-            inlineMediaPlaybackBlocked = false,
-            inlineWidgetResolverReady = false,
-            resolveInlineWidgetResource = { _, _ -> null },
-            loadImageArtifact = { null },
-            loadMediaArtifact = { _, _, _ -> null },
-          )
-        }
+        GeometryTranscriptBubble("stopped", "assistant", "stopped reply", interrupted = true)
+        GeometryTranscriptBubble("finished", "assistant", "finished reply")
       }
     }
 
-    composeRule.onNode(hasText("stopped reply") and hasText("Interrupted")).assertExists()
+    composeRule.onNode(hasText("stopped reply") and hasText("Interrupted")).assertIsDisplayed()
+    composeRule.onNodeWithText("finished reply").assertIsDisplayed()
     composeRule.onAllNodesWithText("Interrupted", useUnmergedTree = true).assertCountEquals(1)
   }
 
@@ -704,6 +685,7 @@ class ChatMessageViewsTest {
     role: String,
     text: String,
     live: Boolean = false,
+    interrupted: Boolean = false,
     content: List<ChatMessageContent> = listOf(ChatMessageContent(type = "text", text = text)),
   ) {
     ChatBubble(
@@ -713,6 +695,7 @@ class ChatMessageViewsTest {
       live = live,
       content = content,
       timestampMs = null,
+      interrupted = interrupted,
       onReplyMessage = {},
       sessionActionsEnabled = false,
       onRewindMessage = {},

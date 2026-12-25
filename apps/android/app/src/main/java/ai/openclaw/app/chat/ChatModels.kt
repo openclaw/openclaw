@@ -64,7 +64,6 @@ data class ChatMessage(
   /** Display phase supplied by the Gateway, including signed text blocks. */
   val phase: String? = null,
   val isError: Boolean = false,
-  /** Confirmed stop only; a bare `aborted` stop reason can also mean a timeout. */
   val interrupted: Boolean = false,
   /** Derived from current history; not retained by the offline transcript cache. */
   val sourceTools: List<ChatSourceTool> = emptyList(),
