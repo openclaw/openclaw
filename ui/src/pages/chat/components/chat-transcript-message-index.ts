@@ -169,6 +169,7 @@ export function projectTranscriptChain(
     standaloneStatusRunId?: string;
     attachedStatusKey?: string;
     messages?: readonly unknown[];
+    breakAfterMessageIds?: readonly string[];
     activeRunId?: string | null;
     activeRunIds?: readonly string[];
     session?: Pick<
@@ -192,6 +193,7 @@ export function projectTranscriptChain(
     options.standaloneStatusRunId,
     options.attachedStatusKey,
     options.messages,
+    JSON.stringify(options.breakAfterMessageIds),
     options.activeRunId,
     JSON.stringify(options.activeRunIds),
     session?.key,
@@ -216,7 +218,7 @@ export function projectTranscriptChain(
   );
   const collapsedItems = options.searchActive
     ? frames
-    : coalesceSystemEvents(coalesceInterSessionUpdates(frames));
+    : coalesceSystemEvents(coalesceInterSessionUpdates(frames), options.breakAfterMessageIds);
   const continuations = new Map<string, StreamGroupPart[]>();
   let fallback: TranscriptChain["fallback"];
   let recordedBackups: Set<string> | undefined;
@@ -501,7 +503,12 @@ export function projectTranscriptIndex(
           rows.push(row(group, `${item.key}:${group.key}`));
         }
       }
-      const parts = item.kind === "agent-run-frame" ? item.parts : [item];
+      const parts =
+        item.kind === "agent-run-frame"
+          ? item.parts
+          : item.kind === "system-event-group"
+            ? item.events
+            : [item];
       const groups = chatItemGroups(item);
       const firstGroup = groups.find((group) => group.role === "assistant") ?? groups[0];
       const senderLabel = firstGroup
