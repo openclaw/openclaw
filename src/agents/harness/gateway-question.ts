@@ -18,7 +18,6 @@ import {
   createQuestionPromptLifetime,
   isTerminalQuestionResolveError,
   readQuestionRejection,
-  type GatewayQuestionCall,
 } from "../tools/gateway-question-lifecycle.js";
 import {
   buildAgentQuestionAnswers,
@@ -34,6 +33,7 @@ import {
   type AgentHarnessQuestionGatewayCall,
   type AgentQuestionDispatcher,
 } from "./gateway-question-dispatch.js";
+import type { PendingAgentQuestion } from "./gateway-question-state.js";
 import {
   captureAgentQuestionAnswerAuthority,
   prepareQuestionCallerAuthority,
@@ -41,7 +41,6 @@ import {
   bindQuestionDispatchGuard,
   resolveAgentQuestionAnswerAuthority,
   withAgentQuestionAnswerAuthority,
-  type PreparedQuestionAnswerAuthority,
 } from "./host-private-capabilities.js";
 import {
   buildAgentHarnessUserInputAnswers,
@@ -53,37 +52,6 @@ import {
 import type { AgentHarnessUserInputQuestion } from "./user-input-types.js";
 
 const QUESTION_RPC_GRACE_MS = 10_000;
-
-type PendingAgentGatewayQuestion = {
-  kind: "gateway";
-  questionId: string;
-  sessionKey: string;
-  answerAuthority?: PreparedQuestionAnswerAuthority;
-
-  questions: readonly AgentHarnessUserInputQuestion[];
-  gatewayCall: GatewayQuestionCall;
-  supportsSourceBound: boolean;
-  registration: Promise<unknown>;
-  rejectRegistration: (error: unknown) => void;
-  attachRegistration: (promise: Promise<unknown>) => void;
-  answer?: Promise<QuestionWaitAnswerResult>;
-  cancelRequested: boolean;
-  onCancel?: (resolvedBy: string) => void;
-  isAskUser?: boolean;
-  resolving: boolean;
-};
-
-type PendingAgentSecretInput = {
-  kind: "secret";
-  sessionKey: string;
-  answerAuthority?: PreparedQuestionAnswerAuthority;
-  resolving: boolean;
-  settle: (text?: string) => boolean;
-};
-
-type PendingAgentQuestion = (PendingAgentGatewayQuestion | PendingAgentSecretInput) & {
-  channelAnswerScope?: string;
-};
 
 const pendingAgentQuestions = resolveGlobalMap<string, PendingAgentQuestion>(
   Symbol.for("openclaw.pendingAgentQuestions"),
