@@ -489,10 +489,13 @@ async function resolveInsertTarget(client: Lark.Client, docToken: string, afterB
   };
 }
 
-function checkTableValues(values: string[][], rows: number, cols: number, id = "requested") {
+function checkNonemptyTableValues(values: string[][]) {
   if (!values.length || !values[0]?.length) {
     throw new Error("values must be a non-empty 2D array");
   }
+}
+
+function checkTableFit(values: string[][], rows: number, cols: number, id = "requested") {
   if (values.length > rows || values.some((row) => row.length > cols)) {
     throw new Error(`values exceed ${rows}x${cols} for table ${id}. Supply fewer values.`);
   }
@@ -514,7 +517,8 @@ async function createTable(
   }
 
   if (params.action === "create_table_with_values") {
-    checkTableValues(params.values, rowSize, columnSize);
+    checkNonemptyTableValues(params.values);
+    checkTableFit(params.values, rowSize, columnSize);
   }
 
   const blockId = parentBlockId ?? docToken;
@@ -575,6 +579,7 @@ async function writeTableCells(
   tableBlockId: string,
   values: string[][],
 ) {
+  checkNonemptyTableValues(values);
   const { block: tableBlock } = await getBlock(client, docToken, tableBlockId);
   if (tableBlock?.block_type !== 31) {
     throw new Error("table_block_id is not a table block");
@@ -585,13 +590,11 @@ async function writeTableCells(
   const cols = tableData?.property?.column_size;
   const cellIds = tableData?.cells ?? [];
 
-  if (!rows || !cols || !cellIds.length) {
-    throw new Error(
-      "Table cell IDs unavailable from table block. Use list_blocks/get_block and pass explicit cell block IDs if needed.",
-    );
+  if (!rows || !cols) {
+    throw new Error(`Table dimensions unavailable. Use get_block on ${tableBlockId}.`);
   }
 
-  checkTableValues(values, rows, cols, tableBlockId);
+  checkTableFit(values, rows, cols, tableBlockId);
   const targets = values.map((row, r) =>
     row.map((value, c) => {
       const cellId = cellIds[r * cols + c];

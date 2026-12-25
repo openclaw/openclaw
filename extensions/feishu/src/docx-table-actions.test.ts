@@ -160,33 +160,48 @@ describe("registered feishu_doc table patches", () => {
     },
   );
 
-  it("identifies a created table with an unavailable second cell so it can be inspected", async () => {
+  it("rejects an empty first row before reading the table", async () => {
     const client = createTableCellClient();
-    const create = vi.spyOn(client.docx.documentBlockChildren, "create").mockResolvedValue({
-      code: 0,
-      data: { children: [block], client_token: "table-client-token" },
-    });
-    vi.mocked(client.docx.documentBlock.get).mockResolvedValue({
-      code: 0,
-      data: {
-        block: {
-          block_type: 31,
-          table: { property: { row_size: 1, column_size: 2 }, cells: ["first"] },
-        },
-      },
-    });
-    const result = await resolveTool(client).execute("create", {
-      action: "create_table_with_values",
+    const result = await resolveTool(client).execute("empty", {
+      action: "write_table_cells",
       doc_token: "doc_table",
-      row_size: 1,
-      column_size: 2,
-      values: [["A", "B"]],
+      table_block_id: "table_target",
+      values: [[]],
     });
-    expect(create).toHaveBeenCalledTimes(1);
-    expect(result.details).toMatchObject({
-      error: expect.stringContaining("get_block on table_reply"),
-    });
+    expect(result.details).toMatchObject({ error: "values must be a non-empty 2D array" });
+    expect(client.docx.documentBlock.get).not.toHaveBeenCalled();
   });
+
+  it.each([{ cells: ["first"] }, { cells: [] }])(
+    "identifies a created table with missing cell IDs (%j)",
+    async ({ cells }) => {
+      const client = createTableCellClient();
+      const create = vi.spyOn(client.docx.documentBlockChildren, "create").mockResolvedValue({
+        code: 0,
+        data: { children: [block], client_token: "table-client-token" },
+      });
+      vi.mocked(client.docx.documentBlock.get).mockResolvedValue({
+        code: 0,
+        data: {
+          block: {
+            block_type: 31,
+            table: { property: { row_size: 1, column_size: 2 }, cells },
+          },
+        },
+      });
+      const result = await resolveTool(client).execute("create", {
+        action: "create_table_with_values",
+        doc_token: "doc_table",
+        row_size: 1,
+        column_size: 2,
+        values: [["A", "B"]],
+      });
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(result.details).toMatchObject({
+        error: expect.stringContaining("get_block on table_reply"),
+      });
+    },
+  );
 
   it("preserves existing table cell content when replacement Markdown conversion fails", async () => {
     const client = createTableCellClient();
