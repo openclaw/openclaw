@@ -1168,6 +1168,9 @@ it.for([
         try {
           const outcome = await runScheduledEvent(state, signal, job, text);
           expect(outcome).toMatchObject({ status: "error", executionStarted: true });
+          if (reason === "stalled") {
+            expect(outcome.error).toContain("Reply operation stalled");
+          }
           if (reason === "timeout" || reason === "stalled" || reason === "caller") {
             expect(outcome.errorClassification).toEqual({ kind: "reason", reason: "timeout" });
           } else if (reason === "auth-revoked") {
