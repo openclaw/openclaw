@@ -12,6 +12,7 @@ import {
   pluginCacheExistsSync,
   pluginCacheStatSync,
   readPluginCacheDirectory,
+  readPluginCacheFile,
 } from "./plugin-cache-files.js";
 import type { PluginStatFacts } from "./plugin-cache-files.types.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
@@ -20,12 +21,32 @@ import { PLUGIN_AVAILABILITY_POLICY } from "./runtime-degraded-state.js";
 const CONFIGURED_PLUGIN_PATH_UNAVAILABLE = "configured-plugin-path-unavailable";
 const CONFIGURED_PLUGIN_PATH_INSPECTION_FAILED = "configured-plugin-path-inspection-failed";
 
+const OPENSHELL_2026_12_20_NPM_ENTRY_SHA256 =
+  "23ee8250fc7384a4dfcff89bdc026aefb75407d8add21e344d4429d9b526098e";
+
+function matchesPublishedOpenShellEntry(params: {
+  packageDir: string;
+  rootRealPath?: string;
+  rejectHardlinks?: boolean;
+}): boolean {
+  const entry = readPluginCacheFile({
+    rootDir: params.packageDir,
+    rootRealPath: params.rootRealPath,
+    rejectHardlinks: params.rejectHardlinks ?? true,
+    relativePath: "dist/index.js",
+    maxBytes: 74_204,
+  });
+  return entry.ok && entry.hash === OPENSHELL_2026_12_20_NPM_ENTRY_SHA256;
+}
+
 export function shouldSkipIncompatiblePackagePluginApi(params: {
   inspectingPreviousArtifact?: boolean;
   origin: PluginOrigin;
   packageManifest: OpenClawPackageManifest | undefined;
   packageName?: string;
   packageVersion?: string;
+  rootRealPath?: string;
+  rejectHardlinks?: boolean;
   pluginId: string;
   packageDir: string;
   env: NodeJS.ProcessEnv;
@@ -56,7 +77,8 @@ export function shouldSkipIncompatiblePackagePluginApi(params: {
     params.packageName === "@openclaw/openshell-sandbox" &&
     params.packageVersion === "2026.12.20" &&
     Array.isArray(params.packageManifest?.runtimeExtensions) &&
-    params.packageManifest.runtimeExtensions.includes("./dist/index.js")
+    params.packageManifest.runtimeExtensions.includes("./dist/index.js") &&
+    matchesPublishedOpenShellEntry(params)
   ) {
     params.diagnostics.push({
       level: "warn",

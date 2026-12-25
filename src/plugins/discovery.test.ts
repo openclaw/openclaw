@@ -12,6 +12,7 @@ import { resolvePluginManifestInstallOwner } from "./manifest-install-owner.js";
 import { loadPluginManifestRegistryCore } from "./manifest-registry.js";
 import type { PackageManifest } from "./manifest.js";
 import { resolvePackageSetupSource } from "./package-entry-resolution.js";
+import * as pluginCacheFiles from "./plugin-cache-files.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import { mkdirSafeDir, usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 import { mockLinuxMountInfo } from "./test-helpers/linux-mountinfo.js";
@@ -702,14 +703,25 @@ describe("discoverOpenClawPlugins", () => {
   );
 
   it.each([
-    ["@openclaw/openshell-sandbox", "2026.12.20", true, false, true],
-    ["@openclaw/openshell-sandbox", "2026.12.20", false, false, false],
-    ["@openclaw/openshell-sandbox", "2026.12.20", true, true, false],
-    ["@openclaw/openshell-sandbox", "2026.12.21", true, false, false],
-    ["@example/openshell", "2026.12.20", true, false, false],
+    ["@openclaw/openshell-sandbox", "2026.12.20", "published", false, true],
+    ["@openclaw/openshell-sandbox", "2026.12.20", "local", false, false],
+    ["@openclaw/openshell-sandbox", "2026.12.20", "source", false, false],
+    ["@openclaw/openshell-sandbox", "2026.12.20", "published", true, false],
+    ["@openclaw/openshell-sandbox", "2026.12.21", "published", false, false],
+    ["@example/openshell", "2026.12.20", "published", false, false],
   ] as const)(
-    "checks workspace SDK compatibility for %s@%s (packed=%s, inspecting=%s)",
-    (name, version, packed, inspectingPreviousArtifact, skip) => {
+    "checks workspace SDK compatibility for %s@%s (%s, inspecting=%s)",
+    (name, version, artifact, inspectingPreviousArtifact, skip) => {
+      const packed = artifact !== "source";
+      if (artifact === "published") {
+        const read = pluginCacheFiles.readPluginCacheFile;
+        vi.spyOn(pluginCacheFiles, "readPluginCacheFile").mockImplementation((params) => {
+          const file = read(params);
+          return file.ok && params.relativePath === "dist/index.js"
+            ? { ...file, hash: "23ee8250fc7384a4dfcff89bdc026aefb75407d8add21e344d4429d9b526098e" }
+            : file;
+        });
+      }
       const dir = path.join(testRoot, "configured", "openshell");
       writeJson(path.join(dir, "package.json"), {
         name,
