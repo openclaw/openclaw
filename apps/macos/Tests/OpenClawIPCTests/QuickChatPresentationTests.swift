@@ -127,7 +127,7 @@ struct QuickChatPresentationTests {
         controller.handleSendAcceptedForTesting(openChat: false)
         let reply = try #require(controller.replyBinding.viewModel)
         try await TestWait.observed("reply history and context") {
-            reply.messages.count == 2 && !reply.isLoading &&
+            reply.messages.count == 4 && !reply.isLoading &&
                 reply.contextUsage != nil && reply.progressCard?.steps?.count == 2
         }
         #expect(reply.contextUsage?.percentUsed == 46)
@@ -173,6 +173,11 @@ struct QuickChatPresentationTests {
             reply.streamingAssistantText == streamingText,
             "Reopening must retain the live reply while history is unavailable")
         #expect(!reply.isLoading, "Reopening must not restart history bootstrap")
+        let scroll = try #require(self.overflowingTranscript(in: content))
+        let document = try #require(scroll.documentView)
+        let visible = scroll.documentVisibleRect
+        let below = document.isFlipped ? document.bounds.maxY - visible.maxY : visible.minY - document.bounds.minY
+        #expect(below <= 1, "Quick Chat must keep the live reply in view")
         releaseHistory.open()
 
         try await self.captureQuickChat(content, name: "thinking")
@@ -251,6 +256,15 @@ struct QuickChatPresentationTests {
             let hasExpectedSize = expanded ? frame.height > 400 : frame.height < 200
             return hasExpectedSize && stableSince.duration(to: .now) >= .milliseconds(350)
         }
+    }
+
+    private func overflowingTranscript(in view: NSView) -> NSScrollView? {
+        if let scroll = view as? NSScrollView, let document = scroll.documentView,
+           document.bounds.height > scroll.contentSize.height
+        {
+            return scroll
+        }
+        return view.subviews.lazy.compactMap { self.overflowingTranscript(in: $0) }.first
     }
 
     private func composerCount(in view: NSView) -> Int {
@@ -446,6 +460,14 @@ private actor QuickChatPresentationTransport: OpenClawChatTransport {
             await historyRelease.wait()
         }
         let messages = [
+            AnyCodable([
+                "role": "user", "content": [["type": "text", "text": "Which sessions can I remove?"]],
+                "timestamp": 1_789_859_540_000,
+            ]),
+            AnyCodable([
+                "role": "assistant", "content": [["type": "text", "text": "Both test sessions are inactive."]],
+                "timestamp": 1_789_859_545_000,
+            ]),
             AnyCodable([
                 "role": "user", "content": [["type": "text", "text": "Clean up the confirmed test sessions."]],
                 "timestamp": 1_789_859_600_000,

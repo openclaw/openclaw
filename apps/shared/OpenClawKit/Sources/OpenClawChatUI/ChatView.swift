@@ -1813,7 +1813,7 @@ extension OpenClawChatView {
 
 extension OpenClawChatView {
     private func restoreInitialScrollPosition() {
-        if chatReaderInitialRestorePolicy() == .latestTurn,
+        if self.showsComposer, chatReaderInitialRestorePolicy() == .latestTurn,
            let latestTurnStartID = self.latestVisibleTurnStartID
         {
             self.scroll.followTarget = nil
@@ -1884,18 +1884,13 @@ extension OpenClawChatView {
         case let .added(latestTurnStartID):
             self.lastTurnStartID = latestTurnStartID
             #if !os(iOS)
-            self.scroll.hasNewerContentBelow = false
-            // The anchored-question layout assumes a viewport tall enough to read the turn
-            // below the anchor. With the keyboard up that space is gone and the reply streams
-            // straight past the fold, so follow the live edge instead.
-            if self.isKeyboardVisible {
-                self.scroll.followTarget = .latest
-                self.moveScrollPosition(to: self.scrollerBottomID)
-            } else {
+            if self.showsComposer {
+                self.scroll.hasNewerContentBelow = false
                 self.scroll.followTarget = .turn(latestTurnStartID)
                 self.moveScrollPosition(to: latestTurnStartID, anchor: Layout.newTurnAnchor)
+                return
             }
-            return
+            self.scroll.followTarget = .latest
             #endif
         case .unchanged:
             break
