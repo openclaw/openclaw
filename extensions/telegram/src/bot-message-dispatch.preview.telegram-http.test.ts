@@ -11,6 +11,7 @@ import {
   installTelegramDispatchHook as installHook,
 } from "./bot-message-dispatch.telegram-http.test-support.js";
 import { buildTypingThreadParams } from "./bot/helpers.js";
+import { liveTelegramStopButtons } from "./native-command-callback-data.js";
 import { createTelegramSendChatActionHandler } from "./sendchataction-401-backoff.js";
 
 describe("Telegram preview, presentation, and progress delivery through HTTP", () => {
@@ -130,6 +131,30 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
       return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
     });
     expect(http.texts()).toEqual([first + second, "Session ids resolved."]);
+  });
+
+  it("ends Stop on a moved message when the run fails before replacing it", async () => {
+    let movedMessageId = 0;
+    await dispatchProgressTurn(
+      async (options) => {
+        await options?.onPartialReply?.({ text: "Looking for hotels in Goa" });
+        await http.waitForText("Looking for hotels in Goa", "sendMessage");
+        await vi.waitFor(() => expect(liveTelegramStopButtons.size).toBe(1));
+        movedMessageId = [...visibleMessages.keys()][0]!;
+        await emitToolStart(options, { toolCallId: "search", name: "exec", phase: "start" });
+        expect(liveTelegramStopButtons.has(`default:123:${movedMessageId}`)).toBe(true);
+        throw new Error("model failed");
+      },
+      {
+        mode: "partial",
+        toolProgress: false,
+        allowErrors: true,
+        outcome: "failed-retryable",
+        suppressFailureFallback: true,
+      },
+    );
+    expect(liveTelegramStopButtons.size).toBe(0);
+    expect(visibleMarkup.get(movedMessageId)).toBeUndefined();
   });
 
   it("keeps the same preview after one HTTP 502 edit failure", async () => {
