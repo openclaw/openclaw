@@ -253,8 +253,6 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
         });
 
         const runtime = getA2aChannelRuntime();
-        // Agent and binding edits do not restart this account. Read them per request, or a
-        // hot reload never reaches the running listener.
         // SAFETY: config.current() returns the Gateway's published host-validated config.
         const currentConfig = () => runtime.config.current() as OpenClawConfig;
         const a2aConfig = account.config;
