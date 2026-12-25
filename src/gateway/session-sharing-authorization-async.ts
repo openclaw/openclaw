@@ -19,6 +19,7 @@ import {
 } from "../config/sessions/session-source-authority.js";
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
+import { SessionAccessRefusedError } from "../infra/operator-authority-error.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
 import {
@@ -275,7 +276,7 @@ export async function prepareSessionPrincipalRunAuthority(
             target.storePath !== params.storePath &&
             !sameSessionTranscriptStorePath(params.storePath, target.readSource?.path))
         ) {
-          throw new Error("Session is unavailable for this principal.");
+          throw new SessionAccessRefusedError("Session is unavailable for this principal.");
         }
         storePath = target.readSource?.path ?? target.storePath;
       },
@@ -288,7 +289,7 @@ export async function prepareSessionPrincipalRunAuthority(
       !sharing ||
       !captureSessionEntryView(params, ["sessionId"]).matches(sharing.admittedTarget)
     ) {
-      throw new Error("Session is unavailable for this principal.");
+      throw new SessionAccessRefusedError("Session is unavailable for this principal.");
     }
     const sharingSource = sharing.assertAdmittedInputCurrent ?? sharing.assertCurrent;
     bindSynchronousSessionSource(sharingSource);
@@ -299,7 +300,7 @@ export async function prepareSessionPrincipalRunAuthority(
     );
     assertAccessCurrent();
     if (!storePath) {
-      throw new Error("Session is unavailable for this principal.");
+      throw new SessionAccessRefusedError("Session is unavailable for this principal.");
     }
     if (recap) {
       admitted = retainGatewayOperatorInvocation(admitted, sharing.retainForRun?.());
