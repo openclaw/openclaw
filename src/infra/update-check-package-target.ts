@@ -69,6 +69,7 @@ export function createNpmMetadataCommandRunner(npm?: {
   return async (argv, options) =>
     runCommandWithTimeout([...(npm ? [npm.command] : resolveNpmCommand([])), ...argv.slice(1)], {
       ...options,
+      env: { ...options.env, npm_config_logs_max: "0", npm_config_update_notifier: "false" },
       baseEnv,
     });
 }

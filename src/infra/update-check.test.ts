@@ -525,6 +525,7 @@ it("formats branch, detached tag, and non-git installs", () => {
 it.each(["beta", "latest"])(
   "uses the available beta-channel target when %s fails",
   async (failedTag) => {
+    vi.stubEnv("PATH", "");
     const selectedTag = failedTag === "beta" ? "latest" : "beta";
     for (const tag of ["beta", "latest"]) {
       registryReply(
