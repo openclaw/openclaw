@@ -73,13 +73,20 @@ function toolRecoveryTarget(card: ToolCard, position: number) {
 }
 
 function ChatToolCard(props: ToolCardProps & { position: number }) {
+  const reviews = () => (
+    <Show when={props.options.showApprovalReviews !== false}>
+      <ToolApprovalReviews card={props.card} />
+    </Show>
+  );
   return (
     <ChatLazyBoundary
       recoveryTarget={toolRecoveryTarget(props.card, props.position)}
       hideError={isRoutineWidgetReceipt(props.card)}
+      errorContent={reviews()}
       fallback={
         <Show when={!isRoutineWidgetReceipt(props.card)}>
           <ToolCardRowPlaceholder {...props} />
+          {reviews()}
         </Show>
       }
     >

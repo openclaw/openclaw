@@ -123,7 +123,7 @@ it("keeps failed reads distinct across visible assistant text", async () => {
   expect(view.getByRole("button", { name: "Retry · Read (3)" })).toBeTruthy();
 });
 
-it("labels failed inline tools and hides only the routine widget receipt", async () => {
+it("keeps reviews and retry labels on failed inline tools while hiding routine widget receipts", async () => {
   // mock-isolation: reject the shared module before any inline card can render.
   vi.doMock("./chat-tool-cards.solid.tsx", () => {
     throw new Error("Tool cards unavailable");
@@ -140,8 +140,24 @@ it("labels failed inline tools and hides only the routine widget receipt", async
   const view = mountSolid(() => (
     <InlineToolCards
       cards={[
-        { id: "first", name: "read" },
-        { id: "second", name: "read" },
+        {
+          id: "first",
+          name: "read",
+          details: {
+            approvalReviews: [
+              { id: "a", label: "Guardian", status: "denied", rationale: "Private file" },
+            ],
+          },
+        },
+        {
+          id: "second",
+          name: "read",
+          details: {
+            approvalReviews: [
+              { id: "b", label: "Guardian", status: "timed_out", rationale: "No decision" },
+            ],
+          },
+        },
         { id: "hidden", name: "show_widget" },
         { id: "failed", name: "show_widget", isError: true },
         { id: "permission", name: "show_widget", details: { permissionMissing } },
@@ -151,6 +167,10 @@ it("labels failed inline tools and hides only the routine widget receipt", async
   ));
   onTestFinished(view.unmount);
   await waitForSolid(() => expect(view.getAllByRole("alert")).toHaveLength(4));
+  expect(view.getByText("Guardian denied")).toBeTruthy();
+  expect(view.getByText("Private file")).toBeTruthy();
+  expect(view.getByText("Review by Guardian timed out")).toBeTruthy();
+  expect(view.getByText("No decision")).toBeTruthy();
   for (const label of ["Read (1)", "Read (2)", "Show Widget (4)", "Show Widget (5)"]) {
     expect(view.getByRole("button", { name: `Retry · ${label}` })).toBeTruthy();
   }
