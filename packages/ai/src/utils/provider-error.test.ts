@@ -2,7 +2,7 @@ import { APIError } from "openai/core/error";
 import { describe, expect, it } from "vitest";
 import { rejectedModelRequestError } from "../transports/model-request-body.js";
 import { configureProviderErrorRedactor, projectProviderError } from "./provider-error.js";
-import { captureApiRejection, readProviderFailure } from "./provider-failure.js";
+import { captureApiRejection } from "./provider-failure.js";
 
 describe("projectProviderError", () => {
   it("preserves a gateway's machine error label before clipping verbose instructions", () => {
@@ -236,7 +236,9 @@ describe("projectProviderError", () => {
         upstreamStatus: 503,
       });
       expect(captureApiRejection("400 Unrelated error", projection).rejection).toBeUndefined();
-      expect(readProviderFailure(JSON.parse(serialized), projection.errorMessage)).toBeUndefined();
+      expect(
+        captureApiRejection(projection.errorMessage, JSON.parse(serialized)).rejection,
+      ).toBeUndefined();
     },
   );
   it.each([{ code: 503 }, { type: "overloaded_error" }])(

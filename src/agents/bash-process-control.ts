@@ -112,13 +112,14 @@ export function cancelBackgroundExecSession(sessionId: string): boolean {
   if (!isBackgroundExecCancellable(session)) {
     return false;
   }
+  session.cleanupUncertain = false;
   if (session.adopted) {
     markCancellationRequested(session);
     void session.adopted.stop();
     return true;
   }
   if (session.durable) {
-    session.durable.cancel();
+    void session.durable.cancel();
   } else {
     getProcessSupervisor().cancel(sessionId, "manual-cancel");
   }
@@ -140,7 +141,7 @@ async function drainExecSessions(
   label: string,
 ): Promise<void> {
   const accepted: ProcessSession[] = [];
-  const adoptedStops: Promise<unknown>[] = [];
+  const stops: Promise<unknown>[] = [];
   const failures: unknown[] = [];
   try {
     for (const session of sessions) {
@@ -152,9 +153,9 @@ async function drainExecSessions(
       if (!session.exited && !session.finalizing) {
         markCancellationRequested(session);
         if (session.adopted) {
-          adoptedStops.push(session.adopted.stop());
+          stops.push(session.adopted.stop());
         } else if (session.durable) {
-          session.durable.cancel(assertCurrent);
+          stops.push(session.durable.cancel(assertCurrent));
         } else {
           getProcessSupervisor().cancel(session.id, "manual-cancel");
         }
@@ -164,17 +165,29 @@ async function drainExecSessions(
   } catch (error) {
     failures.push(error);
   }
-  await Promise.all([
-    ...adoptedStops,
-    ...accepted.filter((session) => !session.adopted).map(waitForExecSession),
-  ]);
-  if (accepted.some((session) => session.finalizationFailed || session.cleanupUncertain)) {
+  await Promise.all(stops);
+  const unconfirmed = accepted.filter((session) => session.durable && session.cleanupUncertain);
+  await Promise.all(
+    accepted
+      .filter((session) => !session.adopted && !unconfirmed.includes(session))
+      .map(waitForExecSession),
+  );
+  if (
+    unconfirmed.length > 0 ||
+    accepted.some((session) => session.finalizationFailed || session.cleanupUncertain)
+  ) {
     failures.push(
       new Error("Command cleanup could not be confirmed; inspect retained process output."),
     );
   }
   if (failures.length > 0) {
-    throw new AggregateError(failures, `${label} command cleanup is still draining`);
+    const pids = accepted.flatMap(({ adopted, exited, pid }) =>
+      adopted && !exited && pid ? [pid] : [],
+    );
+    throw new AggregateError(
+      failures,
+      `${label} command cleanup is still draining${pids.length > 0 ? ` (pid ${pids.join(", ")})` : ""}`,
+    );
   }
 }
 

@@ -76,9 +76,9 @@ export function createFollowedMcpTask(params: {
   assertCurrent?: () => void;
   validateResult?: (result: CallToolResult) => void;
 }): McpFollowedTask<CallToolResult> {
+  let task: McpTask = { ...params.handle, status: "working" };
   const stop = async () => {
     const signal = AbortSignal.timeout(CANCEL_CONFIRMATION_MS);
-    let task: McpTask = { ...params.handle, status: "working" };
     try {
       await params.cancel(signal).catch(() => undefined);
       for (;;) {
@@ -118,7 +118,6 @@ export function createFollowedMcpTask(params: {
     async settle(options) {
       const { signal, onStatus } = options ?? {};
       const ended = signal ? AbortSignal.any([signal, params.retired]) : params.retired;
-      let task: McpTask = { ...params.handle, status: "working" };
       let reported: string | undefined;
       let unreachableSince: number | undefined;
       for (;;) {

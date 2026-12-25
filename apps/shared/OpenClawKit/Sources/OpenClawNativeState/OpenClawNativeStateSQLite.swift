@@ -59,7 +59,7 @@ public enum OpenClawNativeStateSQLiteValueType: Equatable, Sendable {
 }
 
 public final class OpenClawNativeStateSQLite: @unchecked Sendable {
-    private static let maximumSupportedSchemaVersion: Int64 = 42
+    private static let maximumSupportedSchemaVersion: Int64 = 43
     private static let defaultBusyTimeoutMilliseconds: Int32 = 5000
 
     private struct SchemaObject: Hashable {

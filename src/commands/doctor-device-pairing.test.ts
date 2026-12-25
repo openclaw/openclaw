@@ -356,6 +356,38 @@ describe("collectDevicePairingHealthFindings", () => {
     });
   });
 
+  it.each([
+    { cached: ["operator.read"], gateway: ["operator.admin"], findings: ["local-scopes-mismatch"] },
+    { cached: ["operator.admin"], gateway: ["operator.read"], findings: ["local-scopes-mismatch"] },
+    {
+      cached: ["operator.admin"],
+      gateway: ["operator.admin", "operator.approvals"],
+      findings: [],
+    },
+  ])("compares cached scopes $cached with $gateway by access", async (testCase) => {
+    await withApprovedOperatorPairing(async ({ identity: { deviceId } }) => {
+      await seedDeviceAuthToken({
+        deviceId,
+        role: "operator",
+        token: "synthetic-token",
+        scopes: testCase.cached,
+      });
+      callGatewayMock.mockResolvedValue({
+        pending: [],
+        paired: [
+          pairedDevice({
+            deviceId,
+            scopes: testCase.gateway,
+            tokens: [{ role: "operator", scopes: testCase.gateway, createdAtMs: 1 }],
+          }),
+        ],
+      });
+
+      const findings = await collect("remote", true);
+      expect(findings.map(({ requirement }) => requirement)).toEqual(testCase.findings);
+    });
+  });
+
   it("sanitizes device labels in findings", async () => {
     callGatewayMock.mockResolvedValue({
       pending: [
