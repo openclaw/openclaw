@@ -9,6 +9,7 @@ import OpenClawProtocol
 @Observable
 final class GatewayChatDictation {
     typealias Failure = ChatDictationRelay.Failure
+    static let recordingLimitSeconds = 5 * 60
 
     private(set) var phase: OpenClawChatDictationControl.Phase = .starting
     private let capture = IOSRealtimeTalkAudioCapture(voiceProcessing: false)
@@ -175,7 +176,7 @@ final class GatewayChatDictation {
             onFailure: { [weak self] _ in self?.fail(.unavailable) })
         self.phase = .listening
         let limit = Task {
-            try await Task.sleep(for: .seconds(30))
+            try await Task.sleep(for: .seconds(Self.recordingLimitSeconds))
             self.finish()
         }
         let connection = Task {
@@ -191,25 +192,14 @@ final class GatewayChatDictation {
             limit.cancel()
             connection.cancel()
         }
-        var encoder = ChatDictationRelay.AudioEncoder()
-        var pending = Data()
-        func upload() async throws {
-            try self.check()
-            guard !pending.isEmpty else { return }
+        try await self.uploadAudio(from: self.frames.stream) { chunk in
             _ = try await transport.request(
                 "talk.session.appendAudio",
                 [
-                    "sessionId": session, "audioBase64": AnyCodable(pending.base64EncodedString()),
+                    "sessionId": session, "audioBase64": AnyCodable(chunk.base64EncodedString()),
                 ],
                 5000)
-            pending.removeAll(keepingCapacity: true)
         }
-        for try await frame in self.frames.stream {
-            try self.check()
-            pending.append(encoder.append(frame.data))
-            if pending.count >= 1280 { try await upload() }
-        }
-        try await upload()
         try self.check()
         self.relay?.close()
         _ = try await transport.request(
@@ -224,5 +214,26 @@ final class GatewayChatDictation {
             return text
         }
         throw CancellationError()
+    }
+
+    func uploadAudio(
+        from frames: AsyncThrowingStream<RealtimeTalkAudioFrame, Error>,
+        send: (Data) async throws -> Void) async throws
+    {
+        // One second of 8 kHz µ-law keeps sequential requests ahead of slow acknowledgements.
+        let batchBytes = 8000
+        var encoder = ChatDictationRelay.AudioEncoder()
+        var pending = Data()
+        for try await frame in frames {
+            try self.check()
+            pending.append(encoder.append(frame.data))
+            while pending.count >= batchBytes {
+                try await send(pending.prefix(batchBytes))
+                try self.check()
+                pending.removeFirst(batchBytes)
+            }
+        }
+        try self.check()
+        if !pending.isEmpty { try await send(pending) }
     }
 }

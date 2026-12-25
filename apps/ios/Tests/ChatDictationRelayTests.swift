@@ -103,6 +103,72 @@ struct ChatDictationRelayTests {
         #expect(second == Data([255]))
     }
 
+    @MainActor
+    private final class TimedCapture {
+        var elapsed = 0.0
+        var pcm = Data()
+        private var samples = 0
+
+        func next(until seconds: Int) -> RealtimeTalkAudioFrame? {
+            let rate = ChatDictationRelay.AudioEncoder.captureRate
+            guard self.samples + 2048 <= seconds * rate else {
+                self.elapsed = max(self.elapsed, Double(seconds))
+                return nil
+            }
+            let data = Data(repeating: UInt8(truncatingIfNeeded: self.samples / 2048), count: 4096)
+            self.pcm.append(data)
+            self.samples += 2048
+            self.elapsed = max(self.elapsed, Double(self.samples) / Double(rate))
+            return RealtimeTalkAudioFrame(data: data, timestampMs: self.elapsed * 1000, rms: 0)
+        }
+    }
+
+    @Test(arguments: [30, 120, 300])
+    @MainActor func `dictation drains in order despite slow acknowledgements`(seconds: Int) async throws {
+        #expect(GatewayChatDictation.recordingLimitSeconds == 300)
+        let capture = TimedCapture()
+        let frames = AsyncThrowingStream<RealtimeTalkAudioFrame, Error>(unfolding: {
+            await capture.next(until: seconds)
+        })
+        var received = Data()
+        var sizes: [Int] = []
+        try await GatewayChatDictation().uploadAudio(from: frames) { chunk in
+            capture.elapsed += 0.4
+            sizes.append(chunk.count)
+            received.append(chunk)
+        }
+        var encoder = ChatDictationRelay.AudioEncoder()
+        #expect(received == encoder.append(capture.pcm))
+        #expect(sizes.count == seconds)
+        #expect(sizes.dropLast().allSatisfy { $0 == 8000 })
+        #expect(sizes.last == received.count % 8000)
+        #expect(capture.elapsed < Double(seconds) + 1)
+    }
+
+    @Test @MainActor func `short dictation flushes once without padding`() async throws {
+        let frames = AsyncThrowingStream<RealtimeTalkAudioFrame, Error>.makeStream()
+        frames.continuation.yield(.init(data: Data(count: 12), timestampMs: 0, rms: 0))
+        frames.continuation.finish()
+        var chunks: [Data] = []
+        try await GatewayChatDictation().uploadAudio(from: frames.stream) { chunks.append($0) }
+        #expect(chunks == [Data([255])])
+    }
+
+    @Test @MainActor func `cancelling during an upload discards the remaining audio`() async {
+        let dictation = GatewayChatDictation()
+        let frames = AsyncThrowingStream<RealtimeTalkAudioFrame, Error>.makeStream()
+        frames.continuation.yield(.init(data: Data(count: 192_012), timestampMs: 0, rms: 0))
+        frames.continuation.finish()
+        var sizes: [Int] = []
+        await #expect(throws: CancellationError.self) {
+            try await dictation.uploadAudio(from: frames.stream) { chunk in
+                sizes.append(chunk.count)
+                dictation.cancel()
+            }
+        }
+        #expect(sizes == [8000])
+    }
+
     @Test @MainActor func `quiet gateway speech raises real bars and stop rejects late frames`() {
         var meter = GatewayChatDictation.Meter()
         func height(_ level: Double) -> CGFloat {
@@ -244,7 +310,8 @@ struct ChatDictationRelayTests {
                     if outcome == "error" { throw ChatDictationRelay.Failure.unavailable }
                     return "Hello"
                 },
-                finish: {}, cancel: {})
+                finish: {},
+                cancel: {})
             ChatDictationActions.start(control, task: $state.task, delivery: $state.delivery, viewModel: model)
             _ = state.delivery.request(send: true)
             if outcome == "cancel" { ChatDictationActions.cancel(task: $state.task, control: control) }

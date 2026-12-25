@@ -142,7 +142,7 @@ Select a session to chat by text or voice. Tap its title for **Dashboard**.
 
 ### Attachments
 
-Tap the microphone to dictate, then stop and edit. **Chat dictation** defaults to **System (Apple Speech)**. **Gateway** shares audio with your Gateway and possibly its provider.
+Tap the microphone to dictate. **System (Apple Speech)** is the default. **Gateway** (five-minute limit) shares audio with your Gateway and possibly its provider. ✓ keeps a draft; ↑ sends text.
 
 Hold for **Record Voice Note** (unlimited). **Send** sends only audio; × discards it. Interruptions and backgrounding stop recording but keep the note and draft.
 
