@@ -41,7 +41,7 @@ import {
   type SendMediaResult,
 } from "./media.js";
 import { readNativeFeishuCardJson } from "./native-card.js";
-import { withFeishuOutboundSendAnchor } from "./outbound-send-anchor.js";
+import { resolveFeishuPartReply, withFeishuOutboundSendAnchor } from "./outbound-send-anchor.js";
 import type { FeishuOutboundSendMedia } from "./outbound-types.js";
 import {
   assertFeishuCardWithinEnvelope,
@@ -68,6 +68,7 @@ import {
   sendStructuredCardFeishu,
   type CardHeaderConfig,
 } from "./send.js";
+import { resolveFeishuReplyMode } from "./topic-anchors.js";
 
 export const FEISHU_PROPAGATE_MEDIA_UPLOAD_FAILURE_MARKER = "__openclawPropagateMediaUploadFailure";
 const FEISHU_TEXT_CHUNK_LIMIT = 4000;
@@ -170,64 +171,36 @@ function readFeishuPropagateMediaUploadFailure(payload: FeishuOutboundPayload): 
   return feishuData?.[FEISHU_PROPAGATE_MEDIA_UPLOAD_FAILURE_MARKER] === true;
 }
 
-type FeishuReplyMode =
-  | { normalizedReplyToId: string; replyToMessageId: string; replyInThread: false }
-  | { normalizedReplyToId: undefined; replyToMessageId: string; replyInThread: true }
-  | { normalizedReplyToId: undefined; replyToMessageId: undefined; replyInThread: false };
-
-export function resolveFeishuReplyMode(params: {
-  replyToId?: string | null;
-  threadId?: string | number | null;
-}): FeishuReplyMode {
-  const replyToMessageId = params.replyToId?.trim();
-  if (replyToMessageId) {
-    return { normalizedReplyToId: replyToMessageId, replyToMessageId, replyInThread: false };
-  }
-
-  const threadId = params.threadId == null ? undefined : String(params.threadId).trim();
-  return threadId
-    ? { normalizedReplyToId: undefined, replyToMessageId: threadId, replyInThread: true }
-    : {
-        normalizedReplyToId: undefined,
-        replyToMessageId: undefined,
-        replyInThread: false,
-      };
-}
-
 function createFeishuReplyFanout(
-  ctx: Pick<FeishuSendTextContext, "replyToId" | "threadId" | "replyToIdSource" | "replyToMode">,
+  ctx: Pick<FeishuSendTextContext, "replyToId" | "replyToIdSource" | "replyToMode">,
 ) {
   return createReplyToFanout({
-    replyToId: resolveFeishuReplyMode(ctx).normalizedReplyToId,
+    replyToId: ctx.replyToId?.trim(),
     replyToIdSource: ctx.replyToIdSource,
     replyToMode: ctx.replyToMode,
   });
 }
 
 async function sendOutboundText(params: {
-  cfg: Parameters<typeof sendMessageFeishu>[0]["cfg"];
-  to: string;
+  ctx: FeishuSendTextContext;
   text: string;
-  replyToMessageId?: string;
-  replyInThread?: boolean;
-  accountId?: string;
-  replyToIdSource?: FeishuSendTextContext["replyToIdSource"];
-  replyToMode?: FeishuSendTextContext["replyToMode"];
-  onDeliveryResult?: FeishuSendTextContext["onDeliveryResult"];
+  replyToId: string | undefined;
   header?: CardHeaderConfig;
 }) {
-  const { cfg, to, text, accountId, replyToMessageId, replyInThread, onDeliveryResult } = params;
+  const { ctx, text } = params;
+  const { cfg, to, onDeliveryResult } = ctx;
+  const accountId = ctx.accountId ?? undefined;
   const commentResult = await sendCommentThreadReply({
     cfg,
     to,
     text,
-    replyId: replyToMessageId,
+    replyId: resolveFeishuReplyMode({ replyToId: params.replyToId, threadId: ctx.threadId })
+      .replyToMessageId,
     accountId,
   });
   if (commentResult) {
     return await reportFeishuOutboundDelivery(commentResult, onDeliveryResult);
   }
-
   const account = resolveFeishuAccount({ cfg, accountId });
   const renderMode = account.config?.renderMode ?? "auto";
 
@@ -252,21 +225,26 @@ async function sendOutboundText(params: {
     ? chunkFeishuCardMarkdown({ ...chunkOptions, header: params.header })
     : chunkFeishuPostMarkdown(chunkOptions);
   const results: Awaited<ReturnType<typeof sendMessageFeishu>>[] = [];
-  const preserveThread = replyInThread === true;
-  const nextReplyToMessageId = createReplyToFanout({
-    replyToId: replyToMessageId,
-    replyToIdSource: params.replyToIdSource,
-    replyToMode: params.replyToMode ?? "first",
+  const nextReplyToId = createReplyToFanout({
+    replyToId: params.replyToId,
+    replyToIdSource: ctx.replyToIdSource,
+    replyToMode: ctx.replyToMode ?? "first",
   });
   for (const [i, chunk] of (subChunks.length ? subChunks : [normalizedText]).entries()) {
     try {
+      // Once an implicit first reply has been consumed, subsequent chunks
+      // still belong in the original topic. Never send the raw topic ID.
+      const { replyToMessageId, replyInThread } = await resolveFeishuPartReply(
+        ctx,
+        nextReplyToId(),
+      );
       const sendParams = {
         cfg,
         to,
         text: chunk,
         accountId,
-        replyToMessageId: preserveThread ? replyToMessageId : nextReplyToMessageId(),
-        replyInThread: preserveThread ? true : i === 0 ? replyInThread : undefined,
+        replyToMessageId,
+        replyInThread: replyInThread || i === 0 ? replyInThread : undefined,
       };
       const result = useCard
         ? await sendStructuredCardFeishu({ ...sendParams, header: params.header })
@@ -377,6 +355,37 @@ async function sendFeishuTtsSupplementPayload(params: {
   return lastResult ?? { channel: "feishu", messageId: "" };
 }
 
+function withPayloadReceipts(
+  send: NonNullable<ChannelOutboundAdapter["sendPayload"]>,
+): NonNullable<ChannelOutboundAdapter["sendPayload"]> {
+  return async (ctx) => {
+    // A later part can fail before its own dispatch. Carry earlier accepted
+    // messages through the error even when there is no external progress hook.
+    const accepted: FeishuReplyDeliverySource[] = [];
+    try {
+      return await send({
+        ...ctx,
+        onDeliveryResult: async (result) => {
+          accepted.push(result);
+          await ctx.onDeliveryResult?.(result);
+        },
+      });
+    } catch (error) {
+      // A child can both report a message and return it in a partial receipt.
+      // Preserve the child's richer parts once and prepend only earlier sends.
+      const reported = isChannelPartialDeliveryError(error)
+        ? error.deliveryResult.receipt?.platformMessageIds
+        : undefined;
+      throw partialFeishuSendError(
+        error,
+        reported?.length
+          ? accepted.filter((result) => !result.messageId || !reported.includes(result.messageId))
+          : accepted,
+      );
+    }
+  };
+}
+
 export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendAnchor({
   deliveryMode: "direct",
   chunker: chunkFeishuMarkdown,
@@ -384,7 +393,7 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendAnch
   textChunkLimit: FEISHU_TEXT_CHUNK_LIMIT,
   presentationCapabilities: FEISHU_PRESENTATION_CAPABILITIES,
   renderPresentation: renderFeishuPresentationPayload,
-  sendPayload: async (ctx) => {
+  sendPayload: withPayloadReceipts(async (ctx) => {
     const { payload, presentationFallback } = consumeFeishuPresentationFallbackMarker(ctx.payload);
     const ttsSupplement = getReplyPayloadTtsSupplement(payload);
     if (parseFeishuCommentTarget(ctx.to)) {
@@ -465,10 +474,7 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendAnch
         payload,
         supplement: ttsSupplement,
         sendVisiblePayload: async (replyToId) => {
-          const { replyToMessageId, replyInThread } = resolveFeishuReplyMode({
-            replyToId,
-            threadId: ctx.threadId,
-          });
+          const { replyToMessageId, replyInThread } = await resolveFeishuPartReply(ctx, replyToId);
           return attachChannelToResult(
             "feishu",
             toFeishuOutboundResult(
@@ -487,11 +493,7 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendAnch
     }
 
     const nextReplyToId = createFeishuReplyFanout(ctx);
-    const nextReplyMode = () =>
-      resolveFeishuReplyMode({
-        replyToId: nextReplyToId(),
-        threadId: ctx.threadId,
-      });
+    const nextReplyMode = () => resolveFeishuPartReply(ctx, nextReplyToId());
     const mediaUrls = normalizeStringEntries(resolvePayloadMediaUrls(payload));
     return attachChannelToResult(
       "feishu",
@@ -508,7 +510,7 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendAnch
             );
           },
           send: async ({ mediaUrl }) => {
-            const { replyToMessageId, replyInThread } = nextReplyMode();
+            const { replyToMessageId, replyInThread } = await nextReplyMode();
             return await sendMediaFeishu({
               cfg: ctx.cfg,
               to: ctx.to,
@@ -525,7 +527,7 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendAnch
             });
           },
           finalize: async () => {
-            const { replyToMessageId, replyInThread } = nextReplyMode();
+            const { replyToMessageId, replyInThread } = await nextReplyMode();
             return await sendCardFeishu({
               cfg: ctx.cfg,
               to: ctx.to,
@@ -538,30 +540,21 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendAnch
         }),
       ),
     );
-  },
+  }),
   ...createAttachedChannelResultAdapter({
     channel: "feishu",
     sendText: async (ctx) => {
       const { cfg, to, text, identity, onDeliveryResult } = ctx;
-      const { replyToMessageId, replyInThread } = resolveFeishuReplyMode(ctx);
-      const sendParams = {
-        cfg,
-        to,
-        accountId: ctx.accountId ?? undefined,
-        replyToMessageId,
-        replyInThread,
-      };
-      const deliveryOptions = {
-        replyToIdSource: ctx.replyToIdSource,
-        replyToMode: ctx.replyToMode,
-        onDeliveryResult,
-      };
+      const replyToId = ctx.replyToId?.trim() || undefined;
+      const sendParams = { cfg, to, accountId: ctx.accountId ?? undefined };
       const localImagePath = normalizePossibleLocalImagePath(text);
       if (localImagePath) {
+        const reply = await resolveFeishuPartReply(ctx, replyToId);
         let mediaResult: Awaited<ReturnType<typeof sendMediaFeishu>>;
         try {
           mediaResult = await sendMediaFeishu({
             ...sendParams,
+            ...reply,
             mediaUrl: localImagePath,
             mediaAccess: ctx.mediaAccess,
             mediaLocalRoots: ctx.mediaLocalRoots,
@@ -574,9 +567,9 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendAnch
           console.error(`[feishu] local image path auto-send failed:`, err);
           return toFeishuOutboundResult(
             await sendOutboundText({
-              ...sendParams,
+              ctx,
+              replyToId,
               text: await buildFeishuMediaFallbackText({}),
-              ...deliveryOptions,
             }),
           );
         }
@@ -586,13 +579,7 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendAnch
       }
 
       if (parseFeishuCommentTarget(to)) {
-        return toFeishuOutboundResult(
-          await sendOutboundText({
-            ...sendParams,
-            text,
-            ...deliveryOptions,
-          }),
-        );
+        return toFeishuOutboundResult(await sendOutboundText({ ctx, replyToId, text }));
       }
 
       const card = readNativeFeishuCardJson(text);
@@ -602,6 +589,7 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendAnch
           await reportFeishuOutboundDelivery(
             await sendCardFeishu({
               ...sendParams,
+              ...(await resolveFeishuPartReply(ctx, replyToId)),
               card: markRenderedFeishuCard(card),
             }),
             onDeliveryResult,
@@ -612,10 +600,10 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendAnch
       const title = identity ? resolveFeishuIdentityHeaderTitle(identity) : undefined;
       return toFeishuOutboundResult(
         await sendOutboundText({
-          ...sendParams,
+          ctx,
+          replyToId,
           text,
           header: title ? { title, template: "blue" } : undefined,
-          ...deliveryOptions,
         }),
       );
     },
@@ -627,7 +615,6 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendAnch
         mediaUrl,
         audioAsVoice,
         onDeliveryResult,
-        threadId,
         mediaAccess,
         mediaLocalRoots,
         mediaReadFile,
@@ -635,20 +622,8 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendAnch
       } = ctx;
       const sendParams = { cfg, to, accountId: ctx.accountId ?? undefined };
       const nextReplyToId = createFeishuReplyFanout(ctx);
-      const nextReplyMode = () => {
-        const { replyToMessageId, replyInThread } = resolveFeishuReplyMode({
-          replyToId: nextReplyToId(),
-          threadId,
-        });
-        return { replyToMessageId, replyInThread };
-      };
-      const deliveryOptions = {
-        replyToIdSource: ctx.replyToIdSource,
-        replyToMode: ctx.replyToMode,
-        onDeliveryResult,
-      };
-      const sendText = (value: string, replyMode = nextReplyMode()) =>
-        sendOutboundText({ ...sendParams, text: value, ...replyMode, ...deliveryOptions });
+      const sendText = (value: string) =>
+        sendOutboundText({ ctx, text: value, replyToId: nextReplyToId() });
       if (parseFeishuCommentTarget(to)) {
         const commentText = mediaUrl?.trim()
           ? await buildFeishuMediaFallbackText({
@@ -676,7 +651,14 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendAnch
 
       const results: FeishuReplyDeliverySource[] = captionResult ? [captionResult] : [];
       let mediaResult: Awaited<ReturnType<typeof sendMediaFeishu>>;
-      const mediaReplyMode = nextReplyMode();
+      const mediaReplyId = nextReplyToId();
+      // A topic lookup failure is not an upload error. Keep the accepted
+      // caption receipt and stop before uploading or emitting fallback text.
+      const mediaReplyMode = await resolveFeishuPartReply(ctx, mediaReplyId).catch(
+        (error: unknown) => {
+          throw partialFeishuSendError(error, results);
+        },
+      );
       try {
         mediaResult = await sendMediaFeishu({
           ...sendParams,
@@ -709,10 +691,11 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendAnch
           mediaUrl,
         });
         try {
-          const fallbackResult = await sendText(
-            fallbackText,
-            captionResult ? nextReplyMode() : mediaReplyMode,
-          );
+          const fallbackResult = await sendOutboundText({
+            ctx,
+            text: fallbackText,
+            replyToId: captionResult ? nextReplyToId() : mediaReplyId,
+          });
           return toFeishuOutboundResult(
             aggregateFeishuSendResult(fallbackResult, [...results, fallbackResult]),
           );

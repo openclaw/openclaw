@@ -1,23 +1,40 @@
-import { isSingleUseReplyToMode } from "openclaw/plugin-sdk/reply-reference";
 import type { ChannelOutboundAdapter } from "../runtime-api.js";
 import { withFeishuSendContext } from "./send-context.js";
-import { resolveFeishuReplyAnchorMessageId } from "./topic-anchors.js";
+import { resolveFeishuReplyAnchorMessageId, resolveFeishuReplyMode } from "./topic-anchors.js";
 
-type FeishuOutboundSendContext = Parameters<NonNullable<ChannelOutboundAdapter["sendText"]>>[0];
+// Nested payload sends spread the delivery context. Share the lookup only
+// across those parts, never across recipients, accounts or later deliveries.
+const topicAnchor = Symbol("feishuTopicAnchor");
+type FeishuOutboundSendContext = Parameters<NonNullable<ChannelOutboundAdapter["sendText"]>>[0] & {
+  [topicAnchor]?: () => Promise<string | undefined>;
+};
+
+export async function resolveFeishuPartReply(
+  ctx: FeishuOutboundSendContext,
+  replyToId: string | null | undefined,
+) {
+  // A first or batched reply can consume the native ID before a later part
+  // needs the topic. A failed unused lookup must never block that first send.
+  const threadId =
+    replyToId?.trim() || ctx.threadId == null
+      ? undefined
+      : await (ctx[topicAnchor]?.() ?? resolveFeishuReplyAnchorMessageId(ctx));
+  return resolveFeishuReplyMode({ replyToId, threadId });
+}
 
 function anchored<T extends FeishuOutboundSendContext, R>(send: (ctx: T) => Promise<R>) {
   return (ctx: T) =>
-    withFeishuSendContext(ctx, async () => {
-      if (
-        ctx.replyToId?.trim() &&
-        (ctx.replyToIdSource === "explicit" ||
-          !ctx.replyToMode ||
-          !isSingleUseReplyToMode(ctx.replyToMode))
-      ) {
+    withFeishuSendContext(ctx, () => {
+      if (!ctx.threadId || ctx[topicAnchor]) {
         return send(ctx);
       }
-      const threadId = await resolveFeishuReplyAnchorMessageId(ctx);
-      return send(threadId === ctx.threadId ? ctx : { ...ctx, threadId });
+      const { cfg, to, accountId, threadId } = ctx;
+      let anchor: Promise<string | undefined> | undefined;
+      return send({
+        ...ctx,
+        [topicAnchor]: () =>
+          (anchor ??= resolveFeishuReplyAnchorMessageId({ cfg, to, accountId, threadId })),
+      });
     });
 }
 

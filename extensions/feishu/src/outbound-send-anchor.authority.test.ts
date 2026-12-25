@@ -281,7 +281,9 @@ describe("Feishu topic anchoring over the real Lark SDK transport", () => {
 
   it("rejects a topic that belongs to another chat without dispatching", async () => {
     responseChat = "oc_other";
-    await expect(sendAction(createCfg())).rejects.toThrow("requested chat and topic");
+    await expect(sendAction(createCfg())).rejects.toThrow(
+      "Open the topic and reply to an available message there.",
+    );
     expect(paths()).toEqual([`POST ${AUTH_PATH}`, `GET ${MESSAGE_PATH}`]);
   });
 

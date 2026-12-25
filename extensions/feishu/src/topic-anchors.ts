@@ -54,6 +54,18 @@ export function resolveFeishuTopicAutoThreadAnchor(
   );
 }
 
+export function resolveFeishuReplyMode(params: {
+  replyToId?: string | null;
+  threadId?: string | number | null;
+}) {
+  const reply = params.replyToId?.trim();
+  const thread = params.threadId?.toString().trim();
+  return {
+    replyToMessageId: reply || thread || undefined,
+    replyInThread: !reply && Boolean(thread),
+  };
+}
+
 export async function resolveFeishuReplyAnchorMessageId(params: {
   cfg: ClawdbotConfig;
   to: string;
@@ -89,7 +101,9 @@ export async function resolveFeishuReplyAnchorMessageId(params: {
     item?.thread_id !== topicId ||
     item.chat_id !== normalizeFeishuTarget(params.to)
   ) {
-    throw new Error("Feishu could not verify a reply message in the requested chat and topic.");
+    throw new Error(
+      "Feishu could not verify a reply message in the requested chat and topic. Open the topic and reply to an available message there.",
+    );
   }
   return anchor;
 }

@@ -1,11 +1,11 @@
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { parseFeishuCommentTarget } from "./comment-target.js";
-import { resolveFeishuReplyMode } from "./outbound.js";
 import { withFeishuSendContext } from "./send-context.js";
 import { normalizeFeishuNativeMessageId } from "./threading-reply.js";
 import {
   resolveFeishuReplyAnchorMessageId,
+  resolveFeishuReplyMode,
   resolveFeishuTopicAutoThreadAnchor,
 } from "./topic-anchors.js";
 
