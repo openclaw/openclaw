@@ -387,7 +387,7 @@ async function loadSessionDeletedStateOperations() {
   return {
     "session.deletedState.sweep": (
       input: Parameters<typeof deleteDetachedSessionStateUnitInTransaction>[1],
-      { writeTransaction, admit },
+      { open, writeTransaction, admit },
     ) => {
       const startedAt = performance.now();
       const progress = writeTransaction(
@@ -399,6 +399,11 @@ async function loadSessionDeletedStateOperations() {
           return deleted;
         },
       );
+      open().walMaintenance.reclaimFreePages({
+        checkpointMode: "PASSIVE",
+        maxPages: 0,
+        beforeMutation: () => admit("transaction"),
+      });
       return { ...progress, elapsedMs: performance.now() - startedAt };
     },
   } satisfies Handlers;
