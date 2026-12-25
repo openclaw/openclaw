@@ -89,7 +89,7 @@ Attributes of the session event counters, each with the prefix `openclaw.gateway
 - `openclaw.cost.usd` (counter, attrs: `openclaw.channel`, `openclaw.provider`, `openclaw.model`)
 - `openclaw.run.duration_ms` (histogram, attrs: `openclaw.channel`, `openclaw.provider`, `openclaw.model`)
 - `openclaw.context.tokens` (histogram, attrs: `openclaw.context`, `openclaw.channel`, `openclaw.provider`, `openclaw.model`)
-- `gen_ai.client.token.usage` (histogram, GenAI semantic-conventions metric, attrs: `gen_ai.token.type` = `input`/`output`, `gen_ai.provider.name`, `gen_ai.operation.name`, `gen_ai.request.model`)
+- `gen_ai.client.token.usage` (histogram, GenAI semantic-conventions metric, attrs: `gen_ai.token.type` = `input`/`output`, `gen_ai.provider.name`, `gen_ai.operation.name`, `gen_ai.request.model`; `input` counts the full prompt, including cache-read and cache-write tokens, matching `gen_ai.usage.input_tokens` on the usage span)
 - `gen_ai.client.operation.duration` (histogram, seconds, GenAI semantic-conventions metric for model requests and synthetic agent turns; attrs: `gen_ai.provider.name`, `gen_ai.operation.name`, `gen_ai.request.model`, optional `error.type`; turn observations use `gen_ai.operation.name = invoke_agent`)
 - `openclaw.model_call.duration_ms` (histogram, attrs: `openclaw.provider`, `openclaw.model`, `openclaw.api`, `openclaw.transport`, `openclaw.model_call.observation_unit`, plus `openclaw.errorCategory` and `openclaw.failureKind` on classified errors)
 - `openclaw.model_call.request_bytes` (histogram, size of the model request)
@@ -178,6 +178,33 @@ Parameter lengths are on tool spans, not on metrics.
 ### Exec
 
 - `openclaw.exec.duration_ms` (histogram, attrs: `openclaw.exec.target`, `openclaw.exec.mode`, `openclaw.outcome`, `openclaw.failureKind`)
+
+### Audit health
+
+The internal `audit.health` snapshot exports metadata-only, process-wide metrics.
+Read [audit accounting and limitations](/gateway/audit#detecting-audit-degradation)
+before interpreting them as evidence.
+
+- `openclaw.audit.writer.rows`: cumulative queue row units, attribute `outcome`
+  (`accepted`, `rejected_full`, `rejected_stopped`, `rejected_invalid`,
+  `acknowledged`, `failed`, `unconfirmed`, `shutdown`).
+- `openclaw.audit.writer.retries`, `openclaw.audit.writer.unknown_outcomes`,
+  `openclaw.audit.writer.maintenance_errors`: cumulative backoff schedules,
+  unknown worker outcomes, and maintenance errors respectively.
+- `openclaw.audit.writers`, `openclaw.audit.writer.retrying`: current writer
+  and retrying-writer gauges.
+- `openclaw.audit.writer.pending_requests`,
+  `openclaw.audit.writer.pending_rows`,
+  `openclaw.audit.writer.in_flight_rows`: current backlog gauges.
+- `openclaw.audit.buffered_run_starts`,
+  `openclaw.audit.pending_run_terminals`: recorder-buffer gauges.
+- `openclaw.audit.writer.oldest_pending_ms`,
+  `openclaw.audit.oldest_buffered_start_ms`: oldest current backlog ages in
+  milliseconds, not commit latency.
+
+Only the row-unit counter has a label; the remaining metrics have none.
+A new meter receives the process totals; restarting the service on the same
+meter and prefix does not recount earlier snapshots.
 
 ### Diagnostics internals (memory, payloads, exporter health)
 

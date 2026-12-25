@@ -112,5 +112,6 @@ export type TelegramInboundDisposition =
   | { kind: "processed" };
 
 export interface TelegramInboundPipeline {
+  cancelPending: (target: TelegramPendingInboundTarget) => number;
   handle: (ctx: Context) => Promise<TelegramInboundDisposition>;
 }

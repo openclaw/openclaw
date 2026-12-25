@@ -2,6 +2,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
+import { openSideFork } from "./chat-side-fork.test-support.ts";
 import {
   type createControlUiE2eSuite,
   holdModuleResponse,
@@ -125,14 +126,9 @@ export function defineTypographyModuleBoundaryTests(
           });
         }
 
-        await page.keyboard.press(`${applePlatform ? "Meta" : "Control"}+Shift+S`);
-        expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
-          fork: true,
-          surface: "side-chat",
+        await openSideFork(page, gateway, {
+          open: () => page.keyboard.press(`${applePlatform ? "Meta" : "Control"}+Shift+S`),
         });
-        await expect
-          .poll(() => page.getByRole("textbox", { name: "Chat composer", exact: true }).count())
-          .toBe(2);
 
         const genericFonts = await page.evaluate(() => {
           const fixture = document.createElement("div");

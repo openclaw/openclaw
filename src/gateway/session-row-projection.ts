@@ -25,6 +25,7 @@ import { createSessionProjectionDrain, yieldSessionListWork } from "./session-pr
 import { createSessionRowChildProjection } from "./session-row-child-activity.js";
 import * as rowMembership from "./session-row-membership-read.js";
 import { createSessionRowPlacementProjection } from "./session-row-placement-projection.js";
+import type { SessionDeviceFilter } from "./session-row-placement-projection.types.js";
 import type { readPreparedSessionRows } from "./session-row-prepared-read.js";
 import * as rowRelations from "./session-row-projection-ancestors.js";
 import {
@@ -802,6 +803,22 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     readTaskPublicationRevision: revisions.taskPublication,
     hasLogicalChildEntries: (parent: Pick<records.Row, "agentId" | "key">) =>
       byParent.has(records.logicalSessionRowIdentity(parent.agentId, parent.key)),
+    selectedSessionStore(config: typeof cfg, locator: string, agentId: string, key: string) {
+      if (!isReady() || cfg !== config) {
+        return undefined;
+      }
+      const selected = scope.selectedStore(locator, agentId);
+      const matches = byKey.get(records.logicalSessionRowIdentity(agentId, key));
+      if (
+        !selected ||
+        (matches &&
+          (matches.size !== 1 ||
+            rows.get(matches.values().next().value!)?.storeTarget.storePath !== selected))
+      ) {
+        return undefined;
+      }
+      return stores.get(selected)?.filename;
+    },
     get physicalPaths() {
       return scope.physicalPaths;
     },
@@ -900,8 +917,16 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     }),
     ensureMaterialized,
     prepareSelection,
-    withSelectionPreparation,
+    withSelectionPreparation<T>(
+      consume: (filter?: SessionDeviceFilter) => Promise<T>,
+      environmentId?: string,
+    ) {
+      return environmentId
+        ? withSelectionPreparation(() => placementFacts.withDeviceFilter(environmentId, consume))
+        : withSelectionPreparation(consume);
+    },
     needsSelectionPreparation: selectionNeedsPreparation,
+    needsEntryPreparation: () => dirty.size > 0 || rowFacts.needsPreparation(),
     ...membershipRead,
     get materializedCount() {
       return materializedCount;

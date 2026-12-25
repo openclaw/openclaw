@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { formatCliCommand } from "openclaw/plugin-sdk/setup-tools";
 import { beforeEach, expect, it, vi } from "vitest";
 import { resolveSignalAccount } from "./accounts.js";
 import { createSignalCliPathTextInput, signalSetupAdapter } from "./setup-core.js";
@@ -192,6 +193,12 @@ it("reports an external transport as configured without checking signal-cli", as
   await expect(status.resolveStatusLines?.(params)).resolves.toEqual(["Signal: configured"]);
   await expect(status.resolveSelectionHint?.(params)).resolves.toBe("configured");
   await expect(status.resolveQuickstartScore?.(params)).resolves.toBe(1);
+});
+
+it("shows the channel status probe command in the completion note", () => {
+  expect(signalSetupWizard.completionNote?.lines).toContain(
+    `Then run: ${formatCliCommand("openclaw channels status --probe")}`,
+  );
 });
 
 it("preserves sockets and does not reserve HTTP ports during setup", () => {

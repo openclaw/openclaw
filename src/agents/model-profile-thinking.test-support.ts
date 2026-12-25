@@ -1,8 +1,30 @@
+import { prepareThinkingPolicy } from "../auto-reply/thinking.js";
 import { restoreProfileDefaultBindings } from "../plugins/provider-manifest-defaults.js";
 import type { ProviderDefaultThinkingPolicyContext } from "../plugins/provider-thinking.types.js";
+import type { resolveAttemptThinkLevel } from "./embedded-agent-runner/run/runtime-resolution.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { prepareOpenClawModelProfiles } from "./model-profile.js";
 import type { PreparedCandidateModelProfile } from "./model-profile.types.js";
+
+type ThinkingAttemptParams = Parameters<typeof resolveAttemptThinkLevel>[0];
+
+export function prepareThinkingAttemptFixture(
+  params: Omit<ThinkingAttemptParams, "policy" | "rotated" | "modelSelectionChangedByHook">,
+): ThinkingAttemptParams {
+  const { provider, modelId, model, agentRuntime, preparedModelProfile } = params;
+  return {
+    ...params,
+    rotated: false,
+    modelSelectionChangedByHook: false,
+    policy: prepareThinkingPolicy({
+      provider,
+      model: modelId,
+      agentRuntime,
+      preparedModelProfile,
+      catalogResolver: () => ({ ...model, id: model.id ?? modelId, provider }),
+    }),
+  };
+}
 
 export function prepareProfileOwnedThinkingRow(
   overrides: Partial<ModelCatalogEntry> = {},

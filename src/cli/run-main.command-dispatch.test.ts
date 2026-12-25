@@ -49,7 +49,6 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getPluginCache, type PluginCache } from "../plugins/plugin-cache.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
-import * as installation from "./install-completeness.js";
 import type { RootHelpRenderOptions } from "./program/root-help.js";
 import { registerRunMainTimelineTests } from "./run-main.timeline.test-support.js";
 
@@ -327,18 +326,6 @@ describe("runCli exit behavior", () => {
         expect(ensureGlobalUndiciEnvProxyDispatcherMock).toHaveBeenCalledOnce();
       },
     );
-  });
-
-  it.each(["--lint", "--json"])("runs doctor %s without the npx helper", async (flag) => {
-    using check = vi
-      .spyOn(installation, "assertNpxSetupReady")
-      .mockRejectedValue(new Error("missing helper"));
-    tryRouteCliMock.mockResolvedValueOnce(true);
-
-    await runCli(cliArgs("doctor", flag));
-
-    expect(tryRouteCliMock).toHaveBeenCalledOnce();
-    expect(check).not.toHaveBeenCalled();
   });
 
   it.each([

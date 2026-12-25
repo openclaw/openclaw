@@ -116,11 +116,11 @@ is ready. Run `openclaw` for the TUI or
     openclaw dashboard
     ```
 
-    This opens the Control UI in your browser. If it loads, everything is working.
+    This opens the Control UI in your browser. A loaded dashboard confirms the UI is reachable.
 
   </Step>
   <Step title="Send your first message">
-    Type a message in the Control UI chat and you should get an AI reply.
+    Send a short message in the Control UI chat. A reply from your agent confirms that chat is working.
 
     Want to chat from your phone instead? The fastest channel to set up is
     [Telegram](/channels/telegram) (just a bot token). See [Channels](/channels)
@@ -128,6 +128,15 @@ is ready. Run `openclaw` for the TUI or
 
   </Step>
 </Steps>
+
+### Resume interrupted setup
+
+| Where you stopped                                     | What to do next                                                                                                                         |
+| ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| You skipped model setup                               | Run `openclaw onboard` and choose a connection.                                                                                         |
+| Your sign-in was saved, but model verification failed | Fix the reported error, then retry verification with the saved connection.                                                              |
+| The Gateway service is installed but still starting   | Run `openclaw gateway status --deep` to check readiness before opening the dashboard.                                                   |
+| The dashboard opened, but your message timed out      | Check the chat history before sending it again. If there’s no reply, run `openclaw models status` and check the provider error in chat. |
 
 <Accordion title="Advanced: mount a custom Control UI build">
   If you maintain a localized or customized dashboard build, point
@@ -169,26 +178,21 @@ on your computer first. Then:
 1. [Set up secure access for your phone](/platforms/ios#quick-start-pair-+-connect).
    A default Gateway listens only on its own computer, so it cannot create a
    mobile setup code until your phone has a route to it.
-2. Once the Gateway is running and the Dashboard is connected, open **Nodes**.
-   On the **Devices** page, choose **Connect a device**, then **Create setup code**.
+2. Once the Gateway is running and the Dashboard is connected, open
+   **Settings → Devices**, choose **Connect a device**, then **Create setup code**.
 3. Return to the OpenClaw app on your iPhone or iPad and tap **Scan QR**.
 
 ## If setup does not work
 
-If `npx` reports a missing macOS helper after you upgrade Node, run the
-`npm cache npx rm` command shown in the error with npm 11.2 or newer.
-It removes only that cached copy of OpenClaw. Rerun your original `npx`
-command with optional packages enabled.
-
 Run:
 
 ```bash
-openclaw triage
+openclaw triage --non-interactive
 ```
 
-It runs read-only health checks and writes a sanitized summary. Then it offers to hand the summary to Claude Code, Codex CLI, or the built-in OpenClaw agent. Pick "just print the commands" to do that yourself.
+It saves a sanitized summary of read-only checks and shows the next step without starting an agent. It omits secrets, tokens, raw chats, and raw logs.
 
-Nothing leaves your machine until you choose an agent. The summary leaves out secrets, tokens, raw chats, and raw logs.
+In an interactive terminal, [`openclaw triage`](/cli/triage) can start a coding agent without asking. The agent uses your account to attempt repairs.
 
 To read the findings yourself instead, run [`openclaw doctor`](/cli/doctor). For symptom-first routes, see [Troubleshooting](/help/troubleshooting).
 

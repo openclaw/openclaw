@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { getRuntimeConfigCapture } from "../../config/runtime-config-capture-state.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { findTranscriptEvent } from "../../config/sessions/session-transcript-match.js";
 import { buildActiveNodeContextText } from "../../infra/active-node-context.js";
 import { emitAgentRunOutputTokens } from "../../infra/agent-events.js";
 import { getActiveDiagnosticTraceContext } from "../../infra/diagnostic-trace-context.js";
@@ -631,6 +633,17 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     ...(annotateCurrentUserTurn ? { annotateCurrentUserTurn } : {}),
     ...media.capabilities,
     ...bindBoundedSeed(attempt, assertActive, withCaller, lifetime.signal, media),
+    findAcpRequest: async (requestId?: string, signal?: AbortSignal) => {
+      assertActive();
+      const { agentId, sessionId } = attempt;
+      if (!sessionId) {
+        throw new Error("ACP request lookup requires a session");
+      }
+      const storePath = resolveSessionStorePathCore(config?.session?.store, { agentId });
+      const scope = { agentId, sessionId, sessionKey: attempt.sessionKey, storePath };
+      const match = { kind: "acp-request", requestId } as const;
+      return (await findTranscriptEvent(scope, match, signal))?.event;
+    },
     ...bindHarnessTrajectory(attempt, assertActive.assertScopeCurrent),
     preparedEnvironment: () => {
       assertActive.assertScopeCurrent();
@@ -704,7 +717,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         return undefined;
       }
       await workspaceReadiness.capability?.waitUntilReady();
-      return await withCaller(() =>
+      const loopback = await withCaller(() =>
         openHarnessToolLoopback({
           attempt: loopbackAttempt,
           config,
@@ -718,6 +731,10 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
           options,
         }),
       );
+      if (loopback && conversationScribe) {
+        conversationScribe.explicitPages = true;
+      }
+      return loopback;
     },
     prepareMutableFileApproval: async (request) => {
       assertActive();

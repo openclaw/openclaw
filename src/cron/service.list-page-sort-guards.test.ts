@@ -52,6 +52,16 @@ it("keeps unscheduled jobs after the scheduled descending page", async () => {
   });
 });
 
+it("matches Greek sigma variants without changing the stored job name", async () => {
+  const name = "ΚΟΣΜΟΣ Backup";
+  const state = listState({ name });
+  for (const query of ["ΚΟΣ", "κοσ", "κοσμος"]) {
+    expect(await listPage(state, { query })).toMatchObject({ jobs: [{ name }], total: 1 });
+  }
+  expect((await listPage(state, { query: "unrelated" })).total).toBe(0);
+  expect(state.store!.jobs[0]!.name).toBe(name);
+});
+
 it("keeps canonical search membership and order across page boundaries", async () => {
   const seed = 0x5eeda11;
   let random = seed;

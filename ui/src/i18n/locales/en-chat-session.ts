@@ -214,6 +214,7 @@ const enChatSession = {
       copyPath: en.chat.workspaceFiles.copyPath,
     },
     pendingInputs: {
+      steering: "Steering…",
       sendNow: "Send now",
       agentUpdate: {
         cancelled: "This agent update was canceled before delivery.",

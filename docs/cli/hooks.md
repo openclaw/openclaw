@@ -95,7 +95,7 @@ when hooks are blocked, so scripts must read the JSON: `total`, `eligible`,
 ## Enable a hook
 
 ```bash
-openclaw hooks enable <name> [--agent <id>]
+openclaw hooks enable <name> [--agent <id>] [--json]
 ```
 
 Turns on internal hooks and this hook in the local config
@@ -112,7 +112,7 @@ If the hook cannot load, the Gateway keeps the previous hooks. Check its logs.
 ## Disable a hook
 
 ```bash
-openclaw hooks disable <name> [--agent <id>]
+openclaw hooks disable <name> [--agent <id>] [--json]
 ```
 
 Turns the hook off in the config. Its files stay. For a hook that belongs to a
@@ -199,6 +199,8 @@ The log contains session and sender identifiers and is not rotated. Protect it a
 set up rotation.
 
 ## Notes
+
+With `--json`, `enable` and `disable` print `name`, `hookKey`, and `enabled` after saving the setting.
 
 With `--json`, failures use the [CLI JSON failure envelope](/cli#json-failures).
 

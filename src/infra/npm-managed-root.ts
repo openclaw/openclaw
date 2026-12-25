@@ -7,8 +7,8 @@ import { filterStringRecord, isRecord } from "@openclaw/normalization-core/recor
 import { normalizeOptionalString as readOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { parse as parseYaml } from "yaml";
-import { runCommandWithTimeout } from "../process/exec.js";
 import { ignoreMissingPath } from "./errno.js";
+import { runInstallCommand } from "./install-command.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
 import { JsonFileReadError, readJson, readJsonIfExists, writeJson } from "./json-files.js";
 import { resolveNpmCommand } from "./npm-command.js";
@@ -54,7 +54,7 @@ type ManagedNpmRootLogger = {
   warn?: (message: string) => void;
 };
 
-type ManagedNpmRootRunCommand = typeof runCommandWithTimeout;
+type ManagedNpmRootRunCommand = typeof runInstallCommand;
 
 type ManagedNpmRootOpenClawHostState = "none" | "managed-active-host" | "linked-active-host";
 
@@ -594,7 +594,7 @@ async function collectNpmResolvedManagedNpmRootPeerDependencyPins(params: {
         .catch(ignoreMissingPath);
     }
 
-    const command = params.runCommand ?? runCommandWithTimeout;
+    const command = params.runCommand ?? runInstallCommand;
     const runPeerPlan = (legacyPeerDeps: boolean) =>
       command(
         resolveNpmCommand([
@@ -616,7 +616,6 @@ async function collectNpmResolvedManagedNpmRootPeerDependencyPins(params: {
             params.timeoutMs ?? UPDATE_NETWORK_TIMEOUT_MS,
           ),
           signal: params.signal,
-          killProcessTree: true,
           env: createSafeNpmInstallEnv(process.env, {
             legacyPeerDeps,
             npmConfigCwd: tempRoot,
@@ -766,14 +765,13 @@ export async function repairManagedNpmRootOpenClawPeer(params: {
     ...(hasManifestDependency ? ["openclaw"] : []),
   ]);
   try {
-    const result = await runCommandWithTimeout(npmArgs, {
+    const result = await runInstallCommand(npmArgs, {
       cwd: params.npmRoot,
       timeoutMs: resolveInstallWorkTimeoutMs(
         params.workTimeoutMs,
         Math.max(params.timeoutMs ?? 300_000, 300_000),
       ),
       signal: params.signal,
-      killProcessTree: true,
       env: createSafeNpmInstallEnv(process.env, {
         legacyPeerDeps: true,
         npmConfigCwd: params.npmRoot,
