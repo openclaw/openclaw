@@ -4,7 +4,6 @@ import ai.openclaw.app.asObjectOrNull
 import ai.openclaw.app.asStringOrNull
 import kotlinx.serialization.json.JsonObject
 
-/** Grouping identity: a repository or folder path, plus the device that owns a linked folder. */
 internal data class SessionProjectIdentity(
   val path: String,
   val deviceId: String? = null,
@@ -13,10 +12,6 @@ internal data class SessionProjectIdentity(
   val pathParts: List<String> get() = path.split('/', '\\').filter(String::isNotEmpty)
 }
 
-/**
- * Live Gateway workspace fields of one session. [fields] holds only the keys a row carried, so a
- * partial event keeps omitted values while an explicit null clears them. Not written to the offline cache.
- */
 data class SessionProjectSource(
   private val fields: Map<String, String?> = emptyMap(),
 ) {
@@ -24,7 +19,6 @@ data class SessionProjectSource(
 
   private fun value(key: String): String? = fields[key]?.trim()?.takeIf(String::isNotEmpty)
 
-  /** Same precedence as web `resolveSessionWorkContext`, then `foldWorktreeCheckoutPath`. */
   internal val identity: SessionProjectIdentity?
     get() {
       value(DEVICE_PATH)?.let { path ->

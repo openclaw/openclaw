@@ -4,10 +4,6 @@ import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.SessionProjectIdentity
 import ai.openclaw.app.i18n.nativeString
 
-/**
- * Presentation-only sections for "Group by Project": attention, running and pinned families first,
- * then projects. Rows without project data fall through to the existing groups and Ungrouped.
- */
 internal fun groupSessionEntriesByProject(
   roots: List<ChatSessionEntry>,
   knownGroups: List<String>,
@@ -47,7 +43,6 @@ private val projectOrder =
     .thenBy { it.path }
     .thenBy { it.deviceId.orEmpty() }
 
-/** Adds only as much path, then device, as same-named projects need to tell them apart. */
 internal fun sessionProjectTitles(projects: Collection<SessionProjectIdentity>): Map<SessionProjectIdentity, String> =
   projects.associateWith { project ->
     val sameName = projects.filter { it.name.equals(project.name, ignoreCase = true) }

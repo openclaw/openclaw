@@ -117,6 +117,21 @@ class SessionProjectGroupingTest {
   }
 
   @Test
+  fun cachedRunStatusNeedsALiveSignalToCountAsWorking() {
+    val cached = listOf(session("running").copy(status = "running"), session("queued").copy(status = "queued"))
+    assertEquals(buildSessionTreeSections(cached), buildSessionTreeSections(cached, groupByProject = true))
+
+    val live =
+      listOf(
+        session("running", ATLAS).copy(status = "running", hasActiveRun = true),
+        session("subagent", ATLAS).copy(hasActiveSubagentRun = true),
+        session("stopped", ATLAS).copy(status = "running", hasActiveRun = false),
+        session("finished", ATLAS).copy(status = "done", hasActiveRun = true),
+      )
+    assertEquals(listOf("Working: running,subagent", "atlas: stopped,finished"), layout(buildSessionTreeSections(live, groupByProject = true)))
+  }
+
+  @Test
   fun sameNamedProjectsAreDistinguishable() {
     val paths = listOf("/src/atlas", "/vendor/atlas", "/a/x/dup", "/b/x/dup", "/src/solo")
     assertEquals(

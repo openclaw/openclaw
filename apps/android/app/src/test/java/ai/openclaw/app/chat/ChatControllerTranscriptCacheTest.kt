@@ -1172,10 +1172,35 @@ class ChatControllerTranscriptCacheTest {
           ?.path
 
       assertEquals("/src/atlas", project())
-      controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"main","agentId":"main","lastActivityAt":30}}""")
+      controller.handleGatewayEvent("sessions.changed", """{"sessionKey":"main","agentId":"main","permissionMode":null,"permissionModePending":false,"lastActivityAt":30}""")
       assertEquals("/src/atlas", project())
-      controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"main","agentId":"main","worktree":null}}""")
+      controller.handleGatewayEvent("sessions.changed", """{"sessionKey":"main","agentId":"main","permissionMode":null,"permissionModePending":false,"worktree":null}""")
       assertEquals("/src/other", project())
+    }
+
+  @Test
+  fun fullSessionRowsClearOmittedProjectFields() =
+    runTest {
+      for (event in listOf("sessions.changed", "session.message")) {
+        val controller =
+          createScriptedChatController {
+            respond("sessions.list", """{"sessions":[{"key":"main","execNode":"node-1","execCwd":"/remote/atlas"}]}""")
+          }
+        controller.refreshSessions()
+        advanceUntilIdle()
+
+        fun project() =
+          controller.sessions.value
+            .single()
+            .projectSource.identity
+            ?.path
+
+        assertEquals("/remote/atlas", project())
+        controller.handleGatewayEvent(event, """{"sessionKey":"main","agentId":"main","session":{"key":"main","agentId":"main","deviceFolder":null}}""")
+        assertEquals(event, null, project())
+        controller.handleGatewayEvent(event, """{"sessionKey":"main","agentId":"main","session":{"key":"main","agentId":"main","spawnedCwd":"/src/other"}}""")
+        assertEquals(event, "/src/other", project())
+      }
     }
 
   @Test

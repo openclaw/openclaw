@@ -7436,6 +7436,7 @@ class ChatController internal constructor(
         if (eventKey == _sessionKey.value && "label" in eventObject) rememberSelectedManualTitle(entry, entry.key, eventOwner)
         upsertSessionEntry(
           entry = if (ownedEntry.ownerAgentId == eventOwner) ownedEntry else ownedEntry.copy(ownerAgentId = eventOwner),
+          replaceProjectSource = payload["session"] is JsonObject,
           clearedFields = parseExplicitSessionClears(eventObject),
           authoritativeSessionSettings = authoritativeSessionSettings,
           publishRunState = !settlesSelectedRun,
@@ -9176,6 +9177,7 @@ class ChatController internal constructor(
       info.copy(ownerAgentId = ownerAgentId, thinkingLevel = thinkingLevel ?: info.thinkingLevel),
       preserveExistingContextUsageWithoutTotal = true,
       replaceActiveRunIds = includeSessionInfo && history.sessionInfo != null,
+      replaceProjectSource = includeSessionInfo && history.sessionInfo != null,
       publishRunState = publishRunState,
       preserveSessionSettings = preserveSessionSettings,
     )
@@ -9185,6 +9187,7 @@ class ChatController internal constructor(
     entry: ChatSessionEntry,
     preserveExistingContextUsageWithoutTotal: Boolean = false,
     replaceActiveRunIds: Boolean = false,
+    replaceProjectSource: Boolean = false,
     clearedFields: Set<String> = emptySet(),
     authoritativeSessionSettings: Boolean = false,
     publishRunState: Boolean = true,
@@ -9205,6 +9208,7 @@ class ChatController internal constructor(
           next = entry,
           preserveExistingContextUsageWithoutTotal = preserveExistingContextUsageWithoutTotal,
           replaceActiveRunIds = replaceActiveRunIds,
+          replaceProjectSource = replaceProjectSource,
           authoritativeSessionSettings = authoritativeSessionSettings,
           preserveSessionSettings = preserveSessionSettings,
         )
@@ -10298,6 +10302,7 @@ internal fun mergeChatSessionEntry(
   next: ChatSessionEntry,
   preserveExistingContextUsageWithoutTotal: Boolean = false,
   replaceActiveRunIds: Boolean = false,
+  replaceProjectSource: Boolean = false,
   authoritativeSessionSettings: Boolean = false,
   preserveSessionSettings: Boolean = false,
 ): ChatSessionEntry {
@@ -10408,7 +10413,7 @@ internal fun mergeChatSessionEntry(
     sidebarRoot = next.sidebarRoot ?: existing.sidebarRoot,
     worktreeId = if (next.hasWorktreeMetadata) next.worktreeId else existing.worktreeId,
     hasWorktreeMetadata = next.hasWorktreeMetadata || existing.hasWorktreeMetadata,
-    projectSource = existing.projectSource.merge(next.projectSource),
+    projectSource = if (replaceProjectSource) next.projectSource else existing.projectSource.merge(next.projectSource),
     spawnDepth = next.spawnDepth ?: existing.spawnDepth,
     forkedFromParent = next.forkedFromParent ?: existing.forkedFromParent,
     spawnedBy = next.spawnedBy ?: existing.spawnedBy,

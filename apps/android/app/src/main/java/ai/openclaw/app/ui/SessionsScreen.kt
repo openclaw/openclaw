@@ -1527,7 +1527,9 @@ internal fun buildSessionTreeSections(
         needsAttention = { root ->
           familyState(root).hasAttention || family(root).any { hasPendingRequest(it) || unseenSessionFailure(it) != null }
         },
-        isWorking = { root -> familyState(root).hasRunning },
+        isWorking = { root ->
+          family(root).any { it.hasActiveSubagentRun == true || (it.hasActiveRun == true && isSessionRunActive(it.hasActiveRun, it.status)) }
+        },
       )
     } else {
       groupSessionEntries(roots, knownGroups = knownGroups)
