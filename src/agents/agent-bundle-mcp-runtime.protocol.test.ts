@@ -33,7 +33,6 @@ async function connect(
   handle: http.RequestListener,
   route = "/mcp",
   headers?: Record<string, string>,
-  versionNegotiation?: "legacy",
 ) {
   const listener = await reserveTestPortListener({
     offsets: [0],
@@ -51,7 +50,6 @@ async function connect(
             transport: "streamable-http",
             url: `http://127.0.0.1:${listener.claim.port}${route}`,
             headers,
-            versionNegotiation,
             connectionTimeoutMs: 2_000,
           },
         },
@@ -263,36 +261,6 @@ it("preserves server denials and allowed calls on a 2026-07-28 server", async ()
     content: [{ type: "text", text: "new-header" }],
   });
   expect(changed).toEqual(["allowed", "new-header"]);
-});
-
-it("starts with initialize only for a server configured for legacy negotiation", async () => {
-  const handler = createMcpHandler(
-    () => {
-      const server = new McpServer({ name: "dual", version: "1" });
-      server.registerTool("ping", {}, async () => ({ content: [{ type: "text", text: "pong" }] }));
-      return server;
-    },
-    { legacy: "stateless" },
-  );
-  cleanup.push(() => handler.close());
-  const methods: string[] = [];
-  const serve = toNodeHandler({
-    async fetch(request, options) {
-      if (request.method === "POST") {
-        methods.push(((await request.clone().json()) as { method: string }).method);
-      }
-      return handler.fetch(request, options);
-    },
-  });
-  for (const mode of ["legacy", undefined] as const) {
-    methods.length = 0;
-    const runtime = await connect((req, res) => void serve(req, res), "/mcp", undefined, mode);
-    await expect(runtime.callTool("fixture", "ping", {})).resolves.toMatchObject({
-      content: [{ type: "text", text: "pong" }],
-    });
-    expect(methods[0]).toBe(mode === "legacy" ? "initialize" : "server/discover");
-    expect(methods.filter((method) => method === "tools/call")).toHaveLength(1);
-  }
 });
 
 async function connectTaskServer(seen: string[]) {

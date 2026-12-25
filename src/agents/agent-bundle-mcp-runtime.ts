@@ -404,8 +404,7 @@ function createServerMcpRuntime(
       const schemaValidator = createMcpJsonSchemaValidator();
       const createSession = (
         transport: NonNullable<ReturnType<typeof resolveTransport>>,
-        legacy = transport.transportType === "streamable-http" &&
-          rawServer.versionNegotiation === "legacy",
+        legacy = false,
       ) => {
         const ClientType = nativeContext ? Client : SessionMcpClient;
         const client = new ClientType(

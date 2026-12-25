@@ -90,13 +90,6 @@ OpenClaw supports servers that use MCP `2026-07-28` and older servers that use t
 `initialize` handshake. A tool call that needs a form is refused unless the server
 uses the older handshake and [MCP Apps](/cli/mcp/apps) is on.
 
-If a server advertises MCP `2026-07-28` but returns tool results without
-`resultType`, check whether it also supports `initialize`. If it does, set
-`mcp.servers.<name>.versionNegotiation` to `"legacy"` for that server.
-OpenClaw starts with `initialize` instead of the default `"auto"` discovery.
-This disables modern jobs for that connection. OpenClaw does not replay a
-failed call, so check whether the action already happened before trying again.
-
 ### Long-running jobs
 
 A server that uses MCP `2026-07-28` can answer a tool call with a job instead of a result ([MCP Tasks extension](https://github.com/modelcontextprotocol/ext-tasks)). OpenClaw follows the job for you:
