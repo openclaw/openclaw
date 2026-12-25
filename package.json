@@ -2621,7 +2621,7 @@
     "shiki": "4.6.0",
     "signal-utils": "0.21.1",
     "sigstore": "5.0.1",
-    "string-width": "8.3.0",
+    "string-width": "9.0.0",
     "stylelint": "17.16.0",
     "stylelint-config-recommended": "18.0.0",
     "tar": "8.0.5",
