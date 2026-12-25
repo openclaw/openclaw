@@ -698,6 +698,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
         "Failed.\n\nError details: Execution time limit reached; elapsed: 1200.004s; limit: 1200s; pending stage: saving conversation progress.",
         "Upstream refused synthetic-private-reason at http://localhost:11434",
         privateError,
+        'Selected auth profile "openai:missing-work" is unavailable.',
         setupTimeoutErrorMessage(),
       ]) {
         for (const enabled of [undefined, false]) {
@@ -712,7 +713,9 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
                 : "Your request couldn't be completed."
               : detail === privateError
                 ? "Failed. Sign in to your account again or choose another account. To allow the paid API key, confirm the account order with `openclaw models auth order set`."
-                : detail;
+                : detail.startsWith("Selected auth profile")
+                  ? "The selected account is unavailable."
+                  : detail;
           const job = createCompletionWebhookJob();
           job.state.lastError = detail;
           const evt = {

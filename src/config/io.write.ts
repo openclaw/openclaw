@@ -622,6 +622,16 @@ export async function writeConfigFileFromContext(
         "Cleared agents.defaults.sessionStore.agentId because session.store changed. Set that owner path explicitly to assign the destination store's owner.",
       );
     }
+    if (
+      (options.auditOrigin === "cli" || options.auditOrigin === "config-rpc") &&
+      !isDeepStrictEqual(snapshot.sourceConfig.auth?.order, sourceConfigForPreflight.auth?.order)
+    ) {
+      await withConfigWriteState(acceptedStateSelection, async () => {
+        const { forgetEditedAuthOrders } =
+          await import("../commands/doctor/shared/legacy-config-auth-order.js");
+        await forgetEditedAuthOrders([...changedPaths]);
+      });
+    }
     setDeferredPluginMigrationConfigFacts(sourceConfigForPreflight, pendingMigrations);
     return {
       persistedHash: nextHash,

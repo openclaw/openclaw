@@ -16,7 +16,8 @@ function changesOrder(paths: readonly string[], provider: string) {
       path === "auth" ||
       path === "auth.order" ||
       path === "auth.order." + provider ||
-      path.startsWith("auth.order." + provider + "."),
+      path.startsWith("auth.order." + provider + ".") ||
+      path.startsWith("auth.order." + provider + "["),
   );
 }
 
@@ -98,12 +99,23 @@ export async function rememberGeneratedAuthOrders(snapshot: ConfigFileSnapshot) 
   if (!generated.length && !chosen.size) {
     return;
   }
+  await updateGeneratedOrders((provider) => chosen.has(provider), generated);
+}
+
+export async function forgetEditedAuthOrders(paths: readonly string[]) {
+  await updateGeneratedOrders((provider) => changesOrder(paths, provider), []);
+}
+
+async function updateGeneratedOrders(
+  clear: (provider: string) => boolean,
+  generated: [string, string[]][],
+) {
   const result = await updateAuthProfileStoreWithLock({
     sharedStoreWrite: true,
     updater: (store) => {
       let changed = false;
-      for (const provider of chosen) {
-        if (store.generatedOrder?.[provider]) {
+      for (const provider of Object.keys(store.generatedOrder ?? {})) {
+        if (store.generatedOrder && clear(provider)) {
           delete store.generatedOrder[provider];
           changed = true;
         }

@@ -719,7 +719,7 @@ describe("auth profile store updates", () => {
           runtimeExternalProfileIds: order,
         },
       );
-      saveAuthProfileStore(initialStore, agentDir);
+      saveAuthProfileStore(initialStore, agentDir, { filterExternalAuthProfiles: false });
 
       const removedStore: RuntimeAuthProfileStore | null = await removeProviderAuthProfilesWithLock(
         { agentDir, provider: "openrouter", profileIds: ["openrouter:oauth"] },
