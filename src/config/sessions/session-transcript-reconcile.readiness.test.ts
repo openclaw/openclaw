@@ -18,7 +18,10 @@ import {
 } from "./session-accessor.sqlite-transcript-rewrite.js";
 import { replaceSqliteTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import * as transcriptMaintenance from "./session-transcript-index-maintenance.js";
-import { readSessionTranscriptIndexStatus } from "./session-transcript-projection-writer.js";
+import {
+  readSessionTranscriptIndexStatus,
+  readTranscriptIndexBacklog,
+} from "./session-transcript-projection-writer.js";
 import * as readiness from "./session-transcript-reconcile-readiness.js";
 import * as fixtures from "./session-transcript-reconcile.fixtures.test-support.js";
 import {
@@ -60,11 +63,69 @@ it("repairs a late session while every session reader is busy", async () => {
       }),
     );
     await fixtures.expectReconciled(reconcileSessionTranscriptIndexes(options));
-    // Later pages must not repeat the reader capacity wait.
-    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalled();
     expect(fixtures.rows(db, "SELECT needs_rebuild FROM session_transcript_index_state")).toEqual([
       { needs_rebuild: 0 },
     ]);
+  } finally {
+    await waitForSessionTranscriptIndexReconcile(options);
+    await fixtures.closeReconcileDatabases();
+    clearRuntimeConfigSnapshot();
+  }
+});
+
+it("asks busy readers once per traversal and keeps a finished scan when a writer turn is lost", async () => {
+  const stateDir = tempDirs.make("openclaw-projection-scan-reuse-");
+  const { options, scope } = fixtures.reconcileScope(stateDir, "zz-late");
+  setRuntimeConfigSnapshot({});
+  try {
+    await fixtures.seedTranscript(scope, "late", "Late projection", null);
+    await waitForSessionTranscriptIndexReconcile(options);
+    const { db, path } = openOpenClawAgentDatabase(options);
+    fixtures.seedScanBacklog(db, scope.sessionKey);
+    const at = (after: string) => ({
+      sessionIds: [],
+      hasMore: true,
+      traversalComplete: false,
+      traversal: {
+        schemaVersion: 1,
+        completedTraversals: 0,
+        position: { after, siblingWriteRevision: 0 },
+      },
+    });
+    const lostTurn = { sessionIds: [], hasMore: true, traversalComplete: false };
+    const done = { sessionIds: [], hasMore: false, traversalComplete: true };
+    const scansSeen = async (replies: object[]) => {
+      const scans: unknown[] = [];
+      const executeExisting = async (command: { input: { scan?: { end: boolean } } }) => {
+        scans.push(command.input.scan?.end);
+        return { value: replies.shift() };
+      };
+      await readTranscriptIndexBacklog(
+        { ...options, path },
+        { executeExisting } as never,
+        () => {},
+        new AbortController().signal,
+      );
+      return scans;
+    };
+    const { sessionStoreLane } = await import("./session-transcript-worker-resources.js");
+    using read = vi.spyOn(sessionStoreLane.pool, "runDatabaseRead");
+    expect(await scansSeen([at("a-000"), lostTurn, done])).toEqual([undefined, true, true]);
+    expect(read).toHaveBeenCalledTimes(1);
+    read.mockClear();
+    read.mockRejectedValue(
+      new WorkerTaskError("worker task capacity reached", "overloaded", {
+        capacityAvailable: createDeferred().promise,
+      }),
+    );
+    expect(await scansSeen([at("a-000"), at("a-050"), at("a-100"), done])).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(read).toHaveBeenCalledTimes(1);
   } finally {
     await waitForSessionTranscriptIndexReconcile(options);
     await fixtures.closeReconcileDatabases();

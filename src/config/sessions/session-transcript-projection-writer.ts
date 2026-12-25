@@ -136,7 +136,8 @@ export async function readTranscriptIndexBacklog(
         assertCurrent,
         { signal },
       );
-      traversal = receipt?.value.traversal;
+      // A turn lost to a busy database reports no position; keep the scan for the retry.
+      traversal = receipt?.value.traversal ?? traversal;
       return receipt?.value ?? { sessionIds: [], hasMore: false, traversalComplete: true };
     }, traversal);
     assertCurrent();
