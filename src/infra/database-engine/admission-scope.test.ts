@@ -6,11 +6,16 @@ import { resolveRuntimeWorkerThreadExecArgv } from "../runtime-worker-url.js";
 import { assertEngineStoreExecutionAllowed, withEngineStoreAdmission } from "./admission-scope.js";
 import { mixedAgentConnection, useMixedAgentPair } from "./mixed-agent.conformance.test-support.js";
 
-function receive(probe: EventEmitter, failure = () => "Probe exited before replying") {
+function receive(
+  probe: EventEmitter,
+  terminalEvent: "exit" | "close",
+  failure = () => "Probe exited before replying",
+) {
   return new Promise<unknown>((resolve, reject) => {
     probe.once("message", resolve);
     probe.once("error", reject);
-    probe.once("exit", () => reject(new Error(failure())));
+    // A fork can exit before its queued IPC reply is read. Wait for close to drain it.
+    probe.once(terminalEvent, () => reject(new Error(failure())));
   });
 }
 
@@ -27,7 +32,7 @@ async function probeChild(url: URL, input: object, check: (result: unknown) => v
     child.once("exit", resolve);
   });
   try {
-    const pending = receive(child, () => "Probe exited before replying: " + stderr);
+    const pending = receive(child, "close", () => "Probe exited before replying: " + stderr);
     child.send(input);
     const result = await pending;
     expect(result, stderr).not.toHaveProperty("error");
@@ -70,7 +75,7 @@ it("allows worker execution without a process role", async () => {
   const url = new URL("./admission-role.test-support.ts", import.meta.url);
   const worker = new Worker(url, { execArgv: resolveRuntimeWorkerThreadExecArgv(url) });
   try {
-    expect(await receive(worker)).toEqual({ allowed: true, changeRefused: false });
+    expect(await receive(worker, "exit")).toEqual({ allowed: true, changeRefused: false });
   } finally {
     await worker.terminate();
   }
