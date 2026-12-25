@@ -235,7 +235,7 @@ it.each([
   expect(boundary).toMatchObject({ type: "reset", id: "boundary", parentId });
   expect(boundary).not.toHaveProperty("firstKeptEntryId");
   if (last.length > 0) {
-    await waitForSessionTranscriptProjection(scope);
+    await waitForSessionTranscriptProjection({ sessionId, sessionKey, storePath });
   }
   const database = agentDatabase.openOpenClawAgentDatabase(options);
   expect(sessionTranscriptIndexNeedsReconcile(database.db, sessionId)).toBe(false);
