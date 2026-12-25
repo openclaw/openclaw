@@ -2,7 +2,7 @@ import type { Transferable, WorkerOptions } from "node:worker_threads";
 import type { RetainedOperation, RetainedOutcome } from "./retained-operation.js";
 import type { RetainedNativeWorker, WorkerLifecycle } from "./worker-lifecycle.js";
 import type { WorkerComputePermit } from "./worker-task-capacity.js";
-import type { WorkerTaskObservation } from "./worker-task-host.js";
+import type { WorkerRetirementReason, WorkerTaskObservation } from "./worker-task-host.js";
 import type { WorkerNativeSectionState } from "./worker-task-native-sections.js";
 
 export type WorkerTaskPoolOptions<Output> = {
@@ -21,6 +21,7 @@ export type WorkerTaskPoolOptions<Output> = {
   burstIdleTimeoutMs?: number;
   restartOnError?: boolean;
   validateResult?: (value: Output) => void;
+  onWorkerRetiring?: (workerId: number, reason: WorkerRetirementReason) => void;
   onRetirementFailure?: (error: unknown) => void | Promise<void>;
   onRotationComplete?: () => void;
 };
@@ -47,6 +48,7 @@ type WorkerTaskRequestContext = {
 export type WorkerTaskInput<Input> = Input | (() => Input | Promise<Input>);
 
 export type WorkerTaskOptions<Input> = {
+  affinityKey?: string;
   inputBytes?: number;
   timeoutMs?: number;
   hostTimeout?: "owner";
@@ -126,6 +128,7 @@ export type Task<Input, Output> = Omit<PromiseWithResolvers<Output>, "resolve"> 
   memoryWaitStartedAt?: number;
 };
 export type Slot<Input, Output> = {
+  affinityKey?: string;
   nativeSections: WorkerNativeSectionState;
   worker?: WorkerLifecycle;
   native?: RetainedNativeWorker;
