@@ -21,6 +21,7 @@ import { getOpenClawStateWorkerOwner } from "../state/openclaw-state-worker-owne
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { setupGatewayDesktop } from "../wizard/setup.desktop.js";
 import * as shared from "../wizard/setup.shared.js";
+import { createTestModelDefinition } from "./test-runtime-config-helpers.js";
 
 const provider = "cua-computer";
 const active = { plugins: { entries: { [provider]: { enabled: true } } } };
@@ -105,6 +106,54 @@ it("does not select an agent for Skip or Off in a multi-agent profile", async ()
     expect(choose).not.toHaveBeenCalled();
     expect(check).not.toHaveBeenCalled();
     expect((await read()).desktop?.computer).toBe("off");
+  });
+});
+
+it("checks image input for the selected agent before testing or approving the desktop", async () => {
+  const config: OpenClawConfig = {
+    agents: {
+      ownership: "explicit",
+      entries: {
+        main: { model: "fixture/vision" },
+        beta: { model: "fixture/text" },
+        gamma: { model: "fixture/unknown" },
+      },
+    },
+    tools: { profile: "full" },
+    models: {
+      providers: {
+        fixture: {
+          baseUrl: "https://example.test/v1",
+          api: "openai-completions",
+          models: [
+            createTestModelDefinition("text"),
+            createTestModelDefinition("vision", { input: ["text", "image"] }),
+          ],
+        },
+      },
+    },
+  };
+  await fixture(config, async ({ attempt, check, read }) => {
+    check.mockResolvedValue();
+    for (const [agentId, reason] of [
+      ["beta", "beta’s model (fixture/text) does not support image input"],
+      ["gamma", "could not verify image input for gamma’s model (fixture/unknown)"],
+    ] as const) {
+      const prompts = await attempt(["allow"], undefined, async () => agentId);
+      expect(check).not.toHaveBeenCalled();
+      expect(await read()).toEqual(config);
+      expect(prompts.note).toHaveBeenCalledWith(
+        expect.stringContaining(reason),
+        expect.any(String),
+      );
+      expect(prompts.note).toHaveBeenCalledWith(
+        expect.stringMatching(/image input.*configure --section model/i),
+        expect.any(String),
+      );
+    }
+    await attempt(["allow"], undefined, async () => "main");
+    expect(check).toHaveBeenCalledOnce();
+    expect(await hasComputerConsent((await read()).desktop!.computer!)).toBe(true);
   });
 });
 

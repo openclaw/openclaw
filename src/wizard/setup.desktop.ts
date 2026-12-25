@@ -276,6 +276,29 @@ export async function setupGatewayDesktop(params: {
     );
     return config;
   }
+  if (model) {
+    const { resolveStaticToolInventoryRuntimeModelContext } =
+      await import("../agents/tools-effective-inventory.js");
+    const { modelSupportsInput } = await import("../agents/model-catalog-lookup.js");
+    const { runtimeModel } = resolveStaticToolInventoryRuntimeModelContext({
+      cfg: current,
+      agentId,
+      modelProvider: model.provider,
+      modelId: model.model,
+    });
+    if (!modelSupportsInput(runtimeModel, "image")) {
+      const configure = await formatUserCliCommand("configure --section model");
+      const selected = terminalText`${agentId}’s model (${model.provider}/${model.model})`;
+      const reason = runtimeModel?.input
+        ? `${selected} does not support image input.`
+        : `OpenClaw could not verify image input for ${selected}.`;
+      await prompter.note(
+        `${reason} The computer tool needs to see screenshots. Run ${configure} to choose a model that accepts images for this agent, then retry with ${resume}. No desktop settings changed.`,
+        title,
+      );
+      return config;
+    }
+  }
   const { resolveBundledDesktopProvider } = await import("../gateway/desktop/computer-provider.js");
   for (;;) {
     if (!(await resolveBundledDesktopProvider(plugin.config))) {
