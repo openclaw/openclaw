@@ -60,13 +60,6 @@ export async function stopExactClientRun(params: {
   const markAborted = () => {
     if (!result.aborted) {
       result.aborted = true;
-      if (params.stoppedSession) {
-        notifySessionRunStopped({
-          source: "client-run",
-          sessions: [params.stoppedSession],
-          runIds: [runId],
-        });
-      }
       params.onAborted?.();
     }
   };
@@ -86,6 +79,15 @@ export async function stopExactClientRun(params: {
       hookContext: { ...params.hookContext, sessionKey, sessionId },
       afterParent: params.afterParent,
       continueChildStop: () => result.aborted,
+      beforeInputAbort: () => {
+        if (params.stoppedSession) {
+          notifySessionRunStopped({
+            source: "client-run",
+            sessions: [params.stoppedSession],
+            runIds: [runId],
+          });
+        }
+      },
       onCancelled: (target) => {
         if (target === active.input) {
           markAborted();
