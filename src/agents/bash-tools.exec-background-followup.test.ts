@@ -19,6 +19,7 @@ import {
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
+import { drainFormattedSystemEvents } from "../auto-reply/reply/session-system-events.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
@@ -590,6 +591,88 @@ test.for(["room", "read", "stop", "ended"] as const)(
       expect(model).toHaveBeenCalledTimes(scenario === "room" ? 1 : 0);
     } finally {
       releaseAgentRunContext(runId, claim);
+    }
+  },
+);
+
+test.for(["channel chat", "cron run", "cron run that ends"] as const)(
+  "keeps one copy of a result while its turn is refused for now: %s",
+  async (scenario, { signal }) => {
+    const cron = scenario !== "channel chat";
+    const name = scenario.replaceAll(" ", "-");
+    const sessionKey = cron ? `agent:main:cron:nightly:run:${name}` : `agent:main:${name}`;
+    const sessionId = sessionKey.replaceAll(":", "-");
+    await seedOrigin(sessionKey);
+    const claim = claimAgentRunContext(
+      name,
+      {
+        sessionKey,
+        sessionId,
+        agentId: "main",
+        ...(cron ? { cronRunsByJobId: cronInvocation() } : {}),
+      },
+      { trackOwner: true },
+    );
+    const leftovers: SystemEvent[] = [];
+    vi.mocked(sessionEvents.enqueueSessionEventForHost).mockImplementation((text, options) => {
+      leftovers.push(...peekSystemEventEntries(sessionKey));
+      const refuse = scenario === "cron run that ends" || receipts.length < 2;
+      let queued = false;
+      const receipt = enqueue(text, {
+        ...options,
+        assertAcceptanceCurrent: () => {
+          options.assertAcceptanceCurrent?.();
+          if (refuse && queued) {
+            throw new GatewayOperatorAccessUnavailableError();
+          }
+        },
+      });
+      queued = true;
+      receipts.push(receipt);
+      return receipt;
+    });
+    try {
+      await backgroundExec(sessionKey, {
+        agentId: "main",
+        ...(cron ? {} : { messageProvider: "telegram", currentChannelId: "-100001" }),
+      })("refused", 'process.stdout.write("REFUSED_DONE")');
+      await vi.waitFor(() => expect(receipts).toHaveLength(2), WAKE_WAIT);
+      expect(await expectDefined(receipts[1], "second attempt").settled).toMatchObject({
+        status: "failed",
+        executionStarted: false,
+        retryable: true,
+      });
+      // What an ordinary message would pick up between two attempts.
+      const nextMessage = await drainFormattedSystemEvents({
+        cfg: config,
+        agentId: "main",
+        sessionKey,
+        isMainSession: false,
+        isNewSession: false,
+      });
+      expect(nextMessage ?? "").not.toContain("REFUSED_DONE");
+      if (scenario === "cron run that ends") {
+        releaseAgentRunContext(name, claim);
+        await vi.waitFor(
+          async () =>
+            expect(
+              (await listSessionPendingInputs({ agentId: "main", sessionKey, sessionId })).items,
+            ).toMatchObject([{ state: "cancelled", endCause: "failed" }]),
+          WAKE_WAIT,
+        );
+        await sleep(1_200);
+        expect(model).not.toHaveBeenCalled();
+      } else {
+        await vi.waitFor(() => expect(receipts).toHaveLength(3), WAKE_WAIT);
+        await completion(signal);
+        expect(receipts).toHaveLength(3);
+        expect(model).toHaveBeenCalledOnce();
+        expect(model.mock.calls[0]?.[0].prompt.split("REFUSED_DONE")).toHaveLength(2);
+      }
+      expect(leftovers).toEqual([]);
+      expect(peekSystemEventEntries(sessionKey)).toEqual([]);
+    } finally {
+      releaseAgentRunContext(name, claim);
     }
   },
 );

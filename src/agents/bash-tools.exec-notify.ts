@@ -1,5 +1,8 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
+import type {
+  SessionEventOutcome,
+  SessionEventTarget,
+} from "../auto-reply/reply/session-event-contract.js";
 import {
   captureSessionEventTargetForHost as captureSessionEventTarget,
   enqueueSessionEventForHost as enqueueSessionEvent,
@@ -412,13 +415,13 @@ export async function captureOwedRequesterTarget(
   return { target, release: authorized.release };
 }
 
-const QUEUE_FULL_RETRY_MS = 1_000;
+const CRON_RETRY_MS = 1_000;
 
 /**
  * One attempt, right now. For a result that could not be saved, and for a cron run: its chat ends
- * with the run, so there is no later turn to wait for. A saved cron result does wait while the
- * chat's queue is full; the end of the run or a Stop ends that wait. The command itself never
- * waits: the receipt is returned after the first attempt.
+ * with the run, so there is no later turn to wait for. A saved cron result does try again while the
+ * chat's queue is full or its turn is refused for now; the end of the run or a Stop ends that. The
+ * command itself never waits: the receipt is returned after the first attempt.
  */
 async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) {
   // Does nothing when the turn read the result or the result was never saved.
@@ -466,13 +469,17 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
     await endUnread(endCause(error));
     throw error;
   }
+  const refusedForNow = (outcome: SessionEventOutcome) =>
+    stored && outcome.retryable === true && !outcome.executionStarted;
   const deliver = async () => {
-    while (!receipt) {
-      await sleepWithAbort(QUEUE_FULL_RETRY_MS, stopped, { ref: false }).catch(() => {});
+    let outcome = await receipt?.settled;
+    while (!outcome || refusedForNow(outcome)) {
+      receipt = undefined;
+      await sleepWithAbort(CRON_RETRY_MS, stopped, { ref: false }).catch(() => {});
       stopped?.throwIfAborted();
       receipt = enqueue();
+      outcome = await receipt?.settled;
     }
-    const outcome = await receipt.settled;
     if (outcome.status === "failed") {
       logWarn(
         `exec: completion delivery failed (${sessionKind(owed.to.sessionKey)} session; ${outcome.error}); inspect the process result.`,
@@ -494,11 +501,8 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
     })
     .finally(() => release?.());
   const withdraw = () => {
-    if (receipt) {
-      return receipt.cancel();
-    }
     withdrawn.abort();
-    return true;
+    return receipt ? receipt.cancel() : true;
   };
   return { withdraw, settled };
 }
