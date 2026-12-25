@@ -291,6 +291,16 @@ class ConversationNotificationsTest {
   }
 
   @Test
+  fun assistantReplyNotificationKeepsIndentedCodeBlockLiteral() {
+    val notification = postAssistantReply(target, "    print(\"**ready**\")")
+    val expected = "print(\"**ready**\")"
+
+    assertEquals(expected, notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+    val style = requireNotNull(NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification))
+    assertEquals(listOf(expected), style.messages.map { it.text.toString() })
+  }
+
+  @Test
   fun oldReplyOutcomeDoesNotReplaceNewerConversationNotification() {
     for (outcome in listOf(ConversationNotificationReplyOutcome.Admitted, ConversationNotificationReplyOutcome.NotAdmitted)) {
       val reply = replyFrom(postAssistantReply(target, "Earlier assistant reply"))

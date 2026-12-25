@@ -421,7 +421,7 @@ internal class ConversationReplyNotifier(
     synchronized(publicationLock) {
       val target = ConversationNotificationTarget.from(owner, runId) ?: return@synchronized false
       val trimmed = assistantText.trim().takeIf(String::isNotEmpty) ?: return@synchronized false
-      val text = conversationNotificationPlainText(trimmed).takeIf(String::isNotEmpty) ?: trimmed
+      val text = conversationNotificationPlainText(assistantText).takeIf(String::isNotEmpty) ?: trimmed
       if (!canPostNotifications()) return@synchronized false
       val generation = checkNotNull(publicationGeneration(target, PendingIntent.FLAG_CANCEL_CURRENT))
       try {
