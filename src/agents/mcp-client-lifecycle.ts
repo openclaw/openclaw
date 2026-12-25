@@ -178,10 +178,15 @@ export async function disposeMcpClient(
             );
           }
         })();
-        await settlesWithin(
+        const terminated = await settlesWithin(
           remoteTermination,
           Math.min(timeoutMs, REMOTE_SESSION_TERMINATION_BUDGET_MS),
         );
+        if (!terminated) {
+          logWarn(
+            "bundle-mcp: remote session termination did not settle in time; continuing local cleanup",
+          );
+        }
       }
       await ignoreCloseFailure(() => session.transport.close());
       await ignoreCloseFailure(() => session.client.close());
