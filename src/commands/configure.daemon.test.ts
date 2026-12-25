@@ -94,6 +94,7 @@ function expectUncalled(...mocks: unknown[]) {
 }
 
 afterEach(() => vi.restoreAllMocks());
+afterEach(() => vi.unstubAllEnvs());
 beforeEach(() => {
   vi.clearAllMocks();
   vi.spyOn(runtime, "exit").mockImplementation(() => {});
@@ -242,6 +243,40 @@ it("explains the port change while keeping Restart as the default", async () => 
   expect(menu).not.toHaveProperty("initialValue");
   expect(menu?.options.map(({ value }) => value)).toEqual(["restart", "reinstall", "skip"]);
   expectUncalled(service.restart, service.install, service.readCommand);
+});
+
+it.each([
+  { action: "install", outcome: "skipped" },
+  { action: "reinstall", outcome: "skipped" },
+  { action: "restart", outcome: "succeeded" },
+  { action: "skip", outcome: "skipped" },
+])("handles an unsaved service port before $action", async ({ action, outcome }) => {
+  const installed = action !== "install";
+  service.hasInstalledDefinition.mockResolvedValue(installed);
+  select.mockImplementationOnce(async () => {
+    expect(note).toHaveBeenCalledOnce();
+    return action;
+  });
+  vi.stubEnv("OPENCLAW_PROFILE", "default");
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+
+  const onUnsavedPort = vi.fn();
+  expect(await maybeInstallDaemon({ port: 19001, onUnsavedPort })).toBe(outcome);
+  expect(onUnsavedPort).toHaveBeenCalledTimes(installed ? 0 : 1);
+  expect(service.restart).toHaveBeenCalledTimes(action === "restart" ? 1 : 0);
+  expect(note).toHaveBeenCalledTimes(action === "reinstall" ? 2 : 1);
+  if (action === "reinstall") {
+    expect(note).toHaveBeenLastCalledWith(
+      expect.stringContaining("was not reinstalled because port 19001"),
+      "Gateway",
+    );
+  }
+  const message = note.mock.calls[0]?.[0];
+  expect(message).toContain("openclaw --profile default config set gateway.port 19001");
+  expect(message).toContain("openclaw --profile default gateway install --force --port 19001");
+  expect(message).toContain("install the service on that port");
+  expect(message.includes("Restart keeps the port")).toBe(installed);
+  expectUncalled(buildGatewayInstallPlan, service.install, service.readCommand);
 });
 
 it("shows restart scheduled when a loaded service defers restart handoff", async () => {

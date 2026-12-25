@@ -8,7 +8,7 @@ import {
   tryResolveLegacyCompatibilityAgentId,
 } from "../agents/agent-scope-config.js";
 import { describeCodexNativeWebSearch } from "../agents/codex-native-web-search.shared.js";
-import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
+import { formatCliCommand } from "../cli/command-format.js";
 import { readConfigFileSnapshotForWrite, resolveGatewayPort } from "../config/config.js";
 import { logConfigUpdated } from "../config/logging.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -546,30 +546,24 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
         );
       },
       daemon: async () => {
+        const previousPort = gatewayPort;
         if (!didConfigureGateway) {
           const portInput = await prompts.text({
             message: "Gateway port for service install",
             initialValue: String(gatewayPort),
             validate: validateGatewayPortInput,
           });
-          const port = parseTcpPort(portInput) ?? gatewayPort;
-          if (port !== initialPort && port !== nextConfig.gateway?.port) {
-            note(
-              [
-                `The Gateway service was not changed. To use port ${port}, exit configure and run:`,
-                formatRecoveryCommand(`openclaw config set gateway.port ${port}`),
-                "Then follow the reinstall command it prints.",
-              ].join("\n"),
-              "Gateway",
-            );
-            daemonSetupOutcome = "skipped";
-            return;
-          }
-          gatewayPort = port;
+          gatewayPort = parseTcpPort(portInput) ?? gatewayPort;
         }
+        const onUnsavedPort = () => {
+          gatewayPort = previousPort;
+        };
         daemonSetupOutcome = await maybeInstallDaemon({
           port: gatewayPort,
           portChanged: didConfigureGateway && gatewayPort !== configuredPort,
+          ...(!didConfigureGateway &&
+            gatewayPort !== initialPort &&
+            gatewayPort !== nextConfig.gateway?.port && { onUnsavedPort }),
         });
       },
       health: async () => {

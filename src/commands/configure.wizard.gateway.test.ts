@@ -121,20 +121,44 @@ it.each([
   },
 );
 
-it("skips Daemon setup when the requested port is neither initial nor saved", async () => {
+it.each([
+  { action: "install rejected", outcome: "skipped", port: 18789 },
+  { action: "skip", outcome: "skipped", port: 19001 },
+  { action: "restart", outcome: "succeeded", port: 19001 },
+] as const)("handles an unsaved Daemon port ($action)", async ({ action, outcome, port }) => {
   localGateway();
-  vi.stubEnv("OPENCLAW_PROFILE", "default");
-  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
   queueWizardPrompts({ select: ["local"], confirm: [], text: "19001" });
+  maybeInstallDaemon.mockImplementationOnce(async ({ onUnsavedPort }) => {
+    if (action === "install rejected") {
+      onUnsavedPort?.();
+    }
+    return outcome;
+  });
+  mocks.resolveLocalControlUiProbeLinks.mockImplementation((params: { port: number }) => ({
+    wsUrl: `ws://127.0.0.1:${params.port}`,
+  }));
+  mocks.waitForGatewayReachable.mockResolvedValue({ ok: true });
 
-  await configure(["daemon"]);
+  await configure(action === "skip" ? ["daemon", "health"] : ["daemon"]);
 
-  expect(maybeInstallDaemon).not.toHaveBeenCalled();
+  expect(maybeInstallDaemon).toHaveBeenCalledOnce();
   expect(mocks.writeConfigFile).not.toHaveBeenCalled();
-  expect(noted("Gateway")).toContain("openclaw --profile default config set gateway.port 19001");
-  expect(noted("Gateway")).toContain("Then follow the reinstall command it prints.");
-  expect(mocks.clackOutro).toHaveBeenCalledWith("Daemon setup skipped.");
-  expectRequest(mocks.resolveAdvertisedControlUiLinks, { port: 18789 });
+  expect(mocks.resolveAdvertisedControlUiLinks).toHaveBeenLastCalledWith(
+    expect.objectContaining({ port }),
+  );
+  expectRequest(maybeInstallDaemon, { port: 19001, onUnsavedPort: expect.any(Function) });
+  const probe = action === "restart" ? mocks.waitForGatewayReachable : mocks.probeGatewayReachable;
+  expect(probe).toHaveBeenLastCalledWith(
+    expect.objectContaining({ url: `ws://127.0.0.1:${port}` }),
+  );
+  if (action === "install rejected") {
+    expect(mocks.clackOutro).toHaveBeenCalledWith("Daemon setup skipped.");
+  } else if (action === "skip") {
+    expect(mocks.healthCommand).toHaveBeenLastCalledWith(
+      expect.objectContaining({ localPortOverride: port }),
+      expect.anything(),
+    );
+  }
 });
 
 it("accepts the saved and initial ports after rejecting a third port", async () => {
@@ -145,15 +169,17 @@ it("accepts the saved and initial ports after rejecting a third port", async () 
     .mockResolvedValueOnce("19002")
     .mockResolvedValueOnce("19001")
     .mockResolvedValueOnce("18789");
-  maybeInstallDaemon.mockResolvedValue("skipped");
+  maybeInstallDaemon.mockImplementation(async ({ onUnsavedPort }) => {
+    onUnsavedPort?.();
+    return "skipped";
+  });
 
   await configure();
 
-  expect(
-    maybeInstallDaemon.mock.calls.map(([request]) => [request.port, request.portChanged]),
-  ).toEqual([
-    [19001, false],
-    [18789, false],
+  expect(maybeInstallDaemon.mock.calls.flat()).toStrictEqual([
+    { port: 19002, portChanged: false, onUnsavedPort: expect.any(Function) },
+    { port: 19001, portChanged: false },
+    { port: 18789, portChanged: false },
   ]);
 });
 
