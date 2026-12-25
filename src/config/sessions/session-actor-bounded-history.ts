@@ -136,7 +136,9 @@ export function readSessionActorBoundedHistory(
   const retainedRows = new Set(rows);
   const omittedPosition = selectedRows.reduce(
     (newest, row) => (retainedRows.has(row) ? newest : Math.max(newest, row.activePosition)),
-    selection.omittedRow?.activePosition ?? -1,
+    selection.omittedRow === undefined
+      ? -1
+      : selection.omittedRow.activePosition - Number(retainedRows.has(selection.omittedRow)),
   );
   const omittedAfterBoundary = boundary && omittedPosition > boundary.activePosition;
   truncated ||= fitted.truncated;

@@ -405,3 +405,44 @@ it.each([
     expect(snapshot.firstKeptRanges.get("summary")?.truncated).toBe(truncated);
   },
 );
+
+it("keeps a summary-only checkpoint restored at the event limit", () => {
+  const prompt = (id: string, parentId: string) => ({
+    type: "custom",
+    customType: "openclaw.system-prompt",
+    id,
+    parentId,
+    timestamp,
+    data: { restart: false },
+  });
+  const events = [
+    message("old", null),
+    {
+      type: "compaction",
+      id: "summary",
+      parentId: "old",
+      firstKeptEntryId: "summary",
+      summary: "Earlier work.",
+      tokensBefore: 100,
+      timestamp,
+    },
+    message("question", "summary"),
+    message("answer", "question"),
+    prompt("prompt-1", "answer"),
+    prompt("prompt-2", "prompt-1"),
+    prompt("prompt-3", "prompt-2"),
+    prompt("prompt-4", "prompt-3"),
+  ].map((event, rawSeq) => ({ rawSeq, event, serializedBytes: 100 }));
+  const { snapshot } = readSessionActorBoundedHistory(
+    { hot: hotState(7), events },
+    { maxBytes: 4096, maxEvents: 6 },
+  );
+  expect(snapshot.events.map((event) => (event as { id: string }).id)).toEqual([
+    "summary",
+    "question",
+    "answer",
+    "prompt-4",
+  ]);
+  expect(snapshot.truncated).toBe(true);
+  expect(snapshot.firstKeptRanges.get("summary")).not.toHaveProperty("truncated");
+});

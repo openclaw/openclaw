@@ -721,7 +721,9 @@ export function createSessionTranscriptActiveContextReader(
     }
     const omittedPosition = selectedRows.reduce(
       (newest, row) => (sizes.has(row.event_seq) ? newest : Math.max(newest, row.active_position)),
-      selection.omittedRow?.active_position ?? -1,
+      selection.omittedRow === undefined
+        ? -1
+        : selection.omittedRow.active_position - Number(sizes.has(selection.omittedRow.event_seq)),
     );
     const firstKeptRanges = readBoundedRetentionRanges(
       projection,

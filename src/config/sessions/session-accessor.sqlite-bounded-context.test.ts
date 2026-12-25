@@ -761,6 +761,35 @@ it("reports lost kept history by chat order when replies are stored before quest
   }
 });
 
+it("keeps a summary-only checkpoint restored at the event limit", async ({ scope }) => {
+  await persist(scope, [user("old", null)]);
+  await appendTranscriptEvent(scope, compaction("summary", "old", "summary", "earlier work"));
+  await persist(scope, [user("question", "summary"), assistant("answer", "question")]);
+  let parentId = "answer";
+  for (const id of ["prompt-1", "prompt-2", "prompt-3", "prompt-4"]) {
+    await appendTranscriptEvent(scope, {
+      type: "custom",
+      customType: "openclaw.system-prompt",
+      id,
+      parentId,
+      timestamp: "2026-08-30T00:00:00.000Z",
+      data: { restart: false },
+    });
+    parentId = id;
+  }
+
+  const context = readContext(scope, 65_536, 6);
+  expect(eventIds(context.events)).toEqual([
+    scope.sessionId,
+    "summary",
+    "question",
+    "answer",
+    "prompt-4",
+  ]);
+  expect(context.truncated).toBe(true);
+  expect(context.firstKeptRanges.get("summary")).not.toHaveProperty("truncated");
+});
+
 it("keeps reset history closed across compaction with a warm history cache", async ({ scope }) => {
   const manager = SessionManager.open(scope);
   const appendUser = (content: string) =>
