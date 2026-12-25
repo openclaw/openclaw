@@ -61,9 +61,17 @@ suite.define(() => {
           seq: enableModes.length,
           data: enableModes,
         });
-        await paste.tap();
-        await returnKey.tap();
-        await page.getByRole("button", { name: "Move cursor up" }).tap();
+        const cursorUp = page.getByRole("button", { name: "Move cursor up" });
+        for (const control of [paste, returnKey, cursorUp]) {
+          const mouseDownCanceled = await control.evaluate((button) => {
+            const event = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+            button.dispatchEvent(event);
+            return event.defaultPrevented;
+          });
+          expect(mouseDownCanceled, "iOS can move focus despite a canceled pointerdown").toBe(true);
+          await control.tap();
+          expect(await page.locator(".tp-host textarea:focus").count()).toBe(1);
+        }
         await page.evaluate(() => {
           Object.defineProperty(navigator, "clipboard", { value: undefined });
         });
