@@ -192,7 +192,9 @@ export function readIndexedCustomBranchSequences(
   if (!prefixCheck || prefixCheck.has_non_linear_parent) {
     return undefined;
   }
-  if (prefixCheck.identity_count !== leaf.active_position + 1 || prefixCheck.has_control_or_label) {
+  const rewound =
+    prefixCheck.identity_count !== leaf.active_position + 1 || prefixCheck.has_control_or_label;
+  if (rewound) {
     if (prefixCheck.plain_count !== leaf.seq) {
       return undefined;
     }
@@ -250,7 +252,7 @@ export function readIndexedCustomBranchSequences(
           .onRef("event.session_id", "=", "identity.session_id")
           .onRef("event.seq", "=", "identity.seq"),
       )
-      .select(["identity.seq", "event.event_json"])
+      .select(["identity.seq", "identity.event_id", "event.event_json"])
       .select((eb) => [
         jsonExtractText(database.db, eb.ref("event.navigation_json"), "report").as("report_json"),
         jsonExtractText(database.db, eb.ref("event.navigation_json"), "navigation").as(
@@ -268,6 +270,10 @@ export function readIndexedCustomBranchSequences(
   const sequences: number[] = [];
   for (const row of rows) {
     const { facts, identity } = readPayloadFacts(row);
+    const id = "entry" in facts ? facts.entry.id : "id" in facts ? facts.id : undefined;
+    if (rewound && id !== row.event_id) {
+      return undefined;
+    }
     if (facts.kind !== "canonical" || facts.entry.type !== "custom") {
       continue;
     }

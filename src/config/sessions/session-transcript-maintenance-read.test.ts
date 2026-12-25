@@ -1060,6 +1060,17 @@ it("replays a rewound chat from the index and keeps the full read when a return 
         ["append parent", returnThrough({ ...rewind, appendParentId: "kept" })],
         ["side mode", returnThrough({ ...rewind, appendMode: "side" })],
         ["missing identity", returnThrough(rewind), "aside"],
+        [
+          "padded write ID",
+          [
+            header,
+            entry(" write ", null, "write"),
+            message("kept", "write"),
+            ...abandoned,
+            rewind,
+            message("next", "kept"),
+          ],
+        ],
       ] as const) {
         await replaceTranscriptEvents(scope, [...events]);
         if (damage) {
