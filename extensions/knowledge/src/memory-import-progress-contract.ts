@@ -57,7 +57,6 @@ const file = Type.Object(
   { additionalProperties: false },
 );
 export const MemoryImportProgressInput = Type.Union([
-  Type.Object({ operation: Type.Literal("import_history") }, { additionalProperties: false }),
   Type.Object(
     {
       operation: Type.Literal("check"),
@@ -86,6 +85,7 @@ export const MemoryImportProgressInput = Type.Union([
     },
     { additionalProperties: false },
   ),
+  Type.Object({ operation: Type.Literal("import_history") }, { additionalProperties: false }),
 ]);
 export const SavedMemoryImportInput = Type.Union([
   ...MemoryImportProgressInput.anyOf,
