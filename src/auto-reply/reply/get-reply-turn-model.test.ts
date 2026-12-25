@@ -6,7 +6,12 @@ import { resolvePreprocessingReplyModels } from "./get-reply-turn-model.js";
 
 const gemini = { provider: "google", model: "gemini-3.5-flash" };
 
-function resolve(options: { cfg?: OpenClawConfig; entry?: Partial<SessionEntry>; body?: string }) {
+function resolve(options: {
+  cfg?: OpenClawConfig;
+  entry?: Partial<SessionEntry>;
+  body?: string;
+  allowed?: string;
+}) {
   return resolvePreprocessingReplyModels({
     cfg: options.cfg ?? {},
     agentId: "main",
@@ -17,6 +22,14 @@ function resolve(options: { cfg?: OpenClawConfig; entry?: Partial<SessionEntry>;
     aliasIndex: { byAlias: new Map(), byKey: new Map() },
     defaultProvider: gemini.provider,
     defaultModel: gemini.model,
+    ...(options.allowed
+      ? {
+          operatorModelPolicy: {
+            models: [],
+            allows: ({ model }: { model: string }) => model === options.allowed,
+          },
+        }
+      : {}),
   });
 }
 
@@ -70,4 +83,9 @@ it("does not guess when a hook can still change the reply model", () => {
   } finally {
     spy.mockRestore();
   }
+});
+
+it("does not guess when the sender's role forbids the reply model", () => {
+  expect(resolve({ allowed: gemini.model })).toEqual([gemini]);
+  expect(resolve({ allowed: "gpt-4.1" })).toBeUndefined();
 });

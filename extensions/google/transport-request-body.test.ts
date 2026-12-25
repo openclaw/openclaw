@@ -19,3 +19,27 @@ it("drops the oldest video first when the encoded request is too large", () => {
   expect(current).toHaveProperty("inlineData");
   expect(body.length).toBeLessThan(20_000_000);
 });
+
+it.each([
+  { name: "drops replayed audio before the current video", replayed: true },
+  { name: "drops the video when the audio is part of the current message", replayed: false },
+])("$name", ({ replayed }) => {
+  const part = (mimeType: string, bytes: number): Record<string, unknown> => ({
+    inlineData: { mimeType, data: "a".repeat(bytes) },
+  });
+  const audio = part("audio/wav", 5_600_000);
+  const video = part("video/mp4", 16_800_000);
+  const body = serializeGoogleRequest(
+    {
+      contents: [
+        { role: "user", parts: [audio] },
+        { role: "user", parts: [video] },
+      ],
+    } as never,
+    [video],
+    new WeakSet(replayed ? [audio] : []),
+  );
+  expect("inlineData" in video).toBe(replayed);
+  expect("inlineData" in audio).toBe(!replayed);
+  expect(body.length).toBeLessThan(20_000_000);
+});

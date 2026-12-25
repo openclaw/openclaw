@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { detectMime } from "@openclaw/media-core/mime";
 import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -315,6 +316,26 @@ async function activeModelSupportsNativeVision(
 
 const NATIVE_VIDEO_ONLY_BYTES = 12 * 1024 * 1024;
 
+/** Detects the format from the file content, as the reply path does when it attaches the video. */
+async function inspectLocalVideo(filePath: string, headerMime: string | undefined) {
+  const file = await fs.open(filePath, "r");
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile()) {
+      return undefined;
+    }
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(4100), 0, 4100, 0);
+    const mimeType = await detectMime({
+      buffer: buffer.subarray(0, bytesRead),
+      headerMime,
+      filePath,
+    });
+    return { size: stat.size, mimeType };
+  } finally {
+    await file.close();
+  }
+}
+
 async function replyModelsReceiveVideo(params: RunCapabilityParams): Promise<boolean> {
   if (!params.replyModels?.length) {
     return false;
@@ -326,35 +347,42 @@ async function replyModelsReceiveVideo(params: RunCapabilityParams): Promise<boo
     ...(params.agentDir ? { agentDir: params.agentDir } : {}),
     ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
   });
-  const everyModelReceivesVideo = params.replyModels.every(({ provider, model }) => {
-    const entry = findModelInCatalog(catalog, provider, model);
-    return (
-      entry?.api !== undefined &&
-      resolveBundledProviderPolicySurface(entry.provider)?.supportsNativeVideoInput?.({
-        provider: entry.provider,
-        modelId: entry.id,
-        api: entry.api,
-        baseUrl: entry.baseUrl,
-      }) === true
-    );
-  });
-  if (!everyModelReceivesVideo) {
-    return false;
-  }
   let total = 0;
+  const mimeTypes = new Set<string>();
   for (const attachment of params.media) {
     if (resolveAttachmentKind(attachment) !== "video") {
       continue;
     }
-    const stat = attachment.path
-      ? await fs.stat(attachment.path).catch(() => undefined)
+    const video = attachment.path
+      ? await inspectLocalVideo(attachment.path, attachment.mime).catch(() => undefined)
       : undefined;
-    if (!stat?.isFile()) {
+    if (!video?.mimeType) {
       return false;
     }
-    total += stat.size;
+    total += video.size;
+    mimeTypes.add(video.mimeType);
   }
-  return total <= NATIVE_VIDEO_ONLY_BYTES;
+  if (total > NATIVE_VIDEO_ONLY_BYTES) {
+    return false;
+  }
+  return params.replyModels.every(({ provider, model }) => {
+    const entry = findModelInCatalog(catalog, provider, model);
+    const api = entry?.api;
+    if (!entry || api === undefined) {
+      return false;
+    }
+    const supports = resolveBundledProviderPolicySurface(entry.provider)?.supportsNativeVideoInput;
+    return [...mimeTypes].every(
+      (mimeType) =>
+        supports?.({
+          provider: entry.provider,
+          modelId: entry.id,
+          api,
+          baseUrl: entry.baseUrl,
+          mimeType,
+        }) === true,
+    );
+  });
 }
 
 async function* resolveAutoMediaProviderEntries(

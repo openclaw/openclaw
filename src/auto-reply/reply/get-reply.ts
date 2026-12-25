@@ -437,6 +437,7 @@ async function resolveReplyFromConfig(
             defaultProvider,
             defaultModel,
             turnModel: turnModelOverride?.ref ?? opts?.internalEventExecution?.producingRunModel,
+            operatorModelPolicy: opts?.operatorAuthority?.modelPolicy,
           }),
           selfServeLocalPaths: false,
           restrictToConfiguredAudio: utilityModelSelectionLocked,

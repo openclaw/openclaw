@@ -10,6 +10,7 @@ import {
   type ModelAliasIndex,
   type ModelRef,
 } from "../../agents/model-selection.js";
+import type { PreparedOperatorModelPolicy } from "../../agents/operator-model-policy.types.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -37,6 +38,7 @@ export function resolvePreprocessingReplyModels(params: {
   defaultProvider: string;
   defaultModel?: string;
   turnModel?: ModelRef;
+  operatorModelPolicy?: PreparedOperatorModelPolicy;
 }): ModelRef[] | undefined {
   const { cfg, agentId, sessionKey, sessionEntry, ctx, aliasIndex, defaultProvider } = params;
   if (
@@ -80,6 +82,13 @@ export function resolvePreprocessingReplyModels(params: {
       return undefined;
     }
     models.push(ref);
+  }
+  // A role that forbids one of these models makes the reply switch to another one later.
+  if (
+    params.operatorModelPolicy &&
+    !models.every((ref) => params.operatorModelPolicy?.allows(ref))
+  ) {
+    return undefined;
   }
   return models;
 }

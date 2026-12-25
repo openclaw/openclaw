@@ -42,6 +42,8 @@ describe("google provider policy public artifact", () => {
     };
     expect(supportsNativeAudioInput(gemini)).toBe(true);
     expect(supportsNativeVideoInput(gemini)).toBe(true);
+    expect(supportsNativeVideoInput({ ...gemini, mimeType: "video/mp4" })).toBe(true);
+    expect(supportsNativeVideoInput({ ...gemini, mimeType: "video/x-msvideo" })).toBe(false);
     expect(
       supportsNativeVideoInput({ ...gemini, provider: "google-vertex", api: "google-vertex" }),
     ).toBe(false);
