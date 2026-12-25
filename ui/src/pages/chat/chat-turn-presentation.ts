@@ -23,7 +23,11 @@ import {
   isProviderVoiceTranscript,
   resolveAssistantReplyPhase,
 } from "./chat-assistant-reply.ts";
-import { isHandoffBoundaryItem, readHandoffDisplay } from "./chat-sessions-yield.ts";
+import {
+  isHandoffBoundaryItem,
+  readHandoffDisplay,
+  toolCardNeedsUserAction,
+} from "./chat-sessions-yield.ts";
 import { isKeyedAssistantStreamFallbackMessage } from "./chat-thread-run-identity.ts";
 import {
   assistantGroupIsIndependentBoundary,
@@ -137,7 +141,11 @@ function isCollapsibleWorkGroup(item: TurnRenderItem): item is MessageGroup {
     (item.compaction && !item.runId) ||
     item.isStreaming ||
     groupHasVisibleReplyContent(item, false) ||
-    item.messages.some(({ message }) => isProviderVoiceTranscript(message))
+    item.messages.some(
+      ({ message }) =>
+        isProviderVoiceTranscript(message) ||
+        extractToolCardsCached(message).some(toolCardNeedsUserAction),
+    )
   ) {
     return false;
   }
@@ -376,6 +384,7 @@ export function collapseCompletedTurnWork(
     session?: Pick<GatewaySessionRow, "key" | "lastRunId" | "status" | "runtimeMs">;
     runDurations?: ReadonlyMap<string, number>;
     showReasoning?: boolean;
+    drawsGroup?: (group: MessageGroup) => boolean;
   },
 ): Array<TurnRenderItem | WorkGroupRenderItem> {
   const [scope, agentId, kind, sessionId, ...extraParts] = normalizeLowercaseStringOrEmpty(
@@ -422,6 +431,7 @@ export function collapseCompletedTurnWork(
 
   const result: Array<TurnRenderItem | WorkGroupRenderItem> = [];
   const showReasoning = opts.showReasoning !== false;
+  const drawsGroup = opts.drawsGroup ?? (() => true);
   for (const [turnIndex, turn] of turns.entries()) {
     const isLive =
       turnIndex === liveTurnIndex ||
@@ -577,7 +587,7 @@ export function collapseCompletedTurnWork(
         answers.push(item);
       }
     }
-    if (groups.length === 0) {
+    if (!groups.some(drawsGroup)) {
       result.push(...turn);
       continue;
     }

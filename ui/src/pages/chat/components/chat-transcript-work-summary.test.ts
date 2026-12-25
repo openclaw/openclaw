@@ -261,7 +261,7 @@ it.each([false, true])(
   },
 );
 
-async function renderTallTranscript(name: string, messages: unknown[]) {
+async function renderTallTranscript(name: string, messages: unknown[], workRows = 1) {
   transcriptDomState.measuredRowHeight = 20;
   transcriptDomState.detachedRowHeight = 20;
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(2_000);
@@ -287,15 +287,87 @@ async function renderTallTranscript(name: string, messages: unknown[]) {
     observer.emit(800, 2_000);
   }
   transcript.update();
-  await waitForSolid(() =>
-    expect(
-      container.querySelector(".chat-work-group > button")?.getAttribute("aria-expanded"),
-    ).toBe("false"),
-  );
+  await waitForSolid(() => expect(container.querySelector(".chat-group.assistant")).not.toBeNull());
+  await vi.dynamicImportSettled();
+  await waitForSolid(() => {
+    const rows = [...container.querySelectorAll(".chat-work-group > button")];
+    expect(rows.map((row) => row.getAttribute("aria-expanded"))).toEqual(
+      Array.from({ length: workRows }, () => "false"),
+    );
+  });
   return container;
 }
 
 const run = (runId: string) => ({ __openclaw: { runId } });
+
+const hiddenTool = (meta: { __openclaw?: { runId: string } }) =>
+  toolResult("card", "progress_card", "ok", 2_000, {
+    ...meta,
+    activity: [
+      {
+        itemId: "card",
+        toolCallId: "card",
+        name: "progress_card",
+        kind: "tool",
+        phase: "end",
+        status: "completed",
+        title: "Progress",
+        hideFromChannelProgress: true,
+      },
+    ],
+  });
+
+it.each([
+  { name: "only hidden tool calls", meta: run("quiet"), visible: false, rows: 0 },
+  { name: "only hidden tool calls without run ids", meta: {}, visible: false, rows: 0 },
+  { name: "a visible tool call too", meta: run("quiet"), visible: true, rows: 1 },
+])("draws $rows work rows for $name", async ({ name, meta, visible, rows }) => {
+  const container = await renderTallTranscript(
+    `quiet-work-${name}`,
+    [
+      { role: "user", content: "Check the build", timestamp: 1_000 },
+      hiddenTool(meta),
+      ...(visible ? [toolResult("read", "read", "ok", 2_500, meta)] : []),
+      openAIMessage("The build passed.", 3_000, meta),
+    ],
+    rows,
+  );
+  expect(container.textContent).toContain("The build passed.");
+});
+
+it.each([
+  { name: "beside another tool call", meta: run("capture"), note: false, rows: 0 },
+  { name: "after a progress note", meta: run("capture"), note: true, rows: 1 },
+  { name: "in history without run ids", meta: {}, note: true, rows: 1 },
+])("keeps a permission request visible $name", async ({ name, meta, note, rows }) => {
+  const permissionMissing = {
+    nodeId: "example-mac",
+    command: "screen.capture",
+    capabilities: ["screenRecording"],
+    state: "denied",
+  };
+  const container = await renderTallTranscript(
+    `permission-${name}`,
+    [
+      { role: "user", content: "Capture the screen", timestamp: 1_000 },
+      toolResult("read", "read", "ok", 2_000, meta),
+      ...(note
+        ? [openAIMessage("Capturing the screen.", 2_200, { ...meta, phase: "commentary" })]
+        : []),
+      toolResult("capture", "nodes", "Permission is missing.", 2_500, {
+        ...meta,
+        isError: true,
+        details: { permissionMissing },
+      }),
+      openAIMessage("Please grant access.", 3_000, meta),
+    ],
+    rows,
+  );
+  await waitForSolid(() =>
+    expect(container.querySelectorAll(".chat-permission-card")).toHaveLength(1),
+  );
+  expect(container.textContent).not.toContain("Capturing the screen.");
+});
 
 it("shows every run's reply below completed work when completions arrive without user input", async () => {
   const container = await renderTallTranscript("work-runs", [
