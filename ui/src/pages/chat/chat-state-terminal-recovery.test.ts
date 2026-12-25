@@ -278,6 +278,8 @@ describe("terminal reply recovery", () => {
     "other run",
     "other session",
     "other leaf",
+    "rewind",
+    "gap",
     "root",
   ] as const)("keeps a deferred final only on its own prompt leaf (%s)", async (kind) => {
     vi.useFakeTimers();
@@ -289,10 +291,17 @@ describe("terminal reply recovery", () => {
         __openclaw: { id: "north", seq: 2, runId: "directions" },
       };
       const prefix = kind === "root" ? [] : [first, directions];
-      const prompt = createRecoveryPrompt(runId, "Bike?", prefix.length + 1);
+      const prompt = createRecoveryPrompt(runId, "Bike?", kind === "gap" ? 5 : prefix.length + 1);
+      const later = {
+        role: "assistant",
+        content: [],
+        stopReason: "toolUse",
+        __openclaw: { id: "descendant", seq: 4, runId },
+      };
+      const priorLeaf = kind === "root" ? null : kind === "rewind" ? "descendant" : "north";
       const { state, request } = fixture(runId, "Bike?", [], {
-        chatMessages: [...prefix, prompt],
-        chatDisplayedLeafEntryId: kind === "root" ? null : "north",
+        chatMessages: [...prefix, prompt, ...(kind === "rewind" ? [later] : [])],
+        chatDisplayedLeafEntryId: priorLeaf,
         pendingSessionMessageReloadSessionKey: "agent:main:main",
       });
       setChatHistoryCursor(state, "prior");
@@ -312,7 +321,7 @@ describe("terminal reply recovery", () => {
       expect(state.chatRunId).toBeNull();
       expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
       expect(renderedTranscript(state).at(-1)).toEqual({ role: "assistant", text: "Lower deck" });
-      expect(state.chatDisplayedLeafEntryId).toBe(kind === "root" ? null : "north");
+      expect(state.chatDisplayedLeafEntryId).toBe(priorLeaf);
       const manual =
         kind === "manual" || kind === "other run" || kind === "other session"
           ? loadChatHistory(state, { deferBranches: true })
@@ -368,7 +377,11 @@ describe("terminal reply recovery", () => {
       expect(getChatSessionProjection(state).scope.activeLeafEntryId).toBe(leaf);
       expect(state.chatHistoryCursor?.cursor).toBe("after");
       const expected =
-        kind === "saved" ? "Upper deck" : kind.startsWith("other ") ? undefined : "Lower deck";
+        kind === "saved"
+          ? "Upper deck"
+          : kind === "manual" || kind === "late" || kind === "root"
+            ? "Lower deck"
+            : undefined;
       expect(renderedTranscript(state)).toEqual([
         ...(prefix.length ? transcript(["user", "Which pier?"], ["assistant", "North"]) : []),
         ...transcript(["user", "Bike?"]),
