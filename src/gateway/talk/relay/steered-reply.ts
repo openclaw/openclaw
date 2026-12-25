@@ -24,6 +24,7 @@ import {
 } from "./state.js";
 
 const MAX_WAITING_LATER_ENTRIES = 4;
+const FAILURE_TEXT = `${RUN_FAILURE_FALLBACK_SUMMARY} Please try again.`;
 const TIMEOUT_TEXT = "Your request timed out. Try again with a smaller request.";
 const MORE_IN_CHAT_TEXT = "There are more messages in the chat.";
 
@@ -271,7 +272,7 @@ export class SteeredReplyFollower implements SteeredReplies {
       ? classifyAgentRunTerminalOutcome(buildAgentRunTerminalOutcome(job))
       : "failure";
     let result: unknown = {
-      error: outcome === "timeout" ? TIMEOUT_TEXT : RUN_FAILURE_FALLBACK_SUMMARY,
+      error: outcome === "timeout" ? TIMEOUT_TEXT : FAILURE_TEXT,
     };
     let silent = this.closingSpokenByCaller;
     if (outcome === "cancellation") {
@@ -318,14 +319,14 @@ export class SteeredReplyFollower implements SteeredReplies {
     );
   }
 
-  private settle(callId: string, result: unknown, silent = false): void | Promise<void> {
+  private async settle(callId: string, result: unknown, silent = false): Promise<void> {
     const isForced = this.session.harness.forcedConsults
       .handles()
       .some((handle) => handle.id === callId);
     const options = isForced
       ? { suppressResponse: true }
       : suppressedToolResultOptions(this.session);
-    return this.submit({ callId, result, ...(silent && options ? { options } : {}) });
+    await this.submit({ callId, result, ...(silent && options ? { options } : {}) });
   }
 }
 

@@ -22,6 +22,7 @@ vi.mock(import("../../../talk/client-voice-session.js"), async (importOriginal) 
 }));
 
 const LATER_PREFIX = "OpenClaw sent this while it is still working.";
+const FAILED = { error: `${RUN_FAILURE_FALLBACK_SUMMARY} Please try again.` };
 const PLAYBACK_MS = 1_000;
 
 describe("steered realtime relay consults", () => {
@@ -77,6 +78,10 @@ describe("steered realtime relay consults", () => {
 
   function steer(callId: string) {
     startConsult(callId);
+    follow(callId);
+  }
+
+  function follow(callId: string) {
     followSteeredTalkConsult({
       connId: relay.connId,
       consultRunId: `run-${callId}`,
@@ -233,7 +238,7 @@ describe("steered realtime relay consults", () => {
   });
 
   it.each([
-    [{ error: "boom" }, RUN_FAILURE_FALLBACK_SUMMARY],
+    [{ error: "boom" }, FAILED.error],
     [{ error: "late", timeoutPhase: "provider", providerStarted: true }, /timed out/],
   ])("reports a failed run when no other consult does (%j)", async (data, error) => {
     voiceBound(false);
@@ -257,9 +262,36 @@ describe("steered realtime relay consults", () => {
     expect(results()).toEqual([answer, answer]);
   });
 
+  it("sends a rejected answer to a forced consult again at the end", async () => {
+    startConsult("forced");
+    const { forcedConsults } = relay.harness;
+    forcedConsults.markStarted(forcedConsults.prepare("Which Wi-Fi?", { id: "forced" })!);
+    follow("forced");
+    bridge.sendUserMessage.mockImplementationOnce(() => {
+      throw new Error("provider rejected");
+    });
+    reply("The answer");
+    await end();
+    await playResponse();
+    const answer = [expect.stringMatching(/\nThe answer$/)];
+    expect(bridge.sendUserMessage.mock.calls).toEqual([answer, answer]);
+  });
+
+  it("answers the newest consult when the provider rejects closing an older one", async () => {
+    steer("second");
+    steer("third");
+    bridge.submitToolResult.mockImplementationOnce(() => {
+      throw new Error("provider rejected");
+    });
+    reply("The answer");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(results().slice(1)).toEqual([["third", { result: "The answer" }]]);
+    expect(relayErrors()).toEqual(["Realtime provider error."]);
+  });
+
   it.each([
-    { bound: true, expected: [["second", { error: RUN_FAILURE_FALLBACK_SUMMARY }, silent]] },
-    { bound: false, expected: [["second", { error: RUN_FAILURE_FALLBACK_SUMMARY }]] },
+    { bound: true, expected: [["second", FAILED, silent]] },
+    { bound: false, expected: [["second", FAILED]] },
   ])("drops an answer that was still waiting when the run fails (%j)", async (testCase) => {
     voiceBound(testCase.bound);
     steer("second");

@@ -398,14 +398,15 @@ export function submitForcedTalkRealtimeRelayToolResult(
     if (session.toolResultEpoch !== terminal.epoch) {
       return;
     }
+    const isOpen = !session.toolCalls.isAgentCompleted(callId);
+    const hasNativeCalls = session.harness.forcedConsults.nativeCallIds(forcedConsult).length > 0;
+    if (isOpen && !suppressResponse && text && (!hasNativeCalls || providerOptions)) {
+      session.bridge.sendUserMessage(buildForcedConsultSpeechPrompt(text));
+    }
     session.harness.forcedConsults.markDelivered(forcedConsult);
     clearRelayAgentToolCall(session, callId);
     if (!session.toolCalls.markAgentCompleted([callId])) {
       return;
-    }
-    const hasNativeCalls = session.harness.forcedConsults.nativeCallIds(forcedConsult).length > 0;
-    if (!suppressResponse && text && (!hasNativeCalls || providerOptions)) {
-      session.bridge.sendUserMessage(buildForcedConsultSpeechPrompt(text));
     }
     broadcastToolResultToOwner(session, {
       callId,
