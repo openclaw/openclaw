@@ -1,6 +1,6 @@
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
+import { operatorRefusalText } from "openclaw/plugin-sdk/gateway-config-runtime";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
-import { operatorRefusalText } from "openclaw/plugin-sdk/tool-results";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import memoryPlugin from "./index.js";
 import { MemoryDB } from "./lancedb-store.js";

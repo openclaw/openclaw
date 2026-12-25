@@ -1,6 +1,7 @@
+import { operatorRefusalText } from "openclaw/plugin-sdk/gateway-config-runtime";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
-import { operatorRefusalText, textResult } from "openclaw/plugin-sdk/tool-results";
+import { textResult } from "openclaw/plugin-sdk/tool-results";
 
 type MemoryAudience = OpenClawPluginToolContext["memoryAudience"];
 

@@ -101,8 +101,11 @@ such as unlinked scheduled jobs, hook runs, Gateway `tools.invoke` calls, and
 The tools return the Gateway's refusal, which names the reason and the next
 step, and automatic recall skips the turn before its prompt reaches the
 embedding provider. Each turn's access is fixed when its tools are prepared,
-from the audience the Gateway gave the session. `memory_store` and automatic capture still save from every session
-except incognito ones, and operators can still list and search the store with
+from the audience the Gateway gave the session.
+
+`ownerOnly` does not limit saving. `memory_store` works wherever the turn's tool
+policy allows it, and automatic capture also needs `autoCapture`. Neither saves
+from incognito sessions. Operators can still list and search the store with
 `openclaw ltm`.
 
 To let every session recall and forget the agent's memories, as before, turn off

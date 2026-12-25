@@ -308,7 +308,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/run-command` | Timed command runner with normalized stdout/stderr results |
     | `plugin-sdk/param-readers` | Common tool/CLI param readers |
     | `plugin-sdk/tool-plugin` | Simple typed agent-tool plugins with static metadata for manifest generation |
-    | `plugin-sdk/tool-results` | Text/JSON tool result builders and Gateway refusals (`operatorRefusalText`) |
+    | `plugin-sdk/tool-results` | Typed text and JSON agent tool result builders |
     | `plugin-sdk/tool-send` | Extract normalized send target fields from tool args |
     | `plugin-sdk/temp-path` | Temp-download paths and private temp workspaces. `buildRandomTempFilePath` accepts an optional `uuid` (nonblank values must be safe filename components); `sanitizeTempFileName` adds a suffix to reserved Windows device names |
     | `plugin-sdk/logging-core` | Subsystem logger and redaction helpers |
