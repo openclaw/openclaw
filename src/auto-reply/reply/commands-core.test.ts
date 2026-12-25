@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { messageEvent } from "../../config/sessions/transcript-message.test-support.js";
 import type { HookRunner } from "../../plugins/hooks.js";
 import type {
   CommandDispatchParams,
@@ -142,30 +143,15 @@ describe("emitResetCommandHooks", () => {
 
   it("keeps leaf-controlled side branches out of before_reset hooks", async () => {
     hookRunnerMocks.loadTranscriptEvents.mockResolvedValueOnce([
-      {
-        type: "message",
-        id: "active-root",
-        parentId: null,
-        message: { role: "user", content: "active root" },
-      },
-      {
-        type: "message",
-        id: "side-entry",
-        parentId: "active-root",
-        message: { role: "assistant", content: "side delivery" },
-      },
+      messageEvent("active-root", null, { role: "user", content: "active root" }),
+      messageEvent("side-entry", "active-root", { role: "assistant", content: "side delivery" }),
       {
         type: "leaf",
         id: "active-leaf",
         parentId: "side-entry",
         targetId: "active-root",
       },
-      {
-        type: "message",
-        id: "active-tail",
-        parentId: "active-root",
-        message: { role: "assistant", content: "active tail" },
-      },
+      messageEvent("active-tail", "active-root", { role: "assistant", content: "active tail" }),
       {
         type: "metadata",
         id: "opaque-after-active-tail",

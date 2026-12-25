@@ -16,6 +16,7 @@ import {
   maintenanceConfig,
 } from "../config/sessions/session-cold-storage.test-support.js";
 import { waitForSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
+import { messageEvent } from "../config/sessions/transcript-message.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
@@ -109,12 +110,7 @@ it.each([false, true])(
         destination = scope("ops");
       const events = [
         { type: "session", id: sessionId, version: 3 },
-        {
-          type: "message",
-          id: "history",
-          parentId: null,
-          message: { role: "user", content: "Preserve this history." },
-        },
+        messageEvent("history", null, { role: "user", content: "Preserve this history." }),
       ];
       await withMaintenance(async () => {
         if (sharedStore) {
