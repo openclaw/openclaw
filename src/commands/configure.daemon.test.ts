@@ -279,6 +279,7 @@ it.each([
   expect(heading).toBe("Gateway");
   const guidance = [
     "Port 20000 is not saved in the config, so the Gateway service was not installed or changed.",
+    "To use it, exit configure and make sure port 20000 is free. Run these steps in the same environment, including any OPENCLAW_* variables you set for configure.",
   ];
   if (command?.managedOverrides?.launcher === "command") {
     guidance.push(
@@ -291,7 +292,7 @@ it.each([
     expect(message).not.toContain("launcher override");
   }
   guidance.push(
-    "Exit configure, then run the following command.",
+    "Install the service on that port:",
     "openclaw --profile default gateway install --force --port 20000",
     'When openclaw --profile default gateway status shows port=20000 and "Connectivity check: ok", run the next command.',
     "openclaw --profile default config set gateway.port 20000",

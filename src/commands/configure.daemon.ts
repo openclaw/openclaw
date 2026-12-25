@@ -68,12 +68,13 @@ export async function maybeInstallDaemon(params: {
       const activePort = resolveGatewayPort({ gateway: { port } });
       const lines = [
         `Port ${port} is not saved in the config, so the Gateway service was not installed or changed.`,
+        `To use it, exit configure and make sure port ${port} is free. Run these steps in the same environment, including any OPENCLAW_* variables you set for configure.`,
         ...(hasGatewayServiceLauncherOverride(existingCommand, { includeWorkingDirectory: false })
           ? [
               `A launcher override may set the service command, and reinstalling does not replace it. Run ${formatRecoveryCommand("openclaw gateway status --deep")} first, then set port ${port} in the override. On systemd, inspect it with systemctl cat (--user for user services) and reload the manager after editing.`,
             ]
           : []),
-        `Exit configure, then run the following command.\n${formatRecoveryCommand(`openclaw gateway install --force --port ${port}`)}`,
+        `Install the service on that port:\n${formatRecoveryCommand(`openclaw gateway install --force --port ${port}`)}`,
         `When ${formatRecoveryCommand("openclaw gateway status")} shows port=${port} and "Connectivity check: ok", run the next command.\n${formatRecoveryCommand(`openclaw config set gateway.port ${port}`)}`,
       ];
       if (activePort !== port) {
