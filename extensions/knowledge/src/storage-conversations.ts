@@ -452,7 +452,8 @@ export class StorageConversations extends StorageIngestion {
               const values = priorClaims
                 .map((claim) => claim?.[key])
                 .filter((v) => v !== undefined);
-              if (values.length && values.every((v) => canonical(v) === canonical(values[0]))) {
+              const comparable = values.map((v) => canonical(Array.isArray(v) ? v.toSorted() : v));
+              if (values.length && comparable.every((v) => v === comparable[0])) {
                 Object.assign(inherited, { [key]: values[0] });
               }
             }

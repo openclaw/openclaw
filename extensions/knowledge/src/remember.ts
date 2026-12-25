@@ -350,7 +350,7 @@ export function planRemember(
     const key = JSON.stringify([
         item.kind,
         text,
-        entities,
+        resolved ? entities.toSorted() : entities,
         assertion,
         passage,
         dependencies,
