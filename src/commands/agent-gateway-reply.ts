@@ -138,9 +138,25 @@ export function createYieldFollower(params: {
   let envelope: object | undefined;
   let gatewayRunId: string | undefined;
   let awaitsChildren = true;
+  let sessionWatch: Promise<boolean> | undefined;
   return {
     get following() {
       return envelope !== undefined;
+    },
+    watchSession(
+      request: (method: string, params: unknown) => Promise<unknown>,
+      accepted: { sessionKey?: string; agentId?: string } | undefined,
+    ) {
+      const key = accepted?.sessionKey;
+      sessionWatch ??= key
+        ? request("sessions.messages.subscribe", {
+            key,
+            ...(accepted.agentId ? { agentId: accepted.agentId } : {}),
+          }).then(
+            () => true,
+            () => false,
+          )
+        : undefined;
     },
     get stoppedEarly() {
       return outcome !== undefined && outcome.kind !== "reply";
@@ -196,7 +212,7 @@ export function createYieldFollower(params: {
           ? [...spawnRunIds, ...outstanding]
           : [];
       const children = new Set(
-        childRunIds.length === 0 && yielded && input.gatewayRunId
+        childRunIds.length === 0 && yielded && input.gatewayRunId && (await sessionWatch)
           ? [input.gatewayRunId]
           : childRunIds,
       );

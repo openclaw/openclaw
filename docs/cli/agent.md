@@ -101,7 +101,7 @@ If a `--local` error points to logs, use the file it names. `openclaw logs --fol
 
 When the agent hands work to subagents and yields, the command waits for the follow-up turn. Plain output prints both replies. JSON output adds [`followUpPayloads`](#json-follow-up-payloads).
 
-On the Gateway, the command also waits when the agent yields for anything else that resumes the session: a background command it started, a subagent from an earlier turn, or, in a subagent session, a message from its requester. The first turn that starts in the session after the yield counts as the follow-up.
+On the Gateway, the command also waits when the agent yields for anything else that resumes the session: a background command it started, a subagent from an earlier turn, or, in a subagent session, a message from its requester. The first turn that starts in the session after the yield counts as the follow-up. If the CLI cannot read the session's messages, for example because its Gateway token lacks read access, it returns after the agent's waiting note and the reply is added to the session.
 
 - Without `--timeout`, there is no limit on this wait. A subagent session waiting for its requester's message waits until that message arrives. Pass `--timeout` in unattended scripts.
 - On the Gateway, `--timeout` counts from the yield. When it expires the command exits `75` and the work continues.

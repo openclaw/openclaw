@@ -31,6 +31,7 @@ export type CallGatewayBaseOptions = Pick<GatewayClientOptions, "caps" | "onEven
     /** Synchronous bookkeeping after the final guard, when dispatch may begin. */
     onDispatch?: () => void;
     onAccepted?: GatewayClientRequestOptions["onAccepted"];
+    onAcceptedRequest?: (request: GatewayRequestFunction, payload: unknown) => void;
     onSignalAbort?: (request: GatewayRequestFunction) => Promise<void> | void;
     onResponse?: (
       request: GatewayRequestFunction,

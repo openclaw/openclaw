@@ -30,10 +30,12 @@ const runtime: RuntimeEnv = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
 const jsonRuntime = { ...runtime, writeJson: vi.fn(), writeStdout: vi.fn() };
 const runTo = () => agentCliCommand({ message: "hi", sessionKey: "agent:main:main" }, runtime);
 let originalExitCode: NodeJS.Process["exitCode"];
+let sessionWatch: "accepted" | "refused";
 
 beforeEach(() => {
   originalExitCode = process.exitCode;
   process.exitCode = undefined;
+  sessionWatch = "accepted";
   vi.clearAllMocks();
   vi.stubEnv("OPENCLAW_GATEWAY_URL", "");
 });
@@ -85,16 +87,26 @@ function mockYieldedGatewayTurn(
   turn: object = yieldedTurn,
 ) {
   const request = vi.fn(async (method: string, params: { runId: string }) => {
+    if (method === "sessions.messages.subscribe") {
+      expect(params).toEqual({ key: "agent:main:main" });
+      if (sessionWatch === "refused") {
+        throw new Error("missing scope: operator.read");
+      }
+      return { subscribed: true };
+    }
     expect(method).toBe("agent.wait");
     return runs[params.runId] ?? { runId: params.runId, status: "timeout" };
   });
   callGateway.mockImplementationOnce(async (value: unknown) => {
     const call = value as {
       onAccepted?: (payload: unknown) => void;
+      onAcceptedRequest?: (request: unknown, payload: unknown) => void;
       onEvent?: (event: unknown) => void;
       onResponse?: (request: unknown, signal: AbortSignal, result: unknown) => Promise<void>;
     };
-    call.onAccepted?.({ status: "accepted", runId: "turn-1", sessionKey: "agent:main:main" });
+    const accepted = { status: "accepted", runId: "turn-1", sessionKey: "agent:main:main" };
+    call.onAccepted?.(accepted);
+    call.onAcceptedRequest?.(request, accepted);
     for (const event of events) {
       call.onEvent?.(event);
     }
@@ -170,11 +182,9 @@ it("prints a yielded turn's acknowledgment, then the reply its subagents settle"
 
   await runTo();
 
-  expect(request.mock.calls.map(([, params]) => params.runId)).toEqual([
-    "turn-1",
-    "settle-1",
-    "settle-2",
-  ]);
+  expect(
+    request.mock.calls.filter(([method]) => method === "agent.wait").map(([, p]) => p.runId),
+  ).toEqual(["turn-1", "settle-1", "settle-2"]);
   expect(vi.mocked(runtime.log).mock.calls).toEqual([
     ["Checking with a helper."],
     ["The helper says 17 × 19 = 323."],
@@ -183,16 +193,17 @@ it("prints a yielded turn's acknowledgment, then the reply its subagents settle"
   expect(process.exitCode).toBe(0);
 });
 
+const waitingOnCommand = {
+  runId: "turn-1",
+  status: "ok",
+  result: {
+    payloads: [],
+    meta: { yielded: true, yieldAcknowledgment: "Waiting for the build." },
+  },
+};
+
 it("prints the reply of a turn that yielded to wait for a background command", async () => {
   const main = "agent:main:main";
-  const waitingOnCommand = {
-    runId: "turn-1",
-    status: "ok",
-    result: {
-      payloads: [],
-      meta: { yielded: true, yieldAcknowledgment: "Waiting for the build." },
-    },
-  };
   mockYieldedGatewayTurn(
     [
       lifecycle("earlier", main, "start"),
@@ -217,6 +228,17 @@ it("prints the reply of a turn that yielded to wait for a background command", a
   await runTo();
 
   expect(vi.mocked(runtime.log).mock.calls).toEqual([["Waiting for the build."], ["RESULT=42"]]);
+  expect(runtime.error).not.toHaveBeenCalled();
+  expect(process.exitCode).toBe(0);
+});
+
+it("returns after the acknowledgment when it cannot watch the session for the wake", async () => {
+  sessionWatch = "refused";
+  mockYieldedGatewayTurn([], {}, [], undefined, waitingOnCommand);
+
+  await runTo();
+
+  expect(vi.mocked(runtime.log).mock.calls).toEqual([["Waiting for the build."]]);
   expect(runtime.error).not.toHaveBeenCalled();
   expect(process.exitCode).toBe(0);
 });

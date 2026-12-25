@@ -621,6 +621,7 @@ async function agentViaGatewayCommand(
           onAccepted: (payload) => {
             runContext.accepted = readAcceptedRunContext(payload);
           },
+          onAcceptedRequest: (request) => follower.watchSession(request, runContext.accepted),
           onSignalAbort: async (request) => {
             if (follower.following) {
               return;

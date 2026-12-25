@@ -636,7 +636,20 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     }
     let settled = false;
     let timer: NodeJS.Timeout | undefined;
-    const wait = modelRunWaitOptions(opts, safeTimerTimeoutMs, () => timer?.refresh());
+    const onAcceptedRequest = opts.onAcceptedRequest;
+    const wait = modelRunWaitOptions(
+      onAcceptedRequest
+        ? {
+            ...opts,
+            onAccepted: (payload) => {
+              opts.onAccepted?.(payload);
+              onAcceptedRequest(client.request.bind(client), payload);
+            },
+          }
+        : opts,
+      safeTimerTimeoutMs,
+      () => timer?.refresh(),
+    );
     let responseWork: Promise<void> | undefined;
     const startAbort = new AbortController();
     let primaryRequestStarted = false;
