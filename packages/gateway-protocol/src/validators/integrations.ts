@@ -103,10 +103,6 @@ export const validateTalkClientTranscriptParams = createProtocolValidator(
   S.TalkClientTranscriptParamsSchema,
   Checks.isTalkClientTranscriptParams,
 );
-export const validateTalkClientTranscriptResult = createProtocolValidator(
-  S.TalkClientTranscriptResultSchema,
-  Checks.isTalkClientTranscriptResult,
-);
 export const validateTalkClientSayParams = createProtocolValidator(
   S.TalkClientSayParamsSchema,
   Checks.isTalkClientSayParams,

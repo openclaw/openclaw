@@ -258,7 +258,6 @@ export {
   TalkClientToolCallParamsSchema,
   TalkClientToolCallResultSchema,
   TalkClientTranscriptParamsSchema,
-  TalkClientTranscriptResultSchema,
   TalkConfigParamsSchema,
   TalkConfigResultSchema,
   TalkDictationRecoveryParamsSchema,

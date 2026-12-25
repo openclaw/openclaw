@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { validateTalkClientMutationResult } from "../../../../packages/gateway-protocol/src/index.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../../../test/helpers/promise.js";
 import type { RunEmbeddedAgentParams } from "../../../agents/embedded-agent-runner/run/params.js";
 import {
@@ -883,11 +884,13 @@ it("trusts only consult deliveries issued to this browser for transcript attachm
       text: "Spoken answer.",
       consultDelivery,
     });
+    expect(validateTalkClientMutationResult(respond.mock.calls.at(-1)?.[1])).toBe(true);
     expectOk(respond, { ok: true });
     return append.mock.calls.at(-1)?.[0].consultDelivery;
   };
   expect(await submit()).toBeUndefined();
   owner.publishDelegationConsultDelivery({ ...delivery, delegationItemId: "item-1" });
+  append.mockResolvedValueOnce({ duplicateOf: delivery.messageId });
   expect(await submit()).toEqual(delivery);
   expect(await submit({ ...delivery, messageId: "other-answer" })).toBeUndefined();
   expect(await submit({ ...delivery, runId: "other-run" })).toBeUndefined();

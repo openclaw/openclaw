@@ -577,7 +577,7 @@ export const talkClientHandlers: GatewayRequestHandlers = {
               consultDelivery: params.consultDelivery,
             })
           : undefined;
-      const result = await appendTalkClientTranscript(
+      await appendTalkClientTranscript(
         {
           agentId: target.agentId,
           sessionKey: target.sessionKey,
@@ -593,7 +593,7 @@ export const talkClientHandlers: GatewayRequestHandlers = {
         },
         context,
       );
-      respond(true, { ok: true, ...result }, undefined);
+      respond(true, { ok: true }, undefined);
     },
     clientMutationError,
   ),
