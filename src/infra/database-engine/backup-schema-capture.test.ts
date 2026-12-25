@@ -1831,68 +1831,87 @@ it.skipIf(!connection).each([
     }),
 );
 
-it.skipIf(!connection).each(["disconnected", "cancelled"])(
-  "keeps staged recovery files when the synchronous standby wait is %s",
-  (phase) =>
-    withSeededWorkboard(async (seeded) => {
-      const old = await captureDoctorServer(seeded);
-      const staged = expectedRetirementPath(old.directory, old.schema);
-      await fs.rename(old.directory, staged);
-      const { client } = seeded;
-      const query = client.query.bind(client);
-      const warn = vi.fn();
-      const marker = async () =>
-        (
-          await query("SELECT obj_description(to_regnamespace($1), 'pg_namespace') AS note", [
-            old.schema,
-          ])
-        ).rows[0].note;
-      const original = await marker();
-      Object.defineProperty(client, "query", {
-        configurable: true,
-        value: (...args: unknown[]) => {
-          const sql = args[0];
-          if (typeof sql === "string" && sql.includes("synchronous_standby_names")) {
-            return query("SELECT 'on' AS track_counts, 'replica' AS standbys");
-          }
-          if (typeof sql === "string" && sql.includes("pg_stat_replication")) {
-            return query("SELECT $1::boolean AS connected", [phase === "cancelled"]);
-          }
-          if (sql === "COMMIT" && phase === "cancelled") {
-            client.emit("notice", {
-              severity: "WARNING",
-              code: "57014",
-              message: "canceling wait for synchronous replication due to user request",
-            });
-          }
-          return Reflect.apply(query, client, args);
-        },
-      });
-      try {
-        await pruneOrphanedPostgresCaptures(client, {
-          namespace: seeded.namespace,
-          storeId: seeded.storeId,
-          directoryPrefix: `${seeded.anchorPath}.pre-startup-migration-`,
-          assertCurrent() {},
-          warn,
+it.skipIf(!connection)("requires a confirmed marker before removing staged recovery files", () =>
+  withSeededWorkboard(async (seeded) => {
+    assert(connection);
+    const old = await captureDoctorServer(seeded);
+    const staged = expectedRetirementPath(old.directory, old.schema);
+    await fs.rename(old.directory, staged);
+    const warn = vi.fn();
+    const abort = new AbortController();
+    const params = {
+      namespace: seeded.namespace,
+      storeId: seeded.storeId,
+      directoryPrefix: `${seeded.anchorPath}.pre-startup-migration-`,
+      assertCurrent() {},
+      signal: abort.signal,
+      warn,
+    };
+    const marker = async () =>
+      (
+        await seeded.client.query<{ note: string }>(
+          "SELECT obj_description(to_regnamespace($1), 'pg_namespace') AS note",
+          [old.schema],
+        )
+      ).rows[0]!.note;
+    const original = await marker();
+    await withPostgresConnection(
+      { connection, schemaPrefix: "openclaw" },
+      async (client, reserveControl) => {
+        const query = client.query.bind(client);
+        let connected = false;
+        let cancellations = 2;
+        Object.defineProperty(client, "query", {
+          value: (...args: unknown[]) => {
+            const sql = args[0];
+            if (typeof sql === "string" && sql.includes("synchronous_standby_names")) {
+              return query("SELECT 'on' AS track_counts, 'replica' AS standbys");
+            }
+            if (typeof sql === "string" && sql.includes("pg_stat_replication")) {
+              return query("SELECT $1::boolean AS connected", [connected]);
+            }
+            if (sql === "COMMIT" && cancellations > 0) {
+              cancellations--;
+              client.emit("notice", {
+                severity: "WARNING",
+                code: "57014",
+                message: "canceling wait for synchronous replication due to user request",
+              });
+            }
+            return Reflect.apply(query, client, args);
+          },
         });
-      } finally {
-        Reflect.deleteProperty(client, "query");
-      }
-      expect(warn).toHaveBeenCalledExactlyOnceWith(
-        staged,
-        expect.objectContaining({ message: expect.stringContaining("standby") }),
-        "retirement",
-      );
-      if (phase === "disconnected") {
+        const run = () =>
+          pruneOrphanedPostgresCaptures(client, params, { reserveControl, commitAbort: abort });
+        const check = async (reason: string) => {
+          expect(warn).toHaveBeenCalledExactlyOnceWith(
+            staged,
+            expect.objectContaining({ message: expect.stringContaining(reason) }),
+            "retirement",
+          );
+          expect((await fs.readdir(staged)).toSorted()).toEqual(["anchor.sqlite", "manifest.json"]);
+          warn.mockClear();
+        };
+        await run();
+        await check("standby");
+        connected = true;
+        await pruneOrphanedPostgresCaptures(client, params);
+        await check("second connection");
         expect(await marker()).toBe(original);
-      } else {
-        expect(JSON.parse(await marker())).toMatchObject({ openclawCapture: { retiring: true } });
-      }
-      expect((await fs.readdir(staged)).toSorted()).toEqual(["anchor.sqlite", "manifest.json"]);
-      expect((await captureDoctorServer(seeded)).cleanupWarnings).toEqual([]);
-      expect(await schemaExists(client, old.schema)).toBe(false);
-    }),
+        for (const remaining of [1, 0]) {
+          await run();
+          await check("standby");
+          expect(cancellations).toBe(remaining);
+          expect(JSON.parse(await marker())).toMatchObject({ openclawCapture: { retiring: true } });
+        }
+        expect(await run()).toEqual([old.schema]);
+        expect(warn).not.toHaveBeenCalled();
+      },
+      { signal: abort.signal },
+    );
+    expect(await present(staged)).toBe(false);
+    expect(await schemaExists(seeded.client, old.schema)).toBe(false);
+  }),
 );
 
 it.skipIf(!connection)("requires sync on retry even after removing the staged directory", () =>

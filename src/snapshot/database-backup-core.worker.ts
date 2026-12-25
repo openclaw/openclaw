@@ -547,7 +547,7 @@ async function checkRetirementDurability(client: Client) {
 async function commitReplicatedRetirement(
   client: Client,
   directory: string,
-  abort?: AbortController,
+  abort: AbortController,
 ) {
   const deferred = new PostgresRetirementDeferredError("standby", directory);
   let unconfirmed = false;
@@ -558,11 +558,7 @@ async function commitReplicatedRetirement(
   client.on("notice", onWarning);
   const timer = setTimeout(() => {
     unconfirmed = true;
-    if (abort) {
-      abort.abort(deferred);
-    } else {
-      void client.end().catch(() => {});
-    }
+    abort.abort(deferred);
   }, 3000);
   try {
     await client.query("COMMIT");
@@ -636,7 +632,7 @@ export async function pruneOrphanedPostgresCaptures(
       await assertCurrent();
       await change();
       await assertCurrent();
-      if (standbyPath) {
+      if (standbyPath && commitAbort) {
         await commitReplicatedRetirement(client, standbyPath, commitAbort);
       } else {
         await client.query("COMMIT");
@@ -746,6 +742,9 @@ export async function pruneOrphanedPostgresCaptures(
           continue;
         }
         const synchronousStandby = automatic && (await checkRetirementDurability(client));
+        if (synchronousStandby && (!commitAbort || !reserveControl || !params.signal)) {
+          throw new PostgresRetirementDeferredError();
+        }
         const parent = path.dirname(directory);
         if (params.selected) {
           await assertCaptureHasNoExternalDependents(client, schema);
