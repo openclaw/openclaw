@@ -86,10 +86,10 @@ export function toolCallXmlTextFilter(
             nextRelative === -1 ? window.length : nextRelative,
           );
           const quickCandidate = TOOL_CALL_QUICK_RE.test(candidate);
-          const prefixCandidate = isToolCallTagPrefix(candidate, 0);
+          const prefixCandidate = nextRelative === -1 && isToolCallTagPrefix(candidate, 0);
           if (quickCandidate || prefixCandidate) {
             const onCurrentLine = candidate.length <= protectionScan.partialLine.length;
-            if (nextRelative === -1 && onCurrentLine && prefixCandidate && !quickCandidate) {
+            if (onCurrentLine && prefixCandidate && !quickCandidate) {
               const completed = { ...protectionScan };
               advanceProtectionScanState(completed, "\n");
               if (!completed.blockAmbiguous && !completed.structuralUnknown) {
@@ -134,7 +134,7 @@ export function toolCallXmlTextFilter(
               active = true;
               return true;
             }
-            if (nextRelative === -1 && !protectedBlock && prefixCandidate) {
+            if (!protectedBlock && prefixCandidate) {
               scanTail = window.slice(relative);
               return true;
             }

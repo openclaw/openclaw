@@ -78,6 +78,7 @@ describe("toolCallXmlTextFilter streamed projection work", () => {
     ["shell heredoc", shellReply("Run `cat <<EOF` first."), CHUNK, false],
     ["shift operator", shellReply("Run `a << b` first."), CHUNK, false],
     ["chained shifts", shellReply("Run `a <<< b` first."), CHUNK, false],
+    ["repeated shifts", "x << 1;\n".repeat(64), CHUNK, false],
     [
       "a fenced tool-call example",
       `\`\`\`xml\n<tool_call>{"path":"a.ts"}</tool_call>\n\`\`\`\n\n${htmlAnswer(16_000)}`,
