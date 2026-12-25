@@ -191,6 +191,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
     if (restartAbort) {
       data.aborted = true;
       data.stopReason = AGENT_RUN_RESTART_ABORT_STOP_REASON;
+      delete data.livenessState;
     } else if (terminalPhase === "error") {
       const oauthFailure = classifyOAuthRefreshFailureError(terminalValue);
       data.error =
