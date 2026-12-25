@@ -134,7 +134,7 @@ export function toolCallXmlTextFilter(
               active = true;
               return true;
             }
-            if (!protectedBlock && prefixCandidate) {
+            if (nextRelative === -1 && !protectedBlock && prefixCandidate) {
               scanTail = window.slice(relative);
               return true;
             }
@@ -168,10 +168,8 @@ export function toolCallXmlTextFilter(
               releasedHold = true;
               return { text, delta };
             }
-            const appendStart = input.text.length - input.delta.length;
             const pending = withheld + input.delta;
-            const visibleLength =
-              heldPrefix > appendStart ? Math.max(0, heldPrefix - output.length) : 0;
+            const visibleLength = Math.min(pending.length, Math.max(0, heldPrefix - output.length));
             const visible = pending.slice(0, visibleLength);
             withheld = pending.slice(visible.length);
             output += visible;
