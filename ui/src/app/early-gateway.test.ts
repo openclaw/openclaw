@@ -254,7 +254,7 @@ function prepareWarmSnapshot(pathname = "/chat/main/warm", savedKey = "agent:mai
     resolve() {
       read.resolve({
         projectionVersion: CHAT_SNAPSHOT_PROJECTION_VERSION,
-        savedAt: 1,
+        savedAt: Date.now(),
         sessionKey: entry.cacheKey,
         sessionId: "warm-session",
         snapshot: {

@@ -62,9 +62,10 @@ also permits bounded, previously displayed inline thumbnail bytes under the same
 transcript scope and invalidation owner; full-size and animated originals remain
 excluded. Cached pixels authorize no network read or action.
 
-Keep current bounds: roughly 80 rows plus complete history-entry groups,
-20 conversations, and 24 Mi total character weight—not disk bytes. Boot/roster
-admission expires after 30 days; transcripts have no independent TTL. Changing
+Keep current bounds: roughly 80 rows plus complete history-entry groups, and
+24 Mi total character weight—not disk bytes. Boot/roster admission and
+transcripts expire after 30 days; an expired transcript is removed when it is read
+or at the next save. Transcripts have no conversation count limit. Changing
 retention needs a separate decision. Storage denial, eviction, corruption, or
 blocked upgrades fall back to the generic frame and live read.
 

@@ -316,7 +316,7 @@ it.each([
     if (!outcome.startsWith("unavailable")) {
       read.resolve({
         projectionVersion: CHAT_SNAPSHOT_PROJECTION_VERSION,
-        savedAt: 1,
+        savedAt: Date.now(),
         sessionKey: key,
         sessionId: "snapshot-session",
         snapshot: {
