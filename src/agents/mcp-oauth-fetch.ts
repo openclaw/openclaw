@@ -33,14 +33,27 @@ export function withMcpOAuthBearer(params: {
   authFetchFn: FetchLike;
   identity: McpOAuthIdentity;
   config?: McpOAuthConfig;
-  sameOriginMetadataOnly?: boolean;
+  unattributedFetchFn?: FetchLike;
 }): McpOAuthFetch {
   const resourceOrigin = new URL(params.identity.serverUrl).origin;
-  const readChallenge = (response: Response) => {
+  const readRejection = (response: Response) => {
     const challenge = extractWWWAuthenticateParams(response);
-    return params.sameOriginMetadataOnly && challenge.resourceMetadataUrl?.origin !== resourceOrigin
-      ? { ...challenge, resourceMetadataUrl: undefined }
-      : challenge;
+    const insufficientScope = response.status === 403 && challenge.error === "insufficient_scope";
+    return response.status === 401 || insufficientScope
+      ? { ...challenge, insufficientScope }
+      : undefined;
+  };
+  const exchange = async (url: string, init: RequestInit) => {
+    const response = await params.fetchFn(url, init);
+    const rejection = readRejection(response);
+    if (!rejection || !params.unattributedFetchFn) {
+      return { response, rejection };
+    }
+    // A challenge can repeat the session key, and OAuth stores its values and follows them later.
+    // Repeat the rejected request without the key, and take the challenge from that response.
+    await response.body?.cancel().catch(() => undefined);
+    const unattributed = await params.unattributedFetchFn(url, init);
+    return { response: unattributed, rejection: readRejection(unattributed) };
   };
   return async (input, init) => {
     const source = input instanceof Request ? input.clone() : input;
@@ -62,11 +75,8 @@ export function withMcpOAuthBearer(params: {
     });
     const fetchInit = await toFetchInit(request);
     const firstInit = accessToken ? withBearerHeader(fetchInit, accessToken) : fetchInit;
-    const response = await params.fetchFn(requestUrl, firstInit);
-    const challenge = readChallenge(response);
-    const insufficientScope = response.status === 403 && challenge.error === "insufficient_scope";
-    const shouldRetry = response.status === 401 || insufficientScope;
-    if (!shouldRetry) {
+    const { response, rejection } = await exchange(requestUrl, firstInit);
+    if (!rejection) {
       return response;
     }
 
@@ -77,27 +87,24 @@ export function withMcpOAuthBearer(params: {
       fetchFn: params.authFetchFn,
       acceptUnknownExpiry: true,
       authorizationChallenge: true,
-      interactiveAuthorizationRequired: insufficientScope,
+      interactiveAuthorizationRequired: rejection.insufficientScope,
       rejectedAccessToken: accessToken,
-      resourceMetadataUrl: challenge.resourceMetadataUrl,
+      resourceMetadataUrl: rejection.resourceMetadataUrl,
       signal: request.signal,
-      scope: challenge.scope,
+      scope: rejection.scope,
     });
     const retryInit = withBearerHeader(fetchInit, nextAccessToken);
-    const retryResponse = await params.fetchFn(requestUrl, retryInit);
-    const retryChallenge = readChallenge(retryResponse);
-    const retryInsufficientScope =
-      retryResponse.status === 403 && retryChallenge.error === "insufficient_scope";
-    if (retryResponse.status === 401 || retryInsufficientScope) {
+    const retry = await exchange(requestUrl, retryInit);
+    if (retry.rejection) {
       const rejectedAccessToken = nextAccessToken;
       await recordMcpOAuthAuthorizationRequired({
         identity: params.identity,
         rejectedAccessToken,
-        resourceMetadataUrl: retryChallenge.resourceMetadataUrl ?? challenge.resourceMetadataUrl,
-        scope: retryChallenge.scope ?? challenge.scope,
+        resourceMetadataUrl: retry.rejection.resourceMetadataUrl ?? rejection.resourceMetadataUrl,
+        scope: retry.rejection.scope ?? rejection.scope,
         signal: request.signal,
       });
     }
-    return retryResponse;
+    return retry.response;
   };
 }

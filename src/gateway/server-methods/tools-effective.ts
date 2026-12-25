@@ -138,7 +138,8 @@ function resolveCachedSessionMcpConfigSummary(params: {
   sessionKey?: string;
   toolDenylist: string[];
 }): SessionMcpConfigSummary {
-  const sessionKey = params.context.cfg.mcp?.sessionKeyOrigins ? params.sessionKey : undefined;
+  const hasOptIn = Object.keys(params.context.cfg.mcp?.sessionKeyOrigins ?? {}).length > 0;
+  const sessionKey = hasOptIn ? params.sessionKey : undefined;
   const key = JSON.stringify({
     v: 1,
     config: params.context.runtimeConfigCacheKey,

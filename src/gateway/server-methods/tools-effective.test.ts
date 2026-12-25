@@ -1058,7 +1058,10 @@ describe("tools.effective handler", () => {
       return calls.map(([params]) => (params as { sessionKey?: string }).sessionKey);
     };
 
-    expect(await readTwoSessions({ servers: { audit } })).toEqual([undefined]);
+    expect(await readTwoSessions({ servers: { audit }, sessionKeyOrigins: {} })).toEqual([
+      undefined,
+    ]);
+    expect(await readTwoSessions({ servers: { audit } })).toEqual([]);
     expect(
       await readTwoSessions({
         servers: { audit },

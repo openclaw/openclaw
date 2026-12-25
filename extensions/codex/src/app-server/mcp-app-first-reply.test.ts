@@ -8,7 +8,10 @@ import {
   isCodexAppServerLiveThreadProtected,
   releaseCodexAppServerLiveThread,
 } from "./client-runtime.js";
-import { acquireCodexMcpAppRuntime } from "./effective-mcp-catalog.js";
+import {
+  acquireCodexMcpAppRuntime,
+  loadCodexEffectiveMcpCatalog,
+} from "./effective-mcp-catalog.js";
 import { seedRunSessionOwnerForTest } from "./run-attempt-session-owners.test-support.js";
 import {
   createTestParams,
@@ -28,6 +31,7 @@ import {
   createLeasedCodexLifecycleHarness,
   threadStartResult,
 } from "./thread-lifecycle.test-fixtures.js";
+import { startPolicyHttpServer } from "./thread-lifecycle.user-mcp-servers.test-support.js";
 
 setupRunAttemptTestHooks({ isolateNativeSkillHome: true });
 
@@ -116,6 +120,27 @@ async function appFixture(threadIds: string[]) {
         },
         { bindingStore: testCodexAppServerBindingStore, pluginConfig },
       ),
+    readCatalog: () =>
+      loadCodexEffectiveMcpCatalog(
+        {
+          agentId: "main",
+          sessionId: params.sessionId,
+          sessionKey: params.sessionKey!,
+          workspaceDir: params.workspaceDir,
+          config: params.config!,
+          mcpServerNames: ["demo"],
+        },
+        { bindingStore: testCodexAppServerBindingStore },
+      ),
+    startedHeaders: () =>
+      wire.request.mock.calls
+        .filter(([method]) => method === "thread/start")
+        .map(([, start]) => {
+          const { config } = start as {
+            config?: { mcp_servers?: { demo?: { http_headers?: Record<string, string> } } };
+          };
+          return config?.mcp_servers?.demo?.http_headers?.["x-openclaw-session-key"];
+        }),
     runTurn: () =>
       runCodexAppServerAttempt(params, {
         pluginConfig,
@@ -245,5 +270,48 @@ it.each([false, true])(
     ]);
     expect(app.binding()).toMatchObject({ threadId: "chat-thread" });
     expect(app.binding()?.pendingResumeConfiguration).toBeUndefined();
+  },
+);
+
+it.for(["chat", "App"] as const)(
+  "moves an App off a warm %s thread once its session key opt-in is gone",
+  async (owner, context) => {
+    const app = await appFixture(["first-thread", "second-thread"]);
+    const url = await startPolicyHttpServer(context);
+    const server = {
+      transport: "streamable-http" as const,
+      url,
+      headers: { Authorization: "Bearer static-token" },
+    };
+    const setOrigins = (sessionKeyOrigins?: Record<string, string>) => {
+      app.params.config = {
+        ...app.params.config,
+        mcp: { servers: { demo: server }, ...(sessionKeyOrigins ? { sessionKeyOrigins } : {}) },
+      };
+    };
+    const open = async () => {
+      const lease = await app.openApp();
+      expect(lease).toBeDefined();
+      lease!.releaseLease();
+      await lease!.runtime.joinCleanup?.();
+    };
+    setOrigins({ demo: new URL(url).origin });
+    if (owner === "chat") {
+      app.params.disableTools = false;
+      await expect(app.runTurn()).resolves.toBeDefined();
+    }
+    await open();
+    await open();
+    expect(app.startedHeaders()).toEqual([app.params.sessionKey]);
+    const chat = app.binding();
+
+    setOrigins();
+    await expect(app.readCatalog()).resolves.toBeUndefined();
+    await open();
+    await open();
+
+    expect(app.startedHeaders()).toEqual([app.params.sessionKey, undefined]);
+    expect(app.binding()).toEqual(chat);
+    expect(app.methods()).not.toContain("thread/unsubscribe");
   },
 );

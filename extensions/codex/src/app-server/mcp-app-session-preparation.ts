@@ -7,6 +7,7 @@ import {
   type AgentHarnessSessionPreparationV1,
   buildCodexUserMcpServersThreadConfigPatchForRuntime,
 } from "openclaw/plugin-sdk/codex-mcp-projection";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { loadExecApprovalsReadOnlyAsync } from "openclaw/plugin-sdk/exec-approvals-runtime";
 import { resolveCodexAppServerAuthProfileId } from "./auth-profile.js";
 import { resolveCodexBindingAppServerConnection } from "./binding-connection.js";
@@ -16,6 +17,10 @@ import { readCodexPluginConfig } from "./config-parsing.js";
 import { readCodexRequirementsToml } from "./config-requirements.js";
 import { jsonObjectSchema } from "./json-schema.js";
 import { isCodexAppServerProxyLaunch } from "./launch-args.js";
+import {
+  hasCurrentMcpSessionKeyConsent,
+  readThreadMcpSessionKeyOrigins,
+} from "./mcp-session-key-consent.js";
 import { readCodexNotificationThreadId } from "./notification-correlation.js";
 import {
   buildCodexPluginAppCacheKey,
@@ -45,7 +50,11 @@ import {
   rollbackCodexAppServerBindingSubscription,
 } from "./thread-ownership.js";
 
-type CodexMcpAppThread = { threadId: string; clientId?: string };
+type CodexMcpAppThread = {
+  threadId: string;
+  clientId?: string;
+  mcpSessionKeyOrigins?: Record<string, string>;
+};
 type CodexMcpAppThreadEntry = { started: Promise<CodexMcpAppThread>; thread?: CodexMcpAppThread };
 
 const appThreads = new Map<string, CodexMcpAppThreadEntry>();
@@ -54,8 +63,12 @@ const appThreadKey = (identity: CodexAppServerBindingIdentity) =>
     ? `${bindingStoreKey(identity)}:${identity.sessionId}`
     : bindingStoreKey(identity);
 
-export function peekCodexMcpAppThread(identity: CodexAppServerBindingIdentity) {
-  return appThreads.get(appThreadKey(identity))?.thread;
+export function peekCodexMcpAppThread(
+  identity: CodexAppServerBindingIdentity,
+  config: OpenClawConfig,
+) {
+  const thread = appThreads.get(appThreadKey(identity))?.thread;
+  return hasCurrentMcpSessionKeyConsent(thread?.mcpSessionKeyOrigins, config) ? thread : undefined;
 }
 
 export function forgetCodexMcpAppThread(
@@ -280,7 +293,11 @@ export async function prepareCodexMcpAppSession(params: {
           if (!retained) {
             throw new Error("Native MCP App thread could not be retained");
           }
-          const appThread = { threadId: thread.threadId, clientId: thread.clientId };
+          const appThread = {
+            threadId: thread.threadId,
+            clientId: thread.clientId,
+            mcpSessionKeyOrigins: readThreadMcpSessionKeyOrigins(user, input.config),
+          };
           const disposers: Array<() => void> = [];
           const drop = () => {
             disposers.forEach((dispose) => dispose());
@@ -317,7 +334,7 @@ export async function prepareCodexMcpAppSession(params: {
     if (pending) {
       const thread = await pending.started.catch(() => undefined);
       assertCurrent();
-      if (thread) {
+      if (thread && hasCurrentMcpSessionKeyConsent(thread.mcpSessionKeyOrigins, input.config)) {
         return thread;
       }
     }

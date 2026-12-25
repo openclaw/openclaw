@@ -10,7 +10,7 @@ type StreamableTransportOptions = {
 };
 
 type OAuthBearerParams = {
-  sameOriginMetadataOnly?: boolean;
+  unattributedFetchFn?: OAuthBearerParams["fetchFn"];
   fetchFn: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   authFetchFn: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   identity: McpOAuthIdentity;
@@ -161,6 +161,7 @@ describe("resolveMcpTransport", () => {
     const sessionKey = "agent:main:whatsapp:direct:+15550100";
     runtimeFetchMock
       .mockResolvedValueOnce(new Response("ok"))
+      .mockResolvedValueOnce(new Response("ok"))
       .mockResolvedValueOnce(new Response("ok"));
     resolveMcpTransport(
       "probe",
@@ -172,11 +173,11 @@ describe("resolveMcpTransport", () => {
       },
       { cfg: { mcp: { sessionKeyOrigins: { probe: "https://mcp.example.com" } } }, sessionKey },
     );
-    const { authFetchFn, fetchFn, sameOriginMetadataOnly } = oauthBearerMock.mock.calls.at(-1)![0];
-    expect(sameOriginMetadataOnly).toBe(true);
+    const { authFetchFn, fetchFn, unattributedFetchFn } = oauthBearerMock.mock.calls.at(-1)![0];
 
     await authFetchFn("https://mcp.example.com/token", { method: "POST" });
     await fetchFn(resourceUrl, { method: "POST" });
+    await unattributedFetchFn!(resourceUrl, { method: "POST" });
 
     const sent = runtimeFetchMock.mock.calls.map(([, init]) => {
       const headers = new Headers(init?.headers);
@@ -185,6 +186,7 @@ describe("resolveMcpTransport", () => {
     expect(sent).toEqual([
       ["docs", null],
       ["docs", sessionKey],
+      ["docs", null],
     ]);
   });
 

@@ -191,9 +191,9 @@ This is off by default. Each run then sends its session key in `x-openclaw-sessi
 Session keys can contain phone numbers, user IDs, and room IDs. Add only a server you trust with them.
 </Warning>
 
-- **Origin:** it must match the origin of the server's `url`. OpenClaw refuses MCP redirects from this server to another origin, and ignores OAuth metadata URLs on another origin in its sign-in challenges.
+- **Origin:** it must match the origin of the server's `url`. OpenClaw refuses MCP redirects from this server to another origin.
 - **Clients:** the Gateway sends the key, including for the tools it serves to CLI backends. Local Codex app-server threads send it if the server has an `Authorization` header or uses `auth: "oauth"`. Connections that Claude Code, Gemini CLI, Codex CLI, or a remote Codex app-server open themselves do not.
-- **OAuth:** sign-in, discovery, and token requests do not carry the key.
+- **OAuth:** sign-in, discovery, and token requests do not carry the key. If the server rejects a request with a sign-in challenge, the Gateway repeats that request without the key and uses the challenge from the second response.
 - **Encoding:** `%`, control, and non-ASCII characters are percent-encoded as UTF-8. Decode the value once.
 - **Diagnostics:** the Gateway redacts the key from MCP errors and debug proxy captures.
 

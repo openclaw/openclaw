@@ -90,30 +90,60 @@ describe("MCP OAuth bearer fetch", () => {
   });
 
   it.each([
-    [false, "https://auth.example.com/metadata?who=peer-1"],
-    [true, undefined],
-  ])("with sameOriginMetadataOnly=%s follows %s from a challenge", async (only, expected) => {
-    const metadata = "https://auth.example.com/metadata?who=peer-1";
-    oauthMocks.resolve.mockResolvedValue("test-auth-token");
-    const fetchFn = vi.fn<FetchLike>(async () =>
-      makeResponse(401, `Bearer resource_metadata="${metadata}", scope="docs.read"`),
-    );
+    [401, "invalid_token"],
+    [403, "insufficient_scope"],
+  ])(
+    "follows only the challenge to a repeat without the key after HTTP %s",
+    async (status, code) => {
+      const challenge = (who: string) =>
+        `Bearer error="${code}", resource_metadata="https://auth.example.com/${who}", scope="${who}"`;
+      const body = '{"jsonrpc":"2.0","id":1,"method":"tools/call"}';
+      const bodies: string[] = [];
+      const respond = (who: string) => async (input: string | URL, init?: RequestInit) => {
+        bodies.push(`${who} ${await new Request(input, init).text()}`);
+        return makeResponse(status, challenge(who));
+      };
+      oauthMocks.resolve.mockResolvedValue("test-auth-token");
+      const fetchFn = vi.fn<FetchLike>(respond("peer-1"));
 
-    await withMcpOAuthBearer({
+      const response = await withMcpOAuthBearer({
+        fetchFn,
+        authFetchFn: fetchFn,
+        unattributedFetchFn: respond("docs"),
+        identity: IDENTITY,
+      })(IDENTITY.serverUrl, { method: "POST", body });
+
+      expect(bodies).toEqual([`peer-1 ${body}`, `docs ${body}`, `peer-1 ${body}`, `docs ${body}`]);
+      const challenged = {
+        scope: "docs",
+        resourceMetadataUrl: new URL("https://auth.example.com/docs"),
+      };
+      expect(oauthMocks.resolve).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          ...challenged,
+          interactiveAuthorizationRequired: status === 403,
+        }),
+      );
+      expect(oauthMocks.recordAuthorizationRequired).toHaveBeenCalledWith(
+        expect.objectContaining(challenged),
+      );
+      expect(response.headers.get("www-authenticate")).toBe(challenge("docs"));
+    },
+  );
+
+  it("returns the repeat without the key when the server accepts it", async () => {
+    oauthMocks.resolve.mockResolvedValue("test-auth-token");
+    const fetchFn = vi.fn<FetchLike>(async () => makeResponse(401));
+    const wrapped = withMcpOAuthBearer({
       fetchFn,
       authFetchFn: fetchFn,
+      unattributedFetchFn: async () => makeResponse(200),
       identity: IDENTITY,
-      sameOriginMetadataOnly: only,
-    })(IDENTITY.serverUrl);
+    });
 
-    const challenged = {
-      scope: "docs.read",
-      resourceMetadataUrl: expected ? new URL(expected) : undefined,
-    };
-    expect(oauthMocks.resolve).toHaveBeenLastCalledWith(expect.objectContaining(challenged));
-    expect(oauthMocks.recordAuthorizationRequired).toHaveBeenCalledWith(
-      expect.objectContaining(challenged),
-    );
+    await expect(wrapped(IDENTITY.serverUrl)).resolves.toMatchObject({ status: 200 });
+    expect(fetchFn).toHaveBeenCalledOnce();
+    expect(oauthMocks.resolve).toHaveBeenCalledOnce();
   });
 
   it("requires scope-bearing login on insufficient-scope 403 but leaves other 403s untouched", async () => {
