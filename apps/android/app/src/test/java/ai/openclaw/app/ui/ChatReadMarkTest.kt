@@ -42,6 +42,8 @@ class ChatReadMarkTest {
   private lateinit var model: MainViewModel
   private var originalRuntime: NodeRuntime? = null
 
+  private val sessions get() = runtime.chat.sessions.value
+
   private val markedRead: List<String>
     get() =
       gateway.requests
@@ -72,7 +74,7 @@ class ChatReadMarkTest {
     runBlocking { gateway.connect(capabilities = setOf("session-unread-ack-contract")) }
     model.requestHomeDestination(HomeDestination.Chat)
     composeRule.setContent { ShellScreen(model) }
-    composeRule.waitForIdle()
+    composeRule.waitUntil(timeoutMillis = 5_000) { sessions.isNotEmpty() }
   }
 
   @After
@@ -106,9 +108,12 @@ class ChatReadMarkTest {
       leave = {
         open(HomeDestination.Connect)
         click("Search")
-        open(HomeDestination.Chat)
       },
-      comeBack = { click("Close search") },
+      comeBack = {
+        open(HomeDestination.Chat)
+        assertNothingMarkedRead()
+        click("Close search")
+      },
     )
 
   @Test
@@ -131,7 +136,7 @@ class ChatReadMarkTest {
     select(CHAT)
     leaveApp()
     publishUnread(CHAT)
-    publishUnread(OTHER_CHAT)
+    publishUnreadWhileHidden(OTHER_CHAT)
     select(OTHER_CHAT)
     assertNothingMarkedRead()
     returnToApp()
@@ -157,7 +162,7 @@ class ChatReadMarkTest {
   ) {
     select(CHAT)
     leave()
-    publishUnread(CHAT)
+    publishUnreadWhileHidden(CHAT)
     assertNothingMarkedRead()
     comeBack()
     awaitMarkedRead(CHAT)
@@ -199,6 +204,17 @@ class ChatReadMarkTest {
   ) {
     unreadRows[key] = markedUnreadAt?.let { ""","markedUnreadAt":$it""" }.orEmpty()
     runtime.chat.handleGatewayEvent("sessions.changed", """{"sessionKey":"$key","session":${row(key)}}""")
+  }
+
+  private fun publishUnreadWhileHidden(key: String) {
+    publishUnread(key)
+    val earlierRequests = gateway.requests.size
+    runtime.chat.refreshSessions()
+    composeRule.waitUntil(timeoutMillis = 5_000) {
+      val listRefreshed = gateway.requests.drop(earlierRequests).any { it.method == "sessions.list" }
+      val unreadShown = sessions.any { it.key == key && it.unread == true }
+      markedRead.isNotEmpty() || (listRefreshed && unreadShown)
+    }
   }
 
   private fun row(key: String): String = """{"key":"$key","agentId":"main","unread":${key in unreadRows}${unreadRows[key].orEmpty()}}"""
