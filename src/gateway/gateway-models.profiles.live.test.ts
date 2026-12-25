@@ -59,6 +59,7 @@ import { getApiKeyForModelCore, type ResolvedProviderAuth } from "../agents/mode
 import { normalizeProviderId } from "../agents/model-selection.js";
 import { resolveBuiltInModelSuppressionFromManifest } from "../agents/model-suppression.js";
 import { ensureOpenClawModelsJson } from "../agents/models-config.js";
+import { normalizeProviderMapKeys } from "../agents/models-config.merge.js";
 import { resolveProviderIdForAuth } from "../agents/provider-auth-aliases.js";
 import {
   appendLiveModelCandidates,
@@ -6388,8 +6389,8 @@ describeLive("gateway live (dev agent, profile keys)", () => {
         models: {
           mode: sourceConfig.models?.mode,
           providers: Object.fromEntries(
-            Object.entries(sourceConfig.models?.providers ?? {}).filter(([id]) =>
-              providerIds.includes(id),
+            Object.entries(normalizeProviderMapKeys(sourceConfig.models?.providers)).filter(
+              ([id]) => providerIds.includes(id),
             ),
           ),
         },
@@ -6404,7 +6405,12 @@ describeLive("gateway live (dev agent, profile keys)", () => {
           ),
         },
         agents: { defaults: { skipBootstrap: true, skills: [] } },
-        tools: { profile: "full", codeMode: false, toolSearch: false },
+        tools: {
+          allow: ["read"],
+          fs: { workspaceOnly: true },
+          codeMode: false,
+          toolSearch: false,
+        },
         discovery: { mdns: { mode: "off" } },
         hooks: { enabled: false, internal: { enabled: false } },
         gateway: {
