@@ -1207,6 +1207,7 @@ describe("coordination transcript visibility", () => {
         message: castAgentMessage({
           ...(event as { message: Record<string, unknown> }).message,
           display: true,
+          excludeFromContext: undefined,
         }),
       }));
       await mirrorPromptAtTurnStartBestEffort({
@@ -1224,8 +1225,9 @@ describe("coordination transcript visibility", () => {
       await expectHistory([
         ["user", params.prompt],
         ["assistant", "progress"],
-        ["assistant", "answer"],
+        ...(privateCompletion ? [] : [["assistant", "answer"] satisfies [string, string]]),
       ]);
+      expect((await readMirrorMessages(target)).at(-1)).toEqual(row("assistant", "answer"));
     },
   );
 });

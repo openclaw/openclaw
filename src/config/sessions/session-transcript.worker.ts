@@ -536,6 +536,20 @@ export const startHostedWorker = serveOwnedWorkerTasks(
           ? result.value
           : { kind: "session-membership-facts" as const, facts: [] };
       }
+      if (request.kind === "projection-scan") {
+        const { withOpenClawAgentDatabaseReadOnly } =
+          await import("../../state/openclaw-agent-db-readonly.js");
+        const { scanTranscriptIndexPages } =
+          await import("./session-transcript-index-scan.worker.js");
+        const result = withOpenClawAgentDatabaseReadOnly(
+          ({ db }) => scanTranscriptIndexPages(db, request.after),
+          { ...request.database, env: request.env },
+        );
+        if (!result.found) {
+          throw new Error(`Transcript index scan unavailable: ${result.reason}`);
+        }
+        return { kind: "projection-scan" as const, page: result.value };
+      }
       if (request.kind === "projection-status") {
         const { withOpenClawAgentDatabaseReadOnly } =
           await import("../../state/openclaw-agent-db-readonly.js");

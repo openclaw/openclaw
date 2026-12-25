@@ -33,7 +33,7 @@ import {
   USAGE_COST_ROLLUP_VERSION,
   type UsageCostRollupEntry,
 } from "./session-cost-usage-rollup-codec.js";
-import { createUsageRollupScan } from "./session-cost-usage-rollup-scan.js";
+import { createUsageRollupScan, type UsageCostTail } from "./session-cost-usage-rollup-scan.js";
 import {
   appendSessionUsageRollupContribution,
   createSessionUsageRollupData,
@@ -483,6 +483,7 @@ async function scanJsonlRange(params: {
 type RollupScanInput = {
   file: UsageCostTranscriptFile;
   previous?: UsageCostRollupEntry;
+  tail?: UsageCostTail;
   pricingFingerprint: string;
   resolveCosts: (
     pairs: Array<{ provider?: string; model?: string }>,

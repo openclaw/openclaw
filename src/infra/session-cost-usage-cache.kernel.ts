@@ -30,6 +30,7 @@ import {
   deleteSessionUsageSourcesInDatabase,
   pruneSessionCostUsagePartitionsInDatabase,
   writeSessionUsageRowsInDatabase,
+  type SessionUsageRowsWrite,
 } from "./session-cost-usage-partitions.worker.js";
 import { USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
 import {
@@ -39,7 +40,6 @@ import {
   USAGE_COST_ROLLUP_SCOPE as ROLLUP_SCOPE,
   type UsageCostFreshnessCheckpoint,
 } from "./session-cost-usage-rollup-codec.js";
-import type { SessionUsageRows } from "./session-cost-usage-rows.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 import { SQLITE_BYTE_PAGE_ROWS, takeSqliteBytePage } from "./sqlite-byte-page.js";
 import { withSqliteDatabaseWriteScope } from "./sqlite-database-admission.js";
@@ -248,7 +248,10 @@ export function writeSessionCostUsageRollupsInDatabase(
     partitions?: UsageCostPartition[];
     removedDates?: string[];
     replacePartitions?: boolean;
-    usage?: { pricingFingerprint: string; facts: string; untimestamped: SessionUsageRows };
+    usage?: Pick<
+      SessionUsageRowsWrite,
+      "pricingFingerprint" | "facts" | "untimestamped" | "tailCosts"
+    >;
     recount?: true;
   }[],
 ): boolean {
@@ -270,6 +273,7 @@ export function writeSessionCostUsageRollupsInDatabase(
                 removedDates: row.removedDates,
                 replace: row.replacePartitions === true,
                 untimestamped: row.usage.untimestamped,
+                tailCosts: row.usage.tailCosts,
                 ...(row.recount ? { recount: row.recount } : {}),
               },
             ]
