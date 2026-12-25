@@ -1,6 +1,8 @@
-import { For, Show, createMemo } from "solid-js";
+import { For, Show, createMemo, createSignal } from "solid-js";
+import { shellViewport } from "../../app/shell-viewport.ts";
 import { registerTerminalEnglish } from "../../i18n/locales/en-terminal.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { projectOwner } from "../../lib/reactive/projection.ts";
 import { createTabFocus } from "../../lib/tabs.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { DockResizer } from "../dock-layout-solid.tsx";
@@ -103,6 +105,116 @@ function UploadLayer(props: { state: TerminalPanelViewState }) {
         )}
       </Show>
     </>
+  );
+}
+
+const cursorKeyCodes = { up: "A", down: "B", right: "C", left: "D" };
+
+function TerminalTouchControls(props: { state: TerminalPanelViewState }) {
+  const keyboardVisible = projectOwner(
+    shellViewport,
+    (viewport) => viewport.snapshot?.keyboardVisible ?? false,
+    Object.is,
+  ).read;
+  const [nativePaste, setNativePaste] = createSignal<"open" | "closed">();
+
+  function move(direction: keyof typeof cursorKeyCodes) {
+    const terminal = props.state.inputTerminal();
+    if (terminal) {
+      const prefix = terminal.getMode(1) ? "\x1bO" : "\x1b[";
+      terminal.input(prefix + cursorKeyCodes[direction], true);
+    }
+  }
+
+  async function paste() {
+    const terminal = props.state.inputTerminal();
+    if (!terminal) {
+      return;
+    }
+    const text = await navigator.clipboard?.readText?.().catch(() => undefined);
+    if (terminal !== props.state.inputTerminal()) {
+      return;
+    }
+    if (text === undefined) {
+      setNativePaste(keyboardVisible() ? "open" : "closed");
+    } else if (text) {
+      terminal.paste(text);
+    }
+  }
+
+  function toggleKeyboard() {
+    const visible = keyboardVisible();
+    setNativePaste(undefined);
+    const terminal = props.state.inputTerminal();
+    terminal?.textarea?.blur();
+    if (visible) {
+      terminal?.blur();
+    } else {
+      terminal?.textarea?.focus({ preventScroll: true });
+    }
+  }
+
+  return (
+    <div
+      class="tp-touch-controls"
+      onPointerDown={(event) => {
+        if (!(event.target instanceof HTMLTextAreaElement)) {
+          event.preventDefault();
+        }
+      }}
+    >
+      <button type="button" aria-label={t("terminal.cursorLeft")} onClick={() => move("left")}>
+        <Icon name="arrowLeft" />
+      </button>
+      <button type="button" aria-label={t("terminal.cursorUp")} onClick={() => move("up")}>
+        <Icon name="arrowUp" />
+      </button>
+      <button type="button" aria-label={t("terminal.cursorDown")} onClick={() => move("down")}>
+        <Icon name="arrowDown" />
+      </button>
+      <button type="button" aria-label={t("terminal.cursorRight")} onClick={() => move("right")}>
+        <Icon name="arrowRight" />
+      </button>
+      <Show
+        when={nativePaste()}
+        fallback={
+          <button type="button" onClick={paste}>
+            {t("terminal.paste")}
+          </button>
+        }
+      >
+        <textarea
+          rows={1}
+          aria-label={t("terminal.nativePaste")}
+          placeholder={t("terminal.nativePaste")}
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          onInput={(event) => {
+            if (event.isComposing) {
+              return;
+            }
+            const text = event.currentTarget.value;
+            const terminal = props.state.inputTerminal();
+            const restoreFocus = nativePaste() === "open";
+            setNativePaste(undefined);
+            if (restoreFocus) {
+              terminal?.textarea?.focus({ preventScroll: true });
+            }
+            if (text) {
+              terminal?.paste(text);
+            }
+          }}
+        />
+      </Show>
+      <button
+        type="button"
+        aria-label={keyboardVisible() ? t("terminal.hideKeyboard") : t("terminal.showKeyboard")}
+        onClick={toggleKeyboard}
+      >
+        <Icon name={keyboardVisible() ? "check" : "keyboard"} />
+      </button>
+    </div>
   );
 }
 
@@ -363,6 +475,9 @@ export function TerminalPanelView(props: { view: () => TerminalPanelViewState })
             </Show>
           </div>
           <UploadLayer state={props.view()} />
+          <Show when={props.view().mode === "fullscreen" && props.view().inputTerminal()}>
+            <TerminalTouchControls state={props.view()} />
+          </Show>
           <Show when={props.view().embedded && !props.view().picker.open()}>
             <TerminalComposer state={props.view()} />
           </Show>

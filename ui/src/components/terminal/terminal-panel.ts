@@ -474,8 +474,18 @@ export function createTerminalPanel(
       const activeTab = terminalSessions.state.tabs.find(
         (tab) => tab.id === terminalSessions.state.activeId,
       );
+      const inputTerminal = () =>
+        activeTab?.status === "live" &&
+        !activeTab.controller.readOnly &&
+        element.available &&
+        element.gatewayConnected &&
+        owner.isConnected &&
+        terminalSessions.state.activeId === activeTab.id
+          ? activeTab.controller.terminal
+          : undefined;
       return {
         open: owner.terminalPanelOpen,
+        inputTerminal,
         embedded: element.embedded,
         fullscreen: element.fullscreen,
         hosted: element.embedded && element.tabsInHeader,
@@ -497,15 +507,8 @@ export function createTerminalPanel(
           }
         },
         onSubmit: (): void => {
-          if (
-            !activeTab ||
-            activeTab.status !== "live" ||
-            activeTab.controller.readOnly ||
-            !element.available ||
-            !element.gatewayConnected ||
-            !owner.isConnected ||
-            terminalSessions.state.activeId !== activeTab.id
-          ) {
+          const terminal = inputTerminal();
+          if (!activeTab || !terminal) {
             return;
           }
           const draft = draftFor(activeTab);
@@ -515,8 +518,8 @@ export function createTerminalPanel(
           if (!input.trim()) {
             return;
           }
-          activeTab.controller.terminal.paste(input);
-          activeTab.controller.terminal.input("\r", true);
+          terminal.paste(input);
+          terminal.input("\r", true);
           draft.text = "";
           draft.attachments = [];
           publish();

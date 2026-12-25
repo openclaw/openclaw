@@ -12,6 +12,80 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
+  it("preserves keyboard state and respects bracketed paste in the touch terminal", async () => {
+    await suite.withPage(
+      {
+        serviceWorkers: "block",
+        hasTouch: true,
+        viewport: { width: 402, height: 730 },
+        permissions: ["clipboard-read", "clipboard-write"],
+      },
+      async ({ page }) => {
+        await nativeAuth(page);
+        const sessionId = "touch-shell";
+        const gateway = await installMockGateway(page, {
+          terminalEnabled: true,
+          featureMethods: ["terminal.open"],
+          methodResponses: {
+            "terminal.list": { sessions: [] },
+            "terminal.open": terminalSession(sessionId),
+            "terminal.input": { ok: true },
+          },
+        });
+        await page.goto(`${suite.server.baseUrl}focus/terminal`);
+        await gateway.waitForRequest("terminal.open");
+        await page.locator(".tabstrip-tab.is-live").waitFor();
+        await page.locator(".tp-host canvas").tap();
+        const terminalFocused = () =>
+          page.locator(".tp-host").evaluate((host) => host.contains(document.activeElement));
+        const hideKeyboard = page.getByRole("button", { name: "Hide keyboard" });
+        await page.setViewportSize({ width: 402, height: 390 });
+        await hideKeyboard.tap();
+        await page.setViewportSize({ width: 402, height: 730 });
+        const paste = page.getByRole("button", { name: "Paste", exact: true });
+        const block = "echo one\n\necho two\n";
+        await page.evaluate((text) => navigator.clipboard.writeText(text), block);
+        await paste.tap();
+        for (const direction of ["left", "right", "up", "down"]) {
+          await page.getByRole("button", { name: `Move cursor ${direction}` }).tap();
+        }
+        expect(await terminalFocused()).toBe(false);
+        await page.getByRole("button", { name: "Show keyboard" }).tap();
+        expect(await terminalFocused()).toBe(true);
+        await page.setViewportSize({ width: 402, height: 390 });
+        await hideKeyboard.waitFor();
+        const enableBracketedPaste = "\x1b[?2004h";
+        await gateway.emitGatewayEvent("terminal.data", {
+          sessionId,
+          seq: enableBracketedPaste.length,
+          data: enableBracketedPaste,
+        });
+        await page.evaluate(() => {
+          Object.defineProperty(navigator, "clipboard", { value: undefined });
+        });
+        await paste.tap();
+        await page.getByRole("textbox", { name: "Hold to paste" }).tap();
+        await page.keyboard.press("Control+v");
+        await paste.waitFor();
+        await page.keyboard.press("Enter");
+        await expect
+          .poll(async () =>
+            (await gateway.getRequests("terminal.input")).map((request) => request.params),
+          )
+          .toEqual(
+            [block, "\x1b[D", "\x1b[C", "\x1b[A", "\x1b[B", `\x1b[200~${block}\x1b[201~`, "\r"].map(
+              (data) => ({
+                sessionId,
+                data,
+              }),
+            ),
+          );
+        await hideKeyboard.tap();
+        expect(await terminalFocused()).toBe(false);
+      },
+    );
+  });
+
   it("returns from an unavailable focused terminal", async () => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
       await installMockGateway(page);
