@@ -236,15 +236,12 @@ function readTranscriptEventsFromDatabase<T>(
         .$if(options.projection === "reset-tail", (query) =>
           query.select((eb) =>
             eb
-              .exists(
-                eb
-                  .selectFrom("session_transcript_active_events as active")
-                  .select("active.event_seq")
-                  .whereRef("active.session_id", "=", "transcript_events.session_id")
-                  .whereRef("active.event_seq", "=", "transcript_events.seq")
-                  .where("active.context_eligible", "=", 1),
-              )
-              .as("in_context"),
+              .selectFrom("session_transcript_active_events as active")
+              .select("active.active_position")
+              .whereRef("active.session_id", "=", "transcript_events.session_id")
+              .whereRef("active.event_seq", "=", "transcript_events.seq")
+              .where("active.context_eligible", "=", 1)
+              .as("context_position"),
           ),
         )
         .$if(options.projection === "reset-boundary", (query) =>
@@ -253,10 +250,16 @@ function readTranscriptEventsFromDatabase<T>(
         .orderBy("seq", "asc"),
     );
     const events = (function* () {
+      let previousPosition: number | null = null;
       for (const row of rows) {
-        if (options.projection === "reset-tail" && !row.in_context) {
-          yield null;
-          continue;
+        if (options.projection === "reset-tail") {
+          const position = row.context_position ?? null;
+          const inOrder = previousPosition === null || position === previousPosition + 1;
+          previousPosition = position;
+          if (position === null || !inOrder) {
+            yield null;
+            continue;
+          }
         }
         const facts = row.placement_json == null ? undefined : JSON.parse(row.placement_json);
         yield facts?.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE ||

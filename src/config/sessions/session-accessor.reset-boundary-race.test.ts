@@ -286,6 +286,20 @@ it.each([
     false,
   ],
   [
+    "a branch that stored a reply before its question",
+    "daily",
+    [
+      { type: "leaf", id: "pick", parentId: "m399", targetId: "m399" },
+      { ...tailMessage("a1", "u1", "assistant"), appendMode: "side" },
+      { ...tailMessage("u1", "m399", "user"), appendMode: "side" },
+      tailMessage("u2", "a1", "user"),
+      tailMessage("a2", "u2", "assistant"),
+      tailMessage("u3", "a2", "user"),
+      tailMessage("a3", "u3", "assistant"),
+    ],
+    false,
+  ],
+  [
     "a compaction",
     "daily",
     [
