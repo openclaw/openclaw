@@ -592,7 +592,7 @@ function keepRevokedInputs(page: ChatPendingInputsPage, revoked?: ChatPendingInp
 function holdsQueuedInput(
   queued: ChatPendingInputView["queuedInputs"],
   row: ChatPendingInputsPage["items"][number],
-  cancelled?: ReadonlyMap<string, string>,
+  cancelled?: ReadonlyMap<string, { id: string }>,
 ) {
   if (!row.runId) {
     return false;
@@ -600,12 +600,12 @@ function holdsQueuedInput(
   const item = queued.find((input) => input.id === row.id || input.runId === row.runId);
   return item
     ? item.id === row.id && item.runId === row.runId
-    : cancelled?.get(row.runId) === row.id;
+    : cancelled?.get(row.runId)?.id === row.id;
 }
 
 function settleOwnRevocations(
   state: ChatState,
-  queued: ReadonlyMap<string, string>,
+  queued: ReadonlyMap<string, { id: string }>,
   page: ChatPendingInputsPage,
 ) {
   const view = getChatPendingInputs(state);
@@ -619,7 +619,7 @@ function settleOwnRevocations(
       !row.queued &&
       !view.dismissed?.has(row.id) &&
       row.runId &&
-      queued.get(row.runId) === row.id &&
+      queued.get(row.runId)?.id === row.id &&
       holdsQueuedInput(view.queuedInputs, row, view.ownCancellationRuns),
   );
   if (items.length) {
@@ -639,7 +639,7 @@ export async function restoreOwnCancelledInputs(
   sessionId: ChatState["currentSessionId"],
   agentId: string | undefined,
   commit?: CommitOwnInputs,
-  candidates?: ReadonlyMap<string, string>,
+  candidates?: ReadonlyMap<string, { id: string }>,
 ): Promise<void> {
   const current = () =>
     ownsRequest() &&

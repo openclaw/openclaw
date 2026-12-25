@@ -62,6 +62,7 @@ import {
   loadOwnCancelledInputs,
   mayRestoreOwnCancelledInputs,
   loadPendingInputRuntime,
+  observeOwnCancellationRuns,
   readChatInputRunIds,
   reconcilePendingInputPage,
 } from "./chat-pending-inputs.ts";
@@ -69,6 +70,7 @@ import type { CommitOwnInputs } from "./chat-pending-inputs.types.ts";
 import { isContextCompactionMessage } from "./chat-progress.ts";
 import { observeReconnectHistoryIdentity } from "./chat-reconnect-reply.ts";
 import type { ChatHistoryHost, ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
+import { transcriptRunId } from "./chat-thread-run-identity.ts";
 import {
   getChatSessionProjection,
   readChatSessionProjectionScope,
@@ -100,9 +102,13 @@ function loadHeldHistoryGap() {
   return import("./chat-history-held-gap.ts");
 }
 
-function completedReply(messages: unknown[] | undefined, runId?: string, delta = false) {
+function lastHistoryMessage(messages: readonly unknown[] | undefined, delta = false) {
   const unwrap = (entry: unknown) => (delta ? asOptionalRecord(entry)?.message : entry);
-  const message = unwrap(messages?.findLast((entry) => !isContextCompactionMessage(unwrap(entry))));
+  return unwrap(messages?.findLast((entry) => !isContextCompactionMessage(unwrap(entry))));
+}
+
+function completedReply(messages: unknown[] | undefined, runId?: string, delta = false) {
+  const message = lastHistoryMessage(messages, delta);
   const identity = readSessionMessageIdentity(message);
   if (identity?.role !== "assistant" || identity.isImported) {
     return undefined;
@@ -156,7 +162,10 @@ function restoreMissingOwnInputs(
 ) {
   const view = getChatPendingInputs(state);
   const queued =
-    view && (view.queuedInputs.length || view.ownCancellationRuns?.size)
+    view &&
+    (view.queuedInputs.length ||
+      (view.ownCancellationRuns &&
+        Array.from(view.ownCancellationRuns.values()).some((input) => input.confirmed)))
       ? view.queuedInputs
       : undefined;
   if (
@@ -301,7 +310,7 @@ export async function hydrateChatHistory(
   const watching =
     !startup && invited && mayRestoreOwnCancelledInputs(state) ? inputSnapshot.view : undefined;
   if (watching) {
-    watching.ownCancellationRuns ??= new Map();
+    observeOwnCancellationRuns(watching);
   }
   const ownsTarget = () =>
     (!recoveryScope ||
@@ -641,6 +650,17 @@ export async function hydrateChatHistory(
     const nextSessionId = historySessionId(response);
     if (!isHistoryCursor(response) && (response.windowReset || requests.windowReset?.isCurrent())) {
       beforeReset ??= beforeCursorRead ?? atRead;
+    }
+    if (
+      beforeReset &&
+      !resetRunId &&
+      !isHistoryCursor(response) &&
+      resolveChatHistoryPagination(response).hasMore
+    ) {
+      const shown = transcriptRunId(lastHistoryMessage(atRead.messages));
+      if (shown && atRead.runs[shown]?.status === "completed") {
+        resetRunId = shown;
+      }
     }
     const displayed = resetRunId && beforeReset && completedReply(state.chatMessages, resetRunId);
     const decision =

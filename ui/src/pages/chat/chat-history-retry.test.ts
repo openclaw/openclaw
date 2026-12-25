@@ -2096,6 +2096,8 @@ describe("shared chat history transient recovery", () => {
     ["retry cursor", "unkeyed final"],
     ["retry server", "same run mixed"],
     ["superseded", "unkeyed final"],
+    ["superseded cursor", "unkeyed final"],
+    ["superseded server", "same run mixed"],
     ["late", "tool"],
     ["late", "same run tool"],
     ["late", "mixed activity"],
@@ -2130,7 +2132,7 @@ describe("shared chat history transient recovery", () => {
         __openclaw: { id: "friday-time", seq: 4, runId: "run" },
       };
       state.chatMessages = [prompt];
-      const superseded = path === "superseded";
+      const superseded = path.startsWith("superseded");
       const first = path.startsWith("first") || superseded;
       const discovers = path.startsWith("retry ");
       const server = path.endsWith("server");
@@ -2148,7 +2150,8 @@ describe("shared chat history transient recovery", () => {
         await vi.advanceTimersByTimeAsync(0);
       };
       const attempt = reload();
-      if (!window && !server && !discovers) {
+      const initialCursorReset = !window && !server && !discovers && path !== "superseded cursor";
+      if (initialCursorReset) {
         await rejectCursor();
       }
       if (!first) {
@@ -2176,7 +2179,7 @@ describe("shared chat history transient recovery", () => {
       await vi.advanceTimersByTimeAsync(first || discovers ? 15_000 : 29_000);
       if (first) {
         expect(getChatHistoryLoadState(state).phase).toBe("in-flight");
-        expect(history()).toHaveLength(window || server ? 1 : 2);
+        expect(history()).toHaveLength(initialCursorReset ? 2 : 1);
       } else {
         await attempt;
         const failed = getChatHistoryLoadState(state);
@@ -2191,7 +2194,7 @@ describe("shared chat history transient recovery", () => {
         reply(priorRequest.id, []);
         await vi.advanceTimersByTimeAsync(0);
       }
-      if (path === "retry cursor" || superseded) {
+      if (path === "retry cursor" || (superseded && !server)) {
         await rejectCursor();
       }
       const pending = history().at(-1)!;
@@ -3545,7 +3548,7 @@ describe("shared chat history transient recovery", () => {
     },
   );
 
-  it.each(["Retry", "Latest", "consumed"] as const)(
+  it.each(["Retry", "Latest", "consumed", "early Latest", "early consumed"] as const)(
     "keeps a confirmed invitee revocation when a complete page omitted the chip (%s)",
     async (kind) => {
       const { client, socket, reads, reply } = await connectHistoryClient({ holdOwn: true });
@@ -3578,13 +3581,21 @@ describe("shared chat history transient recovery", () => {
       const attempt = reload();
       await vi.advanceTimersByTimeAsync(31_000);
       reply(history()[1].id, []);
-      await vi.advanceTimersByTimeAsync(29_000);
-      await attempt;
-      await vi.dynamicImportSettled();
-      const lookup = reads().filter((frame) => frame.method === own);
-      expect(lookup).toHaveLength(1);
+      const early = kind.startsWith("early");
+      const consumed = kind.endsWith("consumed");
+      const expire = async () => {
+        await vi.advanceTimersByTimeAsync(29_000);
+        await attempt;
+        await vi.dynamicImportSettled();
+      };
+      if (!early) {
+        await expire();
+      }
+      expect(reads().filter((frame) => frame.method === own)).toHaveLength(early ? 0 : 1);
       const fresh =
-        kind === "Latest" ? requestPendingInputPage(state, undefined, "refresh") : reload();
+        early || kind === "Latest"
+          ? requestPendingInputPage(state, undefined, "refresh")
+          : reload();
       await vi.dynamicImportSettled();
       const request = history().at(-1)!;
       expect(request.params.inputRunIds).toEqual([first.runId, later.runId]);
@@ -3596,7 +3607,7 @@ describe("shared chat history transient recovery", () => {
           pendingInputs: { items: [later], total: 1, queuedCount: 1 },
           inputReceipts: [
             { runId: later.runId, state: "pending", queued: true },
-            ...(kind === "consumed"
+            ...(consumed
               ? [{ runId: first.runId, state: "consumed", consumedByEventId: "saved" }]
               : []),
           ],
@@ -3605,6 +3616,11 @@ describe("shared chat history transient recovery", () => {
       await fresh;
       expect(view.page.items).toEqual([later]);
       expect(view.queuedInputs.map((row) => row.id)).toEqual([later.id]);
+      if (early) {
+        await expire();
+      }
+      const lookup = reads().filter((frame) => frame.method === own);
+      expect(lookup).toHaveLength(1);
       const cancelled = { ...first, queued: undefined, state: "cancelled", endCause: "revoked" };
       socket.emitMessage(
         gatewaySuccessFrame(lookup[0].id, {
@@ -3614,7 +3630,7 @@ describe("shared chat history transient recovery", () => {
       );
       await vi.advanceTimersByTimeAsync(0);
       expect(getChatPendingInputs(state)).toBe(view);
-      expect(view.page.items).toEqual(kind === "consumed" ? [later] : [later, cancelled]);
+      expect(view.page.items).toEqual(consumed ? [later] : [later, cancelled]);
       expect(view.queuedInputs.map((row) => row.id)).toEqual([later.id]);
       expect(view.queuedCount).toBe(1);
       expect(view.ownCancellationRuns).toBeUndefined();

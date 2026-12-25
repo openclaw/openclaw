@@ -36,7 +36,7 @@ export type ChatPendingInputView = {
   page: ChatPendingInputsPage;
   revision: number;
   ownOnly?: true;
-  ownCancellationRuns?: Map<string, string>;
+  ownCancellationRuns?: Map<string, { id: string; confirmed?: true }>;
   queuedInputs: Array<
     ChatPendingInputsPage["items"][number] & Pick<ChatPendingInputsPage, "waitingFor">
   >;
