@@ -339,6 +339,19 @@ export function projectRealtimeTalkConversation(
           let anchor = entry.afterMessageId;
           if (anchor) {
             anchor = visibleTalkAnchor(props.messages, anchor, displayedTails);
+            // A repeated fallback or late handoff reason has no row of its own.
+            if (anchor && !messageRowKeysById.has(anchor) && savedIds().has(anchor)) {
+              let previous: string | null = null;
+              for (const id of savedIds().keys()) {
+                if (id === anchor) {
+                  break;
+                }
+                if (messageRowKeysById.has(id)) {
+                  previous = id;
+                }
+              }
+              anchor = previous;
+            }
           }
           if (anchor !== undefined && saved.size) {
             const next = successors();

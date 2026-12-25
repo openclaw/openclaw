@@ -214,6 +214,7 @@ export function buildChatItems(
     to: string;
     description?: string;
     added?: true;
+    entryId?: string;
   };
   let turnStart: number | undefined;
   let transitions: Transition[] = [];
@@ -235,6 +236,7 @@ export function buildChatItems(
       items[index] = {
         kind: "notice",
         key: items[index]!.key,
+        entryId: target.entryId,
         timestamp,
         icon: "arrowLeftRight",
         label: t("chat.systemNotice.contextHandoff", { from, to }),
@@ -385,9 +387,13 @@ export function buildChatItems(
       const timestamp = added?.timestamp ?? rawMessageTimestamp(msg) ?? Date.now();
       const index = added?.index ?? items.length;
       transitions = transitions.filter((entry) => entry !== added);
+      // A late reason can relabel a handoff above the prompt. Its saved ID
+      // belongs after the reply, not on that earlier notice.
+      const entryId = added ? undefined : (persistedMessageEntryId(msg) ?? undefined);
       transitions.push({
         index,
         timestamp,
+        entryId,
         from: fallback.fromModel,
         to: fallback.toModel,
         description:
@@ -398,6 +404,7 @@ export function buildChatItems(
       items[index] = {
         kind: "divider",
         key: `divider:model-fallback:${itemKey}`,
+        entryId,
         fallback: { phase: restored ? "restored" : "active", source: msg },
         systemEvent: "info",
         label: t(
@@ -524,7 +531,17 @@ export function buildChatItems(
       : role === "assistant" || hasRenderableNormalizedMessage(msg, normalized);
     if (visible) {
       hideSearchMiss(msg, itemKey);
-      items.push(...projectChatSystemNotice(item, normalized, undefined, props.showToolCalls));
+      for (const projected of projectChatSystemNotice(
+        item,
+        normalized,
+        undefined,
+        props.showToolCalls,
+      )) {
+        if (projected.kind === "notice") {
+          projected.entryId = persistedMessageEntryId(msg) ?? undefined;
+        }
+        items.push(projected);
+      }
     }
     for (const inline of pluginInlineViewItems(item, inlineInvocations)) {
       facts?.firsts.set(inline.key, msg);

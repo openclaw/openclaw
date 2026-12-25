@@ -1032,14 +1032,74 @@ it("keeps an unsaved voice caption above unrelated agent output saved after it",
   ]);
 });
 
+const modelFallback = {
+  role: "assistant",
+  content: "Trying a fallback model.",
+  openclawDeliveryMirror: {
+    kind: "model-fallback",
+    runId: "run-1",
+    fromModel: "primary/one",
+    toModel: "secondary/two",
+  },
+  __openclaw: { id: "boundary" },
+};
+
 it.each([
   { kind: "reset" },
   { kind: "notice" },
+  {
+    kind: "late",
+    history: [
+      { role: "user", content: "News?", timestamp: 1000, __openclaw: { id: "prompt" } },
+      {
+        role: "assistant",
+        provider: "secondary",
+        model: "two",
+        content: "News summary.",
+        stopReason: "stop",
+        timestamp: 2000,
+        __openclaw: {
+          id: "summary",
+          contextHandoff: { previousModel: "primary/one", omitted: 12 },
+        },
+      },
+      { ...modelFallback, timestamp: 3000 },
+    ],
+  },
+  { kind: "repeated", history: [{ ...modelFallback, __openclaw: { id: "first" } }, modelFallback] },
+  { kind: "next-event", history: [modelFallback] },
+  { kind: "fallback", history: [modelFallback] },
+  {
+    kind: "grouped",
+    history: [
+      {
+        ...modelFallback,
+        __openclaw: { id: "earlier" },
+        openclawDeliveryMirror: {
+          ...modelFallback.openclawDeliveryMirror,
+          toModel: "another/model",
+        },
+      },
+      modelFallback,
+    ],
+  },
+  {
+    kind: "model-change",
+    history: [
+      {
+        role: "custom",
+        customType: "session-model-change",
+        details: { from: "primary/one", to: "secondary/two" },
+        content: "Model changed",
+        __openclaw: { id: "boundary" },
+      },
+    ],
+  },
   { kind: "compaction" },
   { kind: "compaction", idle: true },
   { kind: "compaction", runId: "run-1", itemId: "compact-1" },
 ])(
-  "keeps a question after a saved boundary and before the next message through save (%j)",
+  "keeps a question after a saved boundary and before the next message through save ($kind)",
   async (operation) => {
     fixture = createComposerContainer();
     fixture.style.cssText = "display:block;height:900px;width:100%";
@@ -1048,13 +1108,16 @@ it.each([
       paneId: "compacted-talk",
       transcript: createChatTranscript(() => "compacted-talk", { canFollowEnd: () => true }),
       realtimeTalkActive: true,
-      messages: [
-        {
-          role: "system",
-          content: "Updated settings",
-          __openclaw: { id: "boundary", ...operation },
-        },
-      ],
+      messages:
+        "history" in operation
+          ? operation.history
+          : [
+              {
+                role: "system",
+                content: "Updated settings",
+                __openclaw: { id: "boundary", ...operation },
+              },
+            ],
       readRealtimeTalkConversation: () => [
         {
           id: "rt-1",
@@ -1069,17 +1132,28 @@ it.each([
     const order = () =>
       [
         ...fixture!.querySelectorAll(
-          ".chat-compaction-activity, .chat-notice, .chat-divider, .chat-text:not(.chat-notice__body), .agent-chat__voice-turn-text",
+          ".chat-compaction-activity, .chat-notice, .chat-divider, .chat-system-events, .chat-text:not(.chat-notice__body), .agent-chat__voice-turn-text",
         ),
       ].map((el) =>
-        el.matches(".chat-compaction-activity, .chat-notice, .chat-divider")
+        el.matches(".chat-compaction-activity, .chat-notice, .chat-divider, .chat-system-events")
           ? "Boundary"
           : el.textContent?.trim(),
       );
+    const initial =
+      operation.kind === "late" ? ["Boundary", "News?", "News summary."] : ["Boundary"];
     renderChatPropsInto(fixture, props);
-    await expect.poll(order).toEqual(["Boundary", "Which story?"]);
-    const later =
-      "runId" in operation
+    await expect.poll(order).toEqual([...initial, "Which story?"]);
+    const nextEvent = operation.kind === "next-event";
+    const later = nextEvent
+      ? {
+          ...modelFallback,
+          __openclaw: { id: "later" },
+          openclawDeliveryMirror: {
+            ...modelFallback.openclawDeliveryMirror,
+            toModel: "third/three",
+          },
+        }
+      : "runId" in operation
         ? {
             role: "assistant",
             content: "Later answer.",
@@ -1089,7 +1163,7 @@ it.each([
         : { role: "user", content: "Typed follow-up.", __openclaw: { id: "later" } };
     props.messages = [...props.messages, later];
     renderChatPropsInto(fixture, props);
-    await expect.poll(() => order().length).toBe(3);
+    await expect.poll(() => order().length).toBe(initial.length + 2);
     const live = order();
     props.messages = [
       ...props.messages,
@@ -1097,10 +1171,10 @@ it.each([
     ];
     renderChatPropsInto(fixture, props);
     await expect
-      .poll(() => fixture!.querySelectorAll(".chat-text:not(.chat-notice__body)").length)
-      .toBe(2);
+      .poll(() => fixture!.querySelectorAll(".agent-chat__voice-turn-text").length)
+      .toBe(0);
     expect(order()).toEqual(live);
-    expect(live).toEqual(["Boundary", "Which story?", later.content]);
+    expect(live).toEqual([...initial, "Which story?", nextEvent ? "Boundary" : later.content]);
   },
 );
 
