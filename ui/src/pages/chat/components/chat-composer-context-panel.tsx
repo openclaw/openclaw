@@ -284,7 +284,7 @@ export function ChatComposerContextPanel(
     </>
   );
   return (
-    <section class="context-usage__popover" aria-label={t("chat.composer.contextUsage.title")}>
+    <>
       <Show when={props.model}>
         {(context) => (
           <>
@@ -337,6 +337,6 @@ export function ChatComposerContextPanel(
           {t("chat.composer.contextUsage.quotaAccountUnknown")}
         </p>
       </Show>
-    </section>
+    </>
   );
 }

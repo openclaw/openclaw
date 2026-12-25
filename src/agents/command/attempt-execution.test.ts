@@ -10,6 +10,7 @@ import {
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { ClaudeCliFallbackSeed } from "../../gateway/cli-session-history.claude.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
 
@@ -227,6 +228,17 @@ describe("Claude CLI transcript probes", () => {
       workspaceDir,
       homeDir: tmpDir,
     });
+
+  it("finds the Claude directory under any Windows spelling of its variable", () => {
+    const configDir = path.join(tmpDir, "claude-config");
+    const projectDir = withMockedPlatform("win32", () =>
+      resolveClaudeCliProjectDirForWorkspace({
+        workspaceDir,
+        env: { Claude_Config_Dir: configDir },
+      }),
+    );
+    expect(projectDir).toBe(resolveClaudeCliProjectDirForWorkspace({ workspaceDir, configDir }));
+  });
 
   it("resumes a fork whose only native history is a compact summary", async () => {
     await writeJsonlSession("summary-fork", [

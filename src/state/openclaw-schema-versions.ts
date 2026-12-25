@@ -9,7 +9,8 @@ export const AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION = 46;
 export const AGENT_SEARCH_CASE_SCHEMA_VERSION = 47;
 export const AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION = 48;
 
-export const OPENCLAW_AGENT_SCHEMA_VERSION = 48;
+export const AGENT_CACHE_PROJECTION_SCHEMA_VERSION = 49;
+export const OPENCLAW_AGENT_SCHEMA_VERSION = 49;
 
 export const AGENT_STRICT_READER_FLOOR = 43;
 const AGENT_SCHEMA_READER_FLOOR = 45;
@@ -25,7 +26,7 @@ export function agentReaderFloor(
   return Math.min(targetVersion, Math.max(existing, AGENT_STRICT_READER_FLOOR));
 }
 
-export const OPENCLAW_STATE_SCHEMA_VERSION = 42;
+export const OPENCLAW_STATE_SCHEMA_VERSION = 43;
 
 export type OpenClawSchemaVersions = {
   state: number;

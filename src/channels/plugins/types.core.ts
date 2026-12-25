@@ -260,6 +260,7 @@ export type ChannelOutboundSessionRoute = {
 
 export type ChannelThreadingAdapter = {
   threadAddressing?: "address" | "message";
+  directReplyToPreservesRecipient?: true;
   /**
    * Set when a reply posts into the conversation that holds the message it answers, whatever its
    * target names. A cross-context restriction then lets a turn reply only to a message it knows is

@@ -84,6 +84,7 @@ export type ModelCallDiagnosticContext = Omit<PluginHookModelCallStartedEvent, "
   suppressPluginHooks?: boolean;
   requestTimeoutMs?: number;
   priority?: "interactive" | "background";
+  purpose?: ModelCallEventBase["purpose"];
 };
 
 type ModelCallErrorFields = Pick<
@@ -238,6 +239,7 @@ export function createModelLifecycle(params: {
   const eventBase: ModelCallEventBase = {
     ...modelCallHookEventBase({ ...params.ctx, callId }),
     ...(params.ctx.agentId ? { agentId: params.ctx.agentId } : {}),
+    ...(params.ctx.purpose ? { purpose: params.ctx.purpose } : {}),
     observationUnit: "request",
     ...(observer.promptStats ? { promptStats: observer.promptStats } : {}),
     trace,

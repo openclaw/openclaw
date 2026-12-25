@@ -44,7 +44,7 @@
 .dashboards-search__icon {
   display: grid;
   flex: none;
-  width: 32px;
+  width: min(32px, 10vw);
   place-items: center;
 }
 
@@ -885,6 +885,7 @@
   .dashboards-header .dashboards-search {
     flex: 1;
     width: auto;
+    min-width: 0;
   }
   .dashboards-header .dashboards-search:not(:has(.oc-icon-button)) {
     padding-inline-end: var(--space-3);

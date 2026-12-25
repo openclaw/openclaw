@@ -19,6 +19,7 @@ export type ReefReviewRecord = {
   review: ReviewRequest;
   recipient?: { key: string; revision: number };
   approved?: boolean;
+  sendFailure?: "rejected" | "unconfirmed";
 };
 
 export type ReefIdentityMigrationRecord = {
@@ -77,6 +78,9 @@ export function parseReefReviewRecord(value: unknown): ReefReviewRecord | undefi
       verdict: parseVerdict(review.verdict),
     },
     ...(recipient === undefined ? {} : { recipient }),
+    ...(value.sendFailure === "rejected" || value.sendFailure === "unconfirmed"
+      ? { sendFailure: value.sendFailure }
+      : {}),
     ...(value.approved === undefined ? {} : { approved: value.approved }),
   };
 }

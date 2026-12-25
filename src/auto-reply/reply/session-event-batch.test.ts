@@ -573,3 +573,15 @@ test("coalesces close completions and keeps waking a long task without a human m
   }
   expect(mocks.enqueue).toHaveBeenCalledTimes(40);
 });
+
+test("gives a finished MCP job its own turn beside finished commands", async () => {
+  prepareBatch();
+  const command = completion("exit 0");
+  const job = wakeOwedExec({ ...item, originFacts: { mcpTask: true } }, { expectedTarget: target });
+  await vi.advanceTimersByTimeAsync(5_000);
+  await Promise.all([command.settled, job]);
+  expect(mocks.enqueue.mock.calls.map(([text, options]) => [text, options.mcpTask])).toEqual([
+    ["exit 0", undefined],
+    [item.text, true],
+  ]);
+});

@@ -41,7 +41,6 @@ type SessionTitle = SessionTitleTarget & { title?: string };
 type RegisteredTitle = {
   element: HTMLElement;
   label: HTMLElement;
-  fallbackLabel?: string;
   display?: SessionTitleDisplay;
   lookup?: { scope: object; promise: Promise<void> };
 };
@@ -137,16 +136,7 @@ export class SessionLinkTitler {
     if (previous) {
       this.cancelQueuedLookup(previous);
     }
-    const entry: RegisteredTitle = {
-      element,
-      label,
-      display,
-      fallbackLabel:
-        previous?.fallbackLabel ??
-        (element.classList.contains("markdown-session-link--titled")
-          ? undefined
-          : readNonBlankString(label.textContent)),
-    };
+    const entry: RegisteredTitle = { element, label, display };
     this.registered.set(element, entry);
     if (!this.refreshQueued) {
       this.refreshQueued = true;
@@ -220,7 +210,7 @@ export class SessionLinkTitler {
     if (previous && previous.scope !== scope) {
       if (entry.label.textContent === previous.title) {
         anchor.classList.remove("markdown-session-link--titled");
-        entry.label.textContent = entry.fallbackLabel ?? previous.key;
+        entry.label.textContent = previous.key;
       }
       this.titledAnchors.delete(anchor);
     }
@@ -622,7 +612,7 @@ export class SessionLinkTitler {
         anchor.classList.contains("markdown-session-link--titled")
       ) {
         anchor.classList.remove("markdown-session-link--titled");
-        label.textContent = entry.fallbackLabel ?? target.sessionKey;
+        label.textContent = target.sessionKey;
         this.titledAnchors.delete(anchor);
         entry.display?.onTitle(undefined);
       }

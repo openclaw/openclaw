@@ -2,13 +2,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { inspect } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { writeJsonFile } from "../../test/helpers/temp-repo.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadInstalledPluginIndexInstallRecords } from "../plugins/installed-plugin-index-records.js";
 import * as securityEvents from "../plugins/security-events.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { snapshotTemplateDependencyDirectory } from "./dependency-directory.js";
 import { buildTemplateAddPlan } from "./lifecycle.js";
 import { preflightTemplatePackage } from "./package-preflight.js";
@@ -31,10 +30,8 @@ vi.mock("../process/exec.js", async (original) => {
     },
   };
 });
-const dirs = useAutoCleanupTempDirTracker(afterEach);
+const dirs = useStateDatabaseTempDirs();
 afterEach(() => {
-  closeOpenClawStateDatabaseForTest();
-  vi.restoreAllMocks();
   io.run.mockReset();
 });
 

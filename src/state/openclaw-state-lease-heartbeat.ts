@@ -583,9 +583,6 @@ export function startOpenClawStateLeaseHeartbeat(
       fail(new Error(reply.startupError));
       return;
     }
-    if ("closed" in reply) {
-      return;
-    }
     if ("slowHold" in reply) {
       try {
         transactionLog.warn("slow SQLite transaction hold", reply.slowHold);
