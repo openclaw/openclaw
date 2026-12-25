@@ -47,6 +47,14 @@ import type { ConfigSetDryRunError, ConfigSetDryRunResult } from "./config-set-d
 import { writeInvalidConfigCliJson } from "./config-validation-output.js";
 import { exitCliAfterOutput } from "./one-shot-exit.js";
 
+function configFailureLines(snapshot: ConfigFileSnapshot) {
+  return [
+    `${configFailureHeading(snapshot)}: ${formatConfigFilePath(snapshot.path)}`,
+    ...renderConfigValidationIssueLines(snapshot),
+    formatInvalidConfigRepairHint(snapshot, "to repair, then retry."),
+  ];
+}
+
 export function ensureValidConfigSnapshotForCli(
   snapshot: ConfigFileSnapshot,
   runtime: RuntimeEnv,
@@ -59,23 +67,23 @@ export function ensureValidConfigSnapshotForCli(
     writeInvalidConfigCliJson(runtime, snapshot);
     exitCliAfterOutput(runtime, 1);
   }
-  runtime.error(`${configFailureHeading(snapshot)}: ${formatConfigFilePath(snapshot.path)}`);
-  for (const line of renderConfigValidationIssueLines(snapshot)) {
+  for (const line of configFailureLines(snapshot)) {
     runtime.error(line);
   }
-  runtime.error(formatInvalidConfigRepairHint(snapshot, "to repair, then retry."));
   exitCliAfterOutput(runtime, 1);
 }
 
 export async function loadValidConfigForWrite(
   runtime: RuntimeEnv = defaultRuntime,
-  options?: { databaseOnly?: true },
+  options?: { databaseOnly?: true; dryRunJson?: true },
 ) {
-  // Preparation can finish as a preview or no-op without recording state health.
   const prepared = await readConfigFileSnapshotForWrite({
     observe: false,
     ...(options?.databaseOnly ? { pluginValidation: "core-only" } : {}),
   });
+  if (!prepared.snapshot.valid && options?.dryRunJson) {
+    throw new Error(configFailureLines(prepared.snapshot).join(" "));
+  }
   ensureValidConfigSnapshotForCli(prepared.snapshot, runtime);
   return {
     ...prepared,
@@ -169,8 +177,6 @@ function selectConfigMutationSecrets(config: OpenClawConfig, operations: ConfigS
     }
   }
 
-  // Inspect only surviving values, never discarded batch assignments. Registry-owned
-  // fields above also preserve explicit sibling-ref precedence over inline fallbacks.
   for (const rootPath of paths) {
     visitConfigValueTree(
       getAtPath(config, rootPath).value,
@@ -191,7 +197,6 @@ function selectConfigMutationSecrets(config: OpenClawConfig, operations: ConfigS
   const refs = [...refsByKey.values()];
   return {
     refs,
-    // Undefined selects every remaining provider after a collection replacement/deletion.
     providerAliases: allProviders
       ? undefined
       : new Set([...changedProviders, ...refs.map((ref) => ref.provider)]),
@@ -252,8 +257,6 @@ export async function collectConfigSecretProviderErrors(params: {
     }
     const providerPath = `secrets.providers.${alias}`;
     if (isPluginIntegrationSecretProviderConfig(provider)) {
-      // Preserve write-time manifest validation without adding executable-path
-      // policy to plugin integrations; activation owns their materialized command.
       if (!params.selection) {
         continue;
       }
@@ -286,10 +289,8 @@ export async function collectConfigSecretProviderErrors(params: {
   return issues;
 }
 
-/** Validates one final candidate and decides whether the runner may preview, skip, or write it. */
 export async function validateConfigMutation(params: {
   config: OpenClawConfig;
-  /** Keep authored model comparisons and their resolution environment together. */
   modelValidation?: {
     config: OpenClawConfig;
     previousConfig: OpenClawConfig;
@@ -318,7 +319,6 @@ export async function validateConfigMutation(params: {
   const policyIssues = formatConfigIssueLines(collectUnsupportedSecretRefPolicyIssues(config), "", {
     normalizeRoot: true,
   }).map((line) => line.trim());
-  // Database-only custody cannot read plugin state; its secret targets are core-owned.
   const selection = selectConfigMutationSecrets(
     params.databaseOnly ? { database: config.database, secrets: config.secrets } : config,
     operations,

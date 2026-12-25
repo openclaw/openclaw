@@ -105,7 +105,6 @@ it("preserves ACP across native policy, overrides and failures", { timeout: 120_
     activation: { onStartup: true },
     configSchema: { type: "object", additionalProperties: false, properties: {} },
   });
-  // The only substituted execution boundary is the external ACP backend.
   await state.writeText(
     "acp-plugin/index.cjs",
     `const {
@@ -213,8 +212,6 @@ module.exports = {
           request: { allowPrivateNetwork: true },
           models: [...primary.config.models, ...qualified.config.models, ...override.config.models],
         },
-        // Loopback providers intentionally synthesize auth; this declared remote model
-        // must fail before transport because it has no credentials or provider aliases.
         [MISSING_AUTH_PROVIDER_ID]: {
           baseUrl: missingAuth.config.baseUrl,
           api: missingAuth.config.api,
@@ -408,7 +405,7 @@ module.exports = {
       text: expect.stringContaining("Couldn't answer that side question."),
       isError: true,
     });
-    expect(missingAuthReply?.text).toContain("openclaw logs --follow");
+    expect(missingAuthReply?.text).toContain("Try again, or ask it in the chat without /btw.");
   } finally {
     setLoggerOverride(null);
     await flushLogger();

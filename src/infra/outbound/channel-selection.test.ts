@@ -1,5 +1,3 @@
-// Covers message channel selection from explicit input, tool context fallback,
-// configured accounts, and missing official external plugin repair hints.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultRuntime } from "../../runtime.js";
 
@@ -42,7 +40,6 @@ vi.mock("./channel-resolution.js", () => ({
 }));
 
 vi.mock("./runtime-visible-channels.js", () => ({
-  // Defaults to the process-root list; scoped-registry tests override it.
   listRuntimeVisibleChannelPlugins: (...args: unknown[]) =>
     mocks.listRuntimeVisibleChannelPlugins(...args) ?? mocks.listChannelPlugins(...args),
   getRuntimeVisibleChannelPlugin: (channel: string) =>
@@ -104,6 +101,14 @@ function resolveFixtureOutboundChannelPlugin({ channel }: { channel: string }) {
     : undefined;
 }
 
+function resetChannelPlugins() {
+  mocks.listChannelPlugins.mockReset();
+  mocks.listChannelPlugins.mockReturnValue([]);
+  mocks.listRuntimeVisibleChannelPlugins.mockReset();
+  mocks.resolveOutboundChannelPlugin.mockReset();
+  mocks.resolveOutboundChannelPlugin.mockImplementation(resolveFixtureOutboundChannelPlugin);
+}
+
 function makePlugin(params: {
   id: string;
   accountIds?: string[];
@@ -135,11 +140,7 @@ describe("listConfiguredMessageChannels", () => {
 
   beforeEach(() => {
     errorSpy = vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
-    mocks.listChannelPlugins.mockReset();
-    mocks.listChannelPlugins.mockReturnValue([]);
-    mocks.listRuntimeVisibleChannelPlugins.mockReset();
-    mocks.resolveOutboundChannelPlugin.mockReset();
-    mocks.resolveOutboundChannelPlugin.mockImplementation(resolveFixtureOutboundChannelPlugin);
+    resetChannelPlugins();
   });
 
   afterEach(() => {
@@ -197,12 +198,32 @@ describe("listConfiguredMessageChannels", () => {
 
 describe("resolveMessageChannelSelection", () => {
   beforeEach(() => {
-    mocks.listChannelPlugins.mockReset();
-    mocks.listChannelPlugins.mockReturnValue([]);
-    mocks.listRuntimeVisibleChannelPlugins.mockReset();
-    mocks.resolveOutboundChannelPlugin.mockReset();
-    mocks.resolveOutboundChannelPlugin.mockImplementation(resolveFixtureOutboundChannelPlugin);
+    resetChannelPlugins();
     mocks.missingOfficialExternalChannels.clear();
+  });
+
+  it("excludes a disabled channel without redirecting explicit or fallback sends", async () => {
+    const { NoConfiguredMessageChannelError } = await import("./channel-selection.js");
+    const cfg = { channels: { muted: { enabled: false } } };
+    mocks.listChannelPlugins.mockReturnValue([makePlugin({ id: "muted" })]);
+    await expect(listConfiguredMessageChannels(cfg)).resolves.toEqual([]);
+    await expect(
+      resolveMessageChannelSelection({
+        cfg,
+        accountResolution: "read_only",
+        allowBootstrap: false,
+      }),
+    ).rejects.toBeInstanceOf(NoConfiguredMessageChannelError);
+    await expect(
+      resolveMessageChannelSelection({ cfg, channel: "muted", fallbackChannel: "gamma" }),
+    ).rejects.toThrow("Channel muted is disabled");
+    await expect(resolveMessageChannelSelection({ cfg, fallbackChannel: "muted" })).rejects.toThrow(
+      "Channel muted is disabled",
+    );
+    expect(mocks.resolveOutboundChannelPlugin).not.toHaveBeenCalled();
+    await expect(
+      resolveMessageChannelSelection({ cfg: {}, channel: "muted" }),
+    ).resolves.toMatchObject({ channel: "muted" });
   });
 
   it("resolves the fallback channel", async () => {
@@ -271,12 +292,13 @@ describe("resolveMessageChannelSelection", () => {
     mocks.listChannelPlugins.mockReturnValue([plugin]);
     const params = {
       cfg: {} as never,
-      ...(scenario.accountResolution ? { accountResolution: scenario.accountResolution } : {}),
+      accountResolution: scenario.accountResolution,
     };
 
     if (scenario.expected) {
       await expect(resolveMessageChannelSelection(params)).resolves.toMatchObject({
         channel: "delta",
+        channelInferred: true,
       });
     } else {
       await expect(resolveMessageChannelSelection(params)).rejects.toThrow(
@@ -346,11 +368,7 @@ describe("resolveMessageChannelSelection", () => {
 
 describe("resolveMessageChannelSelection (registry-scoped channel plugins)", () => {
   beforeEach(() => {
-    mocks.listChannelPlugins.mockReset();
-    mocks.listChannelPlugins.mockReturnValue([]);
-    mocks.listRuntimeVisibleChannelPlugins.mockReset();
-    mocks.resolveOutboundChannelPlugin.mockReset();
-    mocks.resolveOutboundChannelPlugin.mockImplementation(resolveFixtureOutboundChannelPlugin);
+    resetChannelPlugins();
   });
 
   it("defaults to the single configured channel seen only through the runtime-visible list", async () => {

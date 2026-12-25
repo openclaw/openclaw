@@ -4,14 +4,6 @@ const ASCII_HEADER_VALUE = /^[\t\x20-\x7e]*$/;
 const DISPOSITION_PARAM = /;\s*([^\s=;]+)\s*=\s*("(?:[^"\\]|\\.)*"|[^;]*)/g;
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
-/**
- * Makes upstream response headers safe to hand to `ServerResponse.writeHead`.
- *
- * Node exposes received header bytes as latin1 strings and forwards them as-is,
- * except Content-Disposition: once Content-Length is stored, Node revalidates it
- * as UTF-8 and throws ERR_INVALID_CHAR for non-ASCII filename bytes. Only that
- * header is rewritten; RFC 6266 `filename*` keeps the exact name.
- */
 export function toForwardableResponseHeaders(headers: IncomingHttpHeaders): OutgoingHttpHeaders {
   const disposition = headers["content-disposition"];
   if (disposition === undefined || ASCII_HEADER_VALUE.test(disposition)) {
@@ -35,7 +27,6 @@ function toAsciiContentDisposition(value: string): string {
     if (name === "filename") {
       filename = unquote(paramValue);
     } else if (name === "filename*" && ASCII_HEADER_VALUE.test(paramValue)) {
-      // An upstream RFC 8187 value is authoritative; keep it verbatim.
       extendedFilename = paramValue;
     } else if (ASCII_HEADER_VALUE.test(paramValue)) {
       params.push(`${rawName}=${paramValue}`);
@@ -53,7 +44,6 @@ function toAsciiContentDisposition(value: string): string {
   return [type, ...params].join("; ");
 }
 
-/** Recovers UTF-8 text from latin1-decoded wire bytes, keeping other values as received. */
 function decodeReceivedHeaderValue(value: string): string {
   for (let index = 0; index < value.length; index++) {
     if (value.charCodeAt(index) > 0xff) {
@@ -74,7 +64,6 @@ function unquote(value: string): string {
 }
 
 function encodeRfc8187(value: string): string {
-  // encodeURIComponent throws on lone surrogates.
   return encodeURIComponent(value.replace(/\p{Surrogate}/gu, "\uFFFD")).replace(
     /['()*]/g,
     (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,

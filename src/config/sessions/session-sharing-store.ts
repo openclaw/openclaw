@@ -8,7 +8,6 @@ import { withSessionStoreReaderInWorker } from "./session-entry-read-runtime.js"
 import type { SessionMembersSnapshot } from "./session-sharing-store.kernel.js";
 import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 
-/** Current management metadata and evidence share the projection worker's read snapshot. */
 export async function readSessionMembersInWorker(
   input: SessionCollaborationScope,
 ): Promise<SessionMembersSnapshot> {
@@ -48,4 +47,5 @@ export async function readSessionMembersInWorker(
 export {
   addSessionMemberInWorker as addSessionMember,
   removeSessionMemberInWorker as removeSessionMember,
+  setSessionMemberAccessInWorker as setSessionMemberAccess,
 } from "./session-sharing-store.async.js";

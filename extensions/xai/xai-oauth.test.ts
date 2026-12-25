@@ -306,7 +306,6 @@ describe("xAI OAuth", () => {
         async (input, init?: RequestInit & { dispatcher?: Dispatcher }) => {
           expect(requestUrl(input)).toBe(TOKEN_URL);
           assert(init?.dispatcher, "expected proxy dispatcher");
-          // The fixture refuses this destination before opening any upstream socket.
           await expect(
             undiciFetch(requestUrl(input), {
               ...init,
@@ -454,6 +453,38 @@ describe("xAI OAuth", () => {
       tokenEndpoint: TOKEN_URL,
     });
   });
+
+  it.each(["Work", undefined])(
+    "does not overwrite the saved label %s on refresh",
+    async (label) => {
+      mockResponses(
+        jsonResponse({
+          access_token: "access-2",
+          refresh_token: "refresh-2",
+          id_token: createJwt({ sub: "account-1", name: "Provider name" }),
+          expires_in: 120,
+        }),
+      );
+      const result = await refreshXaiOAuthCredential({
+        type: "oauth",
+        provider: "xai",
+        access: "access-1",
+        refresh: "refresh-1",
+        expires: 100,
+        accountId: "account-1",
+        tokenEndpoint: TOKEN_URL,
+        ...(label ? { displayName: label } : {}),
+      });
+
+      expect(result).toMatchObject({
+        access: "access-2",
+        refresh: "refresh-2",
+        accountId: "account-1",
+      });
+      expect(result.displayName).toBe(label);
+      expect(fetchImpl).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each([
     [LEGACY_TOKEN_URL, XAI_OAUTH_DISCOVERY_URL, "discovery unavailable"],
@@ -807,12 +838,9 @@ describe("xAI OAuth", () => {
     } else {
       await vi.advanceTimersByTimeAsync(stalled ? 30_000 : 8_000);
     }
-    // A cancel reaches core as the caller's cancellation, not as a wrapped sign-in failure.
     await expectRejected(
       login,
       stalled || cancel ? 3 : 10,
-      // A body that fails mid-read reaches the token parser (ledger E84), so only the
-      // cancelled poll wait shows the caller's cancellation directly.
       stalled
         ? expect.any(Error)
         : cancel
@@ -859,25 +887,18 @@ describe("xAI OAuth", () => {
 
   it("keeps device-code polling deadline monotonic so a wall-clock jump cannot end authorization early", async () => {
     const login = startLogin(() => jsonResponse({ error: "authorization_pending" }, 400));
-    await login.requested.promise; // first token poll complete
+    await login.requested.promise;
     await vi.advanceTimersByTimeAsync(0);
     await vi.advanceTimersByTimeAsync(0);
     expect(login.pollTimes).toHaveLength(1);
 
-    // Jump the wall clock forward by 60s. A Date.now()-seeded deadline would now
-    // read as already expired and terminate the loop; a monotonic deadline is
-    // unaffected and must keep polling at the normal interval.
     vi.setSystemTime(Date.now() + 60_000);
-    // Advance the normal poll interval; the extra 0ms advances flush the awaited
-    // continuation that resumes the poll loop.
     for (let i = 0; i < 12 && login.pollTimes.length < 2; i++) {
       await vi.advanceTimersByTimeAsync(250);
       await vi.advanceTimersByTimeAsync(0);
       await vi.advanceTimersByTimeAsync(0);
     }
 
-    // The next poll must still fire at the normal interval instead of being
-    // aborted by the (fake) wall-clock jump.
     expect(login.pollTimes.length).toBeGreaterThan(1);
     login.controller.abort();
     await expect(login.outcome).resolves.toMatchObject({ error: expect.any(Error) });

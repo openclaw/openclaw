@@ -37,7 +37,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-async function diagnose(options: Partial<Options> = {}) {
+async function diagnose(options: Partial<Options>) {
   await noteWebFetchProxyDiagnostic({ cfg: {}, env: {}, ...options });
   return noteFn.mock.calls[0]?.[0] ?? null;
 }
@@ -188,6 +188,43 @@ it.each(["proxy", "block"] as const)(
       "openclaw config set proxy.loopbackMode gateway-only",
     );
     expect(diagnostic).not.toContain("openclaw config set proxy.enabled false");
+  },
+);
+
+it.each([
+  [{ OPENCLAW_PROFILE: "default" }, "--profile default"],
+  [{ OPENCLAW_PROFILE: "work" }, "--profile work"],
+  [{ OPENCLAW_PROFILE: "dev" }, "--profile dev"],
+  [{ OPENCLAW_CONTAINER_HINT: "demo" }, "--container demo"],
+])(
+  "keeps the selected CLI context in managed proxy recovery commands for %j",
+  async (contextEnv, selector) => {
+    vi.mocked(fetchWithRuntimeDispatcher).mockRejectedValue(new Error("connect failed"));
+    const diagnostic = await diagnoseManaged({
+      cfg: { proxy: { proxyUrl: managedProxyUrl }, tools: webFetchDisabled },
+      env: { OPENCLAW_PROXY_URL: managedProxyUrl, ...contextEnv },
+    });
+    for (const command of [
+      "config get proxy",
+      "config set proxy.enabled false",
+      "gateway restart",
+    ]) {
+      expect(diagnostic).toContain(`openclaw ${selector} ${command}`);
+    }
+  },
+);
+
+it.each([
+  [{ OPENCLAW_PROFILE: "default" }, "--profile default"],
+  [{ OPENCLAW_PROFILE: "work" }, "--profile work"],
+  [{ OPENCLAW_CONTAINER_HINT: "demo" }, "--container demo"],
+])(
+  "keeps the selected CLI context in the trusted env proxy opt-in command for %j",
+  async (contextEnv, selector) => {
+    const diagnostic = await diagnose({ env: { ...proxyEnv, ...contextEnv } });
+    expect(diagnostic).toContain(
+      `openclaw ${selector} config set tools.web.fetch.useTrustedEnvProxy true`,
+    );
   },
 );
 

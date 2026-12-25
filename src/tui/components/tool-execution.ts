@@ -30,8 +30,6 @@ type ToolResult = {
 const PREVIEW_LINES = 12;
 const MAX_PREVIEW_CHARS = PREVIEW_LINES * 256;
 
-// Bound the actual wrapped Markdown, not just source newlines: a single long
-// tool-output line can otherwise produce thousands of rows and stall the TUI.
 class ToolOutputComponent extends HyperlinkMarkdown {
   private sourceText: string | undefined;
   private active = true;
@@ -91,7 +89,6 @@ class ToolOutputComponent extends HyperlinkMarkdown {
   }
 }
 
-// Prefer curated display summaries, then fall back to sanitized JSON args.
 function formatArgs(detail: string | undefined, args: unknown): string {
   if (detail) {
     return tuiFormatters.sanitizeRenderableText(detail);
@@ -141,7 +138,6 @@ function isCodeModeResult(toolName: string, result?: ToolResult): boolean {
   );
 }
 
-/** Displays a running or completed tool call with optional expandable output. */
 export class ToolExecutionComponent extends Container {
   private box = new Box(1, 1, theme.toolPendingBg);
   private header = new Text("", 0, 0);
@@ -232,7 +228,6 @@ export class ToolExecutionComponent extends Container {
     this.isPartial = Boolean(opts?.partial);
     this.isError = !this.isPartial && Boolean(opts?.isError);
     this.refreshResult();
-    // JSON results are literal data; prose normalization can change values and escapes.
     const text = extractText(result);
     this.output.setText(text, isCodeModeResult(this.toolName, result) || isJsonText(text));
     this.images.setImages(extractTuiImageSources(result));

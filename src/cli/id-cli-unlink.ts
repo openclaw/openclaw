@@ -1,6 +1,3 @@
-// `openclaw id unlink`: ends this claw's link to OpenClaw ID for good (OCF-281). The Gateway
-// accepts it only from a direct-loopback client. The warning names what is lost before the
-// owner confirms: the people and devices that lose access, the address and the name.
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { UnlinkResult } from "../gateway/openclaw-id/service-unlink.js";
 import type { UnlinkPreview } from "../gateway/openclaw-id/unlink-operations.js";
@@ -12,13 +9,11 @@ type UnlinkOpts = GatewayRpcOpts & { json?: boolean; yes?: boolean };
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-/** The name part of `<name>-<account tag>.<domain>`, the claw name that is retired. */
-export function clawNameOf(hostname: string): string {
+function clawNameOf(hostname: string): string {
   return (hostname.split(".")[0] ?? hostname).replace(/-[0-9a-hjkmnp-tv-z]{5}$/, "");
 }
 
-/** The warning shown before unlinking, with the live counts. */
-export function describeUnlinkWarning(preview: UnlinkPreview): string {
+function describeUnlinkWarning(preview: UnlinkPreview): string {
   const host = sanitizeTerminalText(preview.hostname);
   const parts = [
     preview.ownerDevices ? plural(preview.ownerDevices, "owner device", "owner devices") : "",
@@ -34,8 +29,7 @@ export function describeUnlinkWarning(preview: UnlinkPreview): string {
   ].join("\n");
 }
 
-/** What happened, and what the owner should do next. */
-export function describeUnlinkResult(result: UnlinkResult): string {
+function describeUnlinkResult(result: UnlinkResult): string {
   const host = sanitizeTerminalText(result.hostname);
   const lines = [`Unlinked ${host}.`];
   if (result.discovery === "confirmed") {
@@ -62,7 +56,6 @@ export function describeUnlinkResult(result: UnlinkResult): string {
   return lines.join("\n");
 }
 
-/** Status lines for unlinked claws OpenClaw ID has not confirmed (`openclaw id status`). */
 export function describePendingUnlinks(
   pending: ReadonlyArray<{ hostname: string; refused?: string }>,
 ): string[] {
@@ -83,8 +76,17 @@ export async function runUnlink(
   }
   const authority = (params: Record<string, unknown>) =>
     callGatewayFromCli("openclawId.authority", opts, params, { scopes: ["operator.admin"] });
-  // SAFETY: unlink_preview answers the authority's UnlinkPreview shape.
-  const preview = (await authority({ action: "unlink_preview" })) as UnlinkPreview;
+  // SAFETY: unlink_preview answers the authority's UnlinkPreview shape, or the v2 account unlink URL.
+  const preview = (await authority({ action: "unlink_preview" })) as
+    | UnlinkPreview
+    | { accountUnlinkUrl: string };
+  if ("accountUnlinkUrl" in preview) {
+    write(
+      { unlinked: false, accountUnlinkUrl: preview.accountUnlinkUrl },
+      `Sign in to OpenClaw ID and confirm Unlink: ${sanitizeTerminalText(preview.accountUnlinkUrl)}`,
+    );
+    return;
+  }
   if (!opts.json) {
     process.stdout.write(`${describeUnlinkWarning(preview)}\n`);
   }

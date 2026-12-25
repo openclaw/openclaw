@@ -11,12 +11,20 @@ export type SqliteTrajectoryRuntimeScope = {
 };
 
 export type SerializedTrajectoryEvent = Pick<TrajectoryEvent, "runId" | "ts"> & {
+  type?: string;
   line: string;
 };
 
 export type TrajectoryRuntimeWindowFacts = {
   nextSeq: number;
   retainedBytes: number;
+  expired?: { from: number; through: number; bytes: number };
+  /** Set when the archive guard left a UTF-8 log over its limit with nothing left to remove. */
+  archiveHold?: {
+    acknowledgedThrough: number;
+    limit: number;
+    runBytes: Map<string | null, number>;
+  };
 };
 
 export type SqliteTrajectoryRuntimeAppend = Pick<
@@ -24,9 +32,7 @@ export type SqliteTrajectoryRuntimeAppend = Pick<
   "sessionId" | "maxRuntimeBytes" | "maxGlobalRuntimeBytes"
 > & {
   events: readonly SerializedTrajectoryEvent[];
-  /** Facts supplied by the host inside the existing physical-store writer FIFO. */
   windowFacts?: TrajectoryRuntimeWindowFacts;
-  /** The queued prefix exceeded this session's rolling window before admission. */
   discardPrevious?: boolean;
 };
 
@@ -34,8 +40,6 @@ export type SqliteTrajectoryRuntimeReadScope = Omit<
   SqliteTrajectoryRuntimeScope,
   "assertCommitAllowed" | "maxGlobalRuntimeBytes" | "maxRuntimeBytes"
 > & {
-  /** Byte budget enforced via SQL before parsing rows; ignored for tail-bounded reads. */
   maxEventBytes?: number;
-  /** Row-count budget enforced via SQL before parsing rows; ignored for tail-bounded reads. */
   maxEventCount?: number;
 };

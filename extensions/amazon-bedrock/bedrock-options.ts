@@ -1,8 +1,5 @@
-/**
- * Stream option extensions and prompt-cache policy for Amazon Bedrock models.
- * Provider registration and runtime streaming share these contracts.
- */
 import type { CachePointBlock } from "@aws-sdk/client-bedrock-runtime";
+import { resolveClaudeModelIdentity } from "openclaw/plugin-sdk/claude-model-runtime";
 import type {
   CacheRetention,
   Model,
@@ -10,17 +7,59 @@ import type {
   StreamOptions,
   ThinkingBudgets,
 } from "openclaw/plugin-sdk/llm";
-import { resolveClaudeModelIdentity } from "openclaw/plugin-sdk/provider-model-shared";
+import type { ProviderModelProfileClassesContext } from "openclaw/plugin-sdk/plugin-entry";
+import { AMAZON_BEDROCK_CLAUDE_CACHE_RETENTION } from "./model-profiles/claude.generated.js";
+import { matchesAmazonErgoProfile } from "./thinking-policy.js";
 
 export type BedrockPromptCachePolicy = "nova" | "claude" | "claude-short";
 
-/** Nova requires explicit opt-in; other models retain the existing env/default policy. */
+function isCacheableClaudeVersion(id: string): boolean {
+  return (
+    /^claude-[a-z]+-\d+(?:[.-]\d)?(?:-\d{8})?(?:-v\d+(?::\d+)?)?$/i.test(id) &&
+    resolveBedrockClaudeCachePolicy(id) === "claude"
+  );
+}
+
+function isNamedBedrockCacheModel(id: string, canonicalModelId?: unknown): boolean {
+  const name = /^(?:(?:us|us-gov|eu|ap|apac|au|jp|global)\.)?anthropic\.(.+)$/i.exec(
+    id.trim(),
+  )?.[1];
+  return (
+    name !== undefined &&
+    isCacheableClaudeVersion(name) &&
+    (typeof canonicalModelId !== "string" ||
+      isCacheableClaudeVersion(resolveClaudeModelIdentity({ id: canonicalModelId })))
+  );
+}
+
+export function resolveModelProfileClasses(
+  ctx: ProviderModelProfileClassesContext,
+): readonly string[] | undefined {
+  if (
+    ctx.provider !== "amazon-bedrock" ||
+    ctx.runtime !== "embedded" ||
+    ctx.classes.includes("openclaw:gpt-5-prompt")
+  ) {
+    return undefined;
+  }
+  const classId = matchesAmazonErgoProfile(ctx.modelId, ctx.catalogCanonicalModelId)
+    ? "openclaw:amazon-bedrock-ergo"
+    : isNamedBedrockCacheModel(ctx.modelId, ctx.catalogCanonicalModelId)
+      ? "openclaw:amazon-bedrock-claude-cache"
+      : undefined;
+  if (!classId) {
+    return undefined;
+  }
+  return ctx.classes.includes(classId) ? ctx.classes : [...ctx.classes, classId];
+}
+
 export function resolveBedrockCacheRetention(
   policy: BedrockPromptCachePolicy | undefined,
-  cacheRetention?: CacheRetention,
+  options: Pick<StreamOptions, "cacheRetention" | "cacheRetentionDefault">,
+  nativeModel?: Pick<Model, "provider" | "api" | "id" | "params">,
 ): CacheRetention {
-  if (cacheRetention) {
-    return cacheRetention;
+  if (options.cacheRetention) {
+    return options.cacheRetention;
   }
   if (policy === "nova") {
     return "none";
@@ -28,14 +67,20 @@ export function resolveBedrockCacheRetention(
   if (typeof process !== "undefined" && process.env.OPENCLAW_CACHE_RETENTION === "long") {
     return "long";
   }
+  if (
+    policy === "claude" &&
+    nativeModel?.provider === "amazon-bedrock" &&
+    nativeModel.api === "bedrock-converse-stream" &&
+    isNamedBedrockCacheModel(nativeModel.id, nativeModel.params?.canonicalModelId)
+  ) {
+    return options.cacheRetentionDefault ?? AMAZON_BEDROCK_CLAUDE_CACHE_RETENTION;
+  }
   return "short";
 }
 
 export function resolveBedrockPromptCachePolicy(
   model: Pick<Model, "id" | "params"> & { name?: string },
 ): BedrockPromptCachePolicy | undefined {
-  // AWS Nova model cards allow system/messages checkpoints with a five-minute TTL.
-  // Only unwrap foundation models and system profiles; application profiles stay opaque.
   const modelId = model.id
     .trim()
     .toLowerCase()
@@ -90,7 +135,7 @@ function resolveBedrockClaudeCachePolicy(
   }
   if (
     candidates.some((candidate) =>
-      /^claude-(?:haiku-(?:4-5|5-5)|sonnet-(?:4-[56]|5(?:-5)?)|opus-(?:4-[5-8]|5(?:-5)?)|(?:fable|mythos)-5(?:-1)?)(?:$|-v\d|-\d{8}(?:-|$))/.test(
+      /^claude-(?:haiku-(?:4-5|5-5)|sonnet-(?:4-[56]|5(?:-[56])?)|opus-(?:4-[5-8]|5(?:-[56])?)|(?:fable|mythos)-5(?:-1)?)(?:$|-v\d|-\d{8}(?:-|$))/.test(
         candidate,
       ),
     )

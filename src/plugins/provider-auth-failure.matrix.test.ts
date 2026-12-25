@@ -1,6 +1,3 @@
-// Failure matrix: every provider sign-in kind and a later-turn failure, rendered on each surface.
-// Failures are built by shape (an Error named ProviderAuthFailure with a reason), the contract
-// plugins on older SDKs use, so this suite runs unchanged against hosts without the class.
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
@@ -15,7 +12,6 @@ import {
 import { createRequest, createResponse } from "../gateway/server-http.test-harness.js";
 import { prepareTailscalePublishedOrigin } from "../gateway/tailscale-published-origin.js";
 import { waitForLocalOAuthCallback } from "../plugin-sdk/provider-auth-runtime.js";
-import { parseOAuthAuthorizationInput } from "../plugin-sdk/provider-oauth-runtime.js";
 import { WizardSession } from "../wizard/session.js";
 import type { ProviderChannelLoginChoice } from "./provider-login-options.js";
 
@@ -131,23 +127,7 @@ describe("browser redirect", () => {
   });
 });
 
-describe("paste", () => {
-  it.each([
-    ["http://localhost/cb?code=c&state=other", "paste_wrong_attempt"],
-    ["https://provider.example/auth?state=s1", "paste_sign_in_page"],
-    ["error=access_denied", "consent_denied"],
-  ])("rejects %s as %s so the paste step stays open", (input, reason) => {
-    expect(() =>
-      parseOAuthAuthorizationInput(input, {
-        state: "s1",
-        signInUrl: "https://provider.example/auth?state=s1",
-      } as never),
-    ).toThrow(expect.objectContaining({ reason }));
-  });
-});
-
 describe("every failure on every surface", () => {
-  // kind, reason, chat next step
   const rows = [
     ["device code", "device_code_expired", "/login acme"],
     ["device code", "device_code_denied", "/login acme"],

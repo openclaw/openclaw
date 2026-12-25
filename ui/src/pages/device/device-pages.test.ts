@@ -1,14 +1,15 @@
 /* @vitest-environment jsdom */
 
+import { within } from "@solidjs/testing-library";
 import { createComponent } from "solid-js";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import type { ApplicationContext } from "../../app/context.ts";
 import type {
   NativeDeviceSettingsCapability,
   NativeDeviceSettingsSnapshot,
 } from "../../app/native-device-settings.ts";
 import { i18n } from "../../i18n/index.ts";
-import { createChromeExtensionSetupResult } from "../../test-helpers/chrome-extension-setup.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import {
   createIosNativeDeviceSettingsSnapshot,
@@ -45,7 +46,7 @@ function createCapability(snapshot: Snapshot | null = createNativeDeviceSettings
     openSystemSettings: vi.fn(),
     openPanel: vi.fn(),
     checkForUpdates: vi.fn(),
-    setupChromeExtension: vi.fn().mockResolvedValue(createChromeExtensionSetupResult()),
+    setupChromeExtension: vi.fn<Capability["setupChromeExtension"]>(),
     installChromeExtension: vi.fn(),
     refresh: vi.fn(),
     dispose: vi.fn(),
@@ -177,10 +178,7 @@ function expectCookieWrite(
 }
 
 beforeEach(() => i18n.setLocale("en"));
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ realTimers: true });
 
 it("displays desktop worker failures without unsupported controls", async () => {
   const snapshot = createTauriDeviceSettingsSnapshot("windows");
@@ -258,8 +256,8 @@ it("switches Gateway hosting only when available and follows the native owner's 
   await waitForSolid(() => expect(toggleInput(hosting).hasAttribute("aria-disabled")).toBe(false));
   expect(toggleInput(hosting).checked).toBe(true);
   await waitForSolid(() =>
-    expect(hosting.querySelector('[role="alert"]')?.textContent).toContain(
-      "Couldn’t change whether OpenClaw stays running. Try again.",
+    expect(hosting.querySelector('[role="alert"]')?.textContent?.trim()).toBe(
+      "Gateway did not become ready.",
     ),
   );
   toggle(page, title, false);
@@ -267,7 +265,6 @@ it("switches Gateway hosting only when available and follows the native owner's 
   expect(hosting.querySelector('[role="alert"]')).toBeNull();
   await waitForSolid(() => expect(toggleInput(hosting).hasAttribute("aria-disabled")).toBe(true));
   expect(row(page, title)).toBe(hosting);
-  // Native Cancel returns the accepted snapshot unchanged.
   settle(2, saved);
   await waitForSolid(() => expect(toggleInput(hosting).hasAttribute("aria-disabled")).toBe(false));
   expect(toggleInput(hosting).checked).toBe(true);
@@ -376,8 +373,18 @@ it("renders new native snapshots and removes controls whose native capabilities 
   expect(page.querySelector('[aria-label="Dock icon"]')).toBeNull();
   expect(page.textContent).not.toContain("Import browser logins…");
   expect(page.querySelector('[aria-label="Target profile"]')).toBeNull();
-  expect(page.textContent).toContain("Cookie sync requires remote mode");
+  expect(row(page, "Cookie sync").textContent).toContain(
+    "Cookie sync requires a remote Gateway connection and the OpenClaw CLI on this Mac.",
+  );
   expect(page.textContent).not.toContain("Open Debug window…");
+});
+
+it("names a cookie sync failure without replacing the native status detail", async () => {
+  const detail = "Cookie sync exited with status 12 (simulated).";
+  const { page } = await setup(cookieSnapshot({ enabled: true, state: "error", detail }));
+  const status = row(page, "Cookie sync status");
+  expect(status.querySelector(".settings-status--danger")?.textContent?.trim()).toBe("Sync failed");
+  expect(status.querySelector(".settings-row__desc")?.textContent?.trim()).toBe(detail);
 });
 
 it("delegates iOS toggles and device panels", async () => {
@@ -396,8 +403,10 @@ it("delegates iOS toggles and device panels", async () => {
     ["About", "about"],
     ["Apple Watch", "watch"],
   ] as const) {
-    clickRow(page, title);
-    expect(capability.openPanel).toHaveBeenCalledWith(panel);
+    within(page)
+      .getByRole("button", { name: `Open… ${title}` })
+      .click();
+    expect(capability.openPanel).toHaveBeenLastCalledWith(panel);
   }
 });
 
@@ -492,7 +501,7 @@ it("keeps a newer equal-valued profile pending when the first request settles", 
 it.each([
   ["screenRecording", "Screen Recording"],
   ["accessibility", "Accessibility"],
-  ["eventPosting", "Event Posting"],
+  ["eventPosting", "Mouse and keyboard control"],
 ] as const)(
   "requests %s access and retains explicit settings recovery without assuming a prior denial",
   async (id, title) => {
@@ -518,6 +527,39 @@ it.each([
     expect(permission.querySelector("button")).toBeNull();
   },
 );
+
+it("shows mouse and keyboard control only when it needs a separate step", async () => {
+  const snapshot = createNativeDeviceSettingsSnapshot();
+  snapshot.permissions.entries = [
+    { id: "accessibility", status: "notDetermined" },
+    { id: "eventPosting", status: "notDetermined" },
+  ];
+  const { capability, page, render } = await setup(snapshot, permissionsTag);
+  expect(page.textContent).not.toContain("Mouse and keyboard control");
+
+  snapshot.permissions.entries[0] = { id: "accessibility", status: "granted" };
+  render(snapshot);
+  expect(row(page, "Mouse and keyboard control").textContent).toContain("Not granted");
+  expect(page.textContent).toContain("quit and reopen OpenClaw");
+
+  snapshot.permissions.entries[1] = { id: "eventPosting", status: "limited" };
+  render(snapshot);
+  expect(row(page, "Mouse and keyboard control").textContent).toContain("Limited");
+  expect(page.textContent).toContain("click in approved apps");
+  expect(page.textContent).not.toContain("quit and reopen OpenClaw");
+  clickRow(page, "Mouse and keyboard control");
+  expect(capability.openSystemSettings).toHaveBeenCalledExactlyOnceWith("eventPosting");
+
+  snapshot.permissions.entries[1] = { id: "eventPosting", status: "granted" };
+  render(snapshot);
+  expect(row(page, "Accessibility").textContent).toContain("Granted");
+  expect(page.textContent).not.toContain("Mouse and keyboard control");
+
+  snapshot.permissions.entries[0] = { id: "accessibility", status: "notDetermined" };
+  render(snapshot);
+  expect(row(page, "Accessibility").textContent).toContain("Not granted");
+  expect(page.textContent).not.toContain("Mouse and keyboard control");
+});
 
 it.each([false, undefined])(
   "keeps iOS permission order and system-owned precision read-only (editable: %s)",

@@ -1,5 +1,5 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
-import { children, Errored, isPending, lazy, Loading, Show } from "solid-js";
+import { createSignal, Errored, lazy, Loading, Show } from "solid-js";
 import { t } from "../lib/reactive/i18n.ts";
 
 type DevicePairSetupModule = typeof import("../pages/devices/view-pairing.tsx");
@@ -8,31 +8,33 @@ const PairingDialog = lazy(() => import("../pages/devices/view-pairing.tsx"), {
   export: "DevicePairSetup",
 });
 
-// Keep the pairing runtime lazy so opening the shell never fetches this chunk.
 export function DevicePairSetup(props: { props: DevicePairSetupProps }): SolidJSX.Element {
   return (
     <Show when={props.props.open}>
       {(_open) => {
-        // Observe the lazy content while Errored retains its fallback during a retry.
-        const content = children(() => <PairingDialog {...props.props} />);
+        const [attempt, setAttempt] = createSignal(0);
         return (
-          <Errored
-            fallback={(_error, reset) => (
-              <PairingDialogFallback
-                failed={!isPending(() => content())}
-                retry={reset}
-                onClose={() => props.props.onClose()}
-              />
-            )}
+          <Loading
+            on={attempt()}
+            fallback={
+              <PairingDialogFallback failed={false} onClose={() => props.props.onClose()} />
+            }
           >
-            <Loading
-              fallback={
-                <PairingDialogFallback failed={false} onClose={() => props.props.onClose()} />
-              }
+            <Errored
+              fallback={(_error, reset) => (
+                <PairingDialogFallback
+                  failed={true}
+                  retry={() => {
+                    setAttempt((value) => value + 1);
+                    reset();
+                  }}
+                  onClose={() => props.props.onClose()}
+                />
+              )}
             >
-              {content()}
-            </Loading>
-          </Errored>
+              <PairingDialog {...props.props} />
+            </Errored>
+          </Loading>
         );
       }}
     </Show>

@@ -83,7 +83,7 @@ async function runDockerProducer(appendLog: (chunk: unknown) => void): Promise<D
 async function runProducer(options: ProducerOptions): Promise<QaEvidenceSummaryJson> {
   const target = {
     codeRefs: [SOURCE_PATH, SCRIPT_PATH, "extensions/browser/src/gateway/browser-request.ts"],
-    docsRefs: ["docs/tools/browser.md", "docs/help/testing.md"],
+    docsRefs: ["docs/tools/browser.md", "contributing/help/testing.md"],
     id: SCENARIO_ID,
     sourcePath: SOURCE_PATH,
     title: "Packaged browser plugin profiles",

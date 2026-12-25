@@ -16,6 +16,7 @@ import * as manifestRegistry from "../plugins/manifest-registry.js";
 import * as pluginCacheFiles from "../plugins/plugin-cache-files.js";
 import { resetPluginCache } from "../plugins/plugin-cache.js";
 import * as exec from "../process/exec.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 import { runDoctorLintCli } from "./doctor-lint.js";
@@ -25,7 +26,12 @@ import { repairStaleAgentModelRefs } from "./doctor/shared/stale-agent-model-ref
 import { maybeRepairStalePluginConfig } from "./doctor/shared/stale-plugin-config.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(async () => {
+    await closeOpenClawStateDatabaseAsync();
+    cleanup();
+  }),
+);
 let stdout: MockInstance<typeof process.stdout.write>;
 beforeEach(() => {
   clearHealthChecksForTest();
@@ -81,9 +87,9 @@ function writePlugin(
   writeFixtureJsonSync(path.join(directory, "openclaw.plugin.json"), manifest);
   fs.writeFileSync(path.join(directory, "index.js"), source);
 }
-function expectUninspectedConfig(config: OpenClawConfig) {
+async function expectUninspectedConfig(config: OpenClawConfig) {
   expect(maybeRepairStalePluginConfig(config).config).toEqual(config);
-  expect(maybeRepairInvalidPluginConfig(config).config).toEqual(config);
+  expect((await maybeRepairInvalidPluginConfig(config)).config).toEqual(config);
   expect(applyPluginAutoEnable({ config }).config).toEqual(config);
 }
 function expectIncludes(values: unknown[], fields: object) {
@@ -171,7 +177,6 @@ it.skipIf(process.platform === "win32").each(blockedPaths)(
     if (block === "world-writable") {
       fs.chmodSync(pluginPath, 0o777);
     } else {
-      // Keep unrelated secure-temp authority real while observing a foreign-owned plugin.
       const pluginRealPath = fs.realpathSync(pluginPath);
       const stat = pluginCacheFiles.pluginCacheStatSync;
       vi.spyOn(pluginCacheFiles, "pluginCacheStatSync").mockImplementation((...args) => {
@@ -278,7 +283,7 @@ it.each(pathFailures)("preserves custom settings through a %s load path", async 
           source: missingPath,
           ...failure,
         });
-        expectUninspectedConfig(config);
+        await expectUninspectedConfig(config);
         expect(repairStaleAgentModelRefs(config).config).toEqual(config);
         const reportText = await lintFinalConfig();
         const report = parseUpdateDoctorLintReport(reportText);

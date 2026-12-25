@@ -1,151 +1,3 @@
-/**
- * Canonical checkpoint contention through the real projection/store owner.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/local-workspace-checkpoint-measure.ts
- *   --output .local/checkpoint-candidate --mode owner --requests 2048 --burst 64
- * Add --revision <base-sha> to load the original owner/callers without changing
- * the checkout. Run fresh processes in AB/BA order; each owns synthetic state.
- * --mode turn-loop runs ten real sandbox finalizations per turn, with eight unchanged
- * commands and two synthetic guest edits. Only engine I/O is faked at execContainer.
- * Use --requests 5 --burst 1 --files 62000 --file-bytes 19050 --transcript-mib 35840;
- * --reuse-fixture reopens it for A/A and interleaved A/B runs. Each changed command
- * must publish its bytes before finalization returns. This is owner proof, not
- * native Podman/btrfs or model/Gateway latency. Engine pause delays are not simulated.
- * --native-turns --sandbox-backend podman replaces that seam with native Podman,
- * writes through podman exec, and verifies canonical plus subsequent guest reads.
- * --tools-per-turn 200 repeats the ten-command mix for a tool-heavy turn;
- * native runs warm up with ten commands before measuring the requested turn size.
- * --all-mutating writes on every command. Requires an existing local
- * --guest-image and task-private Podman store supplied by its normal environment.
- * Run on a btrfs fixture for native filesystem proof; pause durations conservatively
- * include pause/unpause CLI latency. Reports command latency plus finalization,
- * per-command main-process CPU and main-isolate allocation, and raw pause samples.
- * --mode reconcile instead calls the ordinary projection synchronization owner once
- * per request. --reconcile-target canonical|projection selects guest export or host
- * import; --reconcile-changed-files N changes N existing files at their original size.
- * --reconcile-traffic records serialized localWorkspace requests by operation and phase.
- * --reconcile-caller-stop leaves a staged projection receipt, stops the checkpoint
- * caller after patch preparation, then proves the next preparation writes no journal.
- * --reconcile-base-refresh applies one staged base refresh to both targets, then
- * measures the following preparation and all persisted rollback journals.
- * --reconcile-pending-preparation measures preparation settling an interrupted
- * projection receipt, including any redundant capture after application.
- * --reconcile-random-bytes 7420 writes deterministic incompressible changed files;
- * allocation mode reports main and matched worker allocation for each reconcile burst.
- * --reconcile-profile (Node 26+) adds all-worker allocation/CPU profiles and a
- * one-second allocation timeline. Run this diagnostic separately from timing samples.
- * It also reports uncompressed patch field bytes and journal counts (no paths/content).
- * --build-input-files 24997 --files 3 --file-bytes 32 creates 25k files with a
- * retained build-input inventory; two edited root files still produce a delta journal.
- * Phase durations are exclusive; existing checkpointPhases remain nested.
- * Freeze complete source arms for this mode so real worker entrypoints match the owner.
- * --mode file-read uses the same Gateway with a real Docker guest continuously
- * writing its private projection. Use --requests 30 --burst 1 --read-interval-ms 2000
- * --files 62000 --file-bytes 19050 for a minute of Control UI file reads. Reports
- * actual pause counts, guest heartbeat stalls, read latency, CPU and allocation.
- * --guest-image must already exist. The host filesystem is reported; a macOS
- * run is not btrfs/Podman evidence. No model or production state is involved.
- * Reuse the same owned fixture with --reuse-fixture --report <arm>.json; each
- * fresh process starts its own Gateway and guest and resets the freshness sentinel.
- * --mode gateway adds 10k session rows, 40 fixture plugins and 64 WebSocket
- * clients, then exercises sessions.files.list on the same managed workspace.
- * This is a focused source-Gateway reproduction, not the ten-minute dist stress
- * campaign. There are no model turns or operator/Team services in this workload.
- * Count lease acquisitions and manifest scans first; timing and main-thread
- * allocation include real storage dispatch. Every burst must have identical
- * results; a later guest write must be present after the next request.
- * The synthetic checkout uses a relative Git pointer and fixed file mtimes so
- * independently rooted fixtures return identical Files metadata.
- * --mode maintenance measures idle artifact sweeps through the real allocation
- * lease owner; --mode publication measures settled-workspace custody. Use
- * --lease-sources for a separate caller-stack census (never for timing).
- * --mode heartbeat retains one independent worker lease across the warm run;
- * each operation verifies and renews it. Acquisition and release are outside
- * its warm counts, as they are outside recurring heartbeat ticks.
- * Maintenance also holds this sibling lease so recurring sweeps share a warm
- * heartbeat carrier, as they do with other active owners on a busy Gateway.
- * --instrument retention samples main memory after GC and unforced heap statistics
- * from observed direct workers, outside timing measurements. Use identical-code controls
- * to separate retained memory from different natural-GC/worker-idle schedules.
- * --retention-ms 120000 gives both revisions the same minimum elapsed time
- * after warmup before collection, including their normal idle-worker retirement.
- * These modes report 16 operations per simulated minute, not production rates.
- * --mode preparation calls prepareLocalSandboxWorkspace for concurrent turns on
- * one session-owned workspace, with 10k unrelated session rows. --files 62000
- * --file-bytes 19050 creates a ~1.1 GiB synthetic checkout. It measures the real
- * preparation owner, not Docker or a model. --transcript-mib seeds genuine
- * synthetic transcript payloads using the shared Team fixture; report DB bytes
- * separately because compression changes physical size. Filesystem is host-owned.
- * --source-authority captures a new operator authority for each preparation, revokes
- * one during reconciliation, and proves later admissions reuse the same workspace.
- * This calls the real authority and preparation owners, not WS or model transport.
- * Compare --requests 8 --burst 8 in fresh-process A/A and interleaved A/B runs;
- * allocation is a separate instrumented pass. Later writes must still reconcile.
- * After the first preparation fixture, --reuse-fixture --report <name>.json
- * reopens that synthetic workspace in a fresh process. It resets the freshness
- * sentinel through canonical reconciliation before warmup; never run concurrently.
- * --serial-turns --mode preparation --burst 1 --requests 3 measures first creation,
- * three unchanged turns, one guest edit, an unchanged turn, 200 mixed guest edits,
- * and a final unchanged turn. Simple generated serial fixtures reset their mutations
- * after validation; --reuse-fixture reopens them with a separate first-reuse sample.
- * Serial allocation profiles surround each owner call, excluding correctness reads.
- * --fixture-source <directory> imports a retained
- * synthetic deep workspace into a new owned Git repository. Original files stay untouched.
- * --freeze-source <new-directory> freezes all tracked source plus working changes;
- * add --revision <sha> for an exact committed source. Both arms use this benchmark.
- * --source-root <frozen-directory> executes there, including real worker entrypoints.
- * Installed dependencies are shared and must stay unchanged throughout comparison.
- * --owner-switch adds a second-worktree A/B/A ownership check after serial turns.
- * Serial reports include per-turn wall/CPU/allocation, phases, and compressed manifest
- * snapshot bytes. Physical SQLite read accounting is Linux-only; unavailable is null.
- * --agent-storage-dir puts only the fixture's agent database on another volume;
- * canonical and projected workspaces remain under --output. Report that topology.
- * --agent-db-fixture clones a closed, checkpointed synthetic session database before
- * preparation. Reuse one seed across fresh A/B workspaces; never pass production data.
- * --acceleration --sandbox-backend podman --sandbox-image <local-image> exercises
- * real dependency-template preparation on a supported filesystem. The image must
- * already exist; its offline pnpm install may fail and exercise source-only fallback.
- * --sibling-worktrees 2000 adds real, empty sibling checkouts and Git registrations.
- * --fresh-only skips guest edits; combine with --owner-switch for a second fresh
- * projection using the first preparation's template. Both creations are timed.
- * A public repository fixture should be exported with git archive at a pinned
- * revision before passing --fixture-source; never import a live operator workspace.
- * First creation has cold owner/template state, not an evicted OS page cache.
- * --fake-builder-removal-ms 36000 substitutes a process-backed Podman fixture:
- * creation, termination and removal have persistent engine state. The builder
- * ignores SIGTERM: stop waits its default ten-second grace (or --time), while
- * kill terminates immediately. Calls record argv and start/completion timestamps.
- * Use with --acceleration --sandbox-backend podman --serial-turns --fresh-only.
- * Installation takes the real source-only fallback. Registry/housekeeping and
- * filesystem preparation remain real; this does not qualify Podman or btrfs.
- * Run separate fresh processes in A/A then ABAB order, at least five per arm.
- * Retirement is nested inside template.build; never add those durations together.
- * --owner-switch checks that another session at the same commit reuses the template.
- * --restart-stage prepare|resume splits owner-switch proof across two actual processes.
- * Run prepare to build the original template and close its owners; resume reuses that
- * fixture and times other-first with empty process caches. Both use identical arguments.
- *
- * --head-advance cold|prewarm advances HEAD with identical source before that second
- * session. The prewarm arm runs the existing background preparation owner first;
- * its cost is reported separately. Compare two cold controls then five interleaved
- * pairs: request-path template builds must change from one to zero, checkout HEAD
- * must match, and prewarm plus request total cost must remain within measured spread.
- * --head-change source|lockfile makes that advance change a tracked source file or
- * the frozen lockfile. --expected-head-builds 0|1 checks incremental reuse versus
- * full rebuild. Compare fresh baseline and candidate dependency fingerprints outside
- * timing. --partial-clone uses a local blob:none origin for the fixture checkout.
- * --source-dependent-install adds a postinstall that copies the changed source
- * into node_modules: its marker must differ when an unsafe refresh skips hooks.
- * --crash-builder interrupts the fixture's outstanding rm after the first prepare,
- * then exits without finalizers. Reopen that same --output with --recover-builder
- * --fake-builder-removal-ms 36000 to prove startup cleanup from persisted state.
- * --creation-contender starts an unrelated real managed checkout when the first
- * cold template build begins. Its latency/phases and the combined owner cost
- * expose global allocation head-of-line blocking. Use --serial-turns --fresh-only
- * --acceleration with a native dependency fixture; run two identical controls
- * and five counterbalanced baseline/candidate pairs. Child CPU is excluded.
- * Add --owner-switch --head-advance cold to start the contender on other-first,
- * after warming both creation owners, while a new commit still needs a cold template.
- */
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -165,7 +17,6 @@ import { parseArgs } from "node:util";
 import { deserialize, getHeapStatistics } from "node:v8";
 import type { Worker } from "node:worker_threads";
 import { inflateRawSync, zstdDecompressSync } from "node:zlib";
-import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { transformSync } from "esbuild";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.ts";
@@ -184,6 +35,7 @@ const { values } = parseArgs({
     "freeze-source": { type: "string" },
     "source-root": { type: "string" },
     "fixture-source": { type: "string" },
+    "filesystem-worker": { type: "string" },
     "serial-turns": { type: "boolean", default: false },
     "fingerprint-import": { type: "boolean", default: false },
     "source-authority": { type: "boolean", default: false },
@@ -246,7 +98,6 @@ const harnessSha256 = createHash("sha256")
   .digest("hex");
 const sourceRoot = fileURLToPath(new URL("../../", import.meta.url));
 const scriptRelative = "scripts/perf/local-workspace-checkpoint-measure.ts";
-// Only frozen proof sources receive these counters; no memo, extra message, or await is added.
 function installFingerprintObservers(destination: string) {
   const rewrite = (relative: string, edits: Array<[string, string]>) => {
     const filename = path.join(destination, relative);
@@ -276,18 +127,25 @@ function installFingerprintObservers(destination: string) {
     ],
   ]);
   const scanner = "src/gateway/worker-environments/workspace-actual-manifest.ts";
-  const reuse = fs
-    .readFileSync(path.join(destination, scanner), "utf8")
-    .includes("params.reuseFile?.(relative, stats)")
+  const scannerSource = fs.readFileSync(path.join(destination, scanner), "utf8");
+  const reuse = scannerSource.includes("params.reuseFile?.(relative, stats)")
     ? "      const reusable = params.reuseFile?.(relative, stats);"
     : "      const reusable = params.reuseFile?.(relative, identity, stats);";
-  rewrite(scanner, [
-    [
-      "      if (metrics) {\n        metrics.contentHashCount += 1;\n      }",
-      `      const measured = Reflect.get(globalThis, "__workspaceFingerprintMetrics");
+  const contentHashHook: [string, string] = scannerSource.includes("function recordContentHash(")
+    ? [
+        "  if (metrics) {\n    metrics.contentHashCount += 1;\n  }",
+        `  const measured = Reflect.get(globalThis, "__workspaceFingerprintMetrics");
+  if (measured) { measured.contentHashCount++; measured.contentReadBytes += size; }
+  if (metrics) { metrics.contentHashCount += 1; }`,
+      ]
+    : [
+        "      if (metrics) {\n        metrics.contentHashCount += 1;\n      }",
+        `      const measured = Reflect.get(globalThis, "__workspaceFingerprintMetrics");
       if (measured) { measured.contentHashCount++; measured.contentReadBytes += size; }
       if (metrics) { metrics.contentHashCount += 1; }`,
-    ],
+      ];
+  rewrite(scanner, [
+    contentHashHook,
     [
       reuse,
       `${reuse}
@@ -351,7 +209,6 @@ if (values["freeze-source"]) {
   }).trim();
   const archive = execFileSync("git", ["archive", oid], { cwd: sourceRoot, maxBuffer: 1024 ** 3 });
   execFileSync("tar", ["-xf", "-", "-C", destination], { input: archive });
-  // A candidate may be frozen before commit; only tracked working changes overlay HEAD.
   if (!values.revision) {
     const changed = execFileSync("git", ["diff", "--name-only", "-z", "HEAD"], { cwd: sourceRoot })
       .toString()
@@ -372,7 +229,6 @@ if (values["freeze-source"]) {
     new URL("./local-workspace-mutation-measure.ts", import.meta.url),
     path.join(destination, "scripts/perf/local-workspace-mutation-measure.ts"),
   );
-  // Both arms execute this same measurement program, including its worker instrumentation.
   fs.copyFileSync(fileURLToPath(import.meta.url), path.join(destination, scriptRelative));
   fs.copyFileSync(
     new URL("./sandbox-builder-engine-fixture.ts", import.meta.url),
@@ -607,8 +463,16 @@ const reusableSerial =
   !values["agent-db-fixture"] &&
   siblingWorktrees === 0;
 assert(
-  !fingerprintImport || reusableSerial || reconcile,
-  "Fingerprint counters require the simple serial fixture or reconcile mode",
+  !fingerprintImport ||
+    reusableSerial ||
+    reconcile ||
+    (serialTurns &&
+      values.acceleration &&
+      !values["owner-switch"] &&
+      !values["restart-stage"] &&
+      !values["fresh-only"] &&
+      !values["reuse-fixture"]),
+  "Fingerprint counters require serial reuse, fresh template reuse, or reconcile mode",
 );
 if (fingerprintImport) {
   const frozen = path.join(sourceRoot, "checkpoint-source.json");
@@ -841,7 +705,6 @@ const startSerialWorkerProfiles = async (allWorkers = false) => {
 };
 const collectRetainedMemory = async () => {
   assert(globalThis.gc, "Retention samples require --expose-gc");
-  // Worker inspection promises do not retain the event loop after these pools unref their workers.
   const keepAlive = setInterval(() => {}, 1_000);
   try {
     const workerHeaps = [];
@@ -1188,6 +1051,15 @@ registerHooks({
   load(url, context, nextLoad) {
     const relative = url.startsWith("file:") ? path.relative(root, fileURLToPath(url)) : "";
     let code = source.get(relative);
+    if (values["filesystem-worker"] && relative === "src/agents/worktrees/filesystem-native.ts") {
+      assert(code);
+      const anchor = "return resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.fsSafeCopy);";
+      assert(code.includes(anchor));
+      code = code.replace(
+        anchor,
+        `return new URL(${JSON.stringify(values["filesystem-worker"])});`,
+      );
+    }
     if (
       values["mutation-segments"] &&
       relative === "src/gateway/worker-environments/local-workspace-store.ts"
@@ -1361,7 +1233,6 @@ process.env = createGatewayBenchEnv(path.join(output, "home"), configPath, {
   startupTrace: false,
   caseEnv: {
     ...(dockerHost ? { DOCKER_HOST: dockerHost } : {}),
-    // Native controls must inspect the same rootless engine as the fixture guest.
     ...(nativeTurns ? { HOME: homedir() } : {}),
     OPENCLAW_STATE_DIR: path.join(output, "state"),
     OPENCLAW_SKIP_CHANNELS: "1",
@@ -1461,7 +1332,6 @@ if (reuseFixture && !resumeOwnerSwitch) {
       fs.writeFileSync(path.join(inputs, `input-${index}.json`), `{"synthetic":${index}}\n`);
     }
   }
-  // An exported repository may contain deliberately tracked ignored fixtures.
   git("add", ...(values["fixture-source"] ? ["--force"] : []), ".");
   if (values["source-dependent-install"]) {
     const input = git("ls-files", "src/").trim().split("\n")[0];
@@ -1479,8 +1349,6 @@ if (reuseFixture && !resumeOwnerSwitch) {
   }
   git("commit", "--quiet", "-m", "Synthetic workspace");
   if (values["fixture-source"]) {
-    // Compare checkout bytes after Git's committed attributes have normalized the import.
-    // Remove stat-clean imports too: checkout-index otherwise keeps their pre-filter bytes.
     for (const name of fs.readdirSync(repo).filter((entry) => entry !== ".git")) {
       fs.rmSync(path.join(repo, name), { recursive: true, force: true });
     }
@@ -1575,7 +1443,6 @@ const settleCheckpointCleanup = async () => {
   await withLocalWorkspaceStore({ ...owner, worktreeId: owner.worktree.id }, async () => {});
   await Promise.all(nativeRemovals);
   if (fs.statfsSync(output).type === 0x9123683e) {
-    // Native subvolume deletion defers extent retirement to kernel threads.
     const settlementSocket = values["settlement-socket"];
     if (settlementSocket) {
       await new Promise<void>((resolve, reject) => {
@@ -1640,7 +1507,6 @@ const checkpoint = () =>
 const { collectRetiredWorktreeArtifacts } =
   await import("../../src/agents/worktrees/gc-artifacts.js");
 const { WorktreeGcProgress } = await import("../../src/agents/worktrees/gc-progress.js");
-// A populated default root with only registered checkouts is the recurring idle case.
 const maintained: LocalWorkspaceOwner["worktree"][] = [];
 if (values.mode === "maintenance") {
   const { insertRegistryWorktree } = await import("../../src/agents/worktrees/registry.js");
@@ -1708,14 +1574,12 @@ measurement: try {
         await import("../../src/state/openclaw-state-db-cache.js");
       const releaseState = retainOpenClawStateDatabaseForIdle(sharedState);
       const progress = setInterval(() => {
-        // Offline fixture writes use the existing owner to bound WAL growth, outside timing.
         database.walMaintenance.checkpoint();
         console.error(
           `Seeding synthetic transcript database: ${fs.statSync(database.path).size} bytes`,
         );
       }, 30_000);
       try {
-        // The offline writer owns checkpoints; join periodic inspection before bulk loading.
         await database.walMaintenance.stop();
         await sharedState.walMaintenance.stop();
         await seedTeamShapeSessions({
@@ -2240,7 +2104,8 @@ measurement: try {
       records: maintained,
       expiresBefore: 0,
       progress,
-      orphanFailures: new Map(),
+      orphanCleanup: { failures: new Map() },
+      reserveForSnapshots: false,
       guard: {},
     });
     assert.equal(
@@ -2303,7 +2168,6 @@ measurement: try {
       sessionKey,
       workspaceDir: canonical,
       sandbox,
-      assertCurrent: authority?.assertCurrent,
       signal: authority?.signal,
     });
     assert(prepared, "Preparation must resolve the selected session-owned workspace");
@@ -2323,54 +2187,6 @@ measurement: try {
       captured?.release();
     }
   };
-  let sourceAuthorityProof: unknown;
-  if (values["source-authority"]) {
-    const original = await captureSource();
-    let revoked = false;
-    const errors: string[] = [];
-    const recordRevocation = (error: unknown) => {
-      const causes = collectNestedErrorCandidates(error);
-      errors.push(...causes.map(String));
-      return (
-        original.authority.signal?.aborted === true &&
-        causes.includes(original.authority.signal.reason)
-      );
-    };
-    try {
-      await assert.rejects(
-        withDiagnosticsTimelineObserver(
-          (name) => {
-            if (!revoked && name === "attempt.setup.sandbox.workspace_selection.reuse.reconcile") {
-              revoked = true;
-              deviceRuntime!.invalidateGatewayDeviceRevocation(
-                authorityContext,
-                "synthetic-source",
-                "operator",
-              );
-            }
-            return undefined;
-          },
-          () => prepareWithAuthority(original.authority),
-        ),
-        recordRevocation,
-      );
-      assert(revoked, "Revocation must occur inside real workspace reconciliation");
-      for (let attempt = 0; attempt < 3; attempt++) {
-        assert.throws(original.authority.assertCurrent, recordRevocation);
-        await prepareWorkspace();
-      }
-      sourceAuthorityProof = {
-        revokedDuring: "attempt.setup.sandbox.workspace_selection.reuse.reconcile",
-        staleAssertionsRejected: 3,
-        freshPreparationsCompleted: 3,
-        errors,
-        abortReason: String(original.authority.signal?.reason),
-        boundary: "real operator/source and sandbox preparation owners; no WS or model",
-      };
-    } finally {
-      original.release();
-    }
-  }
   const runOne = (i: number) =>
     turnLoop
       ? runTurn!()
@@ -2458,8 +2274,6 @@ measurement: try {
       fingerprintMetrics.length = 0;
       const workerStartsBefore = workerStarts,
         workerExitsBefore = workerExits;
-      // Native cumulative counters stay outside the owner timing window. The
-      // fingerprint workload can compare allocation pairs without profiling.
       const workerAllocationBefore =
         values.instrument === "allocation" || fingerprintImport
           ? await sampleWorkerAllocation()
@@ -2494,7 +2308,6 @@ measurement: try {
       const started = performance.now();
       const buildStarted = Promise.withResolvers<void>();
       let contenderStarted = false;
-      // Construct this continuation outside preparation's closure-bound authority.
       const contender =
         phase === (values["owner-switch"] ? "other-first" : "first") && createContender
           ? buildStarted.promise.then(createContender)
@@ -2731,7 +2544,6 @@ measurement: try {
       await measureTurn("guest-export");
       restoreCanonical(true);
       await measureTurn("host-import");
-      // No whole-tree validation or extra reconciliation may warm this next probe.
       await measureTurn("post-import-reuse");
       await measureTurn("post-import-steady");
     } else if (!values["fresh-only"]) {
@@ -2750,7 +2562,6 @@ measurement: try {
       await measureTurn("changed-200");
       await measureTurn("post-edit-200");
     }
-    // Validate every retained/changed byte after all timing; no full-content validation warms later turns.
     const fingerprint = createHash("sha256");
     for (const entry of [...new Set([...inventory, ...mutations.keys()])].toSorted()) {
       if (mutations.get(entry) === null) {
@@ -2951,7 +2762,6 @@ measurement: try {
               : fs.readFileSync(target);
             dependencyFiles++;
             dependencyBytes += content.length;
-            // pnpm's install/validation times are metadata, not dependency-tree content.
             if (entry === ".modules.yaml" || entry === ".pnpm-workspace-state-v1.json") {
               content = Buffer.from(
                 content
@@ -2983,7 +2793,6 @@ measurement: try {
     }
     const sourceFile = path.join(root, "checkpoint-source.json");
     if (reusableSerial) {
-      // Restore only this scenario's own edits through the real acceptance owner, after timing.
       if (!fingerprintImport) {
         restoreCanonical();
         await prepareWorkspace();
@@ -3013,6 +2822,7 @@ measurement: try {
         files: inventory.length,
         bytes: initialBytes,
         source: values["fixture-source"] ?? null,
+        filesystemWorker: values["filesystem-worker"] ?? null,
         agentDatabase: values["agent-db-fixture"] ?? null,
         siblingWorktrees,
         acceleration: values.acceleration,
@@ -3074,7 +2884,6 @@ measurement: try {
   if (fileReads) {
     await delay(5_000);
     await runOne(0);
-    // Drain the warmup pause interval before opening the measured heartbeat window.
     await nextGuestHeartbeat();
   }
   if (nativeTurns) {
@@ -3083,7 +2892,6 @@ measurement: try {
   if (gatewayMode) {
     const rpcDiagnostics = channel("openclaw.gateway.rpc");
     const observeHandler = (message: unknown) => {
-      // This native channel publishes the Gateway diagnostic owner's event contract.
       const event = message as Extract<DiagnosticEventInput, { type: "gateway.rpc" }>;
       if (
         event.phase === "handler" &&
@@ -3296,13 +3104,10 @@ measurement: try {
   }
   const cleanupSettlementStarted = performance.now();
   if (nativeTurns) {
-    // Settle the instrumented native removals and deferred kernel cleanup after acceptance.
-    // Include their CPU without adding the tail to individual command latency.
     await settleCheckpointCleanup();
   }
   const cleanupSettlementMs = performance.now() - cleanupSettlementStarted;
   if (fileReads || nativeTurns) {
-    // Include the last operation's resumed heartbeat, not just intervals arriving mid-request.
     await nextGuestHeartbeat();
   }
   const allocatedBytes = getHeapStatistics().total_allocated_bytes - allocatedBefore;
@@ -3389,7 +3194,6 @@ measurement: try {
     reconcileTraffic: values["reconcile-traffic"] ? [...reconcileTraffic] : undefined,
     mutationSamples: mutationObserver ? [...mutationObserver.samples] : undefined,
     reconcilePhases: values["reconcile-traffic"] ? [...reconcilePhases] : undefined,
-    sourceAuthorityProof,
     operatorAdmissions: values["source-authority"] ? admissions : undefined,
     harnessSha256,
     turn: turnLoop
@@ -3571,8 +3375,6 @@ measurement: try {
         (refreshed as { file?: { content?: string } }).file?.content,
         "fresh later guest write\n",
       );
-      // Freshness proof must not change the next arm's input. Reconcile the restored
-      // sentinel outside measurement, including when the read itself did not publish it.
       fs.writeFileSync(path.join(workspace, "file-0.txt"), initial);
       await projection.checkpointLocalWorkspace(owner);
       assert.equal(fs.readFileSync(path.join(canonical, "file-0.txt"), "utf8"), initial);
@@ -3630,7 +3432,6 @@ measurement: try {
     ).removeRegistryEntry("synthetic-turn");
   }
   if (guestName) {
-    // Only the named task fixture is stopped, including if an interrupted read left it paused.
     const engine = nativeTurns ? "podman" : "docker";
     spawnSync(engine, ["unpause", guestName], { stdio: "ignore" });
     execFileSync(engine, ["rm", "--force", guestName], { stdio: ["ignore", "ignore", "inherit"] });

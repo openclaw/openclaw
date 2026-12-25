@@ -1,10 +1,56 @@
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
+import {
+  beginGatewayRestartSignalAdmission,
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../../../process/gateway-work-admission.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import * as persistence from "./subagent-registry-persistence.js";
 import { withQueuedRegistrationFixture } from "./subagent-registry-queued-registration.test-support.js";
+
+it.each(["during wait", "before retry", "rolled back"] as const)(
+  "retries an interrupted wait only when the original gateway can still run it (%s)",
+  async (restart) => {
+    await withQueuedRegistrationFixture(async (f) => {
+      await f.register();
+      const entry = f.current();
+      f.options.scheduleSweep.mockClear();
+      const writes = f.writes;
+      const gateway = vi.spyOn(f.options, "callGateway").mockImplementationOnce(async () => {
+        if (restart === "during wait") {
+          markGatewayRestartDraining();
+        }
+        throw new Error("gateway closed (1006): transport close");
+      });
+      const retry = vi.spyOn(f.manager, "waitForSubagentCompletion");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await f.manager.waitForSubagentCompletion(entry.runId, entry);
+        expect(gateway).toHaveBeenCalledTimes(1);
+        expect(f.options.scheduleSweep).toHaveBeenCalledTimes(restart === "during wait" ? 0 : 1);
+        retry.mockClear().mockResolvedValue(undefined);
+        if (restart === "before retry") {
+          markGatewayRestartDraining();
+          resetGatewayWorkAdmission();
+        } else if (restart === "rolled back") {
+          expect(beginGatewayRestartSignalAdmission()?.rollback()).toBe(true);
+        }
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(retry).toHaveBeenCalledTimes(restart === "rolled back" ? 1 : 0);
+        expect(f.current().execution.endedAt).toBeUndefined();
+        expect(f.writes).toBe(writes);
+      } finally {
+        vi.useRealTimers();
+        retry.mockRestore();
+        gateway.mockRestore();
+        resetGatewayWorkAdmission();
+      }
+    });
+  },
+);
 
 it.each(["live", "closing"] as const)(
   "settles failed completion recovery with a %s state database",
@@ -35,7 +81,6 @@ it.each(["live", "closing"] as const)(
       const timing = vi
         .spyOn(f.options, "resolveSubagentSessionStartedAt")
         .mockImplementation(async () => {
-          // cleanupHandled is runtime-only; queue recovery behind an actual durable change.
           predecessor = f.change((draft) => {
             draft.label = "queued before recovery";
           });

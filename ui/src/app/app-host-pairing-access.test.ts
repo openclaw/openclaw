@@ -29,7 +29,6 @@ import {
 import { allMutationObserverOptions } from "../test-helpers/dom-probe.ts";
 import { settleLitElements } from "../test-helpers/lit-settle.ts";
 import "../components/app-sidebar.tsx";
-// A preceding shard file can register the palette before the pairing shell mounts.
 import "../components/command-palette.tsx";
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
@@ -45,7 +44,6 @@ import { ShellLayoutBoundary } from "./shell-layout-traits-solid.tsx";
 type PairingAuth = { role: string; scopes?: string[] };
 const operator = (...scopes: string[]): PairingAuth => ({ role: "operator", scopes });
 const admin = operator("operator.admin");
-const pairingOnly = operator("operator.pairing");
 
 function outboxes(sessionKey: string, total: number, draft: boolean) {
   return {
@@ -55,6 +53,7 @@ function outboxes(sessionKey: string, total: number, draft: boolean) {
       : [],
     attentionCountForSession: () => total,
     hasSessionDraft: () => draft,
+    retainSessions: () => undefined,
   };
 }
 
@@ -150,6 +149,7 @@ function createPairingShell(params: {
     pendingGatewayConnection: null,
     confirmPendingGatewayConnection: () => undefined,
     cancelPendingGatewayConnection: () => undefined,
+    navigateAppLink: () => false,
     setShell: () => undefined,
     start: async () => undefined,
     stop: () => router.stop(),
@@ -159,7 +159,6 @@ function createPairingShell(params: {
     location: { pathname: "/chat", search: "", hash: "" },
   };
   const container = shell.element;
-  // Production's application root provides context to independently mounted shell leaves.
   const disposeProvider = render(
     () => createComponent(ApplicationProvider, { value: context, host: container }),
     document.createDocumentFragment(),
@@ -204,7 +203,6 @@ function createPairingShell(params: {
     context,
     snapshot,
     overlaySnapshot,
-    openDevicePairSetup,
     renderSidebar,
     renderPairingDialog,
     container,
@@ -254,7 +252,6 @@ describe("application shell pairing access", () => {
     expect(first.total).toBe(1);
     expect(first.attentionCountForSession(host.sessionKey)).toBe(1);
     expect(first.hasSessionDraft(host.sessionKey)).toBe(true);
-    // Same client and unchanged live recovery fields: only retained admission retired.
     client.retireOfflineRecoveryScope();
     const retired = (await renderSidebar()).storedOutboxes!;
     expect(retired.total).toBe(0);
@@ -273,7 +270,6 @@ describe("application shell pairing access", () => {
   });
 
   it("retains navigation chrome for unrelated shell updates and refreshes changed outboxes", async () => {
-    // No stylesheet is loaded: row estimates must settle before CSS is available.
     vi.useFakeTimers();
     const sessionKey = "agent:main:queued";
     const { shell, context, renderSidebar, container, overlaySnapshot, refresh } =
@@ -336,15 +332,10 @@ describe("application shell pairing access", () => {
   });
 
   it("keeps resident navigation actions bound to current context and permission", async () => {
-    const { shell, renderSidebar, openDevicePairSetup } = createPairingShell({ auth: admin });
+    const { shell, renderSidebar } = createPairingShell({ auth: admin });
     const sidebar = await renderSidebar();
-    const {
-      onPairMobile,
-      onRetryConnect,
-      onOpenNewSession,
-      onUpdateSidebarEntries,
-      watchUpdateProgress,
-    } = sidebar;
+    const { onRetryConnect, onOpenNewSession, onUpdateSidebarEntries, watchUpdateProgress } =
+      sidebar;
     const replacement = createPairingShell({ auth: admin });
     replacement.snapshot.hello = {
       ...replacement.snapshot.hello,
@@ -361,15 +352,12 @@ describe("application shell pairing access", () => {
       .spyOn(shell.shellNavigation, "openNewSession")
       .mockImplementation(() => undefined);
 
-    onPairMobile?.();
     onRetryConnect?.();
     onUpdateSidebarEntries?.(["chat", "activity"]);
     onOpenNewSession?.("main");
     const progress = vi.fn();
     const stopProgress = watchUpdateProgress?.(progress);
 
-    expect(openDevicePairSetup).not.toHaveBeenCalled();
-    expect(replacement.openDevicePairSetup).toHaveBeenCalledOnce();
     expect(replacement.context.gateway.connect).toHaveBeenCalledOnce();
     expect(replacement.context.navigation.update).toHaveBeenCalledWith({
       sidebarEntries: ["chat", "activity"],
@@ -415,33 +403,6 @@ describe("application shell pairing access", () => {
     shell.disconnect();
     expect(publish).toBeUndefined();
   });
-
-  it.each([
-    ["legacy authenticated", { role: "operator" }, true],
-    ["legacy unadvertised", null, true],
-    ["read-only", operator("operator.read"), false],
-    ["write-only", operator("operator.write"), false],
-    ["pairing-only", pairingOnly, false],
-    ["explicitly ungranted", operator(), false],
-    ["disconnected", pairingOnly, false, false],
-    ["admin becoming pairing-only", admin, true, true, pairingOnly],
-  ] satisfies [string, PairingAuth | null, boolean, boolean?, PairingAuth?][])(
-    "gates the sidebar pairing entry for a %s operator",
-    async (_name, auth, canPair, connected?: boolean, nextAuth?: PairingAuth) => {
-      const { snapshot, openDevicePairSetup, renderSidebar } = createPairingShell({
-        auth,
-        connected,
-      });
-      expect((await renderSidebar()).canPairDevice).toBe(canPair);
-      if (nextAuth) {
-        snapshot.hello = { auth: nextAuth } as ApplicationGatewaySnapshot["hello"];
-        const sidebar = await renderSidebar();
-        expect(sidebar.canPairDevice).toBe(false);
-        sidebar.onPairMobile?.();
-        expect(openDevicePairSetup).toHaveBeenCalledOnce();
-      }
-    },
-  );
 
   it.each([
     ["pairing", false],

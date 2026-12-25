@@ -14,6 +14,7 @@ import {
   createPendingRecord,
   createTerminalRecord,
 } from "../operator-approval-session-events.test-support.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { createSessionMessageSubscriberRegistry } from "../server-chat-state.js";
 import { createSessionRowProjectionFixture } from "../session-row-projection.test-support.js";
 import { prepareSessionSharing } from "../session-sharing-read.js";
@@ -50,18 +51,11 @@ function client(profileId: string, scopes = ["operator.approvals"]) {
 function roleConfig(cap: "invited" | "view" | "suggest" | "write" = "invited"): OpenClawConfig {
   return {
     agents: { entries: { main: {} } },
-    gateway: {
-      roles: {
-        default: "member",
-        definitions: {
-          member: {
-            agents: "*",
-            scopes: ["operator.read", "operator.approvals"],
-            sessions: { others: cap },
-          },
-        },
-      },
-    },
+    gateway: gatewayWithRole("member", {
+      agents: "*",
+      scopes: ["operator.read", "operator.approvals"],
+      sessions: { others: cap },
+    }),
   };
 }
 afterEach(() => clearRuntimeConfigSnapshot());
@@ -182,7 +176,6 @@ describe("approval profile ownership", () => {
       operatorRunAuthority: createTestOperatorAuthority({
         profileId: "actual-turn",
         scopes: ["operator.approvals"],
-        assertCurrent() {},
       }),
     };
     bindApprovalRequesterMetadata({ record, client: requester });
@@ -204,7 +197,6 @@ describe("approval profile ownership", () => {
       createTestOperatorAuthority({
         profileId: "admitted-profile",
         scopes: ["operator.approvals"],
-        assertCurrent() {},
       }),
     );
     try {

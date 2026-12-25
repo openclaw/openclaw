@@ -1,6 +1,3 @@
-/**
- * Compatibility wrappers for plugin command registration, matching, and execution.
- */
 import { clearPluginCommands, registerPluginCommand } from "./command-registration.js";
 import {
   listRegisteredPluginAgentPromptGuidance,
@@ -11,13 +8,16 @@ import {
   type PluginCommandExecutionParams,
 } from "./plugin-command-execution.js";
 import { matchRegisteredPluginCommand } from "./plugin-command-matcher.js";
+import {
+  pluginCommandSupportsChannel,
+  projectPluginCommandNativeMetadata,
+} from "./plugin-command-metadata.js";
 import { listRegisteredPluginCommands } from "./plugin-command-registry.js";
 import { requireActivePluginRegistry } from "./runtime.js";
 import type { PluginCommandResult } from "./types.js";
 
 export { clearPluginCommands, listRegisteredPluginAgentPromptGuidance, registerPluginCommand };
 
-/** Match one compatibility command invocation against the current command registry. */
 export function matchPluginCommand(
   commandBody: string,
   options: { channel?: string } = {},
@@ -42,17 +42,18 @@ export async function executePluginCommand(
   return await executeRegisteredPluginCommand(requireActivePluginRegistry(), params);
 }
 
-/** List registered plugin commands for help and command discovery. */
-export function listPluginCommands(): Array<{
+export function listPluginCommands(channel?: string): Array<{
   name: string;
   description: string;
   pluginId: string;
   acceptsArgs: boolean;
 }> {
-  return listRegisteredPluginCommands(requireActivePluginRegistry()).map((command) => ({
-    name: command.name,
-    description: command.description,
-    pluginId: command.pluginId,
-    acceptsArgs: command.acceptsArgs ?? false,
-  }));
+  return listRegisteredPluginCommands(requireActivePluginRegistry())
+    .filter((command) => pluginCommandSupportsChannel(command, channel))
+    .map((command) => ({
+      name: channel ? projectPluginCommandNativeMetadata(command, channel).name : command.name,
+      description: command.description,
+      pluginId: command.pluginId,
+      acceptsArgs: command.acceptsArgs ?? false,
+    }));
 }

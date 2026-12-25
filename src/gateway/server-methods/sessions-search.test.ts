@@ -1,5 +1,3 @@
-/** Gateway session-search validation and agent-scoping tests. */
-
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -33,6 +31,8 @@ vi.mock("../../config/sessions/targets-runtime.js", async (importOriginal) => ({
     resolveExistingAgentSessionStoreTargetsAsyncMock(...args),
 }));
 
+import { gatewayWithRole } from "../operator-role.test-support.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import { sessionReadHandlers } from "./sessions-read.js";
 
 let cfg: OpenClawConfig = {
@@ -102,14 +102,11 @@ async function useRestrictedSearchMetadata(others: "none" | "view" = "none") {
   }));
   cfg = {
     agents: { ownership: "explicit", entries: { main: {} } },
-    gateway: {
-      roles: {
-        default: "restricted",
-        definitions: {
-          restricted: { sessions: { others }, agents: "*", scopes: ["operator.read"] },
-        },
-      },
-    },
+    gateway: gatewayWithRole("restricted", {
+      sessions: { others },
+      agents: "*",
+      scopes: ["operator.read"],
+    }),
   };
   setRuntimeConfigSnapshot(cfg);
   return {
@@ -199,14 +196,10 @@ describe("sessions.search gateway method", () => {
         ["operator.read"],
         viewer.id,
       );
-      expect(respond).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({
-          code: "UNAVAILABLE",
-          message: expect.stringContaining("duplicate rows"),
-        }),
-      );
+      expectRpcError(respond, {
+        code: "UNAVAILABLE",
+        message: expect.stringContaining("duplicate rows"),
+      });
       expect(searchSessionTranscriptsMock).not.toHaveBeenCalled();
     });
   });
@@ -245,18 +238,10 @@ describe("sessions.search gateway method", () => {
 
   it("validates params and rejects whitespace-only queries", async () => {
     const invalidLimit = await callSearch({ query: "needle", limit: 26 });
-    expect(invalidLimit).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ code: "INVALID_REQUEST" }),
-    );
+    expectRpcError(invalidLimit, { code: "INVALID_REQUEST" });
 
     const emptyQuery = await callSearch({ query: "   " });
-    expect(emptyQuery).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ message: "query must not be empty" }),
-    );
+    expectRpcError(emptyQuery, { message: "query must not be empty" });
     expect(searchSessionTranscriptsMock).not.toHaveBeenCalled();
   });
 
@@ -322,14 +307,10 @@ describe("sessions.search gateway method", () => {
       sessionKeys: ["global"],
     });
 
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "INVALID_REQUEST",
-        message: 'agent "research" does not match session key agent "ops"',
-      }),
-    );
+    expectRpcError(respond, {
+      code: "INVALID_REQUEST",
+      message: 'agent "research" does not match session key agent "ops"',
+    });
     expect(searchSessionTranscriptsMock).not.toHaveBeenCalled();
   });
 
@@ -398,19 +379,26 @@ describe("sessions.search gateway method", () => {
       sessionKeys: ["agent:main:main", "agent:work:main"],
     });
 
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "INVALID_REQUEST",
-        message: expect.stringContaining("one agent per call"),
-      }),
-    );
+    expectRpcError(respond, {
+      code: "INVALID_REQUEST",
+      message: expect.stringContaining("one agent per call"),
+    });
+    expect(searchSessionTranscriptsMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects rewritten agent selectors before transcript lookup", async () => {
+    const respond = await callSearch({
+      agentId: "work 中文",
+      query: "needle",
+      sessionKeys: ["main"],
+    });
+
+    expectRpcError(respond, { code: "INVALID_REQUEST" });
     expect(searchSessionTranscriptsMock).not.toHaveBeenCalled();
   });
 
   it("uses agentId to disambiguate an unscoped store key", async () => {
-    await callSearch({ agentId: "work", query: "needle", sessionKeys: ["main", "global"] });
+    await callSearch({ agentId: " WORK ", query: "needle", sessionKeys: ["main", "global"] });
 
     expect(searchSessionTranscriptsMock).toHaveBeenCalledWith({
       agentId: "work",
@@ -424,11 +412,7 @@ describe("sessions.search gateway method", () => {
   it("does not allow agentId to widen an unfiltered search", async () => {
     const respond = await callSearch({ agentId: "work", query: "needle" });
 
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ code: "INVALID_REQUEST", message: "agentId requires sessionKeys" }),
-    );
+    expectRpcError(respond, { code: "INVALID_REQUEST", message: "agentId requires sessionKeys" });
     expect(searchSessionTranscriptsMock).not.toHaveBeenCalled();
   });
 

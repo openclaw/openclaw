@@ -40,15 +40,19 @@ let packageRoot: string;
 let candidateRoot: string;
 
 async function wrapWorker(workerPath: string, imports = "", setup = "") {
-  const implementation = path.basename(workerPath).replace(".js", ".implementation.js");
-  await fs.promises.rename(workerPath, path.join(path.dirname(workerPath), implementation));
+  const bootstrap = path.basename(workerPath).replace(".js", ".bootstrap.js");
   await fs.promises.writeFile(
-    workerPath,
+    path.join(path.dirname(workerPath), bootstrap),
     `${imports}import * as json5 from "json5";
 import { registerSealedRuntime } from "./sealed-runtime-registry.js";
 registerSealedRuntime({ json5, resolveSecureTempRoot: () => ${JSON.stringify(state.path("control"))} });
-${setup}await import(${JSON.stringify(`./${implementation}`)});
+${setup}
 `,
+  );
+  const implementation = await fs.promises.readFile(workerPath, "utf8");
+  await fs.promises.writeFile(
+    workerPath,
+    `import ${JSON.stringify(`./${bootstrap}`)};\n${implementation}`,
   );
 }
 
@@ -71,18 +75,13 @@ beforeAll(async () => {
     packageRoot = state.path("openclaw");
     candidateRoot = state.path("candidate");
     const runtime = await prepareCandidateAuthorityRuntime(candidateRoot);
-    // This compiler-owned legacy test graph is not part of the installed candidate.
     await fs.promises.rm(path.join(candidateRoot, "dist", "legacy-finalizer"), {
       recursive: true,
       force: true,
     });
-    // The receiver verifies its loaded package. Source imports from the checkout
-    // would bypass the installed-package boundary this regression must exercise.
     expect(fileURLToPath(runtime.worker)).toBe(
       path.join(candidateRoot, "dist", "infra", "update-migrated-finalize.worker.js"),
     );
-    // Dependencies are shared beside both generations; publication rejects links
-    // escaping the package whose bytes it seals.
     await fs.promises.rename(path.join(candidateRoot, "node_modules"), state.path("node_modules"));
     await fs.promises.unlink(state.path("node_modules", "openclaw"));
     await fs.promises.symlink(packageRoot, state.path("node_modules", "openclaw"), "dir");
@@ -93,8 +92,6 @@ process.argv[1] = fileURLToPath(new URL("./entry.js", import.meta.url));
 await import("./entry.js");
 `,
     );
-    // Keep native children inside the fixture's private temp root. The receiver
-    // and all authority/result owners remain real.
     await wrapWorker(
       fileURLToPath(runtime.worker),
       `import { appendFileSync, existsSync } from "node:fs";
@@ -205,8 +202,6 @@ it.skipIf(process.platform === "win32")(
             nodeRunner: runtime.path,
           });
 
-        // Baseline raw-spawns the public CLI without a grant and is refused by
-        // the journal before resume. No fixture supplies the child's fence/result.
         const healthy = await invoke();
         expect(healthy).toMatchObject({ resumed: true, pluginUpdate: { status: "ok" } });
         expect(JSON.parse(fs.readFileSync(state.configPath, "utf8")).update.channel).toBe("beta");
@@ -328,7 +323,6 @@ it.skipIf(process.platform === "win32")(
           assert(stateAfterChild, "The real post-core child must finish before parent settlement");
           expect(stateAfterChild.config).toEqual(beforeUnpublishedState.config);
           expect(stateAfterChild.journal).toEqual(beforeUnpublishedState.journal);
-          // Resume can refresh index metadata; the parent must preserve the child's exact state.
           expect(await snapshot()).toEqual(stateAfterChild);
           expect(stateAfterChild.run).toMatchObject({
             runId,

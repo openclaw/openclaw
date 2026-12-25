@@ -21,16 +21,14 @@ export type SessionFileReadPolicyTarget = {
   canonicalKey: string;
   entry?: InternalSessionEntry;
   unscopedHostRoot?: boolean;
-  /** The read serves files from before the conversation switched to its PR workspace. */
+  invitedSession?: boolean;
   historical?: boolean;
 };
 
-/** Conversation visibility does not admit a caller to an unsandboxed host workspace. */
 export function assertSessionFileReadPolicy(
   options: GatewayRequestHandlerOptions,
   target: SessionFileReadPolicyTarget,
 ) {
-  // Shared viewing, membership and admin scope never extend to the original files.
   if (
     target.historical &&
     !(
@@ -54,13 +52,13 @@ export function assertSessionFileReadPolicy(
     client: options.client,
     target: { agentId: target.agentId, canonicalKey: target.canonicalKey, entry: target.entry },
     unscopedHostRoot: target.unscopedHostRoot,
+    invitedSession: target.invitedSession,
   });
   if (error) {
     throw new SessionMutationAuthorizationChangedError(error);
   }
 }
 
-/** Workspace authority excludes routine title, usage and activity metadata. */
 export function sessionFileWorkspaceMatches(
   previous: InternalSessionEntry | undefined,
   current: InternalSessionEntry | undefined,
@@ -86,7 +84,6 @@ export function sessionFileWorkspaceMatches(
     fields.every((field) => isDeepStrictEqual(previous?.[field], current?.[field])) &&
     previous?.worktree?.id === current?.worktree?.id &&
     isDeepStrictEqual(previous?.priorWorkspace, current?.priorWorkspace) &&
-    // A first turn records its empty selection; absent and empty both select no library skills.
     isDeepStrictEqual(
       previous?.skillsSnapshot?.librarySelections ?? [],
       current?.skillsSnapshot?.librarySelections ?? [],
@@ -94,7 +91,6 @@ export function sessionFileWorkspaceMatches(
   );
 }
 
-/** Host reads borrow the turn owner's prepared facts and the placement owner's live observation. */
 export function createSessionFileReadAuthority(
   options: GatewayRequestHandlerOptions,
   source: Pick<GatewaySessionEntryRead, "agentId" | "canonicalKey" | "storePath" | "readSource"> & {
@@ -104,6 +100,7 @@ export function createSessionFileReadAuthority(
     root?: string;
     fileRoot?: string;
     fileWorkspace?: Awaited<ReturnType<typeof prepareSessionFileWorkspace>>;
+    isInvitedWorkspaceTarget?: (target: SessionFileReadPolicyTarget) => boolean;
   },
 ) {
   const { context } = options;
@@ -173,8 +170,6 @@ export function createSessionFileReadAuthority(
         ? Promise.resolve(false)
         : (hostAdmission ??= prepareHostRead()),
     withCurrent: withHostAuthority,
-    // Downloads retain the exact session row separately; recheck host configuration
-    // and the placement owner's current observation immediately before HTTP delivery.
     assertCurrent: () => {
       source.assertSourceCurrent();
       const current = source.readEntry();
@@ -185,6 +180,7 @@ export function createSessionFileReadAuthority(
           entry: current,
           unscopedHostRoot: source.fileWorkspace.unscopedHostRoot,
           historical: source.fileWorkspace.historical,
+          invitedSession: source.isInvitedWorkspaceTarget?.({ ...source, entry: current }),
         });
       }
       if (

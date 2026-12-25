@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { For, Show, createMemo } from "solid-js";
+import { For, Loading, Show, createMemo, lazy } from "solid-js";
 import type {
   SessionPlacementDiskSpace,
   SessionPlacementWorkerRuntimeInstall,
@@ -8,9 +8,9 @@ import { hasTerminalControl } from "../../../../packages/terminal-core/src/safe-
 import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import { shellEscapeBackslash as shellQuote } from "../../../../src/shared/shell-quote.js";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
+import { ErrorDetails } from "../../components/config-error.tsx";
 import { handleCopyButton } from "../../components/copy-button-state.ts";
 import { formatWebUiIconErrorText } from "../../components/error-presentation.ts";
-import { ReportIssueLink } from "../../components/report-issue-link.tsx";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
@@ -22,11 +22,15 @@ import { formatUiErrorDetails } from "../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { ToastNotice } from "../../lib/toast-notice.tsx";
 import { isChatSendReconnecting } from "./chat-send-presentation.ts";
-import type { ChatComposerNoticesProps, ChatViewNoticesProps } from "./chat-view-notices.tsx";
-import { ChatGPTUsageLimit } from "./chatgpt-usage-limit.tsx";
+import type {
+  ChatComposerNoticesProps,
+  ChatConversationNoticesContentProps,
+  ChatViewNoticesProps,
+} from "./chat-view-notices.tsx";
+import { ChatComposerDisabledBanner } from "./components/chat-composer-disabled-banner.tsx";
 import { ChatSendStatus } from "./components/chat-message-send-status-view.tsx";
 import { RemainingConflictPaths } from "./components/chat-workspace-conflict.tsx";
-import type { ProviderPolicyNotice } from "./tool-stream-contract.ts";
+import { isProviderPolicyError, type ProviderPolicyNotice } from "./tool-stream-contract.ts";
 import {
   visibleWorkspaceConflictPaths,
   workspaceConflictCount,
@@ -38,6 +42,14 @@ registerEnglishCatalog(registerChatSessionOptionalEnglish);
 registerEnglishCatalog(registerChatComposerEnglish);
 
 registerNewSessionRuntimeEnglish();
+
+const SessionApprovalNotice = lazy(() => import("./session-approval-notice.tsx"), {
+  export: "SessionApprovalNotice",
+});
+
+const ChatProviderReviewNotice = lazy(() => import("./chat-provider-review-controller.tsx"), {
+  export: "ChatProviderReviewNotice",
+});
 
 function workspaceConflictGitCommands(
   conflict: WorkspaceResultConflict,
@@ -282,7 +294,6 @@ function renderWorkerRuntimeInstallNotice(
   const body = installing
     ? t("chat.workerRuntimeInstall.installingBody")
     : t("chat.workerRuntimeInstall.transferringBody", progress);
-  // Topbar notices render as compact pills that hide the body, so the title carries progress.
   return (
     <StatusNotice
       class="chat-worker-runtime-install-notice"
@@ -298,60 +309,44 @@ function renderWorkerRuntimeInstallNotice(
   );
 }
 
+const COMPOSER_ERROR_CARD = "chat-composer-neighbor-card chat-composer-neighbor-card--danger";
+
 function ChatErrorNotice(props: {
+  class?: string;
   error: string;
   detail?: unknown;
   action?: JSX.Element;
   displayError?: string;
-  tone?: "danger" | "warn";
   summary?: string;
   onDismiss?: () => void;
 }) {
-  const displayError = () =>
+  const displayError = createMemo(() =>
     props.detail === undefined
       ? (props.displayError ?? formatWebUiIconErrorText(props.error))
-      : formatUiErrorDetails(props.detail);
-  // Keep an expanded diagnostic stable across unrelated session refreshes.
-  const toast = createMemo(
-    () => {
-      const message =
-        props.summary ??
-        (props.detail === undefined
-          ? displayError().trim().split(/\r?\n/u)[0]?.trim() || props.error
-          : props.error);
-      // Offer details only when they add something beyond the visible message.
-      const diagnostic = displayError().trim();
-      return {
-        message,
-        detail:
-          diagnostic && diagnostic !== message.trim()
-            ? (props.detail ?? displayError())
-            : undefined,
-        severity: props.tone === "warn" ? ("warning" as const) : ("error" as const),
-      };
-    },
-    {
-      equals: (previous, next) =>
-        previous.message === next.message &&
-        previous.detail === next.detail &&
-        previous.severity === next.severity,
-    },
+      : formatUiErrorDetails(props.detail),
   );
-  // The toast reads its action for presence and rendering; retain one DOM slot.
-  const actions = (
-    <div class="stack chat-error__actions">
-      {props.action}
-      <ReportIssueLink />
-    </div>
-  );
-  return (
-    <ToastNotice
-      class="chat-error"
-      toast={toast()}
-      action={actions}
-      onDismiss={props.onDismiss}
-      dismissLabel={t("chat.actions.dismissError")}
-      detailAction={
+  const toast = createMemo(() => {
+    const summary = props.detail === undefined ? displayError() : props.error;
+    const message = props.summary ?? (summary.trim().split(/\r?\n/u)[0]?.trim() || props.error);
+    return { message, severity: "error" as const };
+  });
+  const detail = createMemo(() => {
+    const normalize = (text: string) => text.trim().replace(/\s+/gu, " ");
+    const diagnostic = displayError();
+    const preview = normalize(toast().message);
+    if (normalize(diagnostic) === preview) {
+      return undefined;
+    }
+    const hasDetails = diagnostic.split("\n").some((line) => {
+      const text = normalize(line);
+      return text !== "" && text !== preview;
+    });
+    return hasDetails ? (props.detail ?? diagnostic) : undefined;
+  });
+  const details = (
+    <ErrorDetails
+      error={detail()}
+      action={
         <CopyButton
           text={formatUiErrorDetails(props.detail ?? props.error)}
           idleLabel={t("chat.copyError")}
@@ -359,7 +354,22 @@ function ChatErrorNotice(props: {
           iconFeedback
         />
       }
-      detailLabel={t("chat.errorDetails")}
+      label={t("chat.errorDetails")}
+    />
+  );
+  const actions = (
+    <Show when={props.action}>
+      {(action) => <div class="stack chat-error__actions">{action()}</div>}
+    </Show>
+  );
+  return (
+    <ToastNotice
+      class={props.class ? `chat-error ${props.class}` : "chat-error"}
+      toast={toast()}
+      action={actions}
+      onDismiss={props.onDismiss}
+      dismissLabel={t("chat.actions.dismissError")}
+      bodyContent={detail() !== undefined && details}
     />
   );
 }
@@ -382,68 +392,34 @@ export function ChatTopbarNoticesContent(props: ChatViewNoticesProps) {
   );
 }
 
-export function ChatComposerNoticesContent(props: ChatComposerNoticesProps) {
-  const hasTranscriptFailure = () =>
-    Boolean(
-      props.runError?.runId &&
-      props.messages.some(
-        (message) =>
-          readRunFailureNotice(message, { audience: "desktop" })?.runId === props.runError?.runId,
-      ),
-    );
-  const contention = () => props.runError?.kind === "state_contention";
-  const usageLimit = (): "business" | "consumer" | undefined =>
-    props.runError?.kind === "chatgpt_business_usage_limit"
-      ? "business"
-      : props.runError?.kind === "chatgpt_consumer_usage_limit"
-        ? "consumer"
-        : undefined;
-  const refresh = (
-    <Show when={props.onRefresh}>
-      <button
-        class="app-toast__action app-toast__action--primary chat-error__refresh"
-        type="button"
-        disabled={!props.connected}
-        onClick={() => props.onRefresh?.()}
-      >
-        {t(contention() ? "chat.checkStatus" : "common.refresh")}
-      </button>
-    </Show>
-  );
+export function ChatConversationNoticesContent(props: ChatConversationNoticesContentProps) {
+  const policyError = () => {
+    const notice = props.providerPolicyNotice;
+    return notice &&
+      isProviderPolicyError(notice) &&
+      notice.runId !== props.runError?.runId &&
+      !props.messages?.some((message) => readRunFailureNotice(message)?.runId === notice.runId)
+      ? notice
+      : undefined;
+  };
   return (
     <>
-      <Show when={props.providerPolicyNotice}>
-        {(notice) => <ProviderPolicyNoticeView notice={notice()} />}
-      </Show>
-      <Show when={usageLimit()}>
-        {(kind) => (
-          <For each={[`${props.sessionKey}:${props.runError?.runId}:${kind()}`]}>
-            {() => <ChatGPTUsageLimit kind={kind()} presented={props.presented ?? true} />}
-          </For>
+      <Show when={props.readProviderReview?.()}>
+        {(owner) => (
+          <Loading>
+            <ChatProviderReviewNotice owner={owner()} />
+          </Loading>
         )}
       </Show>
-      <Show when={!hasTranscriptFailure() && !usageLimit() && props.runError}>
-        {(error) => (
-          <>
-            <ChatErrorNotice
-              error={error().summary}
-              action={refresh}
-              onDismiss={props.onDismissRunError}
-              tone={contention() ? "warn" : "danger"}
-              summary={
-                error().kind === "stop"
-                  ? undefined
-                  : t(
-                      contention()
-                        ? "chat.errorBusySummary"
-                        : error().kind === "auth_refresh"
-                          ? "chat.errorSignInSummary"
-                          : "chat.errorReplySummary",
-                    )
-              }
-            />
-          </>
-        )}
+      <Show when={policyError()}>{(notice) => <ChatProviderPolicyNotice notice={notice()} />}</Show>
+      <Show
+        when={
+          props.disabledBanner?.kind === "conversation" &&
+          props.disabledBanner.presentation !== "hidden" &&
+          props.disabledBanner
+        }
+      >
+        {(banner) => <ChatComposerDisabledBanner banner={banner()} />}
       </Show>
       <Show when={props.workspaceConflict}>
         <WorkspaceConflictNotice
@@ -451,17 +427,56 @@ export function ChatComposerNoticesContent(props: ChatComposerNoticesProps) {
           onDismiss={props.onDismissWorkspaceConflict}
         />
       </Show>
+      <Show when={props.placementStartup?.phase === "failed"}>
+        <ChatPlacementStartupNotice
+          status={props.placementStartup}
+          messages={props.messages ?? []}
+          connected={props.connected}
+          onRetry={props.onRetrySessionPlacementStartup}
+          onDiscard={props.onDiscardSessionPlacementStartup}
+        />
+      </Show>
     </>
   );
 }
 
-function ProviderPolicyNoticeView(props: { notice: ProviderPolicyNotice }) {
-  const blocked = () => props.notice.state === "blocked" || props.notice.state === "unavailable";
+export function ChatComposerProgressNotices(props: ChatComposerNoticesProps) {
+  return (
+    <>
+      <Show when={props.participantApproval}>
+        {(approval) => (
+          <Loading>
+            <SessionApprovalNotice approval={approval()} />
+          </Loading>
+        )}
+      </Show>
+      <Show when={!isProviderPolicyError(props.providerPolicyNotice) && props.providerPolicyNotice}>
+        {(notice) => <ChatProviderPolicyNotice notice={notice()} />}
+      </Show>
+      <Show when={props.placementStartup && props.placementStartup.phase !== "failed"}>
+        <ChatPlacementStartupNotice
+          status={props.placementStartup}
+          messages={props.messages}
+          connected={props.connected}
+          onRetry={props.onRetrySessionPlacementStartup}
+          onDiscard={props.onDiscardSessionPlacementStartup}
+        />
+      </Show>
+    </>
+  );
+}
+
+function ChatProviderPolicyNotice(props: { notice: ProviderPolicyNotice }) {
+  const blocked = () => isProviderPolicyError(props.notice);
   const model = () => props.notice.fallbackModel ?? props.notice.model;
   const namesModel = () => props.notice.state !== "buffering" && props.notice.state !== "blocked";
   const body = () =>
     namesModel() && !model()
-      ? t("chat.providerPolicy.fallbackUnknownBody")
+      ? t(
+          props.notice.state === "unavailable"
+            ? "chat.providerPolicy.unavailableUnknownBody"
+            : "chat.providerPolicy.fallbackUnknownBody",
+        )
       : t(`chat.providerPolicy.${props.notice.state}Body`, { model: model() ?? "" });
   return (
     <StatusNotice
@@ -481,11 +496,7 @@ export function ChatPlacementStartupNotice(props: {
   onDiscard?: () => void;
 }) {
   const statusError = () => props.status?.error ?? t("newSession.createFailed");
-  const error = () => t("newSession.placementStartFailed", { error: statusError() });
-  const displayStatusError = () => formatWebUiIconErrorText(statusError());
-  const displayError = () => t("newSession.placementStartFailed", { error: displayStatusError() });
-  // History can own the bubble before startup observes its receipt. Keep the
-  // notice actions reachable when transcript deduplication hides the row.
+  const displayError = () => formatWebUiIconErrorText(statusError());
   const hasInlineTurn = () => {
     const initialTurn = props.status?.initialTurn;
     return initialTurn && !findChatSubmissionMessage(props.messages, initialTurn.sendRunId, true);
@@ -523,7 +534,8 @@ export function ChatPlacementStartupNotice(props: {
       </Show>
       <Show when={props.status?.phase === "failed"}>
         <ChatErrorNotice
-          error={error()}
+          class={COMPOSER_ERROR_CARD}
+          error={statusError()}
           action={
             <Show
               when={props.status?.discardAndReload}

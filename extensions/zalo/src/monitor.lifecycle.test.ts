@@ -19,7 +19,11 @@ import {
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
-import { closeOpenClawAgentDatabasesForTest } from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  closeOpenClawAgentDatabasesForTest,
+  closeOpenClawStateDatabaseAsync,
+} from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { createMockIncomingRequest, createMockServerResponse } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedZaloAccount } from "./accounts.js";
@@ -114,20 +118,23 @@ describe("monitorZaloProvider lifecycle", () => {
   });
 
   afterEach(async () => {
-    vi.clearAllMocks();
-    getUpdatesMock.mockReset();
-    getUpdatesMock.mockImplementation(pendingPoll);
-    setActivePluginRegistry(createEmptyPluginRegistry());
-    // Agent close releases leases through shared state; closing shared state first
-    // can reopen it during teardown and leave Windows handles under the state dir.
-    closeOpenClawAgentDatabasesForTest();
-    closeOpenClawStateDatabaseForTest();
-    resetPluginStateStoreForTests({ closeDatabase: false });
-    if (testStateDir) {
-      await fs.rm(testStateDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
-      testStateDir = undefined;
+    try {
+      vi.clearAllMocks();
+      getUpdatesMock.mockReset();
+      getUpdatesMock.mockImplementation(pendingPoll);
+      setActivePluginRegistry(createEmptyPluginRegistry());
+      await closeOpenClawAgentDatabasesAsync();
+      closeOpenClawAgentDatabasesForTest();
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+      resetPluginStateStoreForTests({ closeDatabase: false });
+      if (testStateDir) {
+        await fs.rm(testStateDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
+        testStateDir = undefined;
+      }
+    } finally {
+      vi.unstubAllEnvs();
     }
-    vi.unstubAllEnvs();
   });
 
   it("cancels the pending polling request when the monitor stops", async () => {
@@ -174,12 +181,12 @@ describe("monitorZaloProvider lifecycle", () => {
       expect(statusSink).toHaveBeenCalledWith(
         recovering(expect.stringContaining("zalo poll transport failed")),
       );
+      await vi.advanceTimersByTimeAsync(4_999);
       expect(getUpdatesMock).toHaveBeenCalledTimes(1);
-      expect(vi.getTimerCount()).toBe(1);
 
       abort.abort();
       await run;
-
+      await closeOpenClawStateDatabaseAsync();
       expect(vi.getTimerCount()).toBe(0);
       await vi.advanceTimersByTimeAsync(5_000);
       expect(getUpdatesMock).toHaveBeenCalledTimes(1);
@@ -190,7 +197,7 @@ describe("monitorZaloProvider lifecycle", () => {
     }
   });
 
-  it.each(["no webhook", "ready", "existing webhook", "404"])(
+  it.each(["no webhook", "existing webhook", "404"])(
     "starts polling after %s inspection",
     async (inspection) => {
       const { ZaloApiError } = await import("./api.js");

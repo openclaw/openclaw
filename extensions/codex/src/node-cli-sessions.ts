@@ -123,16 +123,28 @@ export function createCodexCliSessionNodeInvokePolicies(): OpenClawPluginNodeInv
     {
       commands: [CODEX_CLI_SESSION_RESUME_COMMAND],
       dangerous: true,
-      handle: (ctx) =>
-        isRecord(ctx.params) &&
-        (ctx.params.agentId !== undefined || ctx.params.sourceHomeId !== undefined) &&
-        !ctx.node?.caps?.includes(CODEX_CLI_SESSION_SOURCE_CAPABILITY)
-          ? {
-              ok: false,
-              code: "CODEX_NODE_SOURCE_UNAVAILABLE",
-              message: CODEX_CLI_SESSION_SOURCE_UPGRADE_MESSAGE,
-            }
-          : ctx.invokeNode(),
+      handle: (ctx) => {
+        if (!ctx.client?.scopes?.includes("operator.admin")) {
+          return {
+            ok: false,
+            code: "CODEX_NODE_RESUME_ADMIN_REQUIRED",
+            message:
+              "Resuming Codex directly requires admin access (operator.admin). Continue through the Codex session catalog or an authorized /codex chat.",
+          };
+        }
+        if (
+          isRecord(ctx.params) &&
+          (ctx.params.agentId !== undefined || ctx.params.sourceHomeId !== undefined) &&
+          !ctx.node?.caps?.includes(CODEX_CLI_SESSION_SOURCE_CAPABILITY)
+        ) {
+          return {
+            ok: false,
+            code: "CODEX_NODE_SOURCE_UNAVAILABLE",
+            message: CODEX_CLI_SESSION_SOURCE_UPGRADE_MESSAGE,
+          };
+        }
+        return ctx.invokeNode();
+      },
     },
   ];
 }
@@ -268,6 +280,7 @@ export async function resumeCodexCliSessionOnNode(params: {
       timeoutMs: params.timeoutMs,
     },
     timeoutMs: (params.timeoutMs ?? DEFAULT_RESUME_TIMEOUT_MS) + 5_000,
+    sessionKey: params.sessionKey,
     scopes: ["operator.write"],
   });
   const payload = unwrapNodeInvokePayload(
@@ -312,7 +325,6 @@ async function listLocalCodexCliSessions(paramsJSON?: string | null): Promise<st
     min: 1,
     max: MAX_SESSION_LIMIT,
   });
-  // Canonical forms compare equal here; sessions keep their original spelling.
   const filter = normalizeLowercaseStringOrEmpty(params.filter).normalize("NFC");
   const codexHome = resolveCodexAppServerUserHomeDir();
   const summaries = await readHistorySessions(codexHome);
@@ -346,6 +358,18 @@ async function resumeLocalCodexCliSession(
   }
   if (!prompt) {
     throw new Error("Missing Codex CLI prompt.");
+  }
+  if (!context?.prepareExecAuthorization) {
+    throw new Error("Codex CLI continuation requires node-local execution authority.");
+  }
+  let assertExecAuthorized: () => void;
+  try {
+    assertExecAuthorized = context.prepareExecAuthorization("session-full");
+  } catch (cause) {
+    throw new Error(
+      "Codex CLI continuation requires Full access on the device. Ask an administrator to allow this session, or use an execution workflow that supports command approvals.",
+      { cause },
+    );
   }
   let codexHome = resolveCodexAppServerUserHomeDir();
   let sourceHomeId: string;
@@ -381,6 +405,7 @@ async function resumeLocalCodexCliSession(
       timeoutMs: normalizeTimeoutMs(params.timeoutMs),
       codexHome,
       assertCurrent,
+      assertExecAuthorized,
       signal: context?.signal,
     });
     return JSON.stringify({
@@ -400,6 +425,7 @@ async function runCodexExecResume(params: {
   timeoutMs: number;
   codexHome: string;
   assertCurrent?: () => void;
+  assertExecAuthorized: () => void;
   signal?: AbortSignal;
 }): Promise<string> {
   const outputPath = path.join(
@@ -413,6 +439,7 @@ async function runCodexExecResume(params: {
       "--skip-git-repo-check",
       "--output-last-message",
       outputPath,
+      "--",
       params.sessionId,
       "-",
     ];
@@ -428,6 +455,7 @@ async function runCodexExecResume(params: {
     );
     const result = await withCommandProcessScope(() => {
       params.assertCurrent?.();
+      params.assertExecAuthorized();
       return runCommandBuffered([invocation.command, ...invocation.argv], {
         cwd: params.cwd || process.cwd(),
         input: params.prompt,

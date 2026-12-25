@@ -151,13 +151,14 @@ describe("models cli", () => {
     expectCommandOptions(mocks[command], { agent: "poe", ...expected });
   });
 
-  it("maps --device-code to the provider device-code auth method", async () => {
+  it("maps --device-code and rejects a conflicting --method as an expected error", async () => {
     await runModelsCommand("models auth login --provider openai --device-code");
-
     expectCommandOptions(mocks.modelsAuthLoginCommand, {
       provider: "openai",
       method: "device-code",
     });
+    const conflict = runModelsCommand("models auth login --device-code --method password");
+    await expect(conflict).rejects.toMatchObject({ name: "ExpectedCliError" });
   });
 
   it.each([
@@ -180,6 +181,19 @@ describe("models cli", () => {
     expect(error).toHaveBeenCalledWith(expect.stringContaining(message));
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
     expect(command).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["models --agent other-person fallbacks list", "does not support --agent"],
+    ["models --agent other-person image-fallbacks list", "does not support --agent"],
+  ] as const)("rejects unsupported agent scope: %s", async (args, message) => {
+    const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    const exit = vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+      throw new ExitError(code);
+    });
+    await expect(runModelsCommand(args)).rejects.toMatchObject({ code: 1 });
+    expect(error).toHaveBeenCalledWith(expect.stringContaining(message));
+    expect(exit).toHaveBeenCalledExactlyOnceWith(1);
   });
 
   it("selects the image model field for set-image", async () => {

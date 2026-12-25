@@ -92,8 +92,6 @@ it("continues one released Beam conversation through real client, Gateway, resta
           ...model,
           cron: { enabled: false },
           plugins: {
-            allow: ["beam"],
-            entries: { beam: { enabled: true } },
             slots: { memory: "none" },
           },
           gateway: {
@@ -130,6 +128,13 @@ it("continues one released Beam conversation through real client, Gateway, resta
           },
         },
       });
+      const installed = await instance.cli(["plugins", "inspect", "beam", "--json"]);
+      expect(installed, installed.stderr).toMatchObject({ code: 0, signal: null });
+      expect(JSON.parse(installed.stdout)).toMatchObject({
+        plugin: { id: "beam", origin: "bundled", enabled: false },
+      });
+      const enabled = await instance.cli(["plugins", "enable", "beam"]);
+      expect(enabled, enabled.stderr).toMatchObject({ code: 0, signal: null });
       const publisher = ensureProfileForEmail("publisher@example.test", { env: instance.env });
       const administrator = ensureProfileForEmail("admin@example.test", { env: instance.env });
       setUserProfileRole(publisher.id, "member", { env: instance.env });
@@ -362,8 +367,6 @@ it("continues one released Beam conversation through real client, Gateway, resta
       const before = await rpc("chat.history", { sessionKey: bound.sessionKey });
       expect(JSON.stringify(before.messages)).toContain("Original source answer");
       const send = { sessionKey: bound.sessionKey, sessionId: before.sessionId };
-      // sessionId belongs to the messageId selector; current history
-      // is read by canonical key, then checked against the adopted identity.
       const history = async (requestSignal = signal) => {
         const result = await rpc(
           "chat.history",
@@ -458,8 +461,6 @@ it("continues one released Beam conversation through real client, Gateway, resta
         }),
       );
     },
-    // Poll deadlines can finish before their callbacks; join every CLI before
-    // retiring its Gateway or removing any state used by that process tree.
     drainCommands,
     () => instance?.stopGateway(),
     () =>
@@ -468,8 +469,6 @@ it("continues one released Beam conversation through real client, Gateway, resta
         "proxy cleanup failed",
       ),
     async () => {
-      // A failed join remains terminal even when another cleanup phase retries.
-      // Retain state while any command's process tree is still unverified.
       await drainCommands();
       await instance?.cleanup();
     },

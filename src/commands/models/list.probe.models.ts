@@ -1,5 +1,13 @@
+import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
+import { resolveProviderModelAuthPolicy } from "../../agents/model-auth-policy.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { normalizeProviderId, parseModelRef } from "../../agents/model-selection.js";
+import {
+  type LoadPreparedModelCatalogParams,
+  readPreparedModelCatalog,
+} from "../../agents/prepared-model-catalog.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createProviderModelRoutesResolver } from "../../plugins/provider-model-routes.js";
 import { DEFAULT_PROVIDER } from "./shared.js";
 
 export function buildProbeCandidateMap(modelCandidates: string[]): Map<string, string> {
@@ -11,6 +19,20 @@ export function buildProbeCandidateMap(modelCandidates: string[]): Map<string, s
     }
   }
   return map;
+}
+
+export async function loadProbeModelCatalog(
+  scope: Pick<LoadPreparedModelCatalogParams, "config" | "agentId" | "agentDir" | "workspaceDir">,
+  providerDiscoveryProviderIds: string[],
+): Promise<ModelCatalogEntry[]> {
+  return providerDiscoveryProviderIds.length
+    ? readPreparedModelCatalog({
+        ...scope,
+        readOnly: true,
+        scopedLiveProviderDiscovery: true,
+        providerDiscoveryProviderIds,
+      })
+    : [];
 }
 
 function probePriority(provider: string, modelId: string): number {
@@ -39,24 +61,48 @@ function probePriority(provider: string, modelId: string): number {
   return 50;
 }
 
-/** Selects a requested-provider candidate before falling back to its catalog rows. */
 export function selectProbeModel(params: {
   provider: string;
   candidates: ReadonlyMap<string, string>;
   catalog: Array<Pick<ModelCatalogEntry, "provider" | "id" | "status">>;
+  config?: OpenClawConfig;
+  profile?: AuthProfileCredential;
+  rejectedSetupModel?: string;
 }): { provider: string; model: string } | null {
-  const { provider, candidates, catalog } = params;
+  const { provider, candidates, catalog, profile } = params;
   const direct = candidates.get(provider);
   if (direct) {
     return { provider, model: direct };
   }
-  const fromCatalog = catalog
-    .filter(
-      (entry) =>
-        normalizeProviderId(entry.provider) === provider &&
-        entry.status !== "deprecated" &&
-        entry.status !== "disabled",
-    )
+  const resolveRoutes = profile
+    ? createProviderModelRoutesResolver({ provider, config: params.config })
+    : undefined;
+  const authRequirement = profile
+    ? resolveProviderModelAuthPolicy({
+        provider,
+        mode: profile.type,
+        authFlow: profile.type === "oauth" ? profile.authFlow : undefined,
+      }).authRequirement
+    : undefined;
+  const models = catalog.filter((entry) => normalizeProviderId(entry.provider) === provider);
+  if (!models.length && params.rejectedSetupModel) {
+    const saved = parseModelRef(params.rejectedSetupModel, DEFAULT_PROVIDER);
+    if (saved?.provider === provider) {
+      models.push({ provider, id: saved.model });
+    }
+  }
+  const fromCatalog = models
+    .filter((entry) => entry.status !== "deprecated" && entry.status !== "disabled")
+    .filter((entry) => {
+      if (!resolveRoutes) {
+        return true;
+      }
+      const resolution = resolveRoutes({ modelId: entry.id });
+      return (
+        resolution?.kind !== "routes" ||
+        resolution.routes.some((route) => route.authRequirement === authRequirement)
+      );
+    })
     .toSorted((a, b) => probePriority(provider, a.id) - probePriority(provider, b.id))[0];
   return fromCatalog ? { provider, model: fromCatalog.id } : null;
 }

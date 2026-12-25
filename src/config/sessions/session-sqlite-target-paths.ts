@@ -13,7 +13,6 @@ export function resolveConcreteSessionStorePath(storePath: string | undefined): 
   return trimmed;
 }
 
-/** Resolves only the legacy unsuffixed target, without reading ownership state. */
 export function resolveUnsuffixedSqliteTargetFromSessionStorePath(storePath: string): {
   agentId?: string;
   path: string;
@@ -46,7 +45,6 @@ export function resolveUnsuffixedSqliteTargetFromSessionStorePath(storePath: str
   };
 }
 
-/** List inspection candidates without opening stores or assigning writable ownership. */
 export function listSqliteTargetCandidatePathsForSessionStorePath(
   storePath: string,
   agentId?: string,
@@ -93,8 +91,7 @@ export function parseSqliteTargetSuffixIndex(fileName: string, prefix: string): 
     : undefined;
 }
 
-/** Extracts the agent id from the canonical per-agent SQLite database path. */
-function resolveAgentIdFromSqliteDatabasePath(databasePath: string): string | undefined {
+export function resolveAgentIdFromSqliteDatabasePath(databasePath: string): string | undefined {
   if (path.basename(databasePath) !== "openclaw-agent.sqlite") {
     return undefined;
   }

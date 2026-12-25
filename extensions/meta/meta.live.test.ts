@@ -1,4 +1,3 @@
-// Meta live tests prove authentication, multimodal Responses turns, and tool replay.
 import { createHash } from "node:crypto";
 import {
   streamSimple,
@@ -34,19 +33,15 @@ const CONTRIBUTOR_LIVE_MODEL_IDS = [
   "muse-spark-1.3-contributor",
   "muse-spark-1.2-contributor",
 ] as const;
-// Validated 96x96 PNG: white background with a 20x72 green vertical center bar.
 const GREEN_VERTICAL_CENTER_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAMAAADVRocKAAAABlBMVEUAsUD///8TauZEAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAQklEQVRo3u3ZMQEAAAjDsOHfNAY44SI1EAFNHRcAAABYAzIEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHwHymoEAACXNba4HmGuMYsrAAAAAElFTkSuQmCC";
 const GREEN_VERTICAL_CENTER_DATA_URL = `data:image/png;base64,${GREEN_VERTICAL_CENTER_PNG_BASE64}`;
-// This bounds the live request; it is not an advertised model limit.
 const LIVE_TEST_MAX_OUTPUT_TOKENS = 4_000;
 const LIVE =
   isLiveTestEnabled(["META_LIVE_TEST", "MODEL_API_LIVE_TEST"]) && MODEL_API_KEY.length > 0;
 if (LIVE) {
   ensureGlobalUndiciEnvProxyDispatcher();
 }
-// Contributor prompts and completions may train future Meta models, so sending live
-// test content requires deliberate opt-in even though the fixture is synthetic.
 const CONTRIBUTOR_LIVE = LIVE && process.env.OPENCLAW_LIVE_META_CONTRIBUTOR === "1";
 const describeLive = LIVE ? describe : describe.skip;
 const describeContributorLive = CONTRIBUTOR_LIVE ? describe : describe.skip;

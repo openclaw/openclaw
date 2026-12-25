@@ -1,4 +1,3 @@
-// Smoke-tests that the built status-message runtime bundle is discoverable and loadable.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -10,9 +9,6 @@ import { parsePackageRootArg } from "./lib/package-root-args.mts";
 
 const STATUS_MESSAGE_RUNTIME_RE = /^status-message\.runtime(?:-[A-Za-z0-9_-]+\.m?js|\.js)$/u;
 
-/**
- * Finds the preferred built status-message runtime bundle under dist.
- */
 export function findBuiltStatusMessageRuntimePath(distDir: string) {
   const candidates = listBuiltStatusMessageRuntimeFiles(distDir).toSorted((left, right) => {
     const leftHasHash = left !== "status-message.runtime.js";

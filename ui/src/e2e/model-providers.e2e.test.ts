@@ -1,11 +1,8 @@
-// Control UI tests cover the Models settings page against a mocked Gateway.
-import { writeFile } from "node:fs/promises";
-import path from "node:path";
 import { chromium, type Browser } from "playwright";
-import { beforeEach, afterAll, beforeAll, describe, expect, inject, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { applyMergePatch } from "../../../src/config/merge-patch.js";
 import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
-import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
   canRunPlaywrightChromium,
   defaultControlUiFeatureMethods,
@@ -30,7 +27,6 @@ import {
   requestRaw,
   resolveConfigMutation,
   providerConfig,
-  createProviderProofCapture,
   expandProvider,
 } from "./model-providers.test-support.ts";
 
@@ -40,30 +36,12 @@ const allowMissingChromium = process.env.OPENCLAW_UI_E2E_ALLOW_MISSING_CHROMIUM 
 const describeControlUiE2e = chromiumAvailable || !allowMissingChromium ? describe : describe.skip;
 
 const NOW = Date.now();
-const recordVisuals = process.env.OPENCLAW_UI_E2E_RECORD === "1";
-let artifactDir: string;
-let readinessArtifactDir: string;
-const captureProviderProof = createProviderProofCapture(() => artifactDir);
-beforeEach(() => {
-  if (recordVisuals) {
-    artifactDir = createControlUiE2eArtifactDir("model-providers");
-    readinessArtifactDir = path.join(artifactDir, "models-provider-readiness");
-  }
-});
 const redactedConfigValue = "[redacted]";
 const openaiInputValue = ["e2e", "test", "key"].join("-");
 const googleInputValue = ["e2e", "google", "key"].join("-");
 
 let browser: Browser;
 let server: ControlUiE2eServer;
-const recordedContext = (height: number) =>
-  browser.newContext(
-    providerPageOptions(
-      1280,
-      height,
-      recordVisuals ? { recordVideo: { dir: artifactDir, size: { height, width: 1280 } } } : {},
-    ),
-  );
 
 describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
   beforeAll(async () => {
@@ -159,40 +137,12 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
         }),
       ]);
       expect(await page.getByRole("heading", { name: "Add provider" }).count()).toBe(0);
-      // A signed-in provider can list models, so the defaults (and any listing error) show.
       expect(await page.locator(".model-providers__defaults").count()).toBe(1);
-
-      if (recordVisuals) {
-        await page.screenshot({
-          animations: "disabled",
-          fullPage: true,
-          path: path.join(readinessArtifactDir, "after-desktop.png"),
-        });
-        await page.setViewportSize({ height: 844, width: 390 });
-        await expect
-          .poll(() =>
-            page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
-          )
-          .toBe(true);
-        const providerTitle = openaiCard.locator(".provider-row__name").first();
-        await expect
-          .poll(() => providerTitle.evaluate((node) => node.getBoundingClientRect().width))
-          .toBeGreaterThan(40);
-        await expect
-          .poll(() => providerTitle.evaluate((node) => node.getBoundingClientRect().height))
-          .toBeLessThan(32);
-        await page.screenshot({
-          animations: "disabled",
-          fullPage: true,
-          path: path.join(readinessArtifactDir, "after-mobile.png"),
-        });
-        await page.setViewportSize({ height: 1000, width: 1440 });
-      }
 
       await page.getByRole("button", { name: "Refresh", exact: true }).click();
       await expect
         .poll(async () => providerReadiness.textContent())
-        .toContain("Credentials rejected");
+        .toContain("Can’t access the provider’s model list");
       await expect.poll(async () => (await profileStatus.textContent())?.trim()).toBe("");
       expect(
         (await gateway.getRequests("models.list")).filter(
@@ -239,20 +189,13 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
       await otherModel.click({ force: true });
       expect(await gateway.getRequests("config.patch")).toHaveLength(0);
       await expect.poll(() => page.getByText(/operator\.admin access/u).count()).toBe(0);
-      if (recordVisuals) {
-        await page.screenshot({
-          animations: "disabled",
-          fullPage: true,
-          path: path.join(artifactDir, "read-only-without-admin-warning.png"),
-        });
-      }
     } finally {
       await context.close();
     }
   });
 
   it("lists configured providers with auth state, quota, and billing", async () => {
-    const context = await recordedContext(1200);
+    const context = await browser.newContext(providerPageOptions(1280, 1200));
     const page = await context.newPage();
     await installMockGateway(page, {
       models: [
@@ -262,7 +205,6 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
         catalogModel("ß-provider", "test-model", "Test Model"),
       ],
       methodResponses: {
-        // The agent's chosen model keeps setup out of the way of provider access.
         "config.get": sourceConfigSnapshot(
           { agents: { defaults: { model: "openai/gpt-5.5" } } },
           "configured-providers",
@@ -279,8 +221,7 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
                 {
                   profileId: "anthropic:default",
                   type: "oauth",
-                  status: "expired",
-                  expiry: { at: NOW - 1, remainingMs: -1, label: "0m" },
+                  status: "ok",
                 },
               ],
               usage: {
@@ -318,27 +259,22 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
 
       const claudeCard = page.locator(".model-providers__row", { hasText: "Claude" });
       await claudeCard.waitFor();
-      // Alias auth row (claude-cli) merges onto the canonical anthropic card.
       await expect.poll(async () => claudeCard.getAttribute("data-provider-id")).toBe("anthropic");
       await expect.poll(async () => claudeCard.textContent()).toContain("Max 20x");
       const claudeReadiness = claudeCard.locator(".model-providers__head");
       await expect.poll(async () => claudeReadiness.textContent()).not.toContain("Expired");
       await expect.poll(async () => claudeReadiness.textContent()).not.toContain("Expiring");
-      await expect.poll(async () => claudeReadiness.textContent()).not.toContain("Not signed in");
+      await expect
+        .poll(async () => claudeReadiness.textContent())
+        .not.toContain("A credential needs attention");
       await expandProvider(page, "anthropic");
       const claudeProfile = claudeCard.locator(".model-providers__profile");
-      await expect.poll(async () => claudeProfile.textContent()).toContain("Access token expired");
-      expect(await claudeProfile.textContent()).toContain(
-        "Access-token expiry alone does not mean you need to sign in again.",
-      );
+      expect(await claudeProfile.textContent()).not.toContain("expires");
+      expect(await claudeProfile.textContent()).not.toContain("expired");
       const fiveHour = claudeCard.locator(".provider-usage__window", { hasText: "5h" });
       await expect.poll(() => fiveHour.textContent()).toContain("62% left");
       await expect.poll(() => fiveHour.textContent()).toContain("Resets");
       await expect.poll(() => page.getByText("Model auth expired: Claude").count()).toBe(0);
-
-      if (recordVisuals) {
-        await captureProviderProof("claude-cli-oauth-alias.png", claudeCard);
-      }
 
       const openrouterCard = page.locator(".model-providers__row", { hasText: "OpenRouter" });
       await openrouterCard.waitFor();
@@ -355,18 +291,13 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
         )
         .toContain("$12.34");
 
-      // openai qualifies via its available catalog model despite having no
-      // auth row; the shared label map renders "OpenAI", not "Openai".
       const openaiCard = page.locator(".model-providers__row", { hasText: "OpenAI" });
       await openaiCard.waitFor();
       await expect.poll(async () => openaiCard.textContent()).toContain("1 model");
 
-      // google is in the configured catalog with an unavailable model; the
-      // page surfaces it instead of hiding the broken provider.
       const googleCard = page.locator(".model-providers__row", { hasText: "Google" });
       await googleCard.waitFor();
       await expect.poll(async () => googleCard.textContent()).toContain("1 model in the catalog");
-      // Without credentials or a usable model it sits in the quiet group.
       expect(
         await page
           .locator(".provider-list--quiet .provider-row")
@@ -377,41 +308,47 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
       );
       await expect.poll(async () => (await fallback.textContent())?.trim()).toBe("S");
       await expect.poll(async () => page.locator(".model-providers__row").count()).toBe(5);
-      expect(
-        await page
-          .locator(".model-providers__provider-list")
-          .evaluate((node) => getComputedStyle(node).rowGap),
-      ).toBe("18px");
-      const providerSection = page
-        .locator(".settings-section")
-        .filter({ has: page.locator(".model-providers__provider-list") });
-      await providerSection.locator(".model-providers__refresh-button").waitFor();
+    } finally {
+      await context.close();
+    }
+  });
 
-      await page.setViewportSize({ width: 390, height: 844 });
-      const mobileMetrics = await providerSection.evaluate((section) => {
-        const header = section.querySelector<HTMLElement>(".settings-section__header");
-        const actions = section.querySelector<HTMLElement>(".settings-section__actions");
-        if (!header || !actions) {
-          throw new Error("expected configured-provider mobile header controls");
-        }
-        return {
-          actionsAlignSelf: getComputedStyle(actions).alignSelf,
-          flexDirection: getComputedStyle(header).flexDirection,
-          overflowsViewport: document.documentElement.scrollWidth > window.innerWidth,
-        };
-      });
-      expect(mobileMetrics).toEqual({
-        actionsAlignSelf: "flex-end",
-        flexDirection: "column",
-        overflowsViewport: false,
-      });
+  it("preserves ready setup after a no-model access probe", async () => {
+    const context = await browser.newContext(providerPageOptions(1280, 1000));
+    const page = await context.newPage();
+    const config = { models: { providers: { openai: providerConfig(redactedConfigValue) } } };
+    const models = [catalogModel("openai", "example-model", "Example model")];
+    const gateway = await installMockGateway(page, {
+      featureMethods: [...defaultControlUiFeatureMethods, "models.probe"],
+      models,
+      methodResponses: {
+        "config.get": sourceConfigSnapshot(config, "no-model-probe"),
+        "models.list": { models, providerOutcomes: [{ provider: "openai", status: "ready" }] },
+        "models.authStatus": {
+          ts: NOW,
+          providerCapabilities: keyCapabilities("openai"),
+          providers: [configAuth("openai", { displayName: "OpenAI", status: "static" })],
+        },
+        "models.probe": { provider: "openai", status: "no_model", results: [] },
+        ...emptyUsage(NOW),
+      },
+    });
+    try {
+      await page.goto(`${server.baseUrl}settings/model-providers`);
+      const row = await expandProvider(page, "openai");
+      await row.getByRole("button", { name: "Test access: OpenAI", exact: true }).click();
+      await gateway.waitForRequest("models.probe");
+      await expect
+        .poll(() => row.locator(".model-providers__probe-summary").textContent())
+        .toBe("No models available");
+      expect(await row.locator(".provider-row__status").textContent()).toBe("Ready");
     } finally {
       await context.close();
     }
   });
 
   it("configures credentials, probes a provider, and changes default models", async () => {
-    const context = await recordedContext(1200);
+    const context = await browser.newContext(providerPageOptions(1280, 1200));
     const page = await context.newPage();
     const config = {
       agents: {
@@ -507,9 +444,6 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
           ),
         )
         .toBe("openai/gpt-5.5");
-      if (recordVisuals) {
-        await captureProviderProof("01-configured.png", openaiCard);
-      }
 
       await expandProvider(page, "openai");
       for (const action of [
@@ -550,7 +484,6 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
         models: { providers: { openai: providerConfig("openai:manual-api-key") } },
       };
       await resolveConfigMutation(gateway, keyedConfig, "model-providers-hash-key", "openai");
-      // The saved key is checked right away with the same probe as Test access.
       await expect
         .poll(async () => openaiCard.textContent())
         .toContain("API key saved and verified.");
@@ -651,9 +584,6 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
       expect(await gateway.getRequests("config.patch")).toHaveLength(configWriteCount);
       await page.locator('[data-provider-id="google"]').waitFor();
 
-      if (recordVisuals) {
-        await captureProviderProof("02-probed.png", page.locator('[data-provider-id="google"]'));
-      }
       await page.reload();
       await expect.poll(() => modelPickerValue(primary)).toBe("anthropic/claude-sonnet-4-5");
     } finally {
@@ -662,7 +592,7 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
   });
 
   it("autosaves utility choices without a primary model and retains them after reload", async () => {
-    const context = await recordedContext(1000);
+    const context = await browser.newContext(providerPageOptions(1280, 1000));
     const page = await context.newPage();
     let config: unknown = { agents: { defaults: {} } };
     let hash = "utility-defaults";
@@ -682,16 +612,12 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
         ...emptyUsage(NOW),
       },
     });
-    const observations: unknown[] = [];
     try {
       await page.goto(`${server.baseUrl}settings/model-providers`);
       const defaults = page.locator(".model-providers__defaults");
       await defaults.locator("[data-models-more-settings]").click();
       const utility = page.locator("openclaw-select-picker:has(#model-providers-utility-model)");
       await expect.poll(() => modelPickerValue(utility)).toBe("__openclaw_automatic_utility__");
-      if (recordVisuals) {
-        await captureProviderProof("utility-before.png", utility);
-      }
       for (const choice of [
         { label: "GPT-5 Mini", value: "openai/gpt-5-mini", setting: "openai/gpt-5-mini" },
         { label: "Disabled", value: "", setting: "" },
@@ -702,7 +628,6 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
         await selectModelPicker(utility, choice.value);
         const request = await gateway.waitForRequest("config.patch", { after: before });
         const patch = requestRaw(request);
-        // The fixture commits the actual wire patch, not the expected selection.
         const next = applyMergePatch(config, patch);
         const noop = JSON.stringify(next) === JSON.stringify(config);
         hash = noop ? hash : `${hash}-updated`;
@@ -712,10 +637,6 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
         await expect.poll(() => utility.locator("button").first().isEnabled()).toBe(true);
         expect(await modelPickerValue(utility)).toBe(choice.value);
         expect(await defaults.locator(".callout.success").count()).toBe(0);
-        observations.push({ choice, request, config, selected: await modelPickerValue(utility) });
-        if (recordVisuals) {
-          await captureProviderProof(`utility-${choice.label}-saved.png`, utility);
-        }
         expect(patch).toEqual({
           agents: {
             defaults: {
@@ -727,6 +648,16 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
         });
         await expect.poll(() => modelPickerValue(utility)).toBe(choice.value);
         await page.reload();
+        await expect
+          .poll(() =>
+            evaluateControlUiContext(
+              page,
+              (application) =>
+                Boolean(application.runtimeConfig.state.configSnapshot) &&
+                !application.runtimeConfig.state.configLoading,
+            ),
+          )
+          .toBe(true);
         const moreSettings = defaults.locator("[data-models-more-settings]");
         await moreSettings.waitFor();
         if ((await moreSettings.getAttribute("aria-expanded")) !== "true") {
@@ -736,30 +667,14 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
         await expect
           .poll(() => modelPickerValue(defaults.locator("openclaw-select-picker").first()))
           .toBe("");
-        if (recordVisuals) {
-          await captureProviderProof(`utility-${choice.label}-reloaded.png`, utility);
-        }
       }
     } finally {
-      try {
-        if (recordVisuals) {
-          await writeFile(
-            path.join(artifactDir, "utility-observations.json"),
-            JSON.stringify(observations, null, 2),
-          );
-          await captureProviderProof(
-            "utility-final.png",
-            page.locator("openclaw-select-picker:has(#model-providers-utility-model)"),
-          );
-        }
-      } finally {
-        await context.close();
-      }
+      await context.close();
     }
   });
 
   it("refreshes saved models while retaining rejection feedback until access changes", async () => {
-    const context = await recordedContext(1000);
+    const context = await browser.newContext(providerPageOptions(1280, 1000));
     const page = await context.newPage();
     const initialConfig = {
       agents: { defaults: { model: "openai/initial-model" } },
@@ -830,12 +745,6 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
         message: "synthetic model save rejected",
       });
       await page.getByRole("alert").filter({ hasText: "synthetic model save rejected" }).waitFor();
-      if (recordVisuals) {
-        await captureProviderProof(
-          "05-reconnect-save-error.png",
-          page.getByRole("alert").filter({ hasText: "synthetic model save rejected" }),
-        );
-      }
 
       const reconnectedConfig = {
         agents: { defaults: { model: "openai/reconnected-model" } },
@@ -847,7 +756,6 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
       await gateway.setMethodResponse("models.list", {
         models: [catalogModel("openai", "reconnected-model", "Reconnected Model")],
       });
-      // The rail retains its main-agent scope while Settings follows Writer.
       const authScope = { agentId: "writer" };
       const authRequestCount = (await gateway.getRequests("models.authStatus", authScope)).length;
       await gateway.closeLatest(1012, "model provider reconnect proof");
@@ -869,9 +777,6 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
       await expect
         .poll(async () => (await agentPicker.locator(".agent-select__label").textContent())?.trim())
         .toBe("Writer");
-      if (recordVisuals) {
-        await captureProviderProof("06-reconnected-model.png", primary);
-      }
 
       const accessAuthCount = (await gateway.getRequests("models.authStatus", authScope)).length;
       await gateway.setOperatorScopes(["operator.read"]);

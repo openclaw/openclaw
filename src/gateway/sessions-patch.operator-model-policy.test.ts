@@ -8,6 +8,7 @@ import {
 } from "../agents/operator-model-policy.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { expectRpcFailure } from "./rpc-frame.test-support.js";
 import { projectSessionsPatchEntry } from "./sessions-patch.js";
 
 // mock-isolation: Model-policy fixtures intentionally have no ACP metadata and must not open real session stores.
@@ -52,17 +53,14 @@ function fixture(defaultOnly = false) {
     modelOverride: "blocked",
     contextWindow: "extended",
   };
-  const source = new AbortController();
   let modelPolicy = prepareOperatorModelPolicy({ cfg, policy: { deny: ["fixture/blocked"] } });
   const operatorAuthority = createTestOperatorAuthority({
     profileId: "limited-operator",
     scopes: ["operator.write"],
-    assertCurrent: () => source.signal.throwIfAborted(),
     get modelPolicy() {
       return modelPolicy;
     },
   });
-  const revoke = () => source.abort(new Error("operator source changed"));
   const tighten = () => {
     modelPolicy = prepareOperatorModelPolicy({ cfg, policy: { allow: [] } });
   };
@@ -83,17 +81,15 @@ function fixture(defaultOnly = false) {
     expect(initial).toEqual(before);
     return result;
   };
-  return { initial, project, revoke, tighten };
+  return { initial, project, tighten };
 }
 
 describe("session model patches under operator policy", () => {
   it("requires explicit Access grants independently of model aliases and keeps clearing safe", async () => {
     const cfg: OpenClawConfig = { agents: { defaults: { model: "openai/fixture" } } };
-    const revoked = new AbortController();
     const operatorAuthority = createTestOperatorAuthority({
       profileId: "limited-operator",
       scopes: ["operator.write"],
-      assertCurrent: () => revoked.signal.throwIfAborted(),
       modelPolicy: prepareOperatorModelPolicy({ cfg, policy: { allow: ["openai/fixture"] } }),
       rolePolicy: {
         sessionAccessCap: "none",
@@ -115,31 +111,25 @@ describe("session model patches under operator policy", () => {
         isLabelInUse: () => false,
         patch: { key, cyberAccessProgram },
       });
-    expect(await project("daybreak_red")).toMatchObject({
-      ok: false,
-      error: { code: "FORBIDDEN" },
-    });
+    expectRpcFailure(await project("daybreak_red"), { code: "FORBIDDEN" });
     const blue = await project("daybreak_blue");
     assert(blue.ok);
     expect(blue.validateModelSelection?.()).toBeUndefined();
     const cleared = await project(null);
     assert(cleared.ok);
     expect(cleared.entry).not.toHaveProperty("cyberAccessProgram");
-    revoked.abort(new Error("Access role changed"));
-    expect(blue.validateModelSelection?.()).toMatchObject({ code: "FORBIDDEN" });
   });
 
-  it.each<[string | null, "source" | "model-policy" | undefined]>([
+  it.each<[string | null, "model-policy" | undefined]>([
     ["fixture/blocked", undefined],
     ["blocked", undefined],
     [null, undefined],
-    ["fixture/allowed", "source"],
     ["fixture/allowed", "model-policy"],
   ])("validates model %s after preparation (change=%s)", async (model, change) => {
     const value = fixture(model === null);
     const result = await value.project(
       model,
-      change === "source" ? value.revoke : change === "model-policy" ? value.tighten : undefined,
+      change === "model-policy" ? value.tighten : undefined,
     );
 
     if (model === null) {
@@ -155,13 +145,7 @@ describe("session model patches under operator policy", () => {
       expect(result.validateModelSelection?.()).toBeUndefined();
       expect(await value.project(model)).toMatchObject({ ok: false, error: denied });
     } else {
-      expect(result).toMatchObject({
-        ok: false,
-        error:
-          change === "source"
-            ? { ...denied, message: expect.stringContaining("operator source changed") }
-            : denied,
-      });
+      expectRpcFailure(result, denied);
     }
   });
 
@@ -183,11 +167,9 @@ describe("session model patches under operator policy", () => {
     const snapshot = captureOperatorModelPolicySnapshot(prepared);
     assert(snapshot);
     for (const modelPolicy of [prepared, restoreOperatorModelPolicySnapshot(snapshot)]) {
-      const source = new AbortController();
       const operatorAuthority = createTestOperatorAuthority({
         profileId: "limited-operator",
         scopes: ["operator.write"],
-        assertCurrent: () => source.signal.throwIfAborted(),
         modelPolicy,
       });
       const project = (model: string) =>
@@ -201,18 +183,14 @@ describe("session model patches under operator policy", () => {
           loadGatewayModelCatalogSnapshot: async () => ({ entries, routeVariants: entries }),
         });
       expect(await project("fixture/restricted-v1")).toMatchObject({ ok: false, error: denied });
-      expect(await project("fixture/restricted-v1-mini")).toMatchObject({
-        ok: false,
-        error: denied,
-      });
+      expectRpcFailure(await project("fixture/restricted-v1-mini"), denied);
       const allowed = await project("fixture/allowed");
       assert(allowed.ok);
-      source.abort(new Error("operator source changed"));
-      expect(allowed.validateModelSelection?.()).toMatchObject({ code: "FORBIDDEN" });
+      expect(allowed.validateModelSelection?.()).toBeUndefined();
     }
   });
 
-  it("keeps the admitted model selection but fences a retired source before commit", async () => {
+  it("keeps the admitted model selection when operator policy tightens before commit", async () => {
     const value = fixture();
     const result = await value.project("chosen");
     expect(result).toMatchObject({
@@ -223,7 +201,5 @@ describe("session model patches under operator policy", () => {
     expect(result.validateModelSelection?.()).toBeUndefined();
     value.tighten();
     expect(result.validateModelSelection?.()).toBeUndefined();
-    value.revoke();
-    expect(result.validateModelSelection?.()).toMatchObject({ code: "FORBIDDEN" });
   });
 });

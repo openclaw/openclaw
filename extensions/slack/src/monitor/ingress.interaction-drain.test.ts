@@ -2,7 +2,7 @@ import { App, SocketModeReceiver } from "@slack/bolt";
 import { loadGatewaySuspendCoordinatorForTest } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { expect, it, vi } from "vitest";
-import { installSlackTestRuntime } from "../test-runtime.test-support.js";
+import { installSlackInteractionTestRuntime } from "../test-runtime.test-support.js";
 import { registerSlackInteractionEvents } from "./events/interactions.js";
 import { createSlackDurableIngress } from "./ingress.js";
 import { createMonitorTestContext } from "./monitor-context.test-support.js";
@@ -24,8 +24,6 @@ function createReceiver() {
       },
     },
   });
-  // EventEmitter.emit discards the receiver's promise. Join its registered
-  // listener to observe the complete Bolt dispatch, including errors.
   const ack = vi.fn(async () => {});
   const deliver = async (body: unknown) => {
     for (const receive of receiver.client.listeners("slack_event")) {
@@ -41,7 +39,7 @@ it.each(["button", "message shortcut"] as const)(
     const { prepareGatewaySuspend, getGatewaySuspendStatus, resumeGatewaySuspend } =
       await loadGatewaySuspendCoordinatorForTest();
     const { app, ack, deliver } = createReceiver();
-    const runtime = installSlackTestRuntime();
+    const runtime = installSlackInteractionTestRuntime();
     const enqueued = vi.spyOn(runtime.system, "enqueueSessionEvent");
     const ctx = createMonitorTestContext({
       app,
@@ -57,7 +55,6 @@ it.each(["button", "message shortcut"] as const)(
     });
     const held = createDeferred<void>();
     const reached = createDeferred<void>();
-    // A wrongly admitted second interaction must finish so the ACK assertion can fail.
     let firstInteraction = true;
     ctx.readRuntimeContext = async () => {
       if (firstInteraction) {
@@ -67,7 +64,7 @@ it.each(["button", "message shortcut"] as const)(
       }
       return ctx;
     };
-    registerSlackInteractionEvents({ ctx });
+    registerSlackInteractionEvents({ ctx, handleSlackMessage: vi.fn() });
     const thread = "1700000000.000001";
     const message = { ts: "1700000000.000002", thread_ts: thread };
     const body = {
@@ -108,8 +105,6 @@ it.each(["button", "message shortcut"] as const)(
         activeCount: 1,
         blockers: [{ kind: "root-request", count: 1 }],
       });
-      // Drain readiness waits for writes, while accepted listeners remain active
-      // until handoff. Its prepared fence still refuses new direct deliveries.
       const result = prepare(true);
       if (result.status === "ready" || result.status === "draining") {
         suspensionId = result.suspensionId;

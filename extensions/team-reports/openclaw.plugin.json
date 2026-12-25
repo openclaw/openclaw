@@ -10,6 +10,9 @@
   "uiCapabilities": ["page", "navigation"],
   "name": "Team Reports",
   "description": "Daily, weekly, and monthly team activity reports from GitHub and Discord, with model-written summaries, shown in the OpenClaw app.",
+  "homepage": "https://github.com/",
+  "privacyPolicyUrl": "https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement",
+  "termsOfServiceUrl": "https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#h-api-terms",
   "categories": ["data-analytics"],
   "enabledByDefault": false,
   "contracts": {

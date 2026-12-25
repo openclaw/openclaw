@@ -40,7 +40,6 @@ export const qwenVideoGenerationProvider = buildDashscopeVideoGenerationProvider
   resolveRequestBaseUrl: resolveQwenVideoBaseUrl,
   resolveAigcBaseUrl: resolveDashscopeAigcApiBaseUrl,
   credentialPolicy: {
-    // Coding/Token Plan subscriptions use the same provider id but do not include Wan models.
     acceptsApiKey: (apiKey) => !apiKey.trim().startsWith("sk-sp-"),
     acceptsBaseUrl: isQwenVideoEndpointSupported,
     unsupportedMessage:

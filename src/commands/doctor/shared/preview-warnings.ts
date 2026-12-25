@@ -381,7 +381,6 @@ export async function collectDoctorPreviewNotes(params: {
   }
   const infoNotes: string[] = [];
   const warnings: string[] = [];
-  // Each non-empty scan contributes one note; keep its formatter's line order intact.
   const appendScanWarnings = <THit>(
     hits: THit[],
     collect: (params: { hits: THit[]; doctorFixCommand: string }) => string[],
@@ -647,12 +646,20 @@ export async function collectDoctorPreviewNotes(params: {
 
   const { collectStaleConfiguredAuthOrderWarnings } = await import("./stale-auth-order.js");
   warnings.push(
-    ...collectStaleConfiguredAuthOrderWarnings({
+    ...(await collectStaleConfiguredAuthOrderWarnings({
       cfg: params.cfg,
       doctorFixCommand: params.doctorFixCommand,
       env,
-    }),
+    })),
   );
+
+  const { repairGoogleAdaptiveConfig } = await import("./google-adaptive-config-repair.js");
+  const googleAdaptivePreview = await repairGoogleAdaptiveConfig(params.cfg, { env });
+  if (googleAdaptivePreview.changes.length > 0) {
+    warnings.push(
+      `Saved "adaptive" thinking on affected Google models should be migrated to preserve prior thinking levels. Run "${params.doctorFixCommand}" to migrate automatically.`,
+    );
+  }
 
   const { repairMergedGatewayOwnerProfile } =
     await import("../../../state/user-profiles-owner-migration.js");

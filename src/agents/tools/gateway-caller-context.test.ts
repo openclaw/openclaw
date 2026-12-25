@@ -7,12 +7,8 @@ import {
 } from "../../../packages/agent-core/src/internal-hooks.js";
 import { createExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
 import {
-  bindCommandOwnerAuthority,
-  captureCommandOwnerAssertion,
-} from "../../auto-reply/command-owner-authority.js";
-import {
+  captureExternalSessionCommitGuard,
   composeSessionSourceAssertion,
-  prepareSessionSourceEffect,
 } from "../../config/sessions/session-source-authority.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import {
@@ -28,14 +24,17 @@ import {
   wrapToolWithBeforeToolCallHook,
 } from "../agent-tools.before-tool-call.js";
 import { getChannelAgentToolMeta, setChannelAgentToolMeta } from "../channel-tool-metadata.js";
+import { resolveConversationCapabilityProfile } from "../conversation-capability-profile.js";
+import { isConversationToolAllowed } from "../conversation-tool-policy-pipeline.js";
+import * as globPatterns from "../glob-pattern.js";
 import {
   getToolTerminalPresentation,
   setToolTerminalPresentation,
 } from "../tool-terminal-presentation.js";
 import type { AnyAgentTool } from "./common.js";
 import {
-  captureGatewayToolCallerAssertion,
   getGatewayToolCallerIdentity as getCaller,
+  prepareGatewayToolCallerAssertion,
   withGatewayToolApprovalOwner,
   withGatewayToolCallerIdentity,
   wrapToolWithGatewayCallerIdentity,
@@ -84,44 +83,19 @@ function makeTool(): AnyAgentTool {
 }
 
 describe("gateway caller context wrapper", () => {
-  it("carries prepared command authority through nested caller receipts without losing revocation", async () => {
-    let active = true;
-    const synchronousSource = vi.fn();
-    const released = vi.fn();
-    const source = composeSessionSourceAssertion([
-      Object.assign(synchronousSource, {
-        prepareSessionSourceEffect: async () => ({ assertCurrent() {}, release: released }),
-      }),
-    ]);
-    const context = {};
-    bindCommandOwnerAuthority(context, {
-      sourceAssertion: source,
-      isCurrent() {
-        expect(this.sourceAssertion).toBe(source);
-        source();
-        return active;
-      },
-    });
-    const owner = expectDefined(captureCommandOwnerAssertion(context), "command owner");
-    const receipt = Object.assign(() => {
-      owner();
-      return true;
-    }, owner);
-    await withCallers(
-      [{ operationalRunInstance: runInstance("prepared-owner"), receiptAuthority: receipt }, {}],
+  it("lets Stop on the caller refuse a prepared watch admission", async () => {
+    const stop = new AbortController();
+    await withCaller(
+      { operationalRunInstance: runInstance("watch-stop"), approvalSignals: [stop.signal] },
       async () => {
-        const assertion = expectDefined(captureGatewayToolCallerAssertion(), "caller assertion");
-        const prepared = await prepareSessionSourceEffect(assertion);
+        const prepared = await prepareGatewayToolCallerAssertion();
         try {
-          prepared.assertCurrent();
-          expect(synchronousSource).not.toHaveBeenCalled();
-          active = false;
-          expect(() => prepared.assertCurrent()).toThrow("Channel operator authority changed");
-          expect(synchronousSource).not.toHaveBeenCalled();
+          prepared.assertCurrent?.();
+          stop.abort(new Error("synthetic Stop"));
+          expect(() => prepared.assertCurrent?.()).toThrow("synthetic Stop");
         } finally {
-          await prepared.release?.();
+          prepared.release();
         }
-        expect(released).toHaveBeenCalledOnce();
       },
     );
   });
@@ -167,6 +141,54 @@ describe("gateway caller context wrapper", () => {
     },
   );
 
+  it("reuses compiled patterns while retained source assertions evaluate current policy", async () => {
+    const allowed = "fixture_source_read_*";
+    const other = "fixture_source_write_*";
+    const tool = "fixture_source_read_item";
+    const profile = resolveConversationCapabilityProfile({
+      ...defaultCaller,
+      config: { tools: { allow: [allowed] } },
+    });
+    const allow = expectDefined(profile.policy.globalPolicy?.allow, "current allowlist");
+    const assertToolAllowed = vi.fn((name: string) => {
+      if (!isConversationToolAllowed(profile, name)) {
+        throw new Error("Tool denied by current policy");
+      }
+    });
+    using compile = vi.spyOn(globPatterns, "compileGlobPatterns");
+    await withCallers([{ assertToolAllowed }, {}, { assertToolAllowed }], async () => {
+      const assertTool = expectDefined(getCaller()?.assertToolAllowed, "live caller policy");
+      const source = composeSessionSourceAssertion([
+        captureExternalSessionCommitGuard(() => assertTool(tool)),
+      ]);
+      const prepared = await source.prepareSessionSource();
+      try {
+        for (let check = 0; check < 16; check++) {
+          prepared.assertCurrent();
+        }
+        allow[0] = other;
+        expect(() => prepared.assertCurrent()).toThrow("Tool denied by current policy");
+        allow[0] = allowed;
+        prepared.assertCurrent();
+      } finally {
+        await prepared.release?.();
+      }
+    });
+    const deniedProfile = resolveConversationCapabilityProfile({
+      agentId: "other",
+      sessionKey: "agent:other:session",
+      config: { tools: { deny: [allowed] } },
+    });
+    expect(isConversationToolAllowed(deniedProfile, tool)).toBe(false);
+    const compiledLists = compile.mock.calls
+      .flatMap(([{ raw }]) => (raw?.length === 1 ? raw : []))
+      .filter((pattern) => pattern === allowed || pattern === other);
+    expect({
+      assertions: assertToolAllowed.mock.calls.length,
+      compiledLists,
+    }).toEqual({ assertions: 18, compiledLists: [allowed, other] });
+  });
+
   it("preserves every delegated tool restriction through same-run wrappers", async () => {
     await withCallers(
       [
@@ -199,6 +221,13 @@ describe("gateway caller context wrapper", () => {
         expect(() => caller?.assertToolAllowed?.("process")).toThrow("process denied");
         expect(() => caller?.assertToolAllowed?.("read")).not.toThrow();
       },
+    );
+  });
+
+  it.each(["outer", "inner"] as const)("retains %s read-only restrictions", async (restricted) => {
+    await withCallers(
+      ["outer", "inner", "wrapper"].map((scope) => ({ readOnly: scope === restricted })),
+      () => expect(getCaller()?.readOnly).toBe(true),
     );
   });
 
@@ -394,8 +423,16 @@ describe("gateway caller context wrapper", () => {
     const run = runInstance("outer");
     let outerActive = sameRun;
     let innerActive = true;
-    const outer = () => outerActive;
-    const inner = () => innerActive;
+    const outer = () => {
+      if (!outerActive) {
+        throw new Error("outer revoked");
+      }
+    };
+    const inner = () => {
+      if (!innerActive) {
+        throw new Error("inner revoked");
+      }
+    };
     const outerSignal = sameRun ? new AbortController().signal : AbortSignal.abort();
     const innerSignal = new AbortController().signal;
     const identity = await withCallers(
@@ -406,13 +443,13 @@ describe("gateway caller context wrapper", () => {
       })),
       getCaller,
     );
-    expect(identity?.receiptAuthority?.()).toBe(true);
+    expect(() => identity?.receiptAuthority?.()).not.toThrow();
     if (sameRun) {
       outerActive = false;
-      expect(identity?.receiptAuthority?.()).toBe(false);
+      expect(() => identity?.receiptAuthority?.()).toThrow("outer revoked");
       outerActive = true;
       innerActive = false;
-      expect(identity?.receiptAuthority?.()).toBe(false);
+      expect(() => identity?.receiptAuthority?.()).toThrow("inner revoked");
       expect(identity?.approvalSignals).toEqual([outerSignal, innerSignal]);
     } else {
       expect(identity?.approvalSignals).toEqual([innerSignal]);

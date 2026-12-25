@@ -1,40 +1,94 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { err, ok } from "@openclaw/normalization-core/result";
+import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import {
   createVisibleAssistantResultEventMatcher,
+  matchesCurrentBranchOnly,
   matchesTranscriptEvent,
 } from "../../sessions/transcript-visible-record.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
+import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db.js";
 import type { SessionColdArchive } from "./session-accessor.sqlite-archive-types.js";
 import type {
   TranscriptEvent,
   LatestTranscriptAssistantText,
 } from "./session-accessor.sqlite-contract.js";
+import { readSessionEntryRow } from "./session-accessor.sqlite-entry-read.js";
 import type { ResolvedTranscriptReadScope } from "./session-accessor.sqlite-scope.js";
 import {
   hasSessionTranscriptMessageInDatabase,
   readLatestAssistantTextFromDatabase,
   readLatestAssistantMessageEvent,
 } from "./session-accessor.sqlite-transcript-metadata-read.js";
+import { resolveTranscriptAppendRefusal } from "./session-accessor.sqlite-transcript-write-guard.js";
 import { readVerifiedSessionColdChunks } from "./session-cold-storage-chunks.js";
 import { decodeSessionColdRecords } from "./session-cold-storage-codec.js";
+import { prepareArchivedSessionDetachment } from "./session-cold-storage-detach-prepare.worker.js";
 import {
   readSessionColdMetadataInDatabase,
   readSessionColdStorageInventory,
 } from "./session-cold-storage-inventory.js";
+import { createSessionColdPayloadReader } from "./session-cold-storage-payload-read.js";
+import { selectArchivedSessionDetachmentCandidates } from "./session-cold-storage-selection.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
+import { SESSION_DETACH_BATCH_SIZE } from "./session-cold-storage.types.js";
 import type { SessionTranscriptMatchDiagnostics } from "./session-history-read.types.js";
 import type { SessionStoreReadCustody } from "./session-store-read-candidates.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
-import type { SessionColdMetadataWorkerResult } from "./session-transcript-inventory.types.js";
+import type {
+  SessionColdMetadataWorkerResult,
+  SessionColdStorageInventoryWorkerInput,
+} from "./session-transcript-inventory.types.js";
 import { findTranscriptEventMatchingInDatabase } from "./session-transcript-match-read.js";
 import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
+import { selectTranscriptReport } from "./session-transcript-report-policy.js";
+import {
+  buildTranscriptReportNavigation,
+  readIndexedTranscriptReport,
+  readTranscriptReportEvent,
+  readTranscriptReportNavigation,
+} from "./session-transcript-report-read.js";
 import type { SessionTranscriptEventMatchRequest } from "./session-transcript-worker-read.types.js";
+import type {
+  SessionTranscriptReportReadInput,
+  SessionTranscriptReportReadResult,
+} from "./session-transcript-worker.types.js";
 import { projectAssistantTranscriptText } from "./transcript-assistant-delivery-read.js";
 
-export function readSessionColdStorageInventoryInWorker(options: OpenClawAgentDatabaseOptions) {
-  const counts = withOpenClawAgentDatabaseReadOnly(readSessionColdStorageInventory, options);
+export function readSessionColdStorageInventoryInWorker(
+  options: OpenClawAgentDatabaseOptions,
+  preview?: SessionColdStorageInventoryWorkerInput["detachPreview"],
+) {
+  const counts = withOpenClawAgentDatabaseReadOnly((database) => {
+    const inventory = readSessionColdStorageInventory(database);
+    if (!preview) {
+      return inventory;
+    }
+    const detachPreview = runSqliteReadSnapshotSync(
+      database.db,
+      () => {
+        const candidates = selectArchivedSessionDetachmentCandidates(
+          database,
+          preview.cutoff,
+          SESSION_DETACH_BATCH_SIZE,
+        );
+        const eligible = candidates.filter((candidate) =>
+          prepareArchivedSessionDetachment(
+            database,
+            database.path,
+            candidate,
+            preview.admissionIdentities,
+          ),
+        ).length;
+        return { eligible, skipped: candidates.length - eligible };
+      },
+      { databaseLabel: database.path, operationLabel: "session cold detachment preview" },
+    );
+    return { ...inventory, detachPreview };
+  }, options);
   return counts.found ? counts.value : readSessionColdStorageInventory();
 }
 
@@ -50,7 +104,97 @@ export function readSessionColdMetadataInWorker(
   return result.found ? result.value : { kind: "cold-metadata", archive: undefined };
 }
 
-/** Newest-first matching retains only one bounded archive chunk and verifies every chunk. */
+function hasCurrentSessionColdActiveProjection(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  archive: Omit<SessionColdArchive, "archive_blob">,
+): boolean | undefined {
+  const db = getNodeSqliteKysely<DB>(database.db);
+  const index = executeSqliteQueryTakeFirstSync(
+    database.db,
+    db
+      .selectFrom("session_transcript_index_state")
+      .select(["indexed_seq", "needs_rebuild"])
+      .where("session_id", "=", archive.session_id),
+  );
+  if (!index) {
+    return undefined;
+  }
+  if (index.needs_rebuild !== 0 || index.indexed_seq !== archive.last_seq) {
+    return false;
+  }
+  return !executeSqliteQueryTakeFirstSync(
+    database.db,
+    db
+      .selectFrom("session_transcript_active_events")
+      .select("event_seq")
+      .where("session_id", "=", archive.session_id)
+      .where("context_eligible", "is", null)
+      .limit(1),
+  );
+}
+
+export function readSessionTranscriptReportInWorker(
+  request: SessionTranscriptReportReadInput,
+): SessionTranscriptReportReadResult {
+  const resolved = { ...request.resolved, env: request.env };
+  const scope = { ...resolved, ...request.fence };
+  const read = withOpenClawAgentDatabaseReadOnly(
+    (database) =>
+      runSqliteReadSnapshotSync<SessionTranscriptReportReadResult>(database.db, () => {
+        const entry = readSessionEntryRow(database, resolved.sessionKey, "list")?.entry;
+        const refusal = resolveTranscriptAppendRefusal(entry, resolved, scope);
+        if (refusal) {
+          return err(refusal);
+        }
+        const { sessionId } = resolved;
+        const archive = readSessionColdTranscript(database.db, sessionId);
+        const selection = { kind: "custom", customTypes: request.customTypes } as const;
+        const indexed = archive
+          ? undefined
+          : readIndexedTranscriptReport(database, sessionId, selection, (seq) =>
+              readTranscriptReportEvent(database, sessionId, seq),
+            );
+        if (indexed) {
+          return ok(indexed.latest);
+        }
+        const navigation =
+          archive && !hasCurrentSessionColdActiveProjection(database, archive)
+            ? buildTranscriptReportNavigation(
+                (function* () {
+                  for (const chunk of readVerifiedSessionColdChunks(
+                    database.db,
+                    database.path,
+                    archive,
+                  )) {
+                    for (const record of decodeSessionColdRecords(chunk.bytes, chunk.archive)) {
+                      if (record.kind === "event") {
+                        yield { ...record.row, report_json: null };
+                      }
+                    }
+                  }
+                })(),
+              )
+            : readTranscriptReportNavigation(database, sessionId);
+        const readPayload = archive && createSessionColdPayloadReader(database, sessionId);
+        if (archive && !readPayload) {
+          throw new SessionTranscriptColdError(sessionId);
+        }
+        return ok(
+          selectTranscriptReport(
+            navigation.facts(),
+            (seq) =>
+              readPayload
+                ? asOptionalRecord(JSON.parse(readPayload(seq)))
+                : readTranscriptReportEvent(database, sessionId, seq),
+            selection,
+          ).latest,
+        );
+      }),
+    { ...request.database, env: request.env },
+  );
+  return read.found ? read.value : err(resolveTranscriptAppendRefusal(undefined, resolved, scope)!);
+}
+
 function findSessionColdTranscriptEvent(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   archive: Omit<SessionColdArchive, "archive_blob">,
@@ -62,9 +206,16 @@ function findSessionColdTranscriptEvent(
     diagnostics?: SessionTranscriptMatchDiagnostics;
   },
 ): { event: TranscriptEvent } | undefined {
-  let found: { event: TranscriptEvent } | undefined;
-  let indexReady = !selection?.active;
+  const activeProjection = selection?.active
+    ? hasCurrentSessionColdActiveProjection(database, archive)
+    : true;
+  const usesLegacyActiveProjection = selection?.active && activeProjection === undefined;
+  if (selection?.active && activeProjection === false) {
+    throw new SessionTranscriptColdError(archive.session_id);
+  }
+  let indexReady = !selection?.active || !usesLegacyActiveProjection;
   let unclassified = false;
+  let found: { event: TranscriptEvent } | undefined;
   for (const chunk of readVerifiedSessionColdChunks(database.db, database.path, archive, true)) {
     const events: Array<{ seq: number; event_json: string }> = [];
     const identities = new Map<string, number>();
@@ -75,10 +226,12 @@ function findSessionColdTranscriptEvent(
         selection.diagnostics.rowsVisited++;
         selection.diagnostics.coldRows++;
       }
-      if (record.kind === "index") {
-        indexReady = !record.row.needs_rebuild && record.row.indexed_seq === archive.last_seq;
-      } else if (record.kind === "active" && record.row.context_eligible === null) {
-        unclassified = true;
+      if (usesLegacyActiveProjection) {
+        if (record.kind === "index") {
+          indexReady = !record.row.needs_rebuild && record.row.indexed_seq === archive.last_seq;
+        } else if (record.kind === "active" && record.row.context_eligible === null) {
+          unclassified = true;
+        }
       }
       if (found) {
         continue;
@@ -121,25 +274,24 @@ function findSessionColdTranscriptEvent(
         if (match(event)) {
           found = { event };
         }
-      } catch {
-        // Match reads retain the hot reader's tolerance for malformed imported event JSON.
-      }
+      } catch {}
+    }
+    if (found && !usesLegacyActiveProjection) {
+      break;
     }
   }
-  if (selection?.active && (!indexReady || unclassified)) {
-    // Stale projections still need the existing restoration/reconciliation owner.
+  if (usesLegacyActiveProjection && (!indexReady || unclassified)) {
     throw new SessionTranscriptColdError(archive.session_id);
   }
   return found;
 }
 
-/** Identity classifications remain authoritative for exact imports, just as for hot rows. */
 function hasSessionColdTranscriptMessage(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   archive: Omit<SessionColdArchive, "archive_blob">,
 ): boolean {
   let present = false;
-  for (const chunk of readVerifiedSessionColdChunks(database.db, database.path, archive)) {
+  for (const chunk of readVerifiedSessionColdChunks(database.db, database.path, archive, true)) {
     const unclassifiedMessages = new Set<number>();
     for (const record of decodeSessionColdRecords(chunk.bytes, chunk.archive)) {
       if (present) {
@@ -156,20 +308,20 @@ function hasSessionColdTranscriptMessage(
           ) {
             unclassifiedMessages.add(record.row.seq);
           }
-        } catch {
-          /* Hot presence probes skip malformed imported payloads. */
-        }
+        } catch {}
       } else if (record.kind === "identity" && record.row.event_type !== null) {
         unclassifiedMessages.delete(record.row.seq);
         present = record.row.event_type === "message";
       }
     }
     present ||= unclassifiedMessages.size > 0;
+    if (present) {
+      break;
+    }
   }
   return present;
 }
 
-/** Keep cold detection and archive bytes in the same snapshot without changing hot queries. */
 function readColdAware<T>(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
@@ -248,7 +400,7 @@ export function findSessionTranscriptEventInWorker(
     target.sessionId,
     () => complete(findTranscriptEventMatchingInDatabase(database, request)),
     (archive) => {
-      const active = match.kind === "active-assistant" || match.kind === "canvas-widget";
+      const active = match.kind === "active-assistant" || matchesCurrentBranchOnly(match);
       const matchesVisibleFinal =
         match.kind === "visible-final"
           ? createVisibleAssistantResultEventMatcher(match.runId)

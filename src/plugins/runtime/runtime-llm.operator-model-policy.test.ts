@@ -1,33 +1,42 @@
+import {
+  createPluginRegistryFixture,
+  registerTestPlugin,
+} from "openclaw/plugin-sdk/plugin-test-contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
-import * as modelsConfigState from "../../agents/models-config-state.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import type * as CompletionRuntime from "../../agents/simple-completion-runtime.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../../agents/test-helpers/provider-model-fixture.js";
 import { ZERO_USAGE_FIXTURE } from "../../agents/test-helpers/usage-fixtures.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   runWithPluginSessionWorkAuthority,
   type PluginSessionWorkAuthority,
 } from "../../gateway/plugin-session-work-authority.js";
+import { createDirectChatContext } from "../../gateway/server-chat.agent-events.test-helpers.js";
+import { chatRpc } from "../../gateway/server-methods/chat-rpc-fixture.test-support.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
   createContext,
   createOperatorClient,
 } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { createSyntheticPluginRuntimeClient } from "../../gateway/server-plugin-runtime-client.js";
-import * as diagnosticEvents from "../../infra/diagnostic-events.js";
+import { roleClient, rolePolicyConfig } from "../../gateway/session-sharing.test-utils.js";
 import { AsyncWorkScope, trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import * as profileReader from "../../state/user-profile-list.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { clearActivePluginRegistry, setActivePluginRegistry } from "../runtime.js";
+import { createPluginRecord } from "../status.test-fixtures.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
@@ -35,9 +44,9 @@ import {
 import { createRuntimeLlm } from "./runtime-llm.runtime.js";
 import type {
   LlmCompleteParams,
+  LlmCompleteResult,
   LlmIsolatedAgentRuntimeCompleteParams,
 } from "./runtime-llm.types.js";
-import * as runtimeLogging from "./runtime-logging.js";
 
 const mocks = vi.hoisted(() => ({
   acquire: vi.fn<typeof CompletionRuntime.acquireSimpleCompletionModelForAgent>(),
@@ -61,7 +70,6 @@ const operatorSource = {
   canonicalIdentity: null,
   profileId: "model-reader",
   scopes: ["operator.write"],
-  assertCurrent() {},
 };
 const preparePolicy = (allow = ["test-provider/allowed"]) =>
   prepareOperatorModelPolicy({ cfg, policy: { sourceAgent: "main", allow }, manifestPlugins: [] });
@@ -90,20 +98,12 @@ function isolatedAnswer() {
 }
 
 function requester() {
-  let active = true;
   const release = vi.fn();
   const retain = vi.fn(() => release);
   return {
     release,
     retain,
-    retire: () => {
-      active = false;
-    },
-    authority: operator(() => {
-      if (!active) {
-        throw new Error("requester retired");
-      }
-    }, retain),
+    authority: operator(retain),
   };
 }
 
@@ -119,10 +119,9 @@ function waitForWork(started: Promise<unknown>, pending: Promise<unknown>) {
   return awaitGateBeforeSettlement(started, pending, "completion settled before work started");
 }
 
-function operator(assertCurrent: () => void = () => {}, retain?: () => () => void) {
+function operator(retain?: () => () => void) {
   return createTestOperatorAuthority({
     ...operatorSource,
-    assertCurrent,
     retain,
     modelPolicy: preparePolicy(),
   });
@@ -509,7 +508,9 @@ describe("operator model policy on plugin completions", () => {
           ),
         );
         const rejected = expect(pending).rejects.toThrow(
-          scenario === "restricted model" ? "cannot use this model" : /authority|request ended/,
+          scenario === "restricted model"
+            ? "cannot use this model"
+            : /authority|request ended|could not start/,
         );
         try {
           await Promise.race([started.promise, pending]);
@@ -587,14 +588,12 @@ describe("operator model policy on plugin completions", () => {
       const run = (model: string, source = authority) =>
         work.track(() => asOperator(source, () => llm.complete({ ...request("direct"), model })));
       const first = run("model-a");
-      // Vitest's manual mock loader shares import callstacks; overlap provider work after import.
       const second = waitForWork(firstStarted.promise, first).then(() => run("model-b"));
       try {
         await waitForWork(started.promise, Promise.all([first, second]));
         policy = preparePolicy(["test-provider/model-b"]);
         expect(signals.get("model-a")?.aborted).toBe(false);
         expect(signals.get("model-b")?.aborted).toBe(false);
-        expect(() => authority.assertCurrent()).not.toThrow();
         const nextAuthority = createTestOperatorAuthority({
           ...operatorSource,
           modelPolicy: policy,
@@ -622,8 +621,6 @@ describe("operator model policy on plugin completions", () => {
     { mode: "isolated", source: "unbound-operator", denial: "selected model" },
     { mode: "direct", source: "missing-binding", denial: "missing binding" },
     { mode: "direct", source: "agent-tool", denial: "prepared model" },
-    { mode: "direct", source: "agent-tool", denial: "retired requester" },
-    { mode: "isolated", source: "agent-tool", denial: "retired requester" },
   ] as const)(
     "rejects $denial before $mode provider execution from $source",
     async ({ mode, source, denial }) => {
@@ -632,22 +629,16 @@ describe("operator model policy on plugin completions", () => {
       } else if (denial === "prepared model") {
         mocks.acquire.mockResolvedValue(preparedModel("blocked", "blocked"));
       }
-      const authority = operator(() => {
-        if (denial === "retired requester") {
-          throw new Error("requester retired");
-        }
-      });
+      const authority = operator();
       await expectDenied(
         completeAs(authority, mode, source),
-        denial === "retired requester"
-          ? "requester retired"
-          : denial === "missing binding"
-            ? "Plugin model completion requires its current Gateway binding."
-            : expect.stringContaining(
-                source === "unbound-operator"
-                  ? "requires original Gateway authority"
-                  : "cannot use this model",
-              ),
+        denial === "missing binding"
+          ? "Plugin model completion requires its current Gateway binding."
+          : expect.stringContaining(
+              source === "unbound-operator"
+                ? "Plugin model completion requires its current Gateway binding."
+                : "cannot use this model",
+            ),
       );
       if (denial !== "prepared model") {
         expect(mocks.acquire).not.toHaveBeenCalled();
@@ -696,44 +687,10 @@ describe("operator model policy on plugin completions", () => {
   });
 
   it.each(["direct", "isolated"] as const)(
-    "rechecks a retired requester after awaited %s pricing before publishing usage",
-    async (mode) => {
-      const started = createDeferredCore();
-      const resume = createDeferredCore();
-      const { authority, retire, release, retain } = requester();
-      using pricing = vi
-        .spyOn(modelsConfigState, "captureModelsJsonCostSource")
-        .mockImplementation(async () => {
-          started.resolve();
-          await resume.promise;
-          return { providers: undefined };
-        });
-      using log = vi.spyOn(runtimeLogging, "writeRuntimeLog").mockImplementation(() => {});
-      using diagnostic = vi.spyOn(diagnosticEvents, "emitTrustedDiagnosticEvent");
-      mocks.isolated.mockResolvedValue({ ...isolatedAnswer(), usage: { input: 1, output: 1 } });
-      const llm = completion({ ...cfg, diagnostics: { enabled: true } });
-      const pending = withWork(() => asOperator(authority, () => llm.complete(request(mode))));
-      try {
-        await waitForWork(started.promise, pending);
-        retire();
-        resume.resolve();
-        await expectDenied(pending, "requester retired");
-        expect(pricing).toHaveBeenCalledOnce();
-        expect(log).not.toHaveBeenCalled();
-        expect(diagnostic).not.toHaveBeenCalled();
-        expect(release).toHaveBeenCalledTimes(retain.mock.calls.length);
-      } finally {
-        resume.resolve();
-        await Promise.allSettled([pending]);
-      }
-    },
-  );
-
-  it.each(["direct", "isolated"] as const)(
-    "codes source revocation during %s work before the next guard",
+    "stops %s work through the admitted Stop signal",
     async (mode) => {
       const controller = new AbortController();
-      const revocation = new Error("source revoked");
+      const stop = new Error("Stop requested");
       const started = createDeferredCore();
       const authority = createTestOperatorAuthority({
         ...operatorSource,
@@ -745,36 +702,30 @@ describe("operator model policy on plugin completions", () => {
         }
         started.resolve();
         await new Promise<never>((_resolve, reject) => {
-          signal.addEventListener("abort", () => reject(revocation), { once: true });
+          signal.addEventListener("abort", () => reject(stop), { once: true });
         });
       });
       const pending = completeAs(authority, mode);
       await Promise.race([started.promise, pending]);
-      controller.abort(revocation);
-      await expectDenied(pending);
+      controller.abort(stop);
+      if (mode === "direct") {
+        await expect(pending).rejects.toBe(stop);
+      } else {
+        await expect(pending).rejects.toMatchObject({
+          name: "LlmCompleteError",
+          code: "LLM_COMPLETION_ABORTED",
+        });
+      }
       expect(mocks.complete).not.toHaveBeenCalled();
     },
   );
 
-  it.each([
-    { mode: "direct", result: "answer" },
-    { mode: "isolated", result: "answer" },
-    { mode: "direct", result: "denial" },
-    { mode: "isolated", result: "denial" },
-  ] as const)(
-    "retains the requester through $mode cleanup after returning the $result",
-    async ({ mode, result }) => {
+  it.each(["direct", "isolated"] as const)(
+    "retains the requester through %s cleanup after returning the answer",
+    async (mode) => {
       const cleanup = createDeferredCore();
-      const { authority, retire, release, retain } = requester();
+      const { authority, release, retain } = requester();
       if (mode === "direct") {
-        if (result === "denial") {
-          mocks.complete.mockImplementation(async (params) => {
-            void trackAsyncWork(() => cleanup.promise);
-            retire();
-            params.assertCurrent?.();
-            throw new Error("retired completion passed its guard");
-          });
-        }
         mocks.acquire.mockImplementation(async () => ({
           ...preparedModel(),
           async [Symbol.asyncDispose]() {
@@ -782,12 +733,8 @@ describe("operator model policy on plugin completions", () => {
           },
         }));
       } else {
-        mocks.isolated.mockImplementation(async (params) => {
+        mocks.isolated.mockImplementation(async () => {
           void trackAsyncWork(() => cleanup.promise);
-          if (result === "denial") {
-            retire();
-            params.assertCurrent?.();
-          }
           return isolatedAnswer();
         });
       }
@@ -796,11 +743,7 @@ describe("operator model policy on plugin completions", () => {
         const pending = work.track(() =>
           asOperator(authority, () => completion().complete(request(mode))),
         );
-        if (result === "answer") {
-          await expect(pending).resolves.toMatchObject({ text: "Allowed answer." });
-        } else {
-          await expectDenied(pending);
-        }
+        await expect(pending).resolves.toMatchObject({ text: "Allowed answer." });
         expect(retain).toHaveBeenCalled();
         expect(release).not.toHaveBeenCalled();
       } finally {
@@ -811,3 +754,81 @@ describe("operator model policy on plugin completions", () => {
     },
   );
 });
+
+it.each(["key only", "explicit override", "Stop"] as const)(
+  "binds a registered plugin completion to the selected session (%s)",
+  async (scenario) => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      const pluginId = "knowledge";
+      const sessionKey = "agent:work:selection";
+      const config = {
+        ...rolePolicyConfig(),
+        agents: { ...cfg.agents, entries: { main: {}, work: {} } },
+        plugins: {
+          entries: { [pluginId]: { llm: { allowAgentIdOverride: scenario !== "key only" } } },
+        },
+      };
+      setRuntimeConfigSnapshot(config);
+      const client = roleClient("write", "session-writer");
+      client.connId = "writer";
+      const context = createDirectChatContext({ getRuntimeConfig: () => config });
+      const entered = createDeferredCore();
+      const resume = createDeferredCore();
+      if (scenario === "Stop") {
+        pauseExecution("direct", async (signal) => {
+          signal?.addEventListener("abort", () => resume.resolve(), { once: true });
+          entered.resolve();
+          await resume.promise;
+          signal?.throwIfAborted();
+        });
+      }
+      const { registry } = createPluginRegistryFixture(config);
+      let pending!: Promise<LlmCompleteResult>;
+      registerTestPlugin({
+        config,
+        registry,
+        record: createPluginRecord({ id: pluginId }),
+        register(api) {
+          api.session.controls.registerSessionAction({
+            id: "assess",
+            handler: ({ agentId }) => {
+              pending = api.runtime.llm.complete({ agentId, messages: [] });
+              void pending.catch(() => {});
+            },
+          });
+        },
+      });
+      setActivePluginRegistry(registry.registry);
+      try {
+        const response = await chatRpc(context, client, "plugins.sessionAction", {
+          pluginId,
+          actionId: "assess",
+          sessionKey,
+          ...(scenario === "key only" ? {} : { agentId: "work" }),
+        });
+        expect(response.slice(0, 2)).toEqual([true, { ok: true }]);
+        if (scenario === "Stop") {
+          await waitForWork(entered.promise, pending);
+          await upsertSessionEntryCore(
+            { agentId: "work", sessionKey },
+            {
+              sessionId: "selection",
+              updatedAt: 1,
+              visibility: "shared",
+            },
+          );
+          const stopped = await chatRpc(context, client, "chat.abort", { sessionKey });
+          expect(stopped.slice(0, 2)).toEqual([true, { ok: true, aborted: true, runIds: [] }]);
+          await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+          expect(mocks.complete).not.toHaveBeenCalled();
+        } else {
+          await expect(pending).resolves.toMatchObject({ agentId: "work", audit: { sessionKey } });
+        }
+      } finally {
+        resume.resolve();
+        await Promise.allSettled([pending]);
+        await clearActivePluginRegistry(registry.registry);
+      }
+    });
+  },
+);

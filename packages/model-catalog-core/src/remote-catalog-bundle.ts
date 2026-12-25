@@ -188,8 +188,6 @@ export type RemoteModelCatalogBundle = Omit<
   providers: Record<string, ModelCatalogProvider>;
 };
 
-// "Known" describes the supplied rates, not a complete tariff. Preserve omitted
-// components so ingestion retains the existing partial-cost contract.
 const knownPricingV2Schema = costSchema
   .extend({
     status: z.literal("known"),
@@ -219,12 +217,6 @@ const pricingV2Schema = z.discriminatedUnion("status", [
 
 export type RemoteModelCatalogPricingV2 = z.infer<typeof pricingV2Schema>;
 
-// Standalone rates cover models outside `models`, in USD per million tokens.
-// `upstreamPricing` is keyed by the source's vendor/model ID and serves passthrough
-// gateways plus same-vendor lookups. The entry's own rate wins; `alternatives` keep
-// later sources' rates for providers that allow only those sources. `passthroughOnly`
-// entries are owned by catalog rows and serve gateways alone. `providerPricing` holds
-// provider-owned rates for models without a catalog row.
 const sourcedPricingV2Schema = hostedPricingSchema
   .extend({ source: z.string().trim().min(1) })
   .strict();
@@ -405,11 +397,9 @@ function stripRemoteTransportOverrides(value: unknown): unknown {
   return Object.fromEntries(entries);
 }
 
-/** Removes every transport endpoint/header override before remote data reaches persistence. */
 export function sanitizeRemoteModelCatalogBundle<
   T extends RemoteModelCatalogBundle | RemoteModelCatalogBundleV2 | RemoteModelCatalogBundleV3,
 >(bundle: T): T {
-  // Provider dictionary keys are identities, even when named "headers" or "baseUrl".
   return (
     bundle.schemaVersion === 1
       ? stripRemoteTransportOverrides(bundle)
@@ -442,7 +432,6 @@ export function validateAndSanitizeRemoteModelCatalogBundle(
       return models.length > 0 ? [[id, { ...provider, models }]] : [];
     }),
   );
-  // v1 permits standalone pricing without declaring model providers.
   if (Object.keys(bundle.providers).length > 0 && Object.keys(providers).length === 0) {
     throw new Error("remote model catalog contains no valid models");
   }
@@ -496,9 +485,6 @@ export function validateAndSanitizeRemoteModelCatalogBundleV2(
   return sanitizeRemoteModelCatalogBundle({ ...bundle, providers, models });
 }
 
-// v3 readers freeze with their release, so a newer publisher's value degrades the narrowest
-// field instead of the row or catalog. The strict schemas keep validating authoring; readers
-// drop keys those schemas report as unknown and let `repair` fix one reported issue.
 type IssueRepair = (issue: z.core.$ZodIssue, value: unknown) => boolean;
 
 function valueAt(root: unknown, path: readonly PropertyKey[]): unknown {
@@ -546,7 +532,6 @@ function safeParseIgnoringUnknownKeys<T>(
   }
 }
 
-/** A null optional field is absent; a null required field still fails as missing. */
 function deleteNullAt(root: unknown, path: readonly PropertyKey[]): boolean {
   const parent = valueAt(root, path.slice(0, -1));
   const key = path.at(-1);
@@ -558,12 +543,6 @@ function deleteNullAt(root: unknown, path: readonly PropertyKey[]): boolean {
   );
 }
 
-/**
- * Unusable pricing is unknown; an unknown status hides the row like `deprecated` (configured
- * refs keep working, pickers and utility defaults skip it); unusable context window options or
- * decision routes are dropped, leaving `contextWindow` and `inference.chat`. An unknown row `api` still drops the row: this client cannot call that transport,
- * and without the hosted row the bundled row keeps the transport this build knows.
- */
 function repairV3Row(row: string, warn: CatalogWarning): IssueRepair {
   return (issue, value) => {
     if (deleteNullAt(value, issue.path)) {
@@ -610,7 +589,6 @@ function repairV3Row(row: string, warn: CatalogWarning): IssueRepair {
   };
 }
 
-/** Unsupported provider fields are absent; duplicate or blank recommendations are dropped. */
 function repairV3Provider(provider: string, warn: CatalogWarning): IssueRepair {
   return (issue, value) => {
     const [field] = issue.path;
@@ -622,7 +600,6 @@ function repairV3Provider(provider: string, warn: CatalogWarning): IssueRepair {
     }
     const ids = value[field];
     if (field === "recommendedModels" && Array.isArray(ids)) {
-      // Unique non-blank ids always parse, so this repair runs at most once.
       value[field] = [
         ...new Set(ids.flatMap((id) => (typeof id === "string" && id.trim() ? [id.trim()] : []))),
       ];
@@ -702,7 +679,6 @@ export function validateAndSanitizeRemoteModelCatalogBundleV3(
   if (models.length === 0) {
     throw new Error("remote model catalog contains no valid models");
   }
-  // Row salvage also removes chat references to dropped or native-only rows.
   const chatModels = models.filter((model) => model.inference?.chat !== false);
   const providers = Object.fromEntries(
     Object.entries(pruneRemoteCatalogRecommendations(declared, chatModels)).map(

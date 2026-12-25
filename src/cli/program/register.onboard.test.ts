@@ -7,6 +7,7 @@ import { Command } from "commander";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { resolveCliNetworkProxyPolicy } from "../command-path-policy.js";
+import { isOfflineSetupExplanation } from "../run-main-options.js";
 import { withCliTty } from "../run-main.bare-root.test-support.js";
 import { registerCoreCliCommands } from "./command-registry-core.js";
 import { createProgramContext } from "./context.js";
@@ -102,6 +103,7 @@ function expectOptionFailure(message: string, json: boolean) {
     expect(JSON.parse(call[0])).toMatchObject({
       ok: false,
       phase: "options",
+      message: diagnostic,
       error: { type: "cli_error", message: diagnostic },
     });
   } else {
@@ -113,6 +115,17 @@ function expectCall(target: typeof wizard, ...args: unknown[]) {
 }
 
 beforeEach(() => vi.resetAllMocks());
+
+it.each([false, true])(
+  "rejects an invalid display bind before dispatch (json=%s)",
+  async (json) => {
+    await runCli(["--gateway-bind-display", "invalid", ...(json ? ["--json"] : [])]);
+    expectOptionFailure(
+      'Invalid --gateway-bind-display "invalid". Use "loopback", "tailnet", "lan", "auto", "custom".',
+      json,
+    );
+  },
+);
 
 it("passes a plugin's boolean consent flag without string coercion", async () => {
   await runCli(["--non-interactive", "--accept-risk", "--local-embedding-only"]);
@@ -150,14 +163,23 @@ it("inherits the parent agent instead of a leaf default", async () => {
 });
 
 it("resolves explicitly disabled daemon installation", async () => {
-  await runCli("--no-install-daemon");
-  expectCall(wizard, expect.objectContaining({ installDaemon: false }), runtime);
+  await runCli("--no-install-daemon --gateway-bind-display lan");
+  expectCall(
+    wizard,
+    expect.objectContaining({
+      installDaemon: false,
+      gatewayBind: undefined,
+      gatewayBindDisplay: "lan",
+    }),
+    runtime,
+  );
   expect(wizard.mock.calls[0]?.[0]).not.toHaveProperty("tailscaleResetOnExit");
 });
 
 it.each([
   ["recommendations --json refresh", "parent option(s): --json.", false],
   ["--json --reset recommendations", "parent option(s): --reset.", true],
+  ["--gateway-port invalid --json", "--gateway-port must be an integer between 1 and 65535.", true],
   [
     "--custom-image-input --custom-text-input --json",
     "Use either --custom-image-input or --custom-text-input, not both.",
@@ -165,8 +187,14 @@ it.each([
   ],
   ["--json --modern --non-interactive", "explicit risk acknowledgement", true],
   ["--modern --no-install-daemon", "--modern cannot be combined with: --no-install-daemon.", false],
+  [["--modern", "--agent-name", ""], "Invalid --agent-name: Agent name is required.", false],
+  [
+    ["--modern", "--agent-name", " ", "--json"],
+    "Invalid --agent-name: Agent name is required.",
+    true,
+  ],
 ] as const)("rejects invalid options: %s", async (args, message, json) => {
-  await runCli(args);
+  await runCli(typeof args === "string" ? args : [...args]);
   expectOptionFailure(message, json);
 });
 
@@ -204,6 +232,32 @@ describe("setup routing", () => {
     expect(systemAgent).not.toHaveBeenCalled();
   }
   beforeEach(() => configSnapshot({}, false));
+
+  it("explains only the explicit offline request without reading setup config", async () => {
+    const args = ["--json", "--explain-error", "OpenClaw config is invalid"];
+    await runSetup(args);
+    const call = expectDefined(runtime.log.mock.calls[0], "offline JSON reply");
+    expect(JSON.parse(call[0])).toEqual({
+      reply: expect.stringContaining("openclaw config validate"),
+    });
+    expectNoCalls(config, setup, wizard, systemAgent);
+    const argv = ["node", "openclaw", "setup"];
+    expect(
+      await isOfflineSetupExplanation({
+        primary: "setup",
+        argv: [...argv, "-m", "--explain-error"],
+      }),
+    ).toBe(false);
+    expect(
+      await isOfflineSetupExplanation({ primary: "setup", argv: [...argv, "--wizard", ...args] }),
+    ).toBe(true);
+  });
+
+  it("reports offline explanation conflicts as JSON option failures before reading config", async () => {
+    await runSetup("--explain-error example --wizard --json");
+    expectOptionFailure("--explain-error cannot be combined with: --wizard.", true);
+    expect(config).not.toHaveBeenCalled();
+  });
 
   it.skipIf(process.platform === "win32").each(["default", "configured", "missing"])(
     "exposes the verified desktop CLI without reading config or running setup (home=%s)",
@@ -270,7 +324,6 @@ describe("setup routing", () => {
             }
           }
         });
-        // Source the installed PATH without loading host-wide shell startup files.
         const output = execFileSync(
           "/bin/bash",
           ["--noprofile", "--norc", "-c", ". \"$HOME/.bashrc\"; openclaw qr 'literal argument'"],
@@ -354,19 +407,32 @@ describe("setup routing", () => {
     expectWizard({ json: true });
   });
 
-  it("registers the hidden retired-name alias through lazy registration", async () => {
-    const program = new Command().name("openclaw");
+  it.each([
+    "crestodian --message status",
+    "setup --message status",
+    "setup --message status --gateway-bind-display lan",
+  ])("keeps setup request and flag boundaries: %s", async (args) => {
+    const program = new Command().name("openclaw").exitOverride();
     registerCoreCliCommands(program, createProgramContext(), ["node", "openclaw", "--help"]);
     expect(program.helpInformation()).not.toContain("crestodian");
-    await program.parseAsync(["crestodian", "--message", "status"], { from: "user" });
+    if (args.includes("--gateway-bind-display")) {
+      await expect(program.parseAsync(args.split(" "), { from: "user" })).rejects.toMatchObject({
+        code: "commander.unknownOption",
+      });
+      expectNoCalls(wizard, systemAgent);
+      return;
+    }
+    await program.parseAsync(args.split(" "), { from: "user" });
     expect(systemAgent).toHaveBeenCalledWith(
       { message: "status", yes: false, json: false },
       runtime,
     );
+    expect(wizard).not.toHaveBeenCalled();
   });
 
   it.each([
     ["--baseline --mode remote --json", "--baseline cannot be combined with: --mode.", true],
+    ["--gateway-port 65536 --json", "--gateway-port must be an integer between 1 and 65535.", true],
     [["--gateway-port", ""], "--gateway-port must be an integer between 1 and 65535.", false],
   ] as const)("rejects invalid setup options: %s", async (args, message, json) => {
     await runSetup(typeof args === "string" ? args : [...args]);

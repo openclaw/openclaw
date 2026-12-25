@@ -6,6 +6,7 @@ import type {
   RealtimeVoiceBridgeCreateRequest,
   RealtimeVoiceProviderPlugin,
 } from "openclaw/plugin-sdk/realtime-voice";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -46,18 +47,76 @@ function createOwner(agentId: string, id: string, model: string) {
   };
 }
 
-// A timed-out callback can still be closing its runtime when Vitest enters afterEach.
 let fixtureCleanup: Promise<void> | undefined;
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
-    await fixtureCleanup;
-    cleanup();
-    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReset();
-    resetPluginStateStoreForTests();
+    try {
+      await fixtureCleanup;
+      await closeOpenClawStateDatabaseAsync();
+      resetPluginStateStoreForTests();
+      cleanup();
+    } finally {
+      mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReset();
+    }
   }),
 );
 
 describe("voice-call realtime route ownership", () => {
+  it("rejects an unplayable conversation opening before dialing and leaves notify playback with the carrier", async () => {
+    const reason = "Use a model with a prompted greeting.";
+    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockResolvedValue({
+      ...createOwner("main", "test", "continuous-audio"),
+      capabilities: { initialGreetingUnavailableReason: reason },
+    });
+    const config = createVoiceCallBaseConfig();
+    config.store = tempDirs.make("openclaw-voice-opening-");
+    config.serve = { ...config.serve, port: 0 };
+    config.realtime.enabled = true;
+    config.maxConcurrentCalls = 2;
+    const dial = vi.spyOn(MockProvider.prototype, "initiateCall");
+    try {
+      const runtime = await createVoiceCallRuntime({
+        scheduler: createTestPluginServiceScheduler(),
+        config,
+        coreConfig: {},
+        agentRuntime: {} as never,
+        stateRuntime: createVoiceCallStateRuntimeForTests(),
+      });
+      try {
+        const to = "+15550001111";
+        await expect(
+          runtime.manager.initiateCall(to, undefined, {
+            mode: "conversation",
+            message: "A required opening",
+          }),
+        ).resolves.toEqual({
+          success: false,
+          callId: "",
+          error: reason,
+        });
+        expect(dial).not.toHaveBeenCalled();
+        expect(
+          (await runtime.manager.initiateCall(to, undefined, { mode: "conversation" })).success,
+        ).toBe(true);
+        expect(
+          (
+            await runtime.manager.initiateCall(to, undefined, {
+              mode: "notify",
+              message: "Carrier-owned notice",
+            })
+          ).success,
+        ).toBe(true);
+        expect(dial).toHaveBeenCalledTimes(2);
+        expect(dial.mock.calls[1]?.[0].inlineTwiml).toContain("Carrier-owned notice");
+        expect(mocks.resolveConfiguredRealtimeVoiceProviderAsync).toHaveBeenCalledOnce();
+      } finally {
+        await runtime.stop();
+      }
+    } finally {
+      dial.mockRestore();
+    }
+  });
+
   it("selects provider readiness and bridge auth from each inbound number owner", async ({
     signal,
   }) => {

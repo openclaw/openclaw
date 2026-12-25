@@ -50,9 +50,7 @@ async function clearChromeSingletonArtifacts(userDataDir: string) {
   for (const basename of CHROME_SINGLETON_LOCK_PATHS) {
     try {
       await fs.rm(path.join(userDataDir, basename), { force: true });
-    } catch {
-      // ignore best-effort cleanup
-    }
+    } catch {}
   }
 }
 
@@ -85,8 +83,6 @@ export async function clearRecoveredChromeSingletonArtifacts(
   if ((await readSingletonLockTarget(userDataDir)).status === "missing") {
     return true;
   }
-  // A shell can inherit a dead full-Chromium lock with a different PID.
-  // Only the captured local owner may be cleared after the stopped process exits.
   return (
     expectedLock.status === "owner" &&
     expectedLock.hostname === os.hostname() &&

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { registerAgentHarness } from "../../agents/harness/registry.js";
 import type { AgentHarness } from "../../agents/harness/types.js";
@@ -11,13 +11,17 @@ import {
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import {
+  createOpenClawTestState,
+  withOpenClawTestState,
+} from "../../test-utils/openclaw-test-state.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store-worker.js";
 import { createWorkerPlacementMoveService } from "../worker-environments/placement-move-service.js";
 import { FORCED_WORKER_ABANDONMENT_ERROR } from "../worker-environments/placement-record.js";
 import type { WorkerSessionPlacementRecord } from "../worker-environments/placement-store.js";
 import type { WorkerPlacementDispatchRequest } from "../worker-environments/service-contract.js";
+import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
 import { flushPendingSessionsChangedEvents } from "./session-change-event.js";
 import {
   dispatchTestSessionId as sessionId,
@@ -40,6 +44,14 @@ const originalPluginRegistry = getActivePluginRegistry();
 const worktree = { id: "worktree-1", branch: "openclaw/cloud-test", repoRoot: "/repo" };
 const moveSource = { generation: 4, environmentId: "environment-previous", ownerEpoch: 1 };
 const projectProfiles = { "github.com/acme/app": "test" };
+
+beforeAll(async () => {
+  const state = await createOpenClawTestState({
+    layout: "state-only",
+    label: "sessions-dispatch",
+  });
+  return state.cleanup;
+});
 
 function useWorktreeSession(
   entry: Partial<NonNullable<Parameters<typeof targetWithEntry>[0]>> = {},
@@ -85,7 +97,6 @@ function capturePlacementChanges() {
   const changes = vi.fn();
   onTestFinished(
     sessionChanges.subscribe((change) => {
-      // Exclude qualified owner publications and fixture preparation writes.
       if ("sessionKey" in change && change.agentId === undefined) {
         changes(change);
       }
@@ -95,11 +106,12 @@ function capturePlacementChanges() {
 }
 
 function expectMoveResult(respond: RespondFn, state: string, generation: number) {
-  expect(respond).toHaveBeenCalledWith(
-    true,
-    { ok: true, key: sessionKey, sessionId, placement: { state, generation } },
-    undefined,
-  );
+  expectRpcResult(respond, {
+    ok: true,
+    key: sessionKey,
+    sessionId,
+    placement: { state, generation },
+  });
 }
 
 function expectDispatchError(
@@ -107,11 +119,7 @@ function expectDispatchError(
   message: unknown,
   code: string = ErrorCodes.INVALID_REQUEST,
 ) {
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({ code, message }),
-  );
+  expectRpcError(respond, { code, message });
 }
 
 function reclaimActivePlacement(): WorkerSessionPlacementRecord {
@@ -133,10 +141,9 @@ function reclaimContext(
 }
 
 function expectReclaimed(respond: unknown, state = "reclaimed") {
-  expect(respond).toHaveBeenCalledWith(
-    true,
+  expectRpcResult(
+    respond,
     expect.objectContaining({ ok: true, placement: expect.objectContaining({ state }) }),
-    undefined,
   );
 }
 
@@ -195,14 +202,10 @@ describe("sessions.dispatch", () => {
       params,
     );
     expect(dispatch).not.toHaveBeenCalled();
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: ErrorCodes.INVALID_REQUEST,
-        ...(message === undefined ? {} : { message }),
-      }),
-    );
+    expectRpcError(respond, {
+      code: ErrorCodes.INVALID_REQUEST,
+      ...(message === undefined ? {} : { message }),
+    });
   });
 
   it("rejects a per-project mapping to an unknown profile as invalid", async () => {
@@ -227,15 +230,11 @@ describe("sessions.dispatch", () => {
     );
 
     expect(dispatch).not.toHaveBeenCalled();
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: ErrorCodes.INVALID_REQUEST,
-        message:
-          "cloudWorkers.projectProfiles mapping github.com/acme/app references unconfigured profile missing",
-      }),
-    );
+    expectRpcError(respond, {
+      code: ErrorCodes.INVALID_REQUEST,
+      message:
+        "cloudWorkers.projectProfiles mapping github.com/acme/app references unconfigured profile missing",
+    });
   });
 
   it.each([
@@ -560,19 +559,23 @@ describe("sessions.dispatch", () => {
           sessionId,
           sessionKey,
           agentId: "main",
-          executionMode: "worker-turn",
+          executionMode: "remote-exec",
           profileId,
           machineClass: "large",
           os: "os-a",
-          devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+          devicePlacement: {
+            requiredNodeCommands: [],
+            consumesWorkerSlot: false,
+            sandboxExec: true,
+          },
         }),
         expect.any(Function),
         expect.any(Function),
         undefined,
       );
       expect(changes.mock.calls).toEqual(Array.from({ length: 5 }, () => [{ sessionKey }]));
-      expect(respond).toHaveBeenCalledWith(
-        true,
+      expectRpcResult(
+        respond,
         expect.objectContaining({
           ok: true,
           key: sessionKey,
@@ -583,7 +586,6 @@ describe("sessions.dispatch", () => {
             activeOwnerEpoch: 2,
           }),
         }),
-        undefined,
       );
     },
   );
@@ -655,18 +657,14 @@ describe("sessions.dispatch", () => {
 
       const writeRespond = await request("operator.write");
 
-      expect(writeRespond).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({
-          code: ErrorCodes.FORBIDDEN,
-          details: {
-            code: "MISSING_SCOPE",
-            missingScope: "operator.admin",
-            requiredScopes: ["operator.admin"],
-          },
-        }),
-      );
+      expectRpcError(writeRespond, {
+        code: ErrorCodes.FORBIDDEN,
+        details: {
+          code: "MISSING_SCOPE",
+          missingScope: "operator.admin",
+          requiredScopes: ["operator.admin"],
+        },
+      });
       expect(mocks.resolveTarget).not.toHaveBeenCalled();
       expect(mocks.runCommandWithTimeout).not.toHaveBeenCalled();
       expect(dispatch).not.toHaveBeenCalled();
@@ -683,15 +681,14 @@ describe("sessions.dispatch", () => {
         expect.any(Function),
         controller.signal,
       );
-      expect(adminRespond).toHaveBeenCalledWith(
-        true,
+      expectRpcResult(
+        adminRespond,
         expect.objectContaining({
           ok: true,
           key: sessionKey,
           sessionId,
           placement: expect.objectContaining({ state: "active" }),
         }),
-        undefined,
       );
     });
   });
@@ -944,5 +941,69 @@ describe("device-folder placement constraints", () => {
     );
     expectDispatchError(respond, expect.stringContaining("recovery to Gateway is unavailable"));
     expect(reclaim).not.toHaveBeenCalled();
+  });
+});
+
+describe("required-sandbox placement", () => {
+  beforeEach(() => {
+    mocks.resolveTarget.mockReturnValue(targetWithEntry({ sessionId, sandbox: "required" }));
+  });
+  const getRuntimeConfig = () => ({
+    cloudWorkers: {
+      profiles: { paired: { provider: "device", settings: { device: "device-1" } } },
+    },
+  });
+  it.each([{ autoDevice: true as const }, { deviceId: "device-1" }, { profileId: "paired" }])(
+    "refuses a paired-device dispatch %j before provisioning",
+    async (target) => {
+      const dispatch = vi.fn();
+      const respond = await invoke(
+        dispatchContext(dispatch, { getRuntimeConfig } as never),
+        target,
+      );
+      expectDispatchError(respond, expect.stringContaining("requires a sandbox"));
+      expect(dispatch).not.toHaveBeenCalled();
+    },
+  );
+  it("refuses a repository default profile on a paired device", async () => {
+    useWorktreeSession({ sandbox: "required" }, "/repo/worktree");
+    mocks.runCommandWithTimeout.mockResolvedValue({
+      code: 0,
+      stdout: "https://github.com/acme/app.git\n",
+      stderr: "",
+    });
+    const dispatch = vi.fn();
+    const respond = await invoke(
+      dispatchContext(dispatch, {
+        getRuntimeConfig: () => ({
+          cloudWorkers: {
+            ...getRuntimeConfig().cloudWorkers,
+            projectProfiles: { "github.com/acme/app": "paired" },
+          },
+        }),
+      } as never),
+      {},
+    );
+    expectDispatchError(respond, expect.stringContaining("requires a sandbox"));
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+  it.each([
+    { kind: "device" as const, deviceId: "device-1" },
+    { kind: "profile" as const, profileId: "paired" },
+  ])("refuses a move onto a paired device: %j", async (target) => {
+    const move = vi.fn();
+    const respond = await invokeSessionMove(
+      makeContext({
+        getRuntimeConfig,
+        workerPlacementDispatchService: { dispatch: vi.fn(), move },
+        workerSessionPlacementService: { getMany: () => new Map() },
+      } as never),
+      {
+        expected: { generation: 1, environmentId: "cloud-environment", ownerEpoch: 1 },
+        target,
+      },
+    );
+    expectDispatchError(respond, expect.stringContaining("requires a sandbox"));
+    expect(move).not.toHaveBeenCalled();
   });
 });

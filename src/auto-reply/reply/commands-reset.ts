@@ -1,4 +1,3 @@
-/** Handles /new and /reset command flows, including soft reset and ACP-bound sessions. */
 import { clearAllCliSessions } from "../../agents/cli-session.js";
 import { resetConfiguredBindingTargetInPlace } from "../../channels/plugins/binding-targets.js";
 import { updateSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -7,6 +6,7 @@ import { isAcpSessionKey } from "../../routing/session-key.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { isResetAuthorizedForContext } from "../command-auth.js";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
+import { isTranscriptCommand } from "../transcript-command.js";
 import { applyCommandTextToContext } from "./command-context-rewrite.js";
 import { commandReply } from "./command-gates.js";
 import { resolveBoundAcpThreadSessionKey } from "./commands-acp/targets.js";
@@ -26,7 +26,6 @@ type InternalResetCommandOptions = NonNullable<HandleCommandsParams["opts"]> & {
 
 function applyAcpResetTailContext(ctx: HandleCommandsParams["ctx"], resetTail: string): void {
   applyCommandTextToContext(ctx, resetTail);
-  // Mark the context so ACP dispatch continues with the post-reset tail, not the reset command.
   ctx.AcpDispatchTailAfterReset = true;
 }
 
@@ -38,10 +37,12 @@ async function isResetAuthorized(params: ResetCommandParams): Promise<boolean> {
   });
 }
 
-/** Handles reset/new commands or returns null when another command handler should continue. */
 export async function maybeHandleResetCommand(
   params: ResetCommandParams,
 ): Promise<CommandHandlerResult | null> {
+  if (isTranscriptCommand(params.ctx, params.ctx.commandText ?? params.command.rawBodyNormalized)) {
+    return null;
+  }
   const resetMatch = params.command.commandBodyNormalized.match(/^\/(new|reset)(?:\s|$)/i);
   if (!resetMatch) {
     return null;
@@ -50,7 +51,6 @@ export async function maybeHandleResetCommand(
     logVerbose(
       `Ignoring /${resetMatch[1]} from unauthorized sender: ${params.command.senderId || "<unknown>"}`,
     );
-    // Internal ingress can forward replies externally; keep those denials silent too.
     return isInternalMessageChannel(params.ctx.Provider || params.ctx.Surface) &&
       isInternalMessageChannel(params.command.channel)
       ? commandReply(

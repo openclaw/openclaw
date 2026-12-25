@@ -113,7 +113,6 @@ describe("reefOutboundAdapter", () => {
     } finally {
       replacementAuthority.release();
       firstAuthority.release();
-      // The held send must settle before the store teardown, even after an assertion fails.
       guardPaused.resolve();
       await stale;
     }
@@ -138,6 +137,52 @@ describe("reefOutboundAdapter", () => {
     } finally {
       authority.release();
     }
+  });
+
+  it("keeps only held conversation turns queued for reply correlation", async () => {
+    const { flow, stores, relay } = await createFlow({
+      verdicts: [{ ...allow, decision: "review" }],
+    });
+    const authority = createReefRuntimeAuthority();
+    authority.activate({ flow, friends: {}, reviews: {} } as never);
+    try {
+      for (const preparedMessageId of [undefined, messageId]) {
+        await expect(
+          reefMessageAdapter.send.text({ ...message, preparedMessageId }),
+        ).rejects.toMatchObject({
+          cause: { reviewOutcome: "pending" },
+          pendingReview: expect.stringMatching(/^[a-f0-9]{64}$/),
+          retryable: preparedMessageId !== undefined,
+          ...(preparedMessageId ? { retryAfterReview: true } : {}),
+        });
+      }
+      const held = (await stores.reviews.list()).find((review) => review.id === messageId);
+      await flow.decideReview(held!.approvalDigest, true);
+      await expect(
+        reefMessageAdapter.send.text({ ...message, preparedMessageId: messageId }),
+      ).rejects.toMatchObject({ retryAfterReview: true });
+      expect(relay.sendEnvelope).toHaveBeenCalledOnce();
+    } finally {
+      authority.release();
+    }
+    await expect(
+      reefMessageAdapter.send.text({ ...message, preparedMessageId: messageId }),
+    ).rejects.toMatchObject({ retryWhenConnected: true });
+  });
+
+  it("stops old queued holds without losing identified turns or unrelated retries", () => {
+    const recover = (failure: string, preparedMessageId?: string) =>
+      reefMessageAdapter.durableFinal.admitDeferredDelivery({
+        cfg: {},
+        channel: "reef",
+        to: "alice",
+        phase: "recovery",
+        priorFailure: { message: failure, preparedMessageId },
+      }).status;
+    const held = "review approval pending | OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED";
+    expect(recover(held)).toBe("permanent_rejection");
+    expect(recover(held, messageId)).toBe("allowed");
+    expect(recover("guard unavailable")).toBe("allowed");
   });
 
   it("keeps guard availability failures retryable before dispatch", async () => {

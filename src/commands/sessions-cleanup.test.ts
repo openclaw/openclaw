@@ -319,7 +319,6 @@ describe("sessionsCleanupCommand", () => {
   });
 
   it("finishes a large distinct-label preview with the normal CLI process stack", () => {
-    // A worker's larger stack can hide the argument limit in label-width spreads.
     const result = spawnSync(
       process.execPath,
       [
@@ -389,6 +388,17 @@ describe("sessionsCleanupCommand", () => {
     );
     expect(logs.join("\n")).not.toContain("\u001b[31m");
     expectLogsToInclude(logs, "Total: 3 kept, 4 pruned");
+  });
+
+  it.each([true, false])("groups a single --all-agents store (dryRun=%s)", async (dryRun) => {
+    mockPreviews(cleanupPreview({}));
+    mocks.callGateway.mockResolvedValue(gatewayCleanupResult("/gateway/main.sqlite"));
+    await cleanup({ json: true, dryRun, allAgents: true });
+
+    const { stores, allAgents, ...summary } = JSON.parse(logs[0] ?? "{}");
+    expect(allAgents).toBe(true);
+    expect(summary).toMatchObject({ agentId: "main", dryRun });
+    expect(stores).toEqual([summary]);
   });
 
   it("returns grouped JSON for --all-agents dry-runs", async () => {

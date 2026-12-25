@@ -14,9 +14,9 @@ How attachments move in and out, how outbound text is chunked, and which deliver
 
 <AccordionGroup>
   <Accordion title="Attachments and media">
-    - inbound attachment ingestion is **off by default** — set `channels.imessage.includeAttachments: true` to forward photos, voice memos, video, and other attachments to the agent. With it disabled, attachment-only iMessages are dropped before reaching the agent and may produce no `Inbound message` log line at all.
-    - remote inbound attachment paths can be fetched via SCP when `remoteHost` is set
-    - outbound files are staged into an owner-only temporary path on the configured or auto-detected Messages Mac, passed to `imsg` by that remote path, and cleaned up best-effort after success, failure, or timeout; cleanup failure emits a warning and can leave owner-only residue
+    - inbound attachments are **off by default** — set `channels.imessage.includeAttachments: true` to send photos, voice memos, video, and other files to the agent. When off, attachment-only messages are dropped and may leave no log line.
+    - with a remote Mac, set `remoteHost` so OpenClaw can copy attachments over SCP
+    - outbound files are copied to a temporary folder on the Messages Mac; if cleanup fails, a warning is logged and the file can remain there
     - attachment paths must match allowed roots:
       - `channels.imessage.attachmentRoots` (local)
       - `channels.imessage.remoteAttachmentRoots` (remote SCP mode)
@@ -57,10 +57,9 @@ How attachments move in and out, how outbound text is chunked, and which deliver
     - `imessage:<contact>` requires iMessage
     - `sms:<contact>` requires SMS
 
-    Bare contact names and mixed alphanumeric aliases are rejected instead of being converted to
-    a phone number. If an existing automation uses one, add `auto:`, `imessage:`, or `sms:` to
-    make the intended delivery service explicit.
+    Without a prefix, contact names and aliases are rejected.
 
+    List your chats:
     ```bash
     imsg chats --limit 20
     ```

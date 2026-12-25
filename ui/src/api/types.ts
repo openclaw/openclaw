@@ -99,6 +99,7 @@ export type ConfigSnapshot = {
   hash?: string | null;
   configRevisionHash?: string | null;
   appliedConfigHash?: string | null;
+  applyFailed?: boolean;
   parsed?: unknown;
   valid?: boolean | null;
   sourceConfig?: Record<string, unknown> | null;
@@ -107,7 +108,6 @@ export type ConfigSnapshot = {
   config?: Record<string, unknown> | null;
   issues?: { path: string; message: string }[] | null;
   warnings?: { path: string; message: string }[] | null;
-  /** Files reached through $include, when the config uses any. */
   includedPaths?: string[] | null;
 };
 
@@ -116,7 +116,6 @@ export type { GatewayWireSessionsDefaults as GatewaySessionsDefaults };
 export type { GatewayAgentRow } from "../../../src/shared/session-types.js";
 export type { GatewayContextWindowOption };
 
-// The workspace view joins file results with separately fetched artifacts.
 export type SessionWorkspaceListResult = ProtocolSessionsFilesListResult & {
   artifacts?: ProtocolArtifactSummary[];
 };
@@ -125,22 +124,17 @@ export type CyberAccessProgram = NonNullable<GatewayWireSessionRow["cyberAccessP
 
 export type GatewaySessionRow = Omit<GatewayWireSessionRow, "archivedBy" | "updatedAt"> &
   Pick<SessionRow, "archivedBy" | "updatedAt"> & {
-    /** Transient UI-owned Swarm note overlays, not persisted session fields. */
-    swarmPhase?: string;
-    swarmPhaseRank?: number;
-    swarmLog?: string;
     icon?: string;
     channelAvatarUrl?: string;
     surface?: string;
     room?: string;
-    /** UI-local timestamp for the runtimeMs sample; absent on raw Gateway rows. */
     runtimeSampledAt?: number;
   };
 
 export type SessionsListResult = SessionsListResultBase<
   GatewayWireSessionsDefaults,
   GatewaySessionRow
->;
+> & { activityExclusions?: ReadonlyMap<string, "hidden" | "removed"> };
 
 export type SessionsPatchResult = SessionsPatchResultBase<{
   sessionId: string;
@@ -148,8 +142,12 @@ export type SessionsPatchResult = SessionsPatchResultBase<{
   icon?: GatewaySessionRow["icon"];
   color?: GatewaySessionRow["color"];
   category?: GatewaySessionRow["category"];
+  sidebarRoot?: GatewaySessionRow["sidebarRoot"];
+  $sidebarParentKey?: GatewaySessionRow["sidebarParentKey"];
+  snoozedUntil?: GatewaySessionRow["snoozedUntil"];
   updatedAt?: number;
   createdAt?: number;
+  pinned?: boolean;
   pinnedAt?: number;
   lastReadAt?: number;
   lastActivityAt?: number;
@@ -163,7 +161,6 @@ export type SessionsPatchResult = SessionsPatchResultBase<{
   archivedAt?: number;
   archivedBy?: GatewaySessionRow["archivedBy"];
   archiveReason?: SessionEntryArchiveReason;
-  /** Present only while an explicit mark-unread marker owns the row. */
   markedUnreadAt?: number;
   contextWindow?: string;
   thinkingLevel?: string;

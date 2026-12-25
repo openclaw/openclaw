@@ -32,18 +32,41 @@ export function databaseIdentity(
       `The imported session database is missing or no longer a regular file: ${sqlitePath}. Run ${formatCliCommand("openclaw doctor --session-sqlite recover --session-sqlite-all-agents")} against the same state/config before retrying repair.`,
     );
   }
-  // Device numbers can change after a VM reboot; durable receipts bind file creation instead.
   return kind === "physical"
     ? databaseFileIdentityKey(file)
     : `inode:${file.ino}:birthtime:${readDatabaseIdentityBirthtime(file)}`;
 }
 
-export function resolveDeferredPluginSessionSourceKey(target: SessionImportTarget): string {
+export function resolveDeferredPluginSessionSourceKey(
+  target: SessionImportTarget,
+  retainForRollback = false,
+): string {
   return resolveLegacyMigrationSourceKey(
     DEFERRED_PLUGIN_SESSION_IMPORT_RECEIPT_KIND,
     target.storePath,
-    `${target.agentId}\0${path.resolve(target.sqlitePath)}`,
+    `${target.agentId}\0${path.resolve(target.sqlitePath)}${retainForRollback ? "\0trial" : ""}`,
   );
+}
+
+export function readSessionImportBinding(db: EngineConnection, target: SessionImportTarget) {
+  const trial = readLegacyMigrationReceiptFromDatabase(
+    db,
+    resolveDeferredPluginSessionSourceKey(target, true),
+  );
+  const retained = readLegacyMigrationReceiptFromDatabase(
+    db,
+    resolveDeferredPluginSessionSourceKey(target),
+  );
+  if (trial && !trial.removedSource && fs.existsSync(target.sqlitePath)) {
+    if (!retained || retained.removedSource) {
+      return trial;
+    }
+    const recorded = DeferredPluginSessionImportSchema.parse(JSON.parse(trial.reportJson));
+    if (!recorded.superseded && recorded.databaseIdentity === databaseIdentity(target.sqlitePath)) {
+      return trial;
+    }
+  }
+  return retained;
 }
 
 export function readDeferredPluginSessionImportReceipt(
@@ -55,7 +78,6 @@ export function readDeferredPluginSessionImportReceipt(
   return receipt?.removedSource ? undefined : receipt;
 }
 
-/** Archive retirement ends active source custody, not the canonical import's no-replay evidence. */
 export function readDeferredPluginSessionImportBindingReceipt(
   params: Pick<SessionImportSource, "target" | "sqlitePath" | "env"> & {
     database?: EngineConnection;
@@ -63,15 +85,12 @@ export function readDeferredPluginSessionImportBindingReceipt(
 ) {
   const target = { ...params.target, sqlitePath: params.sqlitePath };
   const read = (db: EngineConnection) =>
-    tableExists(db, "migration_sources")
-      ? readLegacyMigrationReceiptFromDatabase(db, resolveDeferredPluginSessionSourceKey(target))
-      : undefined;
+    tableExists(db, "migration_sources") ? readSessionImportBinding(db, target) : undefined;
   return params.database
     ? read(params.database)
     : withExistingOpenClawStateDatabaseReadOnly(({ db }) => read(db), { env: params.env });
 }
 
-/** Cleanup consumes the same receipt and manifest custody as Doctor, including unresolved sources. */
 export function readDeferredPluginSessionArtifactPaths(
   params: Pick<SessionImportSource, "target" | "sqlitePath" | "env">,
 ): Set<string> {

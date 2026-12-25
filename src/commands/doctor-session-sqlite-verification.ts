@@ -1,4 +1,3 @@
-/** Offline destination ownership and conservative adoption of historical import evidence. */
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -40,16 +39,14 @@ import { migrateLegacySessionCreator } from "../state/creator-namespace-migratio
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { inspectOpenClawAgentDatabaseOwner } from "../state/openclaw-agent-db.js";
 import type { LegacySessionRecord } from "./doctor-session-sqlite-discovery.js";
-import type { RecoveryArtifactReference } from "./doctor-session-sqlite-recovery-inventory.js";
+import {
+  isRecoveryDestinationReplaced,
+  isSettledInterruptedDisposal,
+  type RecoveryArtifactReference,
+} from "./doctor-session-sqlite-recovery-inventory.js";
 import type { DoctorSessionSqliteTargetReport } from "./doctor-session-sqlite-types.js";
 import { assertDoctorSqliteMaintenancePathsNotAliased } from "./doctor-sqlite-maintenance-lock.js";
 
-/**
- * A reboot can renumber a volume's st_dev. The original sits beside its destination, so when its
- * recorded inode and metadata are still on the destination's current device, both files moved
- * together: the volume was renumbered, not swapped for another one with a colliding inode.
- * Callers verify the original's bytes separately; a replaced destination still fails its inode check.
- */
 function isOriginalBesideDestination(
   move: SessionSqliteMigrationMove,
   sqlitePath: string,
@@ -72,7 +69,6 @@ function isOriginalBesideDestination(
   );
 }
 
-/** Keep one owner proof per database; fence in-place writes and sidecar changes after awaits. */
 export function createRecoveryDestinationVerifier(
   stateDir: string,
   assertCurrent: () => void,
@@ -84,21 +80,12 @@ export function createRecoveryDestinationVerifier(
   >();
   return (refs: Iterable<Pick<RecoveryArtifactReference, "target" | "run" | "move">>) => {
     for (const { target, run, move } of refs) {
-      const disposal = move.artifact?.disposal;
-      if (
-        disposal?.state === "pending-disposal" &&
-        !statMigrationPath(move.archivePath) &&
-        !statMigrationPath(disposal.claimPath)
-      ) {
-        // A consented disposal whose bytes are already gone protects nothing here.
+      if (isSettledInterruptedDisposal(move)) {
         continue;
       }
       const paths = resolveSqliteDatabaseFilePaths(target.sqlitePath);
       assertDoctorSqliteMaintenancePathsNotAliased("update recovery cleanup", paths, [stateDir]);
       if (target.databaseIdentity && run.manifest.updateRunId) {
-        // Its update run's outcome released this backup. The live file may legitimately be
-        // a new inode (the updater's own rollback and the startup swap replace it), but a
-        // backup is never released while its database is missing or aliased.
         const live = fs.lstatSync(target.sqlitePath, { bigint: true, throwIfNoEntry: false });
         if (!live?.isFile() || live.nlink !== 1n) {
           throw new Error(
@@ -116,14 +103,12 @@ export function createRecoveryDestinationVerifier(
       if (!target.databaseIdentity && agentId !== target.agentId) {
         throw new Error("destination database ownership cannot be verified");
       }
-      // Establish the baseline after owner inspection closes its SQLite reader. Later checks
-      // never reopen SQLite: that would itself change sidecar bookkeeping.
       const files = paths.map((file) =>
         fs.lstatSync(file, { bigint: true, throwIfNoEntry: false }),
       );
       if (
         !files[0]?.isFile() ||
-        (target.databaseIdentity && String(files[0]?.ino) !== target.databaseIdentity.ino) ||
+        isRecoveryDestinationReplaced({ target, move }, files[0]) ||
         files.some((file) => file && (!file.isFile() || file.nlink !== 1n)) ||
         (expected &&
           (["dev", "ino"] as const).some((key) => files[0]?.[key] !== expected.files[0]?.[key])) ||
@@ -142,10 +127,6 @@ export function createRecoveryDestinationVerifier(
       const deviceChanged = identity !== undefined && identity.dev !== String(files[0]!.dev);
       const remounted =
         deviceChanged && isOriginalBesideDestination(move, target.sqlitePath, files[0]!);
-      // Owned cleanup tolerates its live Gateway writing between this stat and a fingerprint,
-      // so it needs contents only to re-certify a moved destination. Otherwise ignore SHM
-      // reader bookkeeping, but freshly fingerprint WAL/journal contents even on coarse
-      // filesystem clocks. Raw descriptor closes stay outside the serving process.
       const generation =
         options.allowOwnedMutation && (!deviceChanged || remounted)
           ? undefined
@@ -171,9 +152,6 @@ export function createRecoveryDestinationVerifier(
         throw new Error("Recovery destination database changed; preview cleanup again.");
       }
       if (identity && deviceChanged) {
-        // An inode can collide across volumes. Without a remount witness, older manifests can
-        // only be re-certified when a producer-verified original proves the entire closed
-        // destination image.
         const original =
           move.kind === "database-backup" &&
           move.sourcePath === target.sqlitePath &&
@@ -293,8 +271,6 @@ export function verifyHistoricalMigrationArtifact(params: {
           return false;
         }
         if (move.kind !== "transcript") {
-          // Historical indexes can refer to transcripts published by an earlier run.
-          // Reuse the producer's path contract rather than requiring same-run moves.
           for (const source of resolveLegacyTranscriptPaths(target, entry).transcriptDependencies) {
             dependencies.add(canonicalMigrationFilePath(source));
           }
@@ -365,7 +341,6 @@ function validateLegacySessionRecord(
     report.issues.some((issue) => issue.code === code && issue.sessionKey === record.sessionKey);
   const recordIssue = (code: string, message: string) =>
     report.issues.push({ code, message, sessionKey: record.sessionKey });
-  // Import preserves aliases until canonical repair; standalone validation compares canonical keys.
   const normalizedKey = beforeArchive
     ? record.sessionKey
     : normalizeStoreSessionKey(record.sessionKey);
@@ -386,7 +361,6 @@ function validateLegacySessionRecord(
     );
     return;
   }
-  // A proven canonical owner permits protected archival, not certification of conflicting bytes.
   if (beforeArchive && record.preserveCurrentSession && hasIssue("legacy_import_deferred")) {
     return;
   }
@@ -408,7 +382,6 @@ function validateLegacySessionRecord(
     return;
   }
   const sqliteEvents = snapshot.transcriptEventCountsBySessionId.get(record.entry.sessionId) ?? 0;
-  // Import has already verified normalized rows; standalone validation proves source containment.
   const expectedEvents = beforeArchive
     ? (record.recovery?.sqliteEvents ?? record.recovery?.events ?? result.events)
     : result.events;

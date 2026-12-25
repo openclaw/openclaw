@@ -2,14 +2,14 @@
 
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import {
   createGatewayHarness,
   createTestSessionCapability,
 } from "../../lib/sessions/session-capability.test-support.ts";
-import { getChatHistoryLoadState } from "./chat-history-state.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
+import { chatHistoryRequests, getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { requestCalls } from "./chat-host.test-support.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
@@ -100,9 +100,9 @@ it("does not request the optional header platform while initial history is pendi
 it.each([false, true])(
   "handles disconnected history after a route change (replaced=%s)",
   async (replaced) => {
-    const { pane, state, snapshot, request } = createCanonicalRoutePane({}, () =>
-      replaced ? {} : assistantHistory("Recovered transcript"),
-    );
+    const { pane, state, snapshot, request } = createCanonicalRoutePane({
+      "chat.startup": () => assistantHistory("Recovered transcript"),
+    });
     state.connected = false;
 
     await loadChatHistory(state);
@@ -118,14 +118,17 @@ it.each([false, true])(
     if (replaced) {
       state.sessionKey = "agent:main:different-session";
       pane.applyGatewaySnapshot(snapshot);
+      await chatHistoryRequests(state).subscriptionReady;
       expect(requestCalls(request, "chat.history")).toHaveLength(0);
       expect(requestCalls(request, "chat.startup")).toHaveLength(0);
       expect(getChatHistoryLoadState(state)).toEqual({ phase: "idle" });
       expect(state.chatLoading).toBe(false);
+      expect(state.chatMessages).toEqual([]);
     } else {
       pane.applyGatewaySnapshot(snapshot);
       expect(state.sessionKey).toBe("agent:main:current");
-      await expectRecoveredHistory(state, request, "chat.history", 1, "Recovered transcript");
+      await expectRecoveredHistory(state, request, "chat.startup", 1, "Recovered transcript");
+      expect(requestCalls(request, "chat.history")).toHaveLength(0);
     }
   },
 );
@@ -135,9 +138,7 @@ it("automatically retries a retryable history failure when the Gateway reconnect
     "chat.startup": vi
       .fn()
       .mockRejectedValueOnce(
-        new GatewayRequestError({
-          code: "GATEWAY_UNAVAILABLE",
-          message: "Gateway connection interrupted",
+        gatewayRequestError("GATEWAY_UNAVAILABLE", "Gateway connection interrupted", {
           retryable: true,
         }),
       )

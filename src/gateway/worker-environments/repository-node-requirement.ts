@@ -1,4 +1,3 @@
-/** Resolve checkout declarations in precedence order; callers may prepend another source. */
 export function resolveRepositoryNodeRequirement(
   files: Readonly<Record<string, string | undefined>>,
 ): string | undefined {

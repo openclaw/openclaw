@@ -1,5 +1,4 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as githubRecords from "../agents/github-oauth-records.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -12,6 +11,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { createGitHubOAuthLifecycle } from "./github-oauth-lifecycle.js";
 import {
   configForScope,
@@ -28,12 +28,8 @@ vi.mock("../agents/github-oauth-client.js", async (importOriginal) => ({
   refreshGitHubOAuthToken: refreshToken,
 }));
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  closeOpenClawStateDatabaseForTest();
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+const tempDirs = useStateDatabaseTempDirs();
+afterEach(() => vi.unstubAllEnvs());
 
 it("refreshes once after sleep while personal maintenance is pending, then stops scheduling", async () => {
   closeOpenClawStateDatabaseForTest();
@@ -68,7 +64,6 @@ it("refreshes once after sleep while personal maintenance is pending, then stops
   const initialWake = time.wake();
   try {
     await scheduled.promise;
-    // The durable refresh claim commits before dispatch and may arm a reconcile wake first.
     await vi.waitFor(() => expect(refreshToken).toHaveBeenCalledOnce());
 
     await githubRecords.writeGitHubOAuthRecord(oauthRecord(OLD_PROFILE));

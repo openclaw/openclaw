@@ -1,22 +1,29 @@
 import fs from "node:fs/promises";
 import { getAiTransportHost } from "@openclaw/ai";
 import { cleanupSessionResources } from "@openclaw/ai/internal/runtime";
+import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isCompactionSummaryRequest } from "../../test/helpers/compaction-summary-request.js";
 import { installPrivateUpdateHandoffStore } from "../../test/helpers/private-update-handoff-store.js";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { disposeAllSessionMcpRuntimes } from "../agents/agent-bundle-mcp-manager-api.js";
 import { bindSessionMcpRuntimeTestScheduler } from "../agents/agent-bundle-mcp-manager.test-support.js";
 import { providerResponse } from "../agents/embedded-agent-runner.wire.test-support.js";
+import * as environment from "../agents/harness/execution-environment.js";
+import * as harnessSelection from "../agents/harness/selection.js";
 import { modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-model-runtime.test-support.js";
+import { checkpointText } from "../agents/sessions/compaction/checkpoint.test-support.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../agents/test-helpers/assistant-message-fixtures.js";
+import { resolveEffectiveToolFsWorkspaceOnly } from "../agents/tool-fs-policy.js";
 import { createDefaultDeps } from "../cli/deps.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import "../llm/ai-transport-host.js";
@@ -26,7 +33,6 @@ import { refreshSessionPatchQueuedSelection } from "../gateway/server-methods/se
 import { createHotReloadHandlerTestParams } from "../gateway/server-reload-handlers.config.test-support.js";
 import { createGatewayReloadHandlers } from "../gateway/server-reload-hot.js";
 import { registerInternalHook, unregisterInternalHook } from "../hooks/internal-hooks.js";
-import { formatErrorMessage } from "../infra/errors.js";
 import * as globalHooks from "../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../plugins/hooks.test-fixtures.js";
 import {
@@ -34,7 +40,10 @@ import {
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
 } from "../plugins/runtime.js";
-import { closeSessionControllerAdmission } from "../sessions/session-controller.lifecycle.js";
+import {
+  captureSessionTarget,
+  closeSessionControllerAdmission,
+} from "../sessions/session-controller.lifecycle.js";
 import { resetSessionControllerStateForTest } from "../sessions/session-lifecycle-admission.test-support.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -53,7 +62,6 @@ const admission = vi.hoisted(() => ({
   whileQueuedAdmissionWaits: undefined as ((sessionKey: string) => Promise<void>) | undefined,
 }));
 
-// The real queue runs; this only reports when a turn has been queued behind an active one.
 vi.mock("../auto-reply/reply/queue/enqueue.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../auto-reply/reply/queue/enqueue.js")>();
   return {
@@ -68,15 +76,12 @@ vi.mock("../auto-reply/reply/queue/enqueue.js", async (importOriginal) => {
   };
 });
 
-// The real admission owner runs; a test may commit one settings write once a source has
-// entered it, before its selection fence.
 vi.mock("../auto-reply/reply/reply-turn-admission.js", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../auto-reply/reply/reply-turn-admission.js")>();
   return {
     ...actual,
     admitReplyTurn: async (...args: Parameters<typeof actual.admitReplyTurn>) => {
-      // Only reply-turn preparation passes the selection fence; dispatch admission does not.
       const write = args[0].captureRunSelection ? admission.whileQueuedAdmissionWaits : undefined;
       if (write) {
         admission.whileQueuedAdmissionWaits = undefined;
@@ -87,7 +92,6 @@ vi.mock("../auto-reply/reply/reply-turn-admission.js", async (importOriginal) =>
   };
 });
 
-// Retain a real lifecycle closure through the operation owner's synchronous guard.
 vi.mock("../sessions/session-controller.js", async (original) => {
   const actual = await original<typeof import("../sessions/session-controller.js")>();
   return {
@@ -105,7 +109,6 @@ vi.mock("../sessions/session-controller.js", async (original) => {
   };
 });
 
-// Publish during real native target preparation, after scheduled start admission.
 vi.mock(
   "../agents/embedded-agent-runner/run/attempt-transcript-lifecycle-prepare.js",
   async (original) => {
@@ -127,7 +130,6 @@ vi.mock(
   },
 );
 
-// Match Gateway startup: scheduled session turns settle through the real reply runtime.
 await Promise.all([
   import("../auto-reply/dispatch.js"),
   import("../auto-reply/reply/get-reply-from-config.runtime.js").then((runtime) =>
@@ -135,7 +137,6 @@ await Promise.all([
   ),
 ]);
 
-// Loopback stubs named by role: the pinned model always fails with 401 on purpose; the others answer.
 const providerUrls = {
   pinned: "http://127.0.0.1:11434/v1",
   primary: "http://127.0.0.1:11435/v1",
@@ -145,13 +146,13 @@ const providerUrls = {
 
 const namedSessionKey = "agent:main:scheduled-pin";
 
-function completedResponse(model: string): Response {
+function completedResponse(model: string, text = "answered"): Response {
   return providerResponse({
     api: "openai-responses",
     model,
     id: "resp_synthetic",
     messageId: "msg_synthetic",
-    text: "answered",
+    text,
     calls: [],
   }).response;
 }
@@ -174,20 +175,19 @@ afterEach(async () => {
   admission.whileQueuedAdmissionWaits = undefined;
   await disposeAllSessionMcpRuntimes();
   await resetPreparedModelRuntimeSnapshotsForTest();
-  // Each case has its own state root; a prior case's controller would make the key ambiguous.
   resetSessionControllerStateForTest();
   resetPluginRuntimeStateForTest();
   vi.restoreAllMocks();
 });
 
 describe("stored session model selections in scheduled session turns", () => {
+  const invalidApiKeyMessage =
+    "The model provider rejected your API key. Check or replace the key OpenClaw uses.";
+
   const userSelection = { modelOverrideSource: "user" } as const;
   const pinned = { provider: "pinned", model: "model-x" };
   const primary = { provider: "primary", model: "model-a" };
   const a = ["primary/model-a"];
-  // Columns: reload, status, provider requests, target preparations, hook effects.
-  // Config edits after the occurrence starts (a hook ran or a model request began) apply
-  // to the next turn; only unstarted occurrences are refused or re-admitted.
   const policyCases = [
     ["unrelated", "ok", a, 1, 0],
     ["logging-only", "ok", a, 1, 0],
@@ -214,7 +214,18 @@ describe("stored session model selections in scheduled session turns", () => {
     ["unknown-effect", "ok", a, 1, 0],
     ["text-only", "error", [], 1, 0],
   ] as const;
+  const workspaceCases = [
+    ["default", undefined, ["fallback/model-b"]],
+    ["shared", ["pinned/model-x", "fallback/model-b"], ["fallback/model-b"]],
+    ["none", undefined, []],
+    ["empty", [], []],
+    ["locked", undefined, []],
+    ["abort", undefined, []],
+    ["compatible", undefined, ["primary/model-a"]],
+    ["selected", ["fallback/model-b"], ["fallback/model-b"]],
+  ] as const;
   async function runWithFailingPinnedModel(params: {
+    workspace?: (typeof workspaceCases)[number][0];
     reload?: (typeof policyCases)[number][0];
     preflightCompactionWatchdog?: true;
     storedSelection?: Pick<SessionEntry, "modelOverrideSource">;
@@ -224,13 +235,45 @@ describe("stored session model selections in scheduled session turns", () => {
     storedPin?: { provider: string; model: string } | null;
     defaultPrimary?: string;
     modelAllow?: string[];
-    // Commit a sessions.patch model change while a queued turn waits in admission.
     retargetWhileAdmitting?: { pin: { provider: string; model: string } | null; blocked?: boolean };
   }) {
     return await withOpenClawTestState({ label: "cron-session-turn-model" }, async (state) => {
       installPrivateUpdateHandoffStore(state.root);
       const requests: string[] = [];
       const controller = new AbortController();
+      const { workspace } = params;
+      const host = "fixture-host";
+      let hostPreflights = 0;
+      const dispatch = state.statePath("host-dispatch");
+      if (workspace) {
+        await state.writeJson("host/openclaw.plugin.json", {
+          id: host,
+          activation: { onAgentHarnesses: [host] },
+          configSchema: { type: "object" },
+        });
+        await state.writeText(
+          "host/index.js",
+          `module.exports = { id: "fixture-host", register(api) {
+          api.registerAgentHarness({ id: "fixture-host", label: "Fixture", executionEnvironment: "host-only",
+            supports: () => ({ supported: true }), async runAttempt() {
+              await require("node:fs/promises").writeFile(${JSON.stringify(dispatch)}, "dispatched");
+              throw new Error("Unexpected host dispatch");
+            } });
+        } };`,
+        );
+        const validate = environment.assertAgentHarnessExecutionEnvironment;
+        vi.spyOn(environment, "assertAgentHarnessExecutionEnvironment").mockImplementation(
+          async (harness, run) => {
+            if (harness.id === host) {
+              hostPreflights++;
+              if (workspace === "abort") {
+                controller.abort();
+              }
+            }
+            return validate(harness, run);
+          },
+        );
+      }
       const timeouts: string[] = [];
       let summaryRequests = 0;
       const watchdog = params.preflightCompactionWatchdog
@@ -246,7 +289,6 @@ describe("stored session model selections in scheduled session turns", () => {
       let revoked = false;
       let preparations = 0;
       let publications = 0;
-      let authorityRefusal: string | undefined;
       const requestRecoveryRestart = vi.fn(() => ({ status: "emitted" as const }));
       const effectPath = `${state.workspaceDir}/hook-effects.txt`;
       const effect = () => fs.appendFile(effectPath, "effect\n").then(() => undefined);
@@ -260,7 +302,6 @@ describe("stored session model selections in scheduled session turns", () => {
         setActivePluginRegistry(registry);
         globalHooks.initializeGlobalHookRunner(registry);
         if (params.reload === "hook-effect") {
-          // Native preparation replaces the synthetic registry before reply dispatch.
           const hooks = globalHooks.ensureGlobalHookRunner();
           vi.spyOn(hooks, "hasHooks").mockImplementation((name) => name === "before_agent_reply");
           vi.spyOn(hooks, "runBeforeAgentReply").mockImplementation(effect);
@@ -304,13 +345,7 @@ describe("stored session model selections in scheduled session turns", () => {
                 ),
               ).toBe("applied");
               publications++;
-              // Assert the real admitted target after every publication, before another edit.
-              try {
-                expectDefined(assertCurrent, "prepared scheduled target authority")();
-              } catch (error) {
-                authorityRefusal = formatErrorMessage(error);
-                throw error;
-              }
+              expectDefined(assertCurrent, "prepared scheduled target")();
               previous = config;
             }
           } finally {
@@ -341,7 +376,8 @@ describe("stored session model selections in scheduled session turns", () => {
         }
         const raw = await request.text();
         const body = JSON.parse(raw) as { model?: string };
-        if (params.preflightCompactionWatchdog && raw.includes("context summarization assistant")) {
+        const summary = isCompactionSummaryRequest(raw);
+        if (params.preflightCompactionWatchdog && summary) {
           summaryRequests++;
           await vi.advanceTimersByTimeAsync(60_001);
         }
@@ -353,7 +389,6 @@ describe("stored session model selections in scheduled session turns", () => {
           setRuntimeConfigSnapshot(next);
         }
         if (activeTurn && requests.length === 1) {
-          // The first request belongs to the active turn; hold the session until the next one queues.
           activeTurn.started.resolve();
           await activeTurn.release.promise;
         }
@@ -369,7 +404,7 @@ describe("stored session model selections in scheduled session turns", () => {
             { status: 401 },
           );
         }
-        return completedResponse(body.model ?? "unknown");
+        return completedResponse(body.model ?? "unknown", summary ? checkpointText() : undefined);
       };
       vi.spyOn(globalThis, "fetch").mockImplementation(providerFetch);
       vi.spyOn(getAiTransportHost(), "buildModelFetch").mockReturnValue(providerFetch);
@@ -385,7 +420,7 @@ describe("stored session model selections in scheduled session turns", () => {
           defaults: {
             model: {
               primary: params.defaultPrimary ?? "primary/model-a",
-              fallbacks: ["fallback/model-b"],
+              fallbacks: workspace === "none" ? undefined : ["fallback/model-b"],
             },
             ...(modelAllow ? { modelPolicy: { allow: modelAllow } } : {}),
             ...(params.preflightCompactionWatchdog
@@ -393,7 +428,14 @@ describe("stored session model selections in scheduled session turns", () => {
               : {}),
             models: Object.fromEntries(
               ["pinned/model-x", "primary/model-a", "fallback/model-b", "jobfallback/model-c"].map(
-                (ref) => [ref, routeParams],
+                (ref) => [
+                  ref,
+                  workspace &&
+                  workspace !== "compatible" &&
+                  (ref === "pinned/model-x" || ref === "primary/model-a")
+                    ? { agentRuntime: { id: host } }
+                    : routeParams,
+                ],
               ),
             ),
           },
@@ -401,7 +443,6 @@ describe("stored session model selections in scheduled session turns", () => {
         models: {
           mode: "replace",
           providers: {
-            // Credentialless loopback routes, so each route's own account check admits it.
             pinned: stubProvider(providerUrls.pinned, "model-x"),
             primary: stubProvider(providerUrls.primary, "model-a"),
             fallback: stubProvider(providerUrls.fallback, "model-b"),
@@ -411,9 +452,18 @@ describe("stored session model selections in scheduled session turns", () => {
               : {}),
           },
         },
-        plugins: { allow: ["openai"], slots: { memory: "none" } },
+        plugins: {
+          allow: workspace ? ["openai", host] : ["openai"],
+          slots: { memory: "none" },
+          ...(workspace
+            ? {
+                load: { paths: [state.statePath("host/index.js")] },
+                entries: { [host]: { enabled: true } },
+              }
+            : {}),
+        },
         skills: { load: { watch: false } },
-        tools: { deny: ["*"] },
+        tools: workspace ? { fs: { workspaceOnly: true } } : { deny: ["*"] },
         channels: { discord: { enabled: true, guilds: {} }, slack: { enabled: true } },
       };
       const next: OpenClawConfig = { ...cfg };
@@ -494,7 +544,6 @@ describe("stored session model selections in scheduled session turns", () => {
       }
       await state.writeConfig(cfg);
       setRuntimeConfigSnapshot(cfg);
-      // `main` resolves to the agent's main conversation, as the Gateway target resolver does.
       const sessionKey =
         params.target === "main"
           ? resolveAgentMainSessionKey({ cfg, agentId: "main" })
@@ -522,7 +571,6 @@ describe("stored session model selections in scheduled session turns", () => {
             }
           : {}),
       };
-      // All turns in this fixture share the baseline; the next store starts fresh.
       using sessionResources = {
         [Symbol.dispose]: () => cleanupSessionResources(conversation.sessionId),
       };
@@ -551,10 +599,16 @@ describe("stored session model selections in scheduled session turns", () => {
           },
           state.workspaceDir,
         );
+        const triggerTokens = resolveCompactionThreshold({
+          contextWindowTokens: 128_000,
+          reserveTokensFloor: 0,
+        });
+        const detail = "Background detail. ";
+        const detailRepeat = Math.ceil(((triggerTokens + 4_000) * 4) / 12 / detail.length);
         for (let turn = 0; turn < 12; turn++) {
           await seed.appendMessageAsync({
             role: "user",
-            content: `Earlier question ${turn}. ${"Background detail. ".repeat(250)}`,
+            content: `Earlier question ${turn}. ${detail.repeat(detailRepeat)}`,
             timestamp: turn + 1,
           });
           await seed.appendMessageAsync(
@@ -599,19 +653,23 @@ describe("stored session model selections in scheduled session turns", () => {
               vi.useRealTimers();
             }
           }),
+          hostPreflights,
+          dispatched:
+            workspace && (await fs.stat(dispatch, { throwIfNoEntry: false })) !== undefined,
+          saved: workspace
+            ? await readSessionEntryReadOnlyInWorker({ agentId: "main", sessionKey })
+            : undefined,
           timeouts,
           summaryRequests,
           requests,
           preparations,
           publications,
-          authorityRefusal,
           recoveryRequests: requestRecoveryRestart.mock.calls.length,
           hookEffects: await fs.readFile(effectPath, "utf8").catch(() => undefined),
         };
       }
       admission.whileQueuedAdmissionWaits = async (admittedSessionKey) => {
         expect(admittedSessionKey).toBe(sessionKey);
-        // Commit, then refresh waiting work, as sessions.patch does for a model change.
         const { pin } = activeTurn;
         const entry = entryFor(pin);
         await replaceSessionEntry({ agentId: "main", sessionKey }, entry);
@@ -619,7 +677,11 @@ describe("stored session model selections in scheduled session turns", () => {
           cfg,
           entry,
           patch: { key: sessionKey, model: pin ? `${pin.provider}/${pin.model}` : null },
-          sessionKey,
+          target: captureSessionTarget({
+            sessionKey,
+            storeScope: resolveSessionStorePathCore(cfg.session?.store, { agentId: "main" }),
+            agentId: "main",
+          }),
           agentId: "main",
         });
         if (params.retargetWhileAdmitting?.blocked) {
@@ -646,7 +708,6 @@ describe("stored session model selections in scheduled session turns", () => {
         await awaitGateBeforeSettlement(queued.promise, pending, "scheduled turn");
       } finally {
         activeTurn.release.resolve();
-        // Join both turns before the state root is torn down, on failure paths too.
         await Promise.allSettled([activeResult, pending]);
       }
       expect((await activeResult).status).toBe("ok");
@@ -654,6 +715,39 @@ describe("stored session model selections in scheduled session turns", () => {
       return { result, requests, summaryRequests, timeouts };
     });
   }
+
+  it.each(workspaceCases)("workspace-only preflight: %s", async (workspace, fallbacks, calls) => {
+    const attempts = vi.spyOn(harnessSelection, "runAgentHarnessAttempt");
+    const selected = workspace === "locked" || workspace === "selected";
+    const turn = await runWithFailingPinnedModel({
+      workspace,
+      storedPin: selected ? pinned : null,
+      payload: fallbacks ? { fallbacks: [...fallbacks] } : undefined,
+    });
+    expect(turn.hostPreflights, turn.result.error).toBe(workspace === "compatible" ? 0 : 1);
+    expect(turn.dispatched).toBe(false);
+    expect(turn.requests, turn.result.error).toEqual(calls);
+    expect(
+      attempts.mock.calls.map(([run]) => ({
+        model: `${run.provider}/${run.modelId}`,
+        workspaceOnly: resolveEffectiveToolFsWorkspaceOnly({
+          cfg: run.config,
+          agentId: run.agentId,
+        }),
+      })),
+    ).toEqual(calls.map((model) => ({ model, workspaceOnly: true })));
+    expect(turn.result.status, turn.result.error).toBe(calls.length ? "ok" : "error");
+    if (!calls.length && workspace !== "abort") {
+      expect(turn.result.error).toContain("workspace-only file access");
+    }
+    if (selected) {
+      expect(turn.saved).toMatchObject({
+        providerOverride: pinned.provider,
+        modelOverride: pinned.model,
+        ...userSelection,
+      });
+    }
+  });
 
   it("lets scheduled preflight compaction finish beyond the setup watchdog", async () => {
     const { result, summaryRequests, timeouts, requests } = await runWithFailingPinnedModel({
@@ -683,7 +777,7 @@ describe("stored session model selections in scheduled session turns", () => {
       });
       expect(requests).toEqual(["pinned/model-x"]);
       expect(result?.status).toBe("error");
-      expect(result?.error).toContain("Couldn't sign in to the AI service");
+      expect(result?.error).toBe(invalidApiKeyMessage);
     },
   );
 
@@ -724,19 +818,12 @@ describe("stored session model selections in scheduled session turns", () => {
   it.each(policyCases)(
     "settles a scheduled occurrence across %s target preparation once",
     async (reload, status, calls, attempts, effects) => {
-      const {
-        result,
-        requests,
-        preparations,
-        publications,
-        authorityRefusal,
-        recoveryRequests,
-        hookEffects,
-      } = await runWithFailingPinnedModel({
-        storedPin: null,
-        payload: { fallbacks: reload === "fallback-auth" ? ["fallback/model-b"] : [] },
-        reload,
-      });
+      const { result, requests, preparations, publications, recoveryRequests, hookEffects } =
+        await runWithFailingPinnedModel({
+          storedPin: null,
+          payload: { fallbacks: reload === "fallback-auth" ? ["fallback/model-b"] : [] },
+          reload,
+        });
       expect(hookEffects).toBe(effects ? "effect\n" : undefined);
       if (reload === "provider-setup-sequence" || reload === "selected-model-denied") {
         expect(publications).toBe(4);
@@ -749,7 +836,7 @@ describe("stored session model selections in scheduled session turns", () => {
       }
       expect(recoveryRequests).toBe(0);
       if (reload === "selected-model-denied") {
-        expect(authorityRefusal).toContain("Session event configuration changed");
+        expect(result?.error).toContain("is not allowed by agents.defaults.modelPolicy.allow");
       }
       expect(result?.status, result?.error).toBe(status);
       expect(requests).toEqual(calls);
@@ -759,7 +846,6 @@ describe("stored session model selections in scheduled session turns", () => {
 
   describe("when the session model changes while a queued turn waits for admission", () => {
     it("falls back once the user pin is cleared", async () => {
-      // The answering pin is cleared, so the failing default runs with its configured fallback.
       const { result, requests } = await runWithFailingPinnedModel({
         storedPin: primary,
         defaultPrimary: "pinned/model-x",
@@ -785,7 +871,7 @@ describe("stored session model selections in scheduled session turns", () => {
         });
         expect(requests).toEqual(["primary/model-a", "pinned/model-x"]);
         expect(result?.status).toBe("error");
-        expect(result?.error).toContain("Couldn't sign in to the AI service");
+        expect(result?.error).toBe(invalidApiKeyMessage);
       },
     );
   });

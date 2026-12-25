@@ -93,7 +93,6 @@ function observeFixture(source: { subscribe?: (notify: () => void) => () => void
   };
 }
 
-/** Fill only missing capabilities in partial page fixtures; real owners retain their identity. */
 export function completeConfigContext(context: ApplicationContext): ApplicationContext {
   const subscribe = () => () => undefined;
   Object.assign(context, {
@@ -230,7 +229,6 @@ export function mountConfigPage(
   };
 }
 
-/** Mount the page's public presentation contract without rendering unrelated settings sections. */
 export function mountConfigPageState(
   initialContext: ApplicationContext,
   initial: { pageId?: ConfigPageId; routeData?: ConfigRouteData | null } = {},
@@ -240,11 +238,10 @@ export function mountConfigPageState(
   const host = document.createElement("openclaw-config-page");
   let state!: ReturnType<typeof createConfigPage>;
   const view = mountSolid(() => {
-    state = createConfigPage(
-      context,
-      () => ({ pageId: route().pageId ?? "advanced", routeData: route().routeData ?? null }),
-      () => host,
-    );
+    state = createConfigPage(context, () => ({
+      pageId: route().pageId ?? "advanced",
+      routeData: route().routeData ?? null,
+    }));
     return host;
   });
   flush();

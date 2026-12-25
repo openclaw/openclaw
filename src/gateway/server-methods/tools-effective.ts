@@ -21,9 +21,11 @@ import { applyFinalEffectiveToolPolicy } from "../../agents/embedded-agent-runne
 import { readGitHubPublicationConfiguration } from "../../agents/github-tool-identity-config.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
 import { agentHarnessExposesOpenClawTools } from "../../agents/harness/tool-surface.js";
+import { isSessionProjectMoveEligible } from "../../agents/session-project-guidance.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { readToolAllowlistIntersection } from "../../agents/tool-policy-shared.js";
 import type { ToolPolicyLike } from "../../agents/tool-policy.js";
+import { listsFixedToolSet } from "../../agents/tool-search-config.js";
 import { buildEffectiveToolInventoryGroups } from "../../agents/tools-effective-inventory-groups.js";
 import { buildEffectiveToolInventory } from "../../agents/tools-effective-inventory-shared.js";
 import {
@@ -96,9 +98,6 @@ function buildToolsEffectiveCacheKey(context: TrustedToolsEffectiveContext): str
     pluginRegistry: context.pluginRegistryVersion,
     channelRegistry: context.channelRegistryVersion,
     nodePluginTools: context.nodePluginToolsVersion,
-    // MCP fingerprint/server names intentionally stay out of this key: the MCP
-    // layer is applied after the base cache, so warm/stale runtime state alone
-    // never invalidates base entries.
     sessionKey: context.sessionKey,
     sessionId: context.sessionId,
     workspaceDir: optionalCacheString(context.workspaceDir),
@@ -116,11 +115,11 @@ function buildToolsEffectiveCacheKey(context: TrustedToolsEffectiveContext): str
     replyToMode: optionalCacheString(context.replyToMode),
     webSearchEnabled: context.toolOverrides?.webSearch !== false,
     githubPublicationAvailable: context.githubPublicationAvailable,
+    sessionProjectMoveEligible: context.sessionProjectMoveEligible,
     githubPublicationConfiguration:
       !context.agentRuntime || context.agentRuntime === "openclaw"
         ? readGitHubPublicationConfiguration({ config: context.cfg, agentId: context.agentId })
         : undefined,
-    // Prepared session ceilings can change without a config or session-id change.
     policy: Object.values<ToolPolicyLike | undefined>(
       resolveConversationToolPolicies({ capabilityProfile: context.capabilityProfile }),
     ).map(
@@ -136,6 +135,7 @@ function buildToolsEffectiveCacheKey(context: TrustedToolsEffectiveContext): str
 function resolveCachedSessionMcpConfigSummary(params: {
   context: TrustedToolsEffectiveContext;
   workspaceDir: string;
+  toolDenylist: string[];
 }): SessionMcpConfigSummary {
   const key = JSON.stringify({
     v: 1,
@@ -143,7 +143,7 @@ function resolveCachedSessionMcpConfigSummary(params: {
     pluginRegistry: params.context.pluginRegistryVersion,
     workspaceDir: params.workspaceDir,
     toolOverrides: params.context.toolOverrides,
-    toolDenylist: params.context.capabilityProfile.policy.explicitToolDenylist,
+    toolDenylist: params.toolDenylist,
   });
   const cached = mcpConfigSummaryCache.get(key);
   if (cached) {
@@ -153,16 +153,13 @@ function resolveCachedSessionMcpConfigSummary(params: {
     workspaceDir: params.workspaceDir,
     cfg: params.context.cfg,
     ...(params.context.toolOverrides ? { toolOverrides: params.context.toolOverrides } : {}),
-    toolDenylist: params.context.capabilityProfile.policy.explicitToolDenylist,
+    toolDenylist: params.toolDenylist,
   });
   mcpConfigSummaryCache.set(key, summary);
   pruneMapToMaxSize(mcpConfigSummaryCache, MCP_CONFIG_SUMMARY_CACHE_LIMIT);
   return summary;
 }
 
-// Base inventory resolution is pure CPU work, but it can still fan through
-// config/model policy. Coalesce identical refreshes so UI polling does not
-// recompute the same session inventory in parallel.
 function scheduleBaseToolsEffectiveRefresh(
   key: string,
   context: TrustedToolsEffectiveContext,
@@ -207,8 +204,6 @@ async function resolveCachedBaseToolsEffective(
       return cached.value;
     }
     if (ageMs < TOOLS_EFFECTIVE_STALE_TTL_MS) {
-      // Stale-while-revalidate keeps the tools panel responsive while a new
-      // registry/config snapshot is rebuilt in the background.
       void scheduleBaseToolsEffectiveRefresh(key, context).catch((err: unknown) => {
         logWarn(`tools-effective: background refresh failed: ${String(err)}`);
       });
@@ -301,6 +296,7 @@ async function resolveBaseToolsEffectiveInventory(
         replyToMode: context.replyToMode,
         webSearchEnabled: context.toolOverrides?.webSearch,
         githubPublicationAvailable: context.githubPublicationAvailable,
+        sessionProjectMoveEligible: context.sessionProjectMoveEligible,
       }),
     );
   } finally {
@@ -310,6 +306,7 @@ async function resolveBaseToolsEffectiveInventory(
 
 async function resolveReadOnlyToolsEffectiveInventory(
   context: TrustedToolsEffectiveContext,
+  includeMcpPluginOwnership: boolean,
 ): Promise<EffectiveToolInventoryResult> {
   const base = await resolveCachedBaseToolsEffective(context);
   const harness = context.agentHarnessId
@@ -319,6 +316,7 @@ async function resolveReadOnlyToolsEffectiveInventory(
     const mcpConfig = resolveCachedSessionMcpConfigSummary({
       context,
       workspaceDir: context.workspaceDir,
+      toolDenylist: context.capabilityProfile.policy.explicitToolDenylist,
     });
     if (mcpConfig.serverNames.length === 0) {
       return base;
@@ -339,6 +337,7 @@ async function resolveReadOnlyToolsEffectiveInventory(
           catalog,
           context,
           workspaceDir: context.workspaceDir,
+          pluginIdsByServer: includeMcpPluginOwnership ? mcpConfig.pluginIdsByServer : undefined,
         });
       }
     } catch (error) {
@@ -346,24 +345,18 @@ async function resolveReadOnlyToolsEffectiveInventory(
         `tools-effective: ${context.agentHarnessId} MCP catalog failed for session ${context.sessionKey}: ${String(error)}`,
       );
     }
-    // A native owner has a distinct MCP runtime. Never substitute an in-process
-    // catalog under the same OpenClaw session identity when its catalog is unavailable.
     return maybeAppendMcpNotice(base, mcpConfig.serverNames, "not-connected");
   }
-  // UI panel loads call `tools.effective`, so this path must not create MCP
-  // runtimes, connect transports, or issue tools/list. It only projects an
-  // already-warm core session catalog. Native harnesses opt into their own
-  // catalog read above because they own a separate per-thread runtime.
   const runtime = peekSessionMcpRuntime({
     sessionId: context.sessionId,
     sessionKey: context.sessionKey,
   });
-  // Runtime workspaces may be sandbox copies. Compare against the same
-  // workspace-derived MCP summary that created the runtime, or warm sandbox
-  // catalogs look stale forever.
   const mcpConfig = resolveCachedSessionMcpConfigSummary({
     context,
     workspaceDir: runtime?.workspaceDir ?? context.workspaceDir,
+    toolDenylist: listsFixedToolSet(context.sessionKey)
+      ? context.capabilityProfile.policy.sessionToolDenylist
+      : context.capabilityProfile.policy.explicitToolDenylist,
   });
   if (mcpConfig.serverNames.length === 0) {
     return base;
@@ -374,7 +367,6 @@ async function resolveReadOnlyToolsEffectiveInventory(
   if (runtime.configFingerprint !== mcpConfig.fingerprint) {
     return maybeAppendMcpNotice(base, mcpConfig.serverNames, "stale-config");
   }
-  // Cached catalog only; a missing catalog is a notice, not a discovery trigger.
   const catalog = runtime.peekCatalog();
   if (!catalog) {
     return maybeAppendMcpNotice(base, mcpConfig.serverNames, "not-listed");
@@ -384,6 +376,7 @@ async function resolveReadOnlyToolsEffectiveInventory(
     catalog,
     context,
     workspaceDir: runtime.workspaceDir,
+    pluginIdsByServer: includeMcpPluginOwnership ? mcpConfig.pluginIdsByServer : undefined,
   });
 }
 
@@ -392,6 +385,7 @@ async function projectMcpCatalog(params: {
   catalog: Parameters<typeof buildBundleMcpToolsFromCatalog>[0]["catalog"];
   context: TrustedToolsEffectiveContext;
   workspaceDir: string;
+  pluginIdsByServer?: ReadonlyMap<string, string>;
 }): Promise<EffectiveToolInventoryResult> {
   const catalogNotices = (params.catalog.diagnostics ?? []).map(
     (diagnostic): EffectiveToolInventoryNotice => ({
@@ -444,7 +438,8 @@ async function projectMcpCatalog(params: {
             const mcp = getPluginToolMeta(tool)?.mcp;
             return {
               source: "mcp",
-              pluginId: BUNDLE_MCP_PLUGIN_ID,
+              pluginId:
+                (mcp && params.pluginIdsByServer?.get(mcp.serverName)) ?? BUNDLE_MCP_PLUGIN_ID,
               ...(mcp
                 ? {
                     mcpServer: mcp.serverName,
@@ -481,8 +476,6 @@ async function resolveTrustedToolsEffectiveContext(
   },
   loaded: Pick<GatewaySessionEntryRead, "entry" | "canonicalKey" | "cfg">,
 ) {
-  // The effective tools request is read-only but security-sensitive. Derive
-  // routing/account/model context from the persisted session, not client params.
   if (!loaded.entry) {
     respondError(
       params.respond,
@@ -520,7 +513,6 @@ async function resolveTrustedToolsEffectiveContext(
       sessionKey: canonicalKey,
       sessionEntry: loaded.entry,
     });
-  // Listing describes the brokered surface, never current publication authority.
   const githubPublicationAvailable =
     !params.localEmbedded &&
     agentRuntime !== undefined &&
@@ -564,6 +556,12 @@ async function resolveTrustedToolsEffectiveContext(
     spawnedBy: normalizeOptionalString(loaded.entry.spawnedBy),
     agentHarnessId: normalizeOptionalString(loaded.entry.agentHarnessId),
     githubPublicationAvailable,
+    sessionProjectMoveEligible: isSessionProjectMoveEligible(
+      loaded.cfg,
+      sessionAgentId,
+      loaded.entry,
+      normalizeOptionalString(loaded.entry.spawnedCwd) ?? workspaceDir,
+    ),
     toolOverrides: loaded.entry.toolOverrides,
     replyToMode: resolveReplyToMode(
       loaded.cfg,
@@ -576,6 +574,7 @@ async function resolveTrustedToolsEffectiveContext(
     ...context,
     capabilityProfile: await prepareConversationCapabilityProfile({
       config: context.cfg,
+      workspaceDir,
       sessionKey: context.sessionKey,
       preparedSessionEntry: { sessionKey: canonicalKey, entry: loaded.entry },
       sandboxToolPolicy: await resolveSessionToolPreviewSandboxPolicy({
@@ -584,6 +583,7 @@ async function resolveTrustedToolsEffectiveContext(
         sessionKey: canonicalKey,
         sessionEntry: loaded.entry,
         context: params.context,
+        agentRuntime: context.agentRuntime,
       }),
       agentId: context.agentId,
       modelProvider: context.modelProvider,
@@ -635,7 +635,10 @@ export const toolsEffectiveHandlers: GatewayRequestHandlers = {
         if (!trustedContext) {
           return;
         }
-        const inventory = await resolveReadOnlyToolsEffectiveInventory(trustedContext);
+        const inventory = await resolveReadOnlyToolsEffectiveInventory(
+          trustedContext,
+          !sessionOnly,
+        );
         authority.assertCurrent();
         assertSourceCurrent();
         respond(true, sessionOnly ? projectSessionToolPreview(inventory) : inventory, undefined);

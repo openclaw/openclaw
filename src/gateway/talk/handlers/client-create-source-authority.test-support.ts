@@ -1,6 +1,5 @@
 import { copyFileSync, readFileSync, renameSync, unlinkSync } from "node:fs";
 import { expect, it, vi } from "vitest";
-import { captureGatewayToolReceiptAssertion } from "../../../agents/tools/gateway-caller-context.js";
 import {
   loadSessionEntry,
   replaceSessionEntry,
@@ -78,7 +77,7 @@ export function registerClientCreateSourceAuthorityTests(harness: SourceAuthorit
     },
   );
 
-  it("refuses ordinary voice creation when its session changes during worker preparation", async () => {
+  it("refuses ordinary voice creation when its session changes during write admission", async () => {
     const voiceSessionId = "voice-revoked-before-commit";
     const fixture = browser(voiceSessionId);
     let creatingVoice = false;
@@ -95,7 +94,7 @@ export function registerClientCreateSourceAuthorityTests(harness: SourceAuthorit
         }
       });
     setObserver((request, run) => {
-      if (creatingVoice && !revoked && request.stage === "prepare") {
+      if (creatingVoice && !revoked && request.stage === "transaction") {
         replaceSessionEntrySync(
           { agentId: "main", sessionKey },
           { sessionId: "replacement", updatedAt: Date.now() },
@@ -186,11 +185,7 @@ export function registerClientCreateSourceAuthorityTests(harness: SourceAuthorit
       const authority = {
         sessionMutationCommitGuard:
           guard === "receipt"
-            ? captureGatewayToolReceiptAssertion(
-                composeSessionSourceAssertion([
-                  captureExternalSessionCommitGuard(assertSdkCurrent),
-                ]),
-              )
+            ? composeSessionSourceAssertion([captureExternalSessionCommitGuard(assertSdkCurrent)])
             : assertSdkCurrent,
       };
       let change: Promise<unknown> | undefined;

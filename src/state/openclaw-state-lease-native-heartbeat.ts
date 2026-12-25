@@ -9,7 +9,6 @@ import {
 
 const leaseLog = createSubsystemLogger("state/lease");
 
-/** Schedules native renewals; the lease owner retains expiry and write authority. */
 export function startOpenClawStateLeaseNativeHeartbeat(params: {
   heartbeatMs: number;
   renewalTimer: { dueAt?: number; lateByMs: number };
@@ -60,7 +59,6 @@ export function startOpenClawStateLeaseNativeHeartbeat(params: {
       if (now >= deadline) {
         return;
       }
-      // Yield while SQLite's writer is busy, but never extend the owner's confirmed expiry.
       renewalRetry = setTimeout(
         () => {
           renewalRetry = undefined;
@@ -95,7 +93,6 @@ export function startOpenClawStateLeaseNativeHeartbeat(params: {
         return;
       }
       cancelRetry();
-      // Manual renewal can enter offline publication; retain its verified authority.
       runRenewal = AsyncLocalStorage.snapshot();
     },
     stop,
