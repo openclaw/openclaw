@@ -383,13 +383,15 @@ describe("Control UI boot record", () => {
     { name: "replaced by another account", next: "account-b", stops: true },
     { name: "replaced after this tab saved its own", next: "account-b", saved: true, stops: false },
     { name: "forgotten by a saved-token tab", peer: "device-token", stops: true },
-    { name: "forgotten by a shared-token tab", method: "device-token", stops: true },
+    { name: "forgotten by a shared-token tab", savedToken: true, stops: true },
+    { name: "replaced by a shared-token tab", savedToken: true, next: "account-b", stops: true },
   ])(
     "follows its account's record under the other sign-in when it is $name",
-    async ({ method = "token", peer = "token", next, saved, stops }) => {
+    async ({ savedToken, peer = "token", next, saved, stops }) => {
       const { gateway, current, scope, key, rejected } = createConnection();
+      const method = savedToken ? "device-token" : "token";
       const tokenKey = `${key}#token`;
-      const [ownKey, peerKey] = method === "token" ? [tokenKey, key] : [key, tokenKey];
+      const [ownKey, peerKey] = savedToken ? [key, tokenKey] : [tokenKey, key];
       const own = { ...accountRecord(scope), authMethod: method };
       gateway.connect();
       current().testOptions.onHello?.({

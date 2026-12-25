@@ -362,15 +362,16 @@ if (
       token ? -TOKEN_SIGN_IN_SUFFIX.length : undefined,
     );
     const previous = parseBootRecord(event.oldValue, scope);
-    const ownEarlierRecordReplaced =
-      tabUsesToken &&
-      previous?.authMethod === "token" &&
-      !getSafeLocalStorage()?.getItem(bootRecordKey(scope, "token"));
+    const ownRecordReplaced =
+      previous &&
+      (!tabUsesToken ||
+        (previous.authMethod === "token" &&
+          !getSafeLocalStorage()?.getItem(bootRecordKey(scope, "token"))));
     if (
       event.newValue !== null &&
       tabUsesToken !== undefined &&
       token !== tabUsesToken &&
-      !ownEarlierRecordReplaced
+      !ownRecordReplaced
     ) {
       return;
     }
