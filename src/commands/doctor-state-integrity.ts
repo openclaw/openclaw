@@ -19,7 +19,6 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import {
-  resolveAllAgentSessionStoreTargetsSync,
   resolveConfiguredAgentDatabaseTargets,
   resolveSessionStoreTargets,
   type SessionStoreTarget,
@@ -626,19 +625,11 @@ export async function noteStateIntegrity(
     }
   }
 
-  const foreign = new Set<string>();
-  resolveAllAgentSessionStoreTargetsSync(cfg, {
-    env,
-    onForeignTarget: ({ storePath }, warning) => {
-      foreign.add(path.resolve(storePath, "../.."));
-      warnings.push(`- ${warning}`);
-    },
-  });
   const orphanAgentDirs = listOrphanAgentDirs(cfg, stateDir, (agentsRoot, error) => {
     warnings.push(
       `- Could not scan ${shortenHomePath(agentsRoot)} for orphan agent directories: ${shortenHomeInString(formatErrorMessage(error))}. Check the directory's permissions and owner, then rerun openclaw doctor.`,
     );
-  }).filter(({ dirName }) => !foreign.has(path.join(stateDir, "agents", dirName)));
+  });
   if (orphanAgentDirs.length > 0) {
     const labels = orphanAgentDirs
       .slice(0, 3)

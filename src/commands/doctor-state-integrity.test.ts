@@ -16,10 +16,6 @@ import * as boundaryPath from "../infra/boundary-path.js";
 import { recordDeferredPluginMigrations } from "../infra/deferred-plugin-migrations.js";
 import { readDeferredPluginSessionImport } from "../infra/deferred-plugin-session-sources.js";
 import { writeConfigMachineState } from "../state/config-machine-state-write.js";
-import {
-  closeOpenClawAgentDatabasesAsync,
-  openOpenClawAgentDatabase,
-} from "../state/openclaw-agent-db.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
@@ -255,86 +251,6 @@ describe("doctor state integrity", () => {
       expect(stateIntegrityText()).not.toContain("CRITICAL: OAuth dir missing");
     },
   );
-
-  it("names the owner of another agent's folder instead of offering to remove it", async () => {
-    createAgentDir("main");
-    createAgentDir("former");
-    openOpenClawAgentDatabase({
-      agentId: "scribe",
-      path: path.join(stateDir, "agents", "former", "agent", "openclaw-agent.sqlite"),
-    });
-    await closeOpenClawAgentDatabasesAsync(stateDir);
-
-    const text = await runStateIntegrityText({ agents: { entries: { main: {} } } });
-
-    expect(text).toContain('belongs to agent "scribe"');
-    expect(text).not.toContain("openclaw config set agents.entries");
-    expect(text).not.toContain("removed by hand");
-
-    const restored = await runStateIntegrityText({
-      agents: {
-        entries: {
-          main: {},
-          scribe: { agentDir: path.join(stateDir, "agents", "former", "agent") },
-        },
-      },
-    });
-
-    expect(restored).not.toContain("removed by hand");
-  });
-
-  it("says that deleting a left-over owner can also remove the chats in its other folder", async () => {
-    createAgentDir("main");
-    createAgentDir("scribe");
-    createAgentDir("former");
-    openOpenClawAgentDatabase({
-      agentId: "scribe",
-      path: path.join(stateDir, "agents", "former", "agent", "openclaw-agent.sqlite"),
-    });
-    await closeOpenClawAgentDatabasesAsync(stateDir);
-
-    const text = await runStateIntegrityText({ agents: { entries: { main: {} } } });
-
-    expect(text).toContain("openclaw agents delete scribe");
-    expect(text).toContain('Deleting agent "scribe" can also remove the chats in ');
-  });
-
-  it("still reports a left-over folder with the same name as a skipped one elsewhere", async () => {
-    createAgentDir("main");
-    createAgentDir("former");
-    const store = path.join(stateDir, "other", "agents");
-    openOpenClawAgentDatabase({
-      agentId: "scribe",
-      path: path.join(store, "former", "agent", "openclaw-agent.sqlite"),
-    });
-    await closeOpenClawAgentDatabasesAsync(stateDir);
-
-    const text = await runStateIntegrityText({
-      agents: { entries: { main: {} } },
-      session: { store: path.join(store, "{agentId}", "sessions", "sessions.json") },
-    });
-
-    expect(text).toContain('belongs to agent "scribe"');
-    expect(text).toContain("openclaw agents delete former");
-  });
-
-  it("still reports an ordinary folder whose name differs only in case", async () => {
-    createAgentDir("former");
-    if (fs.existsSync(path.join(stateDir, "agents", "Former"))) {
-      return;
-    }
-    createAgentDir("Former");
-    openOpenClawAgentDatabase({
-      agentId: "scribe",
-      path: path.join(stateDir, "agents", "Former", "agent", "openclaw-agent.sqlite"),
-    });
-    await closeOpenClawAgentDatabasesAsync(stateDir);
-
-    const text = await runStateIntegrityText({ agents: { entries: { main: {} } } });
-
-    expect(text).toContain('belongs to agent "scribe"');
-    expect(text).toContain("Found 1 agent director");
-  });
 
   it.each(["list", "entries"] as const)(
     "distinguishes orphan directories from owned state with an agents.%s roster",

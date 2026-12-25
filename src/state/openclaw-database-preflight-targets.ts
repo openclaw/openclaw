@@ -186,7 +186,9 @@ export function collectAgentDatabasePreflightTargets(options: {
     ...(options.configuredAgentDatabaseCandidatePaths ?? []).map((candidatePath) => ({
       agentId:
         options.requireStartupMigrationReadiness || options.agentAdmissionConfig
-          ? (options.nativeAgentDatabaseOwners?.get(candidatePath) ??
+          ? ((purpose === "runtime"
+              ? options.nativeAgentDatabaseOwners?.get(candidatePath)
+              : undefined) ??
             resolveUnsuffixedSqliteTargetFromSessionStorePath(candidatePath).agentId)
           : undefined,
       path: candidatePath,

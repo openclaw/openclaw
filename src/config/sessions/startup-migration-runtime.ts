@@ -54,7 +54,6 @@ export async function runSessionStartupMigration(params: {
   const targets = resolveAllAgentSessionStoreTargetsSync(params.cfg, {
     ...discovery,
     onLegacyOnlyTarget: (target) => legacyOnly.push(target),
-    onForeignTarget: (_target, warning) => params.log.warn(`session: ${warning}`),
     agentIds: params.agentIds,
     excludeTarget: (target) => {
       if (discovery.excludeTarget(target)) {

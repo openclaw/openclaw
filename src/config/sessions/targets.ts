@@ -7,13 +7,13 @@ import {
   resolveDefaultAgentId,
 } from "../../agents/agent-scope-config.js";
 import { resolveAgentSessionDirsFromAgentsDirSync } from "../../agents/session-dirs.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   isValidAgentId,
   normalizeAgentId,
   normalizeAgentIdSelectorStrict,
   normalizeAgentIdStrict,
 } from "../../routing/session-key.js";
-import { agentEngineInput } from "../../state/openclaw-agent-db-engine.js";
 import {
   includesOpenClawAgentDatabasePath,
   isSameOpenClawAgentDatabasePath,
@@ -152,7 +152,7 @@ export function resolveAllAgentSessionStoreTargetsSync(
     agentIds?: ReadonlySet<string>;
     fixedStoreAgentIds?: ReadonlySet<string>;
     onLegacyOnlyTarget?: (target: SessionStoreTarget) => void;
-    onForeignTarget?: (target: SessionStoreTarget, warning: string) => void;
+    onForeignTarget?: (target: SessionStoreTarget) => void;
     registeredDatabases?: SessionStoreRegistryRead;
     readCandidates?: readonly SessionStoreReadCandidate[];
     readPaths?: CapturedSessionStorePaths;
@@ -168,9 +168,23 @@ export function resolveAllAgentSessionStoreCandidateTargetsSync(
   params: {
     env?: NodeJS.ProcessEnv;
     registeredDatabases?: SessionStoreRegistryRead;
+    onForeignTarget?: (target: SessionStoreTarget) => void;
   } = {},
 ): SessionStoreTarget[] {
   return resolveAllAgentSessionStoreTargets(cfg, params, true);
+}
+
+const log = createSubsystemLogger("sessions");
+const warnedForeignFolders = new Set<string>();
+
+function warnForeignAgentFolder(folder: string, owner: string): void {
+  if (warnedForeignFolders.has(folder)) {
+    return;
+  }
+  warnedForeignFolders.add(folder);
+  log.warn(
+    `Agent folder ${folder} belongs to agent "${owner}", but no configured agent uses it, so OpenClaw skips it. Its files are kept, and its chats stay hidden.`,
+  );
 }
 
 function resolveAllAgentSessionStoreTargets(
@@ -248,24 +262,26 @@ function resolveAllAgentSessionStoreTargets(
         }
         nativeOwners ??= resolveConfiguredAgentDatabaseOwners(cfg, env, false);
         const database = resolveUnsuffixedSqliteTargetFromSessionStorePath(discovered.storePath);
-        const configured = nativeOwners.has(database.path);
-        const owner =
-          configured || agentEngineInput() || !fsSync.existsSync(database.path)
-            ? nativeOwners.get(database.path)
-            : resolveDatabaseOwner(database.path, params.readCandidates);
-        if (!owner || owner === discovered.agentId || (configured && recoveryCandidates)) {
-          return [discovered];
+        // A folder that no configured agent uses can still hold another agent's database.
+        if (
+          !nativeOwners.has(database.path) &&
+          fsSync.lstatSync(database.path, { throwIfNoEntry: false })?.isFile()
+        ) {
+          const owner = resolveDatabaseOwner(database.path, params.readCandidates);
+          if (owner && owner !== discovered.agentId) {
+            params.onForeignTarget?.(discovered);
+            warnForeignAgentFolder(path.dirname(database.path), owner);
+            return [];
+          }
         }
-        if (configured) {
-          params.onLegacyOnlyTarget?.(discovered);
-        } else if (params.onForeignTarget) {
-          const folder = path.dirname(database.path);
-          params.onForeignTarget(
-            discovered,
-            `Agent folder ${folder} belongs to agent "${owner}", but no configured agent uses it, so OpenClaw skips it. Any chats in it are kept but hidden, and new messages are not saved there. Older chat files in ${sessionsDir}, if any, are not imported and are kept. To return to these chats, stop the Gateway, move the folder that agent "${owner}" uses now out of the agents directory and keep it, then set agentDir for agent "${owner}" to ${folder}. If both folders stay in the agents directory, the Gateway may no longer start. Accounts are stored per folder, so you may need to sign in again. Deleting agent "${owner}" can also remove the chats in ${folder}.`,
-          );
+        if (!recoveryCandidates) {
+          const nativeOwner = nativeOwners.get(database.path);
+          if (nativeOwner && nativeOwner !== discovered.agentId) {
+            params.onLegacyOnlyTarget?.(discovered);
+            return [];
+          }
         }
-        return [];
+        return [discovered];
       });
     } catch (err) {
       if (shouldSkipDiscoveryError(err)) {

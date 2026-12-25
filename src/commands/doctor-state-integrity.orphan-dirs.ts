@@ -1,7 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isSharedAuthStoreOwner } from "../agents/agent-delete-safety.js";
-import { listAgentIds, resolveAgentDir } from "../agents/agent-scope.js";
+import {
+  listAgentIds,
+  resolveDefaultAgentDir,
+  tryResolveDefaultAgentId,
+} from "../agents/agent-scope.js";
 import {
   prepareSharedAuthStoreOwnershipForNative as resolveSharedAuthStoreOwnership,
   resolveNativeSharedAuthStorePath as resolveSharedAuthStorePath,
@@ -49,9 +53,10 @@ export function listOrphanAgentDirs(
   const configuredIds = new Set(listAgentIds(cfg));
   const sharedAuthOwnership = resolveSharedAuthStoreOwnership();
   const sharedAuthDbPath = resolveSharedAuthStorePath();
+  const defaultAgentId = tryResolveDefaultAgentId(cfg);
 
   const agentsRoot = path.join(stateDir, "agents");
-  const configuredDirs = [...configuredIds].map((agentId) => resolveAgentDir(cfg, agentId));
+  const liveDefaultAgentDir = defaultAgentId ? resolveDefaultAgentDir(cfg) : undefined;
   try {
     const entries = fs.readdirSync(agentsRoot, { withFileTypes: true });
     return entries
@@ -70,7 +75,7 @@ export function listOrphanAgentDirs(
             agentAuthDbPath: resolveAuthProfileDatabasePath(nestedAgentDir),
             sharedAuthDbPath,
           }) ||
-          configuredDirs.some((dir) => areComparablePathsEqual(nestedAgentDir, dir)) ||
+          (liveDefaultAgentDir && areComparablePathsEqual(nestedAgentDir, liveDefaultAgentDir)) ||
           (configuredIds.has(agentId) &&
             isReachableConfiguredAgentDir({ agentsRoot, dirName, agentId }))
         ) {

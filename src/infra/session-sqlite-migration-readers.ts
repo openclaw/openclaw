@@ -28,7 +28,6 @@ import { transcriptEventReadBytesSql } from "../config/sessions/session-transcri
 import type { SessionStoreTarget as ResolvedSessionStoreTarget } from "../config/sessions/targets.js";
 import {
   resolveAllAgentSessionStoreCandidateTargetsSync,
-  resolveConfiguredAgentDatabaseCandidates,
   resolveConfiguredAgentDatabaseTargets,
 } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -598,7 +597,6 @@ export function projectExistingAgentDatabaseTargets(
   const isRetained = createRetainedAgentDatabaseMatcher(env, () =>
     resolveConfiguredAgentDatabaseTargets(cfg, { env }),
   );
-  const owners = resolveConfiguredAgentDatabaseCandidates(cfg, { env }).nativeAgentDatabaseOwners;
   return targets.flatMap((target) => {
     if (
       isRetained(target.storePath, target.agentId) ||
@@ -608,7 +606,6 @@ export function projectExistingAgentDatabaseTargets(
     }
     const sqlitePath = resolveTargetSqlitePath(target, env);
     if (
-      (owners.get(sqlitePath) ?? target.agentId) !== target.agentId ||
       isRetained(sqlitePath, target.agentId) ||
       seenPaths.has(sqlitePath) ||
       !fs.existsSync(sqlitePath)
