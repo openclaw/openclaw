@@ -271,6 +271,29 @@ it("refuses immutable activation before manager delegation, history, or preparat
   );
 });
 
+it("refuses an update before stopping a Gateway whose launcher lost its Node executable", async () => {
+  vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "1");
+  vi.stubGlobal(
+    "process",
+    Object.create(process, {
+      argv0: { value: path.join(home.home, "removed", "node") },
+    }),
+  );
+  try {
+    const { payload } = await invoke({});
+    expect(payload).toMatchObject({
+      runId: null,
+      ok: false,
+      code: "launcher-node-unavailable",
+      message: expect.stringContaining("Restart the Gateway"),
+    });
+    expect(prepareUpdate).not.toHaveBeenCalled();
+    expect(scheduleGatewayRestart).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("refuses before preparing a release when the Gateway may not replace its process", async () => {
   vi.stubEnv("OPENCLAW_NO_RESPAWN", "1");
   const { payload } = await invoke({});
