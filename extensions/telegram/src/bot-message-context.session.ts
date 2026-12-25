@@ -455,6 +455,7 @@ export async function buildTelegramInboundContextPayload(
       ? {
           ...(entry.mediaPath ? { path: entry.mediaPath, url: entry.mediaPath } : {}),
           ...resolveReplyChainMediaType(entry),
+          ...(entry.messageId ? { messageId: entry.messageId } : {}),
         }
       : undefined;
   const seenReplyMediaPaths = new Set<string>();

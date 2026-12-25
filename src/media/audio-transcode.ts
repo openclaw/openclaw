@@ -102,23 +102,63 @@ export async function transcodeAudioBufferToOpus(params: {
   );
 }
 
+const MODEL_AUDIO_MAX_DURATION_SECS = 3 * 60 * 60;
+
+function detectModelAudioFormat(buffer: Buffer): string | undefined {
+  const ascii = (start: number, end: number) => buffer.toString("latin1", start, end);
+  const head = ascii(0, 4);
+  if (head === "OggS") {
+    return "ogg";
+  }
+  if (ascii(4, 8) === "ftyp") {
+    return "mov";
+  }
+  if (head === "fLaC") {
+    return "flac";
+  }
+  if (head === "RIFF" && ascii(8, 12) === "WAVE") {
+    return "wav";
+  }
+  if (head === "caff") {
+    return "caf";
+  }
+  if (head === "FORM" && /^AIF[FC]$/.test(ascii(8, 12))) {
+    return "aiff";
+  }
+  if (ascii(0, 5) === "#!AMR") {
+    return "amr";
+  }
+  if (buffer.length >= 4 && buffer.readUInt32BE(0) === 0x1a45dfa3) {
+    return "matroska";
+  }
+  if (head.startsWith("ID3")) {
+    return "mp3";
+  }
+  if (buffer[0] === 0xff && ((buffer[1] ?? 0) & 0xe0) === 0xe0) {
+    return ((buffer[1] ?? 0) & 0x06) === 0 ? "aac" : "mp3";
+  }
+  return undefined;
+}
+
 export async function transcodeAudioBufferForModel(params: {
   audioBuffer: Buffer;
-  inputExtension?: string;
-  inputFileName?: string;
+  maxBytes: number;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<{ buffer: Buffer; contentType: "audio/mpeg" | "audio/wav" }> {
+  const { audioBuffer, maxBytes, signal } = params;
+  const inputFormat = detectModelAudioFormat(audioBuffer);
+  if (!inputFormat) {
+    throw new Error("unsupported audio container");
+  }
   return await withTempWorkspace(
     { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "audio-model-" },
     async (workspace) => {
-      const candidate = (
-        params.inputExtension ?? path.extname(params.inputFileName ?? "")
-      ).toLowerCase();
-      const extension = /^\.[a-z0-9]{1,12}$/.test(candidate) ? candidate : ".audio";
-      const inputPath = await workspace.store.write(`input${extension}`, params.audioBuffer, {
+      const inputPath = await workspace.store.write("input.audio", audioBuffer, {
         durable: false,
       });
       const encode = async (outputFileName: string, codec: string[]) => {
+        signal?.throwIfAborted();
         await writeExternalFileWithinRoot({
           rootDir: workspace.dir,
           path: outputFileName,
@@ -129,22 +169,35 @@ export async function transcodeAudioBufferForModel(params: {
                 "-loglevel",
                 "error",
                 "-y",
+                "-protocol_whitelist",
+                "file",
+                "-f",
+                inputFormat,
                 "-i",
                 inputPath,
                 "-map",
                 "0:a:0",
                 "-map_metadata",
                 "-1",
+                "-t",
+                String(MODEL_AUDIO_MAX_DURATION_SECS),
                 "-ac",
                 "1",
                 ...codec,
+                "-fs",
+                String(maxBytes + 1),
                 outputPath,
               ],
-              { timeoutMs: params.timeoutMs },
+              { timeoutMs: params.timeoutMs, signal },
             );
           },
         });
-        return await workspace.read(outputFileName);
+        signal?.throwIfAborted();
+        const encoded = await workspace.read(outputFileName);
+        if (encoded.length >= maxBytes) {
+          throw new Error("converted audio exceeds the size limit");
+        }
+        return encoded;
       };
       try {
         const buffer = await encode("audio.mp3", [
@@ -159,6 +212,7 @@ export async function transcodeAudioBufferForModel(params: {
         ]);
         return { buffer, contentType: "audio/mpeg" };
       } catch {
+        signal?.throwIfAborted();
         const buffer = await encode("audio.wav", [
           "-ar",
           "16000",

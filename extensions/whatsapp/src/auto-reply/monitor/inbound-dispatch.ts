@@ -223,6 +223,7 @@ export async function prepareWhatsAppInboundContext(params: {
             url: params.msg.payload.media?.url ?? params.msg.payload.media?.path,
             contentType: params.msg.payload.media?.type,
             kind: params.msg.payload.media?.kind,
+            ...(params.msg.payload.media.source ? { source: params.msg.payload.media.source } : {}),
           },
         ]
       : undefined,

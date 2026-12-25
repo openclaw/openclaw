@@ -27,9 +27,11 @@ A transcript drops tone, music and other sounds. To also send the original recor
 - `"quoted"` sends only a recording you reply to, on channels that supply the quoted media.
 - `"off"` is the default.
 
-The transcript stays in the message for commands, search and history. To send audio without transcribing first, also set `enabled: false`; models that cannot accept audio then see only the attachment. `tools.media.audio.scope` applies to both.
+In chat apps such as Telegram and WhatsApp, the transcript stays in the message for commands, search and history. To send audio without transcribing first, also set `enabled: false`; models that cannot accept audio then see only the attachment. `tools.media.audio.scope` applies to both.
 
-OpenClaw converts formats such as OGG/Opus and M4A with `ffmpeg`. Without `ffmpeg`, or when the recordings in a message exceed 16 MiB after conversion, those recordings use the transcript only. Recordings stay in the conversation and are sent again on later turns, which uses more input tokens. The provider of the reply model receives the audio.
+In the OpenClaw apps and the Control UI, `"all"` sends the recording instead of a transcript when the selected model accepts audio. Otherwise it is transcribed as usual.
+
+OpenClaw converts formats such as OGG/Opus and M4A with `ffmpeg`. Without `ffmpeg`, or when the recordings in a message exceed 12 MiB after conversion, OpenClaw handles those recordings as if the option were off. In chat apps, a recording is sent only with the message it belongs to. To ask about it later, reply to it. In the OpenClaw apps and the Control UI, recordings stay in the conversation like other audio uploads and can be sent again on later turns. The provider of the reply model receives the audio.
 
 ## Auto-detection (default)
 

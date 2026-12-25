@@ -108,8 +108,12 @@ export function bindHarnessMedia(params: {
       prepareInputAudio = async () => {
         assertCurrent();
         const { prepareHarnessInputAudio } = await import("./context-media-runtime.js");
-        const media = await resolveInputAttachmentMedia();
+        const recorded = await resolveInputAttachmentMedia();
         assertCurrent();
+        const media =
+          [recorded, attempt.inputAttachmentMedia, attempt.media].find((facts) =>
+            facts?.some((fact) => fact.nativeAudio),
+          ) ?? recorded;
         const clips = await prepareHarnessInputAudio({
           ...contextMedia,
           media,

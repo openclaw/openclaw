@@ -24,7 +24,12 @@ const ogg = Buffer.concat([
   Buffer.alloc(2048),
 ]);
 
-async function run(native: "off" | "quoted" | "all", scope?: "allow" | "deny") {
+async function run(
+  native: "off" | "quoted" | "all",
+  scope?: "allow" | "deny",
+  quotedMessageId = "direct-target",
+  signal?: AbortSignal,
+) {
   return await withTestDir({ prefix: "openclaw-native-audio-" }, async (dir) =>
     withEnvAsync({ OPENCLAW_STATE_DIR: dir }, async () => {
       const inbound = path.join(dir, "media", "inbound");
@@ -35,15 +40,22 @@ async function run(native: "off" | "quoted" | "all", scope?: "allow" | "deny") {
       const ctx: MsgContext = {
         Body: "",
         Provider: "telegram",
+        ReplyToId: "direct-target",
         media: [
           { path: own, contentType: "audio/ogg", kind: "audio", transcribed: true },
-          { path: quoted, contentType: "audio/ogg", kind: "audio", source: "quote" },
+          {
+            path: quoted,
+            contentType: "audio/ogg",
+            kind: "audio",
+            source: "quote",
+            messageId: quotedMessageId,
+          },
         ],
       };
       const cfg: OpenClawConfig = {
         tools: { media: { audio: { native, ...(scope ? { scope: { default: scope } } : {}) } } },
       };
-      await attachNativeAudio({ ctx, cfg });
+      await attachNativeAudio({ ctx, cfg, signal });
       return ctx.media ?? [];
     }),
   );
@@ -88,5 +100,17 @@ describe("attachNativeAudio", () => {
     const media = await run("all");
     expect(media.some((fact) => fact.nativeAudio)).toBe(false);
     expect(media[0]).toMatchObject({ contentType: "audio/ogg", transcribed: true });
+  });
+
+  it("ignores recordings further up the reply chain", async () => {
+    const media = await run("quoted", undefined, "older-message");
+    expect(media.some((fact) => fact.nativeAudio)).toBe(false);
+  });
+
+  it("stops before converting when the reply is cancelled", async () => {
+    const controller = new AbortController();
+    controller.abort(new Error("stopped"));
+    await expect(run("all", undefined, undefined, controller.signal)).rejects.toThrow("stopped");
+    expect(transcode).not.toHaveBeenCalled();
   });
 });

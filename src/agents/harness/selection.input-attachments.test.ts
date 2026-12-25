@@ -323,6 +323,21 @@ it("hands Codex a validated recording only on the approved model and profile", a
   expect(nativeStart).not.toHaveBeenCalled();
   const selected = { ...params, authProfileId: profileId };
   await runAgentHarnessAttempt(selected);
+  const channelRecorder = createUserTurnTranscriptRecorder({
+    target: () => undefined,
+    message: {
+      role: "user",
+      content: "listen",
+      timestamp: 1,
+      idempotencyKey: "channel-voice",
+      __openclaw: { media: [{ url: media[0]?.url, contentType: "audio/wav" }] },
+    },
+  });
+  await runAgentHarnessAttempt({
+    ...selected,
+    media: media.map((fact) => ({ ...fact, audioUpload: true as const })),
+    userTurnTranscriptRecorder: channelRecorder,
+  });
   await runAgentHarnessAttempt({ ...selected, skipPreparedUserTurnMessage: false });
   recorder.markSentToProvider?.();
   await expect(
@@ -351,7 +366,7 @@ it("hands Codex a validated recording only on the approved model and profile", a
     prompt: "continue from transcript",
     skipPreparedUserTurnMessage: true,
   });
-  expect(nativeStart).toHaveBeenCalledTimes(3);
+  expect(nativeStart).toHaveBeenCalledTimes(4);
 });
 
 it.each(["media", "inputAttachmentMedia", "recorder"])(

@@ -3,7 +3,8 @@ import type { MediaFact } from "../media/media-facts.js";
 import { withAudioUploadPrompt } from "./audio-upload-fallback.js";
 
 const understand = vi.hoisted(() => vi.fn());
-vi.mock("../auto-reply/reply/get-reply-preprocessing.js", () => ({
+vi.mock("../auto-reply/reply/get-reply-preprocessing.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../auto-reply/reply/get-reply-preprocessing.js")>()),
   applyMediaUnderstandingIfNeeded: understand,
 }));
 

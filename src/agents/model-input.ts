@@ -535,6 +535,14 @@ export function resolveAttemptProviderInput(
           inference?.audioInput === false || row.inference?.audioInput === false
             ? { ...row.inference, ...inference, audioInput: false }
             : (row.inference ?? inference);
+      } else if (
+        !authoredInput &&
+        runtimeId !== OPENCLAW_AGENT_RUNTIME_ID &&
+        selected?.entry.nativeRuntime === runtimeId
+      ) {
+        modalities = selected.entry.input;
+        inference =
+          inference?.audioInput === false ? inference : (selected.entry.inference ?? inference);
       }
     }
     if (modalities === undefined && routeMatches) {

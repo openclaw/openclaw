@@ -1,5 +1,9 @@
-import { isNativeAudioMime, MAX_AUDIO_BYTES } from "@openclaw/media-core/constants";
-import { detectMime, extensionForMime } from "@openclaw/media-core/mime";
+import {
+  isNativeAudioMime,
+  MAX_AUDIO_BYTES,
+  MAX_CONVERTED_AUDIO_BYTES,
+} from "@openclaw/media-core/constants";
+import { detectMime } from "@openclaw/media-core/mime";
 import type { MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { logWarn } from "../logger.js";
@@ -32,14 +36,16 @@ export async function attachNativeAudio(params: {
     return (
       fact !== undefined &&
       resolveMediaFactKind(fact) === "audio" &&
-      (mode === "all" || fact.source === "quote")
+      (fact.source === "quote"
+        ? !fact.messageId || !ctx.ReplyToId || fact.messageId === ctx.ReplyToId
+        : mode === "all")
     );
   });
   if (attachments.length === 0) {
     return;
   }
   const cache = createScopedMediaAttachmentCache(attachments, params);
-  let remaining = MAX_AUDIO_BYTES;
+  let remaining = MAX_CONVERTED_AUDIO_BYTES;
   try {
     for (const { index } of attachments) {
       signal?.throwIfAborted();
@@ -52,6 +58,7 @@ export async function attachNativeAudio(params: {
           attachmentIndex: index,
           maxBytes: MAX_AUDIO_BYTES,
           timeoutMs: NATIVE_AUDIO_LOAD_TIMEOUT_MS,
+          signal,
         });
         const mime = await detectMime({
           buffer: source.buffer,
@@ -62,8 +69,8 @@ export async function attachNativeAudio(params: {
           ? { buffer: source.buffer, contentType: mime }
           : await transcodeAudioBufferForModel({
               audioBuffer: source.buffer,
-              inputExtension: extensionForMime(mime),
-              inputFileName: source.fileName,
+              maxBytes: remaining,
+              signal,
             });
         signal?.throwIfAborted();
         if (clip.buffer.length > remaining) {

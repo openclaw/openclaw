@@ -1,8 +1,10 @@
+import path from "node:path";
 import { MIMEType } from "node:util";
 import { classifyAttachmentBytes } from "@openclaw/media-core/attachment-classify";
 import {
   isNativeAudioMime,
   MAX_AUDIO_BYTES,
+  MAX_CONVERTED_AUDIO_BYTES,
   MAX_IMAGE_BYTES,
   type MediaKind,
 } from "@openclaw/media-core/constants";
@@ -24,6 +26,7 @@ import {
   isGenericContainerMime,
   type AttachmentInput,
 } from "../media/attachment-processor.runtime.js";
+import { transcodeAudioBufferForModel } from "../media/audio-transcode.js";
 import type { MediaFact } from "../media/media-facts.js";
 import { probeMediaFilesWithinBudget } from "../media/media-probe.js";
 import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
@@ -351,7 +354,18 @@ function createAttachmentPreparer(
       throw error;
     }
   };
-  return { prepare, canSendAudio: () => remainingAudio >= 0 && remainingAudio < MAX_AUDIO_BYTES };
+  return {
+    prepare,
+    canSendAudio: (convertible: boolean) =>
+      remainingAudio >= 0 && (convertible || remainingAudio < MAX_AUDIO_BYTES),
+    reserveAudio: (bytes: number) => {
+      if (bytes > remainingAudio - (MAX_AUDIO_BYTES - MAX_CONVERTED_AUDIO_BYTES)) {
+        return false;
+      }
+      remainingAudio -= bytes;
+      return true;
+    },
+  };
 }
 
 export async function initialRecordingError(
@@ -381,6 +395,7 @@ export async function parseMessageWithAttachments(
     log?: AttachmentLog;
     supportsImages?: boolean | (() => Promise<boolean>);
     supportsAudio?: () => Promise<boolean>;
+    convertAudio?: boolean;
     claimVideo?: (id: string) => Promise<SavedMedia & { contentType: string }>;
     supportsInlineImages?: boolean;
     acceptNonImage?: boolean | { allowedMimes: ReadonlySet<string>; maxBytes: number };
@@ -427,7 +442,12 @@ export async function parseMessageWithAttachments(
   const offloadedRefs: OffloadedRef[] = [];
   let updatedMessage = message;
   let textOnlyImageOffloadCount = 0;
-  const { prepare, canSendAudio } = createAttachmentPreparer(attachments, maxBytes, opts?.signal);
+  const { prepare, canSendAudio, reserveAudio } = createAttachmentPreparer(
+    attachments,
+    maxBytes,
+    opts?.signal,
+  );
+  let hasConvertibleAudio = false;
   const savedMediaIds: string[] = [];
   const commits: ((sendAudio: boolean) => Promise<void>)[] = [];
 
@@ -488,6 +508,12 @@ export async function parseMessageWithAttachments(
       }
 
       const isImage = finalMime.startsWith("image/");
+      const convertibleAudio =
+        opts?.convertAudio === true &&
+        !recording &&
+        !audioInput &&
+        kindFromMime(finalMime) === "audio";
+      hasConvertibleAudio ||= convertibleAudio;
       const shouldForceImageOffload = isImage && !(await resolveSupportsImages());
       opts?.signal?.throwIfAborted();
       opts?.assertCurrent?.();
@@ -583,19 +609,46 @@ export async function parseMessageWithAttachments(
       }
 
       commits.push(async (sendAudio) => {
-        const nativeAudio = audioInput && sendAudio;
+        let nativeAudio = audioInput && sendAudio;
         const bytes = prepared.buffer;
-        const buffer = bytes
+        let buffer: Buffer = bytes
           ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
           : Buffer.from(b64, "base64");
+        let storedMime = finalMime;
+        let storedLabel = label;
+        if (convertibleAudio && sendAudio) {
+          try {
+            const clip = isNativeAudioMime(prepared.byteMime)
+              ? { buffer, contentType: prepared.byteMime }
+              : await transcodeAudioBufferForModel({
+                  audioBuffer: buffer,
+                  maxBytes: MAX_CONVERTED_AUDIO_BYTES,
+                  signal: opts?.signal,
+                });
+            opts?.signal?.throwIfAborted();
+            opts?.assertCurrent?.();
+            if (reserveAudio(clip.buffer.length)) {
+              buffer = clip.buffer;
+              storedMime = clip.contentType;
+              storedLabel = `${path.parse(label).name}${extensionForMime(storedMime) ?? ""}`;
+              nativeAudio = true;
+            }
+          } catch (error) {
+            opts?.signal?.throwIfAborted();
+            opts?.assertCurrent?.();
+            log?.warn(
+              `attachment ${label}: could not prepare original audio: ${formatErrorMessage(error)}`,
+            );
+          }
+        }
 
         let savedMedia: SavedMedia;
         let mediaRef: string;
         try {
-          const labelWithExt = ensureExtension(label, finalMime);
+          const labelWithExt = ensureExtension(storedLabel, storedMime);
           savedMedia = await saveMediaBuffer(
             buffer,
-            finalMime,
+            storedMime,
             "inbound",
             maxBytes,
             labelWithExt,
@@ -620,20 +673,20 @@ export async function parseMessageWithAttachments(
         log?.info?.(
           shouldForceImageOffload
             ? `[Gateway] Offloaded image for text-only model. Saved: ${mediaRef}`
-            : `[Gateway] Offloaded attachment (${finalMime}). Saved: ${mediaRef}`,
+            : `[Gateway] Offloaded attachment (${storedMime}). Saved: ${mediaRef}`,
         );
 
         const offloaded: OffloadedRef = {
           mediaRef,
           id: savedMedia.id,
           path: savedMedia.path,
-          kind: kindFromMime(finalMime) ?? "unknown",
+          kind: kindFromMime(storedMime) ?? "unknown",
           mimeType:
             finalMime === "text/csv" && hasHeaderlessCsvDeclaration(mime)
               ? HEADERLESS_CSV_MIME_TYPE
-              : finalMime,
-          label,
-          sizeBytes,
+              : storedMime,
+          label: storedLabel,
+          sizeBytes: convertibleAudio ? buffer.length : sizeBytes,
           sourceIndex: idx,
           ...(nativeAudio ? { nativeAudio: true as const } : {}),
           ...(nativeAudio && !recording ? { audioUpload: true as const } : {}),
@@ -653,7 +706,7 @@ export async function parseMessageWithAttachments(
         }
       });
     }
-    const sendAudio = canSendAudio() && (await opts?.supportsAudio?.()) === true;
+    const sendAudio = canSendAudio(hasConvertibleAudio) && (await opts?.supportsAudio?.()) === true;
     opts?.signal?.throwIfAborted();
     opts?.assertCurrent?.();
     for (const commit of commits) {
