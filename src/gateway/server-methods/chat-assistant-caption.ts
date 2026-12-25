@@ -1,7 +1,19 @@
+import { parseAssistantTextSignature } from "../../shared/chat-message-content.js";
 import {
   sanitizeAssistantDisplayText,
   type AssistantDisplayContentBlock,
 } from "./chat-assistant-content.js";
+
+export function withPreservedPhaseTextSignature(
+  block: AssistantDisplayContentBlock,
+  text: string,
+): AssistantDisplayContentBlock {
+  const { textSignature: _textSignature, ...rest } = block;
+  const phase = parseAssistantTextSignature(block)?.phase;
+  return phase
+    ? { ...rest, text, textSignature: JSON.stringify({ v: 1, phase }) }
+    : { ...rest, text };
+}
 
 export function findAssistantCaptionBlocks(params: {
   content: AssistantDisplayContentBlock[];
@@ -95,8 +107,7 @@ export function prependCaptionPrefix(
   if (body.startsWith(prefix) || (trimmedPrefix.length > 0 && body.startsWith(trimmedPrefix))) {
     return;
   }
-  const { textSignature: _textSignature, ...rest } = block;
-  content[index] = { ...rest, text: `${leading}${prefix}${body}` };
+  content[index] = withPreservedPhaseTextSignature(block, `${leading}${prefix}${body}`);
 }
 
 export function appendCaptionUsage(
@@ -121,8 +132,7 @@ export function appendCaptionUsage(
     if (trimmed.endsWith(usage) || trimmed === usage.trimStart()) {
       return;
     }
-    const { textSignature: _textSignature, ...rest } = block;
-    content[index] = { ...rest, text: `${trimmed}${usage}` };
+    content[index] = withPreservedPhaseTextSignature(block, `${trimmed}${usage}`);
     return;
   }
   const standalone = usage.trimStart();

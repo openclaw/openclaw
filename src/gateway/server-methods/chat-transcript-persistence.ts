@@ -43,6 +43,7 @@ import {
   appendCaptionUsage,
   findAssistantCaptionBlocks,
   prependCaptionPrefix,
+  withPreservedPhaseTextSignature,
 } from "./chat-assistant-caption.js";
 import {
   sanitizeAssistantDisplayText,
@@ -153,6 +154,7 @@ export function buildAssistantDisplayRewrite(params: {
   responseUsageLine?: string;
   managedMediaUrls?: readonly string[];
   retainOriginalText?: true;
+  preserveDeliveryCaptionWhenEmpty?: true;
 }): Record<string, unknown> {
   const previousDisplay = Array.isArray(params.message[ASSISTANT_DISPLAY_CONTENT_FIELD])
     ? readAssistantDisplayContent(params.message)
@@ -198,20 +200,19 @@ export function buildAssistantDisplayRewrite(params: {
   const isCanonicalMediaEnrichment =
     !isTranscriptOnlyOpenClawAssistantMessage(params.message) &&
     hasMediaDisplay &&
-    Boolean(authoredText);
+    (Boolean(authoredText) || !params.preserveDeliveryCaptionWhenEmpty);
   let original = previousDisplay ?? modelContent;
   if (
     previousDisplay &&
-    authoredText &&
-    (isCanonicalMediaEnrichment || params.mediaBySource?.size)
+    (isCanonicalMediaEnrichment || (authoredText && params.mediaBySource?.size))
   ) {
     const finalSource = Array.isArray(params.message.content)
       ? params.message
       : { ...params.message, content: modelContent };
     const phasedFinal = readAssistantTextBlocksForPhase(finalSource, "final_answer");
-    const finalText = phasedFinal.length
-      ? phasedFinal
-      : readAssistantTextBlocksForPhase(finalSource);
+    const finalText = (
+      phasedFinal.length ? phasedFinal : readAssistantTextBlocksForPhase(finalSource)
+    ).filter((block) => block.text.trim().length > 0);
     const previousCommentary = new Set<unknown>(
       readAssistantTextBlocksForPhase(
         { ...params.message, content: previousDisplay },
@@ -285,12 +286,14 @@ export function buildAssistantDisplayRewrite(params: {
       content.push(block);
       continue;
     }
+    let parsedMedia: ReturnType<typeof splitMediaFromOutput> | undefined;
     if (block.type === "text" && typeof block.text === "string" && params.mediaBySource) {
       const mediaBySource = params.mediaBySource;
       const split = splitAssistantMediaText(block.text, (source) =>
         mediaBySource.get(normalizeMediaReferenceForComparison(source)),
       );
       const parsed = split.parsed;
+      parsedMedia = parsed;
       const segments = split.segments ?? [];
       const visibleText = sanitizeAssistantDisplayText(parsed.text);
       const hasManagedSlot = (parsed.segments ?? []).some(
@@ -322,8 +325,7 @@ export function buildAssistantDisplayRewrite(params: {
           } else {
             const text = sanitizeAssistantDisplayText(segment.text, { preserveBoundaries: true });
             if (text) {
-              const { textSignature: _textSignature, ...rest } = block;
-              content.push({ ...rest, text });
+              content.push(withPreservedPhaseTextSignature(block, text));
             }
           }
         }
@@ -352,10 +354,7 @@ export function buildAssistantDisplayRewrite(params: {
     ) {
       continue;
     }
-    const splitText = splitMediaFromOutput(block.text).text;
-    if (splitText === block.text && /\bMEDIA:/iu.test(block.text)) {
-      continue;
-    }
+    const splitText = (parsedMedia ?? splitMediaFromOutput(block.text)).text;
     const text = sanitizeAssistantDisplayText(splitText, {
       preserveBoundaries: true,
     });
@@ -363,8 +362,7 @@ export function buildAssistantDisplayRewrite(params: {
       if (text === block.text) {
         content.push(block);
       } else {
-        const { textSignature: _textSignature, ...rest } = block;
-        content.push({ ...rest, text });
+        content.push(withPreservedPhaseTextSignature(block, text));
       }
       seenText.add(text);
     } else if (previousDisplay) {
@@ -809,6 +807,7 @@ export async function enrichAssistantTranscriptMediaForRun(params: {
   expectedLifecycleRevision: SessionLifecycleRevisionExpectation;
   scope: ResolvedAssistantTranscriptScope;
   readSource?: CapturedSessionEntryReadSource;
+  preserveDeliveryCaptionWhenEmpty?: true;
 }): Promise<{ messageId: string } | null> {
   return await rewritePreparedAssistantTranscriptMessageForRun({
     scope: params.scope,
@@ -824,6 +823,7 @@ export async function enrichAssistantTranscriptMediaForRun(params: {
         responseUsageLine: params.responseUsageLine,
         managedMediaUrls: params.mediaUrls,
         retainOriginalText: true,
+        preserveDeliveryCaptionWhenEmpty: params.preserveDeliveryCaptionWhenEmpty,
       }),
       content: message.content,
     }),

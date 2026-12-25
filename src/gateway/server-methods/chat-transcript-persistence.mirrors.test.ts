@@ -28,6 +28,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { projectChatDisplayMessages } from "../chat-display-projection.js";
 import { createGatewayMetadataCloseFixture } from "../server-close.metadata.test-support.js";
 import {
   buildAssistantDisplayRewrite,
@@ -616,6 +617,7 @@ describe("assistant display rewrite with hook-edited captions", () => {
     responsePrefix?: string;
     responseUsageLine?: string;
     retainOriginalText?: true;
+    preserveDeliveryCaptionWhenEmpty?: true;
     expectedDisplay: Content;
     checkReplay?: boolean;
   };
@@ -865,9 +867,9 @@ describe("assistant display rewrite with hook-edited captions", () => {
         { type: "thinking", thinking: "plan" },
         text("Checking files...", JSON.stringify({ v: 1, id: "c1", phase: "commentary" })),
         { type: "toolCall", id: "call-1", name: "render", arguments: {} },
-        text("Caption.\n"),
+        text("Caption.\n", JSON.stringify({ v: 1, phase: "final_answer" })),
         managedImage,
-        text("FOOTER LINE\nUsage: 12 in / 3 out"),
+        text("FOOTER LINE\nUsage: 12 in / 3 out", JSON.stringify({ v: 1, phase: "final_answer" })),
       ],
       checkReplay: true,
     },
@@ -881,7 +883,7 @@ describe("assistant display rewrite with hook-edited captions", () => {
       checkReplay: true,
     },
     {
-      name: "M13c: malformed non-text content entries do not throw and retain media",
+      name: "M13c: malformed non-text content entries do not throw and retain media without disclosing pre-hook caption",
       message: cliAssistant([
         null,
         42,
@@ -892,7 +894,7 @@ describe("assistant display rewrite with hook-edited captions", () => {
       displayContent: [text("Caption."), managedImage],
       mediaBySource: singleMediaMap,
       managedMediaUrls: [localMediaPath],
-      expectedDisplay: [text("Caption."), managedImage],
+      expectedDisplay: [managedImage],
     },
     {
       name: "M14a: rejected media attachment_error keeps hook footer on keyed path",
@@ -916,6 +918,7 @@ describe("assistant display rewrite with hook-edited captions", () => {
       mediaBySource: toolMediaMap,
       managedMediaUrls: [toolMediaPath],
       retainOriginalText: true,
+      preserveDeliveryCaptionWhenEmpty: true,
       expectedDisplay: [text("File ready"), managedImage],
       checkReplay: true,
     },
@@ -986,7 +989,7 @@ describe("assistant display rewrite with hook-edited captions", () => {
       checkReplay: true,
     },
     {
-      name: "M16g: responsePrefix skips thinking, commentary, status notice, and warning blocks",
+      name: "M16g: responsePrefix skips thinking, commentary, status notice, and warning blocks while keeping final phase",
       message: cliAssistant([
         { type: "thinking", thinking: "plan" },
         text("Checking files...", JSON.stringify({ v: 1, id: "c1", phase: "commentary" })),
@@ -1002,7 +1005,7 @@ describe("assistant display rewrite with hook-edited captions", () => {
       expectedDisplay: [
         { type: "thinking", thinking: "plan" },
         text("Checking files...", JSON.stringify({ v: 1, id: "c1", phase: "commentary" })),
-        text("[Agent] Caption.\n"),
+        text("[Agent] Caption.\n", JSON.stringify({ v: 1, phase: "final_answer" })),
         managedImage,
         resizeWarning,
         statusNotice,
@@ -1029,6 +1032,90 @@ describe("assistant display rewrite with hook-edited captions", () => {
       expectedDisplay: [text("Caption.\n"), managedImage],
       checkReplay: true,
     },
+    {
+      name: "M17a: literal fenced MEDIA example with separate tool attachment and hook footer survives on keyed path",
+      message: cliAssistant([
+        text("Attach files with:\n```md\nMEDIA:./example.png\n```\n\nFOOTER LINE"),
+      ]),
+      displayContent: [text("Attach files with:\n```md\nMEDIA:./example.png\n```"), managedImage],
+      mediaBySource: toolMediaMap,
+      managedMediaUrls: [toolMediaPath],
+      expectedDisplay: [
+        text("Attach files with:\n```md\nMEDIA:./example.png\n```\n\nFOOTER LINE"),
+        managedImage,
+      ],
+      checkReplay: true,
+    },
+    {
+      name: "M17b: literal fenced MEDIA example with separate tool attachment, hook footer, and responsePrefix survives on retain-text path",
+      message: cliAssistant([
+        text("Attach files with:\n```md\nMEDIA:./example.png\n```\n\nFOOTER LINE"),
+      ]),
+      displayContent: [
+        text("[Agent] Attach files with:\n```md\nMEDIA:./example.png\n```"),
+        managedImage,
+      ],
+      mediaBySource: toolMediaMap,
+      managedMediaUrls: [toolMediaPath],
+      responsePrefix: "[Agent] ",
+      retainOriginalText: true,
+      expectedDisplay: [
+        text("[Agent] Attach files with:\n```md\nMEDIA:./example.png\n```\n\nFOOTER LINE"),
+        managedImage,
+      ],
+      checkReplay: true,
+    },
+    {
+      name: "M18a: hook clearing all text blocks to [] with independent attachment does not disclose pre-hook caption",
+      message: cliAssistant([]),
+      displayContent: [text("Sensitive pre-hook caption."), managedImage],
+      mediaBySource: toolMediaMap,
+      managedMediaUrls: [toolMediaPath],
+      expectedDisplay: [managedImage],
+      checkReplay: true,
+    },
+    {
+      name: "M18b: hook clearing caption to empty text block with independent attachment drops pre-hook caption and prefix",
+      message: cliAssistant([text("")]),
+      displayContent: [text("[Agent] Sensitive pre-hook caption."), managedImage],
+      mediaBySource: toolMediaMap,
+      managedMediaUrls: [toolMediaPath],
+      responsePrefix: "[Agent] ",
+      retainOriginalText: true,
+      expectedDisplay: [managedImage],
+      checkReplay: true,
+    },
+    {
+      name: "M18c: hook clearing plain-string content to empty string with independent attachment drops pre-hook caption",
+      message: cliAssistant(""),
+      displayContent: [text("Sensitive pre-hook caption."), managedImage],
+      mediaBySource: toolMediaMap,
+      managedMediaUrls: [toolMediaPath],
+      retainOriginalText: true,
+      expectedDisplay: [managedImage],
+      checkReplay: true,
+    },
+    {
+      name: "M18d: intact signed final caption with separate attachment preserves final_answer phase under prefix and usage decoration",
+      message: cliAssistant([
+        text("Checking files...", JSON.stringify({ v: 1, id: "c1", phase: "commentary" })),
+        text("Caption.\n\nFOOTER LINE", JSON.stringify({ v: 1, id: "f1", phase: "final_answer" })),
+      ]),
+      displayContent: [text("[Agent] Caption.\nUsage: 12 in / 3 out"), managedImage],
+      mediaBySource: toolMediaMap,
+      managedMediaUrls: [toolMediaPath],
+      responsePrefix: "[Agent] ",
+      responseUsageLine: "Usage: 12 in / 3 out",
+      expectedDisplay: [
+        text("Checking files...", JSON.stringify({ v: 1, id: "c1", phase: "commentary" })),
+        text(
+          "[Agent] Caption.\n\nFOOTER LINE\nUsage: 12 in / 3 out",
+          JSON.stringify({ v: 1, phase: "final_answer" }),
+        ),
+        managedImage,
+      ],
+      checkReplay: true,
+    },
   ];
 
   it.each(cases)("$name", (testCase) => {
@@ -1040,6 +1127,7 @@ describe("assistant display rewrite with hook-edited captions", () => {
       responsePrefix: testCase.responsePrefix,
       responseUsageLine: testCase.responseUsageLine,
       retainOriginalText: testCase.retainOriginalText,
+      preserveDeliveryCaptionWhenEmpty: testCase.preserveDeliveryCaptionWhenEmpty,
     });
     expect(rewritten.content).toEqual(testCase.message.content);
     const display = readAssistantDisplayContent(rewritten);
@@ -1053,9 +1141,103 @@ describe("assistant display rewrite with hook-edited captions", () => {
         responsePrefix: testCase.responsePrefix,
         responseUsageLine: testCase.responseUsageLine,
         retainOriginalText: testCase.retainOriginalText,
+        preserveDeliveryCaptionWhenEmpty: testCase.preserveDeliveryCaptionWhenEmpty,
       });
       expect(readAssistantDisplayContent(replayed)).toEqual(testCase.expectedDisplay);
     }
+  });
+
+  it("keeps signed final media captions visible through chat history projection beside commentary", () => {
+    const inlineMediaRewritten = buildAssistantDisplayRewrite({
+      message: cliAssistant([
+        { type: "thinking", thinking: "plan" },
+        text("Checking files...", JSON.stringify({ v: 1, id: "c1", phase: "commentary" })),
+        text(
+          `Caption.\n\nMEDIA:${localMediaPath}\n\nFOOTER LINE`,
+          JSON.stringify({ v: 1, id: "f1", phase: "final_answer" }),
+        ),
+      ]),
+      displayContent: [text("[Agent] Caption.\nUsage: 12 in / 3 out"), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      responsePrefix: "[Agent] ",
+      responseUsageLine: "Usage: 12 in / 3 out",
+    });
+
+    const defaultHistory = projectChatDisplayMessages([inlineMediaRewritten]);
+    expect(defaultHistory).toHaveLength(1);
+    expect(defaultHistory[0]?.content).toEqual([
+      { type: "thinking", thinking: "plan" },
+      text("[Agent] Caption.\n", JSON.stringify({ v: 1, phase: "final_answer" })),
+      managedImage,
+      text("FOOTER LINE\nUsage: 12 in / 3 out", JSON.stringify({ v: 1, phase: "final_answer" })),
+    ]);
+
+    const withFallbacks = projectChatDisplayMessages([inlineMediaRewritten], {
+      includeCommentaryFallbacks: true,
+    });
+    expect(withFallbacks).toHaveLength(2);
+    expect(withFallbacks[0]).toMatchObject({
+      content: [text("Checking files...")],
+      openclawStreamFallback: { itemId: "c1" },
+    });
+    expect(withFallbacks[1]?.content).toEqual(defaultHistory[0]?.content);
+
+    const intactFinalRewritten = buildAssistantDisplayRewrite({
+      message: cliAssistant([
+        text("Checking files...", JSON.stringify({ v: 1, id: "c1", phase: "commentary" })),
+        text("Caption.\n\nFOOTER LINE", JSON.stringify({ v: 1, id: "f1", phase: "final_answer" })),
+      ]),
+      displayContent: [text("[Agent] Caption."), managedImage],
+      mediaBySource: toolMediaMap,
+      managedMediaUrls: [toolMediaPath],
+      responsePrefix: "[Agent] ",
+    });
+
+    const intactHistory = projectChatDisplayMessages([intactFinalRewritten]);
+    expect(intactHistory).toHaveLength(1);
+    expect(intactHistory[0]?.content).toEqual([
+      text("[Agent] Caption.\n\nFOOTER LINE", JSON.stringify({ v: 1, phase: "final_answer" })),
+      managedImage,
+    ]);
+  });
+
+  it("preserves literal fenced MEDIA examples and suppresses fully cleared captions in chat history projection", () => {
+    const literalExample = "Attach files with:\n```md\nMEDIA:./example.png\n```\n\nFOOTER LINE";
+    const literalRewritten = buildAssistantDisplayRewrite({
+      message: cliAssistant([text(literalExample)]),
+      displayContent: [text("Attach files with:\n```md\nMEDIA:./example.png\n```"), managedImage],
+      mediaBySource: toolMediaMap,
+      managedMediaUrls: [toolMediaPath],
+    });
+    const literalHistory = projectChatDisplayMessages([literalRewritten]);
+    expect(literalHistory).toHaveLength(1);
+    expect(literalHistory[0]?.content).toEqual([text(literalExample), managedImage]);
+
+    const clearedRewritten = buildAssistantDisplayRewrite({
+      message: cliAssistant([]),
+      displayContent: [text("[Agent] Sensitive pre-hook caption."), managedImage],
+      mediaBySource: toolMediaMap,
+      managedMediaUrls: [toolMediaPath],
+      responsePrefix: "[Agent] ",
+    });
+    const clearedHistory = projectChatDisplayMessages([clearedRewritten]);
+    expect(clearedHistory).toHaveLength(1);
+    expect(clearedHistory[0]?.content).toEqual([managedImage]);
+    expect(JSON.stringify(clearedHistory)).not.toContain("Sensitive pre-hook caption");
+    expect(JSON.stringify(clearedHistory)).not.toContain("[Agent]");
+
+    const messageToolRewritten = buildAssistantDisplayRewrite({
+      message: cliAssistant([text("")]),
+      displayContent: [text("File ready"), managedImage],
+      mediaBySource: toolMediaMap,
+      managedMediaUrls: [toolMediaPath],
+      retainOriginalText: true,
+      preserveDeliveryCaptionWhenEmpty: true,
+    });
+    const messageToolHistory = projectChatDisplayMessages([messageToolRewritten]);
+    expect(messageToolHistory).toHaveLength(1);
+    expect(messageToolHistory[0]?.content).toEqual([text("File ready"), managedImage]);
   });
 
   it("does not append responseUsageLine to commentary or synthetic media warning blocks", () => {
