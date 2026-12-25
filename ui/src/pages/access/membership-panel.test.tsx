@@ -1,6 +1,8 @@
 /* @vitest-environment jsdom */
 import { flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
+import { i18n } from "../../i18n/index.ts";
+import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { button, hostFor, linked } from "./people-page.test-support.tsx";
@@ -245,6 +247,20 @@ it("issues a scoped link, preserving the selected existing profile", async () =>
     profileId: "profile-1",
     expiresAtMs: expect.any(Number),
   });
+});
+
+it("uses the selected language for the enrollment date on an open device list", async () => {
+  const restore = captureI18nStateForTesting();
+  try {
+    const { container } = setup(true);
+    await waitForSolid(() => expect(container.textContent).toContain("Other browser"));
+    await i18n.setLocale("de");
+    await waitForSolid(() =>
+      expect(container.textContent).toContain(new Date(30000).toLocaleString("de")),
+    );
+  } finally {
+    await restore();
+  }
 });
 
 it("limits a member to self and prevents removal of the current device or its ancestor", async () => {
