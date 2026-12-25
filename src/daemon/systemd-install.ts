@@ -754,6 +754,7 @@ export async function uninstallSystemdService({
   if (removed) {
     stdout.write(`${formatLine("Removed systemd service", unitPath)}\n`);
     await reloadSystemdUserManager(env);
+    await execSystemctlUser(env, ["reset-failed", unitName]);
   } else {
     warn(`Systemd service not found at ${unitPath}. Other services were left unchanged.`);
   }

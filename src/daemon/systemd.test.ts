@@ -2298,6 +2298,7 @@ describe("systemd service install and uninstall", () => {
       ["show", "--property=FragmentPath", "--value", NODE_SERVICE],
       ["disable", "--now", NODE_SERVICE],
       ["daemon-reload"],
+      ["reset-failed", NODE_SERVICE],
     );
 
     await uninstallSystemdService({ env, stdout: captureOutput().stdout });
@@ -2372,6 +2373,9 @@ describe("systemd service install and uninstall", () => {
             "daemon-reload",
           ),
         );
+        if (scenario !== "reload-failed") {
+          queueUserCommands(["reset-failed", NODE_SERVICE]);
+        }
       }
       const { write, stdout } = captureOutput();
       const operation = uninstallSystemdService({ env, stdout });
@@ -2401,12 +2405,13 @@ describe("systemd service install and uninstall", () => {
           expect(requireFirstWrite(write)).toContain("Removed systemd service");
         }
       }
-      expect(execFileMock).toHaveBeenCalledTimes(
-        scenario === "unlink-refused" || scenario === "read-refused" ? 3 : 4,
+      expectActions(
+        "status",
+        "show",
+        "disable",
+        ...(scenario === "unlink-refused" || scenario === "read-refused" ? [] : ["daemon-reload"]),
+        ...(scenario === "operator-values" || scenario === "password-only" ? ["reset-failed"] : []),
       );
-      if (scenario !== "unlink-refused" && scenario !== "read-refused") {
-        expectActions("status", "show", "disable", "daemon-reload");
-      }
     },
   );
 });
