@@ -188,7 +188,9 @@ it("keeps Stop on the foreground turn until the moved turn is explicitly targete
         return () => getSubagentRunByChildSessionKey(child.sessionKey);
       };
       const movedChild = await startChild("moved", runId);
+      expect((await readHistory())[1]).not.toHaveProperty("hasForegroundSubagent");
       const remaining = await startChild("remaining", "next");
+      expect((await readHistory())[1]).toMatchObject({ hasForegroundSubagent: true });
       owner.connect.scopes = ["operator.admin"];
       await stop();
       const survivor = await movedChild();

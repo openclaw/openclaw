@@ -20,21 +20,15 @@ export type ShellCallReceipt = {
   recordDeferredOutcome?: RecordDeferredShellOutcome;
   recordBackgroundOutcome?: RecordDeferredShellOutcome;
 };
-type ShellResultObservation = Pick<ShellCallReceipt, "runId" | "callId" | "key"> & {
-  resultKey?: string;
-};
-const receipts = new WeakMap<object, ShellResultObservation>();
-
+const receipts = new WeakMap<object, ShellCallReceipt>();
 export function bindShellResultObservation<T extends object>(
   result: T,
   receipt: ShellCallReceipt,
-  status: "pending" | "settled" = "settled",
 ): T {
   const observation = {
     runId: receipt.runId,
     callId: receipt.callId,
-    key: receipt.key,
-    resultKey: status === "settled" ? `${receipt.key}/${randomUUID()}` : undefined,
+    key: `${receipt.key}/${randomUUID()}`,
   };
   const token = {};
   receipts.set(token, observation);
@@ -49,17 +43,12 @@ export function shellCallReceipt(runId: string, callId: string): ShellCallReceip
   };
 }
 
-export function readShellResultObservation(result: unknown, runId: string | undefined) {
-  const provenance = isRecord(result) ? getInternalToolResultProvenance(result) : undefined;
-  const receipt = provenance && receipts.get(provenance);
-  return receipt?.runId === runId ? receipt : undefined;
-}
-
 export function shellCallResultKey(
   result: unknown,
   runId: string | undefined,
   callId: string | undefined,
 ): string | undefined {
-  const receipt = readShellResultObservation(result, runId);
-  return receipt && receipt.callId === callId ? receipt.resultKey : undefined;
+  const provenance = isRecord(result) ? getInternalToolResultProvenance(result) : undefined;
+  const receipt = provenance && receipts.get(provenance);
+  return receipt && receipt.runId === runId && receipt.callId === callId ? receipt.key : undefined;
 }

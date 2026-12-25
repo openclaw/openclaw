@@ -124,9 +124,19 @@ function finishSessionMessageRunReconcile(
   if (cleared) {
     clearPendingQueueItemsForRun(state, runId ?? undefined);
   }
+  refreshAfterForegroundRelease(state, sessionKey, presentation(), needsRunObservation);
+  return true;
+}
+
+function refreshAfterForegroundRelease(
+  state: ChatPageHost,
+  sessionKey: string,
+  presented: boolean,
+  supersedeInFlight: boolean,
+) {
   void loadChatHistory(state, {
-    deferBranches: !presentation(),
-    supersedeInFlight: needsRunObservation,
+    deferBranches: !presented,
+    supersedeInFlight,
     reconcileBeforeSend: true,
   })
     .finally(() => {
@@ -136,7 +146,6 @@ function finishSessionMessageRunReconcile(
       void flushChatQueueForEvent(state);
     })
     .catch(() => undefined);
-  return true;
 }
 
 function reconcileProjectedInput(
@@ -376,7 +385,7 @@ function handleSessionsChangedEvent(
     setSelectedChatSessionArchived(state, event.archived);
   }
   if (matchesChat && source?.reason === "chat.background") {
-    refreshChatEventHistory(state, presented, true);
+    refreshAfterForegroundRelease(state, state.sessionKey, presented, true);
     return true;
   }
   if (result.applied) {

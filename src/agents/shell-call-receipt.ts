@@ -111,11 +111,10 @@ export function markShellCallResult<T extends { details: ExecToolDetails }>(
   session?: ProcessSession,
 ): T {
   const detail = result.details;
-  if (!receipt || getInternalToolResultProvenance(result)) {
-    return result;
-  }
   if (
+    receipt &&
     (!session || isShellCleanupCertain(session)) &&
+    !getInternalToolResultProvenance(result) &&
     (detail.status === "completed" || detail.status === "failed") &&
     (detail.reason === "not-dispatched" ||
       detail.reason === "permission-missing" ||
@@ -124,5 +123,5 @@ export function markShellCallResult<T extends { details: ExecToolDetails }>(
   ) {
     return bindShellResultObservation(result, receipt);
   }
-  return bindShellResultObservation(result, receipt, "pending");
+  return result;
 }

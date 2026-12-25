@@ -213,6 +213,7 @@ export const ChatHistoryDeltaResultSchema = closedObject({
   stateRevision: Type.Optional(ChatHistoryParamsSchema.properties.knownState),
   agentsList: Type.Optional(Type.Unknown()),
   inFlightRun: Type.Optional(Type.Unknown()),
+  hasForegroundSubagent: Type.Optional(Type.Boolean()),
   backgroundRuns: Type.Optional(ChatBackgroundListResultSchema.properties.runs),
   metadata: Type.Optional(Type.Unknown()),
   pendingInputs: Type.Optional(ChatPendingInputsPageSchema),

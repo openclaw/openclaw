@@ -60,7 +60,7 @@ import {
 } from "./chat-send-support.ts";
 import { formatConnectError } from "./connect-error.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
-import { isChatBusy, reconcileChatRunFromSessionRow } from "./run-lifecycle.ts";
+import { occupiesForeground, isChatBusy, reconcileChatRunFromSessionRow } from "./run-lifecycle.ts";
 
 function isFailedChatInput(entry: ChatQueueItem): boolean {
   return entry.sendState === "failed" && !entry.attachmentStorageError && !entry.intent;
@@ -440,7 +440,11 @@ export async function reconcileStoredChatOutboxHead(
     if (backgroundRetryLeaf !== undefined && (emptyRetry || !chatOutboxRequiresIdle(item))) {
       return { status: "send", item: current, backgroundRetryLeaf };
     }
-    if (!row || row.hasActiveRun === true || isSessionRunStateActive(row)) {
+    if (
+      !row ||
+      ((row.hasActiveRun === true || isSessionRunStateActive(row)) &&
+        occupiesForeground(row.activeRunIds, history.backgroundRuns))
+    ) {
       return "blocked";
     }
     // Carry our accepted binding into the drain's version fence; unrelated writes still invalidate it.

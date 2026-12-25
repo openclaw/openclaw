@@ -64,7 +64,7 @@ import {
   surfaceChatDeliveryFailure,
 } from "./chat-send-support.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
-import { isChatBusy } from "./run-lifecycle.ts";
+import { isChatBusy, occupiesForeground } from "./run-lifecycle.ts";
 
 export type StoredChatOutboxReadiness =
   | "stop"
@@ -206,7 +206,16 @@ async function reconcileStoredChatOutboxHead(
       !isUiGlobalSessionKey(outbox.sessionKey) || host.sessions.state.agentId === outbox.agentId
         ? host.sessions.state.result?.sessions.find((session) => keysMatch(session.key, route))
         : undefined;
-    if (row && isSessionRunStateActive(row)) {
+    if (
+      row &&
+      isSessionRunStateActive(row) &&
+      occupiesForeground(
+        row.activeRunIds,
+        visibleDeliverySessionMatches(host, outbox, routingSessionKey)
+          ? chatBackgroundRuns(host)
+          : undefined,
+      )
+    ) {
       return "blocked";
     }
   }

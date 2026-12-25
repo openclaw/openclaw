@@ -2166,6 +2166,43 @@ describe("handleSendChat", () => {
     }
   });
 
+  it("sends a queued message when the active request moves to the background", async () => {
+    const sessionKey = "agent:main:dashboard";
+    const sessionId = "order-session";
+    const runId = "orders";
+    const sessionInfo = row(sessionKey, {
+      sessionId,
+      hasActiveRun: true,
+      activeRunIds: [runId],
+      status: "running",
+    });
+    const host = makeChatHost({
+      sessionKey,
+      currentSessionId: sessionId,
+      chatRunId: runId,
+      sessionsResult: createSessionsResult([sessionInfo]),
+      chatFollowUpMode: "queue",
+      chatMessage: "Check the stock",
+      requestHandlers: {
+        "chat.history": {
+          sessionId,
+          sessionInfo,
+          backgroundRuns: [{ runId, label: "Check orders" }],
+          messages: [],
+        },
+        "chat.send": (params: unknown) => sendAck(params, "stock", "started", 1),
+      },
+    });
+    await handleSendChat(host);
+    expectItems(host.chatQueue, { text: "Check the stock", sendState: "waiting-idle" });
+    expectNoRpc(host.request, "chat.send");
+    handlePageGatewayEvent(
+      asChatPageHost(host),
+      gatewayEventFrame("sessions.changed", { sessionKey, sessionId, reason: "chat.background" }),
+    );
+    await waitForFast(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(1));
+  });
+
   it.each(["/reset", "/clear"])("resumes %s after the last background reply", async (command) => {
     const item = createQueuedLocalCommand("waiting-command", command);
     const { sessionKey } = item;

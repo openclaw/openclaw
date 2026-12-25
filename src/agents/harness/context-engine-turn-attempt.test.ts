@@ -259,7 +259,7 @@ describe("accepted context-engine turn finalization", () => {
       answer.anchor,
       () => ({
         role: "assistant",
-        content: "Revised answer",
+        content: "Revised answer" + "x".repeat(16 * 1024),
         __openclaw: { runId: "newer" },
       }),
       { active: "sequence" },
@@ -283,6 +283,19 @@ describe("accepted context-engine turn finalization", () => {
       warn,
     });
 
+    const completed = commitTurn.mock.calls.at(-1)?.[0];
+    assert(completed);
+    const database = openOpenClawAgentDatabase({
+      agentId: target.agentId,
+      path: admission.storePath,
+    });
+    expect(
+      readClosedTranscriptTurnInDatabase(database.db, {
+        boundary: completed,
+        maxEvents: 100,
+        maxBytes: 8192,
+      }).kind,
+    ).toBe("ok");
     expect(warn).not.toHaveBeenCalled();
     expect(commitTurn.mock.calls.map(([turn]) => turn.messages)).toEqual([
       [

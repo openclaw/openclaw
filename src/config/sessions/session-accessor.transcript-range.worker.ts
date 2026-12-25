@@ -4,13 +4,15 @@ import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
+  iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import { SqliteJsonlReadBudgetExceededError } from "../../infra/sqlite-jsonl-budget-error.js";
 import { assertSqliteJsonlReadBudget } from "../../infra/sqlite-jsonl-budget.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
+import { readTranscriptInputRunId } from "../../sessions/user-turn-transcript.metadata.js";
 import {
-  selectActiveTranscriptEventRows,
+  selectMessageRows,
   selectActiveTranscriptIdentityRows,
 } from "./session-accessor.sqlite-projection-read.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
@@ -207,12 +209,20 @@ export function readClosedTranscriptTurnInDatabase(
                 .onRef("event.session_id", "=", "identity.session_id")
                 .onRef("event.seq", "=", "identity.seq"),
             )
-            .select([
+            .select((eb) => [
               "identity.seq",
               "identity.parent_id",
               "active.message_position",
               "rewrite.generation",
-              transcriptEventNavigationSql(connection, "event").as("event_json"),
+              anchor === params.boundary.terminal
+                ? eb
+                    .case()
+                    .when("event.event_utf8_bytes", ">", params.maxBytes)
+                    .then(eb.val("{}"))
+                    .else(transcriptEventJsonSql(connection, "event"))
+                    .end()
+                    .as("event_json")
+                : transcriptEventNavigationSql(connection, "event").as("event_json"),
             ])
             .where("identity.session_id", "=", target.sessionId)
             .where("identity.event_id", "=", anchor.entryId)
@@ -244,12 +254,35 @@ export function readClosedTranscriptTurnInDatabase(
       if (ancestry !== "descendant") {
         return { kind: ancestry } as const;
       }
-      const selected = selectActiveTranscriptEventRows({ db: connection })
-        .where("active.session_id", "=", target.sessionId)
-        .where("active.message_position", "is not", null)
-        .where("active.message_position", ">=", params.boundary.admission.activeMessagePosition)
-        .where("active.message_position", "<=", params.boundary.terminal.activeMessagePosition)
-        .orderBy("active.message_position", "asc");
+      const start = target.activeMessagePosition;
+      const end = params.boundary.terminal.activeMessagePosition;
+      const database = { db: connection };
+      let selected = selectMessageRows(database, target.sessionId, {
+        start,
+        endExclusive: end + 1,
+      });
+      const terminal = (JSON.parse(terminalRow!.event_json) as { message?: AgentMessage }).message;
+      const writer = terminal && readTranscriptInputRunId(terminal);
+      if (writer && end > start + 1) {
+        const moved = terminal?.role === "assistant" && terminal.openclawDelivery?.replyToId;
+        const positions = [start];
+        const middle = selected
+          .where("active.message_position", ">", start)
+          .where("active.message_position", "<", end)
+          .select([
+            "active.message_position",
+            transcriptEventNavigationSql(connection, "event").as("navigation"),
+          ]);
+        for (const row of iterateSqliteQuerySync(connection, middle)) {
+          const message = (JSON.parse(row.navigation) as { message?: AgentMessage }).message;
+          const owner = message && readTranscriptInputRunId(message);
+          if (row.message_position !== null && (owner ? owner === writer : !moved)) {
+            positions.push(row.message_position);
+          }
+        }
+        positions.push(end);
+        selected = selectMessageRows(database, target.sessionId, { positions });
+      }
       try {
         assertSqliteJsonlReadBudget(
           connection,

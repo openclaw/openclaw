@@ -212,7 +212,7 @@ export async function loadChatHistory(
             deltaCursor: result.deltaCursor,
             sessionId: historySessionId(result) ?? (creationPending ? undefined : null),
           },
-          result.backgroundRuns,
+          result,
         );
       } else if (targetIsCurrent() && !connectionIsCurrent()) {
         setChatHistoryLoad(state, {

@@ -27,6 +27,7 @@ import type { SessionCapability, SessionRunTerminal } from "../../lib/sessions/i
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import {
   createUiSessionRowMatcher,
+  isDashboardSessionKey,
   normalizeDefaultMainSessionAliasForUi,
   resolveUiSelectedSessionAgentId,
   resolveUiConversationIdentity,
@@ -234,6 +235,7 @@ export function setChatRunError(
 }
 
 export type ChatBackgroundWork = ChatBackgroundListResult & {
+  hasForegroundSubagent?: boolean;
   sessionId: string;
   sessionKey: string;
 };
@@ -246,6 +248,21 @@ type SessionRunHost = {
   sessionKey: string;
   sessionsResult?: SessionsListResult | null;
 };
+
+export function occupiesForeground(
+  ids?: readonly string[],
+  moved?: ChatBackgroundListResult["runs"],
+  parked?: NonNullable<SessionRunHost["chatPendingInputs"]>["queuedInputs"],
+) {
+  return (
+    !ids?.length ||
+    ids.some(
+      (id) =>
+        !moved?.some((run) => run.runId === id) &&
+        !parked?.some((input) => input.waitingFor && input.runId === id),
+    )
+  );
+}
 
 function hasSessionRun(
   host: SessionRunHost,
@@ -264,20 +281,18 @@ function hasSessionRun(
   const key = normalizeDefaultMainSessionAliasForUi(sessionKey);
   const parked =
     chatPendingInputs?.sessionKey === sessionKey ? chatPendingInputs.queuedInputs : undefined;
-  const occupiesForeground = (ids?: readonly string[]) =>
-    !ids?.length ||
-    ids.some(
-      (id) =>
-        !moved?.some((run) => run.runId === id) &&
-        !parked?.some((input) => input.waitingFor && input.runId === id),
-    );
   return Boolean(
-    (refreshed?.hasActiveRun && occupiesForeground(refreshed.activeRunIds)) ||
+    (refreshed?.hasActiveRun && occupiesForeground(refreshed.activeRunIds, moved, parked)) ||
     (key &&
       host.sessionsResult?.sessions.some(
         (session) =>
-          ((isSessionRunStateActive(session) && occupiesForeground(session.activeRunIds)) ||
-            (includeSubagents && session.hasActiveSubagentRun === true)) &&
+          ((isSessionRunStateActive(session) &&
+            occupiesForeground(session.activeRunIds, moved, parked)) ||
+            (includeSubagents &&
+              session.hasActiveSubagentRun === true &&
+              (!session.childSessions?.length ||
+                !session.childSessions.every(isDashboardSessionKey)) &&
+              (!moved?.length || history?.hasForegroundSubagent))) &&
           normalizeDefaultMainSessionAliasForUi(session.key) === key,
       )),
   );

@@ -4,8 +4,10 @@ import {
   type ChatBackgroundListResult,
 } from "../../../packages/gateway-protocol/src/schema/chat-background.js";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/schema/error-codes.js";
+import { listSubagentRunsForRequester } from "../../agents/subagents/registry/subagent-registry-read.js";
 import { selectBySessionId } from "../../config/sessions/session-entry-view.js";
 import {
+  backgroundRequestRunIds,
   getBackgroundSessionOperation,
   prepareBackgroundShellMove,
   moveSessionOperationToBackground,
@@ -47,12 +49,17 @@ export function listBackgroundChatRuns(
   target: SessionTarget,
   client: GatewayClient | null,
   session: ChatAbortSessionSnapshot,
-): ChatBackgroundListResult["runs"] {
+) {
   let requester: ChatAbortRequester | undefined;
   const matchesGateway = captureGatewayScopeMatcher(context.resolveGatewayContext);
-  return listRpcSourceEntriesForTarget(target).flatMap(([runId, source]) => {
-    const run = getBackgroundSessionOperation(source.input.claim?.operation);
+  const moved = new Set<string>();
+  const backgroundRuns: ChatBackgroundListResult["runs"] = listRpcSourceEntriesForTarget(
+    target,
+  ).flatMap(([runId, source]) => {
+    const operation = source.input.claim?.operation;
+    const run = getBackgroundSessionOperation(operation);
     if (
+      !operation ||
       !run ||
       !source.adapter.background ||
       !matchesGateway(source.input) ||
@@ -60,6 +67,9 @@ export function listBackgroundChatRuns(
       !isRpcSourceActive(source)
     ) {
       return [];
+    }
+    for (const id of backgroundRequestRunIds(operation)) {
+      moved.add(id);
     }
     requester ??= bindChatAbortManagedSession(resolveChatAbortRequester(client), session);
     const authority = getChatRunAbortAuthority(source);
@@ -69,6 +79,15 @@ export function listBackgroundChatRuns(
       (starter !== undefined && starter === resolveAuthenticatedPersonalGatewayProfileId(client));
     return [{ runId, label: run.label, ...(!canStop && { canStop: false }) }];
   });
+  if (!backgroundRuns.length) {
+    return undefined;
+  }
+  const hasForegroundSubagent = listSubagentRunsForRequester(target.sessionKey, {
+    requesterAgentId: target.agentId,
+  }).some(
+    (child) => child.execution.endedAt === undefined && !moved.has(child.requesterTurnRunId ?? ""),
+  );
+  return { backgroundRuns, ...(hasForegroundSubagent && { hasForegroundSubagent }) };
 }
 
 export const handleChatBackground: GatewayRequestHandler = async (options) => {

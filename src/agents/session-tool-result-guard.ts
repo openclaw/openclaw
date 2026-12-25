@@ -3,10 +3,7 @@ import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/int
 import { publishTranscriptUpdate } from "../config/sessions/session-accessor.js";
 import { selectBySessionId } from "../config/sessions/session-entry-view.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
-import {
-  readShellResultObservation,
-  shellCallResultKey,
-} from "../config/sessions/transcript-shell-receipt.js";
+import { shellCallResultKey } from "../config/sessions/transcript-shell-receipt.js";
 import { ownedTranscriptWriteContext } from "../config/sessions/transcript-write-context-store.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { bindAgentAssistantSource, readAgentAssistantSource } from "../infra/agent-events.js";
@@ -78,7 +75,6 @@ type UserMessagePersistedCallback = (
 ) => void | Promise<void>;
 type MessageWriteContext = {
   runId?: string;
-  pendingShellCalls?: Set<string>;
   assistantErrorTranscript?: AssistantErrorTranscript;
   suppressTranscriptOnlyAssistantPersistence?: boolean;
   nextUserMessagePersistence: NextUserMessagePersistence;
@@ -358,14 +354,6 @@ export function installSessionToolResultGuard(
         : undefined;
     if (committedMessageSeq !== undefined) {
       transcriptSeqByEntryId.set(entryId, committedMessageSeq);
-    }
-    const shell = readShellResultObservation(acknowledgementSource, context.runId);
-    if (shell) {
-      if (!shell.resultKey) {
-        (context.pendingShellCalls ??= new Set()).add(shell.key);
-      } else if (Reflect.get(message, "idempotencyKey") === shell.resultKey) {
-        context.pendingShellCalls?.delete(shell.key);
-      }
     }
     acknowledgeInternalToolResult(acknowledgementSource);
     if (assistantSource && appended) {
@@ -672,14 +660,10 @@ export function installSessionToolResultGuard(
   sessionManager.appendCompactionAsync = guardedAppendCompactionAsync;
 
   return {
-    hasPendingToolResults: () =>
-      pending.size > 0 || Boolean(captureMessageContext().pendingShellCalls?.size),
+    hasPendingToolResults: () => pending.size > 0,
     flushPendingToolResults,
     flushPendingToolResultsAsync,
-    clearPendingToolResults: () => {
-      pending.clear();
-      captureMessageContext().pendingShellCalls?.clear();
-    },
+    clearPendingToolResults: () => pending.clear(),
     getPendingIds: () => Array.from(pending.keys()),
   };
 }

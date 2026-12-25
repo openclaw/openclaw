@@ -305,7 +305,7 @@ export async function handleChatHistoryRequest({
         pendingInputs: typeof pendingInputs;
       },
     ) => {
-      const backgroundRuns =
+      const background =
         liveTarget &&
         (deltaCursor === undefined ||
           hasGatewayClientCap(client?.connect.caps, GATEWAY_CLIENT_CAPS.CHAT_BACKGROUND_RUNS))
@@ -316,7 +316,7 @@ export async function handleChatHistoryRequest({
           : undefined;
       const projected = projectOperatorModelRead(
         modelReadScope,
-        backgroundRuns?.length ? { ...payload, backgroundRuns } : payload,
+        background ? { ...payload, ...background } : payload,
       );
       if (knownState === undefined) {
         return projected;

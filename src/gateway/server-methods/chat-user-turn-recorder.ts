@@ -44,7 +44,6 @@ import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { isThinTitleOpening } from "../../shared/session-title-opening.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
-import { deriveTaskSessionTitle } from "../derive-goal-session-title.js";
 import type { MentionInbox } from "../mention-inbox.types.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
@@ -257,7 +256,7 @@ export function createGatewayChatUserTurnController(params: {
         );
         return {
           messageId: anchor?.entryId ?? commit.anchor.entryId,
-          label: deriveTaskSessionTitle(questions.at(-1) ?? "") ?? "",
+          label: questions.at(-1) ?? "",
           text: questions.filter(Boolean).join("\n"),
         };
       };

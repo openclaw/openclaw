@@ -30,6 +30,7 @@ import {
 import type { AgentEventPayload } from "./tool-stream-contract.ts";
 
 export type ChatHistoryResult = {
+  hasForegroundSubagent?: boolean;
   backgroundRuns?: ChatBackgroundListResult["runs"];
   stateRevision?: ChatHistoryState["stateRevision"];
   activity?: ChatHistoryActivity[];

@@ -262,7 +262,7 @@ export function retireChatHistoryRead(state: ChatState, resume = false): void {
 export function setChatHistoryLoad(
   state: ChatState,
   load: ChatHistoryLoadState,
-  backgroundRuns?: ChatHistoryResult["backgroundRuns"],
+  history?: ChatHistoryResult,
 ): void {
   const requests = chatHistoryRequests(state);
   const wasLoading = isChatHistoryLoading(requests.historyLoad);
@@ -273,8 +273,13 @@ export function setChatHistoryLoad(
     delete requests.recallInvalidated;
     requests.acceptedHistory = load;
     state.chatBackgroundWork =
-      load.sessionId && backgroundRuns?.length
-        ? { sessionId: load.sessionId, sessionKey: load.sessionKey, runs: backgroundRuns }
+      load.sessionId && history?.backgroundRuns?.length
+        ? {
+            sessionId: load.sessionId,
+            sessionKey: load.sessionKey,
+            runs: history.backgroundRuns,
+            hasForegroundSubagent: history.hasForegroundSubagent,
+          }
         : undefined;
     const target = requests.sendTarget;
     if (!target || target.sessionId !== load.sessionId || !matchesChatSendTarget(state, target)) {

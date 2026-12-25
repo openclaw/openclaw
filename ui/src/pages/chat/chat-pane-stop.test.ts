@@ -20,7 +20,12 @@ import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
-import { handleAbortChat, hasDirectSessionRun, replayPendingChatAbort } from "./run-lifecycle.ts";
+import {
+  handleAbortChat,
+  hasAbortableSessionRun,
+  hasDirectSessionRun,
+  replayPendingChatAbort,
+} from "./run-lifecycle.ts";
 import { handleStreamStatus } from "./tool-stream-status.ts";
 
 function sessionsWith(...sessions: GatewaySessionRow[]) {
@@ -131,6 +136,28 @@ describe("chat pane compact intent", () => {
 });
 
 describe("chat pane Stop intent", () => {
+  it("offers Stop for a helper but leaves independent chats to their own Stop", () => {
+    const { state, session } = createStopFixture();
+    state.chatRunId = null;
+    const child = {
+      ...session,
+      status: "done" as const,
+      hasActiveRun: false,
+      activeRunIds: [],
+      hasActiveSubagentRun: true,
+    };
+    state.sessionsResult = sessionsWith({
+      ...child,
+      childSessions: ["agent:main:dashboard:independent"],
+    });
+    expect(hasAbortableSessionRun(state)).toBe(false);
+    state.sessionsResult = sessionsWith({
+      ...child,
+      childSessions: ["agent:main:subagent:helper"],
+    });
+    expect(hasAbortableSessionRun(state)).toBe(true);
+  });
+
   it("keeps the draft and stops only the moved request while another reply streams", async () => {
     const { state, session, callbacks, reconnect, request } = createStopFixture();
     reconnect(["operator.write"], ["chat.background", "chat.abort", "sessions.abort"]);
@@ -151,6 +178,7 @@ describe("chat pane Stop intent", () => {
           sessionInfo: {
             ...session,
             hasActiveRun: true,
+            hasActiveSubagentRun: true,
             activeRunIds: later ? ["later-run"] : backgroundRuns.map((run) => run.runId),
           },
           messages: [],
@@ -192,6 +220,7 @@ describe("chat pane Stop intent", () => {
     await waitForSolid(() => expect(state.chatRunId).toBeNull());
     expect(request).toHaveBeenCalledWith("chat.background", target);
     expect(hasDirectSessionRun(state)).toBe(false);
+    expect(hasAbortableSessionRun(state)).toBe(false);
     expect(state.chatMessage).toBe("keep this draft");
     await state.handleSendChat("/stop");
     expect(request).toHaveBeenCalledWith("sessions.abort", {

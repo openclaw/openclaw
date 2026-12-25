@@ -578,14 +578,16 @@ export function reconcilePrePersistedCurrentUserTurn(params: {
     return false;
   }
   const messages = params.activeSession.agent.state.messages;
-  const current = messages.findLastIndex(
-    (message) => readUserIdempotencyKey(message) === idempotencyKey,
-  );
-  if (current >= 0) {
-    params.activeSession.agent.state.messages = messages.toSpliced(current, 1);
+  const tail = messages.at(-1);
+  const activeTailMatches =
+    tail?.role === "user" && "idempotencyKey" in tail && tail.idempotencyKey === idempotencyKey;
+  if (activeTailMatches) {
+    params.activeSession.agent.state.messages = messages.slice(0, -1);
   }
   return (
-    current >= 0 || durableTurnMatches || params.currentUserTurnMessage?.excludeFromContext === true
+    activeTailMatches ||
+    durableTurnMatches ||
+    params.currentUserTurnMessage?.excludeFromContext === true
   );
 }
 
