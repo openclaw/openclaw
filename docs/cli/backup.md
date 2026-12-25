@@ -98,7 +98,9 @@ These files change while OpenClaw runs, so archives skip them. **This includes c
 
 ### Pre-migration originals
 
-Doctor keeps a copy of each database from before its last migration, named `<database>.pre-startup-migration-*.bak`. It is the only way to undo that migration, so archives include it. Use `--exclude-migration-backups` only if you have a separate backup from before the upgrade.
+Archives include Doctor’s `<database>.pre-startup-migration-*.bak` originals by default. For PostgreSQL server copies, this includes the local files left in a `.postgres.bak.retiring-<schema>` directory after [interrupted cleanup](/gateway/postgresql#doctor-capture-retention).
+
+Use `--exclude-migration-backups` only if you have a separate backup from before the upgrade. It omits both regular and staged originals, lists them as excluded and leaves the files on disk unchanged.
 
 ### Databases
 
