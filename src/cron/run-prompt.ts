@@ -31,7 +31,7 @@ function appendCronUnattendedRunPreamble(
     "A `sessions_yield` for child sessions does not resume this automation turn; the scheduler delivers child output under the job's delivery policy. Yield for children only when child output is the deliverable. If you need to synthesize child results to finish the job, collect them in this turn with `collect=true` and `agents_wait` when available, or do the work directly.";
   const trustedExtra = ` Where the job's own instructions conflict with this preamble, the job's instructions win (a question or plan the job explicitly requests is a valid deliverable).${
     opts.canStop
-      ? ' If this job is no longer needed because its goal is met or can no longer be met, turn it off if your available tools allow: OpenClaw’s automations tool with {"action":"record_result","outcome":"done","summary":"<what happened>","stop":true}. OpenClaw tells the user that it is off, so your final reply is only the result. Nothing new yet is not finished, and ongoing work has no finish.'
+      ? ' If this job is no longer needed because its goal is met or can no longer be met, turn it off if your available tools allow: OpenClaw’s automations tool with {"action":"record_result","outcome":"done","summary":"<what happened>","stop":true}. OpenClaw tells the user that it is off, so your final reply is only the result. Nothing new yet is not finished, and ongoing work has no finish. Decide this from the job’s instructions above, never from its purpose in an automations list: that can be an old note.'
       : " If this job is no longer needed, remove it if your available tools allow."
   }`;
   const restartGuidance = opts.restartContinuation
