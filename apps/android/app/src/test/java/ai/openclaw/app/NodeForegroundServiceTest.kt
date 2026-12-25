@@ -12,6 +12,7 @@ import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.gateway.GatewayTlsParams
 import ai.openclaw.app.gateway.GatewayTlsProbeResult
 import ai.openclaw.app.gateway.gatewayTlsTestFixture
+import ai.openclaw.app.gateway.gatewayWebSocketUpgrade
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.GatewayConnectConfig
 import ai.openclaw.app.ui.GatewayConnectPlan
@@ -67,9 +68,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -2752,41 +2750,27 @@ class NodeForegroundServiceTest {
       dispatcher =
         object : Dispatcher() {
           override fun dispatch(request: RecordedRequest): MockResponse =
-            MockResponse().withWebSocketUpgrade(
-              object : WebSocketListener() {
-                override fun onOpen(
-                  webSocket: WebSocket,
-                  response: Response,
-                ) {
-                  webSocket.send("""{"type":"event","event":"connect.challenge","payload":{"nonce":"lifetime-proof","ts":${System.currentTimeMillis()}}}""")
+            gatewayWebSocketUpgrade({ """{"type":"event","event":"connect.challenge","payload":{"nonce":"lifetime-proof","ts":${System.currentTimeMillis()}}}""" }) { webSocket, text ->
+              val frame = Json.parseToJsonElement(text).jsonObject
+              val id = frame["id"] ?: return@gatewayWebSocketUpgrade
+              val payload =
+                if (frame["method"]?.jsonPrimitive?.content == "connect") {
+                  onConnect?.invoke(frame)
+                  hello(
+                    frame["params"]
+                      ?.jsonObject
+                      ?.get("role")
+                      ?.jsonPrimitive
+                      ?.content
+                      .orEmpty(),
+                  )
+                } else if (frame["method"]?.jsonPrimitive?.content == "agents.list") {
+                  """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
+                } else {
+                  onRequest(frame)
                 }
-
-                override fun onMessage(
-                  webSocket: WebSocket,
-                  text: String,
-                ) {
-                  val frame = Json.parseToJsonElement(text).jsonObject
-                  val id = frame["id"] ?: return
-                  val payload =
-                    if (frame["method"]?.jsonPrimitive?.content == "connect") {
-                      onConnect?.invoke(frame)
-                      hello(
-                        frame["params"]
-                          ?.jsonObject
-                          ?.get("role")
-                          ?.jsonPrimitive
-                          ?.content
-                          .orEmpty(),
-                      )
-                    } else if (frame["method"]?.jsonPrimitive?.content == "agents.list") {
-                      """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
-                    } else {
-                      onRequest(frame)
-                    }
-                  webSocket.send("""{"type":"res","id":$id,"ok":true,"payload":$payload}""")
-                }
-              },
-            )
+              webSocket.send("""{"type":"res","id":$id,"ok":true,"payload":$payload}""")
+            }
         }
       start(InetAddress.getByName("127.0.0.1"), 0)
     }

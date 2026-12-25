@@ -8,11 +8,12 @@ import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.gateway.DeviceAuthStore
 import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayClientInfo
-import ai.openclaw.app.gateway.GatewayConnectOptions
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.gateway.GatewaySessionRouting
+import ai.openclaw.app.gateway.gatewayTestConnectOptions
+import ai.openclaw.app.gateway.gatewayWebSocketUpgrade
 import ai.openclaw.app.gateway.testDeviceIdentityStore
 import ai.openclaw.app.i18n.NativeStringResources
 import ai.openclaw.app.i18n.NativeText
@@ -75,10 +76,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import okhttp3.Response
 import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -4082,34 +4080,20 @@ class TalkModeManagerTest {
     try {
       try {
         server.enqueue(
-          MockResponse().withWebSocketUpgrade(
-            object : WebSocketListener() {
-              override fun onOpen(
-                webSocket: WebSocket,
-                response: Response,
-              ) {
-                webSocket.send("""{"type":"event","event":"connect.challenge","payload":{"nonce":"talk-playback-test","ts":1700000000123}}""")
+          gatewayWebSocketUpgrade({ """{"type":"event","event":"connect.challenge","payload":{"nonce":"talk-playback-test","ts":1700000000123}}""" }) { webSocket, text ->
+            val request = Json.parseToJsonElement(text).jsonObject
+            if (request["type"]?.jsonPrimitive?.content != "req") return@gatewayWebSocketUpgrade
+            if (interceptRequest(request, webSocket)) return@gatewayWebSocketUpgrade
+            val id = request.getValue("id").jsonPrimitive.content
+            val payload =
+              responseForRequest(request, webSocket) ?: when (request.getValue("method").jsonPrimitive.content) {
+                "connect" -> """{"features":{"methods":["talk.voice.get","talk.voice.set","talk.voice.complete"],"capabilities":["talk-session-close-disposition"]},"snapshot":{"sessionDefaults":{"mainSessionKey":"main"}}}"""
+                "talk.config" -> """{"config":{}}"""
+                "talk.session.create" -> """{"relaySessionId":"playback-relay"}"""
+                else -> "{}"
               }
-
-              override fun onMessage(
-                webSocket: WebSocket,
-                text: String,
-              ) {
-                val request = Json.parseToJsonElement(text).jsonObject
-                if (request["type"]?.jsonPrimitive?.content != "req") return
-                if (interceptRequest(request, webSocket)) return
-                val id = request.getValue("id").jsonPrimitive.content
-                val payload =
-                  responseForRequest(request, webSocket) ?: when (request.getValue("method").jsonPrimitive.content) {
-                    "connect" -> """{"features":{"methods":["talk.voice.get","talk.voice.set","talk.voice.complete"],"capabilities":["talk-session-close-disposition"]},"snapshot":{"sessionDefaults":{"mainSessionKey":"main"}}}"""
-                    "talk.config" -> """{"config":{}}"""
-                    "talk.session.create" -> """{"relaySessionId":"playback-relay"}"""
-                    else -> "{}"
-                  }
-                webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":$payload}""")
-              }
-            },
-          ),
+            webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":$payload}""")
+          },
         )
         server.start()
         session.connect(
@@ -4125,12 +4109,9 @@ class TalkModeManagerTest {
           bootstrapToken = null,
           password = null,
           options =
-            GatewayConnectOptions(
+            gatewayTestConnectOptions(
               role = "operator",
               scopes = listOf("operator.admin"),
-              caps = emptyList(),
-              commands = emptyList(),
-              permissions = emptyMap(),
               client = GatewayClientInfo("openclaw-android", "Android playback test", "1.0.0-test", "android", "ui", "playback-test", "android", "test"),
             ),
         )
