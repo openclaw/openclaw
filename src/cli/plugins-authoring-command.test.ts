@@ -554,6 +554,40 @@ describe("plugin authoring commands", () => {
     },
   );
 
+  it.each([
+    { flag: "root" as const, option: "--root", expected: "--root must not be blank." },
+    { flag: "entry" as const, option: "--entry", expected: "--entry must not be blank." },
+  ])(
+    "rejects a blank $option before building or overwriting project files",
+    async ({ flag, option, expected }) => {
+      for (const value of ["", "   "]) {
+        const rootDir = tempDirs.make(`openclaw-plugin-blank-${flag}-`);
+        sourceProject("blank-option", rootDir);
+        await runPluginsBuildCommand({ root: rootDir });
+        writeJsonFile(path.join(rootDir, "openclaw.plugin.json"), {
+          id: "MARKER_KEEP_ID",
+          name: "MARKER_KEEP_NAME",
+        });
+        const beforeManifest = readText(rootDir, "openclaw.plugin.json");
+        const beforePkg = readText(rootDir, "package.json");
+        const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(rootDir);
+        try {
+          await expect(runPluginsBuildCommand({ [flag]: value })).rejects.toThrow(expected);
+          await expect(
+            runPluginsBuildCommand({
+              root: flag === "root" ? value : rootDir,
+              entry: flag === "entry" ? value : undefined,
+            }),
+          ).rejects.toThrow(expected);
+        } finally {
+          cwdSpy.mockRestore();
+        }
+        expect(readText(rootDir, "openclaw.plugin.json")).toBe(beforeManifest);
+        expect(readText(rootDir, "package.json")).toBe(beforePkg);
+      }
+    },
+  );
+
   it("finishes a build from an absolute root after the launch directory is removed", async () => {
     const tmpDir = tempDirs.make("openclaw-plugin-deleted-cwd-build-");
     const packagePath = path.join(tmpDir, "package.json");
