@@ -24,6 +24,7 @@ import {
   discoverAllSessions,
   loadCostUsageSummaryFromCache,
 } from "../../infra/session-cost-usage.js";
+import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { includesUsageDay } from "../../shared/usage-calendar.js";
 import { resolveDateRange } from "./usage-date-range.js";
 import { invokeUsage, usageReply, usageTotals } from "./usage.test-support.js";
@@ -379,9 +380,16 @@ it.each([
   { scope: "one agent", ids: ["main"], ready: ["main"], totalTokens: 10 },
   { scope: "all agents", ids: ["main", "ops"], ready: ["main", "ops"], totalTokens: 20 },
   { scope: "all agents but one", ids: ["main", "ops"], ready: ["main"], totalTokens: undefined },
+  {
+    scope: "all agents after the agent list changed",
+    ids: ["main", "ops"],
+    ready: ["main", "ops"],
+    topologyChange: true,
+    totalTokens: undefined,
+  },
 ])(
   "returns totals read before the deadline without a retained summary for $scope",
-  async ({ ids, ready, totalTokens }) => {
+  async ({ ids, ready, topologyChange, totalTokens }) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const cacheStatus = {
       status: "refreshing" as const,
@@ -405,6 +413,9 @@ it.each([
     try {
       await Promise.all([...started.values()].map(({ promise }) => promise));
       publishSessionCostUsageUpdated("main");
+      if (topologyChange) {
+        sessionChanges.emit({ all: true, scope: { agentId: "ops", topology: true } });
+      }
       await vi.advanceTimersByTimeAsync(15_000);
       const [ok, result, error] = await pending;
       expect(ok).toBe(false);

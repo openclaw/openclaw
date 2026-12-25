@@ -353,7 +353,7 @@ export function readRetainedCostUsageSummary(
 
 export async function loadCostUsageSummaryCached(
   params: CostUsageSummaryParams,
-  onInterim?: (summary: CostUsageSummary) => void,
+  onInterim?: (summary: CostUsageSummary | undefined) => void,
 ): Promise<CostUsageSummary> {
   const { allAgents, agentId, entry } = costUsageCacheLookup(params);
   return await loadUsageResultCached({
@@ -380,16 +380,18 @@ async function loadAllAgentCostUsageSummary(
     dayBucket?: UsageDailyBucket;
     config: OpenClawConfig;
   },
-  onInterim?: (summary: CostUsageSummary) => void,
+  onInterim?: (summary: CostUsageSummary | undefined) => void,
 ): Promise<CostUsageSummary> {
-  return readWithSessionStoreTopology(async () => {
+  let current: CostUsageSummary[] | undefined;
+  const read = async () => {
+    const available: CostUsageSummary[] = [];
+    current = available;
     const agentIds = (await listGatewayAgentsBasic(params.config)).agents.map((agent) =>
       normalizeAgentId(agent.id),
     );
-    const available: CostUsageSummary[] = [];
     const publish = (index: number, summary: CostUsageSummary) => {
       available[index] = summary;
-      if (Object.keys(available).length === agentIds.length) {
+      if (current === available && Object.keys(available).length === agentIds.length) {
         onInterim?.(mergeAgentCostUsageSummaries(available));
       }
     };
@@ -406,6 +408,10 @@ async function loadAllAgentCostUsageSummary(
       }),
     );
     return mergeAgentCostUsageSummaries(summaries);
+  };
+  return readWithSessionStoreTopology(read, () => {
+    current = undefined;
+    onInterim?.(undefined);
   });
 }
 
