@@ -1,3 +1,4 @@
+import { deferSessionStoreIdleRetirementUntil } from "../config/sessions/session-transcript-worker-resources.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -130,6 +131,7 @@ export function createSessionObserverWork(params: {
 
   function disposeAsync() {
     if (!disposal) {
+      deferSessionStoreIdleRetirementUntil(eventTail);
       disposal = eventTail
         .then(() => {
           closing = true;
