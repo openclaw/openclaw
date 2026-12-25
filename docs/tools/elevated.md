@@ -84,9 +84,10 @@ Send `/elevated` with no argument to see the current level.
 - **Global gate**: `tools.elevated.enabled` (enabled unless set to `false`)
 - **Sender allowlist**: `tools.elevated.allowFrom` with per-channel lists
 - **Per-agent gate**: `agents.entries.*.tools.elevated.enabled` (enabled unless set to `false`; cannot override a disabled global gate)
-- **Per-agent allowlist**: `agents.entries.*.tools.elevated.allowFrom` (when set, the sender must also match this list)
+- **Per-agent allowlist**: `agents.entries.*.tools.elevated.allowFrom` (when set, adds a second sender check using the same channel rules)
 
-All gates must pass. Every channel needs its own `tools.elevated.allowFrom.<provider>` entry.
+All gates must pass. At either allowlist scope, a missing channel entry can use a fallback
+provided by that channel plugin. An explicitly empty channel list denies access.
 
 Allowlist entry formats:
 
