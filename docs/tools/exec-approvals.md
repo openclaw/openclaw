@@ -317,7 +317,7 @@ Replace path-only `python3` rules (all arguments) to allow only `python3 safe.py
 
 **POSIX directories containing backslashes:** Older approvals may still match the slash spelling.
 Pause affected jobs. In Devices, remove the old generated entry for the enforcing host and agent, then save.
-With prompts off, interactive retries can fail. Use a session where host policy permits prompts.
+With prompts off, retries can fail. Use a session permitting `ask: "on-miss"` and `allowAlways: true`.
 Rerun in the original directory, select **Always allow here**, and verify before resuming.
 
 | Field              | Meaning                                                              |
