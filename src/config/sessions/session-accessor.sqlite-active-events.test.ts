@@ -42,7 +42,6 @@ import {
 } from "./session-accessor.sqlite-history.test-support.js";
 import { readPreviousIndexedTranscriptEventSync as readPrevious } from "./session-accessor.sqlite-suffix-read.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
-import { markSessionTranscriptIndexDirtyInTransaction } from "./session-transcript-index.js";
 import { runWithSessionTranscriptReadFence as withReadFence } from "./session-transcript-read-fence.js";
 import {
   startSessionTranscriptIndexReconcile,
@@ -717,7 +716,6 @@ describe("SQLite active transcript event projection", () => {
     ).run(scope.sessionId);
 
     runOpenClawAgentWriteTransaction((writeDatabase) => {
-      markSessionTranscriptIndexDirtyInTransaction(writeDatabase.db, scope.sessionId);
       expect(
         appendTranscriptEventsInTransaction(writeDatabase, scope, [
           { type: "leaf", id: "batch-leaf", parentId: "root", targetId: "root" },

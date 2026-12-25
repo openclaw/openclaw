@@ -333,8 +333,13 @@ function deleteActiveEventRows(db: EngineConnection, sessionId: string): void {
 function firstEntrySelectsPath(db: EngineConnection, sessionId: string): boolean {
   const readEvent = (seq: number) =>
     readTranscriptEventAtSeqInTransaction({ db }, sessionId, seq)?.event;
-  const opening = readEvent(0);
-  const first = isRecord(opening) && opening.type === "session" ? readEvent(1) : opening;
+  let first: unknown;
+  try {
+    const opening = readEvent(0);
+    first = isRecord(opening) && opening.type === "session" ? readEvent(1) : opening;
+  } catch {
+    return false;
+  }
   return (
     isCanonicalSessionTranscriptEntry(first) &&
     parseSessionTranscriptTreeEntry(first)?.leafId !== undefined
