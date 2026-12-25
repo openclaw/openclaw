@@ -146,7 +146,11 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
             channelId: message.channel,
             threadTs: statusThreadTs,
             status: "processing",
-            title: prepared.sessionDisplayName ?? prepared.ctxPayload.ThreadLabel,
+            // Let Slack own visible titles for channel threads so generated channel display names
+            // or ThreadLabel never overwrite Slack's per-thread title in Agent sessions.
+            ...(prepared.ctxPayload.ChatType === "channel"
+              ? {}
+              : { title: prepared.sessionDisplayName ?? prepared.ctxPayload.ThreadLabel }),
             eventScope: prepared.eventScope,
           });
         }
