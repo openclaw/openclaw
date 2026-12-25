@@ -1,10 +1,17 @@
-import type { RealtimeVoiceAgentConsultTranscriptEntry } from "openclaw/plugin-sdk/realtime-voice-provider";
+import {
+  type RealtimeVoiceAgentConsultTranscriptEntry,
+  truncateUtf16Safe,
+} from "openclaw/plugin-sdk/realtime-voice-provider";
 import type { OpenAIQuicksilverInboundEvent } from "./realtime-quicksilver-events.js";
 import {
   boundOpenAIQuicksilverContextItems,
   chunkOpenAIQuicksilverAppendText,
   OPENAI_QUICKSILVER_CONTEXT_MAX_UTF8_BYTES,
 } from "./realtime-quicksilver-wire.js";
+
+// The Gateway consumes a verified delivery on its first final. Keep one
+// voice entry through the readback boundary, even across UTF-8 context chunks.
+const PUBLIC_READBACK_MAX_CHARS = 8_000;
 
 type TranscriptEvent = Extract<
   OpenAIQuicksilverInboundEvent,
@@ -45,8 +52,9 @@ export class OpenAIQuicksilverTranscript {
       }
       const bytes = Buffer.byteLength(text, "utf8");
       if (
-        (this.publicReadback && event.role === "user") ||
-        this.publicationBytes + bytes > OPENAI_QUICKSILVER_CONTEXT_MAX_UTF8_BYTES
+        this.publicReadback
+          ? event.role === "user"
+          : this.publicationBytes + bytes > OPENAI_QUICKSILVER_CONTEXT_MAX_UTF8_BYTES
       ) {
         this.publish(this.consumePublication(), target);
         if (!target.canAppend()) {
@@ -56,7 +64,9 @@ export class OpenAIQuicksilverTranscript {
       this.appendPublicContext({ ...event, text });
       const aggregate = this.publication.find((entry) => entry.role === event.role);
       if (aggregate) {
-        aggregate.text += text;
+        if (!this.publicReadback || aggregate.text.length <= PUBLIC_READBACK_MAX_CHARS) {
+          aggregate.text += text;
+        }
       } else {
         this.publication.push({ role: event.role, text });
       }
@@ -117,14 +127,15 @@ export class OpenAIQuicksilverTranscript {
 
   private consumePublication(): RealtimeVoiceAgentConsultTranscriptEntry[] {
     const publication = this.publication;
-    // An unanswered readback still needs a final boundary. The Gateway
-    // consumes it without writing a blank message or binding the next prompt.
-    if (this.publicReadback && !publication.length) {
-      publication.push({ role: "assistant", text: "" });
+    if (this.publicReadback) {
+      publication[0] = {
+        role: "assistant",
+        text: truncateUtf16Safe(publication[0]?.text ?? "", PUBLIC_READBACK_MAX_CHARS),
+      };
+      this.publicReadback = false;
     }
     this.publication = [];
     this.publicationBytes = 0;
-    this.publicReadback = false;
     return publication;
   }
 

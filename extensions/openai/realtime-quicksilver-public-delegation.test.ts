@@ -108,6 +108,27 @@ it.each(["Sunny.", ""])(
   },
 );
 
+it.each([
+  { label: "multibyte", suffix: "é".repeat(100), saved: "é".repeat(100) },
+  { label: "overlong", suffix: "a".repeat(3_999) + "🌦follow-up", saved: "a".repeat(3_999) },
+])(
+  "keeps a $label public readback in one bounded final until hang-up",
+  async ({ suffix, saved }) => {
+    const onDelegationConsultDelivery = vi.fn();
+    const h = createDelegationHarness({ onDelegationConsultDelivery });
+    h.transcript("input", "Read the forecast.", 0, 100);
+    h.delegate("weather", 100);
+    await vi.waitFor(() => expect(onDelegationConsultDelivery).toHaveBeenCalledOnce());
+    const first = "é".repeat(4_000);
+    h.transcript("output", first, 100, 200);
+    h.transcript("output", suffix, 200, 300);
+    expect(h.onTranscript).toHaveBeenCalledWith("assistant", suffix, false);
+    expect(h.finals("assistant")).toHaveLength(0);
+    h.controller.flushTranscript();
+    expect(h.finals("assistant")).toEqual([["assistant", first + saved, true]]);
+  },
+);
+
 it("separates the buffered acknowledgement from a browser readback without dropping context", async () => {
   const onDelegationConsultDelivery = vi.fn();
   const h = createDelegationHarness({ onDelegationConsultDelivery });
