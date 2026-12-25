@@ -257,9 +257,13 @@ export async function installGatewayTerminalCli(params: {
       env: { ...env, PATH: searchPath.join(path.delimiter) },
       useCache: false,
     });
+    const selectedPath = selected && (await fs.realpath(selected));
     const selectedOther =
-      selected &&
-      (await fs.realpath(selected)) !== (await fs.realpath(launcher).catch(() => launcher));
+      selectedPath && selectedPath !== (await fs.realpath(launcher).catch(() => launcher));
+    const selectedReachesGateway =
+      launcher === terminal &&
+      selectedOther &&
+      !path.basename(path.dirname(path.dirname(selectedPath))).startsWith(".openclaw-");
     const terminalExists = await lstatIfExists(terminal);
     let otherConfigured = false;
     if (!terminalExists) {
@@ -274,13 +278,18 @@ export async function installGatewayTerminalCli(params: {
         }
       }
     }
+    const explainUnchanged = (gatewayCommand: string) => {
+      if (!selectedReachesGateway) {
+        warn(
+          "Terminal default unchanged" +
+            (otherConfigured ? ": another profile is configured" : ": keeping " + selected) +
+            "; this Gateway: " +
+            gatewayCommand,
+        );
+      }
+    };
     if (!previous && launcher === terminal && (selectedOther || otherConfigured)) {
-      warn(
-        "Terminal default unchanged" +
-          (otherConfigured ? ": another profile is configured" : ": keeping " + selected) +
-          "; this Gateway: " +
-          contextual,
-      );
+      explainUnchanged(contextual);
       return;
     }
     const sqlite = command.environment?.OPENCLAW_SQLITE_LIBRARY?.trim();
@@ -303,12 +312,7 @@ export async function installGatewayTerminalCli(params: {
       await publish(launcher, home, previous, content, 0o755);
     }
     if (selectedOther || otherConfigured) {
-      warn(
-        "Terminal default unchanged" +
-          (otherConfigured ? ": another profile is configured" : ": keeping " + selected) +
-          "; this Gateway: " +
-          launcherCommand,
-      );
+      explainUnchanged(launcherCommand);
       return;
     }
     if (launcher !== terminal) {

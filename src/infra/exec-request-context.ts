@@ -69,9 +69,12 @@ type ExecRequestTurn = {
   continues: boolean;
 };
 
+type WaitingResult = { owners: readonly ExecRequestOwner[]; withhold: () => Promise<void> };
+
 const state = resolveGlobalSingleton(Symbol.for("openclaw.execRequestContext"), () => ({
   context: new AsyncContext<ExecRequestTurn>(Symbol.for("openclaw.execRequestContext.turn")),
   turns: new Set<ExecRequestTurn>(),
+  waitingResults: new Set<WaitingResult>(),
 }));
 const EVENT_OWNERS = Symbol.for("openclaw.execRequestEventOwners");
 type OwnedEvent = { [EVENT_OWNERS]?: readonly ExecRequestOwner[] };
@@ -250,6 +253,27 @@ export function captureExecRequestCustodySelection(
           origin.acceptsRequest(owner.identity),
         ),
     ) === true;
+}
+
+/** Keeps a request stoppable while a result waits for its turn; the process record may be gone. */
+export function holdExecRequestOwners(
+  owners: readonly ExecRequestOwner[],
+  withhold: () => Promise<void>,
+): () => void {
+  const result = { owners, withhold };
+  state.waitingResults.add(result);
+  return () => state.waitingResults.delete(result);
+}
+
+export function waitingExecRequestOwners(): ExecRequestOwner[] {
+  return [...state.waitingResults].flatMap(({ owners }) => owners);
+}
+
+/** Saves the Stop on each waiting result, so that a restart cannot bring it back. */
+export function withholdWaitingResults(stopped: ReadonlySet<ExecRequestOwner>): Promise<void>[] {
+  return [...state.waitingResults]
+    .filter(({ owners }) => owners.some((owner) => stopped.has(owner)))
+    .map(({ withhold }) => withhold());
 }
 
 export function activeExecRequestOwners(
