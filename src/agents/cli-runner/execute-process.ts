@@ -83,7 +83,7 @@ export async function executeCliProcess(params: {
   nodeSystemPrompt?: string;
   nodeEnv?: Record<string, string>;
   nodeClearEnv?: string[];
-  useManagedClaudeLiveSession: boolean;
+  liveSessionStart?: "activation" | "handoff";
   initialGatewayCaptureKey?: string;
   useResume: boolean;
   cliSessionIdToUse?: string;
@@ -407,7 +407,7 @@ export async function executeCliProcess(params: {
     }
   };
 
-  if (!params.useManagedClaudeLiveSession && runParams.onCommandStart) {
+  if (!params.liveSessionStart && runParams.onCommandStart) {
     await runParams.onCommandStart();
   }
   const signalSpawn = () =>
@@ -419,7 +419,7 @@ export async function executeCliProcess(params: {
     });
   const onLaunch = runParams.beforePrompt ? signalSpawn : undefined;
   const assertLaunchCurrent = onLaunch ? runParams.assertCurrent : undefined;
-  if (!onLaunch && !params.useManagedClaudeLiveSession) {
+  if (!onLaunch && !params.liveSessionStart) {
     signalSpawn();
   }
   const interruptedOutput = () => {
@@ -485,7 +485,9 @@ export async function executeCliProcess(params: {
         execute: (request) => {
           request.abortSignal?.throwIfAborted();
           assertLaunchCurrent?.();
-          if (!request.liveSession) {
+          if (params.liveSessionStart === "handoff") {
+            signalSpawn();
+          } else if (!request.liveSession) {
             onLaunch?.();
           }
           return execute(request);
@@ -544,7 +546,7 @@ export async function executeCliProcess(params: {
           waitForTurnInterrupt: params.toolTracking.waitForTurnInterrupt,
           onInputSubmitted: params.toolTracking.onInputSubmitted,
         },
-        ...(params.useManagedClaudeLiveSession
+        ...(params.liveSessionStart
           ? {
               liveSession: {
                 encodeArgs: params.encodeLiveInput
@@ -563,7 +565,7 @@ export async function executeCliProcess(params: {
                     }
                   : undefined,
                 requiredGeneration: requiredLiveGeneration,
-                onActivated: signalSpawn,
+                onActivated: params.liveSessionStart === "activation" ? signalSpawn : undefined,
                 onProcessReused: () => {
                   reusedLiveProcess = true;
                 },

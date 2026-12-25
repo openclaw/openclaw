@@ -1190,7 +1190,7 @@ describe("runCliAgent spawn path", () => {
     },
   );
 
-  it.for(["stop", "resume"] as const)(
+  it.for(["stop", "resume", "no handle"] as const)(
     "defers SDK reply execution during slot admission: %s",
     async (action, { onTestFinished }) => {
       const { waiting, handles } = await occupyLiveSlots(onTestFinished);
@@ -1211,9 +1211,23 @@ describe("runCliAgent spawn path", () => {
       const controller = new AbortController();
       context.params.abortSignal = controller.signal;
       const submitted = vi.fn();
+      const launched = vi.fn();
+      context.params.onExecutionPhase = ({ phase }) => {
+        if (phase === "process_spawned") {
+          launched();
+        }
+      };
       context.executionTarget = {
         kind: "plugin",
         async *execute(request) {
+          submitted(
+            hasReplyOperationExecutionStarted(
+              expectDefined(context.params.replyOperation, "SDK operation"),
+            ),
+          );
+          if (action === "no handle") {
+            throw new Error("SDK failed before output");
+          }
           const live = expectDefined(request.liveSession, "SDK live session");
           const handle: CliBackendLiveSessionHandle = {
             generation: "sdk",
@@ -1225,7 +1239,6 @@ describe("runCliAgent spawn path", () => {
           live.register(handle);
           handles.push(handle);
           live.activate(handle);
-          submitted();
           yield { type: "result", subtype: "success", result: "ok", is_error: false };
         },
       };
@@ -1249,9 +1262,14 @@ describe("runCliAgent spawn path", () => {
           expect(submitted).not.toHaveBeenCalled();
         } else {
           expectDefined(handles.shift(), "occupied handle").close("abort");
-          await pending;
+          if (action === "no handle") {
+            await expect(pending).rejects.toThrow("SDK failed before output");
+          } else {
+            await pending;
+          }
           expect(hasReplyOperationExecutionStarted(operation)).toBe(true);
-          expect(submitted).toHaveBeenCalledOnce();
+          expect(submitted).toHaveBeenCalledExactlyOnceWith(true);
+          expect(launched).toHaveBeenCalledOnce();
         }
       } finally {
         controller.abort();

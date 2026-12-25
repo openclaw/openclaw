@@ -320,19 +320,21 @@ export async function executePreparedCliRun(
       }
     : backend;
   const inputImages = promptContext?.forkInputImages ?? imagePayload.images ?? [];
-  const useManagedClaudeLiveSession =
-    acceptsCliLiveSession(context) && !params.onSuccessfulAuthBinding;
+  const liveSessionStart =
+    acceptsCliLiveSession(context) && !params.onSuccessfulAuthBinding
+      ? isClaudeCli && backendResolved.pluginId === "anthropic"
+        ? "activation"
+        : "handoff"
+      : undefined;
   const encodeInput = !nodePlacement && !manualCompaction ? backendResolved.encodeInput : undefined;
   const encodeLiveInput =
-    useManagedClaudeLiveSession &&
-    encodeInput &&
-    !(isClaudeCli && backendResolved.pluginId === "anthropic")
+    liveSessionStart === "handoff" && encodeInput
       ? () => encodeInput({ prompt, images: inputImages })
       : undefined;
-  if (!useManagedClaudeLiveSession && encodeInput && params.beforePrompt) {
+  if (!liveSessionStart && encodeInput && params.beforePrompt) {
     await params.beforePrompt();
   }
-  const encodedInput = !useManagedClaudeLiveSession
+  const encodedInput = !liveSessionStart
     ? encodeInput?.({ prompt, images: inputImages })
     : undefined;
   // The node accepts only flags in argv. Even native commands like /compact
@@ -701,7 +703,7 @@ export async function executePreparedCliRun(
         nodeSystemPrompt: nodePlacement ? (sendSystemPrompt ?? undefined) : undefined,
         nodeEnv,
         nodeClearEnv,
-        useManagedClaudeLiveSession,
+        liveSessionStart,
         initialGatewayCaptureKey,
         useResume,
         cliSessionIdToUse,
@@ -747,7 +749,7 @@ export async function executePreparedCliRun(
         }
       }
       await toolTracking.finishDeliveryTracking({
-        useManagedClaudeLiveSession,
+        useManagedClaudeLiveSession: liveSessionStart !== undefined,
         recordRunError,
       });
       toolTracking.finalizeCapture(events.finalizeParsedTools);
@@ -809,7 +811,7 @@ export async function executePreparedCliRun(
             systemPrompt: systemPromptArg ?? undefined,
             transport: nodePlacement
               ? "paired-node-cli"
-              : useManagedClaudeLiveSession
+              : liveSessionStart
                 ? "stdio-live"
                 : "stdio",
           });
