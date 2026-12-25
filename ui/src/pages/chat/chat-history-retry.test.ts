@@ -2122,6 +2122,7 @@ describe("shared chat history transient recovery", () => {
     ["before", "other run", "committed"],
     ["before", "rewound", "committed"],
     ["before", "rewound without metadata", "committed"],
+    ["before", "earlier turn", "committed"],
     ["before", "omitted reply", "committed"],
     ["before", "other session", "idle"],
     ["before", "changed leaf", "idle"],
@@ -2141,6 +2142,12 @@ describe("shared chat history transient recovery", () => {
       __openclaw: { id: "prior", seq: 1 },
     });
     state.chatMessages = [earlier("Old")];
+    if (kind === "earlier turn") {
+      state.chatMessages.push(
+        { role: "assistant", content: "Prior", __openclaw: { id: "old-answer", seq: 2 } },
+        { role: "user", content: "Later", __openclaw: { id: "later", seq: 3 } },
+      );
+    }
     const loading = loadChatHistory(state, { deferBranches: true });
     await vi.advanceTimersByTimeAsync(31_000);
     const [initial, retry] = history();
@@ -2160,7 +2167,8 @@ describe("shared chat history transient recovery", () => {
       state.chatDisplayedLeafEntryId = "other";
     }
     expect(state.chatMessages).toContainEqual(expect.objectContaining({ content: "Old" }));
-    const rewound = kind === "rewound" || kind === "rewound without metadata";
+    const rewound =
+      kind === "rewound" || kind === "rewound without metadata" || kind === "earlier turn";
     const omitted = kind === "omitted reply";
     const changedRun = rewound || omitted || kind === "other run" || kind === "partial other run";
     const saved = {

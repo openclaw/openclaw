@@ -121,13 +121,15 @@ function replacesHeldPrompt(
   before: ReturnType<typeof getChatSessionProjection>,
   messages: unknown[],
 ) {
-  const held = before.entries.findLast((entry) => entry.identity?.role === "user");
-  if (!held?.identity?.id || held.identity.isImported || held.identity.sequence === null) {
-    return false;
-  }
   const saved = messages[lastUserMessageIndex(messages)];
   const next = readSessionMessageIdentity(saved);
-  if (!next?.id || next.isImported || held.identity.sequence !== next.sequence) {
+  if (!next?.id || next.isImported || next.sequence === null) {
+    return false;
+  }
+  const held = before.entries.findLast(
+    ({ identity }) => identity?.role === "user" && identity.sequence === next.sequence,
+  );
+  if (!held?.identity?.id || held.identity.isImported) {
     return false;
   }
   if (held.identity.id !== next.id) {
