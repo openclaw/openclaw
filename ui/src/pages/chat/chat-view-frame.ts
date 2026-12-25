@@ -22,7 +22,7 @@ import { isSessionRunVisuallyActive } from "../../lib/session-run-state.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { projectChatFailureRetirements } from "./chat-failure-retirement.ts";
-import { getChatHistoryLoadState } from "./chat-history-state.ts";
+import { getAcceptedPaneHistory, getChatHistoryLoadState } from "./chat-history-state.ts";
 import {
   buildPendingInputQueueItems,
   getChatPendingInputs,
@@ -278,6 +278,17 @@ export function createChatViewFrame(
     queue = cached.queue;
   }
   const runWorking = Boolean(placementStartup) || isChatRunWorking(props);
+  const history = historyState && getAcceptedPaneHistory(historyState);
+  const runStart = (session: ChatProps["selectedSession"]) =>
+    session?.status === "running" &&
+    session.endedAt == null &&
+    session.activeRunIds?.length === 1 &&
+    (!props.runId || session.activeRunIds[0] === props.runId) &&
+    session.startedAt != null &&
+    session.startedAt > 0 &&
+    session.startedAt <= Date.now()
+      ? session.startedAt
+      : undefined;
   const startupLabel = createMemo(() =>
     props.startupStatus?.state === "status" &&
     props.startupStatus.phase === "preparing_workspace" &&
@@ -319,6 +330,11 @@ export function createChatViewFrame(
     asyncQuestions,
     loading: props.loading && !placementStartup,
     streamStartedAt: placementStartup?.startedAt ?? props.streamStartedAt,
+    workingStartedAt:
+      runStart(props.selectedSession) ??
+      (props.runId && history?.sessionId === historyState?.currentSessionId
+        ? runStart(history?.sessionInfo)
+        : undefined),
     queue,
     initialTurnId: props.placementStartup?.initialTurn?.id,
     pendingInputs: displayedPendingInputs,

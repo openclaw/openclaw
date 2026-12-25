@@ -30,6 +30,7 @@ export type BuildChatItemsProps = ChatInputPlacementProps &
     persistCommentary?: boolean;
     revealedMessageKeys?: ReadonlySet<string>;
     runFinalizing?: boolean;
+    workingStartedAt?: number;
     subagentWait?: { startedAt: number; runId: string };
     questionPrompts?: readonly QuestionPrompt[];
     loading?: boolean;

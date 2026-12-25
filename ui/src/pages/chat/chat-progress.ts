@@ -1,5 +1,4 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
-import type { GatewaySessionRow } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
@@ -49,17 +48,6 @@ export function resolveLegacyCompactionMatch(
     manualMarker: status?.manualOperation && candidates.length === 1 ? candidates[0] : undefined,
     hasSameRunMarker: candidates.length > 0,
   };
-}
-
-export function soleRunningRun(row?: GatewaySessionRow | null) {
-  return row?.status === "running" &&
-    row.endedAt == null &&
-    row.activeRunIds?.length === 1 &&
-    row.startedAt != null &&
-    row.startedAt > 0 &&
-    Number.isFinite(row.startedAt)
-    ? { runId: row.activeRunIds[0], startedAt: row.startedAt }
-    : undefined;
 }
 
 const workingProgressBySession = new Map<string, WorkingProgress>();
@@ -209,7 +197,7 @@ export function resolveWorkingProgress(
           ? (item.sendRunId ?? item.pendingRunId) === explicitRunId
           : item === queuedProgress,
       )
-      .map((item) => Math.max(item.createdAt, item.sendRequestStartedAtMs ?? 0)),
+      .map((item) => item.createdAt),
     ...currentSegments
       .filter((segment) => !explicitRunId || segment.runId === explicitRunId)
       .map((segment) => segment.ts),
@@ -217,7 +205,7 @@ export function resolveWorkingProgress(
       .filter((message) => !explicitRunId || message?.runId === explicitRunId)
       .map((message) => message?.["__openclawToolStreamReceivedAt"]),
   ].filter((value): value is number => typeof value === "number" && Number.isFinite(value));
-  const startedAt = Math.min(Date.now(), ...candidates);
+  const startedAt = candidates.length > 0 ? Math.min(...candidates) : Date.now();
   const key =
     compatibleCached?.key ??
     `stream-working:${JSON.stringify([

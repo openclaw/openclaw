@@ -12,14 +12,12 @@ import { activeHistory, message } from "./chat-history.inflight.test-support.ts"
 import { loadChatHistory } from "./chat-history.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
 import { emitGatewayEvent } from "./chat-state.test-support.ts";
-import { renderChatPropsInto } from "./chat-view.test-helpers.ts";
+import { disposeChatView, renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
-import { admitInitialChatTurn } from "./initial-turn-handoff-admission.ts";
-import { adoptStartedChatRun } from "./run-lifecycle.ts";
 
 function sessionsResult(rows: GatewaySessionRow[]): SessionsListResult {
   return sessionListResult(1, rows);
@@ -110,132 +108,60 @@ describe.each([false, true])("chat run activity (recovery ready: %s)", (recovery
   });
 });
 
-function timerPane(runId: string, rowStart?: number) {
-  const clock = vi.spyOn(Date, "now").mockReturnValue(100_000);
-  const history = activeHistory(runId);
-  history.messages = [message("user", "Check", { runId, id: "prompt", seq: 1 }, 25_000)];
-  const client = createGatewayBrowserClientFixture({
-    request: (method) => (method === "chat.history" ? history : {}),
-  });
-  const { pane, state, context } = createRefreshChatPane(client);
-  const sessionKey = "main";
-  state.sessionKey = sessionKey;
-  state.chatMessages = history.messages;
-  if (rowStart) {
-    state.sessionsResult = sessionsResult([{ ...history.sessionInfo!, startedAt: rowStart }]);
-  }
+async function workingTime({ pane, context }: ReturnType<typeof createRefreshChatPane>) {
   const container = createApplicationContextProvider(context);
-  const elapsed = async (expected?: string) => {
-    pane.render();
-    renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
-    const selector = ".chat-working-indicator__elapsed";
-    await waitForSolid(() => expect(container.querySelector(selector)).not.toBeNull());
-    if (expected) {
-      await waitForSolid(() =>
-        expect(container.querySelector(selector)?.textContent).toBe(expected),
-      );
-    }
-    return container.querySelector(selector)?.textContent;
-  };
-  const delta = () =>
-    emitGatewayEvent(state, "chat", {
-      sessionKey,
-      runId,
-      seq: 1,
-      state: "delta",
-      message: message("assistant", ""),
-    });
-  return { state, pane, clock, history, elapsed, delta };
+  pane.render();
+  renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
+  const elapsed = () => container.querySelector(".chat-working-indicator__elapsed");
+  await waitForSolid(() => expect(elapsed()).not.toBeNull());
+  const time = elapsed()?.textContent;
+  disposeChatView(container);
+  return time;
 }
 
-it.each([false, true])("times history before the list (delta first: %s)", async (first) => {
-  const { state, history, delta, elapsed } = timerPane("history-" + first);
-  history.sessionInfo!.startedAt = 25_000;
-  if (first) {
-    delta();
-  }
-  await loadChatHistory(state);
-  expect(await elapsed()).toBe("1m 15s");
-});
+it.each([true, false])(
+  "times a restored reply before the list arrives (snapshot: %s)",
+  async (snapshot) => {
+    vi.spyOn(Date, "now").mockReturnValue(100_000);
+    const runId = "restored-" + snapshot;
+    const history = activeHistory(runId);
+    history.sessionInfo!.startedAt = 25_000;
+    history.messages = [message("user", "Check")];
+    if (!snapshot) {
+      delete history.inFlightRun;
+    }
+    const chat = createRefreshChatPane(
+      createGatewayBrowserClientFixture({
+        request: (method) => (method === "chat.history" ? history : {}),
+      }),
+    );
+    chat.state.sessionKey = "main";
+    await loadChatHistory(chat.state);
+    if (!snapshot) {
+      emitGatewayEvent(chat.state, "chat", {
+        sessionKey: "main",
+        runId,
+        seq: 1,
+        state: "delta",
+        message: message("assistant", ""),
+      });
+    }
+    expect(await workingTime(chat)).toBe("1m 15s");
+  },
+);
 
-it("counts from first render when the row clock is ahead", async () => {
-  const { clock, elapsed } = timerPane("ahead", 160_000);
-  await elapsed("1s");
-  clock.mockReturnValue(105_000);
-  await elapsed("5s");
-});
-
-it("times an untimed snapshot from the row through a delta and a saved step", async () => {
-  const runId = "persisting";
-  const { state, elapsed, delta } = timerPane(runId, 95_000);
-  const sessionKey = state.sessionKey;
-  await loadChatHistory(state);
-  const times = [await elapsed()];
-  delta();
-  times.push(await elapsed());
-  emitGatewayEvent(state, "agent", {
-    sessionKey,
-    runId,
-    seq: 2,
-    ts: 100_000,
-    stream: "item",
-    data: { kind: "preamble", phase: "end", itemId: "step", progressText: "Reading" },
-  });
-  emitGatewayEvent(state, "session.message", {
-    sessionKey,
-    runId,
-    hasActiveRun: true,
-    message: message("assistant", "Checking", { runId, id: "saved", seq: 2 }),
-  });
-  expect([...times, await elapsed()]).toEqual(["5s", "5s", "5s"]);
-});
-
-it("keeps the row clock through a pending interrupt until acknowledgement", async () => {
-  const { state, pane, elapsed, clock } = timerPane("interrupted", 25_000);
-  expect(await elapsed()).toBe("1m 15s");
-  const item = {
-    id: "next",
-    text: "Replace",
-    createdAt: 100_000,
-    sendRunId: "next",
-    sendSubmittedAtMs: 1,
-    queueMode: "interrupt" as const,
+it("times a new chat independently when two Gateways reuse the same run ID", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(100_000);
+  const elapsed = async (startedAt: number) => {
+    const chat = createRefreshChatPane(createGatewayBrowserClientFixture());
+    chat.state.sessionKey = "main";
+    chat.state.chatMessages = [message("user", "Check")];
+    chat.state.sessionsResult = sessionsResult([
+      { ...activeHistory("shared").sessionInfo!, startedAt },
+    ]);
+    return workingTime(chat);
   };
-  for (const sendState of ["submitting", "sending"] as const) {
-    state.chatQueue = [
-      {
-        ...item,
-        sendState,
-        ...(sendState === "sending" ? { sendAttempts: 1, displayTargetRunId: null } : {}),
-      },
-    ];
-    expect.soft(await elapsed(), sendState).toBe("1m 15s");
-    expect.soft(pane.chatProps?.runId, sendState).toBe("interrupted");
-  }
-  clock.mockReturnValue(105_000);
-  adoptStartedChatRun(state, "next", 100_000);
-  state.chatQueue = [];
-  await elapsed("5s");
-  expect(pane.chatProps?.runId).toBe("next");
-});
-
-it.each([
-  [95_000, "5s"],
-  [100_100, "1s"],
-] as const)("keeps server start %i across untimed refresh", async (start, expected) => {
-  const { state, history, elapsed } = timerPane("reload-" + start);
-  history.inFlightRun!.startedAt = start;
-  await loadChatHistory(state);
-  await elapsed(expected);
-  delete history.inFlightRun!.startedAt;
-  await loadChatHistory(state);
-  await elapsed(expected);
-});
-
-it("keeps the initial chat submission ahead of a later row start", async () => {
-  const { state, elapsed } = timerPane("initial", 95_000);
-  admitInitialChatTurn(state, { id: "initial", startedAt: 25_000, sessionId: undefined });
-  await elapsed("1m 15s");
+  expect([await elapsed(25_000), await elapsed(95_000)]).toEqual(["1m 15s", "5s"]);
 });
 
 describe("composer run status", () => {

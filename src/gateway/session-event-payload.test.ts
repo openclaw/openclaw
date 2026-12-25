@@ -156,6 +156,25 @@ it("preserves active run id ownership across omitted, liveness, and exact states
   });
 });
 
+it("keeps the original start only when the same running reply starts again", () => {
+  const start = (runId: string) =>
+    snapshot(
+      { startedAt: 1_000 },
+      {
+        lifecycleRunId: "run-1",
+        event: {
+          runId,
+          seq: 2,
+          ts: 61_000,
+          stream: "lifecycle",
+          data: { phase: "start", startedAt: 61_000 },
+        },
+      },
+    );
+  expectBoth(start("run-1"), { startedAt: 1_000 });
+  expectBoth(start("run-2"), { startedAt: 61_000 });
+});
+
 it.each([false, true])(
   "serializes lifecycle starts without prior timing, deriving liveness from the owner (active=%s)",
   (active) => {

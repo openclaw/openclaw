@@ -328,7 +328,7 @@ export async function sendPreparedChatQueueItem(
         retryAbortedAttempt: options?.retryAbortedAttempt,
         sendRunId: runId,
         sendState: "sending",
-        sendRequestStartedAtMs: startedAt,
+        sendRequestStartedAtMs: requestStartedAtMs,
         sessionKey,
         sessionId:
           item.sessionId ?? (isVisible() ? (host.currentSessionId ?? undefined) : undefined),
@@ -391,8 +391,7 @@ export async function sendPreparedChatQueueItem(
               ? null
               : expectedLeafEntryId;
         const steering = prepared.queueMode === "steer" && isVisible() && hasDirectSessionRun(host);
-        const steersSessionRun =
-          !host.chatRunId && (steering || (displayTargetRunId && hasDirectSessionRun(host)));
+        const steersSessionRun = steering && !host.chatRunId;
         if (steering && isVisible()) {
           const projectedMessage = buildSubmittedUserMessage();
           if (projectedMessage) {

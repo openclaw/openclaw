@@ -56,7 +56,6 @@ import {
   dismissChatError,
   resolveChatPaneFollowUpMode,
 } from "./chat-pane-state.ts";
-import { soleRunningRun } from "./chat-progress.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { createChatQuestionActions } from "./chat-question-actions.ts";
 import { parkedChatQueueRows } from "./chat-queue-pause.ts";
@@ -208,12 +207,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       activeRunIds: selectedSession?.activeRunIds,
       queue: state.chatQueue,
     });
-    const rowRun = soleRunningRun(selectedSession);
-    const runId = projectionRunId ?? rowRun?.runId ?? null;
-    const streamStartedAt =
-      rowRun && runId === rowRun.runId
-        ? Math.min(rowRun.startedAt, state.chatStreamStartedAt ?? rowRun.startedAt)
-        : state.chatStreamStartedAt;
     const historyHasMore = catalogKey
       ? Boolean(this.history.catalogCursor)
       : chatHistoryOlderSelector(state) !== null;
@@ -521,8 +514,8 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         return catalog ? null : state.chatStream;
       },
       reasoning: catalog ? null : state.chatReasoning,
-      streamStartedAt: catalog ? null : streamStartedAt,
-      runId: catalog ? null : runId,
+      streamStartedAt: catalog ? null : state.chatStreamStartedAt,
+      runId: catalog ? null : projectionRunId,
       runUsageById: catalog ? undefined : state.chatRunUsageById,
       sendShortcut: state.settings.chatSendShortcut,
       followUpMode: state.chatFollowUpMode,

@@ -127,6 +127,7 @@ export function projectChatTranscript(
     archiveNotice: buildChatArchiveNotice(props.transcriptMetadata ?? activeSession),
     runId: props.runId ?? null,
     soleActiveRunId: activeRunIds?.length === 1 ? activeRunIds[0] : undefined,
+    workingStartedAt: props.workingStartedAt,
     compactionStatus: props.compactionStatus,
     locale,
     messages: props.messages,

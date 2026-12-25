@@ -309,7 +309,7 @@ export function matchesChatHistoryTarget(
   );
 }
 
-function getAcceptedPaneHistory(state: ChatState, requireCurrentEpoch = true) {
+export function getAcceptedPaneHistory(state: ChatState, requireCurrentEpoch = true) {
   const accepted = chatHistoryRequests(state).acceptedHistory;
   return accepted &&
     matchesHistoryConnection(state, accepted, requireCurrentEpoch) &&

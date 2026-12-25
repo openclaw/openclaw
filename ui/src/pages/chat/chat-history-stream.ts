@@ -7,7 +7,7 @@ import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-
 import { hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
 import type { prepareHistoryStream } from "./chat-history-live-stream.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
-import { isContextCompactionMessage, soleRunningRun } from "./chat-progress.ts";
+import { isContextCompactionMessage } from "./chat-progress.ts";
 import { retainReconnectReply } from "./chat-reconnect-reply.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import {
@@ -238,13 +238,6 @@ export function applyHistoryRun(
   }
   if (!run || state.chatRunId !== inFlightRunId) {
     return;
-  }
-  const rowRun = soleRunningRun(sessionInfo);
-  if (rowRun?.runId === inFlightRunId) {
-    state.chatStreamStartedAt = Math.min(
-      rowRun.startedAt,
-      state.chatStreamStartedAt ?? rowRun.startedAt,
-    );
   }
   const live = runProjectionsBeforeApply[inFlightRunId];
   applyStream?.(

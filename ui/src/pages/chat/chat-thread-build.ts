@@ -881,7 +881,7 @@ export function buildChatItems(
     const indicator: Extract<ChatItem, { kind: "reading-indicator" }> = {
       kind: "reading-indicator",
       key: workingProgress.key,
-      startedAt: workingProgress.startedAt,
+      startedAt: props.workingStartedAt ?? workingProgress.startedAt,
       ...optionalRunIdentity(workingRunId),
     };
     const contentEnd = insertionIndexesForBounds(items, activeTurnBounds).maximum;

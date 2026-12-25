@@ -1,5 +1,6 @@
 import { sessionEntryForkedFromParent } from "../config/sessions/session-entry-lineage.js";
 import { isStaleLifecycleEventForSession } from "../config/sessions/session-run-lifecycle-projection.js";
+import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
 import type { AgentEventRuntimePayload } from "../infra/agent-events.js";
 import { deriveGatewaySessionLifecycleProjectionPatch } from "./session-lifecycle-projection.js";
 import type { GatewaySessionRow } from "./session-utils.js";
@@ -37,6 +38,15 @@ export function buildGatewaySessionSnapshot(params: {
     })
       ? deriveGatewaySessionLifecycleProjectionPatch({ entry: lifecycleRow, event })
       : {};
+  if (
+    event?.data?.phase === "start" &&
+    params.lifecycleRunId &&
+    matchesPersistedClientRunId(params.lifecycleRunId, event.runId) &&
+    storedRow.startedAt != null &&
+    storedRow.endedAt == null
+  ) {
+    delete patch.startedAt;
+  }
   if (event?.preserveSessionActivity) {
     delete patch.updatedAt;
   }
