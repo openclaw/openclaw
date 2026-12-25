@@ -127,7 +127,7 @@ export function MicrophoneMenu(props: {
       };
       const issue =
         !props.picker.loading && props.picker.devices.length === 0 ? props.picker.issue : null;
-      if (issue) {
+      if (issue && issue !== "load-failed") {
         if (issue === "none-found" || issue === "list-unsupported") {
           notice(
             "unavailable",
