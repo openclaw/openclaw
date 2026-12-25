@@ -261,7 +261,7 @@ async function buildCreateBody(
   }
   const aspectRatio = normalizeOptionalString(req.aspectRatio) ?? "";
   let size = normalizeOptionalString(req.size)?.replace("x", ":");
-  if (size && VEO_SIZES.has(size) && (aspectRatio === "16:9" || aspectRatio === "9:16")) {
+  if (size && VEO_MODELS.has(model) && (aspectRatio === "16:9" || aspectRatio === "9:16")) {
     const [short, long] = size.split(":").toSorted((a, b) => Number(a) - Number(b));
     size = aspectRatio === "9:16" ? `${short}:${long}` : `${long}:${short}`;
   }
@@ -464,6 +464,11 @@ export default definePluginEntry({
             status: normalizeOptionalString(completed.status),
             endpoint,
             outputUrls,
+            ...(req.size &&
+            typeof requestBody.ratio === "string" &&
+            requestBody.ratio !== req.size.replace("x", ":")
+              ? { normalizedSize: requestBody.ratio.replace(":", "x") }
+              : {}),
             ...(req.durationSeconds !== undefined &&
             typeof requestBody.duration === "number" &&
             requestBody.duration !== req.durationSeconds

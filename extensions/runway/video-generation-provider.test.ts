@@ -351,7 +351,6 @@ it.each(["veo3.1", "veo3.1_fast", "veo3"])(
 it.each([
   ["veo3.1", "imageToVideo", { size: "1080x1920" }, "1080:1920"],
   ["veo3.1_fast", "imageToVideo", { size: "1920x1080" }, "1920:1080"],
-  ["veo3", "imageToVideo", { size: "1920x1080", aspectRatio: "9:16" }, "1080:1920"],
   ["veo3.1", "imageToVideo", { aspectRatio: "9:16" }, "720:1280"],
   ["veo3.1", "generate", { size: "1920x1080" }, "1920:1080"],
   ["veo3.1_fast", "generate", { size: "1080x1920" }, "1080:1920"],
@@ -373,6 +372,21 @@ it.each([
   expect(requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway").body).toMatchObject({
     ratio,
   });
+});
+
+it.each([
+  ["veo3", "1920x1080"],
+  ["veo3.1", "3840x2160"],
+] as const)("reports the portrait size sent for %s %s with 9:16", async (model, size) => {
+  mockSuccessfulTask();
+  const result = await generateVideoRuntime(
+    { cfg: {}, prompt, modelOverride: `runway/${model}`, size, aspectRatio: "9:16" },
+    { getProvider: () => provider, listProviders: () => [provider] },
+  );
+  expect(requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway").body).toMatchObject({
+    ratio: "1080:1920",
+  });
+  expect(result.normalization?.size).toEqual({ requested: size, applied: "1080x1920" });
 });
 
 it.each([3, 5, 7, 9, 4.5])(
