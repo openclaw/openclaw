@@ -58,6 +58,9 @@ export type NpmMetadataCommandRunner = (
   stdout: string;
   stderr: string;
   code: number | null;
+  termination?: string;
+  killed?: boolean;
+  signal?: NodeJS.Signals | string | null;
 }>;
 
 type DirectNpmCommandOptions = {
@@ -87,7 +90,17 @@ async function resolveLauncherNpmCli(
       maxOutputBytes: 64 * 1024,
       killProcessTree: true,
     }).catch(() => undefined);
-    if (result?.code === 0 && !result.killed && !result.signal) {
+    if (
+      !result ||
+      result.killed ||
+      Boolean(result.signal) ||
+      result.termination === "timeout" ||
+      result.termination === "no-output-timeout" ||
+      result.termination === "signal"
+    ) {
+      return undefined;
+    }
+    if (result.code === 0) {
       const prefix = result.stdout
         .split(/\r?\n/u)
         .map((line) => line.trim())
@@ -344,6 +357,9 @@ export async function fetchNpmPackageTargetStatus(params: {
       },
     );
     if (res.code !== 0) {
+      if (res.termination === "timeout" || res.termination === "no-output-timeout") {
+        return { version: null, nodeEngine: null, error: "TimeoutError: request timed out" };
+      }
       return {
         version: null,
         nodeEngine: null,

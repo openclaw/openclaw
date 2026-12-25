@@ -390,6 +390,22 @@ it("does not query the selector after the channel request was aborted", async ()
   expect(mockHttp.requests()).toHaveLength(0);
 });
 
+it("reports npm subprocess timeouts as safe timeout errors", async () => {
+  expectPackageError(
+    await packageTarget({
+      target: "openclaw",
+      runCommand: async () => ({
+        stdout: "",
+        stderr: "",
+        code: null,
+        killed: true,
+        termination: "timeout",
+      }),
+    }),
+    "TimeoutError: request timed out",
+  );
+});
+
 it("reads registry status through npm so the configured registry applies", async () => {
   const fetchSpy = vi.spyOn(globalThis, "fetch");
   const viewCalls: string[][] = [];
@@ -585,6 +601,50 @@ it.skipIf(process.platform !== "win32")(
       expect(calls).toEqual([
         [launcherNode, prefixScript],
         [launcherNode, prefixCli, "view", "openclaw@latest"],
+      ]);
+    });
+  },
+);
+
+it.skipIf(process.platform !== "win32")(
+  "falls back to the npm.cmd launcher when the prefix probe times out",
+  async () => {
+    await withTestDir({ prefix: "openclaw-update-check-npm-probe-timeout-" }, async (root) => {
+      const npmDir = path.join(root, "stock npm");
+      const launcherNode = path.join(npmDir, "node.exe");
+      const npmCmd = path.join(npmDir, "npm.cmd");
+      const adjacentCli = path.join(npmDir, "node_modules", "npm", "bin", "npm-cli.js");
+      const prefixScript = path.join(npmDir, "node_modules", "npm", "bin", "npm-prefix.js");
+      await fs.mkdir(path.dirname(prefixScript), { recursive: true });
+      await fs.writeFile(launcherNode, "");
+      await fs.writeFile(npmCmd, "");
+      await fs.writeFile(prefixScript, "");
+      await fs.writeFile(adjacentCli, "");
+      const calls: string[][] = [];
+      vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) => {
+        calls.push(argv);
+        if (argv[1] === prefixScript) {
+          return {
+            stdout: "",
+            stderr: "",
+            code: null,
+            killed: true,
+            termination: "timeout",
+          } as never;
+        }
+        return { stdout: JSON.stringify({ version: "2026.12.21" }), stderr: "", code: 0 } as never;
+      });
+
+      const runner = createNpmMetadataCommandRunner({
+        node: launcherNode,
+        env: { PATH: path.join(root, "empty"), PATHEXT: ".CMD" },
+      });
+
+      assert(runner);
+      await runner(["npm", "view", "openclaw@latest"], { timeoutMs: 1000 });
+      expect(calls).toEqual([
+        [launcherNode, prefixScript],
+        [npmCmd, "view", "openclaw@latest"],
       ]);
     });
   },
