@@ -1,4 +1,4 @@
-import type { Command } from "commander";
+import { InvalidArgumentError, type Command } from "commander";
 import { formatDocsLink } from "../../packages/terminal-core/src/links.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { createLazyRuntimeMethodBinder } from "../shared/lazy-runtime.js";
@@ -249,7 +249,12 @@ export function registerPluginsCli(program: Command) {
     .command("init")
     .description("Create a plugin project")
     .argument("<id>", "Plugin id")
-    .option("--directory <path>", "Output directory")
+    .option("--directory <path>", "Output directory", (value) => {
+      if (value === "") {
+        throw new InvalidArgumentError("Output directory must not be empty.");
+      }
+      return value;
+    })
     .option("--name <name>", "Display name")
     .option("--type <type>", "Scaffold type (tool, provider, or feature)", "tool")
     .option("--force", "Overwrite an existing output directory", false)
