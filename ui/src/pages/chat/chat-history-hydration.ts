@@ -146,6 +146,9 @@ function acceptsHistoryReplacement(
   live: unknown,
   settledAtDeadline: boolean,
 ) {
+  if (confirmsCompletedTurn(page, sessionId, runId)) {
+    return true;
+  }
   const info = page.sessionInfo;
   const complete = !resolveChatHistoryPagination(page).hasMore;
   return (
@@ -386,7 +389,7 @@ export async function hydrateChatHistory(
   let retainedHistory: ChatHistoryRecovery | undefined;
   let rejection: RejectedCursor | undefined;
   let beforeReset = recovered?.beforeReset;
-  let resetRunId = turn?.runId;
+  let retriedRunId: string | undefined;
   let beforeCursorRead = recovered?.beforeCursorRead;
   let continuation: Promise<void> | undefined;
   let waiting: typeof requests.historyLoad;
@@ -525,7 +528,7 @@ export async function hydrateChatHistory(
       rejection = prior;
       if (retry && prior.failure === retry) {
         beforeReset ??= prior.projection;
-        resetRunId = prior.runId;
+        retriedRunId = prior.runId;
         cursor = undefined;
       }
     }
@@ -568,7 +571,7 @@ export async function hydrateChatHistory(
       delete requests.sendTarget;
       beforeReset = rejection?.projection ?? beforeCursorRead;
       if (!rejection && receipt && beforeReset) {
-        rejection = { client, connectionEpoch, projection: beforeReset, runId: resetRunId };
+        rejection = { client, connectionEpoch, projection: beforeReset, runId: turn?.runId };
         rejectedCursors.set(receipt, rejection);
       }
       if (!resumedLookup && !inputSnapshot.view?.ownOnly) {
@@ -841,11 +844,20 @@ export async function hydrateChatHistory(
     });
     state.chatSubmissions?.observeInitialSession(sessionKey, client, nextSessionId);
     const visible = held?.visibility() ?? isVisibleChatHistoryMessage;
-    const displayed =
-      resetRunId && resetBoundary ? completedReply(previousMessages, resetRunId) : undefined;
+    const resetRunId = retriedRunId ?? turn?.runId;
+    const displayed = resetRunId && resetBoundary && completedReply(previousMessages, resetRunId);
     const adoptsFinal =
       resetRunId &&
       displayed &&
+      (!retriedRunId ||
+        (previousSessionId &&
+          acceptsHistoryReplacement(
+            res,
+            previousSessionId,
+            retriedRunId,
+            displayed,
+            atRead.messages.includes(displayed),
+          ))) &&
       (hasCompletedReply(messages, resetRunId) ||
         replacesPersistedReply(visibleMessages, displayed) ||
         (held?.replacesPrompt() && completedReply(visibleMessages)));
@@ -1012,12 +1024,11 @@ export async function hydrateChatHistory(
             if (beforeReset && isHistoryCursor(page)) {
               return;
             }
-            if (
-              !confirmsCompletedTurn(page, sessionId, runId) &&
-              (current ||
-                !replacement ||
-                !acceptsHistoryReplacement(page, sessionId, runId, displayed, settledAtDeadline))
-            ) {
+            const accepted =
+              !current && replacement
+                ? acceptsHistoryReplacement(page, sessionId, runId, displayed, settledAtDeadline)
+                : confirmsCompletedTurn(page, sessionId, runId);
+            if (!accepted) {
               return;
             }
           } else if (!beforeCursorRead || beforeReset) {
