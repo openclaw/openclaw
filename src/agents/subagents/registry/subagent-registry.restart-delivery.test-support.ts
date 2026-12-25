@@ -201,6 +201,7 @@ export function registerRequesterRestartDeliveryTests<Response>({
     { name: "the answers go to different places", turn: "later", routes: true, wakes: 2 },
     { name: "the chat is still paused", turn: "yielded", wakes: 1 },
     { name: "the newer result waits for a sibling", turn: "later", sibling: true, wakes: 1 },
+    { name: "the newer result waits for a nested child", turn: "later", nested: true, wakes: 1 },
     { name: "nothing was delivered", turn: "later", status: "done", delivery: "pending", wakes: 2 },
   ] as const)("gives two saved child results $wakes turns when $name", async (scenario) => {
     const { sessionStore, sessionStorePath } = getFixture();
@@ -212,7 +213,9 @@ export function registerRequesterRestartDeliveryTests<Response>({
       resuming?: boolean;
       routes?: boolean;
       sibling?: boolean;
+      nested?: boolean;
     } = scenario;
+    const hasRunningChild = facts.sibling || facts.nested;
     const at = (second: number) => Date.now() - 60_000 + second * 1_000;
     const wake = { status: "dispatching" as const, attemptCount: 1, rearmGeneration: 1 };
     const children = ["first", "second"].map((name) => visibleChild(`saved-${name}`));
@@ -260,21 +263,25 @@ export function registerRequesterRestartDeliveryTests<Response>({
         },
       });
     }
-    if (facts.sibling) {
+    if (hasRunningChild) {
       await registry.addSubagentRunForTests({
         ...sibling,
         childAgentId: "main",
         childSessionIdentity: await prepareChildSession(sibling.childSessionKey, "sess-sibling"),
-        requesterSessionKey,
+        requesterSessionKey: facts.nested ? children[1]!.childSessionKey : requesterSessionKey,
         requesterAgentId: "main",
-        completionRequesterSessionId: parent.sessionId,
+        completionRequesterSessionId: facts.nested ? "sess-1" : parent.sessionId,
         startedAt: at(0),
-        requesterSettleWake: {
-          ...wake,
-          batchRunIds: [children[1]!.runId, sibling.runId],
-          requesterYieldBatch: true,
-          requesterRunId: "yielded-turn-1",
-        },
+        ...(facts.sibling
+          ? {
+              requesterSettleWake: {
+                ...wake,
+                batchRunIds: [children[1]!.runId, sibling.runId],
+                requesterYieldBatch: true,
+                requesterRunId: "yielded-turn-1",
+              },
+            }
+          : {}),
       });
     }
     let endTurn = facts.resuming ? () => {} : undefined;
@@ -298,7 +305,7 @@ export function registerRequesterRestartDeliveryTests<Response>({
       onTestFinished(() => releaseSessionControllerClaim(claim));
     }
     const context = createGatewayContext();
-    for (const child of facts.sibling ? [...children, sibling] : children) {
+    for (const child of hasRunningChild ? [...children, sibling] : children) {
       bindGatewayContextResolver(subagentRuns.get(child.runId)!, context.resolveGatewayContext);
     }
     await registry.initSubagentRegistry();
@@ -317,12 +324,13 @@ export function registerRequesterRestartDeliveryTests<Response>({
     expect(getRequesterWakeCalls()).toHaveLength(scenario.wakes);
     if (scenario.wakes === 1) {
       expect(getRequesterWakeCalls()[0]?.params?.idempotencyKey).toContain(
-        children[facts.sibling ? 0 : 1]!.runId,
+        children[hasRunningChild ? 0 : 1]!.runId,
       );
     }
     const saved = loadSubagentRegistryFromSqlite();
-    for (const child of children) {
-      expect(saved.get(child.runId)?.requesterSettleWake).toBeUndefined();
+    for (const [index, child] of children.entries()) {
+      const isWaiting = Boolean(facts.nested && index === 1);
+      expect(Boolean(saved.get(child.runId)?.requesterSettleWake)).toBe(isWaiting);
       expect(saved.get(child.runId)?.delivery?.status).toBe("delivered");
     }
   });

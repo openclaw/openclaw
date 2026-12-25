@@ -247,16 +247,26 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
   };
   const selectedState = readSharedBatchState(settledBatch);
 
-  const readRequesterDescendants = createRequesterDescendantReader({
-    requesterSessionKey,
-    requesterAgentId,
-    requesterStorePath,
-    settledEntry: currentSettledEntry,
-    settledBefore: Math.min(...settledBatch.map((entry) => entry.createdAt)),
-    rootRunIds: frozen ? new Set(batchRunIds) : undefined,
-    signal: params.signal,
-    isSourceCurrent: params.isSourceCurrent,
-  });
+  const createDescendantReader = (
+    settledEntry: SubagentRunRecord,
+    batch: readonly SubagentRunRecord[],
+    rootRunIds?: ReadonlySet<string>,
+  ) =>
+    createRequesterDescendantReader({
+      requesterSessionKey,
+      requesterAgentId,
+      requesterStorePath,
+      settledEntry,
+      settledBefore: Math.min(...batch.map((entry) => entry.createdAt)),
+      rootRunIds,
+      signal: params.signal,
+      isSourceCurrent: params.isSourceCurrent,
+    });
+  const readRequesterDescendants = createDescendantReader(
+    currentSettledEntry,
+    settledBatch,
+    frozen ? new Set(batchRunIds) : undefined,
+  );
   const initialDescendants = await readRequesterDescendants();
   if (!initialDescendants) {
     return false;
@@ -391,14 +401,22 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     const { batchKey } = identity;
     const directIdempotencyKey = identity.runId;
     if (!pauseNotice && !followup && requesterRun?.pauseReason !== "sessions_yield") {
-      const need = resolveDeliveredYieldWake({
+      const need = await resolveDeliveredYieldWake({
         batch: settledBatch.filter((entry) => entry.expectsCompletionMessage === true),
         batchRunIds,
         requester,
-        requesterRuns: currentCompletionRows(readRequesterRuns()),
+        readRequesterRuns: () => currentCompletionRows(readRequesterRuns()),
+        hasSettledDescendants: async (entry, batch) => {
+          const roots = new Set(batch.map(({ runId }) => runId));
+          const facts = await createDescendantReader(entry, batch, roots)();
+          return facts !== undefined && !waitForRequesterDescendants(facts, true);
+        },
         state,
         wakeRunIds: [identity.runId, identity.retainedRunId],
       });
+      if (!params.isSourceCurrent() || !refreshBatch()) {
+        return false;
+      }
       if (need === "covered") {
         await completeBatch(settledBatch, state, { delivered: true, path: "direct" });
       }

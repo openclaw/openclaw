@@ -66,28 +66,40 @@ function isDeliveredAfter(entry: SubagentRunRecord, other: SubagentRunRecord): b
   return difference > 0 || (difference === 0 && entry.runId > other.runId);
 }
 
-export function resolveDeliveredYieldWake(params: {
+export async function resolveDeliveredYieldWake(params: {
   batch: readonly SubagentRunRecord[];
   batchRunIds: readonly string[];
   requester: Awaited<ReturnType<typeof loadRequesterSessionEntry>>;
-  requesterRuns: readonly SubagentRunRecord[];
+  readRequesterRuns: () => readonly SubagentRunRecord[];
+  hasSettledDescendants: (
+    entry: SubagentRunRecord,
+    batch: readonly SubagentRunRecord[],
+  ) => Promise<boolean>;
   state: RequesterSettleWakeState;
   wakeRunIds: readonly (string | undefined)[];
-}): "wake" | "wait" | "covered" {
+}): Promise<"wake" | "wait" | "covered"> {
   const { batch, state } = params;
   const isDelivered = ({ delivery }: SubagentRunRecord) =>
     delivery?.status === "delivered" && delivery.deliveredAt !== undefined;
   if (batch.length === 0 || !batch.every(isDelivered)) {
     return "wake";
   }
+  const { agentId, canonicalKey, entry: requesterEntry, storePath } = params.requester;
+  if (!requesterEntry || !storePath) {
+    return "wake";
+  }
+  const { lastRunId, lifecycleRunId, sessionId } = requesterEntry;
+  const isRequestedBy = (runId: string) =>
+    batch.some((entry) => hasRequesterWakeForRun(entry, runId));
   const newest = batch.reduce((last, entry) => (isDeliveredAfter(entry, last) ? entry : last));
   const replyRoute = deliveryContextKey(newest.requesterOrigin);
+  const requesterRuns = params.readRequesterRuns();
   const unsettledRunIds = new Set(
-    params.requesterRuns.flatMap((entry) =>
+    requesterRuns.flatMap((entry) =>
       entry.requesterSettleWake && !isRequesterSettleMemberReady(entry) ? [entry.runId] : [],
     ),
   );
-  const hasLaterWake = params.requesterRuns.some((entry) => {
+  const isLaterWake = (entry: SubagentRunRecord) => {
     const wake = entry.requesterSettleWake;
     return (
       wake?.requesterYieldBatch === true &&
@@ -107,16 +119,15 @@ export function resolveDeliveredYieldWake(params: {
       !hasConsumedRequesterInput(entry) &&
       !subagentRuns.isCompletionAuthorityRetired(entry)
     );
-  });
-  const { agentId, canonicalKey, entry: requesterEntry, storePath } = params.requester;
-  if (!requesterEntry || !storePath) {
-    return "wake";
-  }
-  const { lastRunId, lifecycleRunId, sessionId } = requesterEntry;
-  const isRequestedBy = (runId: string) =>
-    batch.some((entry) => hasRequesterWakeForRun(entry, runId));
-  if (hasLaterWake && (!lifecycleRunId || !isRequestedBy(lifecycleRunId))) {
-    return "covered";
+  };
+  if (!lifecycleRunId || !isRequestedBy(lifecycleRunId)) {
+    for (const entry of requesterRuns.filter(isLaterWake)) {
+      const laterRunIds = entry.requesterSettleWake?.batchRunIds;
+      const laterBatch = requesterRuns.filter(({ runId }) => laterRunIds?.includes(runId));
+      if (await params.hasSettledDescendants(entry, laterBatch)) {
+        return "covered";
+      }
+    }
   }
   const turnRunId = lifecycleRunId ?? lastRunId;
   if (!turnRunId || params.wakeRunIds.includes(turnRunId)) {
