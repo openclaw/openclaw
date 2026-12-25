@@ -569,6 +569,66 @@ it("keeps an unsaved voice caption above unrelated agent output saved after it",
   ]);
 });
 
+it.each([{}, { idle: true }, { runId: "run-1", itemId: "compact-1" }])(
+  "keeps a question after a saved compaction and before the next message through save (%j)",
+  async (operation) => {
+    fixture = createComposerContainer();
+    fixture.style.cssText = "display:block;height:900px;width:100%";
+    document.body.append(fixture);
+    const props = createChatProps({
+      paneId: "compacted-talk",
+      transcript: createChatTranscript(() => "compacted-talk", { canFollowEnd: () => true }),
+      realtimeTalkActive: true,
+      messages: [
+        { role: "system", __openclaw: { kind: "compaction", id: "boundary", ...operation } },
+      ],
+      readRealtimeTalkConversation: () => [
+        {
+          id: "rt-1",
+          role: "user",
+          text: "Which story?",
+          isStreaming: false,
+          afterMessageId: "boundary",
+          transcriptId: "voice:call:1",
+        },
+      ],
+    });
+    const order = () =>
+      [
+        ...fixture!.querySelectorAll(
+          ".chat-compaction-activity, .chat-notice, .chat-text, .agent-chat__voice-turn-text",
+        ),
+      ].map((el) =>
+        el.matches(".chat-compaction-activity, .chat-notice")
+          ? "Compaction"
+          : el.textContent?.trim(),
+      );
+    renderChatPropsInto(fixture, props);
+    await expect.poll(order).toEqual(["Compaction", "Which story?"]);
+    const later =
+      "runId" in operation
+        ? {
+            role: "assistant",
+            content: "Later answer.",
+            stopReason: "stop",
+            __openclaw: { id: "later", runId: operation.runId },
+          }
+        : { role: "user", content: "Typed follow-up.", __openclaw: { id: "later" } };
+    props.messages = [...props.messages, later];
+    renderChatPropsInto(fixture, props);
+    await expect.poll(() => order().length).toBe(3);
+    const live = order();
+    props.messages = [
+      ...props.messages,
+      { role: "user", content: "Which story?", __openclaw: { id: "voice:call:1" } },
+    ];
+    renderChatPropsInto(fixture, props);
+    await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(2);
+    expect(order()).toEqual(live);
+    expect(live).toEqual(["Compaction", "Which story?", later.content]);
+  },
+);
+
 it("keeps a voice question between reports from one forwarded session through save", async () => {
   fixture = createComposerContainer();
   fixture.style.cssText = "display:block;height:900px;width:100%";

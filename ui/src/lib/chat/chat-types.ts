@@ -245,6 +245,7 @@ export type ChatCompaction = {
   kind: "compaction";
   key: string;
   compactionId?: string;
+  entryId?: string;
   phase: "active" | "complete";
   label: string;
   tokensBefore?: number;
@@ -265,6 +266,7 @@ export type ChatItem =
   | {
       kind: "notice";
       key: string;
+      entryId?: string;
       text: string;
       timestamp: number;
       icon?: IconName;

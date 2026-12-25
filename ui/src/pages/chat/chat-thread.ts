@@ -154,6 +154,7 @@ const CHAT_ITEM_FIELDS = {
   notice: [
     "text",
     "label",
+    "entryId",
     "handoffDetail",
     "handoffMetric",
     "description",
@@ -171,6 +172,7 @@ const CHAT_ITEM_FIELDS = {
   compaction: [
     "phase",
     "compactionId",
+    "entryId",
     "label",
     "tokensBefore",
     "tokensAfter",
