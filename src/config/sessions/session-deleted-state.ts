@@ -17,7 +17,7 @@ import {
 } from "./session-deleted-state.kernel.js";
 import { createSessionWorkerExecutionSource } from "./session-worker-execution-source.js";
 
-const INITIAL_UNIT_ROWS = 256;
+const MIN_UNIT_ROWS = 256;
 const MAX_UNIT_ROWS = 2_048;
 const TARGET_UNIT_MS = 25;
 
@@ -65,7 +65,7 @@ export async function finishDeletedSessionState(
         return { ...progress, elapsedMs: performance.now() - startedAt };
       };
       const budget = { deferredMs: 0 };
-      let maxRows = INITIAL_UNIT_ROWS;
+      let maxRows = MIN_UNIT_ROWS;
       let removed = false;
       try {
         for (;;) {
@@ -82,13 +82,14 @@ export async function finishDeletedSessionState(
           if (!unit.hasMore) {
             return removed;
           }
-          if (unit.rows > 1) {
-            maxRows = Math.min(
+          maxRows = Math.max(
+            MIN_UNIT_ROWS,
+            Math.min(
               MAX_UNIT_ROWS,
               maxRows * 2,
-              Math.max(1, Math.floor((unit.rows * TARGET_UNIT_MS) / Math.max(1, unit.elapsedMs))),
-            );
-          }
+              Math.floor((unit.rows * TARGET_UNIT_MS) / Math.max(1, unit.elapsedMs)),
+            ),
+          );
         }
       } finally {
         await execution?.release();

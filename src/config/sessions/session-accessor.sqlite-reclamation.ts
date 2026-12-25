@@ -47,7 +47,7 @@ import { commitPreparedSessionEntryLifecycleMutationInDatabase } from "./session
 import { readSessionGenerationIdsForKeys } from "./session-accessor.sqlite-references.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { publishDetachedSessionManifest } from "./session-cold-storage-detach.worker.js";
-import { DELETED_SESSION_STATE_KEY_PATTERN } from "./session-deleted-state-key.js";
+import { isDeletedSessionStateKey } from "./session-deleted-state-key.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 
 const reclamationQueue = resolveGlobalSingleton(
@@ -369,15 +369,13 @@ function reclaimSqliteRowsInTransaction(
         plan.kind === "historical-generation",
       );
       const db = getSessionKysely(transactionDb.db);
-      const deleted =
-        executeSqliteQuerySync(
-          transactionDb.db,
-          db
-            .selectFrom("session_windows")
-            .select("session_id")
-            .where("session_id", "=", plan.sessionId)
-            .where("session_key", "not like", DELETED_SESSION_STATE_KEY_PATTERN),
-        ).rows.length === 0;
+      const deleted = executeSqliteQuerySync(
+        transactionDb.db,
+        db
+          .selectFrom("session_windows")
+          .select("session_key")
+          .where("session_id", "=", plan.sessionId),
+      ).rows.every((row) => isDeletedSessionStateKey(row.session_key, plan.sessionId));
       if (deleted) {
         callbacks.onCommit?.(transactionDb);
       }

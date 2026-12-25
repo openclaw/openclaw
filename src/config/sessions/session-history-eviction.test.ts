@@ -484,9 +484,12 @@ describe("SQLite historical session disk budget", () => {
         archivedAt: index + 1,
         archiveReason: "active-session-cap",
       });
-      appendSqliteTrajectoryRuntimeEvents({ sessionId, storePath }, [
-        createTrajectoryEvent({ sessionId, seq: 2_000, type: "history.test" }),
-      ]);
+      appendSqliteTrajectoryRuntimeEvents(
+        { sessionId, storePath },
+        Array.from({ length: 1_500 }, (_, seq) =>
+          createTrajectoryEvent({ sessionId, seq, type: "history.test" }),
+        ),
+      );
     }
     const finish = deletedSessionState.finishDeletedSessionState;
     const removal = vi

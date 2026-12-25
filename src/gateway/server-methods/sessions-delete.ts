@@ -233,8 +233,17 @@ async function deleteGatewaySessionInScope(
         return { ok: false, error: targetError };
       }
     }
-    if (purge && durableSource) {
-      await finishInterruptedSessionPurges(target, assertExternalCurrent);
+    const recoveryStores = (target.capturedReadSources ?? []).map((source) => ({
+      target: { ...target, storePath: source === durableSource ? storePath : source.path },
+      assertCurrent: () => {
+        assertExternalCurrent();
+        assertCapturedSessionEntryReadSource(source);
+      },
+    }));
+    if (purge) {
+      for (const store of recoveryStores) {
+        await finishInterruptedSessionPurges(store.target, store.assertCurrent);
+      }
     }
     if (purge && !initialDeleteEntry) {
       assertExternalCurrent();
@@ -254,14 +263,8 @@ async function deleteGatewaySessionInScope(
       }
       const archived: string[] = [];
       if (!initialDeleteEntry && !isIncognitoSessionKey(target.canonicalKey)) {
-        for (const source of target.capturedReadSources ?? []) {
-          const recovered = await recoverSessionDeletionArchives(
-            { ...target, storePath: source === durableSource ? storePath : source.path },
-            () => {
-              assertExternalCurrent();
-              assertCapturedSessionEntryReadSource(source);
-            },
-          );
+        for (const store of recoveryStores) {
+          const recovered = await recoverSessionDeletionArchives(store.target, store.assertCurrent);
           archived.push(...recovered.map((entry) => entry.archivedPath));
         }
       }

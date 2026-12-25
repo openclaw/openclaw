@@ -13,6 +13,7 @@ import { clearSqliteSessionEntryPreservingWindows } from "./session-accessor.sql
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
 import {
   DELETED_SESSION_STATE_KEY_PATTERN,
+  isDeletedSessionStateKey,
   resolveDeletedSessionStateKey,
 } from "./session-deleted-state-key.js";
 import { deleteSessionTranscriptFtsRowsInTransaction } from "./session-transcript-fts.js";
@@ -92,16 +93,15 @@ export function detachDeletedSessionStateInTransaction(
 }
 
 function selectDeletedSessionState(database: OpenClawAgentDatabase, sessionId?: string) {
-  return executeSqliteQueryTakeFirstSync(
+  return executeSqliteQuerySync(
     database.db,
     getSessionKysely(database.db)
       .selectFrom("session_nodes")
       .select(["session_key", "current_session_id"])
       .where((eb) => eb("entry_valid", "=", eb.lit(-1)))
       .where("session_key", "like", DELETED_SESSION_STATE_KEY_PATTERN)
-      .$if(sessionId !== undefined, (query) => query.where("current_session_id", "=", sessionId!))
-      .limit(1),
-  );
+      .$if(sessionId !== undefined, (query) => query.where("current_session_id", "=", sessionId!)),
+  ).rows.find((row) => isDeletedSessionStateKey(row.session_key, row.current_session_id));
 }
 
 export function deleteDetachedSessionStateUnitInTransaction(

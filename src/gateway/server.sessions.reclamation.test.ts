@@ -154,10 +154,10 @@ test("sessions.delete reclaims a large session off the Gateway thread", async ()
     },
   });
   expect(deleted.payload?.archived.every((archivePath) => fs.existsSync(archivePath))).toBe(true);
-  await vi.waitFor(
-    () => expect(countRows(database, "session_windows", SESSION_ID)).toBe(0),
-    { interval: 100, timeout: 60_000 },
-  );
+  await vi.waitFor(() => expect(countRows(database, "session_windows", SESSION_ID)).toBe(0), {
+    interval: 100,
+    timeout: 60_000,
+  });
   for (const [sessionId, expected] of [
     [SESSION_ID, 0],
     [HISTORICAL_SESSION_ID, 0],
