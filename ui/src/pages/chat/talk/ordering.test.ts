@@ -530,6 +530,34 @@ describe("browser Talk provider item ordering", () => {
     },
   );
 
+  it.each(["Open", ""])(
+    "settles a named readback on user interruption after streaming %j",
+    async (streamed) => {
+      const { call, itemId } = await startHoursReadback();
+      const turn = { id: "hours", role: "assistant" };
+      emit(call.peer, { type: "turn.created", turn });
+      if (streamed) {
+        emit(call.peer, { type: "output_transcript.added", item: { text: streamed } });
+      }
+      emit(call.peer, { type: "turn.created", turn: { id: "stop", role: "user" } });
+      const interrupted = call.entryStates();
+      const transcript = "Open on Sundays.";
+      emit(call.peer, { type: "turn.done", turn: { ...turn, transcript } });
+      emit(call.peer, { type: "delegation.context.appended", delegation_item_id: "weather" });
+      emit(call.peer, { type: "turn.done", turn: { ...turn, transcript } });
+      emit(call.peer, {
+        type: "turn.done",
+        turn: { id: "forecast", role: "assistant", transcript: "Sunny." },
+      });
+      await call.session.stop();
+      expect(call.writes().map(({ params }) => [params.text, params.delegationItemId])).toEqual([
+        [streamed || transcript, itemId],
+        ["Sunny.", "weather"],
+      ]);
+      expect(interrupted).toMatchObject(streamed ? [{ text: streamed, isStreaming: false }] : []);
+    },
+  );
+
   it("settles a retired readback only once without disturbing the next turn", async () => {
     const { call, itemId } = await startHoursReadback();
     const speak = (id: string, text: string) => {

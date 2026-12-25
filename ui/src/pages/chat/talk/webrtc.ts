@@ -722,10 +722,11 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       this.setDelegationDelivery(pending, null);
     }
     this.pendingDelegationDeliveryId = nextId;
-    // A user interruption or a new delegation ends an unnamed readback.
-    // Otherwise a delayed turn.created can still identify the current speech.
-    if (this.assistantTurn?.delegationId && !this.assistantTurn.id) {
-      this.interruptedReadback = true;
+    // User speech interrupts any readback. A new delegation alone can
+    // arrive mid-speech, so let a named turn finish in that case.
+    if (this.assistantTurn?.delegationId && (!nextId || !this.assistantTurn.id)) {
+      // Named late finals are resolved by the retired turn ID.
+      this.interruptedReadback = !this.assistantTurn.id;
       this.finishAssistantTurn();
     }
   }
