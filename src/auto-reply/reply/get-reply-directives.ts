@@ -287,7 +287,9 @@ export async function resolveReplyDirectives(params: {
     recordReplyPreRunRejection(resolveReplyOperationRunState(opts), "session-directive-rejected");
     return {
       kind: "reply" as const,
-      reply: markCommandReplyForDelivery({ text: "Invalid quoted profile for /model." }),
+      reply: markCommandReplyForDelivery({
+        text: "Invalid quoted profile for /model. Fix the account quoting and retry, or omit the account suffix.",
+      }),
     };
   }
   const rawModel = directives.rawModelDirective?.trim();

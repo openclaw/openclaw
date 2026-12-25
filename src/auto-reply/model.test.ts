@@ -4,6 +4,8 @@ import { extractModelDirective } from "./model.js";
 describe("extractModelDirective", () => {
   it.each([
     ["fable --ſession", "fable", undefined, "--ſession"],
+    ["ریاضی\u200cدان", "ریاضی\u200cدان", undefined, ""],
+    ["lab/क्\u200dष --runtime codex", "lab/क्\u200dष", "codex", ""],
     ["数学 -ſ", "数学", undefined, "-ſ"],
     ["模型 --runtime K", "模型", undefined, "--runtime K"],
     ["-s opus", undefined, undefined, "opus"],
@@ -46,6 +48,23 @@ describe("extractModelDirective", () => {
     });
   });
 
+  it.each([
+    ["数学🚀", "数学🚀", undefined],
+    ["数学🚀@work", "数学🚀", "work"],
+    ['数学🚀@"my work"', "数学🚀", "my work"],
+    ["数学", "数学", undefined],
+    ["数学/模型", "数学/模型", undefined],
+    ["ریاضی\u200cدان", "ریاضی\u200cدان", undefined],
+  ])("matches the full configured alias or provider path: %s", (arg, rawModel, rawProfile) => {
+    const aliases = ["数学", "数学🚀", "ریاضی", "ریاضی\u200cدان"];
+    expect(extractModelDirective(`/model ${arg} -s`, { aliases })).toMatchObject({
+      rawModel,
+      rawProfile,
+      scope: "session",
+      cleaned: "",
+    });
+  });
+
   it("keeps ASCII options case-insensitive after a Unicode name", () => {
     expect(extractModelDirective("/MODEL 数学 --SeSSion --RUNTIME codex")).toMatchObject({
       rawModel: "数学",
@@ -63,7 +82,15 @@ describe("extractModelDirective", () => {
     '数学@""',
   ])("rejects the entire reference with a malformed profile: %s", (ref) => {
     const body = `/model ${ref} --global`;
-    expect(extractModelDirective(body)).toMatchObject({ hasDirective: false, cleaned: body });
+    expect(extractModelDirective(body)).toMatchObject({
+      hasDirective: false,
+      cleaned: body,
+      invalidQuotedProfile: true,
+    });
+    const mention = `Explain ${body}`;
+    const parsed = extractModelDirective(mention);
+    expect(parsed).toMatchObject({ hasDirective: false, cleaned: mention });
+    expect(parsed.invalidQuotedProfile).toBeFalsy();
   });
 
   it.each(['"数学"', "数学"])("decodes valid quoted profiles after %s", (ref) => {

@@ -94,13 +94,17 @@ it.each([
 );
 
 const codeTask = "Please inspect this code:\n```python\nif True:\n    print('a  b')\n```";
-it("rejects a malformed quoted profile before selecting a model", async () => {
-  const { result, read, storedBefore } = await resolveTextSlashDirective(
-    String.raw`/model "openai/gpt-5.5"@"openai:work\U0041" -g`,
-  );
+it.each([
+  String.raw`/model "openai/gpt-5.5"@"openai:work\U0041" -g`,
+  String.raw`/model fable@"demo\U0041"`,
+  '  /MODEL: fable@""',
+])("rejects a malformed profile before selecting a model: %s", async (body) => {
+  const { result, read, storedBefore } = await resolveTextSlashDirective(body);
   expect(result).toMatchObject({
     kind: "reply",
-    reply: { text: "Invalid quoted profile for /model." },
+    reply: {
+      text: "Invalid quoted profile for /model. Fix the account quoting and retry, or omit the account suffix.",
+    },
   });
   expect(read()).toEqual(storedBefore);
 });
@@ -135,6 +139,12 @@ it.each([
   ["", "/unknown@openclaw explain  this\n    unchanged", {}, undefined],
   ["/verbose@openclaw:\r\n", "    if ready:\n        run('a  b')  \n", {}, undefined],
   ["/think: high\n", codeTask, { resolvedThinkLevel: "high" }, "thinkingLevel"],
+  [
+    "/think high ",
+    String.raw`Explain why /model fable@"demo\U0041" fails`,
+    { resolvedThinkLevel: "high", directives: { hasModelDirective: false } },
+    "thinkingLevel",
+  ],
   ["/think extra high\n", codeTask, { resolvedThinkLevel: "xhigh" }, "thinkingLevel"],
   ["/fast on ", codeTask, { resolvedFastMode: true, resolvedFastModeOverride: true }, "fastMode"],
 ] as const)("preserves addressed task bytes after %s", async (prefix, task, expected, field) => {
