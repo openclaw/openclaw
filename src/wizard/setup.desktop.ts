@@ -292,7 +292,20 @@ export async function setupGatewayDesktop(params: {
       effects.assertCurrent();
       const saved = confirmed ? current : await save(plugin.config, binding);
       await prompter.note(
-        `Desktop test passed on ${host}.${process.platform === "linux" ? " Capture, click and accessibility text entry/readback were verified; keyboard events were not tested." : ""} Ask an agent with vision and the computer tool to use the Gateway desktop.`,
+        [
+          `Desktop test passed on ${host}.`,
+          process.platform === "linux"
+            ? "Capture, click and accessibility text entry/readback were verified; keyboard events were not tested."
+            : undefined,
+          confirmed
+            ? undefined
+            : saved.gateway?.reload?.mode === "off"
+              ? "Automatic reload is off. Restart the Gateway if it’s already running."
+              : "If the Gateway is already running, wait for it to apply the new settings.",
+          "Ask an agent with vision and the computer tool to use the Gateway desktop.",
+        ]
+          .filter(Boolean)
+          .join(" "),
         title,
       );
       return saved;

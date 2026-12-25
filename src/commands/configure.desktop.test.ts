@@ -216,6 +216,47 @@ it("keeps skip inert, retries with one consent and saves only verified access, t
   });
 });
 
+it.each([
+  { manual: false, disabled: false },
+  { manual: false, disabled: true },
+  { manual: true, disabled: false },
+  { manual: true, disabled: true },
+])(
+  "explains when a new desktop selection applies (manual=$manual, reload off=$disabled)",
+  async ({ manual, disabled }) => {
+    const config: OpenClawConfig = manual ? { ...active } : {};
+    if (disabled) {
+      config.gateway = { reload: { mode: "off" } };
+    }
+    await fixture(config, async ({ attempt, read, check }) => {
+      check.mockResolvedValue();
+      const first = await attempt([manual ? "test" : "allow"]);
+      const saved = await read();
+      expect(await hasComputerConsent(saved.desktop!.computer!)).toBe(true);
+      expect(first.select).toHaveBeenCalledOnce();
+      expect(first.note).toHaveBeenCalledWith(
+        expect.stringMatching(
+          disabled
+            ? /Desktop test passed.*restart the Gateway/i
+            : /Desktop test passed.*wait for it to apply the new settings/i,
+        ),
+        expect.any(String),
+      );
+      const retest = await attempt(["test"]);
+      expect(retest.note).toHaveBeenCalledWith(
+        expect.stringContaining("Desktop test passed"),
+        expect.any(String),
+      );
+      expect(retest.note).not.toHaveBeenCalledWith(
+        expect.stringMatching(/restart|reload|apply/i),
+        expect.any(String),
+      );
+      expect(retest.select).toHaveBeenCalledOnce();
+      expect(await read()).toEqual(saved);
+    });
+  },
+);
+
 it("keeps a manually enabled provider unchanged until an explicit successful retest", async () => {
   await fixture(active, async ({ attempt, read, check }) => {
     await attempt(["skip"]);
