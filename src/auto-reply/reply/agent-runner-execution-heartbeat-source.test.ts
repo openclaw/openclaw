@@ -1,4 +1,3 @@
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { extractMessagingToolSourceReplyPayload } from "../../agents/embedded-agent-messaging-extraction.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
@@ -14,6 +13,7 @@ import {
   createFollowupRun,
   createMinimalRunAgentTurnParams,
   getExecuteAgentTurnForTest,
+  makeTestSessionStorePath,
   runFallbackCandidate,
   setupAgentRunnerExecutionTestState,
   useProductionEmbeddedRunExecutionParamsForTest,
@@ -186,7 +186,7 @@ describe.each(["cli", "embedded"] as const)("%s source delivery", (runtime) => {
     });
     const execute = await getExecuteAgentTurnForTest();
     const params = createMinimalRunAgentTurnParams({ followupRun, opts: {} });
-    params.storePath = path.join(followupRun.run.workspaceDir, "sessions.json");
+    params.storePath = makeTestSessionStorePath();
     params.sessionKey = sessionKey;
     const target = {
       agentId: followupRun.run.agentId,
