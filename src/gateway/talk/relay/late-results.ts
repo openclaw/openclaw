@@ -35,6 +35,7 @@ export class RelayLateResults {
   private readonly runs = new Map<string, FollowedRun>();
   private waiting: string[] = [];
   private speaking = false;
+  private stopped = false;
   private readonly unsubscribe = onInternalSessionTranscriptUpdate((update) =>
     this.observe(update),
   );
@@ -47,6 +48,7 @@ export class RelayLateResults {
       )
     ) {
       this.discard();
+      this.stopped = true;
     }
   });
 
@@ -77,6 +79,10 @@ export class RelayLateResults {
     this.speaking = false;
   }
 
+  resume(): void {
+    this.stopped = false;
+  }
+
   private discardOwed(): void {
     this.waiting = [];
     for (const [runId, run] of this.runs) {
@@ -99,7 +105,7 @@ export class RelayLateResults {
   ): { result: unknown; onAccepted?: () => void } {
     const runId = registration?.run.runId;
     const run = runId && this.runs.get(runId);
-    if (!run) {
+    if (!run || this.stopped) {
       return { result };
     }
     const { error, status } = asOptionalRecord(result) ?? {};

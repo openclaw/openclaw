@@ -315,6 +315,7 @@ export type RelaySession = {
       result: unknown,
     ) => { result: unknown; onAccepted?: () => void };
     discard: () => void;
+    resume: () => void;
     close: () => void;
   };
   voiceConfig?: OpenClawConfig;

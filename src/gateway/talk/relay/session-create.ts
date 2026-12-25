@@ -459,6 +459,9 @@ export function createTalkRealtimeRelaySession(
         emit(transcriptEvent);
         return;
       }
+      if (role === "user" && final && !relay.harness.isLikelyAssistantEchoTranscript(text)) {
+        relay.lateResults.resume();
+      }
       const outputTurnId = role === "assistant" ? outputOwnership.resolve(true) : undefined;
       if (role === "assistant" && !outputTurnId) {
         return;

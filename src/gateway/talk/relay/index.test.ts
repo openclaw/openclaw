@@ -3100,6 +3100,45 @@ describe("talk realtime gateway relay", () => {
     }
   });
 
+  it.each([
+    { label: "stays quiet about work the voice starts on its own", speaks: false, spoken: 0 },
+    { label: "speaks the result of a new spoken request", speaks: true, spoken: 1 },
+  ])("after Stop in its chat, $label", async ({ speaks, spoken }) => {
+    const sendUserMessage = vi.fn();
+    const submitToolResult = vi.fn();
+    const { captured, ...fixture } = await createRunRelay(
+      { sendUserMessage, submitToolResult },
+      { register: false },
+    );
+    notifySessionRunStopped({
+      source: "client-session",
+      sessions: [{ agentId: "main", sessionKey: "agent:main:main" }],
+      runIds: [],
+    });
+    askForTests(captured.request);
+    await registerRun(fixture.session, "call-1");
+    if (speaks) {
+      captured.request?.onTranscript?.("user", "run the tests", true);
+    }
+    const command = Object.assign(
+      createProcessSessionFixture({ id: "late-result-command", backgrounded: true }),
+      { startedByRunId: "run-1" },
+    );
+    addSession(command);
+    try {
+      await fixture.submit({ text: "OpenClaw finished with no text." });
+      registerAgentRunContext("wake-1", {
+        sessionKey: "agent:main:main",
+        execSourceRunId: "run-1",
+      });
+      commitAnswer("wake-1", "42 tests passed");
+      expect(sendUserMessage).toHaveBeenCalledTimes(spoken);
+    } finally {
+      deleteSession(command.id);
+      clearAgentRunContext("wake-1");
+    }
+  });
+
   it("does not repeat a result the voice request already returned", async () => {
     const sendUserMessage = vi.fn();
     const submitToolResult = vi.fn();
