@@ -455,9 +455,9 @@ checkouts discovered from visible sessions and managed worktrees.
 
 | Setting                                  | Purpose                                                                                      |
 | ---------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `gateway.controlUi.github.token`         | SecretRef for picker search of affiliated and private repositories.                          |
+| `gateway.controlUi.github.token`         | SecretRef for search and private Gateway project clones.                                     |
 | `gateway.controlUi.github.host`          | Enterprise host for that credential. Default `github.com`.                                   |
-| `gateway.projects.nativeGitHubSearch`    | `true` uses the host's native GitHub identity for search.                                    |
+| `gateway.projects.nativeGitHubSearch`    | `true` uses the native GitHub identity for search and tokenless private clones.              |
 | `gateway.github.host`                    | GitHub Enterprise host.                                                                      |
 | `gateway.github.apiBaseUrl`              | Enterprise API base, such as `https://HOSTNAME/api/v3`. GraphQL requests use `/api/graphql`. |
 | `gateway.projects.defaultRepository.url` | Repository preselected on New Session when the user has no saved choice.                     |
