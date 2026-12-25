@@ -341,8 +341,11 @@ it.each(
 
 type DiscordSection = NonNullable<OpenClawConfig["channels"]>["discord"];
 
+const removal = [{ removing: true }];
+const operatorStop = [{}];
+
 async function stopThenEditConfig(
-  before: DiscordSection,
+  stops: { removing?: boolean }[],
   edits: DiscordSection[],
   autoEnabled = false,
 ) {
@@ -352,7 +355,7 @@ async function stopThenEditConfig(
     config.channels = autoEnabled ? { discord: { ...section, enabled: true } } : source.channels;
     setRuntimeConfigSnapshot({ ...config }, source);
   };
-  apply(before);
+  apply({ enabled: true });
   const starts: string[] = [];
   manager = installChannel(
     {
@@ -366,7 +369,9 @@ async function stopThenEditConfig(
     config,
   );
   await manager.startChannel("discord");
-  await manager.stopChannel("discord", "default");
+  for (const stop of stops) {
+    await manager.stopChannel("discord", "default", stop);
+  }
   starts.length = 0;
   const startsAfterEdit: number[] = [];
   for (const section of edits) {
@@ -380,43 +385,53 @@ async function stopThenEditConfig(
 it.each<{ name: string; section: DiscordSection }>([
   { name: "the channel", section: { enabled: true } },
   { name: "the account", section: { accounts: { default: { enabled: true } } } },
-])("starts a removed account once the config enables $name again", async ({ section }) => {
-  expect(await stopThenEditConfig({ enabled: true }, [undefined, section])).toEqual([0, 1]);
+])("starts a deleted account once the config enables $name again", async ({ section }) => {
+  expect(await stopThenEditConfig(removal, [undefined, section])).toEqual([0, 1]);
 });
 
 it("uses the saved config when the Gateway enables the channel by itself", async () => {
   const edits: DiscordSection[] = [undefined, { dmPolicy: "pairing" }, { enabled: true }];
-  expect(await stopThenEditConfig({ enabled: true }, edits, true)).toEqual([0, 0, 1]);
+  expect(await stopThenEditConfig(removal, edits, true)).toEqual([0, 0, 1]);
 });
 
-it.each<{ name: string; before: DiscordSection; edits: DiscordSection[] }>([
+it.each<{ name: string; stops: { removing?: boolean }[]; edits: DiscordSection[] }>([
   {
-    name: "settings change without a removal",
-    before: { enabled: true },
-    edits: [{ enabled: true, dmPolicy: "pairing" }],
+    name: "an operator stop is followed by a config restore",
+    stops: operatorStop,
+    edits: [undefined, { enabled: true }],
   },
   {
-    name: "only a policy returns after a removal",
-    before: { enabled: true },
+    name: "the operator stopped the account before deleting it",
+    stops: [...operatorStop, ...removal],
+    edits: [undefined, { enabled: true }],
+  },
+  {
+    name: "the operator stops the account after deleting it",
+    stops: [...removal, ...operatorStop],
+    edits: [undefined, { enabled: true }],
+  },
+  {
+    name: "the deletion was not saved",
+    stops: removal,
+    edits: [{ enabled: true, dmPolicy: "pairing" }, undefined, { enabled: true }],
+  },
+  {
+    name: "only a policy returns after a deletion",
+    stops: removal,
     edits: [undefined, { dmPolicy: "pairing" }],
   },
   {
     name: "a disabled account returns and is dropped again",
-    before: { enabled: true },
+    stops: removal,
     edits: [undefined, { enabled: true, accounts: { default: { enabled: false } } }, undefined],
   },
   {
-    name: "another account is added after a removal",
-    before: { enabled: true },
+    name: "another account is added after a deletion",
+    stops: removal,
     edits: [undefined, { enabled: true, accounts: { work: { enabled: true } } }],
   },
-  {
-    name: "an environment-only account gets its first config",
-    before: undefined,
-    edits: [undefined, { enabled: true }],
-  },
-])("keeps a manual stop when $name", async ({ before, edits }) => {
-  expect(await stopThenEditConfig(before, edits)).toEqual(edits.map(() => 0));
+])("keeps a manual stop when $name", async ({ stops, edits }) => {
+  expect(await stopThenEditConfig(stops, edits)).toEqual(edits.map(() => 0));
   expect(manager?.isManuallyStopped("discord", "default")).toBe(true);
 });
 

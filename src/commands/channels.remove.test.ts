@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import type { ChannelPluginCatalogEntry } from "../channels/plugins/catalog.js";
 import {
   deleteAccountFromConfigSection,
@@ -68,7 +69,8 @@ vi.mock("./channel-setup/plugin-install.js", async () => {
 
 vi.mock("../plugins/registry-refresh.js", () => registryRefreshMocks);
 
-vi.mock("../gateway/call.js", () => ({
+vi.mock("../gateway/call.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../gateway/call.js")>()),
   callGateway: gatewayMocks.callGateway,
 }));
 
@@ -480,7 +482,7 @@ describe("channelsRemoveCommand", () => {
     expect(gatewayMocks.callGateway).toHaveBeenCalledWith({
       config: cfg,
       method: "channels.stop",
-      params: { channel: "external-chat", accountId: "work" },
+      params: { channel: "external-chat", accountId: "work", removing: true },
       mode: "backend",
       clientName: "gateway-client",
       deviceIdentity: null,
@@ -539,6 +541,36 @@ describe("channelsRemoveCommand", () => {
       expect(onAccountConfigChanged).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    { message: "invalid channels.stop params: at root: unexpected property 'removing'", calls: 2 },
+    { message: "unknown channel external-chat", calls: 1 },
+  ])("sends $calls stop request(s) when the Gateway answers: $message", async (reply) => {
+    const { message, calls } = reply;
+    configMocks.readConfigFileSnapshot.mockResolvedValue(
+      createTestConfigSnapshot({
+        channels: { "external-chat": { accounts: { work: { token: "work-token" } } } },
+      }),
+    );
+    installWorkAccountChannel().gateway = { startAccount: vi.fn() };
+    gatewayMocks.callGateway.mockRejectedValueOnce(
+      new GatewayClientRequestError({ code: "INVALID_REQUEST", message }),
+    );
+
+    await channelsRemoveCommand(
+      { channel: "external-chat", account: "work", delete: true },
+      runtime,
+      { hasFlags: true },
+    );
+
+    expect(gatewayMocks.callGateway).toHaveBeenCalledTimes(calls);
+    if (calls === 2) {
+      expect(gatewayMocks.callGateway).toHaveBeenLastCalledWith(
+        expect.objectContaining({ params: { channel: "external-chat", accountId: "work" } }),
+      );
+    }
+    expect(configMocks.writeConfigFile).toHaveBeenCalledOnce();
+  });
 
   it("channelsRemoveCommand refuses a colliding delete before runtime, lifecycle, or config effects", async () => {
     const plugin = installWorkAccountChannel();

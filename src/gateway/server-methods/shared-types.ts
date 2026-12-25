@@ -421,6 +421,7 @@ type GatewayResidentBridgeContext = {
   stopChannel: (
     channel: import("../../channels/plugins/types.public.js").ChannelId,
     accountId?: string,
+    opts?: { removing?: boolean },
   ) => Promise<void>;
   markChannelLoggedOut: (
     channelId: import("../../channels/plugins/types.public.js").ChannelId,

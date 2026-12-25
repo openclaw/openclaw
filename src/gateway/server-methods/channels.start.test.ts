@@ -337,6 +337,16 @@ describe("channelsHandlers channels.logout", () => {
   });
 });
 
+it("tells the channel manager when a stop precedes a deletion", async () => {
+  mocks.getRuntimeConfig.mockReturnValue({});
+  mocks.getChannelPlugin.mockReturnValue(pluginBase);
+  const stopChannel = vi.fn(async () => undefined);
+  await invoke("stop", createOptions({ channel: "whatsapp", removing: true }, { stopChannel }));
+  expect(stopChannel).toHaveBeenCalledExactlyOnceWith("whatsapp", "default-account", {
+    removing: true,
+  });
+});
+
 it("stops the recorded default account while plugin callbacks are paused", async () => {
   const refuse = vi.fn(() => {
     throw new Error("plugin is quiesced");

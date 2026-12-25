@@ -1,5 +1,5 @@
 import {
-  type ChannelsStartParams,
+  type ChannelsStopParams,
   ErrorCodes,
   validateChannelsStartParams,
   validateChannelsStopParams,
@@ -60,8 +60,8 @@ function resolveChannelOperationParams(params: {
   method: "channels.start" | "channels.stop" | "channels.logout";
   rawParams: unknown;
   respond: RespondFn;
-  validate: Validator<ChannelsStartParams>;
-}): { params: ChannelsStartParams; channelId: ChannelId; plugin: ChannelPlugin } | null {
+  validate: Validator<ChannelsStopParams>;
+}): { params: ChannelsStopParams; channelId: ChannelId; plugin: ChannelPlugin } | null {
   const rawParams = params.rawParams;
   if (!assertValidParams(rawParams, params.validate, params.method, params.respond)) {
     return null;
@@ -102,8 +102,8 @@ function resolveChannelOperationParams(params: {
 
 function channelAccountOperationHandler(
   method: "channels.start" | "channels.stop",
-  validate: Validator<ChannelsStartParams>,
-  run: (params: ChannelAccountParams) => Promise<unknown>,
+  validate: Validator<ChannelsStopParams>,
+  run: (params: ChannelAccountParams & { removing?: boolean }) => Promise<unknown>,
 ): GatewayRequestHandler {
   return async ({ params, respond, context }) => {
     const resolved = resolveChannelOperationParams({
@@ -124,6 +124,7 @@ function channelAccountOperationHandler(
           cfg: context.getRuntimeConfig(),
           context,
           plugin: resolved.plugin,
+          removing: resolved.params.removing,
         }),
         undefined,
       );
@@ -187,14 +188,21 @@ function channelStatusFailureMessage(value: unknown): string | null {
   return record.error;
 }
 
-async function changeChannelAccount(params: ChannelAccountParams, action: "start" | "stop") {
+async function changeChannelAccount(
+  params: ChannelAccountParams & { removing?: boolean },
+  action: "start" | "stop",
+) {
   const accountId = resolveChannelGatewayAccountId(params, () =>
     params.context.getRuntimeSnapshot({ channelId: params.channelId, inspectAccounts: false }),
   );
   const outcomes =
     action === "start"
       ? await params.context.startChannel(params.channelId, accountId, { manual: true })
-      : await params.context.stopChannel(params.channelId, accountId);
+      : await params.context.stopChannel(
+          params.channelId,
+          accountId,
+          ...(params.removing ? [{ removing: true }] : []),
+        );
   const outcome = action === "start" && outcomes ? outcomes.get(accountId) : undefined;
   if (action === "start" && !outcome) {
     throw new Error(`Channel ${params.channelId} did not report a start outcome for ${accountId}`);

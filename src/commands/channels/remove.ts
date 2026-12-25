@@ -11,7 +11,7 @@ import {
 import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
 import { isTerminalInteractive } from "../../cli/terminal-interactivity.js";
 import type { OpenClawConfig } from "../../config/config.js";
-import { callGateway } from "../../gateway/call.js";
+import { callGateway, isGatewayClientRequestError } from "../../gateway/call.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { DEFAULT_ACCOUNT_ID, normalizeOptionalAccountId } from "../../routing/session-key.js";
 import { defaultRuntime, type RuntimeEnv } from "../../runtime.js";
@@ -178,18 +178,31 @@ export async function channelsRemoveCommand(
           if (!shouldStopRuntime) {
             return;
           }
-          try {
-            await callGateway({
+          const stopAccount = (removing: boolean) =>
+            callGateway({
               config: cfg,
               method: "channels.stop",
               params: {
                 channel: resolvedChannel,
                 accountId,
+                ...(removing ? { removing } : {}),
               },
               mode: GATEWAY_CLIENT_MODES.BACKEND,
               clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
               deviceIdentity: null,
               signal,
+            });
+          try {
+            await stopAccount(deleteConfig).catch((error: unknown) => {
+              // An older Gateway rejects the field, so stop the account without it.
+              if (
+                deleteConfig &&
+                isGatewayClientRequestError(error) &&
+                error.message.includes("unexpected property 'removing'")
+              ) {
+                return stopAccount(false);
+              }
+              throw error;
             });
           } catch (error) {
             signal?.throwIfAborted();

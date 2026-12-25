@@ -176,7 +176,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     getLoadedChannelPluginEntryById(channelId, getPluginRegistry())?.plugin;
   const channelStores = new Map<ChannelId, ChannelRuntimeStore>();
   const restarts = new Map<string, RetrySupervisor>();
-  const manuallyStopped = new Map<string, "configured" | "ambient" | "removed">();
+  const manuallyStopped = new Map<string, "operator" | "removing" | "removed">();
   const recoveryStopTimedOut = new Set<string>();
   const pendingAutoRestarts = new Set<string>();
   let autostartSuppression: ChannelAutostartSuppression | null = null;
@@ -455,8 +455,9 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
               }))
           ) {
             manuallyStopped.delete(rKey);
-          } else if (stop === "configured" && sourceCfg && !sourceCfg.channels?.[channelId]) {
-            manuallyStopped.set(rKey, "removed");
+          } else if (stop === "removing" && sourceCfg) {
+            // Only a deletion that was saved lets the account start again later.
+            manuallyStopped.set(rKey, sourceCfg.channels?.[channelId] ? "operator" : "removed");
           }
         }
         for (;;) {
@@ -973,8 +974,9 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
       Array.from(knownIds, async (id): Promise<ChannelAccountStopOutcome> => {
         const rKey = restartKey(channelId, id);
         if (manual) {
-          const inConfig = getRuntimeConfigSourceSnapshot()?.channels?.[channelId];
-          manuallyStopped.set(rKey, inConfig ? "configured" : "ambient");
+          // Deleting the account does not lift a stop that the operator asked for.
+          const operatorStop = !optsLocal.removing || manuallyStopped.get(rKey) === "operator";
+          manuallyStopped.set(rKey, operatorStop ? "operator" : "removing");
         }
         restarts.get(rKey)?.cancel();
         const currentStop = store.stops.get(id);

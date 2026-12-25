@@ -22,6 +22,8 @@ export type ChannelAccountStopOutcome =
 
 export type StopChannelOptions = {
   manual?: boolean;
+  /** The caller is about to delete the account, so adding it back may start it again. */
+  removing?: boolean;
   routeHandoff?: boolean;
   strict?: boolean;
 };

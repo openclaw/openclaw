@@ -2960,7 +2960,6 @@
 ["src/commands/channels.mock-harness.ts","../cli/command-config-resolution.js","8c4a330d3ef9d4b0681b0201f5c4b9742643380ba033a13a2938354605bf068a",1]
 ["src/commands/channels.mock-harness.ts","../cli/command-secret-targets.js","80a50edf3e56c31808e547fa7a3a59cb182e7a2d68bb5bb8645720cec9050acf",1]
 ["src/commands/channels.mock-harness.ts","../config/config.js","392ab4d8d9f41420a12a4c0823ab6622cff1328a2bdea5bb09ed4f9e180c6de4",1]
-["src/commands/channels.remove.test.ts","../gateway/call.js","9442cf942f9ad41618570bee4df45c8cceb392e0b9f8a0b61a640f5d96ad317f",1]
 ["src/commands/channels.remove.test.ts","../plugins/registry-refresh.js","d47dc5e070974ebdd28e7a1020ef3bacc2702841ee17652483cbcdafafd45b21",1]
 ["src/commands/channels.remove.test.ts","../wizard/clack-prompter.js","4c346a668e92aaf509e279d34f394c20f4bf107f79edd4660a82db089c802b16",1]
 ["src/commands/channels.remove.test.ts","./channel-setup/plugin-install.js","0fca8c7a629d8f23b395c64a6e91430871bf05999d876c56e5584039d80fe23d",1]

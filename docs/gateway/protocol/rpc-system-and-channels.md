@@ -68,6 +68,10 @@ These methods require operator read access:
 | `push.test`                         | Send a test push to an iOS node.                                                                                                                                                                                                                                                                                                       |
 | `voicewake.get`, `voicewake.set`    | Read or change the wake words.                                                                                                                                                                                                                                                                                                         |
 
+`removing: true` in `channels.stop` means the caller is about to delete the account. After the
+channel is gone from the config, adding it back with `enabled: true` starts it again. An earlier or
+later stop without `removing` stays in force.
+
 `started` in `channels.start` means the channel is running, not that it is connected. If the
 channel configuration changes during a sign-in, start again.
 

@@ -626,7 +626,11 @@ export const ChannelsLogoutParamsSchema = closedObject({
   accountId: Type.Optional(Type.String()),
 });
 
-export const ChannelsStopParamsSchema = closedObject(ChannelsLogoutParamsSchema.properties);
+export const ChannelsStopParamsSchema = closedObject({
+  ...ChannelsLogoutParamsSchema.properties,
+  /** The caller is about to delete this account from the config. */
+  removing: Type.Optional(Type.Boolean()),
+});
 
 export const ChannelsStartParamsSchema = closedObject(ChannelsLogoutParamsSchema.properties);
 
