@@ -1,4 +1,5 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { DEFAULT_MEMORY_RANKING_PROFILE } from "../../packages/memory-host-sdk/src/host/ranking-profile.js";
 import type { OpenClawConfig } from "../config/config.js";
 import {
   normalizeConfiguredMemoryExtraPaths,
@@ -175,6 +176,10 @@ export function resolveMemorySearchIndexConfig(cfg: OpenClawConfig, agentId: str
         0,
         1,
       ),
+      rankingProfile:
+        overrides?.query?.rankingProfile ??
+        defaults?.query?.rankingProfile ??
+        DEFAULT_MEMORY_RANKING_PROFILE,
       hybrid: {
         enabled: true,
         vectorWeight: 0.7,

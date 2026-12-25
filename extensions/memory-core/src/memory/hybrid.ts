@@ -54,6 +54,15 @@ type HybridKeywordResult<TSource extends HybridSource = HybridSource> = HybridCa
   pathScore?: number;
 };
 
+/**
+ * Keyword-score scaling selector. Defaults to the current calibrated scale for
+ * existing callers; `"identity"` is the #859 raw-BM25 semantics used by the
+ * lexical-priority profile.
+ */
+export type KeywordScoreScale = "current" | "identity";
+
+const identityKeywordScoreScale = (score: number) => score;
+
 export function scoreExactPathTieForTemporalDecay(contentScore: number): number {
   return (1 + Math.max(0, Math.min(1, contentScore))) / 2;
 }
@@ -84,6 +93,8 @@ export async function mergeHybridResults<TSource extends HybridSource>(params: {
   memorySourceMtimes?: ReadonlyMap<string, number | undefined>;
   mmr: MMRConfig;
   temporalDecay: TemporalDecayConfig;
+  /** Keyword score scaling selector; defaults to the current calibrated scale. */
+  keywordScoreScale?: KeywordScoreScale;
   extraPaths?: MemoryExtraPath[];
   activeProjectKeys?: readonly string[];
   nowMs?: number;
@@ -138,10 +149,15 @@ export async function mergeHybridResults<TSource extends HybridSource>(params: {
   const candidates = Array.from(byId.values()).filter(hasValidProjectAnnotation);
   const keywordScoreOf = (entry: (typeof candidates)[number]) =>
     entry.textScore > 0 ? entry.rankingScore : entry.exactPathSpecificity > 0 ? 0 : entry.pathScore;
-  const scaleKeywordScore = createKeywordScoreScale(
-    candidates.map(keywordScoreOf),
-    params.vectorWeight > 0 ? Math.max(0, ...candidates.map((entry) => entry.vectorScore)) : 0,
-  );
+  const scaleKeywordScore =
+    params.keywordScoreScale === "identity"
+      ? identityKeywordScoreScale
+      : createKeywordScoreScale(
+          candidates.map(keywordScoreOf),
+          params.vectorWeight > 0
+            ? Math.max(0, ...candidates.map((entry) => entry.vectorScore))
+            : 0,
+        );
   const merged = candidates.map((entry) => {
     const keywordScore = scaleKeywordScore(keywordScoreOf(entry));
     const dropMediaTextSignal =

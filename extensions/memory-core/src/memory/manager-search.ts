@@ -597,7 +597,11 @@ export async function searchKeyword(
     }
   }
 
-  const queryMatchers = queryTokens.map((token) => ({
+  const queryMatchers = (
+    params.boostFallbackRanking
+      ? uniqueStrings(normalizeSearchTokens(params.rankingQuery ?? params.query))
+      : []
+  ).map((token) => ({
     word: literalSearchMatcher(token, !(params.matchAny && UNSPACED_SCRIPT_WORD.test(token))),
     substring: literalSearchMatcher(token),
   }));
@@ -679,7 +683,10 @@ export async function searchPathKeyword(
   const plan = pathPlans[0] ?? { query: params.query, matchQuery: null, substringTerms: [] };
   const planSubstringFilter = buildSubstringFilter(plan.substringTerms, pathColumn);
   registerSubstringSqlFunction(params.db, plan.substringTerms);
-  const matchExactPath = prepareExactPathMatcher(params.query);
+  const exactPathQuery = params.exactPathQuery ?? params.query;
+  const matchExactPath = prepareExactPathMatcher(exactPathQuery);
+  // This reader consumes the query synchronously; substring plans can change
+  // without replacing the original-query matcher.
   resolveSearchSqlFunctions(params.db).matchExactPath = matchExactPath;
   const projectPathRow = (
     row: MemorySearchRow,
@@ -710,7 +717,7 @@ export async function searchPathKeyword(
     ` ORDER BY ${paths}.${score} ${direction}, ${paths}.path ASC, ${paths}.source ASC`;
   const hasExplicitExactPathHeadroom = params.exactPathLimit !== undefined;
   const exactPathLimit = Math.max(0, Math.floor(params.exactPathLimit ?? params.limit));
-  const exactCandidatePatterns = buildExactPathCandidatePatterns(params.query);
+  const exactCandidatePatterns = buildExactPathCandidatePatterns(exactPathQuery);
   type ExactPathRow = MemorySearchRow & {
     exact_path_specificity: ExactPathSpecificity;
   };
@@ -764,7 +771,7 @@ export async function searchPathKeyword(
     }).rows;
   };
   const useLexicalExactCandidates =
-    isAscii(params.query) && (plan.matchQuery !== null || plan.substringTerms.length > 0);
+    isAscii(exactPathQuery) && (plan.matchQuery !== null || plan.substringTerms.length > 0);
   let exactRows: ExactPathRow[] = [];
   if (exactCandidatePatterns.length > 0 && exactPathLimit > 0) {
     try {

@@ -2,8 +2,11 @@ import { getAgentWorkspaceAccess } from "openclaw/plugin-sdk/agent-workspace-run
 import { formatErrorMessage, readErrorName } from "openclaw/plugin-sdk/error-runtime";
 import { classifyMemoryMultimodalPath } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import {
+  CURRENT_RANKING_FLAGS,
   createSubsystemLogger,
+  resolveMemoryRankingFlags,
   resolveUserPath,
+  type RankingFlags,
 } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import {
   readMemoryFile,
@@ -52,6 +55,19 @@ function shouldPropagateSearchSyncError(error: unknown): boolean {
 }
 
 export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
+  /**
+   * Resolved internal ranking flags for this search. PostgreSQL runs the
+   * current semantics for all three mechanisms (the profile is not
+   * implemented there), so status can never report an active profile that the
+   * PG path did not apply.
+   */
+  private resolveRankingFlags(): RankingFlags {
+    if (this.publishedDatabase.admission?.engine === "postgres") {
+      return CURRENT_RANKING_FLAGS;
+    }
+    return resolveMemoryRankingFlags(this.settings.query.rankingProfile);
+  }
+
   async search(query: string, opts?: MemoryIndexSearchOptions): Promise<MemorySearchResult[]> {
     const normalizedQuery = query.trim();
     if (!normalizedQuery) {
@@ -165,8 +181,10 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
       (opts?.lexicalOnly === true || this.providerRequirement.mode === "fts-only") &&
       sourceFilterList.length === 1 &&
       sourceFilterList[0] === "sessions";
+    const ranking = this.resolveRankingFlags();
     const keywordOptions = {
       boostFallbackRanking: true,
+      ranking,
       signal: opts?.signal,
       fuseRecallMetadata,
       excludedSessionPaths: new Array<string>(),
@@ -587,6 +605,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
             keywordResults.map((entry) => entry.id),
             keywordOptions.excludedSessionPaths,
             opts?.signal,
+            ranking,
           ).catch((error: unknown) => ({
             results: this.handleRetrievalError("vector", error, opts?.signal),
             candidates: [],
@@ -628,6 +647,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         keyword: keywordResults.map((entry) => ({ ...entry, rankingScore: entry.score })),
         vectorWeight: hybrid.vectorWeight,
         textWeight: hybrid.textWeight,
+        keywordScoreScale: ranking.rawKeywordScaling ? "identity" : "current",
         isNonTextMediaPath: (path) =>
           classifyMemoryMultimodalPath(path, this.settings.multimodal) !== null,
         mmr: hybrid.mmr,

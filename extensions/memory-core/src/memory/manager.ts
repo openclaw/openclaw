@@ -3,8 +3,10 @@ import { formatErrorMessage, toErrorObject } from "openclaw/plugin-sdk/error-run
 import {
   createSubsystemLogger,
   resolveAgentWorkspaceDir,
+  resolveMemoryRankingFlags,
   resolveMemorySearchConfig,
   resolveUserPath,
+  type MemoryRankingProfile,
   type OpenClawConfig,
   type ResolvedMemorySearchConfig,
 } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
@@ -578,6 +580,24 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     snapshot?: ReturnType<typeof collectMemoryStatusSnapshot>,
   ): MemoryProviderStatus {
     const aggregateState = snapshot?.aggregate;
+    const configuredRankingProfile: MemoryRankingProfile =
+      this.settings.query.rankingProfile ?? "current";
+    const postgres = this.publishedDatabase.admission?.engine === "postgres";
+    // PostgreSQL runs all three mechanisms at current semantics; report the
+    // configured profile plus a no-op note so status never implies the PG
+    // path applied the profile.
+    const rankingProfile = {
+      configured: configuredRankingProfile,
+      active: postgres ? ("current" as const) : configuredRankingProfile,
+      applied: !postgres,
+      ...(postgres
+        ? {
+            note: "profile not applied on the PostgreSQL keyword path; all ranking mechanisms use current semantics",
+          }
+        : {}),
+      flags: resolveMemoryRankingFlags(postgres ? "current" : configuredRankingProfile),
+    };
+    // A current recorded refusal means search runs keyword-only, as after a bootstrap failure.
     const refusal = this.projectStatusEmbeddingRefusal(snapshot?.embeddingRefusal);
     const keywordOnly = Boolean(this.embeddingBootstrapFailure || (refusal && !this.provider));
     if (keywordOnly) {
@@ -654,6 +674,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       custom: {
         watcher: this.memoryWatcherHealth,
         llamaCppRuntime: getLocalEmbeddingRuntimeFacts(this.provider),
+        rankingProfile,
         searchMode: providerInfo.searchMode,
         providerState: this.providerLifecycle,
         providerUnavailableReason: this.providerUnavailableReason,

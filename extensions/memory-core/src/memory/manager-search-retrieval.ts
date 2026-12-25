@@ -2,6 +2,8 @@ import { formatErrorMessage, readErrorName } from "openclaw/plugin-sdk/error-run
 import {
   createSubsystemLogger,
   resolveUserPath,
+  shouldCompleteKeywordVectorScores,
+  type RankingFlags,
 } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import {
   MEMORY_INDEX_FTS_TABLE as FTS_TABLE,
@@ -54,6 +56,11 @@ export type KeywordSearchHit = MemoryRetrievalResult & {
 
 type KeywordSearchOptions = {
   boostFallbackRanking?: boolean;
+  /**
+   * Internal ranking-profile flags (resolver-produced; not public config).
+   * Absent/undefined = `"current"` semantics.
+   */
+  ranking?: RankingFlags;
   signal?: AbortSignal;
   fuseRecallMetadata?: boolean;
   excludedSessionPaths?: readonly string[];
@@ -279,6 +286,7 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
     options?: KeywordSearchOptions,
     sourceFilterList?: MemorySource[],
   ): MemoryKeywordWorkerQuery {
+    const ranking = options?.ranking;
     return {
       includeRecallMetadata: options?.fuseRecallMetadata,
       body: {
@@ -307,6 +315,15 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
           options?.excludedSessionPaths,
         ),
       },
+      ...(ranking
+        ? {
+            ranking: {
+              legacyKeywordFallback: ranking.legacyKeywordFallback,
+              gateVectorScoreCompletion: ranking.gateVectorScoreCompletion,
+              rawKeywordScaling: ranking.rawKeywordScaling,
+            },
+          }
+        : {}),
     };
   }
 
@@ -494,6 +511,7 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
     keywordCandidateIds: string[],
     excludedSessionPaths: readonly string[],
     signal?: AbortSignal,
+    ranking?: RankingFlags,
   ): Promise<{ results: VectorSearchHit[]; candidates: VectorSearchHit[] }> {
     const query = {
       providerModel: providerIdentity.model,
@@ -565,15 +583,21 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
         sourceFilterVec: this.buildSourceFilter("c", sourceFilterList, excludedSessionPaths),
       });
     }
+    // Keyword candidates outside the vector window still need their stored
+    // similarity; treating an unqueried vector as zero loses rare-term answers.
+    // The lexical-priority profile gates this completion off while preserving
+    // the pre-completion candidate set for selection/debug.
     const candidates = [...results];
-    const scoredIds = new Set(candidates.map((entry) => entry.id));
-    const missingIds = keywordCandidateIds.filter((id) => !scoredIds.has(id));
-    if (missingIds.length > 0) {
-      results.push(
-        ...(await readVectorRows(missingIds).catch((error: unknown) =>
-          this.handleRetrievalError("vector", error, signal),
-        )),
-      );
+    if (shouldCompleteKeywordVectorScores(ranking)) {
+      const scoredIds = new Set(candidates.map((entry) => entry.id));
+      const missingIds = keywordCandidateIds.filter((id) => !scoredIds.has(id));
+      if (missingIds.length > 0) {
+        results.push(
+          ...(await readVectorRows(missingIds).catch((error: unknown) =>
+            this.handleRetrievalError("vector", error, signal),
+          )),
+        );
+      }
     }
     return { results: await this.attachRecallMetadata(results, signal), candidates };
   }

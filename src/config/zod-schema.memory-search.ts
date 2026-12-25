@@ -76,6 +76,7 @@ export const MemorySearchSchema = z
       .strictObject({
         maxResults: z.number().int().positive().optional(),
         minScore: z.number().min(0).max(1).optional(),
+        rankingProfile: z.enum(["current", "lexical-priority"]).optional(),
       })
       .optional(),
     cache: z

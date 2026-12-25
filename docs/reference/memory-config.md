@@ -419,8 +419,20 @@ The warning "Memory file watching is tracking ..." gives the number of watched p
 | ------------------ | -------- | ------- | ---------------------------------------------------------------------------------------- |
 | `query.maxResults` | `number` | `6`     | Max memory hits returned before injection                                                |
 | `query.minScore`   | `number` | `0.35`  | Minimum relevance score before recency decay, including importance and project weighting |
+| `query.rankingProfile` | `string` | `"current"` | Hybrid ranking policy: `"current"` or `"lexical-priority"` (search-time only) |
 
 `query.maxResults` applies to `memory_search` with `corpus=memory` or `corpus=sessions`. `corpus=wiki` and `corpus=all` default to 10. A `maxResults` in the tool call overrides either.
+
+`query.rankingProfile` selects the hybrid ranking policy: `"current"` (default) or
+`"lexical-priority"` (search-time only). It is resolved per agent:
+`agents.entries.<id>.memory.search.query.rankingProfile` overrides
+`memory.search.query.rankingProfile`, which overrides the built-in `"current"`
+default. The `"lexical-priority"` profile restores thin-pool per-term lexical
+probes with original-query ranking/exact-path routing, gates keyword-candidate
+vector-score completion, and uses raw BM25 keyword scaling. It keeps the
+headroom-preserving lexical boost. The profile is search-time only, so toggling
+it never reindexes. The PostgreSQL keyword path always uses `"current"`
+semantics; status reports that no-op explicitly.
 
 Built-in hybrid search weights semantic matches at `0.7` and keyword matches at `0.3`. Maximal marginal relevance (MMR) uses a lambda of `0.7`. These values are fixed.
 

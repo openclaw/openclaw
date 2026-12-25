@@ -5,7 +5,13 @@ import type { MemorySourceFilter } from "./source-filter.js";
 export type MemoryKeywordWorkerQuery = {
   body: {
     ftsTable: string;
+    /** Probe query (per-term under the lexical-priority profile). */
     query: string;
+    /**
+     * Original user query for fallback-boost matchers. Absent = use `query`
+     * (current behavior).
+     */
+    rankingQuery?: string;
     ftsTokenizer?: "unicode61" | "trigram";
     limit: number;
     snippetMaxChars: number;
@@ -15,12 +21,27 @@ export type MemoryKeywordWorkerQuery = {
   };
   path: {
     pathFtsTable: string;
+    /** Probe query (per-term under the lexical-priority profile). */
     query: string;
+    /**
+     * Original user query for exact-path specificity/candidate routing.
+     * Absent = use `query` (current behavior).
+     */
+    exactPathQuery?: string;
     exactPathLimit?: number;
     ftsTokenizer?: "unicode61" | "trigram";
     limit: number;
     snippetMaxChars: number;
     sourceFilter: MemorySourceFilter;
+  };
+  /**
+   * Worker-boundary serialized ranking-profile selection. Optional with
+   * "current" defaults so older callers/requests stay behavior-identical.
+   */
+  ranking?: {
+    legacyKeywordFallback?: boolean;
+    gateVectorScoreCompletion?: boolean;
+    rawKeywordScaling?: boolean;
   };
   includeRecallMetadata?: boolean;
 };

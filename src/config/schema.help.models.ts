@@ -289,6 +289,8 @@ export const MODEL_FIELD_HELP: Record<string, string> = {
     "Maximum number of memory hits returned from search before downstream reranking and prompt injection. Raise for broader recall, or lower for tighter prompts and faster responses.",
   "memory.search.query.minScore":
     "Minimum relevance score threshold for including memory results in final recall output. Increase to reduce weak/noisy matches, or lower when you need more permissive retrieval.",
+  "memory.search.query.rankingProfile":
+    'Selects the hybrid ranking policy for memory search. "current" (default) keeps the active fusion behavior; "lexical-priority" restores thin-pool per-term lexical probes with original-query ranking/exact-path routing, gates keyword-candidate vector-score completion, and uses raw BM25 keyword scaling. Search-time only; changing this never reindexes.',
   "memory.search.cache.enabled":
     "Caches computed chunk embeddings in SQLite so reindexing and incremental updates run faster (default: true). Keep this enabled unless investigating cache correctness or minimizing disk usage.",
   memory: "Built-in memory configuration (global).",

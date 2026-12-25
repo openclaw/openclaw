@@ -34,5 +34,6 @@ export const MEMORY_SEARCH_FIELD_LABELS: Record<string, string> = {
   "memory.search.store.vector.extensionPath": "Memory Search Vector Extension Path",
   "memory.search.query.maxResults": "Memory Search Max Results",
   "memory.search.query.minScore": "Memory Search Min Score",
+  "memory.search.query.rankingProfile": "Memory Search Ranking Profile",
   "memory.search.cache.enabled": "Memory Search Embedding Cache",
 };
