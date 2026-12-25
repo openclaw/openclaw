@@ -30,7 +30,8 @@ import type { OpenClawIdSignedIn, OpenClawIdStatusResult } from "../../lib/openc
 import { openClawIdErrorCode } from "../../lib/openclaw-id/ui-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
-import { createInterval } from "../../lib/reactive/timers.ts";
+import { createDocumentVisibility } from "../../lib/reactive/platform.ts";
+import { createTimeout } from "../../lib/reactive/timers.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { showToast } from "../../lib/toast.ts";
 import { hasPausedAutomations } from "../automation-reset-review.tsx";
@@ -120,7 +121,7 @@ function connecting({ status }: OpenClawIdStatusResult) {
 function progressKey(next: OpenClawIdStatusResult) {
   const { upgrade, status, link, pendingSetup } = next;
   if (upgrade) {
-    return JSON.stringify([isPreparation(next) || upgrade.state, upgrade.reason]);
+    return JSON.stringify([upgrade.state, upgrade.reason]);
   }
   return JSON.stringify([
     status.state,
@@ -185,8 +186,7 @@ type Outcome = boolean | { search: string };
 // Leaves time for the Gateway and Discovery to accept the confirmation before the approval expires.
 const APPROVAL_MARGIN_MS = 15_000;
 const PROGRESS_CHECK_MS = 2_000;
-// About 90 seconds of visible waiting before the dialog offers a manual retry.
-const PROGRESS_CHECKS = 45;
+const PROGRESS_WAIT_MS = 90_000;
 const PEOPLE_CHECK_MS = 5_000;
 type Options = {
   client: GatewayBrowserClient;
@@ -312,7 +312,9 @@ export function showRemoteSetupDialog(options: Options) {
       let running = false;
       let switching = false;
       let cancelling = false;
-      let checks = 0;
+      let waitLeft = PROGRESS_WAIT_MS;
+      let waitStarted: number | undefined;
+      let cancelRefused = false;
       let checking = false;
       let actions = 0;
       let lastProgress = "";
@@ -371,6 +373,7 @@ export function showRemoteSetupDialog(options: Options) {
             }
             await reconcile(latest, false);
             if (current() && isPreparation(latest)) {
+              cancelRefused = true;
               setStalled(true);
               setMessage(
                 t(
@@ -479,14 +482,14 @@ export function showRemoteSetupDialog(options: Options) {
         }
         if (state && state !== "available") {
           resetAttempt(true);
-          setStalled(checks >= PROGRESS_CHECKS);
+          setStalled(waitLeft <= 0);
           setStep("progress");
           return;
         }
         if (next.protocol?.active === "v2" && next.link.linked) {
           const start = connecting(next);
           if (start) {
-            const stopped = start.failed || checks >= PROGRESS_CHECKS;
+            const stopped = start.failed || waitLeft <= 0;
             setStalled(stopped);
             setMessage(stopped ? t(start.stopped) : "");
             setStep("progress");
@@ -523,6 +526,7 @@ export function showRemoteSetupDialog(options: Options) {
         running = true;
         actions++;
         checking = false;
+        cancelRefused = false;
         setBusy(true);
         if (step() !== "failed") {
           setMessage("");
@@ -647,7 +651,7 @@ export function showRemoteSetupDialog(options: Options) {
           : { action: "setup_resume", bindingDigest: pending?.bindingDigest };
         guard();
         switching = true;
-        checks = 0;
+        waitLeft = PROGRESS_WAIT_MS;
         setStalled(false);
         setStep("progress");
         setPrepared(undefined);
@@ -890,7 +894,7 @@ export function showRemoteSetupDialog(options: Options) {
             }
             return;
           case "progress":
-            checks = 0;
+            waitLeft = PROGRESS_WAIT_MS;
             lastProgress = "";
             setStalled(false);
             recheck = true;
@@ -957,20 +961,18 @@ export function showRemoteSetupDialog(options: Options) {
         if (stalled() && (!result || progressKey(result.next) === lastProgress)) {
           return;
         }
+        if (cancelRefused && result && isPreparation(result.next)) {
+          lastProgress = progressKey(result.next);
+          setStatus(result.next);
+          return;
+        }
         if (step() === "progress") {
           await run(() =>
             read.then(({ next, people: list }) => reconcile(next, true, undefined, list)),
           );
         }
       };
-      const waitForProgress = () => {
-        if (running || document.visibilityState === "hidden") {
-          return;
-        }
-        checks++;
-        if (checks < PROGRESS_CHECKS) {
-          return;
-        }
+      const stopWaiting = () => {
         const stopped = startingUp()?.stopped;
         setStalled(true);
         if (stopped) {
@@ -978,7 +980,21 @@ export function showRemoteSetupDialog(options: Options) {
         }
       };
       const waiting = () => step() === "progress" && !stalled();
-      createInterval(waitForProgress, () => (waiting() ? PROGRESS_CHECK_MS : undefined));
+      const visible = createDocumentVisibility();
+      createTimeout(
+        () => {
+          waitLeft = 0;
+          waitStarted = undefined;
+          stopWaiting();
+        },
+        () => {
+          const counting = waiting() && !busy() && visible();
+          const now = performance.now();
+          waitLeft -= now - (waitStarted ?? now);
+          waitStarted = counting ? now : undefined;
+          return counting ? waitLeft : undefined;
+        },
+      );
       useVisiblePoll(PROGRESS_CHECK_MS, () => void checkProgress(), { enabled: waiting });
       useVisiblePoll(
         PEOPLE_CHECK_MS,

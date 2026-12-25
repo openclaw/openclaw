@@ -887,6 +887,11 @@ const startingStatus: OpenClawIdStatusResult = {
 const refreshButton = () =>
   [...document.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Refresh");
 
+const useWaitTimers = () =>
+  vi.useFakeTimers({
+    toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "performance"],
+  });
+
 it("shows a start as progress and moves to ready by itself", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const { request } = open(startingStatus);
@@ -915,7 +920,7 @@ it("shows a start as progress and moves to ready by itself", async () => {
 });
 
 it("offers Refresh once a start takes too long", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  useWaitTimers();
   const remote = { ...startingStatus, channel: null, remoteAccessSetup: "personal_admin" } as const;
   const { request } = open(remote, remote);
   await shows("Starting remote access");
@@ -934,7 +939,7 @@ it("offers Refresh once a start takes too long", async () => {
 });
 
 it("offers Refresh on time when a status read hangs", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  useWaitTimers();
   const { request } = open(startingStatus);
   await shows("Starting remote access");
   request.mockReturnValueOnce(new Promise(() => {}));
@@ -950,7 +955,7 @@ it("offers Refresh on time when a status read hangs", async () => {
 });
 
 it("counts only visible time before offering Refresh", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  useWaitTimers();
   open(startingStatus, startingStatus);
   await shows("Starting remote access");
   const visibility = vi.spyOn(document, "visibilityState", "get");
@@ -958,17 +963,30 @@ it("counts only visible time before offering Refresh", async () => {
     visibility.mockReturnValue(state);
     document.dispatchEvent(new Event("visibilitychange"));
   };
-  for (let index = 0; index < 50; index++) {
-    show("hidden");
+  for (let index = 0; index < 40; index++) {
     show("visible");
+    await vi.advanceTimersByTimeAsync(1_800);
+    show("hidden");
+    await vi.advanceTimersByTimeAsync(200);
   }
-  show("hidden");
   await vi.advanceTimersByTimeAsync(120_000);
   show("visible");
-  await vi.advanceTimersByTimeAsync(88_000);
+  await vi.advanceTimersByTimeAsync(16_000);
   expect(refreshButton()).toBeUndefined();
   await vi.advanceTimersByTimeAsync(2_000);
   await waitForSolid(() => expect(refreshButton()).toBeDefined());
+});
+
+it("shows the current upgrade phase after the wait runs out", async () => {
+  useWaitTimers();
+  const { request, h } = open(upgrade("preparing"), upgrade("preparing"));
+  await shows("Preparing remote access");
+  await vi.advanceTimersByTimeAsync(91_000);
+  await waitForSolid(() => expect(refreshButton()).toBeDefined());
+  request.mockResolvedValueOnce(upgrade("confirmed"));
+  h.emitEvent("openclawId.people.changed", {});
+  await shows("Address confirmed");
+  expect(refreshButton()).toBeDefined();
 });
 
 it("doesn't read the reconnect list for a closed dialog", async () => {
@@ -986,7 +1004,7 @@ it("doesn't read the reconnect list for a closed dialog", async () => {
 });
 
 it("offers Refresh again on time when the read it started hangs", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  useWaitTimers();
   const { request } = open({ ...active, status: { state: "failed" } });
   await shows("isn’t ready yet");
   request.mockReturnValueOnce(new Promise(() => {}));
@@ -998,7 +1016,7 @@ it("offers Refresh again on time when the read it started hangs", async () => {
 });
 
 it("keeps Refresh when a late reply still isn't ready", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  useWaitTimers();
   const { request } = open(startingStatus);
   await shows("Starting remote access");
   const late = Promise.withResolvers<OpenClawIdStatusResult>();
