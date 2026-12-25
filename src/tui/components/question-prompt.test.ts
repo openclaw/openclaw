@@ -114,6 +114,86 @@ describe("QuestionPrompt screen reader cursor", () => {
     expect(submit).toHaveBeenCalledExactlyOnceWith({ answers: { target: ["canary"] } });
   });
 
+  it("reads wrapped descriptions without selecting a different option", () => {
+    const submit = vi.fn();
+    const prompt = makePrompt(
+      () => 4,
+      {
+        options: [
+          { label: "Shared prefix ".repeat(4) + "one", description: "First choice" },
+          {
+            label: "Shared prefix ".repeat(4) + "two",
+            description: "A description that wraps to the final detail",
+          },
+        ],
+      },
+      submit,
+    );
+    prompt.focused = true;
+    prompt.handleInput("\x1b[B");
+    const selected = cursorLine(prompt.render(22));
+    prompt.handleInput("\x1b[6~");
+    const read: string[] = [];
+    for (let i = 0; i < 10; i++) {
+      const lines = prompt.render(22);
+      expect(lines.length).toBeLessThanOrEqual(4);
+      read.push(cursorLine(lines) ?? "");
+      prompt.handleInput("\x1b[B");
+    }
+    expect(
+      strip(read)
+        .map((line) => line.trim())
+        .join(" "),
+    ).toContain("final detail");
+    prompt.handleInput("\r");
+    expect(submit).not.toHaveBeenCalled();
+    prompt.handleInput("\x1b");
+    expect(cursorLine(prompt.render(22))).toBe(selected);
+    prompt.handleInput("\r");
+    expect(submit).toHaveBeenCalledExactlyOnceWith({
+      answers: { target: ["Shared prefix ".repeat(4) + "two"] },
+    });
+  });
+
+  it("can inspect all secret-store terms without exposing or submitting the draft", () => {
+    const submit = vi.fn();
+    const prompt = makePrompt(
+      () => 3,
+      {
+        isSecret: true,
+        options: [],
+        secretStore: {
+          name: "SAMPLE",
+          kind: "secret",
+          reason: "Check the scope. ".repeat(15),
+          allowedHosts: ["api.example.test"],
+        },
+        secretStoreExisting: { updatedAtMs: 0 },
+      },
+      submit,
+    );
+    prompt.focused = true;
+    prompt.handleInput("canary");
+    expect(cursorLine(prompt.render(60))).toContain("••••••");
+    prompt.handleInput("\x1b[5~");
+    prompt.handleInput("\x1b[H");
+    const read: string[] = [];
+    for (let i = 0; i < 32; i++) {
+      const lines = prompt.render(60);
+      expect(lines.join("\n")).not.toContain("canary");
+      read.push(cursorLine(lines) ?? "");
+      prompt.handleInput("\x1b[B");
+    }
+    expect(strip(read)).toContain("Allowed hosts (accept as proposed): api.example.test");
+    expect(strip(read)).toContain("An existing value will be replaced.");
+    prompt.handleInput("\r");
+    expect(submit).not.toHaveBeenCalled();
+    prompt.handleInput("\x1b");
+    expect(cursorLine(prompt.render(60))).toContain("••••••");
+    prompt.handleInput("\r");
+    expect(submit).toHaveBeenCalledExactlyOnceWith({ answers: { target: ["canary"] } });
+  });
+
   it("keeps the visual selection arrow and no cursor outside screen reader mode", () => {
     const prompt = makePrompt();
     prompt.focused = true;
