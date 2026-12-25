@@ -25,6 +25,15 @@ export class CodexThreadBindingConflictError extends Error {
   }
 }
 
+export class CodexThreadArchivedError extends AgentHarnessPreflightError {
+  constructor() {
+    const message =
+      "This chat's Codex thread is archived. Restore it in the original Codex home, then resend your message.";
+    super(message, { userMessage: message, summaryAsTitle: true });
+    this.name = "CodexThreadArchivedError";
+  }
+}
+
 export class CodexAdoptedThreadActiveError extends AgentHarnessPreflightError {
   constructor(
     message = "Codex session became active in another runner; wait for it to finish before continuing",

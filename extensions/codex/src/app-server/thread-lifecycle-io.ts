@@ -21,7 +21,9 @@ import {
 import type { CodexThreadResumeParams } from "./protocol.js";
 import {
   CodexAppServerScopedRequestRejectedError,
+  isCodexThreadArchivedError,
   isCodexThreadClosingError,
+  isCodexThreadMissingError,
   isCodexThreadReadMissingError,
 } from "./rpc-error.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
@@ -31,6 +33,7 @@ import {
   readActiveCodexTurnIdsFromResume,
 } from "./thread-fingerprints.js";
 import {
+  CodexThreadArchivedError,
   CodexThreadBindingConflictError,
   CodexThreadClientReplacementError,
 } from "./thread-lifecycle-errors.js";
@@ -455,9 +458,17 @@ export async function resumeExistingCodexThread(
       }
       acceptedConfiguration.assertConfigured();
     }
-    // Missing native state cannot authorize discarding acknowledged conversation history.
+    if (isCodexThreadArchivedError(error, resumeBinding.threadId)) {
+      throw new CodexThreadArchivedError();
+    }
     if (
-      (!acceptedConfiguration && resumeBinding.historyCoveredThrough !== undefined) ||
+      (!acceptedConfiguration &&
+        resumeBinding.historyCoveredThrough !== undefined &&
+        !isCodexThreadMissingError(
+          error,
+          resumeBinding.threadId,
+          params.client.getServerVersion(),
+        )) ||
       resumeBinding.pendingResumeConfiguration ||
       resumeBinding.preserveNativeModel ||
       resumeBinding.connectionScope === "supervision" ||
