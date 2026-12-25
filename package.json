@@ -2525,7 +2525,7 @@
     "chrome-devtools-mcp": "1.12.0",
     "clawpdf": "0.3.4",
     "commander": "15.1.0",
-    "croner": "10.0.1",
+    "croner": "11.2.0",
     "diff": "9.0.0",
     "dotenv": "18.0.10",
     "esbuild": "0.28.2",
