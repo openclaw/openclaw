@@ -11,6 +11,7 @@ export type OtelDiagnosticEventPrivateData = DiagnosticEventPrivateData &
     hostPluginId?: string;
     retainPostgres?: () => () => void;
     postgres?: {
+      requestEngine?: "postgres" | "sqlite";
       traceparent?: string;
       failed?: true;
       omitted?: true;

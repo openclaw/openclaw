@@ -71,7 +71,7 @@ export async function dispatchSqliteWorkerJob(
   onRejected: (error: unknown, retire: boolean) => void,
 ): Promise<void> {
   const actor = [...slot.actors].find((candidate) => candidate.id === job.request.actor);
-  job.observation.postgresStore = actor?.databaseEngine === "postgres";
+  job.observation.databaseEngine = actor?.databaseEngine;
   const assertCurrentJob = () => {
     if (!readSqliteWorkerRequestCustody(job.custody.descriptor)) {
       throw (

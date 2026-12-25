@@ -66,7 +66,7 @@ export function recordDatabaseRequest(
   if (!parentContext) {
     return;
   }
-  const system = postgres ? "postgresql" : "sqlite";
+  const system = postgres && postgres.requestEngine !== "sqlite" ? "postgresql" : "sqlite";
   attrs["db.system.name"] = system;
   if (postgres?.dropped) {
     attrs["openclaw.postgresql.statements_dropped"] = postgres.dropped;

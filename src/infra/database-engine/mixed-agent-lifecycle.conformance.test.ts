@@ -155,7 +155,11 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
         "session.turn.commit",
       ]);
       if (agentEngine === "postgres") {
-        expect(writes[0]?.postgres).toEqual({ statements: [], dropped: 0 });
+        expect(writes[0]?.postgres).toEqual({
+          requestEngine: agentEngine,
+          statements: [],
+          dropped: 0,
+        });
         for (const { postgres } of writes.slice(1)) {
           expect(postgres?.statements.length).toBeGreaterThan(0);
         }
@@ -235,7 +239,17 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
         expect(fixture.readEntry()).toEqual(entry);
         expect(fixture.readBinding()).toMatchObject(binding!);
         interception.mockRestore();
-        await expect(fixture.remove()).resolves.toMatchObject({ deleted: true });
+        const writes = await traceWrites(async (sample) => {
+          sample();
+          await expect(fixture.remove()).resolves.toMatchObject({ deleted: true });
+        });
+        if (stateEngine === "postgres") {
+          const batch = writes.find(
+            ({ request }) => request === "session.nativeBindings.delete",
+          )?.postgres;
+          expect(batch?.requestEngine).toBe(agentEngine);
+          expect(batch?.statements.some(({ store }) => store === "state")).toBe(true);
+        }
         expect(fixture.readEntry()).toBeUndefined();
         expect(fixture.readBinding()).toBeUndefined();
       });
@@ -385,7 +399,7 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
                 expect(
                   writes.find(({ request }) => request === "session.nativeBindings.delete")
                     ?.postgres,
-                ).toEqual({ failed: true, statements: [], dropped: 0 });
+                ).toEqual({ requestEngine: agentEngine, failed: true, statements: [], dropped: 0 });
               }
               assert(stopped, "worker loss must occur at the requested real commit grant");
               await stopped;

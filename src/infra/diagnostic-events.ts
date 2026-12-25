@@ -7,6 +7,7 @@ import { pluginInstanceInvocation } from "../plugins/plugin-instance-invocation.
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { registerListener } from "../shared/listeners.js";
 import type { TalkBrain, TalkEventType, TalkMode, TalkTransport } from "../talk/talk-events.js";
+import type { DatabaseEngineId } from "./database-engine/types.js";
 import type { DiagnosticAuditHealthFields } from "./diagnostic-audit-types.js";
 import {
   hasInternalDiagnosticEventInterest,
@@ -779,7 +780,11 @@ export type DiagnosticEventPrivateData = Readonly<{
 
 export type DiagnosticExporterPrivateData = DiagnosticEventPrivateData &
   Readonly<{
-    postgres?: PostgresStatementBatch & { traceparent?: string; omitted?: true };
+    postgres?: PostgresStatementBatch & {
+      requestEngine?: DatabaseEngineId;
+      traceparent?: string;
+      omitted?: true;
+    };
     retainPostgres?: () => () => void;
   }>;
 
@@ -1232,6 +1237,7 @@ function emitDiagnosticEventWithTrust(
         postgres: reservation
           ? postgres
           : {
+              requestEngine: postgres.requestEngine,
               traceparent: postgres.traceparent,
               failed: postgres.failed,
               dropped: postgres.dropped + postgres.statements.length,

@@ -3,6 +3,7 @@ import type { EventLoopUtilization } from "node:perf_hooks";
 import type { Worker } from "node:worker_threads";
 import { runWithAsyncStore } from "../shared/async-store.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import type { DatabaseEngineId } from "./database-engine/types.js";
 import { hasInternalDiagnosticEventInterest } from "./diagnostic-event-listener-presence.js";
 import {
   areDiagnosticsEnabledForProcess,
@@ -38,7 +39,7 @@ export function captureWorkerStartObserver(url: URL): (() => void) | undefined {
 }
 
 export type WorkerRequestObservation = {
-  postgresStore?: boolean;
+  databaseEngine?: DatabaseEngineId;
   failed?: true;
   postgresTrace?: PostgresTrace;
   postgresStatements?: PostgresStatementBatch;
@@ -164,9 +165,10 @@ export function trackWorkerRequest(
       phase === "completed" &&
       durationMs !== undefined &&
       trace &&
-      (observation.postgresStore || observation.postgresStatements)
+      (observation.databaseEngine === "postgres" || observation.postgresStatements)
         ? {
             ...(observation.postgresStatements ?? { statements: [], dropped: 0 }),
+            requestEngine: observation.databaseEngine,
             ...(observation.postgresTrace
               ? { traceparent: observation.postgresTrace.traceparent }
               : {}),
