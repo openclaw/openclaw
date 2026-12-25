@@ -83,7 +83,10 @@ internal fun createChatReaderStateSaver(expectedSessionKey: String? = null) =
           readingItemKey = (saved.getOrNull(11) as? String)?.takeIf(String::isNotEmpty),
           readingOffset = saved.getOrNull(12) as? Int ?: 0,
         )
+      // rememberSaveable stores this result in a non-null ChatReaderState, so a saved
+      // place from another session must become a fresh state for this session, never null.
       restored.takeIf { expectedSessionKey == null || it.ownerSessionKey == expectedSessionKey }
+        ?: ChatReaderState(ownerSessionKey = expectedSessionKey)
     },
   )
 

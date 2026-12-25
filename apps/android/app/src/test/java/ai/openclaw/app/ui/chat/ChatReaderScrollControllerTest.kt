@@ -246,7 +246,9 @@ class ChatReaderScrollControllerTest {
 
     val restored = createChatReaderStateSaver("session-new").restore(requireNotNull(saved))
 
-    assertNull(restored)
+    // A null restore is stored by rememberSaveable in a non-null state and crashes on
+    // first read after process death; another session's place becomes a fresh state.
+    assertEquals(ChatReaderState(ownerSessionKey = "session-new"), restored)
   }
 
   @Test
