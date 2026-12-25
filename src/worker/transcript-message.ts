@@ -5,14 +5,15 @@ import {
   WorkerRuntimeContextMessageSchema,
   WORKER_PROVIDER_REPLAY_MAX_DATA_BYTES,
   WORKER_PROTOCOL_MAX_IDENTIFIER_LENGTH,
-  WORKER_PROTOCOL_MAX_PAYLOAD_BYTES,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import type {
   WorkerTranscriptCommitRequestFrame,
   WorkerTranscriptMessage,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import { isWorkerTranscriptFrameWithinBudget } from "../../packages/gateway-protocol/src/worker-transcript-budget.js";
 import { redactAgentDiagnosticPayload } from "../agents/diagnostic-redaction.js";
+import { getSteeringMessageIdentity } from "../agents/sessions/steering-message-identity.js";
 import type {
   AssistantHistoryMessage,
   AssistantMessage,
@@ -114,9 +115,7 @@ function workerTranscriptMessageFrameBytes(message: WorkerTranscriptMessage): nu
   }
 }
 
-export function projectWorkerProviderReplay<
-  TMessage extends WorkerTranscriptAssistantMessage,
->(params: {
+function projectWorkerProviderReplay<TMessage extends WorkerTranscriptAssistantMessage>(params: {
   message: TMessage;
   providerReplay: ProviderReplayState | undefined;
   purpose: WorkerMessageProjectionPurpose;
@@ -140,10 +139,10 @@ export function projectWorkerProviderReplay<
     return { kind: "complete", message: candidate };
   }
   const frameBytes = workerTranscriptMessageFrameBytes(candidate);
-  if (frameBytes === undefined || frameBytes > WORKER_PROTOCOL_MAX_PAYLOAD_BYTES) {
+  if (frameBytes === undefined || frameBytes > WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES) {
     return providerReplayUnavailable({
-      bytes: frameBytes ?? WORKER_PROTOCOL_MAX_PAYLOAD_BYTES + 1,
-      limitBytes: WORKER_PROTOCOL_MAX_PAYLOAD_BYTES,
+      bytes: frameBytes ?? WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES + 1,
+      limitBytes: WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES,
       reason: "transcript-commit-frame-budget",
     });
   }
@@ -210,6 +209,8 @@ export function toWorkerTranscriptMessage(
       typeof message.content === "string"
         ? [{ type: "text" as const, text: message.content }]
         : message.content.map(projectWorkerTextOrImageContent);
+    const steerIdentity =
+      purpose === "transcript" ? getSteeringMessageIdentity(message) : undefined;
     return {
       kind: "complete",
       message: {
@@ -217,6 +218,7 @@ export function toWorkerTranscriptMessage(
         content,
         timestamp: message.timestamp,
         ...(message.operatorMessage ? { operatorMessage: message.operatorMessage } : {}),
+        ...(steerIdentity ? { steerIdentity } : {}),
       },
     };
   }

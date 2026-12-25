@@ -13,14 +13,12 @@ import {
   renderModelProvidersPageShell as ModelProvidersPageShell,
 } from "./view.tsx";
 
-// The route loader starts this import with first-run data, so detected models arrive with the page.
 const FirstRunModelSetup = lazy(() => import("../model-setup/model-setup-page.tsx"), {
   export: "FirstRunModelSetup",
 });
 
 export function ModelProvidersContent(props: {
   controller: ModelProvidersOwner;
-  /** First-run setup adds detected models, activation recovery and the onboarding handoff. */
   firstRun?: boolean;
 }) {
   const current = createMemo(() => props.controller.viewProps());
@@ -39,6 +37,9 @@ export function ModelProvidersContent(props: {
   const Recovery = () => <ModelProviderAccountRecovery controller={props.controller.login} />;
   const Login = () => <ModelProviderLoginView controller={props.controller.login} />;
   const cards = createMemo(() => current().cards);
+  const configuredProviders = createMemo(() =>
+    cards().flatMap((card) => card.configKeys.concat(card.id)),
+  );
   const catalogDiscovering = createMemo(() => current().props.catalogDiscovering);
   const discoveryData = createMemo(() => current().discovery);
   const InstalledAgents = () =>
@@ -49,10 +50,13 @@ export function ModelProvidersContent(props: {
     );
   const Discovery = () => props.controller.discovery.render(discoveryData);
   const installedAgents = <InstalledAgents />;
-  // First-run setup owns local discovery, so its activations keep their recovery receipt.
+  const modelPull = (
+    <props.controller.ModelPullSection
+      onPulled={() => current().props.onRefresh()}
+      configuredProviders={configuredProviders()}
+    />
+  );
   const [firstRunDiscovery, setFirstRunDiscovery] = createSignal(false);
-  // First-run state: an unresolved activation may still commit, so no catalog attempt may
-  // replace it; detection finishing after the catalog paints sends its results below.
   const [firstRunState, setFirstRunState] = createSignal({ unresolved: false, detected: false });
   const resultsBelow = createMemo<boolean | undefined>((placed) => {
     if (placed !== undefined) {
@@ -78,8 +82,6 @@ export function ModelProvidersContent(props: {
       </Loading>
     </Show>
   );
-  // Installed agents report their own listing failures on their rows; an error naming only them
-  // repeats that. A failing provider without a card isn't set up, so it stays quiet too.
   const agentFailuresOnly = createMemo(() => {
     const failures = current().cards.filter((card) => card.catalogStatus === "unavailable");
     return (
@@ -87,7 +89,6 @@ export function ModelProvidersContent(props: {
       failures.every((card) => props.controller.installedAgents.owns(card.id))
     );
   });
-  // The catalog and provider rows show the same ways to connect. Typing doesn't change them.
   const catalogProviders = createMemo(() =>
     buildLoginProviders({
       authStatus: props.controller.mutations.authStatus(),
@@ -97,8 +98,6 @@ export function ModelProvidersContent(props: {
   const connectableProviders = createMemo(
     () => new Set(catalogProviders().flatMap((group) => group.authProviders)),
   );
-  // Sign-in sets the agent's own model and leaves the global default alone, so the default row
-  // names the model this agent really uses when the two differ.
   const agentModel = createMemo(() => {
     const view = current().props;
     const model = view.agentModelRef ? splitTrailingAuthProfile(view.agentModelRef).model : "";
@@ -125,6 +124,7 @@ export function ModelProvidersContent(props: {
           firstRunSetup={firstRunSetup}
           firstRunUnresolved={firstRunState().unresolved}
           installedAgents={current().installedAgentsAvailable ? installedAgents : undefined}
+          modelPull={modelPull}
           agentModel={agentModel()}
           catalogReceipt={agentFailuresOnly() ? undefined : current().props.catalogReceipt}
           catalogDiscoveryError={agentFailuresOnly() ? null : current().props.catalogDiscoveryError}
@@ -138,7 +138,6 @@ export function ModelProvidersContent(props: {
           onCatalogConnect={(providerId) => {
             const { login } = props.controller;
             const group = catalogProviders().find((entry) => entry.id === providerId);
-            // A provider with one way in starts it; the rest open its method step.
             if (
               group &&
               current().props.canMutate &&
@@ -172,7 +171,7 @@ export function ModelProvidersContent(props: {
   );
 }
 
-export type ModelProvidersPageProps = {
+type ModelProvidersPageProps = {
   routeData?: ModelProvidersRouteData;
   loaderPending?: boolean;
 };
@@ -184,7 +183,6 @@ function SettingsModelProviders(props: ModelProvidersPageProps) {
 
 function FirstRunModelProviders(props: ModelProvidersPageProps) {
   const context: ApplicationContext = useApplication();
-  // First run sets up the agent the app uses, so that is the agent this Models page edits.
   const firstRunContext: ApplicationContext = Object.create(context, {
     settingsAgentSelection: { value: context.agentSelection },
   });
@@ -192,8 +190,7 @@ function FirstRunModelProviders(props: ModelProvidersPageProps) {
   return <ModelProvidersContent controller={controller} firstRun />;
 }
 
-export function ModelProvidersPageBody(props: ModelProvidersPageProps) {
-  // Each mode keeps one selection owner for its mount; changing mode remounts the page body.
+function ModelProvidersPageBody(props: ModelProvidersPageProps) {
   const firstRun = createMemo(() => props.routeData?.firstRun === true);
   return (
     <Show when={firstRun()} fallback={<SettingsModelProviders {...props} />}>

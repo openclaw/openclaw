@@ -61,6 +61,35 @@ function fixture(value: string, person = false) {
 }
 afterEach(() => replaceSlashCommands(buildFallbackSlashCommands()));
 
+it("reveals a fenced session reference when only its opening fence is removed", async () => {
+  const f = fixture(
+    "Use $clawhub\n~~~\n[Design notes](/chat?session=agent:main:design-notes)\n~~~",
+  );
+  await expect.poll(f.chip).not.toBeNull();
+  const session = () => f.surface.querySelector(".markdown-session-link--titled");
+  expect(session()).toBeNull();
+  const fence = f.view().state.doc.line(2);
+  f.view().dispatch({ changes: { from: fence.from, to: fence.to, insert: "Notes:" } });
+  expect(session()?.textContent).toBe("Design notes");
+});
+
+it("restores the selected draft text as soon as the rich composer regains focus", async () => {
+  const f = fixture("Use $clawhub later");
+  await expect.poll(f.chip).not.toBeNull();
+  focusComposerInput(f.input);
+  const end = f.input.value.length;
+  selectComposerInput(f.input, end - "later".length, end);
+
+  const search = document.createElement("input");
+  search.value = "find";
+  f.surface.append(search);
+  search.focus();
+  search.select();
+  focusComposerInput(f.input, { preventScroll: true });
+
+  expect(document.getSelection()?.toString()).toBe("later");
+});
+
 it("uses atomic selection, deletion, undo, clipboard text and boundary typing for skill names", async () => {
   const f = fixture("@Alex use $clawhub now", true);
   await expect.poll(f.chip).not.toBeNull();
@@ -225,7 +254,6 @@ it("reconciles unchanged native and rich drafts when the catalog arrives, rename
       skillDisplayName: label,
     },
   ];
-  // Let the initial unknown-reference admission finish before catalog arrival.
   await new Promise((resolve) => {
     setTimeout(resolve, 50);
   });
@@ -246,7 +274,6 @@ it("reconciles unchanged native and rich drafts when the catalog arrives, rename
 it("keeps single-line prose edits local and reparses combined indentation", async () => {
   const f = fixture("$clawhub ");
   await expect.poll(f.chip).not.toBeNull();
-  // Count this extension, not the host's required raw-value publication.
   const state = EditorState.create({
     doc: "$clawhub " + "a".repeat(65_536),
     extensions: composerSkillExtension(f.input),

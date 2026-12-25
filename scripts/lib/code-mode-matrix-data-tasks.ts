@@ -75,7 +75,6 @@ function invoiceData(repetition: number) {
         creditCents: random(100),
         memo: `Synthetic delivery ${random(10_000)}; ${["east", "west", "north"][random(3)]} desk. Packaging reviewed; supporting correspondence archived.`,
       };
-      // These latest revisions distinguish zero, null, missing, and final-page coverage.
       if (index < 4 && revision === 2) {
         row.status = "open";
         row.dueDate = cutoffDate;
@@ -112,7 +111,6 @@ function invoiceData(repetition: number) {
   return { snapshotId, cutoffDate, invoices, pages };
 }
 
-// The oracle works from complete records, independently of paging and tool execution.
 function reconcile(invoices: readonly Invoice[], snapshotId: string, cutoffDate: string) {
   const ids = [...new Set(invoices.map((row) => row.invoiceId))].toSorted();
   const payableInvoices: PayableInvoice[] = [];

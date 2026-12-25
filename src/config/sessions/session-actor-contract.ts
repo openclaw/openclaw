@@ -55,18 +55,15 @@ export type {
 
 export type { SessionActorDeliveryEvidence } from "./session-actor-delivery-evidence.types.js";
 
-/** Serializable, pure bookkeeping. These reducers cannot change session identity or authority. */
 export type SessionActorReducer = SessionEntryBookkeepingReducer;
 
 export type SessionActorCommandContext = {
   commandId: string;
   phaseId: string;
-  /** Omit to adopt the current preimage inside this command, without a preceding read. */
   expected?: SessionActorVersion;
   reducers?: readonly SessionActorReducer[];
 };
 
-/** Reuse SessionManager's prepared bytes, envelope, view limits, and admission predicates. */
 export type SessionActorAppend = (
   | {
       kind: "metadata";
@@ -77,17 +74,12 @@ export type SessionActorAppend = (
       input: SessionMetadataOperations["session.transcript.appendMessage"]["input"];
     }
 ) & {
-  /** First-writer ownership is verified live; a run ID alone never grants it. */
   initialization?: SessionMetadataOperations["session.metadata.initialize"]["input"];
-  /** Optional prepared session header, committed atomically before this append. */
   header?: SessionMetadataOperations["session.metadata.append"]["input"];
-  /** Final prompt text joins its runtime-context carrier at the same durable point. */
   modelPromptProjection?: { anchor: TranscriptEntryAnchor; text: string };
-  /** Tool-only mutations share this append's transaction and final authority grant. */
   toolUsage?: AgentToolUsageAppend;
 };
 
-/** The original snapshot preserves canonical adopted IDs, parents, bytes, and versions. */
 export type SessionActorAppendCommitted = (
   | {
       kind: "metadata";
@@ -116,7 +108,6 @@ export type SessionActorPendingFinalDelivery = NonNullable<SessionEntry["pending
   deliveries: NonNullable<NonNullable<SessionEntry["pendingFinalDelivery"]>["deliveries"]>;
 };
 
-/** Input turns can select current lifecycle inside the owner; other mutations need a guard. */
 type SessionActorInputTurn =
   | { turn: SessionTurnPlan; expectedState?: SessionTranscriptTurnExpectedState }
   | { turn?: never; expectedState: SessionTranscriptTurnExpectedState };
@@ -128,11 +119,9 @@ export type SessionActorPhaseInputs = {
     (
       | {
           pending: Extract<PendingInputMutation, { kind: "stage" }>;
-          /** A retry adopts canonical pending/transcript identity instead of appending twice. */
           append?: SessionActorAppend;
         }
       | {
-          /** Transcript custody before ACK does not require a queued-input row. */
           pending?: never;
           turn: SessionTurnPlan;
           append?: never;
@@ -141,7 +130,6 @@ export type SessionActorPhaseInputs = {
   adoptRun: {
     sessionId: string;
     lifecycle: SessionTranscriptTurnLifecyclePatch;
-    /** Explicit writer adoption; omission preserves the existing lifecycle-only command. */
     runId?: string;
   } & SessionActorInputTurn;
   appendToolResult:
@@ -161,7 +149,6 @@ export type SessionActorPhaseInputs = {
     | { turn: SessionTurnPlan; bookkeeping?: never }
     | {
         turn?: never;
-        /** The assistant transcript is already durable; this command must not append it again. */
         bookkeeping: {
           sessionId: string;
           lifecycleRevision: string | null;
@@ -172,7 +159,6 @@ export type SessionActorPhaseInputs = {
       }
   ) & {
     completion?: Extract<PendingInputMutation, { kind: "complete" }>;
-    /** Exact delivery intent and payload IDs join terminal accounting in this commit. */
     pendingFinalDelivery?: SessionActorPendingFinalDelivery;
     activitySummary?: SessionActivitySummary;
   };
@@ -207,7 +193,6 @@ export type SessionActorReducerOutcome = {
   index: number;
   kind: SessionActorReducer["kind"];
   changed: boolean;
-  /** Only pure best-effort usage preparation/reduction can be skipped. Writes remain atomic. */
   failure?: { name: string; message: string };
 };
 
@@ -221,9 +206,7 @@ export type SessionActorReceipt = {
   transcript: {
     before: SessionTranscriptContextVersion;
     after: SessionTranscriptContextVersion;
-    /** Includes idempotency adoption, not only newly inserted messages. */
     appendedMessages: SessionTurnCommitted["result"]["appendedMessages"];
-    /** Complete append delta in this generation; absent when payloads are unavailable. */
     appendedEvents?: Array<{ rawSeq: number; event: unknown; serializedBytes: number }>;
     authorityReceipts?: readonly SessionTranscriptAuthorityReceipt[];
     append?: SessionActorAppendCommitted;
@@ -234,7 +217,6 @@ export type SessionActorReceipt = {
   pendingInputReceipt?: SessionPendingInputWorkerReceipt;
   pendingInputMutationReceipt?: PendingInputMutationReceipt;
   reducers: SessionActorReducerOutcome[];
-  /** Complete postimage installed on MAIN; unchanged entries may share its frozen preimage. */
   postimage: SessionActorHotState;
 };
 
@@ -243,11 +225,9 @@ export type SessionActorOutcome<Value> =
       kind: "committed";
       value: Value;
       receipt: SessionActorReceipt;
-      /** Publication/cleanup failure cannot erase a captured durable receipt. */
       failure?: {
         name: string;
         message: string;
-        /** Only the command response was lost; native settlement and publication succeeded. */
         origin?: "response";
       };
     }
@@ -257,7 +237,6 @@ export type SessionActorOutcome<Value> =
       reason?: "stale-state";
     }
   | {
-      /** No mutation ran. A caller may retry once using this authorized postimage. */
       kind: "stale-version";
       expected: SessionActorVersion;
       postimage: SessionActorHotState;
@@ -271,20 +250,21 @@ export type SessionActorOutcome<Value> =
     };
 
 export type SessionActorCommitObserver<Value> = {
-  /** Called once with read-only native evidence before fallible publication or cleanup. */
+  preparedAppendMessage?: object;
   committed(outcome: Extract<SessionActorOutcome<Value>, { kind: "committed" }>): void;
 };
 
-/** Private durable worker commands; the actor reconstructs outcomes from native receipts. */
+export type SessionActorWorkerInput<Phase extends SessionActorPhase> = SessionActorCommandContext &
+  SessionActorPhaseInputs[Phase] & {
+    target: SessionActorTarget;
+    entryReference?: string;
+    hotStateReference?: true;
+    reusePreparedAppendMessage?: true;
+  };
+
 export type SessionActorOperations = {
   [Phase in SessionActorPhase as `session.actor.${Phase}`]: {
-    input: SessionActorCommandContext &
-      SessionActorPhaseInputs[Phase] & {
-        target: SessionActorTarget;
-        /** Command-local immutable preimage retained by the host; never grants authority. */
-        entryReference?: string;
-      };
-    /** Native settlement owns committed data; the reply only acknowledges it. */
+    input: SessionActorWorkerInput<Phase>;
     output:
       | Exclude<SessionActorOutcome<never>, { kind: "committed" }>
       | Pick<Extract<SessionActorOutcome<never>, { kind: "committed" }>, "kind" | "failure">;
@@ -308,19 +288,15 @@ type SessionActorStorageCommitObserver<Value> = {
   beforeCommit?(
     outcome: Extract<SessionActorStorageOutcome<Value>, { kind: "committed" }>,
   ): void | Promise<void>;
-  /** Memory companions settle before this owner's FIFO admits later work. */
   settled?(outcome: SessionActorStorageOutcome<Value>): void | Promise<void>;
   committed?(outcome: Extract<SessionActorStorageOutcome<Value>, { kind: "committed" }>): void;
 };
 
-/** Bound at acquisition; shares the actor's accepted work, FIFO, and state owner. */
 export type SessionActorStorage = {
-  /** Synchronous current facts for an actual effect; never reads an uninstalled working copy. */
   readCurrent<Key extends keyof SessionActorStorageReads>(
     query: { type: Key; input: SessionActorStorageReads[Key]["input"] },
     authority: SessionActorStorageAuthority,
   ): SessionActorStorageReads[Key]["output"];
-  /** Acquire a separately releasable handle from this already-selected owner. */
   acquire(sessionKey: string, lifetime?: SessionActorLifetime): Promise<SessionActor>;
 
   read<Key extends keyof SessionActorStorageReads>(
@@ -334,27 +310,14 @@ export type SessionActorStorage = {
   ): Promise<SessionActorStorageOutcome<SessionActorStorageWrites[Key]["output"]>>;
 };
 
-/**
- * One command is one synchronous writer transaction. No mailbox hold crosses an await.
- * Unknown outcomes fence disclosure until read() reconciles; commands are never replayed.
- * A receipt is commit evidence, not live authority for the caller's next external effect.
- */
 export type SessionActor = SessionActorLifetime &
   SessionActorCommands & {
     readonly target: SessionActorTarget;
-    /** Present only when the selected backend owns the storage domain. */
     readonly storage?: SessionActorStorage;
-    /** Read-only installed MAIN revision; copy before editing. Undefined means fenced/missing. Never dispatches a worker request. */
     snapshot(authority: SessionActorAuthority): SessionActorHotState | undefined;
-    /** Entry-only receipts retain the same lifetime and reconciliation fence as full snapshots. */
     snapshotEntry(authority: SessionActorAuthority): SessionActorAuthorityFacts | undefined;
     read(authority: SessionActorAuthority): Promise<SessionActorHotState>;
-    /** Drain retained attempts and accepted descendants; a teardown timeout is not settlement. */
     release(): Promise<void>;
-    /**
-     * Retain lifetime, not FIFO. Reducers ride the next command in this phase;
-     * any remainder commits before the phase settles, including exceptional exits.
-     */
     withPhase<T>(
       phaseId: string,
       authority: SessionActorAuthority,
@@ -365,7 +328,6 @@ export type SessionActor = SessionActorLifetime &
     ): Promise<T>;
   };
 
-/** Bound to the existing execution owner; acquisition never creates a parallel writer. */
 export type SessionActorFactory = {
   acquire(target: SessionActorTarget, lifetime: SessionActorLifetime): Promise<SessionActor>;
 };

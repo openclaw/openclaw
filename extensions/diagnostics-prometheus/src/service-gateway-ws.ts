@@ -10,7 +10,6 @@ type GatewayWsMetricsListener = Parameters<
 export function createGatewayWsMetricsRecorder(
   store: PrometheusMetricStore,
 ): GatewayWsMetricsListener {
-  // Store operations consume label values synchronously; no per-flush label snapshots are needed.
   const labels = { event: "" };
   const frameLabels = { event: "", le: "" };
   const presenceLabels = { mode: "" };
@@ -42,7 +41,6 @@ export function createGatewayWsMetricsRecorder(
       for (let i = 0; i < bucketLabels.length; i++) {
         cumulative += buckets[i]!;
         frameLabels.le = bucketLabels[i]!;
-        // Seed empty buckets without changing other counters' zero-increment behavior.
         const record = cumulative === 0 ? store.counterValue : store.counter;
         record(
           "openclaw_gateway_ws_event_frame_bytes",

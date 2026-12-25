@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate, createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
@@ -16,6 +16,18 @@ import { createDirectChatContext } from "../server-chat.agent-events.test-helper
 import { admitChatSend } from "./chat-send-admission.js";
 import { prepareChatAdmission } from "./chat-send-admission.test-support.js";
 import { expectRpcError } from "./rpc-response.test-support.js";
+
+const logMocks = vi.hoisted(() => ({ info: vi.fn() }));
+vi.mock("../../logging/subsystem.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../logging/subsystem.js")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (subsystem: string) => {
+      const logger = actual.createSubsystemLogger(subsystem);
+      return subsystem === "gateway/chat-abort" ? { ...logger, info: logMocks.info } : logger;
+    },
+  };
+});
 
 it.aroundEach((runTest) =>
   withOpenClawTestState({ label: "chat-admission" }, async () => {
@@ -64,18 +76,14 @@ it.each(["restart", "stop", "interruption", "timeout"] as const)(
       scope: session.storePath,
       identities: [sessionKey, session.backingSessionId],
     };
-    const entered = createDeferred();
-    const release = createDeferred();
+    const enteredGate = createEnteredGate();
     const blocker = sessionLifecycle.runSessionMutation({
       ...target,
-      prepare: async () => {
-        entered.resolve();
-        await release.promise;
-      },
+      prepare: enteredGate.wait,
       run: async () => {},
     });
-    await entered.promise;
-    const queued = createDeferred();
+    await enteredGate.entered;
+    const queued = createTestCheckpoint();
     const begin = sessionLifecycle.beginSessionEffect;
     using observation = vi.spyOn(sessionLifecycle, "beginSessionEffect");
     observation.mockImplementationOnce((effect) => {
@@ -86,14 +94,14 @@ it.each(["restart", "stop", "interruption", "timeout"] as const)(
     const pending = admitChatSend(params);
     let retried: Awaited<ReturnType<typeof admitChatSend>> | undefined;
     try {
-      await awaitGateBeforeSettlement(queued.promise, pending, "chat skipped pending admission");
+      await queued.waitBefore(pending, "chat skipped pending admission");
       await sessionLifecycle.startSessionControllerInterruption({
         ...target,
         reason:
           reason === "restart"
             ? createAgentRunRestartAbortError()
             : reason === "stop"
-              ? createAgentRunDirectAbortError()
+              ? createAgentRunDirectAbortError("rpc")
               : reason === "timeout"
                 ? Object.assign(new Error("Session work timed out"), { name: "TimeoutError" })
                 : new Error("Session effect interrupted"),
@@ -109,7 +117,7 @@ it.each(["restart", "stop", "interruption", "timeout"] as const)(
         });
         expect(context.chatRunState.hasAbortMarker(runId)).toBe(false);
         expect(context.dedupe.has(`chat:${runId}`)).toBe(false);
-        release.resolve();
+        enteredGate.release();
         await blocker;
         retried = await admitChatSend(params);
         expect(retried.ok).toBe(true);
@@ -127,7 +135,7 @@ it.each(["restart", "stop", "interruption", "timeout"] as const)(
         expect(context.chatRunState.hasAbortMarker(runId)).toBe(true);
       }
     } finally {
-      release.resolve();
+      enteredGate.release();
       await blocker;
       await pending;
       cleanupAdmission(retried, runId);
@@ -135,10 +143,59 @@ it.each(["restart", "stop", "interruption", "timeout"] as const)(
   },
 );
 
+it("names the timeout when a pending chat reservation expires before admission", async () => {
+  const cfg: OpenClawConfig = { agents: mainAgents() };
+  const params = await prepareLocalAdmission("pending-expiry", () => cfg);
+  const { session, sessionKey, runId } = params;
+  const target = { scope: session.storePath, identities: [sessionKey, session.backingSessionId] };
+  const enteredGate = createEnteredGate();
+  const blocker = sessionLifecycle.runSessionMutation({
+    ...target,
+    prepare: enteredGate.wait,
+    run: async () => {},
+  });
+  await enteredGate.entered;
+  const queued = createTestCheckpoint();
+  const begin = sessionLifecycle.beginSessionEffect;
+  using observation = vi.spyOn(sessionLifecycle, "beginSessionEffect");
+  observation.mockImplementationOnce((effect) => {
+    const admission = begin(effect);
+    queued.resolve();
+    return admission;
+  });
+  logMocks.info.mockClear();
+  const pending = admitChatSend(params);
+  try {
+    await queued.waitBefore(pending, "chat skipped pending admission");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 7 * 24 * 60 * 60_000);
+    enteredGate.release();
+    await blocker;
+    expect(await pending).toMatchObject({ ok: false });
+    expect(logMocks.info.mock.calls).toEqual([
+      [`chat run cancelled cause=timeout sessionKey=${sessionKey} runId=${runId}`],
+    ]);
+  } finally {
+    vi.useRealTimers();
+    enteredGate.release();
+    await blocker;
+    await pending;
+    cleanupAdmission(undefined, runId);
+  }
+});
+
 it.each<[name: string, patch: OpenClawConfig, allowed: boolean]>([
   [
     "unrelated plugin settings",
-    { plugins: { entries: { "memory-core": { config: { dreaming: { enabled: true } } } } } },
+    {
+      plugins: {
+        entries: {
+          "memory-core": {
+            config: { memoryPolicy: { excludeSessions: { chatTypes: ["direct"] } } },
+          },
+        },
+      },
+    },
     true,
   ],
   [
@@ -157,7 +214,7 @@ it.each<[name: string, patch: OpenClawConfig, allowed: boolean]>([
     agents: mainAgents(),
     plugins: {
       entries: {
-        "memory-core": { config: { dreaming: { enabled: false } } },
+        "memory-core": { config: {} },
         codex: { enabled: true },
       },
     },

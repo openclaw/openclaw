@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Builds the canonical OpenClaw package artifact used by Docker E2E.
 import { spawn } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
 import fs from "node:fs/promises";
@@ -25,6 +24,7 @@ import {
 } from "./lib/package-lifecycle-marker.mjs";
 import {
   cleanPackedOpenClawTarballs,
+  DEFAULT_PACKAGE_PACK_TIMEOUT_MS,
   newestOpenClawTarball,
   validatePackedTarballOutputName,
 } from "./lib/packed-openclaw-tarballs.mts";
@@ -37,7 +37,6 @@ import { resolvePnpmRunner } from "./pnpm-runner.mts";
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_PACKAGE_BUILD_TIMEOUT_MS = 45 * 60 * 1000;
 const DEFAULT_PACKAGE_INVENTORY_TIMEOUT_MS = 5 * 60 * 1000;
-const DEFAULT_PACKAGE_PACK_TIMEOUT_MS = 15 * 60 * 1000;
 const DEFAULT_PACKAGE_TARBALL_CHECK_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_TIMEOUT_KILL_AFTER_MS = 5_000;
 const PROCESS_GROUP_EXIT_POLL_MS = 25;
@@ -112,7 +111,6 @@ const PACKAGE_BUILD_PLUGIN_SELECTION_ENV_NAMES = [
   "OPENCLAW_EXTENSIONS",
   "OPENCLAW_DOCKER_BUILD_EXTENSIONS",
   DOCKER_SELECTED_PLUGIN_BUILD_IDS_ENV,
-  // Public package builds must not inherit a smoke lane's private QA entrypoints.
   "OPENCLAW_BUILD_PRIVATE_QA",
 ];
 const SIGNAL_EXIT_CODES = {
@@ -225,7 +223,6 @@ function run(command: string, args: string[], cwd: string, options: RunOptions =
     );
     const useProcessGroup = process.platform !== "win32";
     const env = options.env ?? process.env;
-    // POSIX callers own PATH; retain that selection while supporting Corepack-only builders.
     const npmExecPath = process.platform === "win32" ? env.npm_execpath : "";
     const invocation: {
       args: string[];
@@ -413,7 +410,6 @@ export async function buildPackageArtifacts(
     delete buildEnv[envName];
   }
   if (packageOptions.bundlePlugins?.length) {
-    // Default frozen-ref harnesses must load without source-only composition dependencies.
     const { resolvePackageBundledPlugins } = await import("./lib/package-bundled-plugins.mts");
     const selectedPlugins = resolvePackageBundledPlugins(sourceDir, packageOptions.bundlePlugins);
     buildEnv[DOCKER_SELECTED_PLUGIN_BUILD_IDS_ENV] = selectedPlugins.map(({ id }) => id).join(",");
@@ -427,7 +423,6 @@ export async function buildPackageArtifacts(
   console.error("==> Cleaning OpenClaw package artifacts");
   await fs.rm(distDir, { force: true, recursive: true });
 
-  // Frozen sources own their build entrypoint and may predate clean:dist.
   console.error("==> Building OpenClaw package artifacts");
   await runImpl("pnpm", ["run", "build"], sourceDir, { env: buildEnv, timeoutMs });
 }
@@ -475,9 +470,6 @@ function runPackageTar(
   directory: string,
   args: string[] = [],
 ) {
-  // Frozen-source harnesses use system tar. Stream archives to avoid drive-as-host
-  // parsing without changing cwd/PATH for tar or gzip; -C uses forward slashes
-  // because Windows directory separators can become backslash escapes.
   const creating = operation === "create";
   const flags = creating ? ["--no-xattrs", "-czf"] : ["-xzf"];
   return run(
@@ -488,7 +480,6 @@ function runPackageTar(
       ...(creating
         ? {
             stdoutFilePath: tarballPath,
-            // BSD tar has separate PAX xattr and AppleDouble (._*) metadata paths.
             env: { ...process.env, COPYFILE_DISABLE: "1" },
           }
         : { stdinFilePath: tarballPath }),
@@ -542,7 +533,6 @@ export async function prepareBundledAiRuntimePackage(
       throw error;
     }
   }
-  // Release checks can package refs from before the AI runtime was split into a workspace package.
   if (!hasAiRuntimeWorkspace && aiRuntimeDependency === undefined) {
     return async () => {};
   }
@@ -674,11 +664,7 @@ export async function prepareBundledAiRuntimePackage(
     for (const [name, version] of alignedDependencies) {
       packageJson.dependencies![name] = version;
     }
-    // Root owns these exact dependencies. Removing them from the staged copy keeps npm from
-    // recursively bundling duplicate packages alongside the one private workspace runtime.
     delete stagedPackageJson.dependencies;
-    // npm may omit required dependencies when the bundled copy also declares them as peers.
-    // Root owns composed dependencies; the Anthropic SDK also requires the API transitively.
     for (const peer of ["@opentelemetry/api", ...Object.keys(packageJson.dependencies!)]) {
       delete stagedPackageJson.peerDependencies?.[peer];
       delete stagedPackageJson.peerDependenciesMeta?.[peer];
@@ -706,19 +692,22 @@ async function normalizeOpenClawTarballModes(
   normalizeModes: boolean,
   bundleOwners: ReadonlyMap<string, string>,
 ) {
-  // npm can retain restrictive source read bits. Normalize those for non-root
-  // installers while preserving the archive's executable intent.
   const stageDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-package-modes-"));
   try {
     await runPackageTar("extract", tarballPath, stageDir);
-    const { materializeMissingBundledDependencies } =
+    const { materializeMissingBundledDependencies, trimBundledDevelopmentFiles } =
       await import("./lib/package-bundled-links.mts");
+    const packedRoot = path.join(stageDir, "package");
     const repaired = await materializeMissingBundledDependencies(
       sourceDir,
-      path.join(stageDir, "package"),
+      packedRoot,
       resolveTimeoutMs("OPENCLAW_DOCKER_PACKAGE_PACK_TIMEOUT_MS", DEFAULT_PACKAGE_PACK_TIMEOUT_MS),
       bundleOwners,
     );
+    if (normalizeModes && repaired) {
+      // npm repair can restore development files removed from the original pack stage.
+      await trimBundledDevelopmentFiles(packedRoot);
+    }
     if (!normalizeModes && !repaired) {
       return;
     }
@@ -731,7 +720,6 @@ async function normalizeOpenClawTarballModes(
           await normalizeStagedModes(entryPath);
         } else if (entry.isFile()) {
           const stats = await fs.stat(entryPath);
-          // npm preserves hardlinked dependency assets; tar must repack each as a regular file.
           if (stats.nlink > 1) {
             const copyDir = await fs.mkdtemp(path.join(stageDir, ".regular-file-"));
             const copyPath = path.join(copyDir, "file");
@@ -739,8 +727,6 @@ async function normalizeOpenClawTarballModes(
             await fs.rename(copyPath, entryPath);
             await fs.rm(copyDir, { recursive: true });
           }
-          // Umask masking on extraction only clears group/other bits, so the
-          // owner exec bit still says whether the packed entry was executable.
           const executable = (stats.mode & 0o100) !== 0;
           await fs.chmod(entryPath, executable ? 0o755 : 0o644);
           stagedFileCount += 1;
@@ -776,7 +762,6 @@ async function restorePackageSourceArtifacts(
       (relativePath) => fs.rm(path.join(sourceDir, relativePath), { force: true }),
     ),
   );
-  // Release the lifecycle receipt only after every other source mutation settles.
   await restoreDocsMap(sourceDir);
 }
 
@@ -820,7 +805,6 @@ export async function packOpenClawPackageForDocker(
         allowUnreleased: packageOptions.allowUnreleasedChangelog,
       }));
   const restoreChangelog = packageOptions.restoreChangelog ?? restorePackageChangelog;
-  // Frozen refs own their package contents. Only refs carrying this lifecycle ship a generated map.
   const sourceDocsMapLifecycle =
     packageOptions.prepareDocsMap && packageOptions.restoreDocsMap
       ? null
@@ -890,7 +874,6 @@ export async function packOpenClawPackageForDocker(
     throw new Error("packJsonPath cannot be combined with pnpmPack");
   }
   console.error("==> Packing OpenClaw package");
-  // This receipt is the package lifecycle lock; acquire it before touching CHANGELOG.md.
   await prepareDocsMap(sourcePath);
   const deferSignalExit: KillChild = () => {};
   ACTIVE_CHILD_KILLERS.add(deferSignalExit);
@@ -955,9 +938,6 @@ export async function packOpenClawPackageForDocker(
           onCleanupFailure,
         },
       );
-      // AI staging materializes the bundled tree; pack must not inherit the
-      // source workspace's isolated linker setting for that prepared bundle.
-      // npm's silent level hides failure causes as well as routine notices.
       const packArgs = [
         "pack",
         packTool === "npm" ? "--loglevel=error" : "--silent",
@@ -968,13 +948,29 @@ export async function packOpenClawPackageForDocker(
         outputPath,
         ...(packTool === "npm" ? ["--json=false"] : []),
       ];
-      const runPack = () =>
-        runCaptureImpl(packTool, packArgs, sourcePath, {
-          timeoutMs: resolveTimeoutMs(
-            "OPENCLAW_DOCKER_PACKAGE_PACK_TIMEOUT_MS",
-            DEFAULT_PACKAGE_PACK_TIMEOUT_MS,
-          ),
+      const timeoutMs = resolveTimeoutMs(
+        "OPENCLAW_DOCKER_PACKAGE_PACK_TIMEOUT_MS",
+        DEFAULT_PACKAGE_PACK_TIMEOUT_MS,
+      );
+      const runPack = async () => {
+        const pack = (directory: string) =>
+          runCaptureImpl(
+            packTool,
+            directory === sourcePath ? packArgs : [...packArgs, directory],
+            sourcePath,
+            {
+              timeoutMs,
+            },
+          );
+        if (packTool !== "npm") {
+          return pack(sourcePath);
+        }
+        const { withNpmPackSource } = await import("./lib/package-bundled-links.mts");
+        return withNpmPackSource(sourcePath, pack, {
+          timeoutMs,
+          bundleOwners: bundledPluginOwners,
         });
+      };
       try {
         packOutput = await runPack();
       } catch (error) {
@@ -985,7 +981,6 @@ export async function packOpenClawPackageForDocker(
         ) {
           throw error;
         }
-        // npm can exit before settling its pack promise; keep the prepared source locked for one retry.
         console.error("==> npm exited before completing pack; retrying once");
         await cleanPackedOpenClawTarballs(outputPath);
         packOutput = await runPack();
@@ -994,8 +989,6 @@ export async function packOpenClawPackageForDocker(
       packageError = error;
       throw error;
     } finally {
-      // Restore shared manifests in reverse preparation order. A helper can
-      // fail restoring during preparation, before its cleanup handle returns.
       for (const cleanup of [cleanupBundledAiRuntime, cleanupBundledPlugins]) {
         try {
           await cleanup();
@@ -1020,7 +1013,6 @@ export async function packOpenClawPackageForDocker(
         restoreChangelog,
       );
     }
-    // Scan the emptied pnpm destination instead of trusting its absolute-path output.
     let tarball = await newestOpenClawTarball(
       outputPath,
       packageOptions.pnpmPack ? "" : packOutput,
@@ -1034,8 +1026,6 @@ export async function packOpenClawPackageForDocker(
       }
     }
     const { hasMissingBundledDependencies } = await import("./lib/package-bundled-links.mts");
-    // Complete selected plugin bundles from their owners, even when the packer
-    // found a same-version root copy. Other complete pnpm archives stay unchanged.
     if (
       !packageOptions.pnpmPack ||
       packageOptions.bundlePlugins?.length ||
@@ -1052,12 +1042,12 @@ export async function packOpenClawPackageForDocker(
         );
       }
     }
+    if (packageOptions.pnpmPack) {
+      // pnpm bypasses npm staging and can restage dependencies during repair.
+      const { compressCoreTarball } = await import("./lib/compress-core-tarball.mjs");
+      compressCoreTarball(tarball, path.basename(tarball));
+    }
     if (packageOptions.packJsonPath) {
-      // npm's original receipt predates normalization. Inspect the finished bytes;
-      // dry-run preserves the archive while npm owns hashes, modes, and inventory.
-      // npm streams a file spec through its cache while extracting it, so give this
-      // inspection a private cache that leaves with the receipt instead of copying
-      // the artifact into, and waiting on, the caller's shared npm cache.
       packReceiptDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-npm-pack-receipt-"));
       const packReceiptPath = path.join(packReceiptDir, "pack.json");
       await runCaptureImpl(
@@ -1115,8 +1105,6 @@ export async function writePackageInventoryForDocker(
   sourceDir: string,
   runImpl: CommandRunner = run,
 ) {
-  // Frozen release refs own their inventory shape; run their writer instead of importing current-main helpers.
-  // Resolve the loader from that checkout too: the workflow harness may install production deps only.
   const sourceRequire = createRequire(path.join(sourceDir, "package.json"));
   const tsxModuleUrl = pathToFileURL(sourceRequire.resolve("tsx")).href;
   await runImpl(

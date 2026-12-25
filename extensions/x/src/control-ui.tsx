@@ -46,7 +46,6 @@ class RequestFailure extends Error {
   }
 }
 
-/** Places inline elements at `{name}` placeholders in translated copy. */
 function withSlots(text: string, slots: Record<string, JSX.Element>): JSX.Element[] {
   return text
     .split(/\{(\w+)\}/)
@@ -71,7 +70,6 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
   let disposed = false;
   let available = false;
   const [completion, setCompletion] = createSignal<Promise<void>>();
-  // Request authority stays synchronous; the store only publishes presentation.
   const [view, setView] = createStore<RepliesState>({
     accountId,
     snapshot,
@@ -105,9 +103,8 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
     notice = "";
     publish();
     const pending = (async () => {
-      let result: XAllowlistSnapshot | undefined;
       try {
-        result = await host.request<XAllowlistSnapshot>(method, {
+        const result = await host.request<XAllowlistSnapshot>(method, {
           ...(selectedAccount ? { accountId: selectedAccount } : {}),
           ...params,
         });
@@ -135,12 +132,11 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
       } finally {
         if (isCurrent(id)) {
           busy = false;
-          publish(result);
+          publish();
         }
       }
     })();
     void setCompletion(pending);
-    // Errored consumes current failures; retired or disposed requests still need a consumer.
     void pending.catch(() => {});
   }
 
@@ -158,7 +154,8 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
           <button
             class="btn"
             type="button"
-            disabled={view.busy || !view.connected || !view.canAdmin}
+            disabled={!view.connected || !view.canAdmin}
+            aria-disabled={view.busy ? "true" : undefined}
             onClick={() => request("x.allowlist.list")}
           >
             {t("xReplies.refresh")}
@@ -373,7 +370,10 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
                       </p>
                     )}
                   </Show>
-                  <div class="x-replies__list" aria-busy={view.busy ? "true" : "false"}>
+                  <div
+                    class="x-replies__list x-replies__manual"
+                    aria-busy={view.busy ? "true" : "false"}
+                  >
                     {currentSnapshot().entries.length ? (
                       <table>
                         <thead>
@@ -408,7 +408,12 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
                                       : "xReplies.allowlist.stored",
                                   )}
                                 </td>
-                                <td>{entry.addedBy ?? "—"}</td>
+                                <td>
+                                  <span class="x-replies__added-label" aria-hidden="true">
+                                    {t("xReplies.allowlist.addedBy")}{" "}
+                                  </span>
+                                  {entry.addedBy ?? "—"}
+                                </td>
                                 <td class="x-replies__row-action">
                                   {entry.editable ? (
                                     <button
@@ -576,26 +581,24 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
     );
   }
 
-  function publish(nextSnapshot?: XAllowlistSnapshot) {
+  function publish() {
     if (!disposed) {
-      setView((current) => {
-        if (nextSnapshot && current.snapshot?.accountId === nextSnapshot.accountId) {
-          // These are the identities of account, manual, and GitHub rows in this snapshot.
+      setView((draft) => {
+        if (snapshot && draft.snapshot?.accountId === snapshot.accountId) {
           reconcile(
-            nextSnapshot,
+            snapshot,
             (row: SnapshotIdentityFields) => row.accountId ?? row.userId ?? row.xUserId,
-          )(current.snapshot);
+          )(draft.snapshot);
+        } else {
+          draft.snapshot = snapshot;
         }
-        return {
-          accountId,
-          snapshot,
-          username,
-          busy,
-          notice,
-          connected: host.connection.connected,
-          canAdmin: host.connection.canAdmin,
-          locale: host.locale,
-        };
+        draft.accountId = accountId;
+        draft.username = username;
+        draft.busy = busy;
+        draft.notice = notice;
+        draft.connected = host.connection.connected;
+        draft.canAdmin = host.connection.canAdmin;
+        draft.locale = host.locale;
       });
     }
   }

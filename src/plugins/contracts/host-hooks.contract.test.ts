@@ -948,6 +948,10 @@ describe("host-hook fixture plugin contract", () => {
         id: "bad-cleanup",
         cleanup: "not-a-function" as never,
       });
+      api.registerRuntimeLifecycle({
+        id: "bad-retirement",
+        retireBuild: "not-a-function" as never,
+      });
       for (const subscription of [
         { id: "events", streams: ["tool"] },
         { id: "events", streams: ["error"] },
@@ -971,6 +975,7 @@ describe("host-hook fixture plugin contract", () => {
       "duplicate-host-hook-fixture",
       "runtime lifecycle already registered: cleanup",
       "runtime lifecycle cleanup must be a function: bad-cleanup",
+      "runtime lifecycle retireBuild must be a function: bad-retirement",
       "agent event subscription already registered: events",
       "agent event subscription registration requires id and handle",
       "agent event subscription streams must be an array of strings: bad-streams",
@@ -1741,4 +1746,3 @@ describe("host-hook fixture plugin contract", () => {
     expect(listPluginSessionSchedulerJobs("snapshot-fixture")).toStrictEqual([]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

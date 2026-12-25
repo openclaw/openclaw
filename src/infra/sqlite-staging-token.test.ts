@@ -24,8 +24,20 @@ it("keeps read custody after creator release and rejects late readers after reti
   retirement(true);
   expect(() => acquireSqliteStagingToken(directory, "read")).toThrow(SqliteStagingRetiredError);
   expect(() => acquireSqliteStagingToken(directory, "create")).toThrow(SqliteStagingRetiredError);
-  // Interrupted payload removal can reacquire an already committed retirement.
   acquireSqliteStagingToken(directory, "reclaim")(true);
+});
+
+it("refuses backup scratch retired between token creation and exclusive admission", () => {
+  const directory = tempDirs.make("sqlite-backup-staging-token-");
+  const write = fs.writeFileSync;
+  using creation = vi.spyOn(fs, "writeFileSync");
+  creation.mockImplementationOnce((...args) => {
+    write(...args);
+    acquireSqliteStagingToken(directory, "reclaim")(true);
+  });
+  expect(() => acquireSqliteStagingToken(directory, "create", { exclusiveCreate: true })()).toThrow(
+    SqliteStagingRetiredError,
+  );
 });
 
 it("refuses an existing WAL token even when acquired by a creator", () => {
@@ -38,7 +50,6 @@ it("refuses an existing WAL token even when acquired by a creator", () => {
   );
 });
 
-// Windows prevents this replacement while the original descriptor remains retained.
 it.runIf(process.platform !== "win32")(
   "refuses replacement of the captured staging token before any native transaction or pragma",
   () => {

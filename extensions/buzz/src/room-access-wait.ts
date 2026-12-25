@@ -74,7 +74,6 @@ export async function waitForBuzzRoomAccess(params: {
           if (signal.aborted) {
             finish(error);
           }
-          // Room publication may lag its notification; the next poll retries the snapshot.
         } finally {
           checking = false;
         }
@@ -102,8 +101,6 @@ export async function waitForBuzzRoomAccess(params: {
             void checkRooms();
           },
           oneose: () => {
-            // Covers the race where room access was granted between the initial
-            // discovery query and this live notification subscription.
             void checkRooms();
           },
           onclose: (reason) => {

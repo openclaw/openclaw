@@ -81,7 +81,6 @@ it.each([false, true])("keeps custody after timeout (retained: %s)", async (reta
     expect(outcome).toBeInstanceOf(UpdateCommandPendingRecoveryFailure);
     expect(outcome).toMatchObject({ result: { reason: "update-activation-timeout" } });
     expect(assertCurrent).toThrow("activation");
-    // Detached reporting must leave custody/history unsettled until the child exits.
     expect(ledger.getUpdateRun(run.runId, { env })).toEqual(before);
     await expect(
       reportUpdateCommandPendingRecovery(outcome as UpdateCommandPendingRecoveryFailure, {
@@ -116,7 +115,6 @@ it.each([false, true])("keeps custody after timeout (retained: %s)", async (reta
   for (const ownedRoot of roots) {
     expect(createManagedHandoffLeaseStore().read(ownedRoot)).toEqual({ kind: "absent" });
   }
-  // Retire the sentinel reader's idle timer before judging executor cleanup.
   expect(vi.getTimerCount()).toBe(1);
   await state.closeOpenClawStateDatabaseAsync();
   expect(vi.getTimerCount()).toBe(0);
@@ -127,7 +125,6 @@ it("checks expiry after synchronous work without dispatching timers", async () =
   useActivationClock();
   const work = withUpdateCommandExecutor("clock-probe", async (executor) => {
     await executor.enter(root, { activationTimeoutMs: 60_000 });
-    // Move the clock without dispatching timers, as a blocking native probe can.
     vi.setSystemTime(Date.now() + 60_001);
     return "completed";
   });
@@ -137,7 +134,7 @@ it("checks expiry after synchronous work without dispatching timers", async () =
 });
 
 it.each([undefined, 48 * 60 * 60_000])(
-  "honors measured activation budgets (%s)",
+  "honors measured activation budgets with a missing temporary directory (%s)",
   async (callerTimeoutMs) => {
     const { resolveUpdateFinalizationTimeoutMs } =
       await import("../../infra/update-finalization-budget.js");
@@ -146,9 +143,19 @@ it.each([undefined, 48 * 60 * 60_000])(
     const descriptor = fs.openSync(database, "w");
     fs.ftruncateSync(descriptor, 2 * 1024 ** 3);
     fs.closeSync(descriptor);
+    const temporary = Object.fromEntries(
+      ["TMPDIR", "TMP", "TEMP"].map((name) => [name, process.env[name]]),
+    );
+    for (const name of Object.keys(temporary)) {
+      vi.stubEnv(name, path.join(root, "missing"));
+    }
     const budget = await resolveUpdateFinalizationTimeoutMs(callerTimeoutMs, {
       databases: [{ path: database }],
-      env: { ...process.env, OPENCLAW_STATE_DIR: root },
+      env: { ...process.env, OPENCLAW_STATE_DIR: root, XDG_CACHE_HOME: path.join(root, "cache") },
+    }).finally(() => {
+      for (const [name, value] of Object.entries(temporary)) {
+        vi.stubEnv(name, value);
+      }
     });
     const legacyBudget = Math.max(30 * 60_000, (callerTimeoutMs ?? 0) * 6);
     useActivationClock();

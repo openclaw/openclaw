@@ -24,9 +24,6 @@ export function CatalogSkeletonCards(props: { count: number }): JSX.Element {
   );
 }
 
-// Mirrors the catalog row's geometry (art tile, title, summary line, action slot)
-// inside the real grid so the layout does not jump on load. Fills are kept
-// light and sparse on purpose: eight cards of solid bars read as a wall.
 export function renderCatalogGridSkeleton(params: {
   label?: string;
   cards: number;
@@ -65,7 +62,6 @@ export function PluginCatalogSkeleton(props: { label?: string }): JSX.Element {
     const remaining = innerHeight - Math.max(0, grid.getBoundingClientRect().top);
     setCards(Math.max(1, Math.ceil((remaining + gap) / (height + gap))) * columns);
   };
-  // Card-count writes can resize the observed ancestor; defer the next measurement.
   const scheduleMeasure = () => {
     cancelAnimationFrame(frame);
     frame = requestAnimationFrame(measure);

@@ -34,7 +34,6 @@ describe("mattermost thread participation", () => {
     stateRuntime.resetPluginStateStoreForTests();
     threadParticipationMemory.clear();
     vi.resetModules();
-    // Store factories and their lazy worker admissions must share one module generation.
     stateRuntime = await import("openclaw/plugin-sdk/plugin-state-test-runtime");
     ({ setMattermostRuntime } = await import("../runtime.js"));
     ({ hasMattermostThreadParticipationWithPersistence, recordMattermostThreadParticipation } =
@@ -78,7 +77,6 @@ describe("mattermost thread participation", () => {
     const now = vi.spyOn(Date, "now").mockReturnValue(repliedAt);
     await recordMattermostThreadParticipation("acct", "chan", "root-1");
     now.mockReturnValue(repliedAt + 7 * 24 * 60 * 60 * 1000 - 1000);
-    // Simulate a restart near expiry: memory is lost, but the SQLite row is still valid.
     threadParticipationMemory.clear();
     await expect(hasParticipation()).resolves.toBe(true);
 

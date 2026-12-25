@@ -6,6 +6,7 @@ import type {
   OpenClawPluginApi,
   OpenClawPluginToolContext,
 } from "openclaw/plugin-sdk/core";
+import { detectBinary } from "openclaw/plugin-sdk/setup-tools";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { commandResult } from "../../test-support/command-result.test-support.js";
 import { registerWhatsAppCallTool } from "./agent-tools-call.js";
@@ -111,19 +112,52 @@ describe("WhatsApp call tool", () => {
     await fs.rm(rootDir, { recursive: true, force: true });
   });
 
-  it("is opt-in and available only for a trusted WhatsApp requester", () => {
+  it("is opt-in", () => {
     const api = createApi();
 
     for (const context of [
       { config: {} },
       { config: { channels: { whatsapp: { actions: { calls: false } } } } },
-      { messageChannel: "telegram" },
-      { requesterSenderId: undefined },
     ]) {
       expect(resolveRegisteredCallTool(api, createContext(context))).toBeNull();
     }
     expect(resolveRegisteredCallTool(api, createContext())?.name).toBe("whatsapp_call");
   });
+
+  it.each([
+    { name: "a non-WhatsApp turn with a sender ID", overrides: { messageChannel: "telegram" } },
+    { name: "a WhatsApp turn without a requester", overrides: { requesterSenderId: undefined } },
+  ])(
+    "lists the same definition for $name but refuses every action before any call work",
+    async ({ overrides }) => {
+      await fs.writeFile(path.join(stateDir, "wa-voip.db"), "sqlite");
+      const runCommand = vi.fn<OpenClawPluginApi["runtime"]["system"]["runCommandWithTimeout"]>(
+        async () => commandResult(),
+      );
+      const api = createApi({ runCommand });
+      const requesterTool = resolveRegisteredCallTool(api, createContext());
+      const tool = resolveRegisteredCallTool(api, createContext(overrides));
+      if (!requesterTool || !tool) {
+        throw new Error("expected WhatsApp call tool while calls are enabled");
+      }
+      expect(tool.name).toBe(requesterTool.name);
+      expect(tool.description).toBe(requesterTool.description);
+      expect(tool.parameters).toBe(requesterTool.parameters);
+
+      vi.mocked(detectBinary).mockClear();
+      for (const params of [{ action: "status" }, { action: "call", message: "Hello" }]) {
+        await expect(tool.execute(`call-${params.action}`, params)).rejects.toMatchObject({
+          name: "ToolAuthorizationError",
+          status: 403,
+          message:
+            "OpenClaw didn’t run the WhatsApp call tool. This turn has no verified WhatsApp requester to call. Do not retry whatsapp_call in this turn.",
+        });
+      }
+      expect(detectBinary).not.toHaveBeenCalled();
+      expect(api.runtime.tts.textToSpeechTelephony).not.toHaveBeenCalled();
+      expect(runCommand).not.toHaveBeenCalled();
+    },
+  );
 
   it("reports the companion setup without exposing a recipient argument", async () => {
     defaultDependencyMocks.binaryFound = false;

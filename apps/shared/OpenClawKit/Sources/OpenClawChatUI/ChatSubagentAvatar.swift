@@ -98,8 +98,9 @@ struct ChatSubagentBotGlyph: Shape {
     }
 }
 
-/// Up to three working children, overlapping, as the web's subagents pill leads with them. Each tile takes a
-/// small hop in turn on one shared clock; the label and the stack’s footprint stay still.
+/// Up to three working children, overlapping, as the web's subagents pill leads with them. With three or more
+/// working, each tile takes a small hop in turn on one shared clock; one or two stay still, so a lone helper
+/// does not draw the eye every few seconds. The label and the stack’s footprint never move.
 struct ChatSubagentAvatarStack: View {
     let keys: [String]
     let canWave: Bool
@@ -125,7 +126,7 @@ struct ChatSubagentAvatarStack: View {
     var body: some View {
         let shown = Array(self.keys.prefix(3))
         Group {
-            if self.canWave, self.isVisible, self.scenePhase == .active, !self.reduceMotion, !shown.isEmpty {
+            if self.canWave, self.isVisible, self.scenePhase == .active, !self.reduceMotion, shown.count >= 3 {
                 let duration = Self.hop.duration + Double(shown.count - 1) * Self.stagger
                 KeyframeAnimator(initialValue: 0.0, trigger: self.wave) { elapsed in
                     self.avatars(shown, elapsed: elapsed)
@@ -152,20 +153,20 @@ struct ChatSubagentAvatarStack: View {
     private func avatars(_ shown: [String], elapsed: Double) -> some View {
         let side = max(19, self.scaledSide)
         let pitch = side + 2 * Self.gap - Self.overlap
-        let radius = side * 4 / 19
         let lifts = shown.indices.map { Self.hop.value(time: max(0, elapsed - Double($0) * Self.stagger)) }
         return ZStack(alignment: .topLeading) {
             ForEach(Array(shown.enumerated()), id: \.element) { index, key in
                 let colors = ChatSubagentAvatarColors.pill(key, scheme: self.colorScheme)
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                // Round and proportioned like the Subagents sheet's avatar, so a child looks the same in both.
+                Circle()
                     .fill(colors.tile)
                     .overlay {
                         ChatSubagentBotGlyph()
                             .stroke(colors.ink, style: StrokeStyle(
-                                lineWidth: side * 16 / 19 * 1.55 / 24,
+                                lineWidth: side * 1.5 / 32,
                                 lineCap: .round,
                                 lineJoin: .round))
-                            .padding(side * 1.5 / 19)
+                            .padding(side * 3 / 16)
                     }
                     .frame(width: side, height: side)
                     // The tile in front keeps a ring of the pill around it, cut out of the one behind.
@@ -173,7 +174,7 @@ struct ChatSubagentAvatarStack: View {
                         ZStack(alignment: .topLeading) {
                             Rectangle()
                             if index > 0 {
-                                RoundedRectangle(cornerRadius: radius + Self.gap, style: .continuous)
+                                Circle()
                                     .frame(width: side + 2 * Self.gap, height: side + 2 * Self.gap)
                                     .offset(x: -pitch - Self.gap, y: lifts[index - 1] - lifts[index] - Self.gap)
                                     .blendMode(.destinationOut)

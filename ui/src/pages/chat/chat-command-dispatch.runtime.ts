@@ -1,13 +1,28 @@
+import type { ChatSubmissionOrder } from "../../app/chat-submissions.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
-import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
+import { registerChatCommandResultsEnglish } from "../../i18n/locales/en-chat-command-results.ts";
+import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
+import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
+import type { StoredChatOutbox } from "../../lib/chat/outbox-store-projection.ts";
+import { chatOutboxDeliveryKey } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
+  visibleDeliverySessionMatches,
+  visibleSessionMatches,
+} from "../../lib/sessions/navigation.ts";
+import {
   isUiSelectedGlobalSessionKey,
+  resolveStoredUiConversationIdentity,
   resolveUiSelectedGlobalAgentId,
   resolveUiDefaultAgentId,
 } from "../../lib/sessions/session-key.ts";
 import type { executeSlashCommand } from "./chat-command-executor.ts";
 import {
+  captureChatCommandTarget,
+  dispatchChatSlashCommand,
+  readChatResetTargetAccess,
   currentSessionAccessSnapshot,
   isChatCommandConnectionCurrent,
   isChatCommandTargetCurrent,
@@ -18,9 +33,30 @@ import {
   type ChatCommandHost,
   type ChatCommandTarget,
 } from "./chat-commands.ts";
+import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { setChatError } from "./chat-history-state.ts";
-import { publishChatSessionProjectionMessages } from "./history-merge.ts";
+import type {
+  ChatOutboxDrainDependencies,
+  QueuedChatSendOptions,
+  QueuedChatSendResult,
+  StoredChatOutboxReadiness,
+} from "./chat-outbox-drain.ts";
+import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { chatOutboxConversationKey, readChatOutboxLane } from "./chat-outbox-scopes.ts";
+import { getChatPendingInputs } from "./chat-pending-inputs.ts";
+import { updateQueuedMessage } from "./chat-queue.ts";
+import type { ChatHost } from "./chat-send-contract.ts";
+import {
+  chatSendHoldReason,
+  storedChatSendHoldReason,
+  chatOfflineQueueStorageError,
+  surfaceChatDeliveryFailure,
+} from "./chat-send-support.ts";
+import { admitChatSubmission, publishChatSessionProjectionMessages } from "./history-merge.ts";
 import { scheduleChatScroll } from "./scroll.ts";
+import { buildLocalUserMessage } from "./user-message-content.ts";
+
+registerChatCommandResultsEnglish();
 
 function isChatCommandModelCacheOwnerCurrent(
   host: ChatCommandHost,
@@ -29,8 +65,6 @@ function isChatCommandModelCacheOwnerCurrent(
   if (!isChatCommandConnectionCurrent(host, target)) {
     return false;
   }
-  // The selected-agent global session shares one UI cache key across agents.
-  // Keep delayed results out when that selection changes on the same Gateway.
   return (
     !isUiSelectedGlobalSessionKey(host, target.sessionKey) ||
     resolveUiSelectedGlobalAgentId(host) === target.agentId
@@ -46,6 +80,7 @@ export async function dispatchCapturedChatSlashCommand(
   isCurrent: () => boolean,
   runId: string | undefined,
   request: ChatCommandAdmission | undefined,
+  requestOrder: ChatSubmissionOrder | undefined,
 ): Promise<ChatCommandDispatchResult> {
   switch (name) {
     case "new":
@@ -71,7 +106,9 @@ export async function dispatchCapturedChatSlashCommand(
       if (confirmation !== "confirmed") {
         return confirmation;
       }
-      const { clearChatHistory } = await import("./chat-history-clear.runtime.ts");
+      const { clearChatHistory } = await retryControlUiImport(
+        () => import("./chat-history-clear.runtime.ts"),
+      );
       if (!isCurrent() || !isChatCommandTargetCurrent(host, target)) {
         setChatError(host, t("chat.commandResults.connectionChanged"));
         return "failed";
@@ -126,9 +163,12 @@ export async function dispatchCapturedChatSlashCommand(
   }
 
   const targetIsCurrent = () => !request?.signal.aborted && isCurrent();
+  const submittedAt = Date.now();
   let result: Awaited<ReturnType<typeof executeSlashCommand>>;
   try {
-    const { executeSlashCommand } = await import("./chat-command-executor.ts");
+    const { executeSlashCommand } = await retryControlUiImport(
+      () => import("./chat-command-executor.ts"),
+    );
     if (!targetIsCurrent()) {
       return "failed";
     }
@@ -170,10 +210,43 @@ export async function dispatchCapturedChatSlashCommand(
     return "failed";
   }
 
+  const pendingRunId = result.pendingInputRunId;
+  if (pendingRunId && targetIsCurrent()) {
+    const inputs = getChatPendingInputs(host)?.page.items;
+    const message = buildLocalUserMessage(
+      {
+        text: args,
+        sender:
+          resolveCurrentUserIdentity(host.hello, target.client.instanceId, host.selfUser) ??
+          undefined,
+        attachments,
+        runId: pendingRunId,
+        steerTargetRunId: requestOrder?.targetRunId,
+        queueMode: "steer",
+        createdAt: submittedAt,
+      },
+      "available",
+    );
+    if (message && host.chatSubmissions) {
+      const scope = resolveStoredUiConversationIdentity(host, target.sessionKey, target.agentId);
+      const submission = host.chatSubmissions.retain({
+        kind: "delivered",
+        deliveryKey: chatOutboxDeliveryKey(host, scope, pendingRunId),
+        requestOrder,
+        owner: target.client,
+        ...scope,
+        sessionKey: target.sessionKey,
+        sessionId: host.currentSessionId ?? undefined,
+        pendingRunId,
+        message,
+      });
+      admitChatSubmission(host, inputs, submission);
+    }
+  }
+
   if (result.trackRunId && targetIsCurrent()) {
     host.chatRunId = result.trackRunId;
     host.chatStream = "";
-    host.chatSending = false;
   }
 
   if (result.action === "refresh" && targetIsCurrent()) {
@@ -182,7 +255,7 @@ export async function dispatchCapturedChatSlashCommand(
 
   if (targetIsCurrent()) {
     scheduleChatScroll(host, false, false, {
-      contentChanged: Boolean(result.content),
+      contentChanged: Boolean(result.content || pendingRunId),
     });
   }
   return "completed";
@@ -197,4 +270,241 @@ function injectCommandResult(host: ChatCommandHost, content: string) {
       timestamp: Date.now(),
     },
   ]);
+}
+
+const UNCERTAIN_CLEAR_SUCCESSOR_ERROR =
+  "A preceding /clear may have completed. Review the current conversation before retrying.";
+
+export async function executeQueuedChatCommand(
+  host: ChatHost,
+  outbox: StoredChatOutbox,
+  item: ChatQueueItem,
+  state: {
+    freshAdmissions: Set<string>;
+    pendingOptions: Map<string, QueuedChatSendOptions>;
+    outcomes: Map<string, QueuedChatSendResult>;
+  },
+  sendQueuedChatMessage: ChatOutboxDrainDependencies["sendQueuedChatMessage"],
+  reconcileHead: () => Promise<StoredChatOutboxReadiness>,
+): Promise<"continue" | "stop" | "blocked"> {
+  const commandName = item.localCommandName!;
+  const routingSessionKey = item.routingSessionKey;
+  const route = routingSessionKey ?? outbox.sessionKey;
+  const commandKey = chatOutboxConversationKey(host, outbox, item);
+  const holdReason =
+    routingSessionKey === undefined ? storedChatSendHoldReason : chatSendHoldReason;
+  const ownerKey = outboxOwnerKey(host);
+  const connectionIsCurrent = captureChatConnectionOwner(host);
+  const ownerIsCurrent = () => connectionIsCurrent() && outboxOwnerKey(host) === ownerKey;
+  const setCommandState = (sendState: ChatQueueItem["sendState"], sendError?: string) => {
+    const updated = updateQueuedMessage(host, item.id, (entry) => ({
+      ...entry,
+      sendError,
+      sendState,
+    }));
+    if (!updated) {
+      surfaceChatDeliveryFailure(
+        host,
+        outbox.sessionKey,
+        outbox.agentId,
+        chatOfflineQueueStorageError(),
+        {
+          routingSessionKey,
+          presentationSessionKey: route,
+        },
+      );
+    }
+    return updated;
+  };
+  if (!visibleSessionMatches(host, route, outbox.agentId)) {
+    return "blocked";
+  }
+  chatOutboxOwner(host).syncHost(host);
+  if (commandName === "reset") {
+    const resetTarget = captureChatCommandTarget(host);
+    if (!resetTarget) {
+      setCommandState("failed", "The Gateway connection changed. Retry the command.");
+      return "stop";
+    }
+    const initialAccess = readChatResetTargetAccess(host, resetTarget);
+    if (!initialAccess.allowed) {
+      if (!setCommandState("failed", initialAccess.reason)) {
+        return "stop";
+      }
+      setChatError(host, initialAccess.reason);
+      return "blocked";
+    }
+    const confirmation = await confirmConversationResetForCurrentSession(host, {
+      sessionKey: route,
+      ...(outbox.agentId ? { agentId: outbox.agentId } : {}),
+    });
+    // Confirmation may outlive its connection or account; protect both cancellation and dispatch.
+    if (!ownerIsCurrent()) {
+      return "stop";
+    }
+    if (confirmation === "deferred") {
+      return setCommandState("waiting-idle") ? "blocked" : "stop";
+    }
+    if (confirmation === "cancelled") {
+      if (!chatOutboxOwner(host).remove(host, item.id)) {
+        return "stop";
+      }
+      return "continue";
+    }
+    const currentAccess = readChatResetTargetAccess(host, resetTarget);
+    if (!currentAccess.allowed) {
+      if (!setCommandState("failed", currentAccess.reason)) {
+        return "stop";
+      }
+      setChatError(host, currentAccess.reason);
+      return "blocked";
+    }
+    state.pendingOptions.set(item.id, {
+      ...state.pendingOptions.get(item.id),
+      target: resetTarget,
+    });
+    const result = await sendQueuedChatMessage(
+      host,
+      item.id,
+      state.pendingOptions.get(item.id),
+      outbox.sessionKey,
+    );
+    if (!ownerIsCurrent()) {
+      return "stop";
+    }
+    state.outcomes.set(item.id, result);
+    state.pendingOptions.delete(item.id);
+    if (result === "storage-failed") {
+      return "stop";
+    }
+    if (result !== "sent") {
+      return "blocked";
+    }
+    return "continue";
+  }
+  const target = captureChatCommandTarget(host);
+  if (!target) {
+    return "blocked";
+  }
+  const physicalSessionId = host.currentSessionId ?? null;
+  // History recovery can finish after navigation or reconnect; it cannot retarget a command.
+  const commandScopeIsCurrent = () =>
+    isChatCommandTargetCurrent(host, target) &&
+    outboxOwnerKey(host) === ownerKey &&
+    (host.currentSessionId ?? null) === physicalSessionId &&
+    visibleSessionMatches(host, route, outbox.agentId);
+  const freshAdmission = state.freshAdmissions.delete(item.id);
+  state.pendingOptions.delete(item.id);
+  if (!freshAdmission) {
+    const reconciled = await reconcileHead();
+    if (!ownerIsCurrent()) {
+      return "stop";
+    }
+    if (reconciled === "stop") {
+      return "stop";
+    }
+    if (reconciled === "blocked") {
+      return "blocked";
+    }
+    if (reconciled === "continue") {
+      return "continue";
+    }
+  }
+  if (!commandScopeIsCurrent()) {
+    return "blocked";
+  }
+  if (holdReason(host, route, false, outbox.agentId)) {
+    return "blocked";
+  }
+  const claimed = setCommandState("executing-command");
+  if (!claimed) {
+    return "stop";
+  }
+  const capturedCommandKey = target.sessionKey;
+  const failCommand = (error: string, expose = false): boolean => {
+    const updated = setCommandState("failed", error);
+    if (updated && expose) {
+      surfaceChatDeliveryFailure(host, outbox.sessionKey, outbox.agentId, error, {
+        routingSessionKey,
+        presentationSessionKey: capturedCommandKey,
+      });
+    }
+    return updated !== null;
+  };
+  try {
+    const dispatchResult = await dispatchChatSlashCommand(
+      host,
+      claimed.localCommandName ?? commandName,
+      claimed.localCommandArgs ?? "",
+    );
+    if (!ownerIsCurrent()) {
+      return "stop";
+    }
+    if (dispatchResult === "deferred") {
+      return setCommandState("waiting-idle") ? "blocked" : "stop";
+    }
+    if (dispatchResult === "failed") {
+      const commandStillCurrent = commandScopeIsCurrent();
+      const error =
+        (commandStillCurrent ? host.lastError : null) ?? `Command /${commandName} failed.`;
+      const paneHidden = !visibleDeliverySessionMatches(
+        host,
+        outbox,
+        routingSessionKey,
+        capturedCommandKey,
+      );
+      return failCommand(error, !commandStillCurrent && paneHidden) ? "blocked" : "stop";
+    }
+    if (dispatchResult === "uncertain") {
+      const currentOutbox = readChatOutboxLane(host, outbox);
+      const currentIndex = currentOutbox?.queue.findIndex((entry) => entry.id === item.id) ?? -1;
+      // Legacy rows name the stored destination, not every sibling in its shared bucket.
+      const successor =
+        currentIndex >= 0 && commandKey !== undefined
+          ? currentOutbox?.queue
+              .slice(currentIndex + 1)
+              .find((entry) => chatOutboxConversationKey(host, outbox, entry) === commandKey)
+          : undefined;
+      if (
+        successor &&
+        !updateQueuedMessage(host, successor.id, (entry) => ({
+          ...entry,
+          sendError: UNCERTAIN_CLEAR_SUCCESSOR_ERROR,
+          sendState: "held",
+        }))
+      ) {
+        surfaceChatDeliveryFailure(
+          host,
+          outbox.sessionKey,
+          outbox.agentId,
+          chatOfflineQueueStorageError(),
+          { routingSessionKey, presentationSessionKey: capturedCommandKey },
+        );
+        return "stop";
+      }
+    }
+    if (!chatOutboxOwner(host).remove(host, item.id)) {
+      surfaceChatDeliveryFailure(
+        host,
+        outbox.sessionKey,
+        outbox.agentId,
+        chatOfflineQueueStorageError(),
+        { routingSessionKey, presentationSessionKey: capturedCommandKey },
+      );
+      return "stop";
+    }
+    if (dispatchResult === "uncertain") {
+      return "blocked";
+    }
+    if (commandScopeIsCurrent()) {
+      setChatError(host, null);
+    }
+  } catch (err) {
+    if (!ownerIsCurrent()) {
+      return "stop";
+    }
+    failCommand(formatUiError(err), true);
+    return "stop";
+  }
+  return "continue";
 }

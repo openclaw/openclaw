@@ -25,7 +25,6 @@ export async function readPersonalTemplateClawHubToken({
   return reply?.value;
 }
 
-/** Private sign-in does not change team aliases or publish a generic secrets event. */
 export async function savePersonalTemplateClawHubToken(
   {
     profileId,

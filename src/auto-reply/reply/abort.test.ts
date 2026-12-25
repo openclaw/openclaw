@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "../../gateway/server-methods/chat.abort-registry.test-support.js";
 import path from "node:path";
@@ -6,6 +5,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { isSubagentRegistryWriteCommand } from "../../agents/subagent-test-fixtures.test-helpers.js";
+import { loadSubagentRegistryFromSqlite } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { rowToSubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.store.codec.js";
 import { getSubagentRunByChildSessionKey } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -17,9 +17,19 @@ import {
   resolveSessionAbortTarget,
   type SessionAbortTargetResult,
 } from "../../config/sessions/session-accessor.js";
+import {
+  registerYieldedChild,
+  seedYieldedSession,
+} from "../../gateway/server-methods/sessions.abort-lifecycle.test-support.js";
 import { registerInternalHook, unregisterInternalHook } from "../../hooks/internal-hooks.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
+import {
+  consumeSelectedSystemEventEntries,
+  peekSystemEventEntries,
+  peekSystemEvents,
+} from "../../infra/system-events.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -245,7 +255,7 @@ describe("abort handling", () => {
     operations.clear();
     for (const key of trackedAbortMemoryKeys) {
       setAbortMemory(key, false);
-      clearSessionQueues([key]);
+      clearSessionQueues([key], "reset");
     }
     trackedAbortMemoryKeys.clear();
     vi.restoreAllMocks();
@@ -273,12 +283,54 @@ describe("abort handling", () => {
     const active = start("session-active");
     queue();
     expect(getFollowupQueueDepth(sessionKey)).toBe(1);
+    expect((await stop({ senderId: "123", commandSource: "text", body: "stop" })).handled).toBe(
+      false,
+    );
+    expect(active.cancel).not.toHaveBeenCalled();
+    expect(getFollowupQueueDepth(sessionKey)).toBe(1);
     expect((await stop({ senderId: "123", commandSource: "text" })).handled).toBe(true);
     expect(active.cancel).toHaveBeenCalledOnce();
     expect(getFollowupQueueDepth(sessionKey)).toBe(0);
   });
 
-  it("gives a bare stop word the channel-user queue, child, and hook policy", async () => {
+  it("acknowledges /stop once when only a saved interactive child wait remains", async () => {
+    const parentKey = "agent:main:telegram:direct:123";
+    const childKey = "agent:main:dashboard:interactive";
+    const childRunId = "interactive-run";
+    const startedAt = await seedYieldedSession(
+      abortFixture.stateDir,
+      parentKey,
+      "waiting",
+      "waiting-turn",
+    );
+    const stop = () => runStopCommand({ cfg: {}, sessionKey: parentKey, senderId: "123" });
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey: childKey },
+      {
+        sessionId: "interactive",
+        lifecycleRevision: "interactive-revision",
+        updatedAt: Date.now(),
+      },
+    );
+    await registerYieldedChild({
+      parentKey,
+      parentRunId: "waiting-turn",
+      childKey,
+      childRunId,
+      startedAt,
+      sessionEntry: loadSessionEntry({ agentId: "main", sessionKey: childKey }),
+    });
+    const readChild = () => loadSubagentRegistryFromSqlite().get(childRunId);
+    expect(readChild()?.requesterSettleWake?.requesterYieldBatch).toBe(true);
+    const result = await stop();
+    expect(readChild()?.execution.status).toBe("running");
+    expect(readChild()?.requesterSettleWake).toBeUndefined();
+    expect(result.stoppedSubagents).toBe(0);
+    expect(formatAbortReplyText(result)).toBe("⚙️ Agent was aborted.");
+    expect(formatAbortReplyText(await stop())).toBe("⚙️ Nothing was running.");
+  });
+
+  it("gives /stop the channel-user queue, child, and hook policy", async () => {
     const sessionKey = "telegram:bare-stop";
     const childKey = "agent:main:subagent:bare-stop-child";
     const { storePath, cfg, queue, stop } = await storedSession(sessionKey, {
@@ -295,7 +347,7 @@ describe("abort handling", () => {
       createMockPluginRegistry([{ hookName: "run_stopped", handler: runStopped }]),
     );
     onTestFinished(resetGlobalHookRunner);
-    expect(await stop({ senderId: "123", commandSource: "text", body: "stop" })).toMatchObject({
+    expect(await stop({ senderId: "123", commandSource: "text" })).toMatchObject({
       handled: true,
       stoppedSubagents: 1,
     });
@@ -304,6 +356,14 @@ describe("abort handling", () => {
       endedReason: "subagent-killed",
       killReconciliation: { suppressTaskDelivery: true },
     });
+    const queueKey = withSystemEventOwner({ sessionKey }, "main").sessionKey;
+    onTestFinished(() => {
+      consumeSelectedSystemEventEntries(queueKey, peekSystemEventEntries(queueKey));
+    });
+    expect(peekSystemEvents(queueKey)).toEqual([
+      "A user /stop command canceled 1 running sub-agent: stop child. It won't report back. " +
+        "Check its session before relying on any partial work, and don't restart it unless the user asks.",
+    ]);
     expect(hook).toHaveBeenCalledOnce();
     expect(runStopped.mock.calls).toEqual([
       [
@@ -470,10 +530,10 @@ describe("abort handling", () => {
     expect(hook).toHaveBeenCalledOnce();
     expect(markSessionAbortTarget).not.toHaveBeenCalled();
     expect(getAbortMemory(sessionKey)).toBeUndefined();
-    expect(formatAbortReplyText(undefined, result.rejectionReason)).toBe(
-      "Agent reply is already finalizing and can no longer be aborted.",
+    expect(formatAbortReplyText(result)).toBe(
+      "Agent reply is already finalizing and can no longer be aborted. Cancelled 1 queued message.",
     );
-    expect(formatAbortReplyText(0, undefined, 1)).toBe(
+    expect(formatAbortReplyText({ aborted: true, stoppedSubagents: 0, failedSubagents: 1 })).toBe(
       "⚙️ Agent was aborted. Cancellation was incomplete for 1 sub-agent. Retry /stop.",
     );
   });
@@ -546,6 +606,7 @@ describe("abort handling", () => {
       stopped: 1,
       failed: 1,
     });
+    expect(peekSystemEvents(withSystemEventOwner({ sessionKey }, "main").sessionKey)).toEqual([]);
     expect(failedTombstone).toBe(true);
     for (const child of children) {
       expect(child.cancel).toHaveBeenCalledOnce();

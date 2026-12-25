@@ -1,6 +1,7 @@
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { t } from "../../i18n/index.ts";
 import {
+  type PendingInputDisplayOptions,
   preparePendingInputItems,
   preparePendingInputQueueItems,
 } from "./chat-pending-input-display.ts";
@@ -18,13 +19,7 @@ export function buildPendingInputQueueItems(
 
 export function buildPendingInputItems(
   inputs: ChatPendingInputsPage["items"],
-  workspaceSyncPendingRunIds: readonly string[] = [],
-  workerSetupPending = false,
+  options: PendingInputDisplayOptions = {},
 ) {
-  return preparePendingInputItems(
-    inputs,
-    preparation,
-    workspaceSyncPendingRunIds,
-    workerSetupPending,
-  );
+  return preparePendingInputItems(inputs, preparation, options);
 }

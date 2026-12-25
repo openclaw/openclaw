@@ -121,7 +121,7 @@ it.each(["rotated", "deleted", "archived"] as const)("rejects %s sessions", asyn
     { touchedFields: ["modelOverride"] },
   );
   const errors = {
-    rotated: "changed while starting work. Retry.",
+    rotated: "changed while starting work (session replaced). Retry.",
     deleted: "was deleted while starting work. Retry.",
     archived: "is archived. Restore it before starting new work.",
   };

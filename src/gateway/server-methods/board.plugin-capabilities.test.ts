@@ -5,6 +5,7 @@ import {
   type BoardSnapshot,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { registerPluginDashboardCapabilities } from "../../plugins/dashboard-capabilities.js";
 import { createPluginRecord } from "../../plugins/loader-records.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
@@ -173,11 +174,9 @@ it.each([
   "publishes plugin $operation errors only with current authority (retired=$retired)",
   async ({ operation, retired }) => {
     const detail = "private plugin result detail";
-    const started = createDeferred();
-    const release = createDeferred();
+    const gate = createEnteredGate();
     const handler: GatewayRequestHandlers[string] = async ({ respond }) => {
-      started.resolve();
-      await release.promise;
+      await gate.hold();
       if (operation === "action") {
         throw new Error(detail);
       }
@@ -190,14 +189,14 @@ it.each([
     const viewTicket = await ticket();
     const pending = call(operation, viewTicket);
     try {
-      await started.promise;
+      await gate.entered;
       if (retired) {
         await invoke("board.update", {
           sessionKey: target.sessionKey,
           ops: [{ kind: "widget_remove", name: target.name }],
         });
       }
-      release.resolve();
+      gate.release();
       const response = await pending;
       expect(response.mock.calls[0]?.[0]).toBe(false);
       if (retired) {
@@ -213,7 +212,7 @@ it.each([
         ]);
       }
     } finally {
-      release.resolve();
+      gate.release();
       await pending;
     }
   },

@@ -1,11 +1,22 @@
 import type { ControlUiHost } from "../../../src/plugin-sdk/control-ui.js";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
+import type { GatewaySessionRow } from "../api/types.ts";
+import type { ChatSelectionAnnotation } from "../lib/chat/chat-types.ts";
+import type { ChatPaneElement } from "../pages/chat/chat-pane-elements.ts";
 
 type SessionParams = Parameters<NonNullable<ControlUiHost["dock"]>["openSession"]>[0];
 
-export type HomeSelectionTarget = {
-  attachSelection: (text: string) => boolean;
-  canAttachSelection?: (sourceNode?: Node | null) => boolean;
+export type HomeSelectionTarget = (
+  sourceNode?: Node | null,
+) => ((annotation: ChatSelectionAnnotation) => boolean) | undefined;
+
+type HomePageSelection = {
+  sourceKey: string;
+  sessionKey: string;
+  agentId: string;
+  session?: GatewaySessionRow;
+  pane: (key: string) => ChatPaneElement | undefined;
+  open: (onNavigate: (ready: Promise<void>) => void) => void;
 };
 
 export type AssistantDockOwner = {
@@ -13,9 +24,10 @@ export type AssistantDockOwner = {
   closeSession: (activation?: object) => void;
   readonly openSessionKey: string | null;
   readonly homeOpen?: boolean;
+  resolveHomePageSelection?: (source: Node) => HomePageSelection | undefined;
+  openHomePage: () => void;
 };
 
-/** Application-local adapter. The mounted assistant panel owns all dock state. */
 export class AssistantDock {
   private owner: AssistantDockOwner | undefined;
   private homeSelectionTarget: HomeSelectionTarget | undefined;
@@ -50,6 +62,10 @@ export class AssistantDock {
     this.owner.openSession(params, activation);
   }
 
+  openHomePage(): void {
+    this.owner?.openHomePage();
+  }
+
   close(activation?: object): void {
     this.owner?.closeSession(activation);
   }
@@ -62,19 +78,12 @@ export class AssistantDock {
     return this.owner?.homeOpen === true;
   }
 
-  canAttachHomeSelection(sourceNode?: Node | null): boolean {
-    return (
-      this.homeOpen &&
-      this.homeSelectionTarget !== undefined &&
-      this.homeSelectionTarget.canAttachSelection?.(sourceNode) !== false
-    );
+  resolveHomeSelection(sourceNode?: Node | null) {
+    return this.homeOpen ? this.homeSelectionTarget?.(sourceNode) : undefined;
   }
 
-  attachHomeSelection(text: string): boolean {
-    if (!this.canAttachHomeSelection()) {
-      return false;
-    }
-    return this.homeSelectionTarget?.attachSelection(text) ?? false;
+  get resolveHomePageSelection() {
+    return this.owner?.resolveHomePageSelection;
   }
 
   readonly subscribe = this.listeners.subscribe;

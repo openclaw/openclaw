@@ -74,6 +74,11 @@
       "import": "./dist/json-schema-validator.mjs",
       "default": "./dist/json-schema-validator.mjs"
     },
+    "./markdown-escape": {
+      "types": "./dist/markdown-escape.d.mts",
+      "import": "./dist/markdown-escape.mjs",
+      "default": "./dist/markdown-escape.mjs"
+    },
     "./markdown-plain-text": {
       "types": "./dist/markdown-plain-text.d.mts",
       "import": "./dist/markdown-plain-text.mjs",
@@ -159,7 +164,7 @@
     "build": "node --import ../../scripts/tsx.mjs ../../scripts/build-workspace-package.mts normalization-core"
   },
   "dependencies": {
-    "libphonenumber-js": "1.13.15",
-    "typebox": "1.4.3"
+    "libphonenumber-js": "1.13.17",
+    "typebox": "1.4.5"
   }
 }

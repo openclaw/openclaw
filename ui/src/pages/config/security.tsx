@@ -1,4 +1,3 @@
-// Curated answers above the schema-backed approval forwarding and policy editors.
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal } from "solid-js";
@@ -35,21 +34,17 @@ export type SecurityViewProps = {
   onOpenGatewaySettings?: () => void;
   onOpenDevices?: () => void;
   onBrowserEnabledToggle?: (enabled: boolean) => void;
-  /** An empty profile clears the setting, returning to the Gateway default. */
   onToolProfileChange?: (profile: string) => void;
   onOpenApprovals?: () => void;
-  /** Embedded schema editor; it owns autosave status and the restart banner. */
   buildEditor: (curatedSections: ConfigFormProps["curatedSections"]) => JSX.Element;
 };
 
 const GATEWAY_AUTH_VALUES = ["none", "token", "password", "trusted-proxy", "unknown"];
 
-/** A hand-edited config can hold any string, so an unrecognized value shows as written. */
 function knownValueLabel(values: readonly string[], group: string, value: string) {
   return values.includes(value) ? t(`quickSettings.security.${group}.${value}`) : value;
 }
 
-/** Hosts can be any length, so they read under the title and the value stays one short word. */
 function networkAccessDetail(access: GatewayNetworkAccess) {
   switch (access.kind) {
     case "unknown":
@@ -72,7 +67,6 @@ function networkAccessDetail(access: GatewayNetworkAccess) {
   }
 }
 
-/** Config can raise a concern but can't vouch for the running Gateway; only a report reassures. */
 function networkAccessStatus(access: GatewayNetworkAccess, gatewayAuth: string) {
   if (access.kind === "funnel" || access.kind === "reportedFunnel") {
     return "warn";
@@ -99,9 +93,9 @@ function GatewayAccessSection(props: SecurityViewProps) {
   return (
     <SettingsSection title={t("quickSettings.security.accessTitle")}>
       <SettingsNavRow
+        setting="securityPage.gatewayAuth"
         title={t("quickSettings.security.gatewayAuth")}
         control={
-          // Older Gateways' reported mode can miss a startup --auth, so only a real report reassures.
           props.security.gatewayAuth === "none" ? (
             <SettingsStatus kind="warn" label={gatewayAuthLabel()} />
           ) : props.security.gatewayAuthReported ? (
@@ -113,6 +107,7 @@ function GatewayAccessSection(props: SecurityViewProps) {
         onClick={() => props.onOpenGatewaySettings?.()}
       />
       <SettingsNavRow
+        setting="securityPage.networkAccess"
         title={t("quickSettings.security.networkAccess")}
         description={networkAccessDetail(props.security.networkAccess)}
         control={
@@ -125,8 +120,8 @@ function GatewayAccessSection(props: SecurityViewProps) {
         onClick={() => props.onOpenGatewaySettings?.()}
       />
       <SettingsNavRow
+        setting="securityPage.devices"
         title={t("tabs.devices")}
-        description={t("quickSettings.security.devicesDescription")}
         onClick={() => props.onOpenDevices?.()}
       />
     </SettingsSection>
@@ -151,12 +146,14 @@ function AgentCapabilitiesSection(props: SecurityViewProps) {
   return (
     <SettingsSection title={t("quickSettings.security.agentsTitle")}>
       <SettingsNavRow
+        setting="securityPage.execPolicy"
         title={defaults().title}
         description={defaults().description}
         control={<SettingsValue value={defaults().value} />}
         onClick={() => props.onOpenDevices?.()}
       />
       <SettingsRow
+        setting="tools.profile"
         title={t("quickSettings.security.toolProfile")}
         description={profileDescription()}
         stackedOnNarrow
@@ -171,14 +168,15 @@ function AgentCapabilitiesSection(props: SecurityViewProps) {
         }
       />
       <SettingsToggleRow
+        setting="browser.enabled"
         title={t("quickSettings.security.browserEnabled")}
         checked={props.security.browserEnabled}
         disabled={props.configBusy}
         onChange={(enabled) => props.onBrowserEnabledToggle?.(enabled)}
       />
       <SettingsNavRow
+        setting="securityPage.approvals"
         title={t("tabs.approvals")}
-        description={t("quickSettings.security.approvalsDescription")}
         onClick={() => props.onOpenApprovals?.()}
       />
     </SettingsSection>
@@ -187,7 +185,6 @@ function AgentCapabilitiesSection(props: SecurityViewProps) {
 
 const SWITCHED_GROUPS = new Set(["approvals.exec", "approvals.plugin", "security.installPolicy"]);
 
-/** Whether a group is in force is what someone checks here; the rest waits until it is opened. */
 function summarizeSwitchedGroup(path: Array<string | number>, value: unknown) {
   if (!SWITCHED_GROUPS.has(path.join("."))) {
     return null;

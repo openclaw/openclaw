@@ -105,7 +105,7 @@ struct ChatSessionSidebarMenuTests {
     }
 
     @Test(arguments: ["root", "child", "spawned", "archived", "main", "unknown", "read-only"])
-    func `rendered snooze menu follows root lifecycle eligibility and write authority`(kind: String) throws {
+    func `rendered snooze menu follows lifecycle eligibility and write authority`(kind: String) throws {
         let fixture = try SidebarSnoozeMenuFixture(scopes: kind == "read-only" ? ["operator.read"] : ["operator.admin"])
         defer { fixture.close() }
         var row = fixture.row
@@ -115,12 +115,12 @@ struct ChatSessionSidebarMenuTests {
         if kind == "unknown" { row.kind = "unknown" }
         let menu = fixture.menu(row, isChild: kind == "child")
         let snooze = menu.items.first { $0.title == "Snooze" }
-        #expect((snooze != nil) == ["root", "read-only"].contains(kind))
+        #expect((snooze != nil) == ["root", "child", "spawned", "read-only"].contains(kind))
         if let snooze {
             let submenu = try #require(snooze.submenu)
             submenu.update()
             #expect(!submenu.items.isEmpty)
-            #expect(submenu.items.allSatisfy { $0.isEnabled == (kind == "root") })
+            #expect(submenu.items.allSatisfy { $0.isEnabled == (kind != "read-only") })
         }
     }
 
@@ -543,7 +543,7 @@ private final class SidebarSnoozeMenuFixture {
                 .utf8))
         self.model = OpenClawChatViewModel(
             sessionKey: "agent:research:work",
-            transport: SidebarSnoozeMenuTransport(),
+            transport: ContextUsageTestTransport(),
             activeAgentId: "research",
             modelPickerStore: ChatModelPickerStore(defaults: self.defaults))
         let requests = self.requests
@@ -579,30 +579,6 @@ private final class SidebarSnoozeMenuFixture {
     func select(_ item: NSMenuItem) throws {
         let action = try #require(item.action)
         try #require(NSApplication.shared.sendAction(action, to: item.target, from: item))
-    }
-}
-
-private struct SidebarSnoozeMenuTransport: OpenClawChatTransport {
-    func requestHistory(sessionKey _: String) async throws -> OpenClawChatHistoryPayload {
-        throw CancellationError()
-    }
-
-    func requestHealth(timeoutMs _: Int) async throws -> Bool {
-        false
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
-    }
-
-    func sendMessage(
-        sessionKey _: String,
-        message _: String,
-        thinking _: String,
-        idempotencyKey _: String,
-        attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    {
-        throw CancellationError()
     }
 }
 

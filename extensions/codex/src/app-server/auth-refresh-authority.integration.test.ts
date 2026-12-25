@@ -29,11 +29,12 @@ import { expect, it, vi, type Mock } from "vitest";
 import { fingerprintTokenAuthProfileCacheKey } from "./auth-cache-key.js";
 import {
   ensureCodexAppServerClientRuntime,
+  readCodexAppServerAuthHandoff,
   recordCodexAppServerAuthHandoff,
 } from "./client-runtime.js";
 import { CodexAppServerClient } from "./client.js";
 import type { RpcRequest, RpcResponse } from "./protocol.js";
-import { createClientHarness } from "./test-support.js";
+import { createClientHarness, createCodexTestOAuthProfile } from "./test-support.js";
 import { closeCodexAppServerTransportAndWait } from "./transport.js";
 
 const PROFILE_ID = "openai:work";
@@ -91,7 +92,6 @@ function expectStoredRotation(store: AuthProfileStore, prefix: string) {
 }
 
 function createStdioAuthRefreshHarness() {
-  // Retained pipe handles carry the first turn's async context, not their listeners'.
   const child = spawn(
     process.execPath,
     [fileURLToPath(new URL("./test-support/auth-refresh-child.test-support.mjs", import.meta.url))],
@@ -284,7 +284,6 @@ it("keeps a retained client fenced after a rejected account rotation", () =>
     const rejected = await refreshResponse(harness, "refresh-rejected");
     expectRefreshError(rejected, /different OAuth account/i);
 
-    // The rejected rotation consumed the refresh token: the terminal fence needs a fresh sign-in.
     const afterFence = await refreshResponse(harness, "refresh-after-fence");
     expectRefreshError(
       afterFence,
@@ -297,6 +296,34 @@ it("keeps a retained client fenced after a rejected account rotation", () =>
       /initial-access|other-account-access/,
     );
   }, createStdioAuthRefreshHarness));
+
+it.each(["original", "other"])(
+  "keeps the recording user bound through a %s user refresh",
+  async (user) => {
+    await withAuthRefreshHarness(async ({ harness, refreshOAuth }) => {
+      const prior = {
+        accessFingerprint: fingerprintTokenAuthProfileCacheKey(INITIAL_ACCESS),
+        chatgptAccountId: ACCOUNT_ID,
+        chatgptUserId: "original",
+      };
+      recordCodexAppServerAuthHandoff(harness.client, prior);
+      const next = createCodexTestOAuthProfile(ACCOUNT_ID, user);
+      refreshOAuth.mockResolvedValueOnce(next);
+      const response = await refreshResponse(harness, "refresh-recording");
+      expect(refreshOAuth).toHaveBeenCalledTimes(1);
+      if (user === "original") {
+        expect(response.error).toBeUndefined();
+        expect(readCodexAppServerAuthHandoff(harness.client)).toEqual({
+          ...prior,
+          accessFingerprint: fingerprintTokenAuthProfileCacheKey(next.access),
+        });
+      } else {
+        expect(response.error).toBeDefined();
+        expect(readCodexAppServerAuthHandoff(harness.client)).toEqual(prior);
+      }
+    });
+  },
+);
 
 it("returns and persists a retained stdio refresh after its first-turn scope closes", async () => {
   const firstTurn = new AsyncWorkScope();
@@ -344,7 +371,6 @@ it("joins an admitted rotation through persistence without replying or admitting
         sendRefresh(harness, "refresh-after-close");
         transport.emitExit();
         await closeCodexAppServerTransportAndWait(transport.process);
-        // Physical-exit barrier exposes early close without waiting for the provider.
         await setImmediate();
         expect(closed).toBe(false);
 
@@ -356,7 +382,6 @@ it("joins an admitted rotation through persistence without replying or admitting
         expect(harness.writes).toEqual([]);
       } finally {
         releaseProvider.resolve();
-        // Settle persistence before private DB cleanup even on assertion failure.
         await authRefreshFailed;
         await closing;
       }

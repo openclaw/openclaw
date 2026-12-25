@@ -11,8 +11,6 @@
   margin: 0;
   padding: 0;
   list-style: none;
-  border-radius: var(--radius-lg);
-  background: var(--mobile-list-surface, color-mix(in srgb, var(--popover) 95%, var(--text) 5%));
 }
 
 .chat-mobile-people__row {
@@ -22,16 +20,16 @@
   gap: 12px;
   min-height: 48px;
   padding: 8px 12px;
-}
 
-.chat-mobile-people__row + .chat-mobile-people__row::before {
-  position: absolute;
-  top: 0;
-  right: 12px;
-  left: 52px;
-  height: 1px;
-  background: var(--mobile-list-separator, var(--border-strong));
-  content: "";
+  & + .chat-mobile-people__row::before {
+    position: absolute;
+    top: 0;
+    right: 12px;
+    left: 52px;
+    height: 1px;
+    background: var(--mobile-list-separator, var(--border-strong));
+    content: "";
+  }
 }
 
 .chat-mobile-people .chat-author-avatar {
@@ -72,18 +70,18 @@
   color: var(--accent);
   font: 400 13px/20px var(--font-body);
   cursor: default;
-}
 
-.chat-mobile-people__mention svg {
-  width: 13px;
-  height: 13px;
-  margin-left: 8px;
-  color: inherit;
-}
+  & svg {
+    width: 13px;
+    height: 13px;
+    margin-left: 8px;
+    color: inherit;
+  }
 
-.chat-mobile-people__mention:hover {
-  color: var(--accent-hover);
-  background: transparent;
+  &:hover {
+    color: var(--accent-hover);
+    background: transparent;
+  }
 }
 
 .chat-mobile-people__role {

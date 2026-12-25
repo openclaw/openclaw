@@ -5,7 +5,7 @@ Use for failures anywhere a reader sees them, including a tool result an agent r
 ## Start with the cause
 
 1. Read what the producer knows and how the message reaches the reader. Give each detectable cause its own short plain sentence. Use the generic sentence only when the cause is unknown: “OpenClaw couldn’t finish this reply.”
-2. For run failures, select the cause in `src/shared/failure-causes.ts` and use its typed facts and recovery choices. Keep the sentence at that owner. If the checkout predates the shared cause list, reconcile the owning errors change before implementation rather than creating a competing list in a caller.
+2. For assistant request failures, use the classified facts in `src/agents/failover/assistant-request-failure-copy.ts`. Keep cause-specific copy with its owner rather than rebuilding a cause list in the caller.
 3. Resolve provider and model display names through their owners. The templates are “{provider} is rate limiting {model} until {time}.” and “{provider} reported a billing problem with the account OpenClaw uses.” Include a time only when it is known.
 4. Tell the reader what happened to their work when the code knows: saved, unchanged, not sent, or still running. An uncertain result stays uncertain. Distinguish uncertainty about completion from a known cause. Neither proves that nothing happened.
 
@@ -22,6 +22,10 @@ Recovery belongs to the surface. A supported slash command such as /model or /ne
 
 ## Link to the fix
 
+When the cause is unknown, offer **View logs** after the generic sentence if the reader can reach and read the logs. Link to the relevant failure when the destination supports filtering. Otherwise, link to Logs. If access or a reachable address is missing, omit the action. Leave warning emoji, terminal commands, and raw errors out of the notice.
+
+When the cause is known, prefer the fix:
+
 | Where the fix is                                                            | What to add                                           |
 | --------------------------------------------------------------------------- | ----------------------------------------------------- |
 | In an OpenClaw setting                                                      | Link the action phrase to the exact setting.          |
@@ -34,13 +38,15 @@ Render settings destinations using the three forms in [product text](product-tex
 
 ## Two tiers of detail
 
-The page or message shows the plain sentence. Put diagnostic evidence in nested **Show details** content only when there is more useful information to show. A technical code belongs there only when it changes what the reader does. Keep raw provider bodies, exceptions, tool names, and exit codes out of the headline sentence.
+The page or message shows the plain sentence. For [ordinary chat notices](product-text.md#system-messages-and-notifications), keep diagnostics out of the row. On surfaces that support disclosure, put diagnostic evidence in nested **Show details** content only when there is more useful information to show. A technical code belongs there only when it changes what the reader does. Keep raw provider bodies, exceptions, tool names, and exit codes out of the headline sentence.
 
-A plain-text channel gets the useful sentence and available action. It need not reproduce an expandable UI. Do not send people to logs as the default next step. Diagnostic details must follow the repository's redaction and disclosure rules.
+A plain-text channel gets the useful sentence and available action. It need not reproduce an expandable UI. Diagnostic details must follow the repository's redaction and disclosure rules.
 
 ## Calm, direct words
 
-Make the failed thing or OpenClaw the subject. State known facts directly. Keep apologies, “oops”, jokes, blame, alarm words, and hedging out of the sentence. Replace labels such as “invalid”, “illegal”, “forbidden”, “fatal”, “aborted”, and “you forgot” with the concrete problem or required access. Keep punctuation level and follow [sentence rules](sentences.md).
+Name what failed or say what OpenClaw couldn’t do. Never use “I” or its contractions in errors OpenClaw writes. Write “This chat changed before your request could start.” instead of “I couldn’t start your request because the conversation changed.” Keep quoted text intact.
+
+State known facts directly. Keep apologies, “oops”, jokes, blame, alarm words, and hedging out of the sentence. Replace labels such as “invalid”, “illegal”, “forbidden”, “fatal”, “aborted”, and “you forgot” with the concrete problem or required access. Keep punctuation level and follow [sentence rules](sentences.md).
 
 ## Verify
 

@@ -55,12 +55,7 @@ type SubscriptionDeps = {
 
 export { parseControlUiSessionPullRequestsSubscribeParams } from "./control-ui-session-pr-subscription-params.js";
 
-/**
- * Owns the union of connection replace-sets. Only this union drives GitHub
- * refreshes, so hidden/disconnected clients cannot leave orphan polling work.
- */
 export function createControlUiSessionPullRequestSubscriptions(deps: SubscriptionDeps) {
-  // A retained key keeps its work and delivery lifetime; removing it retires that cell.
   type Watched = {
     readCurrent: ControlUiSessionPrRead;
     target: ControlUiSessionPrTarget;
@@ -82,13 +77,14 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
   >();
   const scheduler = deps.scheduler.scope();
   const limit = pLimit(CONTROL_UI_SESSION_PR_LOAD_CONCURRENCY);
-  // Loads revalidate watchers while holding a slot, so reads use their own bounded queue.
   const limitReads = pLimit(CONTROL_UI_SESSION_PR_LOAD_CONCURRENCY);
   const withSource = <T>(
     target: ControlUiSessionPrTarget,
     operation: (assertCurrent: () => void, sourceIdentity: string) => Promise<T>,
   ) => withControlUiSessionPrSource(target.readSource, operation);
   let pollJob: GatewayScheduledJob | undefined;
+  const pendingLineageKeys = new Set<string>();
+  let lineageDrain: Promise<void> | undefined;
   const scope = new AsyncWorkScope();
   let stopPromise: Promise<void> | undefined;
 
@@ -115,7 +111,6 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
     sourceIdentity?: string,
     retained?: WatchedKeyState,
   ) => {
-    // Shared snapshots outlive individual viewers; authority stays only in each watched reader.
     const { assertCurrent: _assertCurrent, ...preparedTarget } = target;
     const previous = keyStates.get(target.identity);
     if (
@@ -175,7 +170,6 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
       subscription?.delete(sessionKey);
       removeMembership(watched && keyStates.get(watched.target.identity), connId, sessionKey);
       if (subscription?.size === 0) {
-        // Pruning an old watch does not retire a newer replacement still preparing its keys.
         subscriptions.delete(connId);
         if (subscriptions.size === 0) {
           pollJob?.cancel();
@@ -213,9 +207,7 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
       try {
         watched.target.assertCurrent?.();
         target = watched.target.assertCurrent ? watched.target : undefined;
-      } catch {
-        // Only changed grants need queued preparation; current grants stay synchronous.
-      }
+      } catch {}
       if (!target) {
         return limitReads(watched.readCurrent).then((current) =>
           reconcileWatcher(connId, sessionKey, watched, current),
@@ -227,7 +219,6 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
 
   const currentKeyState = async (cacheKey: string) => {
     const state = keyStates.get(cacheKey);
-    // Revalidate only this audience's requested spellings, not every key on each connection.
     for (const [connId, keys] of state?.sessionKeysByConnId ?? []) {
       for (const key of keys) {
         const current = currentWatcher(connId, key);
@@ -254,8 +245,6 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
         if (pending.state === state && (!refresh || pending.refresh)) {
           return pending.promise;
         }
-        // Serialize a forced refresh behind an older normal load so that older
-        // poll results can never land after the refresh and revert its snapshot.
         await pending.promise;
         assertSourceCurrent();
         return loadSnapshot(cacheKey, refresh);
@@ -268,7 +257,6 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
               scheduler.now()
             : 0;
           if (delay > 0) {
-            // Retain the source before this wait, without occupying a loader slot.
             await new Promise<void>((resolve) => {
               const refreshJob = scheduler.schedule({
                 id: `control-ui-session-pr-refresh:${cacheKey}`,
@@ -294,8 +282,6 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
               if (scope.isClosing || keyStates.get(state.target.identity) !== state) {
                 throw new Error("Session pull-request watchers changed");
               }
-              // Shared work survives a departing viewer while another prepared reader
-              // still authorizes this exact source. Delivery keeps its per-viewer guard.
               for (const [connId, keys] of state.sessionKeysByConnId) {
                 if (deps.isConnectionActive?.(connId) === false) {
                   continue;
@@ -308,9 +294,7 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
                   try {
                     watched.target.assertCurrent?.();
                     return;
-                  } catch {
-                    // A different watcher may still own a current grant.
-                  }
+                  } catch {}
                 }
               }
               throw new Error("Session pull-request watchers changed");
@@ -338,7 +322,6 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
             if (keyStates.get(cacheKey) === state) {
               assertSourceCurrent();
               prepared.publishSnapshot(state, snapshot, assertReadAuthority);
-              // Shared equality does not acknowledge recipients that missed publication.
               await push(new Set(state.connIds), state, snapshot, assertSourceCurrent, refresh);
               const stalePassiveKey = staleReceiptsOnlyCell(keyStates, state, snapshot);
               if (stalePassiveKey) {
@@ -374,7 +357,6 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
     if (connIds.size === 0 || (state.target.ownGitHubProfileId && state.snapshot !== snapshot)) {
       return Promise.resolve();
     }
-    // Retain the authority for these facts across queued delivery and watcher reads.
     const assertReadAuthority = state.assertReadAuthority;
     const hash = JSON.stringify(snapshot);
     const isDelivered = (watched: Watched) =>
@@ -404,7 +386,6 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
           }
           assertSourceCurrent();
           try {
-            // Warm readers authorize synchronously through delivery; preparation yields.
             if (pending instanceof Promise) {
               current.assertCurrent?.();
             }
@@ -416,12 +397,10 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
               }
               invalidatePrReader(connId, deps.broadcastToConnIds);
             }
-            // Losing one recipient must not suppress the same snapshot for other viewers.
             continue;
           }
           const sessions = Object.create(null) as ControlUiSessionPullRequestsChanged["sessions"];
           sessions[sessionKey] = snapshot;
-          // A socket callback can replace the session or retire another viewer synchronously.
           recordSessionPrDiagnostic("broadcast", state.target);
           deps.broadcastToConnIds(
             CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
@@ -448,7 +427,6 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
       return Promise.resolve();
     }
     return scope.track(async () => {
-      // Only active views poll GitHub; passive receipts follow committed owner facts.
       const loads = [];
       for (const [sessionKey, state] of keyStates) {
         if (state.connIds.size > 0 && !state.target.taskReceiptsOnly) {
@@ -456,7 +434,6 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
         }
       }
       await Promise.all([Promise.allSettled(replacements), prepared.settle(), ...loads]);
-      // Revalidation can migrate an audience to a new cell during this pass.
       await Promise.allSettled(replacements);
     });
   };
@@ -480,34 +457,53 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
     ) {
       return;
     }
-    // The writer already compared sharing and lineage; only the root source can still change.
     const unchanged =
       !change.factsInvalidated && readPreparedSessionSharingChange(change) === "unchanged";
-    const keys: string[] = [];
+    const keyedChange = "sessionKey" in change;
+    const changeSessionKey = keyedChange ? change.sessionKey : undefined;
+    // Keyed removed/acp changes on an unrelated session outside the target's known lineage cannot
+    // attach a new descendant. Other keyed changes (entry/replacement/owner/member/factsInvalidated)
+    // and global ("all") changes keep the broad path because they can attach or expose a descendant.
+    const narrowToKnownLineage = keyedChange && (facts === "removed" || facts === "acp");
     for (const [key, state] of keyStates) {
-      // A removed root may be immediately replaced under the same key. The next
-      // entry publication reconciles that watch after replacement.
-      const removedRoot =
-        "sessionKey" in change &&
-        change.sessionKey === state.target.params.sessionKey &&
-        change.facts?.kind === "removed";
+      const matchesRoot = changeSessionKey === state.target.params.sessionKey;
+      const removedRoot = matchesRoot && facts === "removed";
       if (
-        !removedRoot &&
-        (!unchanged ||
-          ("sessionKey" in change && change.sessionKey === state.target.params.sessionKey)) &&
-        (!ownAuthorityChanged || state.target.ownGitHubProfileId) &&
-        (state.target.taskReceipts || state.target.ownGitHubProfileId) &&
-        state.connIds.size
+        removedRoot ||
+        (unchanged && !matchesRoot) ||
+        (ownAuthorityChanged && !state.target.ownGitHubProfileId) ||
+        (!state.target.taskReceipts && !state.target.ownGitHubProfileId) ||
+        state.connIds.size === 0
       ) {
-        keys.push(key);
+        continue;
       }
+      if (
+        narrowToKnownLineage &&
+        !matchesRoot &&
+        !state.target.taskReceipts?.sessions.some(
+          (session) => session.sessionKey === changeSessionKey,
+        )
+      ) {
+        continue;
+      }
+      pendingLineageKeys.add(key);
     }
-    if (keys.length > 0) {
-      // Warm readers must not drain the whole audience ahead of the mutation's RPC reply.
-      void scope
+    if (pendingLineageKeys.size > 0 && !lineageDrain && !scope.isClosing) {
+      lineageDrain = scope
         .track(async () => {
-          await yieldSessionListWork();
-          return Promise.allSettled(keys.map(currentKeyState));
+          try {
+            while (pendingLineageKeys.size > 0 && !scope.isClosing) {
+              await yieldSessionListWork();
+              if (scope.isClosing || pendingLineageKeys.size === 0) {
+                break;
+              }
+              const batch = [...pendingLineageKeys];
+              pendingLineageKeys.clear();
+              await Promise.allSettled(batch.map(currentKeyState));
+            }
+          } finally {
+            lineageDrain = undefined;
+          }
         })
         .catch(() => {});
     }
@@ -517,7 +513,6 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
     if (change.kind !== "committed" && change.kind !== "unknown") {
       return;
     }
-    // Commit events refresh the existing watched union; no child poller is created.
     for (const [key, state] of keyStates) {
       if (!state.target.taskReceipts) {
         continue;
@@ -554,7 +549,6 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
       unsubscribe(normalizedConnId);
       return Promise.resolve();
     }
-    // An acknowledged cold refresh still belongs to retained active keys until installation.
     const pendingRefresh = replacementGenerations.get(normalizedConnId)?.refreshSessionKeys;
     const generation: Replacement = {
       refreshSessionKeys: pendingRefresh?.size
@@ -601,7 +595,6 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
             : { readCurrent, target };
         if (next !== previous && generation.refreshSessionKeys?.has(key)) {
           next.refreshPending = true;
-          // Retained cells already have their forced load; new cells inherit uninstalled intent.
           if (!refreshSessionKeys.has(key)) {
             refreshSessionKeys = new Set([...refreshSessionKeys, key]);
           }
@@ -631,7 +624,6 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
       if (currentReplacement) {
         subscriptions.set(normalizedConnId, subscription);
         generation.refreshSessionKeys = undefined;
-        // Add before removing so an alias change retains its audience cell and cache lifetime.
         for (const [key, watched] of subscription) {
           const previous = previousSubscription?.get(key);
           const retained = previous && keyStates.get(previous.target.identity);
@@ -665,7 +657,6 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
               subscriptions.get(normalizedConnId)?.get(sessionKey) === watched;
             const refresh = refreshSessionKeys.has(sessionKey);
             const cached = refresh ? undefined : state.snapshot;
-            // A shared cached snapshot does not prove this connection received it.
             if (cached) {
               if (!watched.deliveredHash) {
                 await push(
@@ -681,7 +672,6 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
             }
             const snapshot = await loadSnapshot(cacheKey, refresh);
             assertSourceCurrent();
-            // A removed/re-added key has a new cell; retained keys still need their result.
             if (isCurrent() && (refresh ? watched.refreshPending : !watched.deliveredHash)) {
               await push(
                 new Set([normalizedConnId]),
@@ -730,6 +720,7 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
     prepared.stop();
     stopReceipts();
     stopLineage();
+    pendingLineageKeys.clear();
     subscriptions.clear();
     replacementGenerations.clear();
     replacements.clear();

@@ -1,8 +1,3 @@
-// Run with node --expose-gc --import ./scripts/tsx.mjs <this file> --rounds 3000.
-// --append-owner /absolute/base.ts selects the baseline persistence owner.
-// Alternate base/candidate processes; use --allocation for a separate sampled pass.
-// Measures 40 retained messages (20 reasoning/tool-call replies, 20 tool results)
-// after real guarded session append. No Gateway, disk transcript, or provider I/O.
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { Session } from "node:inspector/promises";
@@ -17,7 +12,7 @@ import { guardSessionManager } from "../../src/agents/session-tool-result-guard-
 import { SessionManager } from "../../src/agents/sessions/session-manager.js";
 import type { Message } from "../../src/llm/types.js";
 import { isDeeplyFrozenPlainData } from "../../src/shared/immutable-data.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { recordGcCollections } from "../lib/perf-gc-collections.ts";
 
 const { values } = parseArgs({
@@ -140,12 +135,7 @@ observer.disconnect();
 let sampledBytes = 0;
 if (inspector) {
   const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  const pending = [profile.head];
-  while (pending.length) {
-    const node = pending.pop()!;
-    sampledBytes += node.selfSize;
-    pending.push(...node.children);
-  }
+  sampledBytes = sumSampledHeapBytes(profile.head);
   inspector.disconnect();
 }
 console.log(

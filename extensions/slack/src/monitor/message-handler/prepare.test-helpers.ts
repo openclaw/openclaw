@@ -1,4 +1,3 @@
-// Slack helper module supports prepare helpers behavior.
 import path from "node:path";
 import type { App } from "@slack/bolt";
 import type { ChannelRuntimeSurface } from "openclaw/plugin-sdk/channel-contract";
@@ -51,6 +50,12 @@ export function createInboundSlackTestContext(params: {
       ephemeral: true,
     },
     mediaMaxBytes: 1024,
+    mediaLimit: {
+      maxBytes: 1024,
+      source: "channel" as const,
+      channel: "slack",
+      configKey: "channels.slack.mediaMaxMb",
+    },
   });
 }
 

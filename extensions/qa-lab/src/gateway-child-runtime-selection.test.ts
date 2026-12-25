@@ -6,11 +6,14 @@ afterEach(() => setup.cleanup());
 
 describe("configured QA runtime selection", () => {
   it("keeps Codex out of the force-runtime environment", async () => {
-    const child = await setup.prepare({
-      forcedRuntime: "codex",
-      runtimeSelection: "configured",
-      providerMode: "live-frontier",
-    });
+    const child = await setup.prepare(
+      {
+        forcedRuntime: "codex",
+        runtimeSelection: "configured",
+        providerMode: "live-frontier",
+      },
+      { OPENCLAW_QA_FORCE_RUNTIME: "codex" },
+    );
 
     expect(child.env.OPENCLAW_BUILD_PRIVATE_QA).toBe("1");
     expect(child.env.OPENCLAW_CODEX_APP_SERVER_ARGS).toEqual(expect.any(String));

@@ -23,10 +23,16 @@ import {
   extractAssistantVisibleText,
   sanitizeAssistantVisibleStreamText,
 } from "../../embedded-agent-utils.js";
-import { renderAssistantRequestFailureCopy } from "../../failover/assistant-request-failure-copy.js";
+import {
+  appendProviderErrorDetail,
+  renderAssistantRequestFailureCopy,
+} from "../../failover/assistant-request-failure-copy.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
-import { renderRateLimitOrOverloadedCopy } from "../../failover/user-copy.js";
+import {
+  GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+  renderRateLimitOrOverloadedCopy,
+} from "../../failover/user-copy.js";
 import { isProviderModelRerouted } from "../../provider-model-route.js";
 import type { ReplyDeliveryState } from "../../reply-completion.js";
 import { isExecLikeToolName } from "../../tool-error-summary.js";
@@ -43,7 +49,7 @@ import type {
   EmbeddedAgentRunResult,
   EmbeddedRunFailureSignal,
 } from "../types.js";
-import type { UsageAccumulator } from "../usage-accumulator.js";
+import { buildRunToolSummary, type UsageAccumulator } from "../usage-accumulator.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import type { EmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
 import {
@@ -108,16 +114,12 @@ export function prepareEmbeddedRunTerminal(input: {
     !timedOutDuringCompaction &&
     !timedOutDuringToolExecution;
   const timeoutFinal = isEmbeddedRunTimeoutFinal(attempt);
-  // Session transcript fallbacks can reference an earlier rewritten turn.
-  // Terminal delivery and metadata must stay scoped to this model attempt.
   const terminalAssistant = input.currentAttemptCompletedAssistant;
   const usageMeta = buildUsageAgentMetaFields({
     usageAccumulator: input.usageAccumulator,
     latestUsage: normalizeAssistantUsageForContext(terminalAssistant),
     lastRunPromptUsage: input.lastRunPromptUsage,
   });
-  // A runtime can observe its model without emitting message_end. That scoped
-  // attribution is useful here, but is not completed text or usage evidence.
   const attributionAssistant = terminalAssistant ?? attempt.currentAttemptAssistant;
   const requestedModelRef = { provider: input.provider, model: input.model };
   const reportedModelRef = resolveReportedModelRef({
@@ -126,7 +128,6 @@ export function prepareEmbeddedRunTerminal(input: {
   });
   const responseModel = attributionAssistant?.responseModel?.trim() || reportedModelRef.model;
   const effectiveModelRef = { ...reportedModelRef, responseModel };
-  // The turn's answer: an earlier completed answer the terminal message kept, else the terminal.
   const answerAssistant = attempt.keptAnswer?.assistant ?? terminalAssistant;
   const finalAssistantStopReason = (answerAssistant?.stopReason ?? "").trim().toLowerCase();
   const terminalAssistantCanOwnFinalText =
@@ -134,12 +135,8 @@ export function prepareEmbeddedRunTerminal(input: {
   const costUsd = estimateAggregateUsageCost({
     usage: usageMeta.usage,
   });
-  // Attempt normalization already folded every attempt (terminal included)
-  // into the accumulator, so read it directly instead of re-adding the attempt.
   const runAssistantTurns = input.usageAccumulator.assistantTurns;
   const contextTokens = attempt.contextTokens ?? input.outerContextTokenMeta.contextTokens;
-  // The outer window was resolved for the prepared model. A different reported identity is
-  // persisted next to it, so only the prepared model may carry its trusted provenance.
   const outerContextTokensSource =
     reportedModelRef.provider === input.provider && reportedModelRef.model === input.model
       ? (input.outerContextTokenMeta.contextTokensSource ?? "resolved")
@@ -160,6 +157,10 @@ export function prepareEmbeddedRunTerminal(input: {
         }
       : {}),
     agentHarnessId: attempt.agentHarnessId,
+    cyberAccessProgram: attempt.cyberAccessProgram,
+    cyberAccessProgramRepair: attempt.cyberAccessProgramRepair,
+    cyberAccessProgramFallback: attempt.cyberAccessProgramFallback,
+    ultrafastFallback: attempt.ultrafastFallback,
     providerRefusal: providerRefusal
       ? {
           ...providerRefusal,
@@ -173,6 +174,7 @@ export function prepareEmbeddedRunTerminal(input: {
     credentialSource: attempt.modelAttempt?.credentialSource,
     usage: usageMeta.usage,
     lastCallUsage: usageMeta.lastCallUsage,
+    promptCacheExpiresAt: attempt.promptCache?.expiresAt,
     promptTokens: usageMeta.promptTokens,
     ...(input.contextRecoveryState.lastContextBudgetStatus
       ? { contextBudgetStatus: input.contextRecoveryState.lastContextBudgetStatus }
@@ -182,8 +184,6 @@ export function prepareEmbeddedRunTerminal(input: {
         ? input.contextRecoveryState.autoCompactionCount
         : undefined,
     compactionTokensAfter: input.contextRecoveryState.lastCompactionTokensAfter,
-    // Absent attempt engagement (plugin harness routes) intentionally reads as
-    // false so config-enabled-but-unengaged code mode is visible to consumers.
     codeModeEngaged: attempt.codeModeEngaged === true,
     ...(runAssistantTurns > 0 ? { assistantTurns: runAssistantTurns } : {}),
     ...(input.usageAccumulator.bridgeCalls
@@ -211,14 +211,18 @@ export function prepareEmbeddedRunTerminal(input: {
       ? extractAssistantVisibleText(answerAssistant, (_text, final) => (final ? rawText : ""))
       : sanitizeAssistantVisibleStreamText(rawText);
   }
-  const finalAssistantVisibleText = parseReplyDirectives(preparedTerminalReply.text).text;
+  const answer = parseReplyDirectives(preparedTerminalReply.text);
+  const finalAssistantVisibleText = answer.text;
+  const answeredBeforeCommandTimeout =
+    runParams.oneShotCliRun === true &&
+    timedOutDuringToolExecution &&
+    timeoutFinal &&
+    terminalAssistant?.stopReason === "stop" &&
+    attempt.currentAttemptAssistant?.stopReason === "stop" &&
+    Boolean(answer.text.trim() || answer.mediaUrls?.length);
   if (preparedTerminalReply.terminalReply.disposition === "visible") {
     preparedTerminalReply.terminalReply = sanitizeAgentRunTerminalReply(finalAssistantVisibleText);
   }
-  // Diagnostics record only the model's own latest message. The latest
-  // current-attempt message outranks the last completed one so a later partial
-  // answer is not hidden; a message that ended in a tool call has no final text.
-  // Harnesses that expose no message keep finalAssistantRawText.
   const latestModelMessage = attempt.currentAttemptAssistant ?? terminalAssistant;
   const finalAssistantMessageRawText = latestModelMessage
     ? (resolveFinalMessageRawText(latestModelMessage) ?? "")
@@ -238,9 +242,6 @@ export function prepareEmbeddedRunTerminal(input: {
     } satisfies Omit<AgentRunTerminalReceipt, "terminalDisposition">,
   });
   const cleanYield = attempt.yieldDetected && input.terminalState.outcome.status === "ok";
-  // Yield cleanup can abort the tool-call assistant before message_end. The
-  // canonical successful pause owns that outcome, not the cleanup error text
-  // or an earlier completed cycle. Keep this attempt's streamed text below.
   const payloadAssistant = cleanYield
     ? undefined
     : attempt.yieldDetected
@@ -249,6 +250,7 @@ export function prepareEmbeddedRunTerminal(input: {
   const payloads = buildEmbeddedRunPayloads({
     rateLimitRetriesExhausted: input.rateLimitRetriesExhausted,
     ...attempt,
+    cleanYield,
     agentTerminal: isEmbeddedRunTerminalInterrupted(input.terminalState.outcome)
       ? undefined
       : attempt.agentTerminal,
@@ -256,8 +258,6 @@ export function prepareEmbeddedRunTerminal(input: {
     assistantMessageIndex: attempt.lastAssistantTextMessageIndex,
     lastAssistant: payloadAssistant,
     currentAssistant: attempt.yieldDetected ? null : (payloadAssistant ?? null),
-    // A clean yield is a handoff, not a terminal tool failure. Keep the error
-    // on the attempt for diagnostics without turning the pause into a warning.
     lastToolError: cleanYield ? undefined : attempt.lastToolError,
     config: runParams.config,
     isCronTrigger: runParams.trigger === "cron",
@@ -277,15 +277,14 @@ export function prepareEmbeddedRunTerminal(input: {
     sourceReplyDeliveryMode: runParams.sourceReplyDeliveryMode,
     agentId: runParams.agentId,
     runId: runParams.runId,
-    // Owned timeout failures retain produced output; explicit cancellation still suppresses it.
     runAborted:
       isEmbeddedRunTerminalInterrupted(input.terminalState.outcome) &&
-      !(timedOutDuringPrompt && timeoutFinal),
+      !(timedOutDuringPrompt && timeoutFinal) &&
+      !answeredBeforeCommandTimeout,
     runStopReason: input.terminalState.outcome.stopReason,
     deferAssistantTimeoutError:
       timedOutDuringPrompt && (!hasMessagingToolDeliveryEvidence(attempt) || timeoutFinal),
   }).map((payload) => applyPreparedReplyMedia(payload, attempt.preparedReplyMedia ?? []));
-  // A tool warning does not report the later provider failure that ended the turn.
   if (
     promptError &&
     !isEmbeddedRunTerminalInterrupted(input.terminalState.outcome) &&
@@ -299,19 +298,26 @@ export function prepareEmbeddedRunTerminal(input: {
         ? renderRateLimitOrOverloadedCopy({ reason: failure.reason, raw: message })
         : (failure.providerRequestError?.userMessage ??
           renderAssistantRequestFailureCopy(failure)));
-    if (copy) {
-      const failurePayload = {
-        text: sanitizeUserFacingText(copy, { errorContext: true }),
-        isError: true,
-      };
-      setReplyPayloadMetadata(failurePayload, { terminalProviderError: true });
-      if (runParams.sourceReplyDeliveryMode === "message_tool_only") {
-        markReplyPayloadForSourceSuppressionDelivery(failurePayload);
-      }
-      payloads.unshift(failurePayload);
+    const failurePayload = {
+      text: copy
+        ? sanitizeUserFacingText(copy, { errorContext: true })
+        : appendProviderErrorDetail(
+            `⚠️ ${GENERIC_EXTERNAL_RUN_FAILURE_TEXT}`,
+            message,
+            failure.reason,
+            failure.code,
+          ),
+      isError: true,
+    };
+    setReplyPayloadMetadata(failurePayload, {
+      terminalProviderError: true,
+      ...(copy ? {} : { providerFailure: { reason: failure.reason ?? null, rawError: message } }),
+    });
+    if (runParams.sourceReplyDeliveryMode === "message_tool_only") {
+      markReplyPayloadForSourceSuppressionDelivery(failurePayload);
     }
+    payloads.unshift(failurePayload);
   }
-  // Keep the local transcript fact before aggregate delivery also includes message tools.
   if (input.sourceReplyDeliveryState === "missing" && input.replyDeliveryState === "delivered") {
     for (const payload of payloads) {
       const metadata = getReplyPayloadMetadata(payload);
@@ -328,7 +334,6 @@ export function prepareEmbeddedRunTerminal(input: {
     }
   }
   const mergeToolMedia = input.mergeToolMedia ?? mergeAttemptToolMediaPayloads;
-  // Pending source custody also holds terminal media; committed mirrors and earlier inputs stay.
   const payloadsWithToolMedia =
     sourceReplyDeliveryState === "pending"
       ? payloads
@@ -336,9 +341,8 @@ export function prepareEmbeddedRunTerminal(input: {
           {
             payloads,
             toolMediaUrls: attempt.toolMediaUrls,
-            // Preserve harness provenance through terminal delivery. Without it,
-            // message-tool-only routes silently drop native runtime artifacts.
             hostOwnedToolMediaUrls: attempt.hostOwnedToolMediaUrls,
+            inspectedImageUrls: attempt.inspectedImageUrls,
             toolAutoDeliveryMediaUrls: getCoreTtsAttemptResultMediaUrls(
               attempt,
               attempt.toolMediaUrls,
@@ -350,8 +354,6 @@ export function prepareEmbeddedRunTerminal(input: {
           },
           runParams.admittedRunContext?.operationalRunInstance,
         );
-  // Compaction can outlive an already completed current answer. Keep that final
-  // through the same scoped recovery path as a late prompt timeout.
   const canRecoverCompletedAnswer =
     timedOutDuringPrompt ||
     (timedOutDuringCompaction && isEmbeddedRunTerminalTimeout(input.terminalState.outcome));
@@ -399,7 +401,6 @@ export function prepareEmbeddedRunTerminal(input: {
     payloads: recoveredFinalAssistantPayloadsAfterPromptTimeout ?? payloadsWithToolMedia,
   });
   const attemptToolSummary = buildTraceToolSummary(attempt);
-  // Cron execution denials must not look like successful silent completions.
   let failureSignal: EmbeddedRunFailureSignal | undefined;
   const lastToolError = attempt.lastToolError;
   if (runParams.trigger === "cron" && lastToolError && isExecLikeToolName(lastToolError.toolName)) {
@@ -420,6 +421,7 @@ export function prepareEmbeddedRunTerminal(input: {
     trigger: runParams.trigger,
     codeModeEngaged: attempt.codeModeEngaged,
     lastToolError: attempt.lastToolError,
+    toolsAllow: runParams.toolsAllow,
   });
   return {
     agentMeta,
@@ -434,10 +436,12 @@ export function prepareEmbeddedRunTerminal(input: {
     payloadsWithToolMedia,
     payloadsForVisibleCompletion,
     timedOutDuringPrompt,
+    answeredBeforeCommandTimeout,
     recoveredFinalAssistantPayloadsAfterPromptTimeout,
     hasSuccessfulFinalAssistantAfterPromptTimeout,
     hasPartialAssistantTextAfterPromptTimeout,
     attemptToolSummary,
+    runToolSummary: buildRunToolSummary(input.usageAccumulator, attemptToolSummary),
     failureSignal,
     terminalToolFailure,
   };
@@ -452,8 +456,6 @@ function replacePartialAssistantPayload(input: {
   const assistantTextSignatures = new Set(
     (input.assistantTexts ?? []).map((text) => text.trim()).filter((text) => text.length > 0),
   );
-  // The attempt can contain completed assistant blocks before its partial tail.
-  // Recover the latest matching payload or we can overwrite already-delivered text.
   const partialPayloadIndex = payloads.findLastIndex(
     (payload) =>
       payload.isError !== true &&
@@ -465,7 +467,6 @@ function replacePartialAssistantPayload(input: {
   if (!partialPayload) {
     return [...payloads, { text: input.recoveredText }];
   }
-  // Replacement text has not passed the local transcript observation.
   payloads[partialPayloadIndex] = setReplyPayloadMetadata(
     copyReplyPayloadMetadata(partialPayload, {
       ...partialPayload,

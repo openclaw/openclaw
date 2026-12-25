@@ -1,6 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import { isSameOpenClawAgentDatabasePath } from "../../state/openclaw-agent-db.paths.js";
 
-/** Immutable transcript identity issued by the SQLite append transaction. */
 export type TranscriptEntryAnchor = Readonly<{
   agentId: string;
   sessionId: string;
@@ -12,6 +12,12 @@ export type TranscriptEntryAnchor = Readonly<{
   effectiveParentId: string | null;
   activeMessagePosition: number;
   idempotencyKey?: string;
+  /** Writer-stamped record timestamp of the committed entry. */
+  recordTimestampMs?: number;
+  /** Writer-stamped raw sequence of a nested tool activity's `afterEntryId`; `null` when it has none. */
+  activityAfterRawSeq?: number | null;
+  /** Writer-stamped visible-history seq of the committed entry, as history reads number it. */
+  displaySeq?: number;
 }>;
 
 export function sameTranscriptEntryAnchor(
@@ -37,17 +43,13 @@ export function sameTranscriptEntryAnchor(
   );
 }
 
-/** Current user row bound to one recorder-owned logical turn. */
 export type TranscriptTurnAdmission = TranscriptEntryAnchor &
   Readonly<{
     logicalTurnId: string;
     role: "user";
   }>;
 
-/** Capture only the scalar identity; message payloads have separate deep-copy ownership. */
-export function snapshotTranscriptEntryAnchor(
-  anchor: TranscriptEntryAnchor,
-): TranscriptEntryAnchor {
+function transcriptEntryAnchorIdentity(anchor: TranscriptEntryAnchor): TranscriptEntryAnchor {
   return {
     agentId: anchor.agentId,
     sessionId: anchor.sessionId,
@@ -62,6 +64,34 @@ export function snapshotTranscriptEntryAnchor(
   };
 }
 
+export function sameExactTranscriptEntryAnchor(
+  current: TranscriptEntryAnchor | undefined,
+  expected: TranscriptEntryAnchor,
+): boolean {
+  return (
+    current !== undefined &&
+    isDeepStrictEqual(
+      transcriptEntryAnchorIdentity(current),
+      transcriptEntryAnchorIdentity(expected),
+    )
+  );
+}
+
+export function snapshotTranscriptEntryAnchor(
+  anchor: TranscriptEntryAnchor,
+): TranscriptEntryAnchor {
+  return {
+    ...transcriptEntryAnchorIdentity(anchor),
+    ...(anchor.recordTimestampMs !== undefined
+      ? { recordTimestampMs: anchor.recordTimestampMs }
+      : {}),
+    ...(anchor.activityAfterRawSeq !== undefined
+      ? { activityAfterRawSeq: anchor.activityAfterRawSeq }
+      : {}),
+    ...(anchor.displaySeq !== undefined ? { displaySeq: anchor.displaySeq } : {}),
+  };
+}
+
 export function snapshotTranscriptTurnAdmission(
   admission: TranscriptTurnAdmission,
 ): TranscriptTurnAdmission {
@@ -72,8 +102,37 @@ export function snapshotTranscriptTurnAdmission(
   };
 }
 
-/** Exact accepted transcript range, inclusive of admission and terminal. */
 export type TranscriptTurnBoundary = Readonly<{
   admission: TranscriptTurnAdmission;
   terminal: TranscriptEntryAnchor;
 }>;
+
+export function storedTranscriptEntryAnchor<T extends TranscriptEntryAnchor>(
+  anchor: T,
+): Omit<T, "recordTimestampMs" | "activityAfterRawSeq" | "displaySeq"> {
+  const {
+    recordTimestampMs: _recordTimestampMs,
+    activityAfterRawSeq: _activityAfterRawSeq,
+    displaySeq: _displaySeq,
+    ...stored
+  } = anchor;
+  return stored;
+}
+
+export function storedTranscriptTurnAnchors<
+  T extends
+    | Readonly<{ admission: TranscriptTurnAdmission }>
+    | Readonly<{ boundary: TranscriptTurnBoundary }>,
+>(payload: T): T {
+  if ("boundary" in payload) {
+    return {
+      ...payload,
+      boundary: {
+        ...payload.boundary,
+        admission: storedTranscriptEntryAnchor(payload.boundary.admission),
+        terminal: storedTranscriptEntryAnchor(payload.boundary.terminal),
+      },
+    };
+  }
+  return { ...payload, admission: storedTranscriptEntryAnchor(payload.admission) };
+}

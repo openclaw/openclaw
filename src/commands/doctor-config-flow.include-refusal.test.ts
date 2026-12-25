@@ -19,6 +19,8 @@ const noteMock = vi.hoisted(() => vi.fn<(message: string, title?: string) => voi
 
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note: noteMock }));
 
+const ttlChannelIds = ["discord", "line", "matrix", "telegram"];
+
 const discordEntry = {
   voice: {
     tts: {
@@ -77,6 +79,22 @@ describe("doctor config persistence", () => {
         "channels.telegram.accounts.scalar.streaming",
         "channels.telegram.accounts.disabled.streaming",
       ],
+    },
+    {
+      name: "thread binding TTL",
+      channels: Object.fromEntries(
+        ttlChannelIds.map((id) => [
+          id,
+          {
+            threadBindings: { ttlHours: 24 },
+            accounts: { work: { threadBindings: { ttlHours: 12 } } },
+          },
+        ]),
+      ),
+      fields: ttlChannelIds.flatMap((id) => [
+        `channels.${id}.threadBindings.ttlHours`,
+        `channels.${id}.accounts.work.threadBindings.ttlHours`,
+      ]),
     },
     {
       name: "Discord",

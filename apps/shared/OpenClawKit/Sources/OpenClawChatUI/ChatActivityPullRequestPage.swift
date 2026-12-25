@@ -5,55 +5,63 @@ import UIKit
 struct ChatActivityPullRequestPage: View {
     let viewModel: OpenClawChatViewModel
     let pullRequestID: String
+    var didHide: () -> Void = {}
     @Environment(\.openURL) private var openURL
-
-    @State private var overview: ChatPRReaderOverview?
 
     var body: some View {
         let snapshot = self.viewModel.sessionPullRequests?.key == self.viewModel.sessionKey
             ? self.viewModel.sessionPullRequests?.snapshot : nil
-        let pr = snapshot.flatMap { ChatActivityPullRequest.list($0).first { $0.id == self.pullRequestID } }
-        let url = pr.flatMap { URL(string: $0.url) }
+        let linked = snapshot.flatMap { ChatActivityPullRequest.list($0).first { $0.id == self.pullRequestID } }
+        // A link in a message can name a PR the chat doesn't link; the GitHub reader supplies its details.
+        let request = linked ?? ChatActivityPullRequest.unlinked(id: self.pullRequestID)
+        let reader = self.viewModel.pullRequestWatch.reader
+        let entry = request.flatMap { reader.entries[$0.url] }
+        let pr = linked ?? entry?.pullRequest
+        // What the reader just returned is current; a linked PR keeps its subscription's status.
+        let status = linked == nil ? "ready" : snapshot?.status ?? "ready"
+        let url = request.flatMap { URL(string: $0.url) }
         let page = ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                if let pr, let snapshot {
-                    ChatPRHeader(pr: pr, reader: self.overview?.url == pr.url ? self.overview : nil)
-                    let counts = pr.liveChecks(status: snapshot.status).map(ChatActivityCheckRow.rows) ?? []
-                    if !counts.isEmpty {
-                        ChatPRGroupedCard {
-                            if let first = counts.first {
-                                self.detailRow(
-                                    "Checks",
-                                    symbol: "checklist",
-                                    value: counts.map(\.label).joined(separator: ", "),
-                                    mark: first.kind == .passed && counts.count > 1 ? nil : first.kind)
-                                if self.overview?.url == pr.url, let items = self.overview?.checks?.items {
-                                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                                        Divider()
-                                        HStack(spacing: 10) {
-                                            if item.state == "success" || item.state == "failure" {
-                                                ChatPRCheckMark(kind: item.state == "success" ? .passed : .failed)
-                                            }
-                                            Text(verbatim: item.name).font(OpenClawChatTypography.settingsBody)
-                                                .fixedSize(horizontal: false, vertical: true)
-                                            Spacer(minLength: 0)
-                                        }.padding(.vertical, 10)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if pr.details != nil, snapshot.status != "ready" {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(snapshot.status == "rate-limited"
+                if let pr {
+                    if pr.details != nil, status != "ready" {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Text(status == "rate-limited"
                                 ?
                                 LocalizedStringKey(
                                     "GitHub limited updates for now. These are the last details received.")
                                 : LocalizedStringKey("Couldn’t reach GitHub. These are the last details received."))
-                                .font(.footnote).foregroundStyle(.secondary)
+                                .font(OpenClawChatTypography.footnote).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .fixedSize(horizontal: false, vertical: true)
                             Button { self.viewModel.retrySessionPullRequests() } label: { Text("Try again") }
+                                .font(OpenClawChatTypography.settingsSubhead).fontWeight(.semibold)
+                                .buttonStyle(.borderless).tint(.primary).fixedSize()
                                 .accessibilityIdentifier("chat-activity-try-again")
                         }
+                    }
+                    ChatPRHeader(pr: pr, reader: entry?.overview)
+                    let counts = pr.liveChecks(status: status).map(ChatActivityCheckRow.rows) ?? []
+                    if !counts.isEmpty {
+                        ChatPRChecks(
+                            counts: counts,
+                            items: linked == nil || entry?.details == pr.details ? entry?.overview.checks?.items : nil)
+                    }
+                } else if let request {
+                    let failed = reader.failures.contains(request.url)
+                    if entry != nil || failed || !(self.viewModel.transport is any ChatPRReaderTransport) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Couldn’t load this pull request.")
+                                .font(OpenClawChatTypography.footnote).foregroundStyle(.secondary)
+                            // An overview without a PR state is cached; retrying it would do nothing.
+                            if failed {
+                                Button { self.load(request) } label: { Text("Try again") }
+                                    .accessibilityIdentifier("chat-activity-try-again")
+                            }
+                        }
+                    } else {
+                        ProgressView()
+                            .frame(maxWidth: .infinity, minHeight: 120)
+                            .accessibilityIdentifier("chat-activity-loading")
                     }
                 } else {
                     Text("This pull request is no longer linked to the chat.").foregroundStyle(.secondary)
@@ -64,22 +72,20 @@ struct ChatActivityPullRequestPage: View {
         }
         .modifier(ChatSafeAreaBar(edge: .bottom) {
             if let url {
-                Button { self.openURL(url) } label: {
-                    Text("Open on GitHub")
-                        .font(OpenClawChatTypography.settingsBody).fontWeight(.semibold)
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                HStack(spacing: 10) {
+                    Button { self.openURL(url) } label: {
+                        Text("Open on GitHub")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .openClawFloatingAction()
+                    .accessibilityIdentifier("chat-activity-pr-open")
+                    ChatPRMoreMenu(viewModel: self.viewModel, id: self.pullRequestID, url: url, didHide: self.didHide)
                 }
-                .modifier(ChatPRButtonStyle())
                 .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 8)
-                .accessibilityIdentifier("chat-activity-pr-open")
             }
         })
-        .task(id: pr?.url) {
-            self.overview = nil
-            guard let pr, let reader = self.viewModel.transport as? any ChatPRReaderTransport,
-                  let data = try? await reader.pullRequestOverview(url: pr.url, sessionKey: self.viewModel.sessionKey),
-                  !Task.isCancelled else { return }
-            self.overview = ChatPRReaderOverview.decode(data, for: pr.url)
+        .onChange(of: request, initial: true) { _, request in
+            if let request { self.load(request) }
         }
         .navigationTitle(Text("Pull request"))
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -91,32 +97,9 @@ struct ChatActivityPullRequestPage: View {
         }
     }
 
-    private func detailRow(
-        _ label: LocalizedStringKey,
-        symbol: String,
-        value: String,
-        mark: ChatActivityCheckRow.Kind? = nil) -> some View
-    {
-        HStack(spacing: 12) {
-            Image(systemName: symbol).foregroundStyle(.secondary).frame(width: 20).accessibilityHidden(true)
-            Text(label).foregroundStyle(.primary)
-            Spacer(minLength: 8)
-            HStack(spacing: 6) {
-                switch mark {
-                case .running:
-                    Circle().fill(.secondary).frame(width: 7, height: 7).frame(width: 12, height: 12)
-                        .accessibilityHidden(true)
-                case .failed, .passed:
-                    if let mark { ChatPRCheckMark(kind: mark) }
-                case .skipped, nil:
-                    EmptyView()
-                }
-                Text(verbatim: value).monospacedDigit().foregroundStyle(.secondary)
-                    .multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .frame(minHeight: 52)
-        .accessibilityElement(children: .combine)
+    private func load(_ pr: ChatActivityPullRequest) {
+        guard let reader = self.viewModel.transport as? any ChatPRReaderTransport else { return }
+        self.viewModel.pullRequestWatch.reader.load(pr, sessionKey: self.viewModel.sessionKey, transport: reader)
     }
 }
 
@@ -128,7 +111,127 @@ private struct ChatPRGroupedCard<Content: View>: View {
     var body: some View {
         VStack(spacing: 0) { self.content() }
             .padding(.horizontal, 20)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 26))
+            .chatSectionSurface()
+    }
+}
+
+private struct ChatPRChecks: View {
+    let counts: [ChatActivityCheckRow]
+    let items: [ChatPRReaderOverview.Checks.Item]?
+    @State private var showsSettled = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Checks").font(OpenClawChatTypography.settingsSectionHeader).foregroundStyle(.secondary)
+                .padding(.horizontal, 20).accessibilityAddTraits(.isHeader)
+            ChatPRGroupedCard {
+                if let items, !items.isEmpty {
+                    let settled = items.filter { $0.state == "success" || $0.state == "neutral" }
+                    let open = items.filter { $0.state != "success" && $0.state != "neutral" }
+                    ForEach(Array(open.enumerated()), id: \.offset) { index, item in
+                        if index > 0 { Divider() }
+                        self.row(item.name, kind: Self.kind(item.state))
+                    }
+                    if !settled.isEmpty {
+                        if !open.isEmpty { Divider() }
+                        DisclosureGroup(isExpanded: self.$showsSettled) {
+                            ForEach(Array(settled.enumerated()), id: \.offset) { _, item in
+                                Divider()
+                                self.row(item.name, kind: Self.kind(item.state))
+                            }
+                        } label: {
+                            self.row(
+                                Self.summary(settled),
+                                kind: settled.contains { $0.state == "success" } ? .passed : .skipped,
+                                spoken: false)
+                        }
+                        .disclosureGroupStyle(ChatPRChecksDisclosureStyle())
+                    }
+                } else {
+                    ForEach(Array(self.counts.enumerated()), id: \.offset) { index, count in
+                        if index > 0 { Divider() }
+                        self.row(count.label, kind: count.kind, spoken: false)
+                    }
+                }
+            }
+        }
+    }
+
+    private static func kind(_ state: String) -> ChatActivityCheckRow.Kind? {
+        switch state {
+        case "failure": .failed
+        case "pending": .running
+        case "success": .passed
+        case "neutral": .skipped
+        default: nil
+        }
+    }
+
+    private static func summary(_ settled: [ChatPRReaderOverview.Checks.Item]) -> String {
+        [
+            ChatActivityCheckRow(kind: .passed, count: settled.filter { $0.state == "success" }.count),
+            ChatActivityCheckRow(kind: .skipped, count: settled.filter { $0.state == "neutral" }.count),
+        ].filter { $0.count >= 1 }.map(\.label).joined(separator: ", ")
+    }
+
+    private func row(_ text: String, kind: ChatActivityCheckRow.Kind?, spoken: Bool = true) -> some View {
+        HStack(spacing: 10) {
+            if let kind { ChatPRCheckMark(kind: kind) } else { Color.clear.frame(width: 12, height: 12) }
+            Text(verbatim: text).font(OpenClawChatTypography.settingsBody)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 10)
+        .frame(minHeight: 44)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: text))
+        .accessibilityValue(spoken ? Self.spokenState(kind) : Text(verbatim: ""))
+    }
+
+    private static func spokenState(_ kind: ChatActivityCheckRow.Kind?) -> Text {
+        switch kind {
+        case .failed: Text("Failed")
+        case .running: Text("Running")
+        case .passed: Text("Passed")
+        case .skipped: Text("Skipped")
+        case nil: Text(verbatim: "")
+        }
+    }
+}
+
+private struct ChatPRChecksDisclosureStyle: DisclosureGroupStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        ChatPRChecksDisclosure(configuration: configuration)
+    }
+}
+
+private struct ChatPRChecksDisclosure: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let configuration: DisclosureGroupStyleConfiguration
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Button {
+                withAnimation(self.reduceMotion ? .easeInOut(duration: 0.2) : .snappy(duration: 0.25)) {
+                    self.configuration.isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    self.configuration.label
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(self.configuration.isExpanded ? 90 : 0))
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(self.configuration.isExpanded ? Text("Expanded") : Text("Collapsed"))
+            .accessibilityIdentifier("chat-activity-pr-checks-settled")
+            if self.configuration.isExpanded {
+                self.configuration.content
+            }
+        }
     }
 }
 
@@ -231,16 +334,6 @@ private struct ChatPRHeader: View {
                     .accessibilityHidden(true)
                 self.branchText
             }
-        }
-    }
-}
-
-private struct ChatPRButtonStyle: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.buttonStyle(.glass).buttonBorderShape(.capsule).tint(.primary)
-        } else {
-            content.buttonStyle(.bordered).buttonBorderShape(.capsule).tint(.primary)
         }
     }
 }

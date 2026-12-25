@@ -1,4 +1,3 @@
-/** Ordered shared migration preparation and its frozen source endpoints. */
 import path from "node:path";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { resolveAllAgentSessionStoreCandidateTargetsSync } from "../config/sessions/targets.js";
@@ -18,6 +17,7 @@ import {
   resolveLegacyProfileWorkspaceMigrationPaths,
   resolvePendingLegacyProfileWorkspaceMigrationPaths,
 } from "./state-migrations.state-dir.js";
+import { legacyStateMigrationPreludeLayout } from "./state-migrations.step-layout.js";
 import type {
   LegacyStateMigrationEndpoint,
   LegacyStateMigrationInvocationPurpose,
@@ -29,20 +29,12 @@ export function buildUnresolvedBlockedPreludeSteps(
   mode: LegacyStateMigrationMode,
   invocationPurpose: LegacyStateMigrationInvocationPurpose,
 ): LegacyStateMigrationStep[] {
-  const ids = [
-    ...(mode === "doctor"
-      ? [
-          "session-entry-state-preparation",
-          "media-persistence",
-          "session-entry-state",
-          "cold-navigation",
-        ]
-      : []),
-    ...(invocationPurpose === "doctor" ? ["transcript-directives"] : []),
-    ...(mode === "doctor"
-      ? ["profile-workspace", "plugin-migration-preparation", "orphan-session-keys"]
-      : []),
-  ];
+  const ids = legacyStateMigrationPreludeLayout.flatMap(([id, scope]) =>
+    (scope === "doctor-run" || mode === "doctor") &&
+    (scope === "doctor-mode" || invocationPurpose === "doctor")
+      ? [id]
+      : [],
+  );
   return ids.map((id) => ({
     id,
     phase: "shared",
@@ -191,7 +183,6 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
   agentDatabaseTargets: readonly { agentId: string; path: string }[];
   agentDatabaseMigrationDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
   integrityCheck?: "quick" | "full";
-  reuseCleanCloseIntegrity?: boolean;
   inspectedSessionEntryPaths?: readonly string[];
   orphanSessionStores?: ReturnType<typeof inspectOrphanSessionStoreEndpoints>;
   pluginSessionStoreAgentIds: readonly string[];
@@ -216,7 +207,6 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
   ]);
   const entryStateChanges = (repaired: number) =>
     repaired > 0 ? [`Canonicalized entry state for ${repaired} durable session row(s).`] : [];
-  // Only a deferred update inspection reports warnings; Doctor --fix completes it later.
   const entryStateResult = (report: { repaired: number; warnings?: string[] }) => ({
     changes: entryStateChanges(report.repaired),
     warnings: report.warnings ?? [],
@@ -251,18 +241,17 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
   };
   let preparedRepairTargets: readonly AgentDatabaseMigrationTarget[] | undefined =
     params.mode === "doctor" ? [] : undefined;
-  let admittedNavigationTargets: readonly AgentDatabaseMigrationTarget[] = [];
+  let admittedAgentTargets: readonly AgentDatabaseMigrationTarget[] = [];
   let inspectedEntryStatePaths = new Set<string>();
   let mediaEntryStatePreparationError: Error | undefined;
   const versionMigrationPaths = new Set(
     params.agentDatabaseMigrationDiscovery?.versionMigrations?.map((migration) => migration.path),
   );
-  // Preflight already inspected these targets; version-migrated targets keep their repair path.
   inspectedEntryStatePaths = new Set(
     params.inspectedSessionEntryPaths?.filter((pathname) => !versionMigrationPaths.has(pathname)),
   );
   const steps: LegacyStateMigrationStep[] = [];
-  if (params.mode === "doctor") {
+  if (params.mode === "doctor" && params.invocationPurpose === "doctor") {
     steps.push(
       sharedStep(
         "session-entry-state-preparation",
@@ -298,7 +287,6 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
       sharedStep("media-persistence", agentPersistence, agentPersistence, () =>
         migrateLegacyMediaPersistence({
           ...agentMigrationOptions,
-          reuseCleanCloseIntegrity: params.reuseCleanCloseIntegrity,
           isSessionEntryStatePrepared: (target) =>
             inspectedEntryStatePaths.has(normalizeDatabasePath(target.realPath)),
           prepareSessionEntryState: async (target) => {
@@ -320,7 +308,6 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
                 },
               });
               return {
-                // A deferred inspection leaves this target's media migration deferred too.
                 completed: !report.warnings,
                 changes: entryStateChanges(report.repaired),
               };
@@ -331,7 +318,7 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
             }
           },
           onAdmittedTargets: (targets) => {
-            admittedNavigationTargets = targets;
+            admittedAgentTargets = targets;
           },
           onPreparedRepairTargets: (targets) => {
             preparedRepairTargets = targets;
@@ -353,8 +340,8 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
             cfg: params.config,
             env: stateEnv,
             integrityCheck: params.integrityCheck,
-            targets: preparedRepairTargets
-              ?.filter(
+            targets: admittedAgentTargets
+              .filter(
                 (target) => !inspectedEntryStatePaths.has(normalizeDatabasePath(target.realPath)),
               )
               .map((target) => ({
@@ -373,7 +360,7 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
           await import("./state-migrations.cold-navigation.js");
         return await migrateSessionColdNavigation({
           ...agentMigrationOptions,
-          preparedTargets: admittedNavigationTargets,
+          preparedTargets: admittedAgentTargets,
         });
       }),
     );
@@ -392,6 +379,15 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
   }
   if (params.mode !== "doctor") {
     return steps;
+  }
+  if (params.invocationPurpose === "doctor") {
+    steps.push(
+      sharedStep("worker-placement-execution-mode", [stateDatabase], [stateDatabase], async () => {
+        const { migrateWorkerPlacementExecutionMode } =
+          await import("../commands/doctor-worker-placement-execution-mode.js");
+        return await migrateWorkerPlacementExecutionMode(stateEnv, { config: params.config });
+      }),
+    );
   }
   const profileParams = { config: params.config, env: params.env, homedir: params.homedir };
   const profileWorkspace = (
@@ -422,7 +418,6 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
   }
   const orphanSessionStores = params.orphanSessionStores;
   if (!orphanSessionStores) {
-    // Early failures still close this stable step; its sources are prepared after prerequisites.
     steps.push(
       ...buildUnresolvedBlockedPreludeSteps(params.mode, params.invocationPurpose).filter(
         (step) => step.id === "orphan-session-keys",

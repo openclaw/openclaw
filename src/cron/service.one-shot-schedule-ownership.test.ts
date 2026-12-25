@@ -53,7 +53,6 @@ function createCron(params: Partial<CronServiceDeps>) {
 }
 
 function createQueueBlocker() {
-  // The scheduler captures this reader on first use, before the blockers run.
   mockCronAvailableMemory(0);
   const started = createDeferred();
   const release = createDeferred();
@@ -252,6 +251,12 @@ it.for([
       await cron.start();
       expect(runSessionEvent).toHaveBeenCalledTimes(1);
       expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(continuationAtMs);
+      if (!overdueRestart) {
+        expect((await cron.update(job.id, { enabled: false })).state.nextRunAtMs).toBeUndefined();
+        expect((await cron.update(job.id, { enabled: true })).state.nextRunAtMs).toBe(
+          continuationAtMs,
+        );
+      }
       clock.setTime(continuationAtMs + 2_000);
       await expect(cron.run(job.id, "due")).resolves.toMatchObject({ ok: true, ran: true });
       expect(runSessionEvent).toHaveBeenCalledTimes(2);
@@ -313,8 +318,6 @@ it.for(["queued force", "scheduled", "due", "late force"] as const)(
         clock.setTime(atMs + 1);
         await expectDefined(releaseBlockers, "queued capacity release")();
       } else {
-        // A completed manual run leaves preservation provenance behind. An actual
-        // scheduled receipt must still be retired after uncertain execution.
         await expect(cron.run(job.id, "force")).resolves.toEqual({ ok: true, ran: true });
         expect((await cron.readJob(job.id))?.state.forcePreservedNextRunAtMs).toBe(atMs);
         interruptPayload = true;
@@ -342,8 +345,6 @@ it.for(["queued force", "scheduled", "due", "late force"] as const)(
           : undefined,
       );
 
-      // Reject the real terminal transaction, leaving the admitted receipt and
-      // running marker exactly as a crash before terminal persistence would.
       const database = openOpenClawStateDatabase().db;
       database.exec(`
           CREATE TRIGGER reject_borrowed_occurrence_terminal
@@ -474,7 +475,6 @@ it.each([
       expect(finishedEvents).toMatchObject([
         { ...removed, job: { name: "removed original one-shot" } },
       ]);
-      // Direct runs have no public request ID; history still identifies the canceled run.
       const runId =
         finishedEvents[0]?.runId ??
         `cron:${original.id}:${receipt.startedAtMs}:${receipt.receiptId}`;
@@ -618,9 +618,13 @@ it("recovers an overdue interrupted replacement without deleting it", async () =
   try {
     await cron.start();
     expect(runSessionEvent).not.toHaveBeenCalled();
-    expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(
+    expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(replacementAt);
+    expect(cron.getJob(job.id)?.state.admissionDeferred?.retryAtMs).toBe(
       now + DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS,
     );
+    clock.setTime(now + DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS - 1);
+    await onTimer(state);
+    expect(runSessionEvent).not.toHaveBeenCalled();
     clock.setTime(now + DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS);
     await onTimer(state);
     expect(runSessionEvent).toHaveBeenCalledOnce();
@@ -649,6 +653,9 @@ it("recovers an overdue interrupted replacement without deleting it", async () =
       ]),
     );
     expect(finished).toHaveLength(2);
+    clock.setTime(now + DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS + 1);
+    await onTimer(state);
+    expect(runSessionEvent).toHaveBeenCalledOnce();
     expect(finished.find((event) => event.status === "error")?.error).toBe(
       "cron: job interrupted by gateway restart",
     );

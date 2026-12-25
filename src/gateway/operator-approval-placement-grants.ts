@@ -1,9 +1,9 @@
-// Process-local grants retain their durable parent and exact placement authority.
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import type { PluginApprovalRequestPayload } from "../infra/plugin-approvals.js";
-import { readSqliteDatabaseWriteTokenForPath } from "../infra/sqlite-database-admission.js";
+import { readSqliteDatabaseRowTokenForPath } from "../infra/sqlite-database-admission.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
 import { resolveDatabasePath } from "../state/openclaw-state-db.paths.js";
+import type { OnDispatchContention } from "./node-invoke.types.js";
 import type {
   PlacementGrantReadInput,
   PlacementGrantRows,
@@ -54,8 +54,12 @@ export type PlacementStandingGrantRuntime = {
   retain: (grant: RetainPlacementGrantInput) => boolean;
   /** @deprecated Released SDK compatibility; use validateAsync. */
   validate: (binding: PlacementStandingGrantMintSpec) => ConsumePlacementStandingGrantResult;
-  /** Final receipt guard; prepare with consumeAsync immediately before transport handoff. */
   consume: (binding: PlacementStandingGrantMintSpec) => ConsumePlacementStandingGrantResult;
+  /** Like consume, but reports transient write contention so dispatch can revalidate first. */
+  consumeOrDefer?: (
+    binding: PlacementStandingGrantMintSpec,
+    onContention: OnDispatchContention,
+  ) => ConsumePlacementStandingGrantResult;
   resolveBindingAsync?: (
     input: PlacementGrantResolutionInput,
   ) => Promise<PlacementStandingGrantMintSpec | null>;
@@ -182,6 +186,12 @@ export function createPlacementStandingGrantRuntime(params: {
   const grants = new Map<string, PlacementStandingGrantRecord>();
   const databasePath = resolveDatabasePath(params.databaseOptions);
   const validatedReceipts = new WeakMap<PlacementStandingGrantRecord, string>();
+  const readReceipt = (grant: PlacementStandingGrantRecord) =>
+    readSqliteDatabaseRowTokenForPath(databasePath, [
+      ["operator_approvals", grant.mintedByApprovalId],
+      ["worker_session_placements", grant.sessionId],
+      ["worker_environments", grant.environmentId],
+    ]);
   const readAsync = (input: PlacementGrantReadInput) =>
     readPlacementStandingGrant(input, {
       databaseOptions: params.databaseOptions,
@@ -236,8 +246,9 @@ export function createPlacementStandingGrantRuntime(params: {
     }
     return { outcome: "consumed", grant };
   };
-  const consume = (
+  const consumeOrDefer = (
     binding: PlacementStandingGrantMintSpec,
+    onContention?: OnDispatchContention,
   ): ConsumePlacementStandingGrantResult => {
     const result = checkLocal(binding);
     if (result.outcome !== "consumed") {
@@ -246,32 +257,74 @@ export function createPlacementStandingGrantRuntime(params: {
     if (!samePlacement(result.grant, binding)) {
       return { outcome: "placement-changed" };
     }
-    // Revocations between the worker snapshot and the transport effect invalidate the grant.
     const receipt = validatedReceipts.get(result.grant);
-    return receipt && receipt === readSqliteDatabaseWriteTokenForPath(databasePath)
-      ? result
-      : { outcome: "no-grant" };
+    const current = receipt && readReceipt(result.grant);
+    if (receipt && typeof current === "object" && onContention) {
+      const captured = { ...binding };
+      onContention(async () => {
+        try {
+          const validated = await validateAsync(captured, result.grant, receipt);
+          return validated.outcome === "consumed";
+        } catch {
+          return false;
+        }
+      });
+    }
+    return receipt && receipt === current ? result : { outcome: "no-grant" };
   };
-  const validateAsync = async (input: PlacementStandingGrantMintSpec) => {
+  const validateAsync = async (
+    input: PlacementStandingGrantMintSpec,
+    expectedGrant?: PlacementStandingGrantRecord,
+    expectedReceipt?: string,
+  ): Promise<ConsumePlacementStandingGrantResult> => {
     const binding = { ...input };
     const before = checkLocal(binding);
     if (before.outcome !== "consumed") {
       return before;
     }
-    const receipt = readSqliteDatabaseWriteTokenForPath(databasePath);
-    const rows = await readAsync({ ...binding, approvalId: before.grant.mintedByApprovalId });
-    const current = checkLocal(binding);
-    if (current.outcome !== "consumed") {
-      return current;
+    const grant = before.grant;
+    if (expectedGrant && expectedGrant !== grant) {
+      return { outcome: "no-grant" };
     }
-    if (current.grant !== before.grant) {
-      return { outcome: "no-grant" } as const;
+    const deadline = performance.now() + 1_000;
+    let requiredReceipt = expectedReceipt;
+    let receipt = readReceipt(grant);
+    for (;;) {
+      if (typeof receipt === "object") {
+        const remaining = deadline - performance.now();
+        if (remaining <= 0 || !(await receipt.wait(remaining)) || performance.now() >= deadline) {
+          return { outcome: "no-grant" };
+        }
+        receipt = readReceipt(grant);
+        continue;
+      }
+      if (!receipt || (requiredReceipt && receipt !== requiredReceipt)) {
+        return { outcome: "no-grant" };
+      }
+      const rows = await readAsync({ ...binding, approvalId: grant.mintedByApprovalId });
+      const current = checkLocal(binding);
+      if (current.outcome !== "consumed") {
+        return current;
+      }
+      if (current.grant !== grant) {
+        return { outcome: "no-grant" };
+      }
+      const result = checkRows(binding, grant, rows);
+      if (result.outcome !== "consumed") {
+        return result;
+      }
+      const after = readReceipt(grant);
+      if (typeof after === "object") {
+        requiredReceipt = receipt;
+        receipt = after;
+        continue;
+      }
+      if (after !== receipt) {
+        return { outcome: "no-grant" };
+      }
+      validatedReceipts.set(grant, receipt);
+      return result;
     }
-    const result = checkRows(binding, current.grant, rows);
-    if (result.outcome === "consumed" && receipt) {
-      validatedReceipts.set(result.grant, receipt);
-    }
-    return result;
   };
   const retain = (grant: PlacementStandingGrantRecord, rows: PlacementGrantRows): boolean => {
     if (checkRows(grant, grant, rows, false).outcome !== "consumed") {
@@ -295,7 +348,6 @@ export function createPlacementStandingGrantRuntime(params: {
       if (!validResolutionInput(input)) {
         return { binding: null };
       }
-      // Capture every session's retained parent; the current placement selects one in the snapshot.
       const candidates = new Map(
         [...grants.values()]
           .filter((candidate) => matchesGrantOperation(candidate, input))
@@ -338,6 +390,7 @@ export function createPlacementStandingGrantRuntime(params: {
     },
     validateAsync,
     consumeAsync: validateAsync,
-    consume,
+    consume: (binding) => consumeOrDefer(binding),
+    consumeOrDefer,
   };
 }

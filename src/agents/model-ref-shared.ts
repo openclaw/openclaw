@@ -1,4 +1,3 @@
-/** Pure provider/model reference types, keys, and formatting. */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { ManifestModelIdNormalizationSource } from "../plugins/manifest-model-id-normalization.js";
@@ -25,7 +24,6 @@ export type ModelRefNormalizeOptions = ModelManifestNormalizationContext & {
   allowPluginNormalization?: boolean;
 };
 
-/** Return the legacy raw key when it differs from the canonical key. */
 export function legacyModelKey(provider: string, model: string): string | null {
   const providerId = provider.trim();
   const modelId = model.trim();
@@ -37,7 +35,6 @@ export function legacyModelKey(provider: string, model: string): string | null {
   return rawKey === canonicalKey ? null : rawKey;
 }
 
-/** Preserve literal provider/model refs that already include a provider prefix twice. */
 export function formatLiteralProviderPrefixedModelRef(provider: string, modelRef: string): string {
   const providerId = normalizeProviderId(provider);
   const trimmedRef = modelRef.trim();

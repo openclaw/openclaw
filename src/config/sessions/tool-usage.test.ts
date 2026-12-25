@@ -154,7 +154,6 @@ it("imports terminal calls once through workers, preserves live counts, and fenc
       }),
     ).toBe(true);
     await pruneRegisteredAgentToolUsage({ env, now: now + 91 * day, assertCurrent: () => {} });
-    // An earlier read clock proves the expired row was deleted, not only hidden.
     expect((await readAgentToolUsageStatus(options)).rows).toEqual([]);
 
     const storePath = state.statePath("shared", "sessions.json");
@@ -352,8 +351,6 @@ it("keeps reset ahead of a later flush while its execution capture is pending", 
 
 it("prunes registered stores without recreating a retired agent's removed directory", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
-    // A retired agent absent from config whose directory Doctor's advice removed; its
-    // registration stays and no process has its store open (#205927).
     const retiredPath = resolveOpenClawAgentSqlitePath({ agentId: "retired", env });
     const retiredDir = path.dirname(path.dirname(retiredPath));
     fs.mkdirSync(path.dirname(retiredPath), { recursive: true });
@@ -370,7 +367,6 @@ it("prunes registered stores without recreating a retired agent's removed direct
     await pruneRegisteredAgentToolUsage({ env, now: now + 91 * day, assertCurrent: () => {} });
 
     expect(fs.existsSync(retiredDir)).toBe(false);
-    // The missing store is skipped, not fatal: other registered stores are still pruned.
     expect((await readAgentToolUsageStatus(live)).rows).toEqual([]);
   });
 });

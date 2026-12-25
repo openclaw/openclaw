@@ -1,5 +1,3 @@
-// node --import ./scripts/tsx.mjs scripts/bench-control-ui-hmr.mts --out-dir <dir> --samples 10
-// Real Vite config and browser transport; only the page and source edits are synthetic.
 import { randomUUID } from "node:crypto";
 import { watch } from "node:fs";
 import fs from "node:fs/promises";
@@ -298,7 +296,6 @@ import.meta.hot.accept(["./src/lib/model-catalog-cache.ts", "./src/lib/bytes-bas
         } else {
           await fs.writeFile(file, original);
           modified.delete(file);
-          // Wait for the restored module to be served before the next measured save.
           server.environments.client.moduleGraph.invalidateAll();
           await page.reload();
           await page.locator(".chat-conversation-loading__lines > span").first().waitFor();

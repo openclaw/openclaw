@@ -1,9 +1,28 @@
 import { expect, it } from "vitest";
 import { ErrorCodes } from "../../packages/gateway-protocol/src/index.js";
+import { FailoverError } from "../agents/failover-error.js";
+import { throwFallbackFailureSummary } from "../agents/model-fallback-attempt.js";
+import { formatPodmanNetworkBlockedMessage } from "../agents/sandbox/network-mode.js";
+import { toSandboxProvisioningError } from "../agents/sandbox/provisioning-error.js";
+import { attachErrorDiagnostic, formatErrorMessageForDisplay } from "../infra/error-diagnostics.js";
 import { decodePostgresError } from "../infra/postgres-sync/protocol.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import { IncognitoSessionEndedError } from "../state/incognito-session-error.js";
 import { errorShapeFromError } from "./error-shape.js";
+
+it("preserves actionable sandbox recovery instead of its log summary", () => {
+  const message = formatPodmanNetworkBlockedMessage("pasta:--map-gw");
+  const error = toSandboxProvisioningError(new Error(message), "podman");
+  const packet = JSON.stringify(
+    errorShapeFromError(ErrorCodes.UNAVAILABLE, error, { message: "shortened log summary" }),
+  );
+  const wire: unknown = JSON.parse(packet);
+  expect(wire).toMatchObject({ message: expect.stringContaining(message) });
+  expect(wire).toMatchObject({
+    message: expect.stringContaining("Existing sandboxes keep running"),
+  });
+  expect(wire).not.toHaveProperty("cause");
+});
 
 const workerError = (code: ConstructorParameters<typeof SqliteWorkerError>[1]) =>
   new SqliteWorkerError("PRIVATE_WORKER", code);
@@ -136,4 +155,105 @@ it.each([
     message:
       "OpenClaw couldn't save your conversation because the disk is full. Free up space on the computer running OpenClaw before continuing.",
   });
+});
+
+it("serializes provider-authored recovery text instead of the raw provider diagnostic", () => {
+  const recovery =
+    'Ollama model "qwen3:1.7b" was not found. Run `ollama pull qwen3:1.7b` on the configured Ollama host. Choose another model in the OpenClaw app instead.';
+  const failure = new FailoverError('404 {"error":"model \'qwen3:1.7b\' not found"}', {
+    reason: "model_not_found",
+    provider: "ollama",
+    model: "qwen3:1.7b",
+    status: 404,
+    code: "404",
+    rawError: '404 {"error":"model \'qwen3:1.7b\' not found"}',
+    userMessage: recovery,
+    providerAuthoredUserMessage: true,
+  });
+  const result = errorShapeFromError(ErrorCodes.UNAVAILABLE, failure);
+  expect(result.message).toBe(recovery);
+  expect(result.message).not.toContain("404");
+});
+
+it("keeps attached diagnostics downstream of the provider-authored recovery text", () => {
+  const recovery = "Ollama model is not installed. Run `ollama pull qwen3:1.7b`.";
+  const failure = new FailoverError("raw provider diagnostic", {
+    reason: "model_not_found",
+    provider: "ollama",
+    model: "qwen3:1.7b",
+    userMessage: recovery,
+    providerAuthoredUserMessage: true,
+  });
+  attachErrorDiagnostic(failure, "stderr: earlier request timed out");
+  const shape = errorShapeFromError(ErrorCodes.UNAVAILABLE, failure);
+  // The agent RPC boundary now carries recovery text; the diagnostic still attaches later
+  // through formatErrorMessageForDisplay so operators keep the underlying detail.
+  expect(shape.message).toBe(recovery);
+  expect(formatErrorMessageForDisplay(shape)).toContain("earlier request timed out");
+});
+
+it("keeps the raw diagnostic for unmarked provider failures", () => {
+  const failure = new FailoverError("provider request failed", {
+    reason: "model_not_found",
+    provider: "ollama",
+    model: "qwen3:1.7b",
+    userMessage: "should not be used without the provider-authored marker",
+  });
+  const result = errorShapeFromError(ErrorCodes.UNAVAILABLE, failure);
+  expect(result.message).toContain("provider request failed");
+  expect(result.message).not.toContain("should not be used");
+});
+
+it("keeps the fallback summary instead of a nested leg's pull hint", () => {
+  const pullHint = 'Ollama model "qwen3:1.7b" was not found. Run `ollama pull qwen3:1.7b`.';
+  let summaryError: unknown;
+  try {
+    throwFallbackFailureSummary({
+      attempts: [
+        {
+          provider: "anthropic",
+          model: "claude-sonnet-4-5",
+          reason: "rate_limit",
+          error: "429 Rate limit reached",
+        },
+        {
+          provider: "ollama",
+          model: "qwen3:1.7b",
+          reason: "model_not_found",
+          error: "404 model 'qwen3:1.7b' not found",
+        },
+      ],
+      candidates: [
+        {
+          provider: "anthropic",
+          model: "claude-sonnet-4-5",
+          routeOrigin: "requested",
+          routeResolution: "resolved",
+        },
+        {
+          provider: "ollama",
+          model: "qwen3:1.7b",
+          routeOrigin: "configured-fallback",
+          routeResolution: "resolved",
+        },
+      ],
+      lastError: new FailoverError("404 model 'qwen3:1.7b' not found", {
+        reason: "model_not_found",
+        provider: "ollama",
+        model: "qwen3:1.7b",
+        status: 404,
+        userMessage: pullHint,
+        providerAuthoredUserMessage: true,
+      }),
+      label: "models",
+      formatAttempt: ({ provider, model, error, reason }) =>
+        `${provider}/${model}: ${error} (${reason})`,
+    });
+  } catch (error) {
+    summaryError = error;
+  }
+  const result = errorShapeFromError(ErrorCodes.UNAVAILABLE, summaryError);
+  expect(result.message).toContain("All models failed");
+  expect(result.message).toContain("429 Rate limit reached");
+  expect(result.message).not.toContain(pullHint);
 });

@@ -1,4 +1,4 @@
-import { Show, onSettled, createMemo, createSignal, lazy, merge } from "solid-js";
+import { Show, onSettled, createMemo, createSignal, lazy } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import { createTextOverflow } from "../../../components/solid/text-overflow.ts";
@@ -20,7 +20,7 @@ import {
 } from "./chat-details-environment-data.ts";
 import type { ChatDetailsEnvironmentDesktopProps } from "./chat-details-types.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
-import { createChatMachinePresentation } from "./chat-pane-placement.tsx";
+import { createChatEnvironmentPlacement } from "./chat-pane-placement.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 registerEnglishCatalog(registerChatDetailsEnglish);
@@ -28,7 +28,6 @@ registerEnglishCatalog(registerChatDetailsEnglish);
 const ChatDetailsEnvironmentBody = lazy(loadChatDetailsEnvironmentBody, {
   export: "ChatDetailsEnvironmentBody",
 });
-// Prepare the lazy binding before Desktop measures its expanded sections.
 void ChatDetailsEnvironmentBody.preload().catch(() => undefined);
 
 export function ChatDetailsEnvironment(props: ChatDetailsEnvironmentDesktopProps) {
@@ -36,21 +35,13 @@ export function ChatDetailsEnvironment(props: ChatDetailsEnvironmentDesktopProps
   const [localExpanded, setLocalExpanded] = createSignal(true);
   const expanded = () => props.expanded ?? localExpanded();
   const visible = createDocumentVisibility();
-  const session = () => props.details.selectedSession;
-  const placement = merge(
-    () => ({ session: session() }),
-    () => props.placement ?? {},
+  const { placement, machine, host } = createChatEnvironmentPlacement(
+    () => props.details.selectedSession,
+    () => props.placement,
   );
-  const machine = createChatMachinePresentation(placement);
-  const machineMenu = () => props.placement && machine()?.showPlacementMenu;
-  // Only a placed environment establishes another executor. execNode/deviceFolder
-  // alone cannot distinguish the Gateway host from a separate computer.
-  const host = () =>
-    machine()?.showPlacementMenu && machine()?.environmentId ? machine()?.machineName : undefined;
   const summaryHost = () => (machine()?.placementState === "active" ? host() : undefined);
   const connection = () => {
     const current = machine();
-    // Cloud placements do not carry the device-only runner status. Match the native machine view.
     return current?.placementState === "active"
       ? current.deviceOffline
         ? "offline"
@@ -83,11 +74,9 @@ export function ChatDetailsEnvironment(props: ChatDetailsEnvironmentDesktopProps
     return result && hasEnvironmentTextChanges(result) ? result : undefined;
   };
   const hasContent = createMemo(() =>
-    Boolean(machineMenu() || host() || branchName() || work() || facts().worktree || changes()),
+    Boolean(props.placement || host() || branchName() || work() || facts().worktree || changes()),
   );
-  // Capture cache availability before the first asynchronous arrival.
   const [initiallyEmpty] = createSignal<boolean>((previous) => previous ?? !hasContent());
-  // Empty sections must keep reading even when the saved disclosure choice is closed.
   const requestUncommitted = createMemo(() =>
     (props.observing ?? props.presented) && visible() && (expanded() || !hasContent())
       ? props.onRequestUncommitted
@@ -155,7 +144,7 @@ export function ChatDetailsEnvironment(props: ChatDetailsEnvironmentDesktopProps
                   {...props}
                   placement={placement}
                   expanded={expanded()}
-                  machineMenu={machineMenu()}
+                  machineMenu={Boolean(props.placement)}
                   host={host()}
                   branchName={branchName()}
                   worktree={facts().worktree}
@@ -169,7 +158,6 @@ export function ChatDetailsEnvironment(props: ChatDetailsEnvironmentDesktopProps
             </ChatDetailsDesktopSection>
           </div>
         );
-        // The disclosure must restore its initial body before measuring the whole entrance.
         onSettled(() =>
           initiallyEmpty() && props.presented ? animateDetailsDesktopEntrance(shell) : undefined,
         );

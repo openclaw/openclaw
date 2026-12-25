@@ -17,9 +17,11 @@ export function subagentWorkerOutcomeStatus(
   reason: SubagentLifecycleEndedReason | undefined,
   outcome: SubagentRunOutcome | undefined,
 ) {
-  return reason === SUBAGENT_ENDED_REASON_GATEWAY_RESTART
-    ? "unknown"
-    : (outcome?.status ?? "unknown");
+  return reason === SUBAGENT_ENDED_REASON_KILLED
+    ? SUBAGENT_ENDED_OUTCOME_KILLED
+    : reason === SUBAGENT_ENDED_REASON_GATEWAY_RESTART
+      ? "interrupted"
+      : (outcome?.status ?? "unknown");
 }
 
 export const SUBAGENT_ENDED_OUTCOME_OK = "ok" as const;

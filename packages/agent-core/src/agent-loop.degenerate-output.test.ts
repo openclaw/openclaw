@@ -36,10 +36,8 @@ function recordTool(calls: unknown[]): AgentTool {
   };
 }
 
-// The stream owner ends a tool-call argument stream that only grows whitespace, for every
-// provider. Real HTTP and the Chat Completions transport; only the wire frames are scripted.
 describe("degenerate tool-call arguments through Chat Completions", () => {
-  it("stops a whitespace runaway after 4 KiB instead of streaming to the output cap", async () => {
+  it("stops a tool call whose arguments grow 2 KiB of whitespace", async () => {
     let whitespaceSent = 0;
     let requests = 0;
     const closed = Promise.withResolvers<void>();
@@ -48,18 +46,27 @@ describe("degenerate tool-call arguments through Chat Completions", () => {
     await withServer(
       (_req, res) => {
         requests += 1;
-        res.on("close", () => closed.resolve());
         startSse(res);
+        if (requests > 1) {
+          writeSse(res, makeCompletionsChunk({ role: "assistant", content: "done" }));
+          writeSse(res, makeCompletionsChunk({}, "stop"));
+          res.end("data: [DONE]\n\n");
+          return;
+        }
+        res.on("close", () => closed.resolve());
         writeSse(res, callStart);
         writeSse(res, argumentChunk('{"code":"return 1;"'));
-        // The captured runaway: newline and indent forever, ~66 tokens/s until max_output_tokens.
         streaming = (async () => {
-          for (let index = 0; index < 20_000 && !res.destroyed; index += 1) {
+          for (let index = 0; whitespaceSent < 2 * 1024 && !res.destroyed; index += 1) {
             writeSse(res, argumentChunk(index % 2 ? "     " : "\n"));
             whitespaceSent += index % 2 ? 5 : 1;
             await setImmediate();
           }
-          res.end();
+          if (!res.destroyed) {
+            writeSse(res, argumentChunk("}"));
+            writeSse(res, makeCompletionsChunk({}, "tool_calls"));
+          }
+          res.end("data: [DONE]\n\n");
         })();
       },
       async (baseUrl) => {
@@ -75,7 +82,6 @@ describe("degenerate tool-call arguments through Chat Completions", () => {
           role: "assistant",
           stopReason: "error",
           errorCode: "degenerate_output",
-          // Attribution without content: the tool name, never the arguments.
           diagnostics: [
             {
               type: "degenerate_output",
@@ -90,13 +96,22 @@ describe("degenerate tool-call arguments through Chat Completions", () => {
     );
     expect(calls).toEqual([]);
     expect(requests).toBe(1);
-    // 4 KiB plus what was in flight when the abort reached the socket; main sent all 60,000.
-    expect(whitespaceSent).toBeGreaterThanOrEqual(4 * 1024);
-    expect(whitespaceSent).toBeLessThan(16 * 1024);
   });
 
-  it("runs a 200 KiB argument whose whitespace runs stay below 4 KiB", async () => {
-    const code = `${" ".repeat(4 * 1024 - 1)};`.repeat(50);
+  it("runs legitimate arguments: indented heredoc, base64 with escaped newlines, padded lines", async () => {
+    const heredoc = [
+      "cat <<'EOF' > script.py",
+      "def main():",
+      "        if True:",
+      "                return 1",
+      "EOF",
+    ].join("\n");
+    const base64 = Array.from({ length: 40 }, (_, line) =>
+      Buffer.alloc(57, line).toString("base64"),
+    ).join("\n");
+    const code = [heredoc, base64, `name${" ".repeat(200)}|`, `wide${" ".repeat(1023)}|`].join(
+      "\n",
+    );
     const args = JSON.stringify({ code });
     const calls: unknown[] = [];
     await withServer(
@@ -107,8 +122,8 @@ describe("degenerate tool-call arguments through Chat Completions", () => {
           writeSse(res, makeCompletionsChunk({}, "stop"));
         } else {
           writeSse(res, callStart);
-          for (let offset = 0; offset < args.length; offset += 1024) {
-            writeSse(res, argumentChunk(args.slice(offset, offset + 1024)));
+          for (let offset = 0; offset < args.length; offset += 16) {
+            writeSse(res, argumentChunk(args.slice(offset, offset + 16)));
           }
           writeSse(res, makeCompletionsChunk({}, "tool_calls"));
         }
@@ -125,5 +140,93 @@ describe("degenerate tool-call arguments through Chat Completions", () => {
       },
     );
     expect(calls).toEqual([{ code }]);
+  });
+});
+
+describe("whitespace-only text and reasoning through Chat Completions", () => {
+  it.each([
+    { block: "text", delta: (text: string) => ({ content: text }) },
+    { block: "reasoning", delta: (text: string) => ({ reasoning_content: text }) },
+  ])("stops a $block block that only grows whitespace", async ({ delta }) => {
+    let whitespaceSent = 0;
+    let whitespacePublished = 0;
+    let requests = 0;
+    const chunksPerBatch = 8;
+    const whitespace = "\n    ".repeat(1_500);
+    const closed = Promise.withResolvers<void>();
+    const publishedPrefix = Promise.withResolvers<void>();
+    let stalled: Error | undefined;
+    let streaming = Promise.resolve();
+    await withServer(
+      (_req, res) => {
+        requests += 1;
+        startSse(res);
+        res.once("close", () => closed.resolve());
+        res.setTimeout(2_000, () => {
+          stalled = new Error(
+            `Whitespace fixture stalled: ${whitespaceSent} sent, ${whitespacePublished} published`,
+          );
+          res.destroy();
+        });
+        writeSse(
+          res,
+          makeCompletionsChunk({ role: "assistant", ...delta("Checking the status.") }),
+        );
+        streaming = (async () => {
+          for (let index = 0; whitespaceSent < whitespace.length && !res.destroyed; index += 1) {
+            if (whitespaceSent === 4_095) {
+              await Promise.race([publishedPrefix.promise, closed.promise]);
+              if (res.destroyed) {
+                break;
+              }
+            }
+            const end = whitespaceSent === 4_095 ? 4_096 : whitespaceSent + 65;
+            const part = whitespace.slice(whitespaceSent, end);
+            writeSse(res, makeCompletionsChunk(delta(part)));
+            whitespaceSent += part.length;
+            if ((index + 1) % chunksPerBatch === 0) {
+              await setImmediate();
+            }
+          }
+        })();
+      },
+      async (baseUrl) => {
+        const { run } = fixtures.captureToolLoop({
+          tools: [],
+          config: {
+            model: makeCompletionsModel({ baseUrl, reasoning: true }),
+            apiKey: "synthetic-test-key",
+          },
+          streamFn: createOpenAICompletionsTransportStreamFn(),
+          onEvent(event) {
+            if (event.type !== "message_update") {
+              return;
+            }
+            const update = event.assistantMessageEvent;
+            if (update.type === "text_delta" || update.type === "thinking_delta") {
+              whitespacePublished += update.delta.length - update.delta.trimEnd().length;
+              if (whitespacePublished === 4_095) {
+                publishedPrefix.resolve();
+              }
+            }
+          },
+        });
+        const messages = await run;
+        await closed.promise;
+        await streaming;
+        if (stalled) {
+          throw stalled;
+        }
+        expect(messages.at(-1)).toMatchObject({
+          role: "assistant",
+          stopReason: "error",
+          errorCode: "openclaw_repetitive_output",
+          content: [{ type: "text", text: "[Repetitive output stopped]" }],
+        });
+      },
+    );
+    expect(requests).toBe(1);
+    expect(whitespacePublished).toBe(4_095);
+    expect(whitespaceSent).toBeLessThan(8_000);
   });
 });

@@ -203,7 +203,6 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
         streamedErrorDraftText = streamedErrorDraftText === undefined ? undefined : text;
       }
     }
-    // Telegram edits cannot retarget an already-sent preview.
     const preservesPreviewReplyTarget =
       payload.replyToId === undefined ||
       resolveTelegramReplyId(payload.replyToId) ===
@@ -267,7 +266,6 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
       }
       if (finalizePreview) {
         if (previewAlreadyVisible) {
-          // Cleanup cannot invalidate an accepted preview or create fresh send custody.
           await lane.stream?.stop().catch(() => undefined);
         } else {
           await lane.stream?.stop();
@@ -280,7 +278,6 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
       }
       const messageId = stream.messageId();
       if (typeof messageId !== "number") {
-        // A lost send of earlier preview text cannot stand in for this final; send it normally.
         if (finalizePreview && stream.sendMayHaveLanded(previewText)) {
           const retainedDelivery = lane.retainedPromptContextPages.length
             ? createAcceptedChannelDeliveryResult({
@@ -313,8 +310,6 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
         return undefined;
       }
       if (finalizePreview && stream.lastDeliveredText() !== previewText) {
-        // Retained pagination pages stay concrete while normal delivery resumes
-        // the suffix, so their shared projection sequence remains valid.
         if (
           !lane.retainedPromptContextPages.length ||
           !stream.remainingFinalContent()?.text.trimEnd()
@@ -425,10 +420,7 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
             btw: _btw,
             ...rest
           } = payload.audioAsVoice === true ? applyTextToPayload(payload, mediaText) : payload;
-          mediaPayload = copyReplyPayloadMetadata(
-            payload,
-            payload.audioAsVoice === true ? { ...rest, spokenText: mediaText } : rest,
-          );
+          mediaPayload = copyReplyPayloadMetadata(payload, rest);
         }
         if (stripButtons || buttons) {
           const channelData = mediaPayload.channelData ?? {};
@@ -499,8 +491,6 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
       });
     }
 
-    // Accepted pagination pages remain visible. If bounded final retries exhaust,
-    // deliver only the unaccepted suffix so fallback cannot duplicate the prefix.
     const deliveryResult = await params.sendPayload(
       applyTextToPayload(payload, retainedFinalContent?.sourceText ?? text),
       {

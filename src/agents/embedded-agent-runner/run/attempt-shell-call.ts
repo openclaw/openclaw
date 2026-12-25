@@ -86,10 +86,18 @@ export function createShellCallAdmission(
     }
     const source = claim.sources[0];
     const channel = normalizeMessageChannel(source?.originatingChannel);
+    const event = source?.run.internalEventExecution;
+    const provenance = source?.run.inputProvenance;
+    const restart =
+      claim.sources.length === 1 &&
+      event?.deliver !== false &&
+      provenance?.kind === "internal_system" &&
+      provenance.sourceTool === "restart"
+        ? event?.restartRequester
+        : undefined;
     if (
       !source?.originatingTo ||
-      source.run.internalEventExecution ||
-      source.run.inputProvenance?.kind === "internal_system" ||
+      (!restart && (event || provenance?.kind === "internal_system")) ||
       !channel ||
       !isDeliverableMessageChannel(channel)
     ) {
@@ -101,15 +109,15 @@ export function createShellCallAdmission(
         resolveFollowupReplyDeliveryKey,
         resolveFollowupAuthorizationKey,
       },
-      { captureQueuedOperatorRecoverySource },
+      { captureOrdinaryOperatorRecoverySource },
     ] = await Promise.all([
       import("../../../auto-reply/reply/queue/delivery-context.js"),
       import("../../../gateway/operator-run-recovery-source.js"),
     ]);
-    // Collected input can share a reply only when both delivery and authority agree.
     const routeKey = resolveFollowupReplyDeliveryKey(source);
     const authorizationKey = resolveFollowupAuthorizationKey(source);
     if (
+      !restart &&
       claim.sources.some(
         (input) =>
           input.run.internalEventExecution ||
@@ -125,8 +133,8 @@ export function createShellCallAdmission(
       to: source.originatingTo,
       accountId: source.originatingAccountId,
       threadId: source.originatingThreadId,
-      replyToId: resolveFollowupReplyAnchor(source),
-      operatorSource: captureQueuedOperatorRecoverySource(
+      replyToId: restart ? restart.replyToId : resolveFollowupReplyAnchor(source),
+      operatorSource: captureOrdinaryOperatorRecoverySource(
         readRunOperatorAuthority({ admittedRunContext }),
       ),
     };

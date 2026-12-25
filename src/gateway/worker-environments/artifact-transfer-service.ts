@@ -12,6 +12,11 @@ export type TransferArtifact = {
   tarballBytes: number;
 };
 
+export type ArtifactTransferProgress = {
+  representation: "archive" | "manifest" | "files";
+  totalBytes: number;
+};
+
 type ArtifactTransferRevocationReason =
   | "expired"
   | "owner cancelled"
@@ -29,8 +34,8 @@ export type ArtifactTransferCapability = {
   abortController: AbortController;
   stopWatching?: () => void;
   isAuthorized: () => boolean;
-  onProgress?: (servedBytes: number) => void;
-  onInterrupted?: (servedBytes: number, reason: string) => void;
+  onProgress?: (servedBytes: number, progress: ArtifactTransferProgress) => void;
+  onInterrupted?: (servedBytes: number, reason: string, progress: ArtifactTransferProgress) => void;
   revocationReason?: ArtifactTransferRevocationReason;
 };
 
@@ -71,9 +76,7 @@ export function createArtifactTransferService() {
       ) {
         return true;
       }
-    } catch {
-      // A lost or throwing owner closes the capability; bearer possession cannot revive it.
-    }
+    } catch {}
     revokeCapability(
       capability,
       capability.expiresAtMs <= Date.now() ? "expired" : "authorization lost",
@@ -92,8 +95,8 @@ export function createArtifactTransferService() {
       maxServes: number;
       isAuthorized: () => boolean;
       signal?: AbortSignal;
-      onProgress?: (servedBytes: number) => void;
-      onInterrupted?: (servedBytes: number, reason: string) => void;
+      onProgress?: ArtifactTransferCapability["onProgress"];
+      onInterrupted?: ArtifactTransferCapability["onInterrupted"];
     }): { token: string; expiresAtMs: number } {
       if (
         !Number.isSafeInteger(params.artifact.tarballBytes) ||
@@ -170,7 +173,6 @@ export function createArtifactTransferService() {
         return null;
       }
       const { capability } = authorization;
-      // Keep the descriptor from validation through streaming; never reopen a swapped path.
       const { handle, stat } = await openLocalFileSafely({
         filePath: capability.artifact.tarballPath,
       });

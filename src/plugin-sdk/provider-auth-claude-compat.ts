@@ -16,8 +16,6 @@ const CLAUDE_CLI_KEYCHAIN_SERVICE = "Claude Code-credentials";
 const CLAUDE_CLI_KEYCHAIN_TIMEOUT_MS = 2_000;
 const CLAUDE_CLI_KEYCHAIN_ACCOUNT_FALLBACK = "claude-code-user";
 const MACOS_SECURITY_PATH = "/usr/bin/security";
-// Any of these in the child environment means the Claude CLI authenticates some other
-// way than its stored login, so the stored account is not who runs.
 const CLAUDE_NON_NATIVE_AUTH_ENV_KEYS = [
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_API_TOKEN",
@@ -32,10 +30,8 @@ const CLAUDE_NON_NATIVE_AUTH_ENV_KEYS = [
   "CLAUDE_CODE_USE_FOUNDRY",
   "ANTHROPIC_UNIX_SOCKET",
 ] as const;
-// Pinned Claude SDK YK() accepts this exact ASCII set and otherwise uses the fallback.
 const SAFE_KEYCHAIN_ACCOUNT_PATTERN = /^[a-zA-Z0-9._-]+$/u;
 
-/** Retired Claude CLI credential shape kept only for source compatibility. */
 type ClaudeCliCredential =
   | {
       type: "oauth";
@@ -81,8 +77,6 @@ type ClaudeCliCache = {
 
 let claudeCliCache: ClaudeCliCache | null = null;
 
-// Every resolver below reads the environment it is given. Default is the Gateway process;
-// the native owner lookup passes the environment the child Claude actually receives.
 function resolveClaudeCliConfigDir(homeDir?: string, env: NodeJS.ProcessEnv = process.env): string {
   if (homeDir !== undefined) {
     return path.join(resolveOsHomeRelativePath(homeDir, { env }), ".claude");
@@ -112,8 +106,6 @@ function resolveClaudeCliCredentialsPath(
   if (secureStorageDir === undefined) {
     return resolveClaudeCliPath(undefined, CLAUDE_CLI_CREDENTIALS_FILE, env);
   }
-  // Claude treats an explicit empty override as the default credential store,
-  // even when CLAUDE_CONFIG_DIR points at a separate settings directory.
   const credentialDir = secureStorageDir
     ? path.resolve(secureStorageDir)
     : path.join(resolveOsHomeRelativePath("~", { env }), ".claude");
@@ -143,8 +135,6 @@ function resolveClaudeCliKeychainService(
   if (!selectedDir) {
     return CLAUDE_CLI_KEYCHAIN_SERVICE;
   }
-  // Claude Code normalizes this selector before hashing its Keychain service suffix.
-  // Keep byte-for-byte parity or decomposed Unicode config paths query a different item.
   const suffix = createHash("sha256")
     .update(selectedDir.normalize("NFC"))
     .digest("hex")
@@ -171,8 +161,6 @@ function parseClaudeCliOauthCredential(value: unknown): ClaudeCliCredential | nu
   if (
     typeof accessToken !== "string" ||
     !accessToken ||
-    // The shipped token variant is access-only (no refresh token), not expiry-free.
-    // Both public credential variants require a finite expiry for safe reuse.
     typeof expiresAt !== "number" ||
     !Number.isFinite(expiresAt) ||
     expiresAt <= 0
@@ -214,17 +202,12 @@ type ClaudeNativeLoginOptions = {
   homeDir?: string;
   platform?: NodeJS.Platform;
   execSync?: typeof execSync;
-  /** Environment the `claude` process receives. Defaults to the Gateway process. */
   env?: NodeJS.ProcessEnv;
 };
 
-/** Anthropic's account lookup for a Claude OAuth access token, the one Claude CLI itself uses. */
 const CLAUDE_OAUTH_PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
 const CLAUDE_OAUTH_PROFILE_TIMEOUT_MS = 3_000;
 const CLAUDE_NATIVE_LOGIN_ATTESTATION_LIMIT = 64;
-// Fingerprints are keyed per process, so they name a token only inside this process and
-// are never persisted. A token belongs to one account for its whole life, so an entry can
-// only stop matching (rotation, logout), never start naming someone else.
 const claudeNativeLoginAttestationKey = randomBytes(32);
 const claudeNativeLoginAttestations = new Map<string, string>();
 
@@ -232,16 +215,8 @@ function fingerprintClaudeNativeLoginToken(token: string): string {
   return createHmac("sha256", claudeNativeLoginAttestationKey).update(token).digest("hex");
 }
 
-/**
- * Attest the owner of the login a local `claude` process would use: the account uuid
- * Anthropic's OAuth profile endpoint returns for the access token itself. The token goes
- * only to that endpoint, with a short timeout, and is never logged, stored or refreshed
- * here. Any failure, an expired token, or a response without an account uuid yields no
- * owner.
- */
 export async function attestClaudeNativeLoginOwner(
   options: ClaudeNativeLoginOptions & {
-    /** Test seam; production always calls the global fetch on the Anthropic endpoint. */
     fetchFn?: typeof fetch;
   } = {},
 ): Promise<{ owner?: string }> {
@@ -256,7 +231,6 @@ export async function attestClaudeNativeLoginOwner(
   }
   let owner: string | undefined;
   try {
-    // The timeout signal also bounds reading the body.
     const response = await (options.fetchFn ?? globalThis.fetch)(CLAUDE_OAUTH_PROFILE_URL, {
       headers: {
         Authorization: `Bearer ${token.value}`,
@@ -272,8 +246,6 @@ export async function attestClaudeNativeLoginOwner(
       owner = uuid ? `uuid:${uuid}` : undefined;
     }
   } catch {
-    // Network, timeout and parse failures all mean no owner. The error is dropped, not
-    // surfaced, so nothing derived from the request can reach a log.
     owner = undefined;
   }
   if (owner) {
@@ -288,21 +260,16 @@ export async function attestClaudeNativeLoginOwner(
   return owner ? { owner } : {};
 }
 
-/** The access token a local `claude` process would authenticate with, or undefined. */
 function readClaudeNativeLoginCredential(
   options: ClaudeNativeLoginOptions,
 ): { value: string; expires: number } | undefined {
   const { homeDir } = options;
   const env = options.env ?? process.env;
   if (
-    // A selected API key, token, or cloud provider replaces the native login entirely.
     CLAUDE_NON_NATIVE_AUTH_ENV_KEYS.some((key) => Boolean(env[key]?.trim())) ||
-    // A relative root resolves against the child's cwd, which this process cannot know.
     [env.CLAUDE_CONFIG_DIR, env.CLAUDE_SECURESTORAGE_CONFIG_DIR].some(
       (dir) => dir && !path.isAbsolute(dir),
     ) ||
-    // Left out of scope: a credential root split from the config root. An API key helper
-    // replaces the login entirely.
     path.dirname(resolveClaudeCliCredentialsPath(homeDir, env)) !==
       resolveClaudeCliConfigDir(homeDir, env) ||
     readClaudeApiKeyHelper(homeDir, env) ||
@@ -326,9 +293,6 @@ function readClaudeNativeLoginCredential(
         ? "absent"
         : probeClaudeKeychainItem(execSyncImpl, service, env)) !== "absent"
     ) {
-      // The live login sits in a Keychain item this process cannot read, or the lookups failed
-      // for a reason other than the item not existing. A credentials file beside it may be
-      // stale, so only a confirmed absence lets the file stand.
       return undefined;
     }
   }
@@ -352,19 +316,12 @@ function withClaudeAccountEmail(
   if (
     path.dirname(resolveClaudeCliCredentialsPath(homeDir)) !== resolveClaudeCliConfigDir(homeDir)
   ) {
-    // oauthAccount is config-scoped, so it cannot identify a credential selected
-    // from an independent secure-storage root.
     return credential;
   }
   const email = readClaudeAccountEmail(homeDir);
   return email ? { ...credential, email } : credential;
 }
 
-/**
- * Claude's user settings `env` block outranks the spawned environment, so it can select an
- * API key, token or cloud provider too. The bundled backend loads no other settings source
- * except admin-managed settings, which Claude always loads.
- */
 function userSettingsSelectNonNativeAuth(homeDir?: string, env: NodeJS.ProcessEnv = process.env) {
   return settingsEnvSelectsNonNativeAuth(
     loadJsonFileThroughSymlink(resolveClaudeCliPath(homeDir, CLAUDE_CLI_USER_SETTINGS_FILE, env)),
@@ -387,12 +344,6 @@ function resolveClaudeManagedSettingsDir(platform: NodeJS.Platform): string {
       : "/etc/claude-code";
 }
 
-/**
- * Claude loads admin-managed settings whatever `--setting-sources` says: the managed file,
- * then each non-hidden `*.json` drop-in. Any of them can set an API key helper or an `env`
- * auth key. A later file can only blank such a key, so checking each file alone may refuse
- * too often but never misses one. MDM and server-managed policy are not readable here.
- */
 function managedSettingsSelectNonNativeAuth(platform: NodeJS.Platform): boolean {
   const dir = resolveClaudeManagedSettingsDir(platform);
   const dropInDir = path.join(dir, CLAUDE_MANAGED_SETTINGS_DROP_IN_DIR);
@@ -401,9 +352,7 @@ function managedSettingsSelectNonNativeAuth(platform: NodeJS.Platform): boolean 
     dropIns = fs
       .readdirSync(dropInDir)
       .filter((name) => name.endsWith(".json") && !name.startsWith("."));
-  } catch {
-    // A missing or unreadable drop-in directory contributes nothing, for Claude too.
-  }
+  } catch {}
   return [
     path.join(dir, CLAUDE_MANAGED_SETTINGS_FILE),
     ...dropIns.map((name) => path.join(dropInDir, name)),
@@ -412,8 +361,6 @@ function managedSettingsSelectNonNativeAuth(platform: NodeJS.Platform): boolean 
     try {
       settings = asNonArrayRecord(loadJsonFileThroughSymlink(file));
     } catch {
-      // A file this process cannot resolve or read (EACCES) is unreadable for the Claude child
-      // running as the same user too, so it contributes nothing, like a missing file.
       return false;
     }
     const helper = settings.apiKeyHelper;
@@ -441,8 +388,6 @@ function readClaudeApiKeyHelper(
     : null;
 }
 
-// `security find-generic-password` exits 44 (errSecItemNotFound) only when the item does not
-// exist. A timeout, spawn error, locked keychain or any other status says nothing about it.
 const SECURITY_ITEM_NOT_FOUND_STATUS = 44;
 
 function isKeychainItemNotFound(error: unknown): boolean {
@@ -459,7 +404,6 @@ type KeychainPasswordProbe =
   | { state: "absent" }
   | { state: "unknown" };
 
-/** Tri-state read of the Keychain login: readable, confirmed absent, or unknown. */
 function readClaudeKeychain(
   execSyncImpl: typeof execSync,
   timeout: number | undefined,
@@ -488,7 +432,6 @@ function readClaudeKeychain(
   }
 }
 
-/** Tri-state metadata lookup: the item exists, is confirmed absent, or the lookup failed. */
 function probeClaudeKeychainItem(
   execSyncImpl: typeof execSync,
   service: string,

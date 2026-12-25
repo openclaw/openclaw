@@ -1,5 +1,4 @@
 import { createExtensionVitestConfig } from "./vitest.extension-config.ts";
-// Vitest extension misc config wires the extension misc test shard.
 import { miscExtensionTestRoots } from "./vitest.extension-misc-paths.mjs";
 
 export function createExtensionMiscVitestConfig(

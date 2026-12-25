@@ -58,6 +58,12 @@ afterEach(() => {
 });
 
 describe("config env vars", () => {
+  it("loads the saved Docker config directory without admitting Docker host overrides", () => {
+    expect(applied(config({ DOCKER_CONFIG: "/operator/docker", DOCKER_HOST: "ignored" }))).toEqual({
+      DOCKER_CONFIG: "/operator/docker",
+    });
+  });
+
   it("blocks config-owned host controls and startup env vars", () => {
     expect(
       applied({
@@ -74,6 +80,7 @@ describe("config env vars", () => {
             OPENCLAW_DISABLE_GATEWAY_LOCAL_TERMINALS: "0",
             OPENCLAW_DISABLE_CRON_HOST_EXECUTION: "0",
             OPENCLAW_DEV_RELOAD_BUNDLED_PLUGINS: "1",
+            OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
             OPENCLAW_NIX_MODE: "1",
             VALID: "literal",
           },

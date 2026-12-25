@@ -3,7 +3,7 @@ import type { WorkerProvider } from "../../plugins/types.js";
 import { completeWorkerNodeSetupForTest } from "./node-enrollment.test-support.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
 import { createWorkerProviderIntent } from "./provider-intent.js";
-import { nodeArtifacts, pendingNodeEnrollment } from "./provider-lifecycle.test-support.js";
+import { nodeArtifacts, pendingNodeEnrollment, create } from "./provider-lifecycle.test-support.js";
 import * as repositoryIdentity from "./repository-github-identity.js";
 import * as repositoryAdmission from "./repository-project-admission.js";
 import * as support from "./service.test-support.js";
@@ -55,11 +55,7 @@ describe("runtime-only image allocation", () => {
     const intent = await service.prepareProjectIntent("development", imageOptions);
     expect(intent.profileSnapshot.runtimePreparation).toMatchObject({ source: "image" });
     expect(intent.profileSnapshot).not.toHaveProperty("project");
-    const ready = await service.createWithRequest({
-      profileId: "development",
-      idempotencyKey: "image-only",
-      admittedIntent: intent,
-    });
+    const ready = await create(service, "image-only", { admittedIntent: intent });
     expect(ready.state).toBe("ready");
     expect(provider.provision).toHaveBeenCalledOnce();
     expect(vi.mocked(provider.provision).mock.calls[0]?.[2]?.project).toBeUndefined();
@@ -191,11 +187,7 @@ describe("runtime-only image allocation", () => {
       };
       const intent = await service.prepareProjectIntent("development", imageOptions);
       await expect(
-        service.createWithRequest({
-          profileId: "development",
-          idempotencyKey: "image-policy-change",
-          admittedIntent: intent,
-        }),
+        create(service, "image-policy-change", { admittedIntent: intent }),
       ).rejects.toThrow("Runtime-only worker preparation changed");
       await service.reconcileOnce();
       expect(allocate).not.toHaveBeenCalled();
@@ -207,23 +199,16 @@ describe("runtime-only image allocation", () => {
     const { service, prepareNodeArtifacts, provider, serviceOptions } = fixture();
     const intent = await service.prepareProjectIntent("development", imageOptions);
     vi.mocked(provider.provision).mockRejectedValueOnce(new Error("Allocation reply lost"));
-    await expect(
-      service.createWithRequest({
-        profileId: "development",
-        idempotencyKey: "image-replay",
-        admittedIntent: intent,
-      }),
-    ).rejects.toThrow("Allocation reply lost");
+    await expect(create(service, "image-replay", { admittedIntent: intent })).rejects.toThrow(
+      "Allocation reply lost",
+    );
     const stored = support.testState.store.list()[0]!;
     expect(stored).toMatchObject({ state: "provisioning", leaseId: null });
     expect(stored.profileSnapshot.runtimePreparation).toMatchObject({ source: "image" });
     await support.reopenWorkerEnvironmentStore();
     support.testState.config.cloudWorkers!.profiles!.development!.settings = { region: "new" };
     const restartedService = support.createService(provider, serviceOptions);
-    const ready = await restartedService.createWithRequest({
-      profileId: "development",
-      idempotencyKey: "image-replay",
-    });
+    const ready = await create(restartedService, "image-replay");
     expect(ready.state).toBe("ready");
     expect(
       vi

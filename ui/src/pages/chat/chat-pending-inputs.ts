@@ -7,6 +7,7 @@ import type {
   ChatPendingInputsPage,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { findChatSubmissionMessage } from "../../lib/chat/history-message-identity.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
@@ -18,6 +19,7 @@ import type {
   PendingInputRequest,
 } from "./chat-pending-inputs.types.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
+import { retainReconnectReply, settleStoppedReconnectReply } from "./chat-reconnect-reply.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 import {
@@ -25,6 +27,7 @@ import {
   readChatSessionProjectionScope,
   reconcileChatInputCustody,
 } from "./history-merge.ts";
+import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 
 export type { PendingSteer } from "./chat-pending-input-display.ts";
 export { buildPendingInputQueueItems } from "./chat-pending-input-presentation.ts";
@@ -34,11 +37,12 @@ export function isPendingInputDismissHidden(view: ChatPendingInputView, id: stri
 }
 
 export function reconcileQueuedInputs(
-  queued: ChatPendingInputsPage["items"],
+  state: ChatState,
+  queued: ChatPendingInputView["queuedInputs"],
   page: ChatPendingInputsPage,
   receipts?: ChatInputReceipts,
   queriedRunIds: readonly string[] = [],
-): ChatPendingInputsPage["items"] {
+): ChatPendingInputView["queuedInputs"] {
   if (page.queuedCount === 0) {
     return [];
   }
@@ -53,14 +57,30 @@ export function reconcileQueuedInputs(
       current.delete(input.id);
     }
   }
-  // Ordinary consumption deletes custody. An exact queried absence retires its
-  // queue projection even when the transcript has advanced beyond that message.
-  return [...current.values()].filter((input) => {
+  const retained: ChatPendingInputView["queuedInputs"] = [];
+  for (const input of current.values()) {
     const receipt = input.runId ? observed.get(input.runId) : undefined;
-    return receipt
-      ? receipt.state === "pending" && receipt.queued
-      : !input.runId || !queried.has(input.runId);
-  });
+    if (
+      receipt
+        ? receipt.state !== "pending" || !receipt.queued
+        : input.runId && queried.has(input.runId)
+    ) {
+      continue;
+    }
+    retained.push(
+      input.waitingFor === page.waitingFor ? input : { ...input, waitingFor: page.waitingFor },
+    );
+  }
+  const localRunId = state.chatRunId;
+  if (
+    localRunId &&
+    !state.chatStream &&
+    page.waitingFor &&
+    retained.some((input) => input.runId === localRunId)
+  ) {
+    reconcileChatRunLifecycle(state, { runId: localRunId, clearLocalRun: true });
+  }
+  return retained;
 }
 
 export function getChatPendingInputs(state: ChatState): ChatPendingInputView | undefined {
@@ -105,7 +125,6 @@ export function rotateInputReceipts(
   queriedRunIds: readonly string[] = [],
 ): void {
   const observed = new Set(queriedRunIds);
-  // Rotate across server, transcript, and browser custody without starving any source.
   view.receiptRunIds = collectChatInputRunIds(state).toSorted(
     (left, right) => Number(observed.has(left)) - Number(observed.has(right)),
   );
@@ -117,27 +136,40 @@ export function reconcilePendingInputPage(
   receipts?: ChatInputReceipts,
 ): ChatPendingInputsPage {
   const { page: displayPage, acceptedRunIds } = reconcileChatInputCustody(state, page, receipts);
-  const settled = new Set([
-    ...(receipts ?? [])
-      .filter(
-        (receipt) =>
-          receipt.state === "consumed" || (receipt.state === "pending" && receipt.cancelled),
-      )
+  const stopped = new Set(
+    receipts
+      ?.filter((receipt) => receipt.state === "pending" && receipt.cancelled)
       .map((receipt) => receipt.runId),
-    ...displayPage.items.filter((input) => input.state === "cancelled").map((input) => input.runId),
-  ]);
-  // Any positive custody receipt transfers retry ownership to the Gateway.
-  for (const item of state.chatQueue) {
-    const canonical = findChatSubmissionMessage(state.chatMessages, item.sendRunId, true);
-    if (
-      item.sendRunId &&
-      (acceptedRunIds.has(item.sendRunId) ||
-        settled.has(item.sendRunId) ||
-        (canonical && (canonical.id !== null || canonical.sequence !== null))) &&
-      (!item.sessionId || item.sessionId === state.currentSessionId)
-    ) {
-      removeQueuedMessage(state, item.id);
+  );
+  for (const input of displayPage.items) {
+    if (input.runId && input.state !== "queued") {
+      stopped.add(input.runId);
     }
+  }
+  for (const item of state.chatQueue) {
+    const runId = item.sendRunId;
+    if (!runId || (item.sessionId && item.sessionId !== state.currentSessionId)) {
+      continue;
+    }
+    const accepted = acceptedRunIds.has(runId);
+    const canonical = accepted ? null : findChatSubmissionMessage(state.chatMessages, runId, true);
+    if (!accepted && (!canonical || (canonical.id === null && canonical.sequence === null))) {
+      continue;
+    }
+    if (accepted ? !stopped.has(runId) : canonical && !canonical.isImported) {
+      const sessionKey = item.sessionKey ?? state.sessionKey;
+      retainReconnectReply(
+        state,
+        runId,
+        { sessionKey, agentId: item.agentId },
+        item.routingSessionKey,
+        item.sessionId,
+      );
+    }
+    removeQueuedMessage(state, item.id);
+  }
+  if (stopped.size) {
+    settleStoppedReconnectReply(state, stopped);
   }
   return displayPage;
 }
@@ -169,6 +201,7 @@ export function applyChatPendingInputs(
     view.before = undefined;
   }
   const queuedInputs = reconcileQueuedInputs(
+    state,
     view?.queuedInputs ?? [],
     displayPage,
     options.receipts,
@@ -200,7 +233,6 @@ export function applyChatPendingInputs(
       view.page = displayPage;
       view.error = undefined;
     }
-    // Latest custody updates ownership immediately, but cannot take over browsing.
     if (view.before !== undefined && !view.request) {
       void requestPendingInputPage(state, view.before, "refresh");
     }
@@ -273,14 +305,15 @@ export async function mutateChatPendingInput(
   }
   const connectionIsCurrent = captureChatConnectionOwner(state, false);
   const current = () => connectionIsCurrent() && getChatPendingInputs(state) === view;
-  // Keep dismissal immediate while its mutation implementation loads on demand.
   if (action.kind === "dismiss") {
     (view.dismissing ??= new Map()).set(action.inputId, current);
     view.error = undefined;
     chatRunPresentation(state).publish();
   }
   try {
-    const { executePendingInputAction } = await import("./chat-pending-inputs.runtime.ts");
+    const { executePendingInputAction } = await retryControlUiImport(
+      () => import("./chat-pending-inputs.runtime.ts"),
+    );
     if (current()) {
       await executePendingInputAction(
         { state, view, client, sessionId, current, connectionIsCurrent },
@@ -292,8 +325,6 @@ export async function mutateChatPendingInput(
       return;
     }
     if (action.kind === "steer") {
-      // A refused Send now is not a user-facing error: the steer stays queued and
-      // still reaches the next model turn. Refresh so its row shows current state.
       void requestPendingInputPage(state, view.before, "refresh");
     } else {
       view.error = formatUiError(error);
@@ -308,8 +339,6 @@ export async function mutateChatPendingInput(
   }
 }
 
-/** Membership loss cannot take away the author’s own unsent text. */
-/** Admins read every session; only a non-admin may lose history yet keep its revoked inputs. */
 export function mayRestoreOwnCancelledInputs(state: ChatState): boolean {
   return (
     !hasOperatorAdminAccess(state.hello?.auth ?? null) &&
@@ -339,7 +368,5 @@ export async function loadOwnCancelledInputs(
     if (current()) {
       await restoreOwnCancelledInputs(state, current);
     }
-  } catch {
-    // The caller still publishes its history failure; restoration is best effort.
-  }
+  } catch {}
 }

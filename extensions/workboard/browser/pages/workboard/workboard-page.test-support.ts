@@ -17,7 +17,7 @@ import { createWorkboardPage } from "./workboard-page.tsx";
 export { sessionPicker } from "./view.test-support.ts";
 
 export function mountPage(
-  params: { boardId?: string; connected?: boolean; presented?: boolean } = {},
+  params: { boardId?: string; cardId?: string; connected?: boolean; presented?: boolean } = {},
 ) {
   const fixture = workboardTestHost();
   const { host } = fixture;
@@ -57,7 +57,10 @@ export function mountPage(
   document.body.append(container);
   let context = createViewContext<Readonly<Record<string, string>>>(
     host,
-    params.boardId ? { boardId: params.boardId } : {},
+    {
+      ...(params.boardId ? { boardId: params.boardId } : {}),
+      ...(params.cardId ? { cardId: params.cardId } : {}),
+    },
     params.presented ?? true,
   );
   const registerBoardNavigation = vi.fn();
@@ -68,6 +71,11 @@ export function mountPage(
   });
   return {
     fixture,
+    activeNotices: () =>
+      vi
+        .mocked(host.ui.showToast)
+        .mock.calls.map(([toast]) => toast)
+        .filter((toast) => !toast.signal?.aborted),
     hostListeners,
     workboard,
     container,
@@ -165,6 +173,3 @@ export const openSessionButton = (container: Element) =>
     (button) =>
       (button.getAttribute("aria-label") ?? button.textContent?.trim()) === "Open session",
   );
-
-export const visibleToast = (container: Element) =>
-  container.querySelector<HTMLElement>("openclaw-workboard-toast:not([hidden])");
