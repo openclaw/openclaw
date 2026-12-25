@@ -206,7 +206,7 @@ export async function prepareNativeComputerLaunch(
     return { argv: [...launch.argv, `--desktop-login=${env.XDG_SESSION_ID}`], env };
   }
   if (process.platform === "win32") {
-    return prepareWindowsComputerLaunch(launch);
+    return prepareWindowsComputerLaunch(launch, signal);
   }
   return unavailable("This launch adapter requires Windows or Linux.");
 }

@@ -10,6 +10,7 @@ import * as roots from "../../infra/windows-install-roots.js";
 import { buildEncodedPowerShellArgs } from "../../infra/windows-powershell-spawn.js";
 import * as commands from "../../process/exec.js";
 import { withTempDir } from "../../test-utils/temp-dir.js";
+import { withMockedWindowsPlatform } from "../../test-utils/vitest-spies.js";
 import {
   openNativeReadinessWindow,
   prepareNativeComputerLaunch,
@@ -28,6 +29,15 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
+
+async function windowsRelayPlan(input: Parameters<typeof prepareWindowsComputerLaunch>[0]) {
+  using probe = vi
+    .spyOn(commands, "runExec")
+    .mockResolvedValueOnce({ stdout: "relay", stderr: "" });
+  const plan = await prepareWindowsComputerLaunch(input);
+  expect(probe).toHaveBeenCalledOnce();
+  return plan;
+}
 
 function windowsLaunchData(script: string): { profile: NodeJS.ProcessEnv } {
   const data = /FromBase64String\('([^']+)'\)/u.exec(script)?.[1];
@@ -191,7 +201,7 @@ describe.runIf(process.platform === "linux")("native computer seat", () => {
           expect(resolve((await prepareNativeComputerLaunch(input)).env)).toEqual(expected);
         } else {
           vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
-          const { argv } = prepareWindowsComputerLaunch(input);
+          const { argv } = await windowsRelayPlan(input);
           const script = Buffer.from(argv.at(-1) ?? "", "base64").toString("utf16le");
           expect(resolve(windowsLaunchData(script).profile)).toEqual(expected);
         }
@@ -224,10 +234,33 @@ describe.runIf(process.platform === "linux")("native computer seat", () => {
   });
 });
 
-it("resolves the Gateway home rather than the Windows worker account directory", () => {
+it("finishes a same-console launch without Task Scheduler", async () => {
+  vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
+  const runner = vi.spyOn(commands, "runExec").mockImplementation(async (_, args) => {
+    const script = Buffer.from(args.at(-1) ?? "", "base64").toString("utf16le");
+    if (script.includes("Schedule.Service")) {
+      throw new Error("Scheduler unavailable");
+    }
+    return { stdout: "direct", stderr: "" };
+  });
+  const plan = await withMockedWindowsPlatform(() => prepareNativeComputerLaunch(launch));
+  await plan.cleanup?.();
+  const script = Buffer.from(plan.argv.at(-1) ?? "", "base64").toString("utf16le");
+  expect(script).not.toContain("RegisterTaskDefinition");
+  expect(script).toContain("$current -ne $console");
+  expect(runner).toHaveBeenCalledOnce();
+});
+
+it("does not prepare a worker when the Windows launch route is unknown", async () => {
+  vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
+  vi.spyOn(commands, "runExec").mockResolvedValue({ stdout: "", stderr: "" });
+  await expect(prepareWindowsComputerLaunch(launch)).rejects.toThrow("Could not verify");
+});
+
+it("resolves the Gateway home rather than the Windows worker account directory", async () => {
   vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
   const env = { HOME: path.resolve("Gateway Home"), USERPROFILE: path.resolve("User Profile") };
-  const { argv } = prepareWindowsComputerLaunch({ argv: launch.argv, env });
+  const { argv } = await windowsRelayPlan({ argv: launch.argv, env });
   const script = Buffer.from(argv.at(-1) ?? "", "base64").toString("utf16le");
   const worker = { USERPROFILE: env.USERPROFILE, ...windowsLaunchData(script).profile };
   expect(resolveStateDir(worker)).toBe(resolveStateDir(env));
@@ -236,7 +269,7 @@ it("resolves the Gateway home rather than the Windows worker account directory",
 
 it("keeps Windows worker paths and profile selection as data, not shell text or a copy of the Gateway environment", async () => {
   vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
-  const plan = prepareWindowsComputerLaunch({
+  const plan = await windowsRelayPlan({
     argv: ["C:\\Program Files\\node.exe", "C:\\it's $(a) worker.js"],
     env: { OPENCLAW_PROFILE: "fixture", OTHER: "unrelated" },
   });
@@ -261,15 +294,23 @@ it("keeps Windows worker paths and profile selection as data, not shell text or 
   await plan.cleanup?.();
   const cleanup = Buffer.from(runner.mock.calls[0]?.[1].at(-1) ?? "", "base64").toString("utf16le");
   expect(cleanup).toContain("DeleteTask('" + task + "', 0)");
+  const owner = /RegistrationInfo.Description = '([a-f0-9-]+)'/u.exec(script)?.[1];
+  expect(owner).toBeTruthy();
+  expect(cleanup).toContain("RegistrationInfo.Description -ne '" + owner + "'");
+  expect(cleanup).toContain(
+    "Principal.UserId -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+  );
   expect(cleanup).not.toContain("unrelated");
-  runner.mockRejectedValue(new Error("unrelated"));
+  runner.mockRejectedValueOnce(new Error("Scheduler unavailable"));
   await expect(plan.cleanup?.()).rejects.toThrow("Could not confirm");
+  await plan.cleanup?.();
+  expect(runner.mock.calls[2]?.[1]).toEqual(runner.mock.calls[0]?.[1]);
 });
 
 it.runIf(process.platform === "win32")(
   "delivers separate check, start and stop commands before Windows stdin closes",
   async () => {
-    const { argv, env } = prepareWindowsComputerLaunch({
+    const { argv, env } = await windowsRelayPlan({
       argv: ["node.exe", "worker.js"],
       env: process.env,
     });
@@ -332,7 +373,7 @@ foreach ($first in @('{"type":"check"}', '{"type":"start","pluginIds":["cua-comp
 it.runIf(process.platform === "win32")(
   "forwards checked but requires a final console acknowledgment",
   async () => {
-    const { argv, env } = prepareWindowsComputerLaunch({
+    const { argv, env } = await windowsRelayPlan({
       argv: ["node.exe", "worker.js"],
       env: process.env,
     });

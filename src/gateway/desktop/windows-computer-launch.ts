@@ -99,27 +99,29 @@ const windowsKeys = [
   "PATHEXT",
 ];
 
+async function probeWindowsConsole(env: NodeJS.ProcessEnv, query: string, signal?: AbortSignal) {
+  const result = await runExec(
+    getWindowsPowerShellExePath(env),
+    buildEncodedPowerShellArgs(consoleProbe + query),
+    {
+      baseEnv: resolveDiagnosticProcessEnv(env, "win32"),
+      timeoutMs: 10000,
+      logOutput: false,
+      signal,
+    },
+  ).catch(() => undefined);
+  signal?.throwIfAborted();
+  return result?.stdout.trim();
+}
+
 export async function assertWindowsComputerSession(
   env: NodeJS.ProcessEnv,
   id: string | undefined,
   signal?: AbortSignal,
 ) {
   if (id && /^[1-9][0-9]{0,9}$/u.test(id)) {
-    const script =
-      consoleProbe +
-      `if ($current -eq ${id} -and $current -eq $console -and [Environment]::UserInteractive -and [Desktop]::Unlocked()) { 'active' }`;
-    const result = await runExec(
-      getWindowsPowerShellExePath(env),
-      buildEncodedPowerShellArgs(script),
-      {
-        baseEnv: resolveDiagnosticProcessEnv(env, "win32"),
-        timeoutMs: 10000,
-        logOutput: false,
-        signal,
-      },
-    ).catch(() => undefined);
-    signal?.throwIfAborted();
-    if (result?.stdout.trim() === "active") {
+    const script = `if ($current -eq ${id} -and $current -eq $console -and [Environment]::UserInteractive -and [Desktop]::Unlocked()) { 'active' }`;
+    if ((await probeWindowsConsole(env, script, signal)) === "active") {
       return;
     }
   }
@@ -160,6 +162,7 @@ try {
 `;
 
 const relay = String.raw`
+if ($current -eq $console) { throw 'Console changed' }
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $name = '@task@'
 $acl = [IO.Pipes.PipeSecurity]::new()
@@ -222,10 +225,10 @@ export function computerWorkerProfileEnv(env: NodeJS.ProcessEnv) {
   );
 }
 
-export function prepareWindowsComputerLaunch({
-  argv,
-  env,
-}: NativeComputerLaunch): PreparedComputerLaunch {
+export async function prepareWindowsComputerLaunch(
+  { argv, env }: NativeComputerLaunch,
+  signal?: AbortSignal,
+): Promise<PreparedComputerLaunch> {
   const task = "OpenClaw-Computer-" + randomUUID();
   const owner = randomUUID();
   const shell = getWindowsPowerShellExePath(env);
@@ -233,6 +236,16 @@ export function prepareWindowsComputerLaunch({
   const [exe, ...args] = argv;
   if (!exe || argv.some((arg) => /["\r\n\0]/u.test(arg) || arg.endsWith("\\"))) {
     throw new Error("Invalid Windows computer worker path");
+  }
+  const route = await probeWindowsConsole(
+    env,
+    "if ($current -eq $console) { 'direct' } else { 'relay' }",
+    signal,
+  );
+  if (route !== "direct" && route !== "relay") {
+    throw new Error(
+      "COMPUTER_DRIVER_UNAVAILABLE: Could not verify the Windows console. Sign in locally as the Gateway user and retry.",
+    );
   }
   const profile = computerWorkerProfileEnv(env);
   const launch = Buffer.from(
@@ -251,11 +264,7 @@ ${body}
 }
 . $probe
 if (!$console -or $console -eq [uint32]::MaxValue) { throw 'No console' }
-if ($current -eq $console) {
-  . $body
-} else {
-${relay.replace("@task@", task).replace("@owner@", owner)}
-}
+${route === "direct" ? ". $body" : relay.replace("@task@", task).replace("@owner@", owner)}
 } catch {
   [Console]::WriteLine('{"type":"error","message":"COMPUTER_DRIVER_UNAVAILABLE: Sign in locally as the Gateway user, unlock Windows, close any secure prompt and retry. Check Task Scheduler and Windows PowerShell if this persists."}')
   exit 1
@@ -265,6 +274,9 @@ ${relay.replace("@task@", task).replace("@owner@", owner)}
     throw new Error(
       "COMPUTER_DRIVER_UNAVAILABLE: Windows desktop launch paths exceed the command line limit.",
     );
+  }
+  if (route === "direct") {
+    return { argv: commandLine, env: baseEnv };
   }
   return {
     argv: commandLine,
