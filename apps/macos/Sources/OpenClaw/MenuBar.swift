@@ -275,6 +275,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillFinishLaunching(_: Notification) {
+        // Register literal-typing defaults before the first web view exists;
+        // WebKit reads them when its text checker is created.
+        WebTypingDefaults.register()
         // Configure presentation before URL/reopen callbacks arrive; defer their
         // credential consumers until startup admission completes.
         DashboardManager.shared.configure(updater: self.updaterController)
