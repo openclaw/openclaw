@@ -223,6 +223,7 @@ export async function prepareCodexMcpAppSession(params: {
         const user = await buildCodexUserMcpServersThreadConfigPatchForRuntime(input.config, {
           ...oauthProjection,
           agentId: input.agentId,
+          sessionKey: input.sessionKey,
           toolOverrides: input.toolOverrides,
         });
         assertCurrent();

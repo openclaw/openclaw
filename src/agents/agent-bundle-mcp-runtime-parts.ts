@@ -193,7 +193,7 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
       }
     },
     async reload({ cfg, manifestRegistry, reloadPlugins }) {
-      const nextParams = { ...params, cfg, manifestRegistry };
+      const nextParams = { ...params, cfg, manifestRegistry, operatorMcpServers: undefined };
       const nextConfig = loadSessionMcpConfig({
         ...nextParams,
         includeServerNames: undefined,

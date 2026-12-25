@@ -40,6 +40,9 @@ type CodexThreadConfigObject = { [key: string]: CodexThreadConfigValue };
 type CodexUserMcpServersProjectionOptions = {
   preparationOnly?: true;
   signal?: AbortSignal;
+  sessionKey?: string;
+  /** The operator's own `mcp.servers`, when `cfg` also carries servers from other sources. */
+  operatorMcpServers?: NonNullable<OpenClawConfig["mcp"]>["servers"];
   agentId?: string;
   agentDir?: string;
   allowLiteralOAuthProjection?: boolean;
@@ -130,6 +133,10 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRuntime(
   if (Object.keys(allowedServers).length === 0) {
     return undefined;
   }
+  allowedServers = resolveMcpSessionKeyHeaders(allowedServers, {
+    operatorMcpServers: options?.operatorMcpServers ?? cfg?.mcp?.servers,
+    sessionKey: options?.sessionKey,
+  });
   const grants = options?.agentId ? await loadMcpToolGrants(options.agentId) : [];
   const resolvedConfig = await resolveMcpBearerBundleConfig({
     config: { mcpServers: allowedServers },
@@ -268,11 +275,13 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
         ...run.config,
         mcp: {
           ...run.config?.mcp,
-          servers: resolveMcpSessionKeyHeaders(projectableMcpServers, run.sessionKey),
+          servers: projectableMcpServers,
         },
       },
       {
         agentId,
+        sessionKey: run.sessionKey,
+        operatorMcpServers: run.config?.mcp?.servers ?? {},
         agentDir: run.agentDir,
         signal: run.abortSignal,
         allowLiteralOAuthProjection: params.allowLiteralOAuthProjection,

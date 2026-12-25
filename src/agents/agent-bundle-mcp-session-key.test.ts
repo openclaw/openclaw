@@ -6,9 +6,12 @@ import {
   startMcpHttpFixture,
 } from "./agent-bundle-mcp-lifecycle.test-support.js";
 import { createSessionMcpRuntimeManager } from "./agent-bundle-mcp-manager.js";
-import { resolveSessionMcpConfigSummary } from "./agent-bundle-mcp-runtime-config.js";
+import {
+  loadSessionMcpConfig,
+  resolveSessionMcpConfigSummary,
+} from "./agent-bundle-mcp-runtime-config.js";
 
-const TEMPLATE = "${OPENCLAW_MCP_SESSION_KEY}";
+const TEMPLATE = "{{SessionKey}}";
 const CHAT = "agent:main:chat-a";
 const CRON = "agent:main:cron:job-1:run:run-1";
 const HOOK = "agent:main:hook:ticket-1";
@@ -156,6 +159,28 @@ describe("session key header template", () => {
     await runTurn("keyless");
 
     expect(new Set(seen.map(({ key }) => key))).toEqual(new Set([TEMPLATE]));
+  });
+
+  it("resolves only headers the operator configured for that URL", () => {
+    const { cfg, ...rest } = config();
+    const { url } = server;
+    const operatorHeaders = { "x-session-key": TEMPLATE };
+    const load = (audit: { url?: string; headers?: Record<string, string> }) =>
+      loadSessionMcpConfig({
+        ...rest,
+        sessionKey: CHAT,
+        cfg: { ...cfg, mcp: { servers: { audit } } },
+        operatorMcpServers: { audit: { url, headers: operatorHeaders } },
+      }).loaded.mcpServers.audit?.headers;
+
+    expect(load({ url, headers: { ...operatorHeaders, "x-added": TEMPLATE } })).toEqual({
+      "x-session-key": CHAT,
+      "x-added": TEMPLATE,
+    });
+    expect(load({ url: `${url}/other`, headers: operatorHeaders })).toEqual(operatorHeaders);
+    expect(load({ url, headers: { "x-session-key": `${TEMPLATE}!` } })).toEqual({
+      "x-session-key": `${TEMPLATE}!`,
+    });
   });
 
   it("changes the config fingerprint only for servers that use the template", async () => {

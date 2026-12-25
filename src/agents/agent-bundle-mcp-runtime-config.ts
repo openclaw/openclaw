@@ -13,12 +13,15 @@ import {
 } from "./mcp-connection-resolver.js";
 import { createMcpServerToolDenyMatcher } from "./tool-policy-match.js";
 
+type McpServers = NonNullable<OpenClawConfig["mcp"]>["servers"];
 type LoadedMcpConfig = ReturnType<typeof loadEmbeddedAgentMcpConfig>;
 
 export function loadSessionMcpConfig(params: {
   workspaceDir: string;
   sessionKey?: string;
   cfg?: OpenClawConfig;
+  /** The operator's own `mcp.servers`, for callers whose `cfg` also carries other sources. */
+  operatorMcpServers?: McpServers;
   loaded?: LoadedMcpConfig;
   logDiagnostics?: boolean;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
@@ -57,7 +60,10 @@ export function loadSessionMcpConfig(params: {
   const mcpAppsEnabled = params.cfg?.mcp?.apps?.enabled === true;
   const mcpToolsDeny = normalizeMcpToolDenials(params.toolOverrides?.mcpToolsDeny);
   // Resolves before fingerprinting, so runtimes, catalogs, and backoff never cross session keys.
-  let mcpServers = resolveMcpSessionKeyHeaders(loaded.mcpServers, params.sessionKey);
+  let mcpServers = resolveMcpSessionKeyHeaders(loaded.mcpServers, {
+    operatorMcpServers: params.operatorMcpServers ?? params.cfg?.mcp?.servers,
+    sessionKey: params.sessionKey,
+  });
   const { includeServerNames, excludeServerNames, toolDenylist } = params;
   if (includeServerNames || excludeServerNames || toolDenylist?.length) {
     const filtered: typeof mcpServers = {};

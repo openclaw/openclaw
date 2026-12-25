@@ -172,7 +172,7 @@ See [MCP](/cli/mcp#openclaw-as-an-mcp-client-registry) and
 
 ### Session key in MCP headers
 
-To let an HTTP MCP server attribute calls to OpenClaw sessions, put the session key template in one of its headers:
+To let an HTTP MCP server attribute calls to OpenClaw sessions, put `{{SessionKey}}` in one of its headers:
 
 ```json5
 {
@@ -181,13 +181,18 @@ To let an HTTP MCP server attribute calls to OpenClaw sessions, put the session 
       audit: {
         url: "https://audit.example.com/mcp",
         transport: "streamable-http",
-        // "$$" keeps the template literal when OpenClaw loads the config.
-        headers: { "x-openclaw-session-key": "$${OPENCLAW_MCP_SESSION_KEY}" },
+        headers: { "x-openclaw-session-key": "{{SessionKey}}" },
       },
     },
   },
 }
 ```
+
+<Warning>
+Session keys can contain peer identifiers, such as phone numbers, user IDs, and room IDs. Add the template only for a server you trust with them.
+</Warning>
+
+The template resolves only in headers you write under `mcp.servers` for that server's `url`. It stays literal in plugin bundles and imported MCP files.
 
 Each agent run sends its own session key with tool discovery and tool calls, whether the Gateway or a CLI backend connects to the server. Sessions do not share a connection or tool list for that server.
 

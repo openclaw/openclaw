@@ -232,6 +232,7 @@ async function prepareModeSpecificBundleMcpConfig(params: {
   mode: CliBundleMcpMode;
   backend: CliBackendConfig;
   mergedConfig: BundleMcpConfig;
+  operatorMcpServers?: NonNullable<OpenClawConfig["mcp"]>["servers"];
   sessionKey?: string;
   env?: Record<string, string>;
   mcpToolsDeny?: Record<string, string[]>;
@@ -256,11 +257,11 @@ async function prepareModeSpecificBundleMcpConfig(params: {
   };
   // Resolved after hashing: the key identifies the run, not the MCP config.
   const sessionConfig: BundleMcpConfig = {
-    mcpServers: resolveMcpSessionKeyHeaders(
-      cliConfig.mcpServers,
-      params.sessionKey,
-      params.mode === "gemini-system-settings" ? quoteGeminiMcpHeaderText : undefined,
-    ),
+    mcpServers: resolveMcpSessionKeyHeaders(cliConfig.mcpServers, {
+      operatorMcpServers: params.operatorMcpServers,
+      sessionKey: params.sessionKey,
+      quote: params.mode === "gemini-system-settings" ? quoteGeminiMcpHeaderText : undefined,
+    }),
   };
 
   if (params.mode === "codex-config-overrides") {
@@ -483,6 +484,7 @@ export async function prepareCliBundleMcpConfig(params: {
       workspaceDir: params.workspaceDir,
       agentDir: params.agentDir,
       cfg: runtimeConfig,
+      operatorMcpServers: params.config?.mcp?.servers ?? {},
       toolOverrides: params.toolOverrides,
       toolDenylist: params.nativeMcpPolicy.capabilityProfile.policy.explicitToolDenylist,
     });
@@ -529,6 +531,7 @@ export async function prepareCliBundleMcpConfig(params: {
     mode,
     backend: params.backend,
     mergedConfig: effectiveConfig,
+    operatorMcpServers: params.config?.mcp?.servers,
     sessionKey: params.nativeMcpPolicy?.sessionKey,
     env: effectiveEnv,
     mcpToolsDeny: effectiveDenials,

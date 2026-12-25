@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   release: vi.fn(),
   start: vi.fn(),
   bundle: vi.fn(),
+  user: vi.fn(),
   warn: vi.fn(),
   assert: vi.fn(),
   request: vi.fn(),
@@ -24,7 +25,7 @@ vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => (
 }));
 // mock-isolation: Thread preparation supplies a fixed user-MCP patch without live runtime setup.
 vi.mock("openclaw/plugin-sdk/codex-mcp-projection", () => ({
-  buildCodexUserMcpServersThreadConfigPatchForRuntime: async () => undefined,
+  buildCodexUserMcpServersThreadConfigPatchForRuntime: mocks.user,
 }));
 vi.mock("./auth-profile.js", () => ({
   resolveCodexAppServerAuthProfileId: () => "prepared-account",
@@ -154,6 +155,10 @@ describe("cold native MCP App session preparation", () => {
         },
       ],
     ]);
+    expect(mocks.user).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ sessionKey: "agent:main:app" }),
+    );
     expect(mocks.request).not.toHaveBeenCalled();
     expect(mocks.retain).toHaveBeenCalledOnce();
     expect(mocks.rollback).not.toHaveBeenCalled();

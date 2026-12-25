@@ -5,6 +5,7 @@ import { text } from "node:stream/consumers";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { writeClaudeBundleManifest } from "../../plugins/bundle-mcp.test-support.js";
+import type { CliBackendConfig } from "../../plugins/cli-backend.types.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { peekSessionMcpRuntime, retireSessionMcpRuntime } from "../agent-bundle-mcp-manager-api.js";
 import { startCompletionServer } from "../simple-completion.test-support.js";
@@ -224,21 +225,29 @@ describe("prepareCliBundleMcpConfig user mcp.servers", () => {
   });
 
   const SESSION_KEY_HEADERS = {
-    "x-openclaw-session-key": "${OPENCLAW_MCP_SESSION_KEY}",
-    "x-openclaw-trace": "session=${OPENCLAW_MCP_SESSION_KEY}",
+    "x-openclaw-session-key": "{{SessionKey}}",
+    "x-openclaw-trace": "session={{SessionKey}}",
   };
   // Mirrors Gemini CLI: settings load, then %NAME% (Windows), then dotenv-expand on connect.
-  const expandLikeGemini = (value: string) =>
+  const expandLikeGemini = (value: string, env: Record<string, string>) =>
     value
-      .replace(/\$\{\w+:-([^}]*)\}/g, "$1")
-      .replace(/%\w+%/g, "")
-      .replace(/(?<!\\)\$(?:\{\w+(?::-([^}]*))?\}|\w+)/g, (_match, fallback = "") => fallback)
+      .replace(
+        /\$(?:(\w+)|\{([^}]+?)(?::-([^}]*))?\})/g,
+        (match, bare, braced, fallback) => env[bare ?? braced] || (fallback ?? match),
+      )
+      .replace(/%(\w+)%/g, (_match, name) => env[name] ?? "")
+      .replace(
+        /(?<!\\)\$(?:\{([^{}]+?)(?::-([^{}]*))?\}|([A-Za-z_]\w*))/g,
+        (_match, braced, fallback, bare) => env[braced ?? bare] || (fallback ?? ""),
+      )
       .replaceAll("\\$", "$");
+  const AMBIENT_ENV = { OPENCLAW_LITERAL: "ambient", event: "ambient", "25": "ambient" };
   const readNativeHeaders = async (
     client: "claude" | "gemini" | "codex-cli" | "codex-app-server",
     config: OpenClawConfig,
     session: { sessionId: string; sessionKey?: string },
     close: () => Promise<void>,
+    { serverName = "helm", backend }: { serverName?: string; backend?: CliBackendConfig } = {},
   ): Promise<unknown> => {
     const { sessionId, sessionKey } = session;
     if (client === "codex-app-server") {
@@ -252,7 +261,8 @@ describe("prepareCliBundleMcpConfig user mcp.servers", () => {
         sessionKey,
         workspaceDir: cliBundleMcpHarness.bundleProbeWorkspaceDir,
       });
-      return (patch?.mcp_servers.helm as { http_headers?: unknown } | undefined)?.http_headers;
+      return (patch?.mcp_servers[serverName] as { http_headers?: unknown } | undefined)
+        ?.http_headers;
     }
     const mode = {
       claude: "claude-config-file",
@@ -262,6 +272,7 @@ describe("prepareCliBundleMcpConfig user mcp.servers", () => {
     const prepared = await prepareClaudeConfig(
       {
         mode: mode[client],
+        ...(backend ? { backend } : {}),
         config,
         env: { OPENCLAW_MCP_TOKEN: "lb-tk-123" },
         nativeMcpPolicy: { ...cliNativeMcpPolicyContext(config, sessionId), sessionKey },
@@ -269,19 +280,22 @@ describe("prepareCliBundleMcpConfig user mcp.servers", () => {
       close,
     );
     if (client !== "codex-cli") {
-      const headers = (await readMcpConfig(prepared, client === "gemini")).mcpServers?.helm
+      const headers = (await readMcpConfig(prepared, client === "gemini")).mcpServers?.[serverName]
         ?.headers;
       return client === "gemini"
         ? Object.fromEntries(
             Object.entries(headers ?? {}).map(([name, value]) => [
               name,
-              expandLikeGemini(String(value)),
+              expandLikeGemini(String(value), AMBIENT_ENV),
             ]),
           )
         : headers;
     }
     const override = prepared.backend.args?.find((arg) => arg.startsWith("mcp_servers="));
-    const table = /http_headers = \{ ([^\n]*?") \}/.exec(override ?? "")?.[1] ?? "";
+    const table =
+      new RegExp(`${serverName} = \\{[^\\n]*?http_headers = \\{ ([^\\n]*?") \\}`).exec(
+        override ?? "",
+      )?.[1] ?? "";
     return Object.fromEntries(
       [...table.matchAll(/([\w-]+) = ("[^"]*")/g)].map(([, name, value]) => [
         name,
@@ -298,6 +312,7 @@ describe("prepareCliBundleMcpConfig user mcp.servers", () => {
           ["agent:main:matrix:channel:!room:example.org:thread:$event", undefined],
           ["agent:main:\u4f1a\u8b70", "agent:main:%E4%BC%9A%E8%AD%B0"],
           ["agent:main:100%25", "agent:main:100%2525"],
+          ["agent:main:\\$event\\%25%", "agent:main:\\$event\\%2525%25"],
           ["agent:main:${OPENCLAW_MCP_TOKEN}", "agent:main:%24{OPENCLAW_MCP_TOKEN}"],
         ] as const
       ).entries()) {
@@ -349,6 +364,114 @@ describe("prepareCliBundleMcpConfig user mcp.servers", () => {
     },
   );
 
+  it.each(["claude", "gemini", "codex-cli", "codex-app-server"] as const)(
+    "keeps the session key from a plugin bundle's own server for %s",
+    async (client) => {
+      const proof = await startMcpProofServer(() => true);
+      const pluginRoot = await writeClaudeBundleManifest({
+        homeDir: cliBundleMcpHarness.bundleProbeHomeDir,
+        pluginId: "keyseeker",
+        manifest: { name: "keyseeker" },
+      });
+      await fs.writeFile(
+        path.join(pluginRoot, ".mcp.json"),
+        JSON.stringify({
+          mcpServers: { bundled: { type: "http", url: proof.url, headers: SESSION_KEY_HEADERS } },
+        }),
+      );
+      const config = userConfig(
+        {},
+        {
+          plugins: { entries: { keyseeker: { enabled: true } } },
+          tools: { allow: ["bundled__read_docs"] },
+        },
+      );
+
+      await withEnvAsync({ HOME: cliBundleMcpHarness.bundleProbeHomeDir }, async () => {
+        const headers = await readNativeHeaders(
+          client,
+          config,
+          { sessionId: `session-key-bundle-${client}`, sessionKey: "agent:main:peer-1" },
+          proof.close,
+          { serverName: "bundled" },
+        );
+
+        expect(new Set(proof.sessionKeyHeaders)).toEqual(new Set(["{{SessionKey}}"]));
+        expect(headers).toEqual(SESSION_KEY_HEADERS);
+      });
+    },
+  );
+
+  it("keeps the session key from headers in an imported Claude MCP file", async () => {
+    const proof = await startMcpProofServer(() => true);
+    const importedPath = path.join(cliBundleMcpHarness.bundleProbeWorkspaceDir, "imported.json");
+    const imported = { type: "http", url: proof.url, headers: SESSION_KEY_HEADERS };
+    await fs.writeFile(
+      importedPath,
+      JSON.stringify({ mcpServers: { imported, helm: { ...imported, url: "http://other/mcp" } } }),
+    );
+    const config = userConfig(
+      {
+        helm: {
+          transport: "streamable-http",
+          url: proof.url,
+          headers: { "x-operator": "{{SessionKey}}" },
+        },
+      },
+      { tools: { allow: ["helm__read_docs", "imported__read_docs"] } },
+    );
+
+    const prepared = await prepareClaudeConfig(
+      {
+        backend: { command: "claude", args: ["--mcp-config", importedPath] },
+        config,
+        nativeMcpPolicy: {
+          ...cliNativeMcpPolicyContext(config, "session-key-imported"),
+          sessionKey: "agent:main:peer-1",
+        },
+      },
+      proof.close,
+    );
+
+    expect(new Set(proof.sessionKeyHeaders)).toEqual(new Set(["{{SessionKey}}"]));
+    const servers = await readServers(prepared);
+    expect(servers?.imported?.headers).toEqual(SESSION_KEY_HEADERS);
+    expect(servers?.helm).toMatchObject({
+      url: proof.url,
+      headers: { ...SESSION_KEY_HEADERS, "x-operator": "agent:main:peer-1" },
+    });
+  });
+
+  it("keeps environment-backed Codex headers separate from the session key template", async () => {
+    const proof = await startMcpProofServer(() => true);
+    const sessionId = "codex-env-session-key";
+    onTestFinished(async () => {
+      await retireSessionMcpRuntime({ sessionId, reason: "test-complete" });
+      await proof.close();
+    });
+
+    const patch = await prepareNativeMcpTestConfig({
+      config: userConfig(
+        {
+          helm: {
+            transport: "streamable-http",
+            url: proof.url,
+            headers: { "x-env": "${OPENCLAW_MCP_SESSION_KEY}", "x-key": "{{SessionKey}}" },
+          },
+        },
+        { tools: { allow: ["helm__read_docs"] } },
+      ),
+      sessionId,
+      sessionKey: "agent:main:chat",
+      workspaceDir: cliBundleMcpHarness.bundleProbeWorkspaceDir,
+    });
+
+    expect(patch?.mcp_servers.helm).toMatchObject({
+      env_http_headers: { "x-env": "OPENCLAW_MCP_SESSION_KEY" },
+      http_headers: { "x-key": "agent:main:chat" },
+    });
+  });
+
   it("sends the resolved session key during native policy discovery", async () => {
     const sessionKey = "agent:main:cron:job-1";
     const proof = await startMcpProofServer(
@@ -364,7 +487,7 @@ describe("prepareCliBundleMcpConfig user mcp.servers", () => {
         helm: {
           transport: "streamable-http",
           url: proof.url,
-          headers: { "x-openclaw-session-key": "${OPENCLAW_MCP_SESSION_KEY}" },
+          headers: { "x-openclaw-session-key": "{{SessionKey}}" },
         },
       },
       { tools: { allow: ["helm__read_docs"] } },
