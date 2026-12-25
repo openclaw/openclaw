@@ -22,7 +22,10 @@ import {
   listRpcSourceEntriesForTarget,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { getAttachedBackend } from "../../sessions/session-controller.state.js";
-import { inputMatchesStopIncarnation } from "../../sessions/session-controller.stop-capture.js";
+import {
+  inputMatchesStopIncarnation,
+  isPreparingAgentInput,
+} from "../../sessions/session-controller.stop-capture.js";
 import {
   captureSessionControllerStop,
   stopSession,
@@ -86,16 +89,21 @@ export function prepareChatSessionAbort(
     (params.includeProtectedRuns === true ||
       (identity.controlUiVisible !== false &&
         !(params.preserveSideRuns && identity.turnKind === "btw")));
+  const includesUnboundActions =
+    params.stopSource === "client-session" || params.stopSource === "channel-user";
   const commands = captureExecRequestCancellation(
     {
       sessionKey: params.sessionKey,
-      sessionId: params.requiredSessionId ?? params.sessionId,
-      includeUnboundActions:
-        params.requiredSessionId === undefined &&
-        (params.stopSource === "client-session" || params.stopSource === "channel-user"),
+      sessionId:
+        params.requiredSessionId ??
+        (params.stopSource === "operator-revocation" ? params.sessionId : undefined),
       agentId: params.agentId,
     },
-    acceptsRequest,
+    (identity) =>
+      (identity.sessionId !== undefined ||
+        params.sessionId === undefined ||
+        (includesUnboundActions && identity.sessionAction === true)) &&
+      acceptsRequest(identity),
   );
   const waitingTurns = captureWaitingRestartTurns(
     {
@@ -143,7 +151,11 @@ export function prepareChatSessionAbort(
   };
   const keepQueued = params.keepQueued === true;
   const queuedPlan = selectAuthorizedRpcSourceRuns(
-    keepQueued ? [] : chatSources.filter(({ entry }) => isRpcSourceQueued(entry)),
+    keepQueued
+      ? []
+      : chatSources.filter(
+          ({ entry }) => isRpcSourceQueued(entry) && !isPreparingAgentInput(entry.input),
+        ),
     authority,
   );
   const {
@@ -153,7 +165,9 @@ export function prepareChatSessionAbort(
     hasUnauthorizedProtectedRuns: hasUnauthorizedProtectedActiveRuns,
     hasProtectedRuns: hasProtectedActiveRuns,
   } = selectAuthorizedRpcSourceRuns(
-    chatSources.filter(({ entry }) => !isRpcSourceQueued(entry)),
+    chatSources.filter(
+      ({ entry }) => !isRpcSourceQueued(entry) || isPreparingAgentInput(entry.input),
+    ),
     authority,
   );
   const hasAuthorizedGatewayRuns =
@@ -175,7 +189,7 @@ export function prepareChatSessionAbort(
     (input) =>
       includesSource(input) &&
       inIncarnation(input) &&
-      (!keepQueued || !isSessionControllerSourceQueued(input)),
+      (!keepQueued || !isSessionControllerSourceQueued(input) || isPreparingAgentInput(input)),
   );
   const candidateOperations = params.requester.participationOnly
     ? []
@@ -396,6 +410,7 @@ export function prepareChatSessionAbort(
       }).aborted;
     };
     const afterParent = () => {
+      params.onSessionQueueClearApplied?.();
       if (!result.unauthorized && !result.error) {
         params.assertCurrent?.();
         if (

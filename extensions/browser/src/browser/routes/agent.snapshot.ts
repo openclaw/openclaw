@@ -51,6 +51,7 @@ import {
   recordSnapshotKeys,
   type SnapshotDeltaFamily,
 } from "../snapshot-delta-cache.js";
+import { createSnapshotRefAssigner } from "../snapshot-refs.js";
 import { appendSnapshotUrls } from "../snapshot-urls.js";
 import { normalizeBrowserTimerDelayMs } from "../timer-delay.js";
 import {
@@ -336,6 +337,18 @@ export function registerBrowserAgentSnapshotRoutes(
                   cdpUrl,
                   cdpPolicy,
                   targetId: tab.targetId,
+                  assignRef: createSnapshotRefAssigner(
+                    await pw
+                      .getDocumentIdentitiesViaPlaywright({
+                        cdpUrl,
+                        cdpPolicy,
+                        targetId: tab.targetId,
+                        timeoutMs,
+                        signal,
+                      })
+                      .then(({ mainFrame }) => mainFrame)
+                      .catch(() => undefined),
+                  ),
                   ...browserNavigationPolicyForProfile(ctx, profileCtx),
                   timeoutMs,
                   signal,
@@ -620,6 +633,7 @@ export function registerBrowserAgentSnapshotRoutes(
               timeoutMs: plan.timeoutMs,
               signal,
               delta,
+              assignRef: createSnapshotRefAssigner(initialDocumentIdentity),
               limit: plan.limit,
               ...(plan.wantsRoleSnapshot
                 ? {
@@ -664,6 +678,7 @@ export function registerBrowserAgentSnapshotRoutes(
                 limit: plan.limit,
                 options: snapshotOptions,
                 delta,
+                assignRef: createSnapshotRefAssigner(initialDocumentIdentity),
               });
               usedCdpRoleSnapshot = true;
               return snapshot;
@@ -731,6 +746,7 @@ export function registerBrowserAgentSnapshotRoutes(
               timeoutMs: plan.timeoutMs,
               ...browserNavigationPolicyForProfile(ctx, profileCtx),
               signal,
+              assignRef: createSnapshotRefAssigner(initialDocumentIdentity),
             });
           } else {
             const captureDeadlineMs = performance.now() + (plan.timeoutMs ?? 5_000);
@@ -739,6 +755,7 @@ export function registerBrowserAgentSnapshotRoutes(
               ...(tab.wsLookup ? { lookup: tab.wsLookup } : {}),
               limit: plan.limit,
               timeoutMs: plan.timeoutMs,
+              assignRef: createSnapshotRefAssigner(initialDocumentIdentity),
             });
             await assertDocumentIdentityUnchanged();
             await pwModule?.storeSnapshotRefsViaPlaywright?.({

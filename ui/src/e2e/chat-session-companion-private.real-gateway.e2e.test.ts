@@ -246,7 +246,7 @@ async function openSession(page: Page, index: number) {
     .toContain(people[index]!.name);
   await openChatSidePanelType(page, "Side chat");
   await expect.poll(() => chatInputs(page).count()).toBe(2);
-  await expect.poll(() => page.url()).not.toBe(controlUiSessionUrl(urls[index]!, sessionKey));
+  expect(page.url()).toBe(controlUiSessionUrl(urls[index]!, sessionKey));
 }
 
 suite.define(() => {
@@ -299,6 +299,11 @@ suite.define(() => {
             await a.ask("Question A1");
             await b.ask("Question B1");
             expect(provider.questions).toEqual(["Question A1", "Question B1"]);
+            for (const [index, page] of pages.entries()) {
+              await expect
+                .poll(() => page.url())
+                .not.toBe(controlUiSessionUrl(urls[index]!, sessionKey));
+            }
 
             const bobFork = bob.url();
             expect(new URL(alice.url()).pathname).not.toBe(new URL(bobFork).pathname);

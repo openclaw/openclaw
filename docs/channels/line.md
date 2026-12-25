@@ -120,6 +120,11 @@ When the bot joins an allowed group or multi-person room, it posts one introduct
 - `channels.line.mediaMaxMb` (default 10) caps media. Inbound media is saved under `~/.openclaw/media/inbound/`.
 - Several images sent in one action are combined into one turn; an incomplete set is delivered after a few seconds. A model without native vision reads only the first image unless `tools.media.image.attachments` sets both `mode: "all"` and `maxAttachments`.
 
+`channels.line.responsePrefix` adds a prefix to reply text. Override it for one
+account with `channels.line.accounts.<accountId>.responsePrefix`; set `""` to
+disable an inherited prefix. See [reply prefixes](/concepts/messages#prefixes-threading-and-replies)
+for `"auto"` and template values.
+
 ## Reply quoting
 
 `channels.line.replyToMode` controls native quote replies. Per account: `channels.line.accounts.<id>.replyToMode`.

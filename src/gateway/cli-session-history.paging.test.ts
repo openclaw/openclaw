@@ -304,7 +304,7 @@ it("pages past native interrupts without consuming an identical canonical human 
   });
 });
 
-it("rebuilds the CLI history index only for a change to its own transcript", async () => {
+it("builds the CLI history index once per change to its own transcript, even for overlapping reads", async () => {
   await withPagingHistory("cli-rewrite-cost", async (fixture) => {
     const { scope, entry, readers } = fixture;
     await fs.writeFile(fixture.filePath, native("older", "Older reply", 1));
@@ -326,7 +326,10 @@ it("rebuilds the CLI history index only for a change to its own transcript", asy
     using builds = vi.spyOn(CliSessionHistoryIndex.prototype, "finish");
     await fixture.owner.run(fixture.target.database, async () => {
       const before = readers.readHistoryRevision();
-      expect(await readIds()).toEqual(["older", "steer"]);
+      expect(await Promise.all([readIds(), readIds()])).toEqual([
+        ["older", "steer"],
+        ["older", "steer"],
+      ]);
       expect(builds).toHaveBeenCalledTimes(1);
 
       const other = { ...scope, sessionId: "other", sessionKey: "agent:main:other" };
@@ -355,10 +358,18 @@ it("rebuilds the CLI history index only for a change to its own transcript", asy
       expect(after.updatedAt).toBeGreaterThan(
         expectDefined(before.updatedAt, "initial transcript revision"),
       );
-      expect(await readIds()).toEqual(["older", "steer"]);
-      expect(builds).toHaveBeenCalledTimes(2);
+      builds.mockImplementationOnce(() => {
+        throw new Error("interrupted build");
+      });
+      expect(await Promise.allSettled([readIds(), readIds()])).toEqual(
+        expect.arrayContaining([
+          { status: "rejected", reason: new Error("interrupted build") },
+          { status: "fulfilled", value: ["older", "steer"] },
+        ]),
+      );
+      expect(builds).toHaveBeenCalledTimes(3);
       expect(await readIds(1)).toEqual(["steer"]);
-      expect(builds).toHaveBeenCalledTimes(2);
+      expect(builds).toHaveBeenCalledTimes(3);
     });
   });
 });

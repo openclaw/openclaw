@@ -61,6 +61,9 @@ const LOOSE_CREDENTIAL_PAIR_RE =
 const MEDIA_DATA_URL_RE =
   /data:(?:audio|image|video)\/[a-z0-9.+-]+(?:;[^,;\s]+)*;base64,[ \t]*(?:\r?\n[ \t]*)?[a-z0-9+/_=-]+(?:[ \t]*\r?\n[ \t]*[a-z0-9+/_=-]+)*/giu;
 const MAX_DIAGNOSTIC_JSON_LENGTH = 16 * 1024;
+const OVERSIZED_DIAGNOSTIC_JSON = "[Oversized diagnostic JSON redacted]";
+const MALFORMED_DIAGNOSTIC_JSON = "[Malformed diagnostic JSON redacted]";
+
 const UNCHANGED_DIAGNOSTIC_TEXT_MAX_ENTRIES = 2_048;
 const UNCHANGED_DIAGNOSTIC_TEXT_MAX_LENGTH = 2_048;
 const unchangedDiagnosticText = new Set<string>();
@@ -452,6 +455,10 @@ function projectValue(
   }
 }
 
+export function isRedactedDiagnosticJson(value: unknown): boolean {
+  return value === OVERSIZED_DIAGNOSTIC_JSON || value === MALFORMED_DIAGNOSTIC_JSON;
+}
+
 export function redactDiagnosticText(value: string): string {
   if (unchangedDiagnosticText.has(value)) {
     return value;
@@ -480,7 +487,7 @@ function projectDiagnosticText(value: string, bounded = true): string {
     if (allowProse && !/[[\]{}]/u.test(remaining) && !MALFORMED_JSON_RE.test(text)) {
       return text;
     }
-    return "[Oversized diagnostic JSON redacted]";
+    return OVERSIZED_DIAGNOSTIC_JSON;
   }
   let cursor = 0;
   let redacted = "";
@@ -502,7 +509,7 @@ function projectDiagnosticText(value: string, bounded = true): string {
       redacted += state.changed ? stableStringify(projected) : fragment.json;
     } catch {
       if (bounded) {
-        return "[Malformed diagnostic JSON redacted]";
+        return MALFORMED_DIAGNOSTIC_JSON;
       }
       unstructured += fragment.json;
       redacted += fragment.json;
@@ -512,10 +519,10 @@ function projectDiagnosticText(value: string, bounded = true): string {
   const remainder = text.slice(cursor);
   if (!bounded) {
     return hasUnparsedSensitiveRecord(unstructured + remainder)
-      ? "[Malformed diagnostic JSON redacted]"
+      ? MALFORMED_DIAGNOSTIC_JSON
       : redacted + remainder;
   }
   return looksLikeDiagnosticJson(unstructured + remainder)
-    ? "[Malformed diagnostic JSON redacted]"
+    ? MALFORMED_DIAGNOSTIC_JSON
     : redacted + remainder;
 }

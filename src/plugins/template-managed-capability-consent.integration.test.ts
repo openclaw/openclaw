@@ -2,10 +2,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { stableStringify } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { inspectTemplatePluginCapabilities } from "../templates/plugin-capability-probe.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { clawHubSecurityResponse } from "./clawhub.test-fixtures.js";
 import { createClawHubArchiveFactory } from "./clawhub.test-support.js";
 import { resolveDefaultPluginExtensionsDir } from "./install-paths.js";
@@ -35,9 +34,8 @@ vi.mock("./official-external-plugin-catalog.js", async (importOriginal) => ({
   loadConfiguredHostedOfficialExternalPluginCatalogEntries: clawhub.officialCatalog,
 }));
 
-const dirs = useAutoCleanupTempDirTracker(afterEach);
+const dirs = useStateDatabaseTempDirs();
 const createClawHubArchive = createClawHubArchiveFactory(afterEach);
-afterEach(() => closeOpenClawStateDatabaseForTest());
 
 async function createEnv(root: string) {
   const env = {
