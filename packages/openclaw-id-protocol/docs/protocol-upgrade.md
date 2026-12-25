@@ -187,7 +187,8 @@ One dialog serves first-time setup and upgrade, opened from the account menu and
 4. **Recovery kit**: the Control UI issues the kit in the browser (`issueOwnerKit`, WebCrypto
    ML-DSA-87 and Ed25519). The kit and private keys never reach the Gateway. The owner
    downloads it and ticks "I saved it" before continuing. Browsers without native ML-DSA-87
-   are told which browsers work; nothing is half-created.
+   use this package's pinned libcrux module. If it can't be loaded or verified, the Control
+   UI stops before sign-in; nothing is half-created.
 5. **Confirm** the binding with the comparison code, then **Switch**. Progress shows the
    switch and retirement; a reconnect or Gateway restart resumes on the same step.
 6. **Reconnect people**: owner devices (open the address on that device and approve it here),
