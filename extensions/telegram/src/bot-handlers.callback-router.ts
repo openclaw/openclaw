@@ -40,12 +40,12 @@ import type {
 import {
   buildSyntheticContext,
   buildSyntheticTextMessage,
+  resolveTelegramCallbackMessageStamp,
 } from "./bot-handlers.message-context.js";
 import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
 import {
   isTelegramSpooledReplayUpdate,
   recordTelegramMessageProcessingResult,
-  resolveTelegramUpdateReceivedAtSeconds,
 } from "./bot-processing-outcome.js";
 import {
   resolveTelegramForumFlag,
@@ -622,11 +622,17 @@ export function createTelegramCallbackRouter({
       if (hasCallbackInlineKeyboard) {
         await clearRoutedCallbackButtons();
       }
+      const stamp = resolveTelegramCallbackMessageStamp({
+        callbackId: callback.id,
+        text: callbackCommandText,
+        update: ctx.update,
+        botUsername: ctx.me?.username,
+      });
       const syntheticMessage = buildSyntheticTextMessage({
         base: withResolvedTelegramForumFlag(callbackMessage, isForum),
         from: callback.from,
         text: callbackCommandText,
-        date: resolveTelegramUpdateReceivedAtSeconds(ctx.update),
+        date: stamp.date,
       });
       const syntheticCtx = buildSyntheticContext(ctx, syntheticMessage);
       await processMessageWithReplyChain({
@@ -638,7 +644,7 @@ export function createTelegramCallbackRouter({
           threadSpec,
           ...(nativeCallbackCommand ? { commandSource: "native" as const } : {}),
           forceWasMentioned: true,
-          messageIdOverride: callback.id,
+          messageIdOverride: stamp.messageId,
         },
       });
     } catch (err) {

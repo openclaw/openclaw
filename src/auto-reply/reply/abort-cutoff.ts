@@ -63,18 +63,20 @@ export function shouldSkipMessageByAbortCutoff(params: {
 }): boolean {
   const cutoffSid = normalizeOptionalString(params.cutoffMessageSid);
   const currentSid = normalizeOptionalString(params.messageSid);
+  const cutoffTimestamp = asFiniteNumber(params.cutoffTimestamp);
+  const timestamp = asFiniteNumber(params.timestamp);
   if (cutoffSid && currentSid) {
     const cutoffNumeric = toNumericMessageSid(cutoffSid);
     const currentNumeric = toNumericMessageSid(currentSid);
     if (cutoffNumeric !== undefined && currentNumeric !== undefined) {
-      return currentNumeric <= cutoffNumeric;
+      const sentAfterCutoff =
+        cutoffTimestamp !== undefined && timestamp !== undefined && timestamp > cutoffTimestamp;
+      return currentNumeric <= cutoffNumeric && !sentAfterCutoff;
     }
     if (currentSid === cutoffSid) {
       return true;
     }
   }
-  const cutoffTimestamp = asFiniteNumber(params.cutoffTimestamp);
-  const timestamp = asFiniteNumber(params.timestamp);
   return cutoffTimestamp !== undefined && timestamp !== undefined && timestamp <= cutoffTimestamp;
 }
 
