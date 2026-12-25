@@ -377,8 +377,15 @@ export function waitForExecYieldWake(
   }
   const listenerSets: Set<(adopted: boolean) => void>[] = [];
   const wake = createDeferredCore<boolean>();
-  const waiting = Array.from(sessions.keys());
-  let pending = sessions.size;
+  // A yield also arms commands that earlier turns left running. A waiting request takes
+  // only its own command's answer, unless its turn started none and joined another's.
+  const own = sourceReply
+    ? Array.from(sessions.keys()).filter((session) =>
+        matchesExecRequestTurn({ runId: session.startedByRunId }, { runId }),
+      )
+    : [];
+  const waiting = own.length ? own : Array.from(sessions.keys());
+  let pending = waiting.length;
   const finish = (adopted: boolean) => {
     abortListener[Symbol.dispose]();
     for (const listeners of listenerSets) {
@@ -395,7 +402,7 @@ export function waitForExecYieldWake(
     }
   };
   const abortListener = addAbortListener(signal, () => finish(false));
-  for (const session of sessions.keys()) {
+  for (const session of waiting) {
     const listeners = (session.yieldWakeListeners ??= new Set());
     listeners.add(settled);
     listenerSets.push(listeners);

@@ -69,6 +69,45 @@ it.each(["answers", "yields again", "is lost", "is shared"] as const)(
   },
 );
 
+it("gives a later request only the answer of its own command", async () => {
+  const reply = () => Object.assign(vi.fn(), { ownsCompletion: () => true, onYielded: vi.fn() });
+  const start = (id: string, runId: string) => {
+    const command = createProcessSessionFixture({ id, backgrounded: true });
+    command.notifySessionTarget = { sessionId: "origin", generation: "origin", sessionKey };
+    command.startedByRunId = runId;
+    addSession(command);
+    return command;
+  };
+  const wait = async (runId: string, deliver: QueuedFollowupReplyDelivery) => {
+    const followupRun = createMockFollowupRun({
+      originatingChannel: "a2a",
+      queuedFollowupReplyDisposition: { kind: "deliver", sendPolicy: "allow", deliver },
+    });
+    await prepareSourceReplyContinuation({ followupRun, sessionKey }, runId)?.settle(yielded);
+  };
+  const finish = (command: ReturnType<typeof start>, text: string) => {
+    command.yieldedSourceReplies?.forEach(({ finals }) => finals.push({ text }));
+    markExitNoticeAdopted(command);
+    settleNotifyOnExit(command);
+    deleteSession(command.id);
+  };
+  const [first, second] = [reply(), reply()];
+  const older = start("older", "run-a");
+  await markProcessAwaitedByYield(older, "run-a");
+  await wait("run-a", first);
+  const newer = start("newer", "run-b");
+  await markProcessAwaitedByYield(older, "run-b");
+  await markProcessAwaitedByYield(newer, "run-b");
+  await wait("run-b", second);
+
+  finish(older, "older answer");
+  await vi.waitFor(() => expect(first).toHaveBeenCalledOnce());
+  expect(second).not.toHaveBeenCalled();
+  finish(newer, "newer answer");
+  await vi.waitFor(() => expect(second).toHaveBeenCalledOnce());
+  expect(second.mock.calls[0]![0]).toMatchObject({ payloads: [{ text: "newer answer" }] });
+});
+
 it.each(["stores", "rejects"] as const)(
   "counts the wake's answer as delivered only when the task %s it",
   async (store) => {
