@@ -16,7 +16,7 @@ import {
   FinishConversationInput,
   REMEMBER_EXCERPT_MAX_BYTES,
 } from "./remember-contract.js";
-import { planRemember, claimPayload, type ClaimPayload } from "./remember.js";
+import { planRemember, claimFields } from "./remember.js";
 import { exactLookup, withdrawnIds, eligible } from "./retrieval.js";
 import { InvalidBatchRecords, StorageIngestion } from "./storage-ingestion.js";
 import { canonical, scopeKey, type Plan, type Row } from "./storage-types.js";
@@ -397,10 +397,16 @@ export class StorageConversations extends StorageIngestion {
       return this.store.withDatabase((db) => {
         const withdrawn = withdrawnIds(db, this.retrievalBinding(access));
         const current = published ? [] : eligible(data, withdrawn, false);
-        const plan = published
+        const correcting = input.lessons.some((lesson) => lesson.replaces?.length);
+        const groups = published
           ? []
-          : planRemember(data, current, { items: input.lessons, attribution }, withdrawn);
-        const plannedCorrections = plan.flatMap((item, n) => {
+          : planRemember(
+              data,
+              correcting ? [] : current,
+              { items: input.lessons, attribution },
+              withdrawn,
+            );
+        const targets = groups.flatMap((item, n) => {
           const lesson = input.lessons[n]!;
           return (lesson.replaces ?? []).map(({ correctionRef, quote }) => {
             const target = correctionTarget(correctionRef, requestId, lesson.text);
@@ -417,29 +423,17 @@ export class StorageConversations extends StorageIngestion {
             return {
               target,
               quote,
-              by: item.duplicateOf ?? "@lesson" + (item.sameAs ?? n),
-              byHash: item.duplicateOf && data.records.find((r) => r.id === item.duplicateOf)?.hash,
+              n,
+              group: item.sameAs ?? n,
             };
           });
         });
-        const pendingExcerpts = plan.flatMap((item, n) => {
-          const { id, pending } = resolveExcerptUpload(
-            db,
-            this.config.root,
-            scope,
-            publicationRequestId(canonical(["conversation-excerpt", requestId, intent, n])),
-          );
-          const duplicate = item.duplicateOf || item.sameAs !== undefined;
-          if (duplicate && !pending) {
-            return [];
-          }
-          const lesson =
-            input.lessons.find(
-              (entry, index) => entry.replaces?.length && (plan[index]!.sameAs ?? index) === n,
-            ) ?? input.lessons[n]!;
-          const inherited: Partial<ClaimPayload> = {};
-          const priorClaims = plannedCorrections
-            .filter(({ by }) => by === "@lesson" + n)
+        const resolved = groups.map((item, n) => {
+          const group = item.sameAs ?? n;
+          const lesson = input.lessons[targets.find((entry) => entry.group === group)?.n ?? group]!;
+          const inherited: Partial<ReturnType<typeof claimFields>> = {};
+          const priorClaims = targets
+            .filter((entry) => entry.group === group)
             .map(({ target }) => current.find((record) => record.id === target.id)?.metadata);
           if (priorClaims.length) {
             for (const key of [
@@ -463,7 +457,62 @@ export class StorageConversations extends StorageIngestion {
               }
             }
           }
-          return [{ id, pending, lesson, inherited, item: duplicate ? undefined : item, n }];
+          const fields = { ...inherited, ...claimFields(lesson, item) };
+          if (item.subjectId && inherited.entities?.includes(item.subjectId)) {
+            fields.entities = inherited.entities;
+          }
+          return { lesson, fields };
+        });
+        const plan = correcting
+          ? planRemember(
+              data,
+              current,
+              {
+                items: resolved.map(({ lesson }) => lesson),
+                resolved: resolved.map(({ lesson, fields }) =>
+                  lesson.replaces?.length ? fields : undefined,
+                ),
+                attribution,
+              },
+              withdrawn,
+            )
+          : groups;
+        const fallback = targets.some(({ n }) => !plan[n]!.duplicateOf)
+          ? planRemember(data, current, { items: input.lessons, attribution }, withdrawn)
+          : [];
+        const destinations = plan.map((item, n) => {
+          const group = item.sameAs ?? n;
+          const members = plan.flatMap((entry, index) =>
+            (entry.sameAs ?? index) === group ? [index] : [],
+          );
+          const duplicateOf =
+            plan[group]!.duplicateOf ??
+            members.map((index) => fallback[index]?.duplicateOf).find(Boolean);
+          const selected =
+            members.find((index) => resolved[index]!.lesson.replaces?.length) ?? group;
+          return { by: duplicateOf ?? "@lesson" + group, duplicateOf, selected };
+        });
+        const plannedCorrections = targets.map(({ target, quote, n }) => {
+          const { by, duplicateOf } = destinations[n]!;
+          return {
+            target,
+            quote,
+            by,
+            byHash: duplicateOf && current.find((r) => r.id === duplicateOf)?.hash,
+          };
+        });
+        const pendingExcerpts = destinations.flatMap(({ by, selected }, n) => {
+          const { id, pending } = resolveExcerptUpload(
+            db,
+            this.config.root,
+            scope,
+            publicationRequestId(canonical(["conversation-excerpt", requestId, intent, n])),
+          );
+          const create = by === "@lesson" + n;
+          if (!create && !pending) {
+            return [];
+          }
+          return [{ id, pending, ...resolved[selected]!, create, n }];
         });
         return {
           parts: checkpointParts(data, withdrawn),
@@ -566,27 +615,24 @@ export class StorageConversations extends StorageIngestion {
       access,
       new Map(excerpts.filter((entry) => entry.pending).map(({ id }) => [id, randomUUID()])),
     );
-    for (const [index, { lesson, inherited, item, n }] of excerpts.entries()) {
-      if (!item) {
+    for (const [index, { lesson, fields, create, n }] of excerpts.entries()) {
+      if (!create) {
         continue;
       }
       const upload = uploads[index]!;
       if (!upload.evidence) {
         throw new Error("The conversation excerpt was not retained; no checkpoint was published.");
       }
-      const payload = claimPayload(
-        lesson,
-        item,
-        { ...upload.evidence, start_line: 1, end_line: lesson.excerpt.split(/\r?\n/).length },
-        attribution,
-      );
-      if (item.subjectId && inherited.entities?.includes(item.subjectId)) {
-        payload.entities = inherited.entities;
-      }
       items.push({
         key: "lesson" + n,
         kind: "claim",
-        input: { ...inherited, ...payload },
+        input: {
+          ...fields,
+          attribution,
+          evidence: [
+            { ...upload.evidence, start_line: 1, end_line: lesson.excerpt.split(/\r?\n/).length },
+          ],
+        },
       });
     }
     const batch = {

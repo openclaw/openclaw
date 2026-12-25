@@ -655,10 +655,19 @@ export class StorageIngestion extends StorageLifecycle {
         ) {
           problems.push("The claims appear unrelated. Check the subject and claim kind.");
         }
-        if (
-          (before.metadata.entities ?? []).some((id) => !next.includes(redirects.get(id) ?? id))
-        ) {
-          problems.push("The replacement is missing subject links from the old claim.");
+        for (const [field, label] of [
+          ["entities", "subject"],
+          ["dependencies", "dependency"],
+        ] as const) {
+          const links =
+            field === "entities"
+              ? next
+              : (replacement.metadata.dependencies ?? []).map((id) => redirects.get(id) ?? id);
+          if (
+            (before.metadata[field] ?? []).some((id) => !links.includes(redirects.get(id) ?? id))
+          ) {
+            problems.push(`The replacement is missing ${label} links from the old claim.`);
+          }
         }
         const missing = missingClaimFields(before.metadata, replacement.metadata, true);
         if (fulfilled) {

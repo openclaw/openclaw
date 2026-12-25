@@ -856,14 +856,16 @@ it("keeps a promise linked through owner merging, rescheduling and delivery", as
     valid_until: "2099-01-01T00:00:00Z",
   };
   const owner = s.person.id;
-  await s.saveClaim({
-    ...fields,
-    title: "Delivery",
-    body: "Delivery by May 15.",
-    claim_kind: "commitment",
-    due_at: "2027-05-15",
-    owner,
-  });
+  let targetId = (
+    await s.saveClaim({
+      ...fields,
+      title: "Delivery",
+      body: "Delivery by May 15.",
+      claim_kind: "commitment",
+      due_at: "2027-05-15",
+      owner,
+    })
+  ).id;
   const mergedOwner = await s.page("Alex Rivera primary", "person");
   await s.write("knowledge_merge", {
     reason: "Both pages describe Alex",
@@ -876,7 +878,9 @@ it("keeps a promise linked through owner merging, rescheduling and delivery", as
     knowledge_finish_conversation: () => 2000,
   };
   const update = async (through: number, text: string, change: Record<string, string>) => {
-    const [hit] = (await s.tool("knowledge_grep", { query: "Delivery", kind: "claim" })).hits;
+    const hit = (await s.tool("knowledge_grep", { query: "Delivery", kind: "claim" })).hits.find(
+      (row: { id: string }) => row.id === targetId,
+    );
     const quote = (await s.detail(hit.id)).body;
     await s.tool("knowledge_finish_conversation", {
       sessionKey: "agent:main:delivery",
@@ -885,18 +889,35 @@ it("keeps a promise linked through owner merging, rescheduling and delivery", as
         { ...change, text, excerpt: text, replaces: [{ correctionRef: hit.correctionRef, quote }] },
       ],
     });
-    return (await s.detail((await s.detail(hit.id)).metadata.superseded_by)).metadata;
+    const successor = await s.detail((await s.detail(hit.id)).metadata.superseded_by);
+    targetId = successor.id;
+    return successor.metadata;
   };
   const moved = await update(1001, "Delivery by May 22.", {
     kind: "commitment",
     due_at: "2027-05-22",
   });
   expect(moved).toMatchObject({ ...currentFields, owner: mergedOwner.id, due_at: "2027-05-22" });
+  const deliverySource = await s.attach("Delivery completed.", "Delivery update");
+  const existingDelivery = await s.saveClaim({
+    ...currentFields,
+    title: "Delivery completed",
+    body: "Delivery completed.",
+    claim_kind: "event",
+    attribution: "Delivery update",
+    evidence: [{ ...deliverySource, start_line: 1, end_line: 1 }],
+  });
   const sent = await update(2000, "Delivery completed.", {
     kind: "event",
     subject: "Garden Pilot",
   });
   expect(sent).toMatchObject(currentFields);
+  expect(targetId).toBe(existingDelivery.id);
+  expect(
+    (await s.tool("knowledge_grep", { query: "Delivery completed", kind: "claim" })).hits.map(
+      (hit: { id: string }) => hit.id,
+    ),
+  ).toEqual([existingDelivery.id]);
   expect(sent.owner).toBeUndefined();
   expect(sent.due_at).toBeUndefined();
 
@@ -909,6 +930,7 @@ it("keeps a promise linked through owner merging, rescheduling and delivery", as
     body: "Alex will deliver the drawings.",
     claim_kind: "commitment",
     entities: currentFields.entities,
+    dependencies: [s.meeting.id],
     attribution: "Delivery chat",
     evidence: [{ ...drawingSource, start_line: 1, end_line: 1 }],
   });
@@ -918,31 +940,63 @@ it("keeps a promise linked through owner merging, rescheduling and delivery", as
     body: completed,
     claim_kind: "event",
     entities: [s.project.id],
+    dependencies: [s.project.id],
     attribution: "Delivery chat",
     evidence: [{ ...drawingSource, start_line: 2, end_line: 2 }],
   });
   const hit = (await s.tool("knowledge_grep", { query: "drawings", kind: "claim" })).hits.find(
     (row: { id: string }) => row.id === drawingPromise.id,
   );
-  await expect(
+  const finishDrawings = (target = hit, sessionKey = "agent:main:drawings") =>
     s.tool("knowledge_finish_conversation", {
-      sessionKey: "agent:main:drawings",
+      sessionKey,
       through: 2000,
       lessons: [
+        { kind: "event", text: completed, excerpt: completed, subject: "Garden Pilot" },
         {
           kind: "event",
           text: completed,
           excerpt: completed,
           subject: "Garden Pilot",
           replaces: [
-            { correctionRef: hit.correctionRef, quote: "Alex will deliver the drawings." },
+            { correctionRef: target.correctionRef, quote: "Alex will deliver the drawings." },
           ],
         },
       ],
-    }),
-  ).rejects.toThrow("missing subject links");
+    });
+  await expect(finishDrawings()).rejects.toThrow("missing subject links");
   expect((await s.detail(drawingPromise.id)).lifecycle).toBe("active");
   expect((await s.detail(partialOutcome.id)).metadata.entities).toEqual([s.project.id]);
+  const outcome = {
+    title: "Drawings delivered",
+    body: completed,
+    claim_kind: "event",
+    entities: currentFields.entities,
+    attribution: "Delivery chat",
+    evidence: [{ ...drawingSource, start_line: 2, end_line: 2 }],
+  };
+  await s.saveClaim({ ...outcome, dependencies: [s.project.id] });
+  await expect(finishDrawings()).rejects.toThrow("missing dependency links");
+  expect((await s.detail(drawingPromise.id)).lifecycle).toBe("active");
+  const singleSubject = await s.saveClaim({
+    ...outcome,
+    body: "Alex will deliver the drawings.",
+    claim_kind: "commitment",
+    entities: [s.project.id],
+    dependencies: [s.meeting.id],
+    evidence: [{ ...drawingSource, start_line: 1, end_line: 1 }],
+  });
+  const singleHit = (
+    await s.tool("knowledge_grep", { query: "drawings", kind: "claim" })
+  ).hits.find((row: { id: string }) => row.id === singleSubject.id);
+  await expect(finishDrawings(singleHit, "agent:main:drawings-dependency")).rejects.toThrow(
+    "missing dependency links",
+  );
+  expect((await s.detail(singleSubject.id)).lifecycle).toBe("active");
+  const completeOutcome = await s.saveClaim({ ...outcome, dependencies: [s.meeting.id] });
+  await finishDrawings();
+  expect((await s.detail(drawingPromise.id)).metadata.superseded_by).toBe(completeOutcome.id);
+  expect((await s.detail(completeOutcome.id)).metadata.dependencies).toEqual([s.meeting.id]);
 });
 
 it("corrects a deadline from retained source lines and replays the generated receipt", async () => {
