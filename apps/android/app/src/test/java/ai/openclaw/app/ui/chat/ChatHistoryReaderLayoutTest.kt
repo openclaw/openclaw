@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,29 +85,7 @@ class ChatHistoryReaderLayoutTest {
         val timeline = prepareChatHistory(messages, "session", "session").buildTimeline(0, emptyList(), null)
         reader = rememberChatReaderScrollController("gateway|agent|session", timeline, false)
         readerScope = rememberCoroutineScope()
-        CompositionLocalProvider(LocalChatReaderNavigation provides reader.navigation) {
-          LazyColumn(
-            state = reader.listState,
-            reverseLayout = true,
-            modifier = Modifier.height(300.dp).nestedScroll(reader.nestedScrollConnection).onGloballyPositioned(reader.navigation.anchors::viewportPlaced),
-          ) {
-            items(timeline.items, key = ::chatTimelineItemKey) { item ->
-              ChatReaderItem(chatTimelineItemKey(item)) {
-                val anchor = rememberChatReaderAnchor()
-                check(item is ChatTimelineItem.Message) { "Expected a final-answer row, got $item" }
-                val message = item.message
-                Text(
-                  message.content
-                    .single()
-                    .text
-                    .orEmpty(),
-                  modifier = (anchor?.modifier ?: Modifier).height(60.dp),
-                  onTextLayout = anchor?.onTextLayout,
-                )
-              }
-            }
-          }
-        }
+        ReaderList(reader, Modifier.height(300.dp)) { messageRows(timeline) }
       }
     }
     composeRule.waitForIdle()
@@ -147,95 +127,66 @@ class ChatHistoryReaderLayoutTest {
             "gateway|agent|autoload",
             timeline,
             false,
-            canAutoLoadOlderHistory = paging.hasOlder && !paging.loading && !paging.failed,
+            historyPaging = paging,
             onLoadOlderHistory = triggerLoad,
           )
         readerScope = rememberCoroutineScope()
-        CompositionLocalProvider(LocalChatReaderNavigation provides reader.navigation) {
-          LazyColumn(
-            state = reader.listState,
-            reverseLayout = true,
-            modifier =
-              Modifier
-                .fillMaxWidth()
-                .height(300.dp)
-                .testTag("transcript")
-                .nestedScroll(reader.nestedScrollConnection)
-                .onGloballyPositioned(reader.navigation.anchors::viewportPlaced),
-          ) {
-            items(timeline.items, key = ::chatTimelineItemKey) { item ->
-              ChatReaderItem(chatTimelineItemKey(item)) {
-                val anchor = rememberChatReaderAnchor()
-                check(item is ChatTimelineItem.Message)
-                Text(
-                  item.message.content
-                    .single()
-                    .text
-                    .orEmpty(),
-                  modifier = (anchor?.modifier ?: Modifier).height(60.dp),
-                  onTextLayout = anchor?.onTextLayout,
-                )
-              }
-            }
-            item(key = "history-older") { ChatHistoryOlderBoundary(paging, enabled = true, showBoundary = timeline.items.isNotEmpty(), onLoad = triggerLoad) }
-          }
+        ReaderList(reader, Modifier.fillMaxWidth().height(300.dp).testTag("transcript")) {
+          messageRows(timeline)
+          item(key = "history-older") { ChatHistoryOlderBoundary(paging, enabled = true, showBoundary = timeline.items.isNotEmpty(), onLoad = triggerLoad) }
         }
       }
     }
+    val transcript = composeRule.onNodeWithTag("transcript")
     composeRule.waitForIdle()
-    // Far from the older edge and programmatic animated scroll into the prefetch zone must not trigger.
-    composeRule.onNodeWithTag("transcript").performTouchInput { swipeDown(startY = 80f, endY = 220f) }
+    transcript.performTouchInput { swipeDown(startY = 80f, endY = 220f) }
     composeRule.waitForIdle()
     assertEquals(0, loadCalls)
     composeRule.runOnIdle { reader.navigation.launch(readerScope) { reader.listState.animateScrollToItem(28) } }
     composeRule.waitForIdle()
     assertEquals(0, loadCalls)
-    // A touch-down or downward scroll after animated forward navigation must not fire a stale forward load.
-    composeRule.onNodeWithTag("transcript").performTouchInput {
+    transcript.performTouchInput {
       down(center)
       advanceEventTime(100)
       up()
     }
     composeRule.waitForIdle()
-    composeRule.onNodeWithTag("transcript").performTouchInput { swipeUp(startY = 220f, endY = 140f) }
+    transcript.performTouchInput { swipeUp(startY = 220f, endY = 140f) }
     composeRule.waitForIdle()
     assertEquals(0, loadCalls)
 
-    // Reader's own upward scroll near the top auto-loads and preserves reading position.
-    composeRule.onNodeWithTag("transcript").performTouchInput { swipeDown(startY = 60f, endY = 240f) }
+    transcript.performTouchInput { swipeDown(startY = 60f, endY = 240f) }
     composeRule.waitForIdle()
     assertEquals(1, loadCalls)
     val anchorKey =
       reader.listState.layoutInfo.visibleItemsInfo
         .first { (it.key as? String)?.startsWith("message:") == true }
         .key
-    val anchorText = "Message ${messages.first { "message:${it.id}" == anchorKey }.id.removePrefix("row-")}"
-    val before = composeRule.onNodeWithText(anchorText).assertIsDisplayed().getUnclippedBoundsInRoot()
+    val anchor = composeRule.onNodeWithText(requireNotNull(messages.first { "message:${it.id}" == anchorKey }.content.single().text))
+    val before = anchor.assertIsDisplayed().getUnclippedBoundsInRoot()
     composeRule.runOnIdle {
       messages = (-9..0).map { row(it) } + messages
       paging = ChatHistoryPaging(hasOlder = true, loading = false)
     }
     composeRule.waitForIdle()
-    assertEquals(
-      before.top.value,
-      composeRule
-        .onNodeWithText(anchorText)
-        .assertIsDisplayed()
-        .getUnclippedBoundsInRoot()
-        .top.value,
-      1f,
-    )
+    assertEquals(before.top.value, anchor.assertIsDisplayed().getUnclippedBoundsInRoot().top.value, 1f)
 
-    // Failed loads pause auto-loading until the user taps Load older messages.
     composeRule.runOnIdle {
       paging = ChatHistoryPaging(hasOlder = true, failed = true)
-      reader.navigation.launch(readerScope) { reader.listState.scrollToItem(messages.size) }
+      reader.navigation.launch(readerScope) { reader.listState.scrollToItem(messages.size - 6) }
     }
     composeRule.waitForIdle()
-    composeRule.onNodeWithTag("transcript").performTouchInput { swipeDown(startY = 60f, endY = 240f) }
+    val failedPageIndex = reader.listState.firstVisibleItemIndex
+    transcript.performTouchInput { swipeDown(startY = 60f, endY = 240f) }
     composeRule.waitForIdle()
+    assertTrue(reader.listState.firstVisibleItemIndex > failedPageIndex || reader.listState.firstVisibleItemScrollOffset > 0)
     assertEquals(1, loadCalls)
+    composeRule.runOnIdle { reader.navigation.launch(readerScope) { reader.listState.scrollToItem(messages.size) } }
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("Could not load messages. Try again.").assertIsDisplayed()
     composeRule.onNodeWithText("Load older messages").assertIsDisplayed().performClick()
+    composeRule.onNodeWithText("Loading messages…").assertIsDisplayed()
+    composeRule.onNodeWithText("Could not load messages. Try again.").assertDoesNotExist()
     assertEquals(2, loadCalls)
   }
 
@@ -247,39 +198,27 @@ class ChatHistoryReaderLayoutTest {
     composeRule.setContent {
       ClawDesignTheme {
         val timeline = prepareChatHistory((1..8).map { row(it) }, "session", "session").buildTimeline(0, emptyList(), null)
-        val reader = rememberChatReaderScrollController("gateway|agent|nested", timeline, false, canAutoLoadOlderHistory = true, onLoadOlderHistory = { loadCalls += 1 })
-        CompositionLocalProvider(LocalChatReaderNavigation provides reader.navigation) {
-          LazyColumn(
-            state = reader.listState,
-            reverseLayout = true,
-            modifier =
-              Modifier
-                .fillMaxWidth()
-                .height(viewportHeight)
-                .testTag("transcript")
-                .nestedScroll(reader.nestedScrollConnection)
-                .onGloballyPositioned(reader.navigation.anchors::viewportPlaced),
-          ) {
-            items(timeline.items, key = ::chatTimelineItemKey) { item ->
-              check(item is ChatTimelineItem.Message)
-              if (item.message.id == "row-8") {
-                Column(Modifier.fillMaxWidth()) {
-                  Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("table")) {
-                    Text("Wide table cell", modifier = Modifier.width(800.dp).height(40.dp))
-                  }
-                  LazyColumn(state = nestedListState, modifier = Modifier.fillMaxWidth().height(120.dp).testTag("command-output")) {
-                    items(20) { line -> Text("Output line $line", modifier = Modifier.height(30.dp)) }
-                  }
+        val reader = rememberChatReaderScrollController("gateway|agent|nested", timeline, false, historyPaging = ChatHistoryPaging(hasOlder = true), onLoadOlderHistory = { loadCalls += 1 })
+        ReaderList(reader, Modifier.fillMaxWidth().height(viewportHeight).testTag("transcript")) {
+          items(timeline.items, key = ::chatTimelineItemKey) { item ->
+            check(item is ChatTimelineItem.Message)
+            if (item.message.id == "row-8") {
+              Column(Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("table")) {
+                  Text("Wide table cell", modifier = Modifier.width(800.dp).height(40.dp))
                 }
-              } else {
-                Text(
-                  item.message.content
-                    .single()
-                    .text
-                    .orEmpty(),
-                  modifier = Modifier.height(60.dp),
-                )
+                LazyColumn(state = nestedListState, modifier = Modifier.fillMaxWidth().height(120.dp).testTag("command-output")) {
+                  items(20) { line -> Text("Output line $line", modifier = Modifier.height(30.dp)) }
+                }
               }
+            } else {
+              Text(
+                item.message.content
+                  .single()
+                  .text
+                  .orEmpty(),
+                modifier = Modifier.height(60.dp),
+              )
             }
           }
         }
@@ -297,6 +236,40 @@ class ChatHistoryReaderLayoutTest {
     composeRule.onNodeWithTag("transcript").performTouchInput { swipeDown(startY = 40f, endY = 220f) }
     composeRule.waitForIdle()
     assertTrue("Expected direct upward scroll on transcript to trigger older load", loadCalls >= 1)
+  }
+
+  @Composable
+  private fun ReaderList(
+    reader: ChatReaderScrollController,
+    modifier: Modifier,
+    content: LazyListScope.() -> Unit,
+  ) {
+    CompositionLocalProvider(LocalChatReaderNavigation provides reader.navigation) {
+      LazyColumn(
+        state = reader.listState,
+        reverseLayout = true,
+        modifier = modifier.nestedScroll(reader.nestedScrollConnection).onGloballyPositioned(reader.navigation.anchors::viewportPlaced),
+        content = content,
+      )
+    }
+  }
+
+  private fun LazyListScope.messageRows(timeline: ChatTimeline) {
+    items(timeline.items, key = ::chatTimelineItemKey) { item ->
+      ChatReaderItem(chatTimelineItemKey(item)) {
+        val anchor = rememberChatReaderAnchor()
+        check(item is ChatTimelineItem.Message) { "Expected a final-answer row, got $item" }
+        val message = item.message
+        Text(
+          message.content
+            .single()
+            .text
+            .orEmpty(),
+          modifier = (anchor?.modifier ?: Modifier).height(60.dp),
+          onTextLayout = anchor?.onTextLayout,
+        )
+      }
+    }
   }
 
   private fun row(

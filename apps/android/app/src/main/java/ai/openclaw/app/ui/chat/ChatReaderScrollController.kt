@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.chat.ChatHistoryPaging
 import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
@@ -210,17 +211,16 @@ internal fun rememberChatReaderScrollController(
   timeline: ChatTimeline,
   historyLoading: Boolean,
   localSendAdmission: String? = null,
-  itemIndexOffset: Int = 0,
-  canAutoLoadOlderHistory: Boolean = false,
+  historyPaging: ChatHistoryPaging = ChatHistoryPaging(),
   onLoadOlderHistory: () -> Unit = {},
 ): ChatReaderScrollController {
   val listState = key(sessionKey) { rememberLazyListState() }
   val scope = key(sessionKey) { rememberCoroutineScope() }
   val targetTolerancePx = with(LocalDensity.current) { 24.dp.roundToPx() }
+  val itemIndexOffset = if (historyPaging.hasNewer) 1 else 0
+  val currentOnLoadOlderHistory by rememberUpdatedState(onLoadOlderHistory.takeIf { historyPaging.hasOlder && !historyPaging.loading && !historyPaging.failed })
   val currentTimeline by rememberUpdatedState(timeline)
   val currentItemIndexOffset by rememberUpdatedState(itemIndexOffset)
-  val currentCanAutoLoadOlder by rememberUpdatedState(canAutoLoadOlderHistory)
-  val currentOnLoadOlderHistory by rememberUpdatedState(onLoadOlderHistory)
   val readerStateSaver = remember(sessionKey) { createChatReaderStateSaver(sessionKey) }
   var readerState by
     rememberSaveable(sessionKey, stateSaver = readerStateSaver) {
@@ -347,14 +347,9 @@ internal fun rememberChatReaderScrollController(
         navigation.anchors.clearReading()
         isUserScrolling = true
         readerState = readerState.copy(followTarget = null)
-        val oldestVisible = viewport.layout.visibleItemsInfo.lastOrNull()
-        if (
-          currentCanAutoLoadOlder &&
-          listState.lastScrolledForward &&
-          oldestVisible != null &&
-          viewport.layout.totalItemsCount - 1 - oldestVisible.index <= ChatHistoryPrefetchThresholdItems
-        ) {
-          currentOnLoadOlderHistory()
+        val oldestVisible = viewport.layout.visibleItemsInfo.lastOrNull()?.index ?: return@collect
+        if (listState.lastScrolledForward && viewport.layout.totalItemsCount - 1 - oldestVisible <= ChatHistoryPrefetchThresholdItems) {
+          currentOnLoadOlderHistory?.invoke()
         }
         return@collect
       } else if (isUserScrolling || resizedToFit) {
