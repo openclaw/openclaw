@@ -6453,6 +6453,14 @@ describeLive("gateway live (dev agent, profile keys)", () => {
         agentDir,
         credentialPrecedence: resolveLiveCredentialPrecedence(zai.provider, REQUIRE_PROFILE_KEYS),
       });
+      if (
+        REQUIRE_PROFILE_KEYS &&
+        [anthropicAuth, zaiAuth].some((auth) => !auth.source.startsWith("profile:"))
+      ) {
+        throw new Error(
+          "z.ai fallback requires stored auth profiles for both providers in profile-only mode",
+        );
+      }
 
       const agentId = GATEWAY_LIVE_AGENT_ID;
       tempStateDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-live-zai-state-"));
