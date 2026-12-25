@@ -1,7 +1,8 @@
 import type { TranslationMap } from "../lib/types.ts";
-import { modelAccountInventoryCopy } from "./en-model-account-list.ts";
+import { registerModelAccountListEnglish } from "./en-model-account-list.ts";
 import { en } from "./en.ts";
 
+const accountList = registerModelAccountListEnglish.catalog.profilePage.modelAccounts;
 const enModelAccounts = {
   profilePage: {
     modelAccounts: {
@@ -34,8 +35,8 @@ const enModelAccounts = {
       linkedStatus: "New session default",
       gatewayAccount: "Account",
       savedAccounts: "Saved accounts",
-      loadMore: "Load more saved accounts",
-      inventoryFailed: modelAccountInventoryCopy.inventoryFailed,
+      loadMore: accountList.loadMore,
+      inventoryFailed: accountList.inventoryFailed,
       authTypes: {
         oauth: "Browser sign-in · saved account",
         token: "Token · saved account",

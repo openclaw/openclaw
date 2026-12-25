@@ -248,11 +248,13 @@ export async function prepareCronAccountViewer(
       return undefined;
     }
   };
-  const checked = new Map<string, boolean>();
-  const allowedTargets = new Map<string, { revision: string; saved: boolean; account: boolean }>();
-  const needsRecovery = (job: CronStoredJob) =>
-    job.operatorSource !== undefined &&
-    checked.get(JSON.stringify(job.operatorSource.source.snapshot)) === true;
+  type AccountAccess = {
+    canUseOwnAccount: boolean;
+    canAuthorize: boolean;
+    needsRecovery?: boolean;
+  };
+  const sourceRefusals = new Map<string, boolean>();
+  const preparedAccess = new Map<string, AccountAccess & { revision: string }>();
   const assertCurrent = () => {
     prepared.authority.signal?.throwIfAborted();
     options.signal?.throwIfAborted();
@@ -278,81 +280,88 @@ export async function prepareCronAccountViewer(
       return false;
     }
   };
+  const accountAccess = (job: CronStoredJob) => {
+    const eligible = human.canUseOwnAccount(job, true);
+    const pending = human.canAuthorizeOwnerExecution(job);
+    if (!eligible && !pending) {
+      return undefined;
+    }
+    const source = currentSource(job);
+    const next = eligible ? accountJob(job) : undefined;
+    const replacement = next === job ? source : next && currentSource(next);
+    return {
+      next,
+      replacement,
+      canUseOwnAccount:
+        eligible &&
+        isCronReceivingOwnerSource(replacement, human.profileId, job) &&
+        !cronJobUsesCurrentOwnerAccount(job, source),
+      canAuthorize: pending && isCronReceivingOwnerSource(source, human.profileId, job),
+    };
+  };
   return {
     release: prepared.release,
     prepare: human.admin
       ? undefined
       : async (jobs: readonly CronStoredJob[]) => {
           for (const job of jobs) {
-            const eligible = human.canUseOwnAccount(job, true);
-            const pending = human.canAuthorizeOwnerExecution(job);
-            if (!eligible && !pending) {
+            const access = accountAccess(job);
+            if (!access?.canUseOwnAccount && !access?.canAuthorize) {
               continue;
             }
-            const fresh = currentSource(job);
-            const next = accountJob(job);
-            const replacement = next === job ? fresh : next && currentSource(next);
-            const canRecover =
-              eligible && isCronReceivingOwnerSource(replacement, human.profileId, job);
-            const canAuthorize = pending && isCronReceivingOwnerSource(fresh, human.profileId, job);
-            if (!canRecover && !canAuthorize) {
-              continue;
-            }
+            const { next, replacement } = access;
             const snapshot = job.operatorSource?.source.snapshot;
+            let needsRecovery = false;
             if (
+              access.canUseOwnAccount &&
               snapshot &&
-              canRecover &&
               !human.canUseOwnAccount(job) &&
               !isDeepStrictEqual(snapshot, replacement?.snapshot)
             ) {
               const key = JSON.stringify(snapshot);
-              if (!checked.has(key)) {
+              if (!sourceRefusals.has(key)) {
                 try {
                   const refusal = await readCronSourceRefusal({
                     snapshot,
                     context: options.context,
                     assertCurrent,
                   });
-                  checked.set(
+                  sourceRefusals.set(
                     key,
                     refusal !== undefined && refusal.refusal !== "access-check-unavailable",
                   );
                 } catch {
                   assertCurrent();
-                  checked.set(key, false);
+                  sourceRefusals.set(key, false);
                 }
               }
+              needsRecovery = sourceRefusals.get(key) === true;
             }
-            const offerAccount =
-              canRecover &&
-              human.canUseOwnAccount(job, needsRecovery(job)) &&
-              !cronJobUsesCurrentOwnerAccount(job, fresh);
-            if (!canAuthorize && !offerAccount) {
-              continue;
-            }
-            const revision = resolveCronJobConfigRevision(job);
+            const offer = access.canUseOwnAccount && human.canUseOwnAccount(job, needsRecovery);
             const saved =
-              (canAuthorize || (offerAccount && next === job)) && (await canAccess(job, job));
+              (access.canAuthorize || (offer && next === job)) && (await canAccess(job, job));
             const account = Boolean(
-              offerAccount && next && (next === job ? saved : await canAccess(job, next)),
+              offer && next && (next === job ? saved : await canAccess(job, next)),
             );
             if (saved || account) {
-              allowedTargets.set(job.id, { revision, saved, account });
+              preparedAccess.set(job.id, {
+                revision: resolveCronJobConfigRevision(job),
+                canUseOwnAccount: account,
+                canAuthorize: access.canAuthorize && saved,
+                needsRecovery,
+              });
             }
           }
         },
-    canAccessTarget: (job: CronStoredJob, action: "saved" | "account") => {
-      const allowed = allowedTargets.get(job.id);
-      return (
-        human.admin ||
-        Boolean(allowed?.[action] && allowed.revision === resolveCronJobConfigRevision(job))
-      );
-    },
-    needsRecovery,
-    currentSource,
-    accountSource: (job: CronStoredJob, saved: ReturnType<typeof currentSource>) => {
-      const next = accountJob(job);
-      return next === job ? saved : next && currentSource(next);
+    read: (job: CronStoredJob, revision: string): AccountAccess | undefined => {
+      if (prepared.authority.signal?.aborted) {
+        return undefined;
+      }
+      if (human.admin) {
+        return accountAccess(job);
+      }
+      const access = preparedAccess.get(job.id);
+      return access?.revision === revision ? access : undefined;
     },
   };
 }
@@ -368,34 +377,21 @@ export function cronViewerAccess(
   const current =
     job && job.id === view.id && job.ownerProfileId === view.ownerProfileId ? job : undefined;
   const canManage = Boolean(current && human.canManage(current));
-  const eligible = Boolean(
+  const revision =
     current &&
-    human.supportsOwnAccount &&
-    human.canUseOwnAccount(current, accountViewer?.needsRecovery(current)),
-  );
-  const currentRevision =
-    current &&
-    (eligible ||
-      (human.supportsOwnAccount && current.ownerTransferPending) ||
-      view.pendingOwnerProfileId) &&
-    resolveCronJobConfigRevision(current) === view.configRevision;
-  const source = current && currentRevision ? accountViewer?.currentSource(current) : undefined;
-  const replacement =
-    current && currentRevision ? accountViewer?.accountSource(current, source) : undefined;
-  const canAuthorize = Boolean(
-    current &&
-    current.ownerTransferPending &&
-    isCronReceivingOwnerSource(source, human.profileId, current) &&
-    accountViewer?.canAccessTarget(current, "saved"),
-  );
+    ((human.supportsOwnAccount &&
+      (human.canUseOwnAccount(current, true) || current.ownerTransferPending)) ||
+      view.pendingOwnerProfileId)
+      ? resolveCronJobConfigRevision(current)
+      : undefined;
+  const currentRevision = revision !== undefined && revision === view.configRevision;
+  const account = current && currentRevision ? accountViewer?.read(current, revision) : undefined;
   const ownAccount = human.supportsOwnAccount
     ? {
         canUseOwnAccount: Boolean(
-          eligible &&
           current &&
-          isCronReceivingOwnerSource(replacement, human.profileId, current) &&
-          accountViewer?.canAccessTarget(current, "account") &&
-          !cronJobUsesCurrentOwnerAccount(current, source),
+          account?.canUseOwnAccount &&
+          human.canUseOwnAccount(current, account.needsRecovery),
         ),
         ...(current &&
         currentRevision &&
@@ -404,7 +400,9 @@ export function cronViewerAccess(
         !current.openClawIdSuspension
           ? {
               pendingOwnerAuthorization: {
-                canAuthorize: canAuthorize && human.canAuthorizeOwnerExecution(current),
+                canAuthorize: Boolean(
+                  account?.canAuthorize && human.canAuthorizeOwnerExecution(current),
+                ),
               },
             }
           : {}),

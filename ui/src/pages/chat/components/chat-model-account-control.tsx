@@ -1,98 +1,12 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, createUniqueId, For, Show, useContext } from "solid-js";
-import type { UserModelAccount } from "../../../../../packages/gateway-protocol/src/index.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Popover } from "../../../components/solid/popover.tsx";
-import { normalizeChatModelProviderId } from "../../../lib/chat/model-ref.ts";
-import { canonicalModelAuthProviderId } from "../../../lib/model-auth.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { createIntersectionObserver } from "../../../lib/reactive/observers.ts";
 import type { ChatModelAccountSection } from "./chat-model-account-control.ts";
 import { ChatModelSearchContext } from "./chat-model-picker-search.ts";
 import type { ModelPickerRowRenderer } from "./chat-model-picker-window.tsx";
-
-export function prepareChatModelAccountView(section: ChatModelAccountSection, startIndex: number) {
-  const { selection } = section;
-  const {
-    provider,
-    modelAuthStatusResult,
-    inventory,
-    allowAutomatic,
-    allowManage,
-    onNextPage,
-    ...controls
-  } = section.read();
-  const { accounts, open, loaded, loading, error, nextCursor } = inventory;
-  const currentId = selection.kind === "automatic" ? undefined : selection.authProfileId;
-  const authProvider = canonicalModelAuthProviderId(provider);
-  const profiles =
-    modelAuthStatusResult?.providers
-      .filter(
-        (p) =>
-          canonicalModelAuthProviderId(normalizeChatModelProviderId(p.provider)) === authProvider,
-      )
-      .flatMap((p) => p.profiles) ?? [];
-  const email = (profileId: string | undefined) =>
-    profiles.find((profile) => profile.profileId === profileId)?.email;
-  const selectedProfile = profiles.find((profile) => profile.profileId === currentId);
-  const selectedLabel =
-    selection.kind === "automatic"
-      ? t("chat.modelAccounts.automatic")
-      : selectedProfile?.displayName || selection.label;
-  const selectedIdentity = [
-    ...new Set([selectedLabel, selectedProfile?.email].filter(Boolean)),
-  ].join(" · ");
-  const description = (account: UserModelAccount | undefined) =>
-    email(account?.authProfileId) ??
-    (account &&
-    accounts.some(
-      (candidate) =>
-        candidate.authProfileId !== account.authProfileId &&
-        candidate.provider === account.provider &&
-        candidate.label === account.label,
-    )
-      ? account.authProfileId
-      : undefined);
-  const currentValue = "current";
-  const options: ReadonlyArray<{
-    value: string;
-    label: string;
-    description?: string;
-    disabled?: boolean;
-  }> = [
-    {
-      value: currentValue,
-      label: selectedLabel,
-      description:
-        email(currentId) ??
-        description(accounts.find((account) => account.authProfileId === currentId)),
-    },
-    ...accounts
-      .filter((account) => account.provider === provider && account.authProfileId !== currentId)
-      .map((account) => ({
-        value: `account:${account.authProfileId}`,
-        label: account.label,
-        description: description(account),
-      })),
-    ...(allowAutomatic ? [{ value: "automatic", label: t("chat.modelAccounts.automatic") }] : []),
-    ...(allowManage ? [{ value: "manage", label: t("chat.modelAccounts.manage") }] : []),
-  ];
-  return {
-    ...controls,
-    open,
-    error,
-    loading: loading ? (loaded ? "more" : "initial") : null,
-    onNextPage:
-      open && nextCursor && !loading && !error && !controls.disabled
-        ? () => onNextPage(nextCursor)
-        : undefined,
-    selectionKind: selection.kind,
-    selectedIdentity,
-    options,
-    currentValue,
-    startIndex,
-  };
-}
 
 function AccountPageSentinel(props: { onVisible: () => void }) {
   const [sentinel, setSentinel] = createSignal<HTMLSpanElement>();
@@ -121,7 +35,9 @@ function AccountPageSentinel(props: { onVisible: () => void }) {
   );
 }
 
-export function ChatModelAccountSectionView(props: ReturnType<typeof prepareChatModelAccountView>) {
+export function ChatModelAccountSectionView(
+  props: ReturnType<ChatModelAccountSection["viewProps"]>,
+) {
   const id = createUniqueId();
   const pending = () => !props.disabled && !props.open && props.loading === "initial";
   return (
@@ -173,7 +89,7 @@ export function ChatModelAccountSectionView(props: ReturnType<typeof prepareChat
 }
 
 export function ChatModelAccountOptions(
-  props: ReturnType<typeof prepareChatModelAccountView> & { renderRow?: ModelPickerRowRenderer },
+  props: ReturnType<ChatModelAccountSection["viewProps"]> & { renderRow?: ModelPickerRowRenderer },
 ) {
   const search = useContext(ChatModelSearchContext);
   const renderRow = createMemo(() => props.renderRow);

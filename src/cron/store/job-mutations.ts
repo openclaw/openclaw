@@ -81,6 +81,14 @@ function applyCronStreamOperatorSource(params: {
   }
 }
 
+function assertReceivingAccountAuthorized(job: CronStoredJob, action: "accept" | "save"): void {
+  if (!isCronReceivingOwnerSource(job.operatorSource?.source, job.ownerProfileId, job)) {
+    throw new TypeError(
+      `The receiving account did not authorize this automation definition. Refresh the job and ${action} its current settings.`,
+    );
+  }
+}
+
 type CronJobMutationContext = Pick<
   CronSchedulerConfig,
   "defaultAgentId" | "cronConfig" | "configuredChannels" | "userTimezone" | "openClawIdEnabled"
@@ -437,21 +445,21 @@ export function planCronJobMutation(
       }
       const destination = mutation.patch.ownerProfileId;
       const changingOwner = destination !== undefined && destination !== previousJob.ownerProfileId;
+      const authorizedDestination =
+        destination !== undefined &&
+        options.operatorSourceCaptured === true &&
+        isCronReceivingOwnerSource(
+          options.operatorSource,
+          destination,
+          previousJob,
+          mutation.patch,
+        );
       if (options.executionAccount === "self") {
         const owner = previousJob.ownerProfileId;
         const canReplaceAccount =
           operatorScopeSatisfied("operator.admin", options.operatorSource?.snapshot.scopes ?? []) ||
           cronPersonalProfileMatchesOwner(destination, owner, snapshot.resolveProfileId);
-        if (
-          !options.operatorSourceCaptured ||
-          !isCronReceivingOwnerSource(
-            options.operatorSource,
-            destination,
-            previousJob,
-            mutation.patch,
-          ) ||
-          !canReplaceAccount
-        ) {
+        if (!authorizedDestination || !canReplaceAccount) {
           throw new TypeError(
             "The signed-in personal owner or an administrator must authorize this automation.",
           );
@@ -467,15 +475,7 @@ export function planCronJobMutation(
           Object.keys(mutation.patch).length === 1 &&
           canRetainCronRecipientSource(previousJob, destination)
         ) &&
-        !(
-          options.operatorSourceCaptured &&
-          isCronReceivingOwnerSource(
-            options.operatorSource,
-            destination,
-            previousJob,
-            mutation.patch,
-          )
-        )
+        !authorizedDestination
       ) {
         nextJob.pendingOwnerProfileId = destination;
         const { ownerProfileId: _proposed, ...otherEdits } = mutation.patch;
@@ -650,13 +650,7 @@ export function planCronJobMutation(
         capturedExecutionRevision: options.operatorSourceExecutionRevision,
         defaultAgentId,
       });
-      if (
-        !isCronReceivingOwnerSource(nextJob.operatorSource?.source, nextJob.ownerProfileId, nextJob)
-      ) {
-        throw new TypeError(
-          "The receiving account did not authorize this automation definition. Refresh the job and save its current settings.",
-        );
-      }
+      assertReceivingAccountAuthorized(nextJob, "save");
     } else if (!options.requireOwnerReauthorization && !changedOwner) {
       const acceptingPendingOwner =
         previousJob?.ownerTransferPending === true && receivingOwnerSource !== undefined;
@@ -696,17 +690,7 @@ export function planCronJobMutation(
         defaultAgentId,
       });
       if (acceptingPendingOwner) {
-        if (
-          !isCronReceivingOwnerSource(
-            nextJob.operatorSource?.source,
-            nextJob.ownerProfileId,
-            nextJob,
-          )
-        ) {
-          throw new TypeError(
-            "The receiving account did not authorize this automation definition. Refresh the job and accept its current settings.",
-          );
-        }
+        assertReceivingAccountAuthorized(nextJob, "accept");
         delete nextJob.ownerTransferPending;
       }
     }
@@ -758,17 +742,7 @@ export function planCronJobMutation(
             requestedExecutionRevision,
             defaultAgentId,
           });
-          if (
-            !isCronReceivingOwnerSource(
-              nextJob.operatorSource?.source,
-              nextJob.ownerProfileId,
-              nextJob,
-            )
-          ) {
-            throw new TypeError(
-              "The receiving account did not authorize this automation definition. Refresh the job and accept its current settings.",
-            );
-          }
+          assertReceivingAccountAuthorized(nextJob, "accept");
           delete nextJob.ownerTransferPending;
         } else if (nextJob.enabled) {
           if (previousJob?.enabled) {

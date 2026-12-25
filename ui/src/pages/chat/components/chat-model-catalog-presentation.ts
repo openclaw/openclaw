@@ -22,8 +22,18 @@ export function normalizeChatModelProviderGroupId(provider: string): string {
 }
 
 export function prepareChatModelCatalog(catalog: ModelCatalogEntry[]) {
-  const qualified = Map.groupBy(catalog, chatModelKey);
-  const ids = Map.groupBy(catalog, (entry) => entry.id.trim());
+  const qualified = new Map<string, ModelCatalogEntry[]>();
+  const ids = new Map<string, ModelCatalogEntry[]>();
+  for (const entry of catalog) {
+    const id = entry.id.trim();
+    const key = chatModelKey(entry);
+    const qualifiedRows = qualified.get(key) ?? [];
+    qualifiedRows.push(entry);
+    qualified.set(key, qualifiedRows);
+    const idRows = ids.get(id) ?? [];
+    idRows.push(entry);
+    ids.set(id, idRows);
+  }
   return {
     provider(value: string, providerHint = ""): string {
       const modelRef = value.trim();
@@ -31,18 +41,15 @@ export function prepareChatModelCatalog(catalog: ModelCatalogEntry[]) {
       if (qualifiedCatalogEntry) {
         return normalizeChatModelProviderGroupId(qualifiedCatalogEntry.provider);
       }
-      const idMatches = ids.get(modelRef);
+      const idMatches = ids.get(modelRef) ?? [];
       const normalizedHint = normalizeChatModelProviderId(providerHint);
-      if (
-        normalizedHint &&
-        (!idMatches ||
-          idMatches.some(
-            (entry) => normalizeChatModelProviderId(entry.provider) === normalizedHint,
-          ))
-      ) {
+      const hintOwnsRawId = idMatches.some(
+        (entry) => normalizeChatModelProviderId(entry.provider) === normalizedHint,
+      );
+      if (normalizedHint && (idMatches.length === 0 || hintOwnsRawId)) {
         return normalizeChatModelProviderGroupId(normalizedHint);
       }
-      if (idMatches?.length === 1) {
+      if (idMatches.length === 1) {
         return normalizeChatModelProviderGroupId(idMatches[0]?.provider ?? "");
       }
       const separator = modelRef.indexOf("/");
@@ -56,15 +63,15 @@ export function prepareChatModelCatalog(catalog: ModelCatalogEntry[]) {
       if (!normalizedValue) {
         return undefined;
       }
-      const matches = qualified.get(normalizedValue);
-      if (matches) {
+      const matches = qualified.get(normalizedValue) ?? [];
+      if (matches.length > 0) {
         return (
           matches.find((candidate) => candidate.provider.trim().toLowerCase() === "openai") ??
           matches[0]
         );
       }
-      const idMatches = ids.get(value.trim());
-      return idMatches?.length === 1 ? idMatches[0] : undefined;
+      const idMatches = ids.get(value.trim()) ?? [];
+      return idMatches.length === 1 ? idMatches[0] : undefined;
     },
   };
 }
@@ -76,21 +83,22 @@ export function resolveChatModelPickerLabel(
 ): string {
   if (!entry) {
     const { model, profile } = splitTrailingAuthProfile(fallbackLabel);
-    return profile?.startsWith("personal:")
-      ? t("chat.modelControls.savedPersonalAccountModel", { model })
-      : fallbackLabel;
+    if (profile?.startsWith("personal:")) {
+      return t("chat.modelControls.savedPersonalAccountModel", { model });
+    }
   }
   const label =
-    normalizeChatModelProviderId(entry.provider) === "openai"
+    entry && normalizeChatModelProviderId(entry.provider) === "openai"
       ? entry.name.trim() || fallbackLabel
       : fallbackLabel;
-  if (runtimeId !== "codex") {
+  if (runtimeId !== "codex" || !entry) {
     return label;
   }
-  const supportsRuntime = (id: string) =>
-    entry.agentRuntime?.id === id ||
-    entry.runtimeChoices?.some((choice) => choice.agentRuntime.id === id);
-  return supportsRuntime("openclaw") && supportsRuntime("codex") ? `${label} codex` : label;
+  const runtimeIds = new Set([
+    entry.agentRuntime?.id,
+    ...(entry.runtimeChoices ?? []).map((choice) => choice.agentRuntime.id),
+  ]);
+  return runtimeIds.has("openclaw") && runtimeIds.has("codex") ? `${label} codex` : label;
 }
 
 export function resolveChatModelSnapshot(

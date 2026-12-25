@@ -41,10 +41,7 @@ import { getPendingChatPickerPatch } from "./chat-settings-patches.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { renderChatModelAccountControl } from "./components/chat-model-account-control.ts";
-import {
-  ChatModelAccountSectionView,
-  prepareChatModelAccountView,
-} from "./components/chat-model-account-control.tsx";
+import { ChatModelAccountSectionView } from "./components/chat-model-account-control.tsx";
 import { ChatPermissionPicker } from "./components/chat-permission-picker.tsx";
 import { adoptStartedChatRun, reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 
@@ -102,9 +99,7 @@ describe("chat account selection", () => {
         );
         return (
           <Show when={section()}>
-            {(activeSection) => (
-              <ChatModelAccountSectionView {...prepareChatModelAccountView(activeSection(), 0)} />
-            )}
+            {(activeSection) => <ChatModelAccountSectionView {...activeSection().viewProps(0)} />}
           </Show>
         );
       },

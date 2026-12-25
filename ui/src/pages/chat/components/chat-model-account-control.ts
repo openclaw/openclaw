@@ -10,6 +10,7 @@ import { t } from "../../../i18n/index.ts";
 import { registerModelAccountListEnglish } from "../../../i18n/locales/en-model-account-list.ts";
 import { normalizeChatModelProviderId } from "../../../lib/chat/model-ref.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
+import { canonicalModelAuthProviderId } from "../../../lib/model-auth.ts";
 import { projectChatFields } from "../chat-field-projection.ts";
 
 registerModelAccountListEnglish();
@@ -125,9 +126,67 @@ export function renderChatModelAccountControl(
     return undefined;
   }
   const currentInventory = accountInventory(params, selection);
-  const separator = params.model.indexOf("/");
-  const provider =
-    separator < 0 ? "" : normalizeChatModelProviderId(params.model.slice(0, separator));
+  const provider = params.model.includes("/")
+    ? normalizeChatModelProviderId(params.model.slice(0, params.model.indexOf("/")))
+    : "";
+  const currentId = selection.kind === "automatic" ? undefined : selection.authProfileId;
+  const profiles =
+    params.modelAuthStatusResult?.providers
+      .filter(
+        (p) =>
+          canonicalModelAuthProviderId(normalizeChatModelProviderId(p.provider)) ===
+          canonicalModelAuthProviderId(provider),
+      )
+      .flatMap((p) => p.profiles) ?? [];
+  const email = (profileId: string | undefined) =>
+    profiles.find((profile) => profile.profileId === profileId)?.email;
+  const selectedProfile = profiles.find((profile) => profile.profileId === currentId);
+  const selectedLabel =
+    selection.kind === "automatic"
+      ? t("chat.modelAccounts.automatic")
+      : selectedProfile?.displayName || selection.label;
+  const selectedIdentity = [
+    ...new Set([selectedLabel, selectedProfile?.email].filter(Boolean)),
+  ].join(" · ");
+  const description = (account: UserModelAccount | undefined) =>
+    email(account?.authProfileId) ??
+    (account &&
+    currentInventory.accounts.some(
+      (candidate) =>
+        candidate.authProfileId !== account.authProfileId &&
+        candidate.provider === account.provider &&
+        candidate.label === account.label,
+    )
+      ? account.authProfileId
+      : undefined);
+  const currentValue = "current";
+  const options: ReadonlyArray<{
+    value: string;
+    label: string;
+    description?: string;
+    disabled?: boolean;
+  }> = [
+    {
+      value: currentValue,
+      label: selectedLabel,
+      description:
+        email(currentId) ??
+        description(
+          currentInventory.accounts.find((account) => account.authProfileId === currentId),
+        ),
+    },
+    ...currentInventory.accounts
+      .filter((account) => account.provider === provider && account.authProfileId !== currentId)
+      .map((account) => ({
+        value: `account:${account.authProfileId}`,
+        label: account.label,
+        description: description(account),
+      })),
+    ...(params.onAutomatic
+      ? [{ value: "automatic", label: t("chat.modelAccounts.automatic") }]
+      : []),
+    ...(params.navigate ? [{ value: "manage", label: t("chat.modelAccounts.manage") }] : []),
+  ];
   const selectAccount = (value: string, event: MouseEvent) => {
     event.stopPropagation();
     if (!currentInventory.isCurrent() || params.ownsSelection?.() === false || params.disabled) {
@@ -156,36 +215,41 @@ export function renderChatModelAccountControl(
       accountPrefetch(currentInventory, client)?.();
     }
   };
-  const inventory: Readonly<
-    Pick<AccountInventory, "accounts" | "open" | "loaded" | "loading" | "error" | "nextCursor">
-  > = currentInventory;
-  const read = () => ({
-    provider,
-    modelAuthStatusResult: params.modelAuthStatusResult,
-    inventory,
-    allowAutomatic: Boolean(params.onAutomatic),
-    allowManage: Boolean(params.navigate),
+  const open = currentInventory.open;
+  const error = currentInventory.error;
+  const loading = currentInventory.loading ? (currentInventory.loaded ? "more" : "initial") : null;
+  const cursor = currentInventory.nextCursor;
+  const viewProps = (startIndex: number) => ({
+    selectionKind: selection.kind,
     disabled: params.disabled,
+    selectedIdentity,
+    options,
+    currentValue,
+    open,
+    error,
+    loading,
+    startIndex,
     onToggle: toggleAccounts,
     onSelect: selectAccount,
-    onNextPage: (cursor: string) => {
-      if (
-        !params.disabled &&
-        currentInventory.open &&
-        currentInventory.nextCursor === cursor &&
-        !currentInventory.error &&
-        params.ownsSelection?.() !== false
-      ) {
-        void loadAccounts(currentInventory, client, cursor);
-      }
-    },
+    onNextPage:
+      open && cursor && !loading && !error && !params.disabled
+        ? () => {
+            if (
+              currentInventory.open &&
+              currentInventory.nextCursor === cursor &&
+              !currentInventory.error &&
+              params.ownsSelection?.() !== false
+            ) {
+              void loadAccounts(currentInventory, client, cursor);
+            }
+          }
+        : undefined,
   });
   return {
-    selection,
     prefetch: params.disabled ? undefined : accountPrefetch(currentInventory, client),
     onClose: () => {
       currentInventory.open = false;
     },
-    read,
+    viewProps,
   };
 }

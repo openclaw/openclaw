@@ -118,7 +118,7 @@ function accountTitleFixture(preview?: ReturnType<typeof createDeferred<ModelCat
         .renderProps({ context, agentId: "main", agent: place.selectedAgent(), sending: false })
         .renderAccountSection?.("test/primary");
       expect(section).toBeDefined();
-      section!.read().onSelect("automatic", new MouseEvent("click"));
+      section!.viewProps(0).onSelect("automatic", new MouseEvent("click"));
       await vi.advanceTimersByTimeAsync(0);
     },
     chooseAccount: (account: UserModelAccount) =>

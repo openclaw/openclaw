@@ -35,25 +35,19 @@ function keydown(input: HTMLInputElement, key: string) {
 
 function accountSection(onSelect = vi.fn(), selectionKind: "automatic" | "personal" = "automatic") {
   return {
-    selection:
-      selectionKind === "automatic"
-        ? ({ kind: "automatic", label: "Automatic" } as const)
-        : ({
-            kind: "personal",
-            authProfileId: "personal:fixture",
-            label: "Needle account",
-            source: "user",
-          } as const),
     prefetch: undefined,
     onClose() {},
-    read: () => ({
-      provider: "fixture",
-      modelAuthStatusResult: undefined,
-      inventory: { accounts: [], open: false, error: null, loaded: false, loading: false },
-      allowAutomatic: false,
-      allowManage: false,
+    viewProps: (startIndex: number) => ({
+      selectionKind,
       disabled: false,
-      onNextPage() {},
+      selectedIdentity: "Current account",
+      options: [{ value: "current", label: "Needle account" }],
+      currentValue: "current",
+      open: false,
+      error: null,
+      loading: null,
+      onNextPage: undefined,
+      startIndex,
       onToggle() {},
       onSelect,
     }),
@@ -310,7 +304,7 @@ it("keeps search live while targets load, then ranks model, target, and account 
     selectedModelValue: "needle/provider",
     targetGroups: [group],
     onTargetSelect: selectTarget,
-    accountSection: accountSection(selectAccount, "personal"),
+    accountSection: accountSection(selectAccount),
   });
   const { container, update } = mountPicker(params);
   await waitForMenu(container);
@@ -414,16 +408,12 @@ it("keeps picker shortcuts scoped to unmodified keys outside search and nested m
 
 it("opens setup directly for a settled empty catalog and restores the picker when models arrive", async () => {
   const onModelSetup = vi.fn();
-  const automaticAccount = accountSection();
-  const prepareAccount = vi.spyOn(automaticAccount, "read");
   const params = pickerProps({
-    accountSection: automaticAccount,
     modelOptions: [],
     modelCatalogState: { hasSnapshot: true, status: "ready" },
     onModelSetup,
   });
   const view = mountPicker(params);
-  expect(prepareAccount).not.toHaveBeenCalled();
   const setup = view.container.querySelector<HTMLButtonElement>("button[data-chat-model-setup]");
   expect(setup?.textContent).toBe("Set up a model");
   expect(view.container.querySelector("details")).toBeNull();
@@ -443,7 +433,7 @@ it("opens setup directly for a settled empty catalog and restores the picker whe
   view.update({ ...params, modelOptions: [option("fixture", "current")], open: true });
   await waitForMenu(view.container);
   expect(control(view.container, "option", "fixture/current")).not.toBeNull();
-  view.update(params);
+  view.update({ ...params, accountSection: accountSection() });
   expect(view.container.querySelector("details")).toBeNull();
   expect(view.container.querySelector("button[data-chat-model-setup]")).not.toBeNull();
 });
