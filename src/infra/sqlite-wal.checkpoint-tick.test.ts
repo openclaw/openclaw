@@ -13,7 +13,12 @@ import {
   cancelSqliteWalWriteAdmission,
   registerSqliteWalWorkerMaintenance,
 } from "./sqlite-wal-write-admission.js";
-import { configureSqlitePreSchemaPragmas, EMERGENCY_SQLITE_WAL_BYTES } from "./sqlite-wal.js";
+import {
+  configureSqliteConnectionPragmas,
+  configureSqlitePreSchemaPragmas,
+  configureStateSqliteConnectionPragmas,
+  EMERGENCY_SQLITE_WAL_BYTES,
+} from "./sqlite-wal.js";
 import { readDatabasePathIdentitySync } from "./sqlite-worker-identity.js";
 
 const resources = sqliteMaintenanceFixture();
@@ -28,11 +33,15 @@ function createDatabase() {
 function startWorkerTick(isScheduledMaintenanceSuspended?: () => boolean) {
   const clock = sqliteSchedulerClock();
   const { db, dbPath } = createDatabase();
-  const maintenance = resources.maintain(db, {
-    databasePath: dbPath,
-    isScheduledMaintenanceSuspended,
-    checkpointWorker: readDatabasePathIdentitySync(dbPath),
-  });
+  const maintenance = configureStateSqliteConnectionPragmas(
+    db,
+    {
+      databasePath: dbPath,
+      isScheduledMaintenanceSuspended,
+    },
+    readDatabasePathIdentitySync(dbPath),
+  );
+  resources.retain(maintenance.stop);
   clock.restore();
   const { counts } = resources.count(db, "inline", /wal_checkpoint/iu);
   db.exec("CREATE TABLE events(value TEXT); INSERT INTO events VALUES ('one')");
@@ -100,11 +109,15 @@ describe("sqlite WAL checkpoint tick", () => {
       const clock = sqliteSchedulerClock();
       const databasePath = resources.file();
       const db = resources.open(databasePath, {}, true);
-      const maintenance = resources.maintain(db, {
-        databasePath,
-        busyTimeoutMs: 5_000,
-        checkpointWorker: readDatabasePathIdentitySync(databasePath),
-      });
+      const maintenance = configureStateSqliteConnectionPragmas(
+        db,
+        {
+          databasePath,
+          busyTimeoutMs: 5_000,
+        },
+        readDatabasePathIdentitySync(databasePath),
+      );
+      resources.retain(maintenance.stop);
       db.exec("CREATE TABLE events(value TEXT); INSERT INTO events VALUES ('one')");
       const run = walTick.runWalTick;
       vi.spyOn(walTick, "runWalTick").mockImplementationOnce(async (...args) => {
@@ -125,6 +138,25 @@ describe("sqlite WAL checkpoint tick", () => {
       );
     },
   );
+
+  it("keeps generic plugin ticks under their maintenance wrapper even with extra options", async () => {
+    const clock = sqliteSchedulerClock();
+    const { db, dbPath } = createDatabase();
+    const runMaintenance = vi.fn(() => false);
+    const options = {
+      databasePath: dbPath,
+      runMaintenance,
+      checkpointWorker: readDatabasePathIdentitySync(dbPath),
+    };
+    const dispatch = vi.spyOn(walTick, "runWalTick");
+    const maintenance = configureSqliteConnectionPragmas(db, options);
+    resources.retain(maintenance.stop);
+    db.exec("CREATE TABLE events(value TEXT)");
+    await clock.advanceBy(10_000);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(runMaintenance).toHaveBeenCalledOnce();
+    expect(maintenance.health).toBeUndefined();
+  });
 
   it.each(["before", "after"])(
     "cancels delegated checkpoint wakeups when registered %s configuration",

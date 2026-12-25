@@ -433,19 +433,22 @@ function* openOpenClawAgentDatabaseSteps(
         });
         const writer =
           preparedLease && !isMainThread ? readOpenClawAgentDatabaseIdentity({ db }) : undefined;
-        walMaintenance = configureStateSqliteConnectionPragmas(db, {
-          busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
-          autoCheckpointPages: 0,
-          checkpointWorker: writer && {
+        walMaintenance = configureStateSqliteConnectionPragmas(
+          db,
+          {
+            busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+            autoCheckpointPages: 0,
+            databaseLabel: `openclaw-agent:${agentId}`,
+            databasePath: pathname,
+            foreignKeys: true,
+            synchronous: "NORMAL",
+          },
+          writer && {
             canonicalPath: writer.canonicalPath,
             key: `file:${writer.identity}`,
             birthtime: writer.birthtime,
           },
-          databaseLabel: `openclaw-agent:${agentId}`,
-          databasePath: pathname,
-          foreignKeys: true,
-          synchronous: "NORMAL",
-        });
+        );
         openedWalMaintenance = walMaintenance;
         finishPhase("configuration");
         assertCurrent(validationDatabase);

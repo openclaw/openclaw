@@ -172,7 +172,6 @@ export type SqliteWalMaintenance = {
 };
 
 export type SqliteWalMaintenanceOptions = SqliteWalCheckpointOptions & {
-  checkpointWorker?: WalTick["identity"];
   autoCheckpointPages?: number;
   busyTimeoutMs?: number;
   checkpointIntervalMs?: number;
@@ -498,6 +497,7 @@ function configureSqliteWalMaintenanceInternal(
   options: SqliteWalMaintenanceOptions,
   inspection: SqliteWalInspection,
   onJournalPolicyResolved?: (policy: ReturnType<typeof resolvePathJournalPolicy>) => void,
+  workerIdentity?: WalTick["identity"],
 ): SqliteWalMaintenance {
   const busyTimeoutMs = options.busyTimeoutMs ?? 0;
   if (options.busyTimeoutMs !== undefined) {
@@ -704,7 +704,6 @@ function configureSqliteWalMaintenanceInternal(
     !sidecars.invalidated &&
     !sidecars.maintenancePaused &&
     !options.isScheduledMaintenanceSuspended?.();
-  const workerIdentity = options.checkpointWorker;
   const runWorkerTick =
     workerIdentity &&
     (async (request: SqliteWalPeriodicRequest) => {
@@ -1109,14 +1108,16 @@ export function configureSqliteConnectionPragmas(
 export function configureStateSqliteConnectionPragmas(
   db: DatabaseSync,
   options: SqliteConnectionPragmaOptions,
+  agentWriter?: WalTick["identity"],
 ): SqliteWalMaintenance {
-  return configureSqliteConnectionPragmasInternal(db, options, "writeback");
+  return configureSqliteConnectionPragmasInternal(db, options, "writeback", agentWriter);
 }
 
 function configureSqliteConnectionPragmasInternal(
   db: DatabaseSync,
   options: SqliteConnectionPragmaOptions,
   inspection: SqliteWalInspection,
+  agentWriter?: WalTick["identity"],
 ): SqliteWalMaintenance {
   const { foreignKeys, synchronous, ...walOptions } = options;
   let resolvedJournalPolicy: ReturnType<typeof resolvePathJournalPolicy> | undefined;
@@ -1127,6 +1128,7 @@ function configureSqliteConnectionPragmasInternal(
     (policy) => {
       resolvedJournalPolicy = policy;
     },
+    agentWriter,
   );
   try {
     if (synchronous) {
