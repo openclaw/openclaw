@@ -481,7 +481,7 @@ export async function fetchPendingInputPage(
       return;
     }
     let recovered = request.recoveredRevocations;
-    if (recovered || view.ownCancellationRuns) {
+    if (!result.pendingInputs || recovered || view.ownCancellationRuns) {
       const confirmed = confirmedInputReceipts(result.inputReceipts, inputRunIds);
       observePendingInputs({ receipts: confirmed }, observed);
       if (observed.consumed) {

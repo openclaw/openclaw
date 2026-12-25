@@ -2966,6 +2966,7 @@ describe("shared chat history transient recovery", () => {
     "omitted first",
     "manual receipt before own",
     "manual receipt after own",
+    "manual receipt late refresh",
     "refresh before own",
     "refresh after own",
     "page consumed before own",
@@ -2987,6 +2988,7 @@ describe("shared chat history transient recovery", () => {
     });
     const history = () => reads().filter((frame) => frame.method === "chat.history");
     const { first, later } = queuedPair();
+    const lateRefresh = kind === "manual receipt late refresh";
     const manualReceipt = kind.startsWith("manual receipt ");
     const refresh = manualReceipt || kind.startsWith("refresh ");
     const consumedPage = kind.startsWith("page consumed ");
@@ -3054,6 +3056,19 @@ describe("shared chat history transient recovery", () => {
     };
     if (kind === "off page") {
       await deliverPage(loadChatPendingInputs(state, 21), []);
+    } else if (lateRefresh) {
+      const earlier = loadChatPendingInputs(state, 21);
+      await vi.dynamicImportSettled();
+      const request = history().at(-1)!;
+      expect(request.params.pendingBefore).toBe(21);
+      socket.emitMessage(
+        gatewaySuccessFrame(request.id, {
+          sessionId: "s",
+          pendingInputs: { ...page, nextBefore: 12 },
+        }),
+      );
+      await earlier;
+      expect(view.before).toBe(21);
     }
     const loading = loadChatHistory(state, { deferBranches: true });
     await vi.advanceTimersByTimeAsync(31_000);
@@ -3071,9 +3086,9 @@ describe("shared chat history transient recovery", () => {
       navigating = loadChatPendingInputs(state, 21);
       await vi.dynamicImportSettled();
     }
-    if (manualReceipt) {
-      const manual = loadChatHistory(state, { deferBranches: true });
-      const retryRequest = history().at(-1)!;
+    const manualRead = manualReceipt ? loadChatHistory(state, { deferBranches: true }) : undefined;
+    const retryRequest = history().at(-1)!;
+    const deliverManual = async () => {
       expect(retryRequest.params.inputRunIds).toEqual([first.runId, later.runId]);
       socket.emitMessage(
         gatewaySuccessFrame(retryRequest.id, {
@@ -3085,11 +3100,14 @@ describe("shared chat history transient recovery", () => {
           ],
         }),
       );
-      await manual;
+      await manualRead;
       await vi.dynamicImportSettled();
       expect(view.request?.kind).toBe("refresh");
       expect(view.queuedInputs.map((row) => row.id)).toEqual(["later"]);
-    } else if (refresh || consumedPage) {
+    };
+    if (manualRead && !lateRefresh) {
+      await deliverManual();
+    } else if (!lateRefresh && (refresh || consumedPage)) {
       navigating = refresh
         ? requestPendingInputPage(state, undefined, "refresh")
         : loadChatPendingInputs(state, 21);
@@ -3116,6 +3134,7 @@ describe("shared chat history transient recovery", () => {
     const finishRefresh = async () => {
       const current = history().at(-1)!;
       expect(current.params.limit).toBe(20);
+      expect(current.params.pendingBefore).toBe(lateRefresh ? 21 : undefined);
       socket.emitMessage(gatewaySuccessFrame(current.id, { sessionId: "s" }));
       await vi.advanceTimersByTimeAsync(0);
       expect(view.request).toBeUndefined();
@@ -3206,7 +3225,12 @@ describe("shared chat history transient recovery", () => {
       }),
     );
     await vi.advanceTimersByTimeAsync(0);
-    if (kind === "manual receipt after own") {
+    if (lateRefresh) {
+      expect(view.ownCancellationRuns).toBeUndefined();
+      expect(view.page.items.find((row) => row.id === first.id)?.endCause).toBe("revoked");
+      await deliverManual();
+    }
+    if (kind === "manual receipt after own" || lateRefresh) {
       expect(view.page.items.find((row) => row.id === first.id)?.endCause).toBe("revoked");
       await finishRefresh();
     }
@@ -3226,13 +3250,14 @@ describe("shared chat history transient recovery", () => {
     expect(view.ownOnly).toBeUndefined();
     expect(view.ownCancellationRuns).toBeUndefined();
     const selected =
-      !refresh &&
-      (consumedPage ||
-        receiptFirst ||
-        kind === "off page" ||
-        kind === "omitted first" ||
-        kind === "newer page" ||
-        Boolean(navigating));
+      lateRefresh ||
+      (!refresh &&
+        (consumedPage ||
+          receiptFirst ||
+          kind === "off page" ||
+          kind === "omitted first" ||
+          kind === "newer page" ||
+          Boolean(navigating)));
     const matched =
       !consumedPage &&
       (refresh ||
@@ -3257,7 +3282,7 @@ describe("shared chat history transient recovery", () => {
     ).toEqual(matched ? ["first"] : []);
     expect(view.page.total).toBe(22);
     expect(view.queueBefore).toBe(21);
-    expect(view.page.nextBefore).toBe(selected ? undefined : 21);
+    expect(view.page.nextBefore).toBe(lateRefresh ? 12 : selected ? undefined : 21);
     expect(reads().filter((frame) => frame.method === own)).toHaveLength(1);
     expect(
       reads().some((frame) => frame.method === "chat.send" || frame.method === "chat.abort"),
