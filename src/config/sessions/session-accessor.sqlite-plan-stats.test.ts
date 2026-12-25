@@ -16,7 +16,6 @@ import {
   readCurrentProjectionSnapshot,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
-import { readActiveResetPlanningEntries } from "./session-accessor.sqlite-read.js";
 import { readPreviousIndexedTranscriptEventSync } from "./session-accessor.sqlite-suffix-read.js";
 import { readTranscriptVisibleTailEntryIdInTransaction } from "./session-accessor.sqlite-transcript-parent.js";
 
@@ -40,11 +39,7 @@ beforeAll(() => {
   });
 });
 
-function expectActiveProbes(
-  read: () => unknown,
-  select: (columns: string[]) => boolean,
-  payload = "event",
-) {
+function expectActiveProbes(read: () => unknown, select: (columns: string[]) => boolean) {
   const { result, queries } = captureTranscriptSql(db, read);
   const selected = queries.filter((query) => select(query.columns));
   expect(selected.length).toBeGreaterThan(0);
@@ -55,9 +50,7 @@ function expectActiveProbes(
       .map((row) => String(row.detail));
     expect(plan.find((detail) => detail.startsWith("SEARCH "))).toMatch(/^SEARCH active /u);
     expect(plan).toContainEqual(
-      expect.stringMatching(
-        new RegExp(`^SEARCH ${payload} .*\\(session_id=\\? AND seq=\\?\\)`, "u"),
-      ),
+      expect.stringMatching(/^SEARCH event .*\(session_id=\? AND seq=\?\)/u),
     );
     expect(plan).not.toContain("USE TEMP B-TREE FOR ORDER BY");
   }
@@ -131,15 +124,6 @@ describe.each(["none", "analyzed", "team"] as const)("%s statistics", (state) =>
         (columns) => columns.includes("event_zstd"),
       ),
     ).toMatchObject([{ id: "event-19999" }, { id: "event-19998" }, { id: "event-19997" }]);
-  });
-  it("reads a page of recent reset entries without scanning or sorting payloads", () => {
-    expect(
-      expectActiveProbes(
-        () => readActiveResetPlanningEntries(projection, 19997, 20000),
-        (columns) => columns.includes("placement_json"),
-        "transcript_events",
-      ),
-    ).toMatchObject([{ id: "event-19997" }, { id: "event-19998" }, { id: "event-19999" }]);
   });
   it("reads the visible append parent with one payload probe", () => {
     expect(

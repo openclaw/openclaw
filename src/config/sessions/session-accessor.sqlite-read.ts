@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import type { SessionTreeEntry } from "@openclaw/agent-core";
 import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -28,11 +27,7 @@ import type {
 } from "./session-accessor.sqlite-contract.js";
 import { readSessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.js";
 import type { SessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.types.js";
-import {
-  getActiveTranscriptKysely,
-  selectResetPlacementFactsSql,
-  type CurrentTranscriptProjection,
-} from "./session-accessor.sqlite-projection-read.js";
+import { selectResetPlacementFactsSql } from "./session-accessor.sqlite-projection-read.js";
 import {
   getSessionKysely,
   resolveSqliteTranscriptReadScope,
@@ -245,7 +240,11 @@ function readTranscriptEventsFromDatabase<T>(
     );
     const events = (function* () {
       for (const row of rows) {
-        yield parseResetPlanningRow(row);
+        const facts = row.placement_json == null ? undefined : JSON.parse(row.placement_json);
+        yield facts?.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE ||
+        isPendingBackgroundResultMessage(facts?.message)
+          ? facts
+          : JSON.parse(row.event_json);
       }
     })();
     try {
@@ -254,45 +253,6 @@ function readTranscriptEventsFromDatabase<T>(
       events.return();
     }
   });
-}
-
-function parseResetPlanningRow(row: {
-  event_json: string;
-  placement_json?: string | null;
-}): TranscriptEvent {
-  const facts = row.placement_json == null ? undefined : JSON.parse(row.placement_json);
-  return facts?.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE ||
-    isPendingBackgroundResultMessage(facts?.message)
-    ? facts
-    : JSON.parse(row.event_json);
-}
-
-export function readActiveResetPlanningEntries(
-  projection: CurrentTranscriptProjection,
-  start: number,
-  endExclusive: number,
-): SessionTreeEntry[] {
-  const { database, resolved } = projection;
-  return Array.from(
-    iterateSqliteQuerySync(
-      database.db,
-      getActiveTranscriptKysely(database)
-        .selectFrom("session_transcript_active_events as active")
-        .crossJoin("transcript_events")
-        .whereRef("transcript_events.session_id", "=", "active.session_id")
-        .whereRef("transcript_events.seq", "=", "active.event_seq")
-        .select([
-          transcriptEventResetNavigationSql(database.db).as("event_json"),
-          selectResetPlacementFactsSql(database, resolved.sessionId).as("placement_json"),
-        ])
-        .where("active.session_id", "=", resolved.sessionId)
-        .where("active.active_position", ">=", start)
-        .where("active.active_position", "<", endExclusive)
-        .orderBy("active.active_position", "asc"),
-    ),
-    // SAFETY: the active-event index only holds transcript tree entries.
-    (row) => parseResetPlanningRow(row) as SessionTreeEntry,
-  );
 }
 
 export function readTranscriptSnapshot(

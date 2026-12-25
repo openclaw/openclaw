@@ -52,11 +52,7 @@ export function readActiveTranscriptEntryIdentityInSnapshot(
   return executeSqliteQueryTakeFirstSync(
     projection.database.db,
     selectActiveTranscriptIdentityRows(projection.database)
-      .select([
-        "identity.seq",
-        "identity.parent_id as parentId",
-        "active.active_position as activePosition",
-      ])
+      .select(["identity.seq", "identity.parent_id as parentId"])
       .where("identity.session_id", "=", projection.resolved.sessionId)
       .where("identity.event_id", "=", entryId)
       .limit(1),

@@ -1,6 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import * as sqliteQueries from "../../infra/kysely-sync.js";
 import * as agentDatabase from "../../state/openclaw-agent-db.js";
 import {
@@ -160,113 +159,68 @@ it.each(["single reset", "bulk lifecycle reset"])(
   },
 );
 
-it.each([
-  ["reads little for /reset", { context: "clear", reason: "reset" }, undefined, undefined, 100],
-  ["reads little for daily", { context: "preserve-tail", reason: "daily" }, undefined, "m394", 100],
-  [
-    "reads little for daily after an earlier reset dropped an old result",
-    { context: "preserve-tail", reason: "daily" },
-    {
-      393: { type: "reset", reason: "new", message: undefined },
-      392: {
-        type: "custom",
-        message: undefined,
-        customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
-        data: { afterEntryId: "m391", resultEntryIds: ["m1"] },
+it("writes the /reset marker for a long chat without reading all of it", async () => {
+  const sessionId = "long-chat";
+  const sessionKey = "agent:main:long-chat";
+  const entry = { sessionId, updatedAt: 10 };
+  await upsertSessionEntryCore({ sessionKey, storePath }, entry);
+  const options = {
+    agentId: "main",
+    path: resolveSqliteTargetFromSessionStorePath(storePath, { agentId: "main" }).path,
+  };
+  const scope = { ...options, sessionId, sessionKey };
+  const timestamp = "2026-12-01T00:00:00.000Z";
+  agentDatabase.runOpenClawAgentWriteTransaction((writer) => {
+    appendTranscriptEventsInTransaction(writer, scope, [
+      ...Array.from({ length: 400 }, (_, index) => ({
+        type: "message",
+        id: `m${index}`,
+        parentId: index === 0 ? null : `m${index - 1}`,
+        timestamp,
+        message: { role: index % 2 === 0 ? "user" : "assistant", content: `text ${index}` },
+      })),
+      {
+        type: "thinking_level_change",
+        id: "beside-the-branch",
+        parentId: "m399",
+        timestamp,
+        appendMode: "side",
+        thinkingLevel: "high",
       },
-    },
-    "m394",
-    100,
-  ],
-  [
-    "reads everything for daily when the first kept message is not indexed",
-    { context: "preserve-tail", reason: "daily" },
-    {
-      396: {
-        type: "compaction",
-        message: undefined,
-        summary: "summary",
-        tokensBefore: 1,
-        firstKeptEntryId: "unindexed",
-      },
-      100: { id: "unindexed" },
-      101: { parentId: "unindexed" },
-    },
-    "m394",
-    500,
-  ],
-] as const)(
-  "writes the reset marker for a long chat: %s",
-  async (_name, request, rows, kept, maxRowsRead) => {
-    const sessionId = "long-chat";
-    const sessionKey = "agent:main:long-chat";
-    const entry = { sessionId, updatedAt: 10 };
-    await upsertSessionEntryCore({ sessionKey, storePath }, entry);
-    const options = {
-      agentId: "main",
-      path: resolveSqliteTargetFromSessionStorePath(storePath, { agentId: "main" }).path,
-    };
-    const scope = { ...options, sessionId, sessionKey };
-    const timestamp = "2026-12-01T00:00:00.000Z";
-    agentDatabase.runOpenClawAgentWriteTransaction((writer) => {
-      appendTranscriptEventsInTransaction(writer, scope, [
-        ...Array.from({ length: 400 }, (_, index) => ({
-          type: "message",
-          id: `m${index}`,
-          parentId: index === 0 ? null : `m${index - 1}`,
-          timestamp,
-          message: { role: index % 2 === 0 ? "user" : "assistant", content: `text ${index}` },
-          ...(rows as Record<number, object> | undefined)?.[index],
-        })),
-        {
-          type: "thinking_level_change",
-          id: "beside-the-branch",
-          parentId: "m399",
-          timestamp,
-          appendMode: "side",
-          thinkingLevel: "high",
-        },
-      ]);
-      reconcileSessionTranscriptIndexInTransaction(writer.db, sessionId);
-      writer.db
-        .prepare("DELETE FROM transcript_event_identities WHERE session_id = ? AND event_id = ?")
-        .run(sessionId, "unindexed");
-    }, options);
+    ]);
+    reconcileSessionTranscriptIndexInTransaction(writer.db, sessionId);
+  }, options);
 
-    const iterate = sqliteQueries.iterateSqliteQuerySync;
-    let rowsRead = 0;
-    const reads = vi.spyOn(sqliteQueries, "iterateSqliteQuerySync").mockImplementation(function* <
-      Row,
-    >(...args: Parameters<typeof sqliteQueries.iterateSqliteQuerySync<Row>>) {
-      for (const row of iterate<Row>(...args)) {
-        rowsRead++;
-        yield row;
-      }
-    });
-    try {
-      agentDatabase.runOpenClawAgentWriteTransaction((writer) => {
-        appendSessionResetBoundary(writer, scope, entry, {
-          ...request,
-          boundaryId: "boundary",
-          cwd: "/tmp/workspace",
-        });
-      }, options);
-    } finally {
-      reads.mockRestore();
+  const iterate = sqliteQueries.iterateSqliteQuerySync;
+  let rowsRead = 0;
+  const reads = vi.spyOn(sqliteQueries, "iterateSqliteQuerySync").mockImplementation(function* <
+    Row,
+  >(...args: Parameters<typeof sqliteQueries.iterateSqliteQuerySync<Row>>) {
+    for (const row of iterate<Row>(...args)) {
+      rowsRead++;
+      yield row;
     }
+  });
+  try {
+    agentDatabase.runOpenClawAgentWriteTransaction((writer) => {
+      appendSessionResetBoundary(writer, scope, entry, {
+        context: "clear",
+        reason: "reset",
+        boundaryId: "boundary",
+        cwd: "/tmp/workspace",
+      });
+    }, options);
+  } finally {
+    reads.mockRestore();
+  }
 
-    expect(rowsRead).toBeLessThan(maxRowsRead);
-    const boundary = (await loadTranscriptEvents({ sessionId, sessionKey, storePath })).at(-1);
-    expect(boundary).toMatchObject({
-      type: "reset",
-      id: "boundary",
-      parentId: "beside-the-branch",
-    });
-    expect((boundary as { firstKeptEntryId?: string }).firstKeptEntryId).toBe(kept);
-    const database = agentDatabase.openOpenClawAgentDatabase(options);
-    expect(sessionTranscriptIndexNeedsReconcile(database.db, sessionId)).toBe(false);
-  },
-);
+  expect(rowsRead).toBeLessThan(100);
+  const boundary = (await loadTranscriptEvents({ sessionId, sessionKey, storePath })).at(-1);
+  expect(boundary).toMatchObject({ type: "reset", id: "boundary", parentId: "beside-the-branch" });
+  expect(boundary).not.toHaveProperty("firstKeptEntryId");
+  const database = agentDatabase.openOpenClawAgentDatabase(options);
+  expect(sessionTranscriptIndexNeedsReconcile(database.db, sessionId)).toBe(false);
+});
 
 it("preserves navigation nulls and raw parser semantics in reset reads", async () => {
   const sessionId = "reset-projection";

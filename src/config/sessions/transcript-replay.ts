@@ -1,4 +1,4 @@
-export const REPLAY_TAIL_MAX_MESSAGES = 6;
+const DEFAULT_REPLAY_MAX_MESSAGES = 6;
 
 type SessionRecord = {
   type?: unknown;
@@ -16,8 +16,7 @@ function isValidReplayTimestamp(value: unknown): boolean {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-export function replayableTranscriptRole(value: unknown): "user" | "assistant" | undefined {
-  const record = value as SessionRecord | null;
+function replayableTranscriptRole(record: SessionRecord | null): "user" | "assistant" | undefined {
   if (
     !record ||
     record.type !== "message" ||
@@ -39,12 +38,12 @@ export function replayableTranscriptRole(value: unknown): "user" | "assistant" |
 export function selectRecentUserAssistantReplayRecords(records: readonly unknown[]): unknown[] {
   const kept: KeptParsedRecord[] = [];
   for (const record of records) {
-    const role = replayableTranscriptRole(record);
+    const role = replayableTranscriptRole(record as SessionRecord | null);
     if (role) {
       kept.push({ role, record });
     }
   }
-  let startIdx = Math.max(0, kept.length - REPLAY_TAIL_MAX_MESSAGES);
+  let startIdx = Math.max(0, kept.length - DEFAULT_REPLAY_MAX_MESSAGES);
   while (startIdx < kept.length && kept[startIdx]?.role === "assistant") {
     startIdx += 1;
   }
