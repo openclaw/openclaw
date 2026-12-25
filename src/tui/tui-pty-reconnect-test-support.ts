@@ -21,7 +21,7 @@ export function registerTuiReconnectTests(timeouts: {
 }): void {
   it(
     "reconciles active, replacement, and terminal runs after reconnect history",
-    () => exerciseTuiReconnectOutcomes(35_000),
+    ({ signal }) => exerciseTuiReconnectOutcomes(35_000, signal),
     45_000,
   );
   it.each(
@@ -62,7 +62,7 @@ export function registerTuiReconnectTests(timeouts: {
   );
 }
 
-async function exerciseTuiReconnectOutcomes(timeoutMs: number): Promise<void> {
+async function exerciseTuiReconnectOutcomes(timeoutMs: number, signal: AbortSignal): Promise<void> {
   await Promise.all([
     ...RECONNECT_CASES.map(async ({ outcome, marker, activity }) => {
       const fixture = await startTuiFixture({
@@ -84,6 +84,9 @@ async function exerciseTuiReconnectOutcomes(timeoutMs: number): Promise<void> {
             rows.some((row) => row.includes(`| ${activity}`) || row.includes(`${activity} •`)),
           timeoutMs,
         );
+        if (outcome === "interrupted" || outcome === "failed") {
+          await fixture.waitForLogEntry((entry) => entry.method === "lateFinal", signal);
+        }
         await sleep(500);
         const frame = await waitForSynchronizedFrameRows(
           fixture.run,
