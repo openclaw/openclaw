@@ -615,3 +615,46 @@ it("keeps an unsaved voice caption above messages typed after it", async () => {
     "Typed follow-up.",
   ]);
 });
+
+it("keeps a spoken turn ahead of a reply to an earlier typed prompt", async () => {
+  await page.viewport(440, 956);
+  fixture = createComposerContainer();
+  fixture.style.cssText = "display:block;height:956px;width:100%";
+  document.body.append(fixture);
+  const paneId = "talk-inflight-typed";
+  const text = "Fetch me all news items.";
+  const props = createChatProps({
+    paneId,
+    sessionKey: paneId,
+    transcript: createChatTranscript(() => paneId, { canFollowEnd: () => true }),
+    realtimeTalkActive: true,
+    messages: [nativeMessage("user", "Include article links.", 1, { id: "prompt" })],
+    readRealtimeTalkConversation: () => [
+      {
+        id: "spoken",
+        role: "user",
+        text,
+        isStreaming: false,
+        transcriptId: "voice:call:1",
+        afterMessageId: "prompt",
+      },
+    ],
+  });
+  const order = () =>
+    [...fixture!.querySelectorAll(".chat-text, .agent-chat__voice-turn-text")].map((node) =>
+      node.textContent?.trim(),
+    );
+  renderChatPropsInto(fixture, props);
+  await expect.poll(order).toEqual(["Include article links.", text]);
+  props.messages = [
+    ...props.messages,
+    nativeMessage("assistant", "Here are the article links.", 2, { id: "reply", runId: "typed" }),
+  ];
+  renderChatPropsInto(fixture, props);
+  const expected = ["Include article links.", text, "Here are the article links."];
+  await expect.poll(order).toEqual(expected);
+  props.messages = [...props.messages, nativeMessage("user", text, 3, { id: "voice:call:1" })];
+  renderChatPropsInto(fixture, props);
+  await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(3);
+  expect(order()).toEqual(expected);
+});

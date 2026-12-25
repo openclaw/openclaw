@@ -44,12 +44,29 @@ function beforeTypedFollowUp(
     }
     to--;
   }
-  // Cross replies and tool results only when the exchange starts with typed input.
-  return (to > 0 || anchor === null) && to < from && isRealUserInput(result[to]) ? to : from;
+  // The typed prompt may itself be the anchor. Its reply can finish while
+  // the new caption is already on screen.
+  return to > 0 || anchor === null ? to : from;
 }
 
-export function placeTalkCaptions(props: ChatThreadProps, state: ChatThreadState) {
+function savedMessageIds(messages: readonly unknown[]) {
+  return persistedMessageIds(messages, [], () => new Set(messages.map(persistedMessageEntryId)));
+}
+
+export function placeTalkCaptions(
+  props: Pick<ChatThreadProps, "messages" | "readRealtimeTalkConversation">,
+  state: ChatThreadState,
+) {
   const { messages } = props;
+  // Keep placements only while the saved row or the live caption is present.
+  if (state.talkCaptionAnchors?.size) {
+    const saved = savedMessageIds(messages);
+    for (const id of state.talkCaptionAnchors.keys()) {
+      if (!saved.has(id)) {
+        state.talkCaptionAnchors.delete(id);
+      }
+    }
+  }
   for (const entry of props.readRealtimeTalkConversation?.() ?? []) {
     if (entry.transcriptId && entry.afterMessageId !== undefined) {
       (state.talkCaptionAnchors ??= new Map()).set(entry.transcriptId, entry.afterMessageId);
@@ -92,12 +109,7 @@ export function projectRealtimeTalkConversation(
 ) {
   const presentation = createMemo(() => projectPresentation(props.transcriptVisible ?? true));
   const presented = () => presentation().read();
-  const savedIds = () =>
-    persistedMessageIds(
-      props.messages,
-      [],
-      () => new Set(props.messages.map(persistedMessageEntryId)),
-    );
+  const savedIds = () => savedMessageIds(props.messages);
   const captions = createParkedProjection(() => {
     const replaced = new Set<string>();
     const turns = (props.readRealtimeTalkConversation?.() ?? []).map((entry) => {
