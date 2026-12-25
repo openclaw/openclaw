@@ -9,10 +9,12 @@ import {
   createProviderOperationDeadline,
   pollProviderOperation,
   postJsonResponse,
+  ProviderHttpError,
   readProviderJsonObjectResponse,
   resolveProviderOperationTimeoutMs,
   waitProviderOperationPollInterval,
 } from "openclaw/plugin-sdk/provider-http";
+import { isTransientNetworkError } from "openclaw/plugin-sdk/retry-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   normalizeVideoGenerationDuration,
@@ -118,6 +120,12 @@ function isOpenRouterVideoJobComplete(
     return false;
   }
   throw new Error(OPENROUTER_VIDEO_MALFORMED_RESPONSE);
+}
+
+function isTransientOpenRouterVideoStatusError(error: unknown): boolean {
+  return error instanceof ProviderHttpError
+    ? error.status === 408 || error.status === 429 || error.status >= 500
+    : isTransientNetworkError(error);
 }
 
 export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvider {
@@ -304,31 +312,41 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
               pollIntervalMs: POLL_INTERVAL_MS,
             }),
           read: async () => {
-            const { response: pollResponse, release: releasePoll } = await fetchOpenRouterVideoGet({
-              url: pollingUrl,
-              baseUrl,
-              headers,
-              timeoutMs: resolveProviderOperationTimeoutMs({
-                deadline: pollDeadline,
-                defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
-              }),
-              allowPrivateNetwork,
-              dispatcherPolicy,
-              auditContext: "openrouter-video-status",
-            });
+            let payload: Record<string, unknown> | undefined;
             try {
-              await assertOkOrThrowHttpError(
-                pollResponse,
-                "OpenRouter video status request failed",
-              );
-              return readOpenRouterVideoResponse(
-                await readProviderJsonObjectResponse(pollResponse, "OpenRouter video generation", {
-                  malformedResponseError: OPENROUTER_VIDEO_MALFORMED_RESPONSE,
-                }),
-              );
-            } finally {
-              await releasePoll();
+              const { response: pollResponse, release: releasePoll } =
+                await fetchOpenRouterVideoGet({
+                  url: pollingUrl,
+                  baseUrl,
+                  headers,
+                  timeoutMs: resolveProviderOperationTimeoutMs({
+                    deadline: pollDeadline,
+                    defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
+                  }),
+                  allowPrivateNetwork,
+                  dispatcherPolicy,
+                  auditContext: "openrouter-video-status",
+                });
+              try {
+                await assertOkOrThrowHttpError(
+                  pollResponse,
+                  `OpenRouter video status request failed for job ${jobId}`,
+                );
+                payload = await readProviderJsonObjectResponse(
+                  pollResponse,
+                  "OpenRouter video generation",
+                ).catch(() => undefined);
+              } finally {
+                await releasePoll();
+              }
+            } catch (error) {
+              if (!isTransientOpenRouterVideoStatusError(error)) {
+                throw error;
+              }
             }
+            return payload
+              ? readOpenRouterVideoResponse(payload)
+              : { ...submitted, status: "pending" };
           },
           isComplete: isOpenRouterVideoJobComplete,
         });

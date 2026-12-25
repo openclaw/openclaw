@@ -10,6 +10,7 @@ import {
 } from "openclaw/plugin-sdk/provider-http-test-mocks";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { expectUnifiedModelCatalogEntries } from "openclaw/plugin-sdk/provider-test-contracts";
+import { SsrFBlockedError } from "openclaw/plugin-sdk/ssrf-runtime";
 import { createRequireRecord, oversizedJsonResponse } from "openclaw/plugin-sdk/test-fixtures";
 import type { VideoGenerationRequest } from "openclaw/plugin-sdk/video-generation";
 import { generateVideo as generateRuntimeVideo } from "openclaw/plugin-sdk/video-generation-runtime";
@@ -33,6 +34,11 @@ const {
   waitProviderOperationPollIntervalMock: waitMock,
 } = getProviderHttpMocks();
 
+const { assertOkOrThrowHttpError, waitProviderOperationPollInterval } = await vi.importActual<
+  typeof import("openclaw/plugin-sdk/provider-http")
+>("openclaw/plugin-sdk/provider-http");
+
+assertOkOrThrowHttpErrorMock.mockImplementation(assertOkOrThrowHttpError);
 resolveApiKeyForProviderMock.mockResolvedValue({ apiKey: "openrouter-key" });
 waitMock.mockResolvedValue(undefined);
 resolveProviderHttpRequestConfigMock.mockImplementation((params) => {
@@ -773,12 +779,98 @@ describe("openrouter video generation provider", () => {
     }
   });
 
-  it("names the submitted job when a status check times out", async () => {
+  it.each<[string, Response | Error]>([
+    ["HTTP 408", new Response("", { status: 408 })],
+    ["HTTP 429", new Response("", { status: 429 })],
+    ["HTTP 502", new Response("<html></html>", { status: 502 })],
+    ["HTTP 524", new Response("<html></html>", { status: 524 })],
+    ["an HTML page", new Response("<html></html>")],
+    [
+      "a body cut short",
+      new Response(
+        new ReadableStream({ start: (stream) => stream.error(new TypeError("terminated")) }),
+      ),
+    ],
+    [
+      "a dropped connection",
+      new TypeError("fetch failed", {
+        cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }),
+      }),
+    ],
+    ["a timeout", new DOMException("request timed out", "TimeoutError")],
+  ])("collects the submitted video when one status read ends in %s", async (_name, failure) => {
     postMock.mockResolvedValue(releasedJson(pendingVideoJob()));
-    fetchMock.mockRejectedValueOnce(new DOMException("request timed out", "TimeoutError"));
+    if (failure instanceof Error) {
+      fetchMock.mockRejectedValueOnce(failure);
+    } else {
+      fetchMock.mockResolvedValueOnce(released(failure));
+    }
+    fetchMock
+      .mockResolvedValueOnce(releasedJson(completedVideoJob()))
+      .mockResolvedValueOnce(releasedVideo());
 
-    await expect(generateVideo()).rejects.toThrow("job-123");
+    const result = await generateVideo();
+
+    expect(result.videos[0]?.buffer).toEqual(Buffer.from("mp4-bytes"));
+    expectFetchUrl(0, "https://openrouter.ai/api/v1/videos/job-123", "status");
+    expectFetchUrl(1, "https://openrouter.ai/api/v1/videos/job-123", "status");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(postMock).toHaveBeenCalledOnce();
+    expect(waitMock).toHaveBeenCalledOnce();
   });
+
+  it.each([400, 401, 403, 404])(
+    "names the job and stops when a status read ends in HTTP %s",
+    async (status) => {
+      postMock.mockResolvedValue(releasedJson(pendingVideoJob()));
+      fetchMock.mockResolvedValueOnce(released(new Response("", { status })));
+
+      await expect(generateVideo()).rejects.toThrow(
+        `OpenRouter video status request failed for job job-123 (HTTP ${status})`,
+      );
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(waitMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("stops when the status address is blocked", async () => {
+    postMock.mockResolvedValue(releasedJson(pendingVideoJob()));
+    fetchMock.mockRejectedValueOnce(new SsrFBlockedError("Blocked hostname"));
+
+    await expect(generateVideo()).rejects.toThrow("Blocked hostname");
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(waitMock).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, () => Promise<ReturnType<typeof released>>]>([
+    ["HTTP 502", async () => released(new Response("", { status: 502 }))],
+    [
+      "a timeout",
+      async () => {
+        throw new DOMException("request timed out", "TimeoutError");
+      },
+    ],
+  ])(
+    "names the job and stops at the deadline when every status read ends in %s",
+    async (_name, read) => {
+      vi.useFakeTimers();
+      waitMock.mockImplementation(waitProviderOperationPollInterval);
+      postMock.mockResolvedValue(releasedJson(pendingVideoJob()));
+      fetchMock.mockImplementation(read);
+      try {
+        const outcome = expect(generateVideo({ timeoutMs: 12_000 })).rejects.toThrow(
+          "OpenRouter video generation job job-123 timed out after 12000ms",
+        );
+        await vi.advanceTimersByTimeAsync(12_000);
+        await outcome;
+      } finally {
+        vi.useRealTimers();
+        waitMock.mockResolvedValue(undefined);
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(postMock).toHaveBeenCalledOnce();
+    },
+  );
 
   it("does not forward auth headers to cross-origin polling URLs", async () => {
     postMock.mockResolvedValue(
