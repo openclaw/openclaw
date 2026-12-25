@@ -273,7 +273,19 @@ function formatRegistryFailureForLog(failure: string): string {
     }
     return `registry lookup failed (${code})`;
   }
-  const status = /\b(401|403|404|5\d\d)\b/u.exec(failure)?.[1];
+  const launchCode =
+    /Command failed during launch or output capture(?:\s*\(([A-Z][A-Z0-9_]*)\))?/u.exec(
+      failure,
+    )?.[1] ??
+    /\bspawn(?:Sync)?\b[^\n]*\b(ENOENT|EACCES|EPERM|EINVAL|UNKNOWN)\b/u.exec(failure)?.[1] ??
+    /\b(ENOENT|EACCES|EPERM|EINVAL)\b[^\n]*\bspawn(?:Sync)?\b/u.exec(failure)?.[1];
+  if (launchCode) {
+    return `npm launch failed (${launchCode})`;
+  }
+  if (failure.includes("Command failed during launch or output capture")) {
+    return "npm launch failed";
+  }
+  const status = /\bnpm (?:ERR!|error) (401|403|404|5\d\d)(?:\s|$)/u.exec(failure)?.[1];
   if (status === "401" || status === "403") {
     return `registry rejected the request (HTTP ${status})`;
   }

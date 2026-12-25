@@ -4,17 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
+import * as nodeNpmModule from "../infra/node-npm.js";
 import { useMockHttp } from "../test-utils/mock-http.js";
 import { resolveTarget } from "./target.js";
 
 const packNpmSpecToArchive = vi.hoisted(() => vi.fn());
 const npmView = vi.hoisted(() => vi.fn());
-const resolveExecutablePath = vi.hoisted(() => vi.fn((): string | undefined => "/usr/bin/npm"));
-
-vi.mock("../infra/executable-path.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../infra/executable-path.js")>()),
-  resolveExecutablePath,
-}));
 
 vi.mock("../infra/install-source-utils.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/install-source-utils.js")>()),
@@ -68,7 +63,10 @@ it.skipIf(process.versions.bun)(
   "reads the public registry directly when npm is not installed",
   async () => {
     npmView.mockClear();
-    resolveExecutablePath.mockReturnValueOnce(undefined);
+    vi.spyOn(nodeNpmModule, "resolveNodeNpm").mockReturnValueOnce({
+      command: path.join(os.tmpdir(), "openclaw-missing-npm"),
+      node: process.execPath,
+    });
     http.intercept({
       url: "https://registry.npmjs.org/openclaw/latest",
       reply: { json: { version: "2026.12.4", engines: { node: ">=24" } } },

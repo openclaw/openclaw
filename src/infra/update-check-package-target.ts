@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { asNullableRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -61,69 +60,66 @@ export type NpmMetadataCommandRunner = (
   code: number | null;
 }>;
 
-function resolveLauncherNpmCli(
+type DirectNpmCommandOptions = {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  baseEnv: NodeJS.ProcessEnv;
+  timeoutMs: number;
+  signal?: AbortSignal;
+};
+
+const NPM_PREFIX_PROBE_TIMEOUT_MS = 5_000;
+
+async function resolveLauncherNpmCli(
   node: string,
   npmCommand: string,
-  env: NodeJS.ProcessEnv,
-  cwd?: string,
-): string | undefined {
-  if (path.basename(npmCommand).toLowerCase() !== "npm.cmd") {
-    return undefined;
-  }
-  const prefixScript = path.join(
-    path.dirname(npmCommand),
-    "node_modules",
-    "npm",
-    "bin",
-    "npm-prefix.js",
-  );
-  if (!fs.existsSync(prefixScript)) {
-    return undefined;
-  }
-  try {
-    // npm.cmd asks npm-prefix.js for the effective prefix and prefers that
-    // prefix's npm-cli.js over the copy beside the launcher.
-    const stdout = execFileSync(node, [prefixScript], {
-      ...(cwd ? { cwd } : {}),
-      env,
-      encoding: "utf8",
-      timeout: 5_000,
-      maxBuffer: 64 * 1024,
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true,
-    });
-    const prefix = stdout
-      .split(/\r?\n/u)
-      .map((line) => line.trim())
-      .find(Boolean);
-    if (!prefix) {
-      return undefined;
+  options: DirectNpmCommandOptions,
+): Promise<string | undefined> {
+  const cliDir = path.join(path.dirname(npmCommand), "node_modules", "npm", "bin");
+  const prefixScript = path.join(cliDir, "npm-prefix.js");
+  if (fs.existsSync(prefixScript)) {
+    const result = await runCommandWithTimeout([node, prefixScript], {
+      ...(options.cwd ? { cwd: options.cwd } : {}),
+      ...(options.env ? { env: options.env } : {}),
+      baseEnv: options.baseEnv,
+      timeoutMs: Math.max(1, Math.min(options.timeoutMs, NPM_PREFIX_PROBE_TIMEOUT_MS)),
+      ...(options.signal ? { signal: options.signal } : {}),
+      maxOutputBytes: 64 * 1024,
+      killProcessTree: true,
+    }).catch(() => undefined);
+    if (result?.code === 0 && !result.killed && !result.signal) {
+      const prefix = result.stdout
+        .split(/\r?\n/u)
+        .map((line) => line.trim())
+        .find(Boolean);
+      if (prefix) {
+        const cli = path.join(prefix, "node_modules", "npm", "bin", "npm-cli.js");
+        if (fs.existsSync(cli)) {
+          return cli;
+        }
+      }
     }
-    const cli = path.join(prefix, "node_modules", "npm", "bin", "npm-cli.js");
-    return fs.existsSync(cli) ? cli : undefined;
-  } catch {
-    return undefined;
   }
+  const cli = path.join(cliDir, "npm-cli.js");
+  return fs.existsSync(cli) ? cli : undefined;
 }
 
-function resolveDirectNpmCommand(
+async function resolveDirectNpmCommand(
   node: string,
   npmCommand: string,
-  env: NodeJS.ProcessEnv,
-  cwd?: string,
-): string[] | undefined {
+  options: DirectNpmCommandOptions,
+): Promise<string[] | undefined> {
   if (process.platform !== "win32") {
     return undefined;
   }
-  if (path.basename(npmCommand).toLowerCase() === "npm-cli.js") {
+  const basename = path.basename(npmCommand).toLowerCase();
+  if (basename === "npm-cli.js") {
     return fs.existsSync(npmCommand) ? [node, npmCommand] : undefined;
   }
-  const cli =
-    resolveLauncherNpmCli(node, npmCommand, env, cwd) ??
-    [
-      path.join(path.dirname(npmCommand), "node_modules", "npm", "bin", "npm-cli.js"),
-      path.join(path.dirname(node), "node_modules", "npm", "bin", "npm-cli.js"),
-    ].find((candidate) => fs.existsSync(candidate));
+  if (basename !== "npm.cmd") {
+    return undefined;
+  }
+  const cli = await resolveLauncherNpmCli(node, npmCommand, options);
   return cli ? [node, cli] : undefined;
 }
 
@@ -152,11 +148,25 @@ export function createNpmMetadataCommandRunner(
     npmNode = resolved.node;
     npmCommand = resolved.command;
   }
-  return (argv, options) => {
-    const direct =
-      bundled ?? resolveDirectNpmCommand(npmNode, npmCommand!, options.env ?? baseEnv, options.cwd);
+  let directCommand: Promise<string[] | undefined> | undefined;
+  return async (argv, options) => {
+    const startedAt = Date.now();
+    const direct = bundled
+      ? bundled
+      : await (directCommand ??= resolveDirectNpmCommand(npmNode, npmCommand!, {
+          ...(options.cwd ? { cwd: options.cwd } : {}),
+          ...(options.env ? { env: options.env } : {}),
+          baseEnv,
+          timeoutMs: options.timeoutMs,
+          ...(options.signal ? { signal: options.signal } : {}),
+        }));
     const command = direct ?? [npmCommand!];
-    return runCommandWithTimeout([...command, ...argv.slice(1)], { ...options, baseEnv });
+    const timeoutMs = Math.max(1, options.timeoutMs - (Date.now() - startedAt));
+    return runCommandWithTimeout([...command, ...argv.slice(1)], {
+      ...options,
+      timeoutMs,
+      baseEnv,
+    });
   };
 }
 

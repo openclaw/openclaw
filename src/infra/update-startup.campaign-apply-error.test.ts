@@ -254,6 +254,27 @@ describe("scheduled update discovery and application", () => {
       },
       "registry lookup failed (EAI_AGAIN)",
     ],
+    [
+      "stable",
+      {
+        error: "Error: spawn C:\\Users\\tenant\\npm-404\\npm.exe ENOENT",
+      },
+      "npm launch failed (ENOENT)",
+    ],
+    [
+      "stable",
+      {
+        error: "Error: Command failed during launch or output capture (UNKNOWN)",
+      },
+      "npm launch failed (UNKNOWN)",
+    ],
+    [
+      "stable",
+      {
+        error: "npm view failed: npm ERR! 404 Not Found",
+      },
+      "package metadata not found (HTTP 404)",
+    ],
   ] as const)(
     "logs %s registry failure without recording a completed check: %j",
     async (channel, failure, loggedReason) => {
