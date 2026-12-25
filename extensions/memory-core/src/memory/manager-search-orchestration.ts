@@ -242,6 +242,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           { reason: "cli-search" },
           { allowEmbeddingBootstrapFallback: true },
         ).catch((error: unknown) => {
+          this.cliSignal?.throwIfAborted();
           if (shouldPropagateSearchSyncError(error)) {
             throw error;
           }
@@ -266,6 +267,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
             { allowEmbeddingBootstrapFallback: true },
           );
         } catch (err) {
+          this.cliSignal?.throwIfAborted();
           if (shouldPropagateSearchSyncError(err)) {
             throw err;
           }
@@ -283,6 +285,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
             this.markEmbeddingBootstrapFailure(err, { provider: failedProvider });
             await this.syncAdmitted({ reason: "search-bootstrap" }).catch(
               (fallbackErr: unknown) => {
+                this.cliSignal?.throwIfAborted();
                 if (shouldPropagateSearchSyncError(fallbackErr)) {
                   throw fallbackErr;
                 }
@@ -394,6 +397,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           { reason: "search" },
           { allowEmbeddingBootstrapFallback: true },
         ).catch((err: unknown) => {
+          this.cliSignal?.throwIfAborted();
           if (shouldUpgradeProviderKey || shouldPropagateSearchSyncError(err)) {
             throw err;
           }
