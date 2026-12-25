@@ -3,7 +3,8 @@ import { readFile, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
-import { memoryIndexCutoff, readMemoryIndex } from "./memory-index-hook.js";
+import { type HookContext, memoryIndexCutoff, readMemoryIndex } from "./memory-index-hook.js";
+import { memoryIndexFixture } from "./memory-index.test-support.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import { parsePolicy } from "./stores-config.js";
 import { Stores } from "./stores.js";
@@ -297,6 +298,64 @@ it("a grant revoked while the store opens never releases the pinned private inde
   };
   expect(await readMemoryIndex(stores, ctx, asOf)).toBe("");
   expect(await readMemoryIndex(stores, cacheOnly, asOf)).toBe("");
+});
+
+it("joins a cold Claude CLI index render after the first hook aborts", async () => {
+  const f = await memoryIndexFixture(tempDirs);
+  await f.put("pending_note", { title: "Pending index note" });
+  const event = { prompt: "hi", messages: [], promptCacheEpoch: "pending-render" };
+  const hook = vi.fn<(input: typeof event, ctx: HookContext) => Promise<unknown>>();
+  f.api.on = (_name, handler, options) => {
+    if (options?.registrationId === "standing-memory-index") {
+      hook.mockImplementation((...args) => Reflect.apply(handler, undefined, args));
+    }
+  };
+  f.registerMemoryIndexHook(f.api, f.stores);
+  const ctx = {
+    agentId: "main",
+    sessionId: randomUUID(),
+    sessionKey: "agent:main:pending-render",
+    memoryAudience: { kind: "owner-private" as const, agentId: "main" },
+  };
+  const rendered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const call = f.runtime.client.call.bind(f.runtime.client);
+  const worker = vi.spyOn(f.runtime.client, "call").mockImplementation(async (...args) => {
+    const result = await call(...args);
+    if (args[0] === "memoryIndex") {
+      rendered.resolve();
+      await release.promise;
+    }
+    return result;
+  });
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 0, 2));
+  const controller = new AbortController();
+  try {
+    const first = hook(event, {
+      ...ctx,
+      hookInvocation: {
+        signal: controller.signal,
+        assertActive: () => controller.signal.throwIfAborted(),
+      },
+    });
+    await rendered.promise;
+    controller.abort(new Error("prompt expired"));
+    await expect(first).resolves.toBeUndefined();
+
+    clock.mockReturnValue(Date.UTC(2026, 0, 3));
+    const followup = hook(event, ctx);
+    await setImmediate();
+    release.resolve();
+    await expect(followup).resolves.toEqual({
+      appendSystemContext: expect.stringContaining("Pending index note"),
+    });
+    expect(worker.mock.calls.filter(([op]) => op === "memoryIndex")).toHaveLength(1);
+  } finally {
+    release.resolve();
+    await f.runtime.drain();
+    clock.mockRestore();
+    worker.mockRestore();
+  }
 });
 
 it("omits the index for conversation, missing and sandboxed audiences and revoked callers", async () => {

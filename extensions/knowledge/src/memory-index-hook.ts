@@ -111,7 +111,7 @@ export async function readMemoryIndex(
     epoch || asOf,
   ]);
   const cacheOnly = ctx.hookInvocation?.cacheOnly;
-  const pinned = pinnedIndexes.get(key);
+  let pinned = pinnedIndexes.get(key);
   if (pinned?.text !== undefined) {
     access.assertCurrent();
     if (epoch) {
@@ -123,12 +123,21 @@ export async function readMemoryIndex(
   if (cacheOnly) {
     throw new IndexNotPinnedError("project memory budget exhausted; no pinned Knowledge index");
   }
+  if (epoch && !pinned) {
+    access.assertCurrent();
+    pinned = { binding: partition, asOf };
+    pinIndex(key, pinned);
+  }
   const cutoff = pinned?.asOf ?? asOf;
   const { text } = await stores.recallRead(runtime.vaultId, "memoryIndex", access, {
     asOf: cutoff,
   });
   access.assertCurrent();
-  pinIndex(key, { binding: partition, asOf: cutoff, text });
+  if (epoch && pinned) {
+    pinned.text = text;
+  } else {
+    pinIndex(key, { binding: partition, asOf: cutoff, text });
+  }
   return text;
 }
 
