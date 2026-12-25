@@ -418,7 +418,7 @@ it.each([
   vi.mocked(ownerKit.openOwnerKitProvider).mockImplementation((signal) => {
     lifetime = signal;
     return new Promise((_, reject) => {
-      signal.addEventListener("abort", () => reject(signal.reason));
+      signal.addEventListener("abort", () => reject(new Error("closed")));
     });
   });
   open(status);
