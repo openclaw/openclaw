@@ -157,7 +157,7 @@ export function resolveAllowlistBlockedProviderHint(params: {
     }
     const allowedWithOwners = [...new Set([...normalizedConfig.allow, ...policyIds])];
     const method = params.method?.trim().toLowerCase();
-    const choices = resolveManifestDeclaredProviderAuthChoices({
+    const choiceLookup = {
       config: {
         ...params.config,
         plugins: { ...params.config.plugins, allow: allowedWithOwners },
@@ -165,7 +165,10 @@ export function resolveAllowlistBlockedProviderHint(params: {
       workspaceDir: params.workspaceDir,
       includeUntrustedWorkspacePlugins: false,
       includeWorkspacePlugins: false,
-    }).filter((choice) => normalizeProviderId(choice.providerId) === normalized);
+    };
+    const choices = resolveManifestDeclaredProviderAuthChoices(choiceLookup).filter(
+      (choice) => normalizeProviderId(choice.providerId) === normalized,
+    );
     const entries = policyIds.map((id) => `"${id}"`).join(", ");
     const hint = `Provider "${params.provider}" is installed but blocked by \`plugins.allow\`. Add ${entries} to \`plugins.allow\` to enable sign-in.`;
     if (params.mode === "gateway") {
@@ -177,10 +180,40 @@ export function resolveAllowlistBlockedProviderHint(params: {
         ? hint
         : undefined;
     }
-    if (!method) {
-      return choices.length > 0 ? hint : undefined;
+    // Offline login accepts registered provider aliases and runtime method labels that the
+    // manifest does not declare (for example `qwencloud` or `--method "GitHub device login"`).
+    // When the blocked owner can start a CLI login, name the policy block without promising the
+    // exact requested method; credential-only setup providers (declared authMethods, no CLI
+    // choice) still cannot sign in after allowlisting and keep the generic error.
+    const blockedOwnerHasStartableChoice = resolveManifestDeclaredProviderAuthChoices(
+      choiceLookup,
+    ).some(
+      (choice) =>
+        blockedOwners.includes(choice.pluginId) && isProviderCliLoginChoiceStartable(choice),
+    );
+    const isCredentialOnlySetupProvider = blockedOwners.some((id) =>
+      (snapshot.byPluginId.get(id)?.setup?.providers ?? []).some(
+        (setup) =>
+          normalizeProviderId(setup.id) === normalized &&
+          (setup.authMethods?.length ?? 0) > 0,
+      ),
+    );
+    if (
+      choices.length === 0 &&
+      (!blockedOwnerHasStartableChoice || isCredentialOnlySetupProvider)
+    ) {
+      return undefined;
     }
-    if (choices.some((choice) => choice.methodId.toLowerCase() === method)) {
+    if (!method) {
+      return hint;
+    }
+    if (
+      choices.some(
+        (choice) =>
+          choice.methodId.toLowerCase() === method ||
+          choice.choiceLabel.toLowerCase() === method,
+      )
+    ) {
       return hint;
     }
     if (method === "device-code") {
@@ -198,6 +231,9 @@ export function resolveAllowlistBlockedProviderHint(params: {
       if (ambiguousMethods.length === 1) {
         return hint;
       }
+    }
+    if (/\s/u.test(params.method ?? "")) {
+      return hint;
     }
     return undefined;
   } catch {

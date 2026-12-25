@@ -182,6 +182,24 @@ it("offline ambiguous device-code alias names the exact methods to select", asyn
     ],
     configSchema: { type: "object" },
   });
+  fs.writeFileSync(
+    path.join(pluginDir, "index.cjs"),
+    `module.exports = {
+      id: "allowlist-device-fixture",
+      register(api) {
+        api.registerProvider({
+          id: "fixture-copilot",
+          label: "Fixture Copilot",
+          auth: [
+            { id: "device", label: "Fixture device login", kind: "device_code",
+              async run() { throw new Error("Auth must not start"); } },
+            { id: "device-enterprise", label: "Fixture enterprise login", kind: "device_code",
+              async run() { throw new Error("Auth must not start"); } },
+          ]
+        });
+      }
+    };`,
+  );
   vi.stubEnv("OPENCLAW_STATE_DIR", root);
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
   vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
@@ -224,6 +242,22 @@ it("offline allowlist hint covers declared choices that Gateway preflight cannot
     ],
     configSchema: { type: "object" },
   });
+  fs.writeFileSync(
+    path.join(pluginDir, "index.cjs"),
+    `module.exports = {
+      id: "allowlist-offline-fixture",
+      register(api) {
+        api.registerProvider({
+          id: "fixture-offline",
+          label: "Fixture Offline",
+          auth: [{
+            id: "local", label: "Local", kind: "custom",
+            async run() { throw new Error("Auth must not start"); }
+          }]
+        });
+      }
+    };`,
+  );
   vi.stubEnv("OPENCLAW_STATE_DIR", root);
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
   vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
@@ -251,6 +285,67 @@ it("offline allowlist hint covers declared choices that Gateway preflight cannot
       config,
       workspaceDir: root,
       mode: "gateway",
+    }),
+  ).toBeUndefined();
+});
+
+it("offline allowlist hint covers aliases and method labels", async () => {
+  const root = fs.realpathSync(tempDirs.makeTempDir());
+  const pluginDir = path.join(root, "provider");
+  fs.mkdirSync(pluginDir);
+  writeFixtureJsonSync(path.join(pluginDir, "openclaw.plugin.json"), {
+    id: "allowlist-alias-fixture",
+    providers: ["fixture-canonical", "fixture-alias"],
+    providerAuthChoices: [
+      {
+        provider: "fixture-canonical",
+        method: "device",
+        choiceId: "fixture-canonical-device",
+        appGuidedAuth: "device-code",
+      },
+    ],
+    configSchema: { type: "object" },
+  });
+  fs.writeFileSync(
+    path.join(pluginDir, "index.cjs"),
+    `module.exports = { id: "allowlist-alias-fixture", register() {} };`,
+  );
+  vi.stubEnv("OPENCLAW_STATE_DIR", root);
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
+  vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
+  setActivePluginRegistry(createEmptyPluginRegistry());
+  const config = {
+    agents: { entries: { main: { workspace: root } } },
+    plugins: {
+      allow: ["some-other-plugin"],
+      load: { paths: [pluginDir] },
+    },
+  };
+  const hint = /installed but blocked by `plugins\.allow`.*"allowlist-alias-fixture"/;
+  expect(
+    resolveAllowlistBlockedProviderHint({
+      provider: "fixture-alias",
+      config,
+      workspaceDir: root,
+      mode: "offline",
+    }),
+  ).toMatch(hint);
+  expect(
+    resolveAllowlistBlockedProviderHint({
+      provider: "fixture-canonical",
+      method: "Fixture device login",
+      config,
+      workspaceDir: root,
+      mode: "offline",
+    }),
+  ).toMatch(hint);
+  expect(
+    resolveAllowlistBlockedProviderHint({
+      provider: "fixture-canonical",
+      method: "no-such-method",
+      config,
+      workspaceDir: root,
+      mode: "offline",
     }),
   ).toBeUndefined();
 });
