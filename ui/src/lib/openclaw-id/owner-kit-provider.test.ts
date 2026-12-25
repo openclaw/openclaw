@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openOwnerKitProvider, type MlDsaReply, type MlDsaRequest } from "./owner-kit-provider.ts";
 
-let first: MlDsaReply["type"] | "error";
+let first: MlDsaReply["type"] | "error" | "stalled";
 let workers: FakeWorker[];
 class FakeWorker extends EventTarget {
   terminate = vi.fn();
@@ -9,9 +9,13 @@ class FakeWorker extends EventTarget {
   constructor() {
     super();
     workers.push(this);
-    queueMicrotask(() =>
-      first === "error" ? this.dispatchEvent(new Event("error")) : this.reply({ type: first }),
-    );
+    queueMicrotask(() => {
+      if (first === "error") {
+        this.dispatchEvent(new Event("error"));
+      } else if (first !== "stalled") {
+        this.reply({ type: first });
+      }
+    });
   }
   reply(data: unknown) {
     this.dispatchEvent(new MessageEvent("message", { data }));
@@ -66,6 +70,21 @@ it.each(["unavailable", "error"] as const)("refuses when the module is %s", asyn
   first = reply;
   expect(await openOwnerKitProvider(new AbortController().signal)).toEqual({ problem: "module" });
   expect(workers[0]!.terminate).toHaveBeenCalledOnce();
+});
+
+it("refuses when the module never finishes loading", async () => {
+  vi.useFakeTimers();
+  try {
+    withoutNative();
+    first = "stalled";
+    const support = openOwnerKitProvider(new AbortController().signal);
+    await vi.waitFor(() => expect(workers).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await support).toEqual({ problem: "module" });
+    expect(workers[0]!.terminate).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("separates an insecure page from a browser without Ed25519", async () => {

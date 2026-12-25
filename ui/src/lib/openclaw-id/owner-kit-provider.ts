@@ -4,6 +4,8 @@ import {
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import { listen } from "../reactive/listener.ts";
 
+const STARTUP_TIMEOUT_MS = 30_000;
+
 type Bytes = Uint8Array<ArrayBuffer>;
 type MlDsaOperation =
   | { type: "derive"; seed: Bytes }
@@ -89,7 +91,9 @@ async function openLibcrux(signal: AbortSignal): Promise<OwnerKitSupport> {
     worker.postMessage({ ...operation, id } satisfies MlDsaRequest, transfer);
     return { id, bytes: request.promise };
   };
+  const startupTimer = setTimeout(close, STARTUP_TIMEOUT_MS);
   const loaded = await ready.promise;
+  clearTimeout(startupTimer);
   signal.throwIfAborted();
   if (!loaded) {
     return { problem: "module" };
