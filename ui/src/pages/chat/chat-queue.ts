@@ -5,6 +5,7 @@ import type {
   ChatQueueDisplayItem,
   ChatQueueItem,
 } from "../../lib/chat/chat-types.ts";
+import { parseSlashCommand } from "../../lib/chat/commands.ts";
 import { readStoredChatOutboxResult } from "../../lib/chat/outbox-store-projection.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import type { ChatComposerScope } from "../../lib/chat/outbox-store.ts";
@@ -38,7 +39,12 @@ export function isSteerableQueuedMessage(item: ChatQueueDisplayItem): boolean {
       !item.removing
     );
   }
-  return isMovableChatQueueItem(item) && item.sendState !== "failed" && !item.localCommandName;
+  return (
+    isMovableChatQueueItem(item) &&
+    item.sendState !== "failed" &&
+    !item.localCommandName &&
+    parseSlashCommand(item.text)?.command.key !== "compact"
+  );
 }
 
 export function steerableQueuedMessage(

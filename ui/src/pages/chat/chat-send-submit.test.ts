@@ -29,6 +29,7 @@ import {
   makeChatHost,
 } from "./chat-host.test-support.ts";
 import { createChatPaneRunRecoveryActions } from "./chat-pane-run-recovery.ts";
+import { steerableQueuedMessage } from "./chat-queue.ts";
 import { retryQueuedChatMessage, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
@@ -641,6 +642,45 @@ describe("handleSendChat immediate local commands", () => {
     }
     expect(findChatSendPayload(host).message).toBe("stop");
     expect(host.request.mock.calls.some(([method]) => method.endsWith(".abort"))).toBe(false);
+  });
+
+  it.each(["/compact Focus on the API design decisions", "/compact: Keep the open questions"])(
+    "sends %s to the Gateway with its instructions",
+    async (command) => {
+      const host = makeChatHost({
+        chatMessage: command,
+        requestHandlers: { "chat.send": { status: "started" } },
+      });
+      await handleSendChat(host);
+      expect(findChatSendPayload(host).message).toBe(command);
+      expectRequestCounts(host.request, { "chat.send": 1, "sessions.compact": 0 });
+    },
+  );
+
+  it("keeps refusing /compact with instructions without admin access", async () => {
+    const command = "/compact Focus on the API design decisions";
+    const host = makeChatHost({
+      chatMessage: command,
+      hello: sessionMutationGatewayHello(["operator.write"]),
+      requestHandlers: { "chat.send": { status: "started" } },
+    });
+    await handleSendChat(host);
+    expect(host.request).not.toHaveBeenCalled();
+    expect(host.lastError).toBeTruthy();
+    expect(host.chatMessage).toBe(command);
+  });
+
+  it("holds /compact instructions until the active reply ends, even when follow-ups steer", async () => {
+    const command = "/compact Focus on the API design decisions";
+    const host = makeChatHost({
+      chatMessage: command,
+      chatRunId: "active-source-run",
+      requestHandlers: { "chat.send": { status: "started" } },
+    });
+    await handleSendChat(host, undefined, { followUpMode: "steer" });
+    expectRequestCounts(host.request, { "chat.send": 0, "sessions.compact": 0 });
+    expect(host.chatQueue).toMatchObject([{ text: command }]);
+    expect(steerableQueuedMessage(host.chatQueue, undefined)).toBeUndefined();
   });
 
   it.each(["completed", "failed"] as const)(
