@@ -39,7 +39,6 @@ import {
   scheduleResumeSubagentRun,
 } from "./subagent-registry-lifecycle-cleanup.js";
 import type { SubagentLifecycleAnnounceCleanupContext } from "./subagent-registry-lifecycle-context.js";
-import { hasMirroredRequesterFinal } from "./subagent-registry-lifecycle-delivery.js";
 import { commitSubagentLifecycleMutation } from "./subagent-registry-lifecycle-persistence.js";
 import { createSubagentChildSessionCleanup } from "./subagent-registry-lifecycle-session-cleanup.js";
 import { getCurrentSubagentRunOwner } from "./subagent-registry-memory.js";
@@ -49,6 +48,7 @@ import {
   isSubagentRegistryReadbackPending,
 } from "./subagent-registry-persistence.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { readSubagentRequesterTurnFinal } from "./subagent-requester-delivery.js";
 import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
 function retainsSubagentRetryAfterDrain(
@@ -189,7 +189,7 @@ export const finalizeSubagentCleanup = async (
       entry.completionTarget === "parent" &&
       entry.delivery?.status !== "delivered"
     ) {
-      visibleFinal = await hasMirroredRequesterFinal(params, entry);
+      visibleFinal = await readSubagentRequesterTurnFinal(params.getRuntimeConfig(), entry);
       if (!isCurrent()) {
         await retireSupersededCleanupIfNeeded(context, entry, cleanupGeneration);
         return;

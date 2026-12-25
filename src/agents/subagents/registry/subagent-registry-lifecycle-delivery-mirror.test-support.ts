@@ -4,7 +4,6 @@ import {
   buildAnnounceIdFromChildRun,
   buildAnnounceIdempotencyKey,
 } from "../../announce-idempotency.js";
-import { resolveSubagentDeliveryStatus } from "./subagent-delivery-state.js";
 import { makeSubagentCompletion } from "./subagent-registry-lifecycle-completion.test-support.js";
 import {
   createRunEntry as createLifecycleRunEntry,
@@ -93,64 +92,6 @@ export function registerDeliveryMirrorCases({
         announcedAt: delivered ? 12_345 : expect.any(Number),
         lastError: undefined,
       });
-    },
-  );
-
-  it.each([
-    ["the parent's final send", "parent-turn", undefined, "delivered"],
-    ["the parent's marked final send", "parent-turn", { final: true }, "delivered"],
-    ["an interim send", "parent-turn", { final: false }, "consumed_privately"],
-    ["another turn's send", "other-turn", { final: true }, "consumed_privately"],
-    ["unreadable history", undefined, undefined, "consumed_privately"],
-  ] as const)(
-    "labels a restored consumed private result from %s",
-    async (_name, sender, marker, label) => {
-      const entry = createLifecycleRunEntry({
-        endedAt: Date.now(),
-        outcome: { status: "ok" },
-        completionTarget: "parent",
-        expectsCompletionMessage: true,
-        completion: { required: true, resultText: "private result" },
-        delivery: {
-          status: "pending",
-          requesterDelivery: { state: "consumed", runId: "parent-turn", at: Date.now() },
-        },
-      });
-      callGateway.mockImplementationOnce(async (request) => {
-        expect(request.method).toBe("chat.history");
-        if (!sender) {
-          throw new Error("history unavailable");
-        }
-        return {
-          messages: [
-            {
-              role: "assistant",
-              provider: "openclaw",
-              model: "delivery-mirror",
-              content: "the parent's own words",
-              timestamp: Date.now(),
-              idempotencyKey: `${sender}:message-tool:fingerprint:call-1`,
-              ...(marker
-                ? { openclawDeliveryMirror: { kind: "message-tool-source-reply", ...marker } }
-                : {}),
-            },
-          ],
-        };
-      });
-      const runSubagentAnnounceFlow = vi.fn<SubagentLifecycleOptions["runSubagentAnnounceFlow"]>(
-        async () => "delivered",
-      );
-      const join = observeRootWork();
-      const controller = createLifecycleController({
-        entry,
-        runSubagentAnnounceFlow,
-        maybeWakeRequesterAfterAllChildrenSettled: async () => false,
-      });
-      expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
-      await join();
-      expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
-      expect(callGateway).toHaveBeenCalledOnce();
-      expect(resolveSubagentDeliveryStatus(readLifecycleRun(entry))).toBe(label);
     },
   );
 }

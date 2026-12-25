@@ -1,6 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi } from "vitest";
 import {
+  appendTranscriptMessage,
   loadSessionEntry,
   loadTranscriptEvents,
 } from "../../../config/sessions/session-accessor.js";
@@ -104,6 +105,124 @@ export function registerLifecycleDeliveryReceiptCases({
     });
     expect(resolveSubagentDeliveryStatus(readLifecycleRun(entry))).toBe("consumed_privately");
     expect(await readVisibleChildResults(entry)).toEqual(visibleResultsBefore);
+  });
+
+  it.each([
+    { sent: "a final reaction", action: "react", label: "delivered" },
+    { sent: "a final reply", action: "reply", label: "delivered" },
+    {
+      sent: "a final reply to a steered message",
+      action: "reply",
+      steered: true,
+      label: "delivered",
+    },
+    {
+      sent: "a final reply many messages earlier",
+      action: "reply",
+      later: 30,
+      label: "delivered",
+    },
+    {
+      sent: "a final send known only by its mirror",
+      mirror: true,
+      label: "delivered",
+    },
+    {
+      sent: "an interim send",
+      action: "send",
+      interim: true,
+      label: "consumed_privately",
+    },
+    { sent: "another turn's reply", action: "reply", otherTurn: true, label: "consumed_privately" },
+    { sent: "nothing", label: "consumed_privately" },
+  ])("labels a restored private result $label when its parent sent $sent", async (row) => {
+    // The cases share the parent's session, so each has its own parent turn.
+    const turn = `turn-${row.sent.replaceAll(" ", "-")}`;
+    const entry = createRunEntry({
+      runId: `restored-${turn}`,
+      endedAt: Date.now(),
+      outcome: { status: "ok" },
+      completionTarget: "parent",
+      expectsCompletionMessage: true,
+      completion: { required: true, resultText: "private result" },
+      delivery: {
+        status: "pending",
+        requesterDelivery: { state: "consumed", runId: turn, at: Date.now() },
+      },
+    });
+    const scope = {
+      agentId: "main",
+      sessionKey: entry.requesterSessionKey,
+      sessionId: loadSessionEntry({ sessionKey: entry.requesterSessionKey })!.sessionId,
+    };
+    const append = (message: object) =>
+      appendTranscriptMessage(scope, { message: { timestamp: Date.now(), ...message } });
+    const final = row.interim ? undefined : { sourceReplyDelivered: true };
+    if (row.otherTurn) {
+      await append({ role: "user", content: "result", idempotencyKey: `${turn}:user` });
+      await append({ role: "assistant", content: [{ type: "text", text: "NO_REPLY" }] });
+    }
+    await append({
+      role: "user",
+      content: "result",
+      idempotencyKey: `${row.otherTurn ? "other-" : ""}${turn}:user`,
+    });
+    if (row.steered) {
+      await append({
+        role: "user",
+        content: "one more thing",
+        idempotencyKey: `${turn}-steered:user`,
+        __openclaw: { steerTargetRunId: turn },
+      });
+    }
+    if (row.mirror) {
+      await append({
+        role: "assistant",
+        provider: "openclaw",
+        model: "delivery-mirror",
+        content: [{ type: "text", text: "sent" }],
+        idempotencyKey: `${turn}:message-tool:fingerprint:call-1`,
+      });
+    } else if (row.action) {
+      await append({
+        role: "assistant",
+        content: [
+          { type: "toolCall", id: "call-1", name: "message", arguments: { action: row.action } },
+        ],
+      });
+      await append({
+        role: "toolResult",
+        toolCallId: "call-1",
+        toolName: "message",
+        content: [{ type: "text", text: "ok" }],
+        details: {
+          messageDelivery: {
+            status: "settled",
+            partialDelivery: false,
+            createdThreadIds: [],
+            ...final,
+          },
+        },
+      });
+    }
+    for (let index = 0; index < (row.later ?? 0); index += 1) {
+      await append({
+        role: "user",
+        content: `later ${index}`,
+        idempotencyKey: `${turn}-later-${index}:user`,
+      });
+    }
+    const runSubagentAnnounceFlow = vi.fn<AnnounceFlow>(async () => "delivered");
+    const controller = createLifecycleController({
+      entry,
+      runSubagentAnnounceFlow,
+      maybeWakeRequesterAfterAllChildrenSettled: async () => false,
+    });
+    const join = observeRootWork();
+    expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+    await join();
+    expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
+    expect(resolveSubagentDeliveryStatus(readLifecycleRun(entry))).toBe(row.label);
   });
 
   it("settles an undelivered completion when process custody retires", async () => {
