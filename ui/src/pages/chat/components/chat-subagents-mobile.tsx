@@ -3,7 +3,7 @@ import { For, Show } from "solid-js";
 import { Icon, type IconName } from "../../../components/solid/icon.tsx";
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
-import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { SubagentDesktopAvatar } from "./chat-subagent-avatar.tsx";
 import "./chat-subagents-mobile.css";
 import { SubagentListName } from "./chat-subagent-list-name.tsx";
@@ -19,7 +19,7 @@ export type ChatSubagentMobileItem = {
   modelLabel?: string;
   modelCompactLabel?: string;
   modelProvider?: string;
-  status: "running" | "waiting" | "queued" | "finished" | "failed" | "stopped";
+  status: "running" | "waiting" | "queued" | "paused" | "done" | "failed" | "stopped";
   statusLabel: string;
   elapsed?: JSX.Element;
   stop?: ChatSubagentMobileStop;
@@ -51,7 +51,8 @@ type ChatSubagentsMobileListProps = {
 const statusIcons: Record<Exclude<ChatSubagentMobileItem["status"], "running">, IconName> = {
   waiting: "clock",
   queued: "clock",
-  finished: "check",
+  paused: "clock",
+  done: "check",
   failed: "alertTriangle",
   stopped: "stop",
 };
@@ -63,7 +64,7 @@ function MobileRow(props: {
   registerOpen: (key: string, button: HTMLButtonElement) => () => void;
 }) {
   const control = props.createStop(() => props.item.key);
-  const finished = () => ["finished", "failed", "stopped"].includes(props.item.status);
+  const finished = () => ["done", "failed", "stopped"].includes(props.item.status);
   return (
     <div
       class={["chat-subagents-mobile__row", { "chat-subagents-mobile__row--finished": finished() }]}
@@ -94,28 +95,22 @@ function MobileRow(props: {
           <strong>
             <SubagentListName name={props.item.title} />
           </strong>
-          {((!finished() && props.item.elapsed) || props.item.modelLabel) && (
-            <span class="chat-subagents-mobile__stats">
-              {!finished() && props.item.elapsed && (
-                <span>
-                  {props.item.status === "running" &&
-                    !props.item.modelLabel &&
-                    `${t("chat.subagentsPanel.workingFor")} `}
-                  {props.item.elapsed}
-                </span>
-              )}
-              {props.item.modelLabel && (
-                <>
-                  {!finished() && props.item.elapsed && <span aria-hidden="true">·</span>}
-                  <SubagentModel
-                    label={props.item.modelLabel}
-                    compactLabel={props.item.modelCompactLabel}
-                    provider={props.item.modelProvider}
-                  />
-                </>
-              )}
+          <span class="chat-subagents-mobile__stats">
+            <span>
+              {props.item.statusLabel}
+              {!finished() && props.item.elapsed && <> {props.item.elapsed}</>}
             </span>
-          )}
+            {props.item.modelLabel && (
+              <>
+                <span aria-hidden="true">·</span>
+                <SubagentModel
+                  label={props.item.modelLabel}
+                  compactLabel={props.item.modelCompactLabel}
+                  provider={props.item.modelProvider}
+                />
+              </>
+            )}
+          </span>
         </span>
       </button>
       {finished() && <span class="chat-subagents-mobile__elapsed">{props.item.elapsed}</span>}

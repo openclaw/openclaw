@@ -39,7 +39,6 @@ function mountDetails(overrides: Partial<ChatDetailsProps> = {}) {
     desktopPresentation: {
       peopleLabel: "People",
       outputsLabel: "Outputs",
-      subagentsWorkingLabel: "Working",
     },
     outputs: {
       artifacts: null,

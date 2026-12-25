@@ -1,6 +1,5 @@
 import type { JSX } from "@solidjs/web";
 import { For, Show, createMemo, createStore, createUniqueId, onSettled } from "solid-js";
-import type { GatewaySessionRow } from "../../../api/types.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
@@ -11,7 +10,7 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../../lib/reactive/pending-focus.ts";
 import { resolveSessionDisplayName } from "../../../lib/session-display.ts";
 import { isSessionRunStateActive } from "../../../lib/session-run-state.ts";
-import { endedWithoutFinishing, isUnfinishedSubagent } from "../chat-spawned-subagent.ts";
+import { subagentStatus, subagentStatusLabel } from "../chat-subagent-wait.ts";
 import type { ChildView } from "../subagents-panel-children.ts";
 import type { SubagentsPanelData, SubagentsPanelRow } from "../subagents-panel-data.ts";
 import "../../../styles/session-panel-rail.css";
@@ -66,21 +65,12 @@ type ChatSubagentsPanelDesktopProps = {
 };
 
 function groupFor(row: SubagentsPanelRow): Group {
-  if (row.session.status === "queued") {
-    return "waiting";
-  }
-  return isSessionRunStateActive(row.session)
+  const status = subagentStatus(row.session);
+  return status === "running"
     ? "active"
-    : isUnfinishedSubagent(row.session)
+    : status === "queued" || status === "paused"
       ? "waiting"
-      : (endedWithoutFinishing(row.session) ?? "done");
-}
-
-export function pausedSubagentStatus(row: GatewaySessionRow): string | undefined {
-  const background = Boolean(row.backgroundProcessCount);
-  return row.subagentRunState === "paused" && (background || !row.hasActiveSubagentRun)
-    ? t(`chat.handoffSessionStatus.${background ? "background" : "paused"}`)
-    : undefined;
+      : status;
 }
 
 function DesktopRow(props: {
@@ -96,7 +86,7 @@ function DesktopRow(props: {
   const depth = () => props.row.depth ?? 0;
   const name = () => resolveSessionDisplayName(props.row.session.key, props.row.session);
   const group = () => groupFor(props.row);
-  const ended = () => endedWithoutFinishing(props.row.session);
+  const status = () => subagentStatusLabel(subagentStatus(props.row.session));
   const metadata = () =>
     [
       props.row.callCount &&
@@ -109,7 +99,6 @@ function DesktopRow(props: {
           { count: String(props.row.callCount.count) },
         ),
       props.row.activity || props.row.toolDisplayName,
-      ended() && t(ended() === "failed" ? "common.failed" : "chat.sessionDetails.stopped"),
     ]
       .filter(Boolean)
       .join(" · ");
@@ -150,48 +139,30 @@ function DesktopRow(props: {
           <span class="subagents-desktop__name">
             <SubagentListName name={name()} />
           </span>
-          <Show when={group() !== "done" || props.row.modelLabel}>
-            <span class="subagents-desktop__status">
-              <Show when={group() !== "done"}>
-                <span>
-                  <Show
-                    when={group() === "active"}
-                    fallback={
-                      group() === "waiting"
-                        ? props.row.session.status === "queued"
-                          ? t("common.queued")
-                          : (pausedSubagentStatus(props.row.session) ??
-                            t("chat.subagentsPanel.desktopWaiting"))
-                        : groupLabel(group())
-                    }
-                  >
-                    <span class="subagents-desktop__working text-shimmer">
-                      {t("chat.subagentsPanel.desktopWorking")}
-                    </span>{" "}
-                    <Show
-                      when={
-                        props.row.session.runtimeMs != null || props.row.session.startedAt != null
-                      }
-                    >
-                      <span>
-                        {t("chat.subagentsPanel.desktopFor")} {props.renderElapsed(props.row)}
-                      </span>
-                    </Show>
-                  </Show>
-                </span>
+          <span class="subagents-desktop__status">
+            <span>
+              <Show when={group() === "active"} fallback={status()}>
+                <span class="subagents-desktop__working text-shimmer">{status()}</span>{" "}
+                <Show
+                  when={props.row.session.runtimeMs != null || props.row.session.startedAt != null}
+                >
+                  <span>
+                    {t("chat.subagentsPanel.desktopFor")} {props.renderElapsed(props.row)}
+                  </span>
+                </Show>
               </Show>
-              {props.row.modelLabel && (
-                <>
-                  {group() !== "done" && <span aria-hidden="true">·</span>}
-                  <SubagentModel
-                    label={props.row.modelLabel}
-                    compactLabel={props.row.modelCompactLabel}
-                    provider={props.row.modelProvider}
-                  />
-                </>
-              )}
             </span>
-          </Show>
+            {props.row.modelLabel && (
+              <>
+                <span aria-hidden="true">·</span>
+                <SubagentModel
+                  label={props.row.modelLabel}
+                  compactLabel={props.row.modelCompactLabel}
+                  provider={props.row.modelProvider}
+                />
+              </>
+            )}
+          </span>
           <span class="sr-only">{metadata()}</span>
         </span>
         <Show when={group() !== "active"}>

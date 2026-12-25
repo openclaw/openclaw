@@ -432,11 +432,9 @@ openclaw-chat-details[hidden],
   > .chat-details__tally-summary {
     flex: 1 1 0;
     min-width: 0;
-    overflow: hidden;
     font-variant-numeric: tabular-nums;
     text-align: end;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    white-space: normal;
   }
   > svg {
     margin-inline-start: 0;

@@ -214,6 +214,9 @@
   animation: activity-pill-wave 10.6s cubic-bezier(0.77, 0, 0.175, 1) infinite;
   animation-delay: var(--wave-delay);
 }
+.chat-activity-pills [data-running="false"] .activity-pill__avatar {
+  animation: none;
+}
 .chat-activity-pills .activity-pill__avatar + .activity-pill__avatar {
   margin-left: -7px;
 }

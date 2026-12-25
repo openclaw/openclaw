@@ -291,8 +291,8 @@ it.each([
     () => import("../pages/chat/components/chat-subagents-native.tsx"),
   ],
   [
-    "chat.subagentsPanel.workingFor",
-    "Working for",
+    "chat.subagentsPanel.mobileFinished",
+    "Finished",
     () => import("../pages/chat/components/chat-subagents-mobile.tsx"),
   ],
   [

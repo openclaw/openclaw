@@ -18,7 +18,7 @@ async function mountOutputs() {
     currentAgentId: "main",
     messages: [],
     selectedSession: { key: "agent:main:details", sessionId: "session-1", kind: "direct" },
-    desktopPresentation: { peopleLabel: "", outputsLabel: "Outputs", subagentsWorkingLabel: "" },
+    desktopPresentation: { peopleLabel: "", outputsLabel: "Outputs" },
     desktopDisclosures: { expanded: { outputs: true }, onExpandedChange: vi.fn() },
     outputs: {
       artifacts,

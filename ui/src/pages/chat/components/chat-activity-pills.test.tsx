@@ -138,22 +138,21 @@ it("retains the goal action while approval hides subagent activity, then restore
           key: "agent:main:subagent:review",
           label: "Review the release",
           status: "running",
-          listed: true,
         },
       ],
       onOpen: onSubagents,
     },
   });
-  expect(view.button("1 working")).toBeTruthy();
+  expect(view.button("1 subagent")).toBeTruthy();
   view.update({ approvalPending: true });
-  expect(view.queryByRole("button", { name: "1 working" })).toBeNull();
+  expect(view.queryByRole("button", { name: "1 subagent" })).toBeNull();
   const goalButton = view.button("Goal active: Verify the release");
   goalButton.click();
   expect(onGoal).toHaveBeenCalledExactlyOnceWith(goalButton);
   expect(onSubagents).not.toHaveBeenCalled();
 
   view.update({ approvalPending: false });
-  const subagentButton = view.button("1 working");
+  const subagentButton = view.button("1 subagent");
   subagentButton.click();
   expect(onSubagents).toHaveBeenCalledExactlyOnceWith(subagentButton);
 });

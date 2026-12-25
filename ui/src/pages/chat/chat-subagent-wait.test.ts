@@ -3,16 +3,16 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
-import { isDetailsSubagentWorking, projectDetailsSubagents } from "./chat-details-snapshot.ts";
 import { projectProgressCardRuntime } from "./chat-progress-card-runtime.ts";
 import {
-  countRunningSubagents,
   handoffSessionLinks,
   listResumedHandoffSessions,
   listSubagents,
   projectSubagentStatus,
 } from "./chat-subagent-wait.ts";
-import { visibleChatActivityPills } from "./components/chat-activity-pills-visibility.ts";
+import { ChatActivityPills } from "./components/chat-activity-pills.tsx";
+import { projectDetailsSubagents } from "./components/chat-details-subagent-projection.ts";
+import { ChatDetailsSubagents } from "./components/chat-details-subagents.tsx";
 import { ChatHandoffResume } from "./components/chat-handoff-sessions.tsx";
 import {
   SubagentActivity,
@@ -103,75 +103,145 @@ const messages = [
 ];
 
 describe("chat waiting on subagents", () => {
-  const pausedChild: GatewaySessionRow = {
+  const idleChild: GatewaySessionRow = {
     ...child,
-    key: "agent:main:subagent:review",
     hasActiveRun: false,
     subagentRunState: "paused",
   };
-  const finishedChild: GatewaySessionRow = {
+  const queuedChild: GatewaySessionRow = {
+    ...idleChild,
+    status: "queued",
+    hasActiveRun: true,
+    hasActiveSubagentRun: true,
+    backgroundProcessCount: 1,
+  };
+  const commandChild = { ...idleChild, backgroundProcessCount: 1 };
+  const attention = {
     ...child,
-    key: "agent:main:subagent:done",
-    hasActiveRun: false,
-    status: "done",
+    agentStatus: { note: "Pick one", attention: "hand" as const, expiresAt: 9e15 },
   };
   it.each([
-    ["active and paused", parent, [child, pausedChild], 1, ["running", "paused"]],
     [
-      "background command",
-      parent,
-      [child, { ...pausedChild, backgroundProcessCount: 1 }],
-      2,
-      ["running", "waiting"],
+      "running and paused",
+      [child, idleChild],
+      "Subagents: 1 running · 1 paused",
+      "2 subagents",
+      ["Running", "Paused"],
     ],
     [
-      "delegating",
-      parent,
-      [child, { ...pausedChild, hasActiveSubagentRun: true }],
-      2,
-      ["running", "waiting"],
+      "all unfinished states",
+      [queuedChild, idleChild, commandChild, child],
+      "Subagents: 1 running · 1 waiting · 1 queued · 1 paused",
+      "4 subagents",
+      ["Running", "Waiting", "Queued", "Paused"],
     ],
-    ["paused only", parent, [pausedChild], 0, ["paused"]],
+    ["running only", [child, child], "2 subagents running", "2 subagents", ["Running", "Running"]],
+    ["background command", [commandChild], "Subagents: 1 waiting", "1 subagent", ["Waiting"]],
     [
-      "settled with a retained active row",
-      { ...parent, hasActiveSubagentRun: false },
-      [child, finishedChild],
-      0,
-      ["done"],
+      "own running child",
+      [{ ...idleChild, hasActiveSubagentRun: true }],
+      "Subagents: 1 waiting",
+      "1 subagent",
+      ["Waiting"],
     ],
-  ] as const)(
-    "agrees on working subagents: %s",
-    (_, selectedSession, subagentSessions, working, statuses) => {
-      const input = { selectedSession, subagentSessions, subagentSessionsHydrated: true };
-      const activities = listSubagents(input);
-      const details = projectDetailsSubagents(activities);
-      expect(countRunningSubagents(input)).toBe(working);
-      expect(status({ ...input, runActive: true }).running).toBe(working);
-      expect(details.rows.map((row) => row.status)).toEqual(statuses);
-      expect(details.counts.find(isDetailsSubagentWorking)?.count ?? 0).toBe(working);
-      expect(
-        visibleChatActivityPills({
-          presented: true,
-          approvalPending: false,
-          subagents: { activities, onOpen: vi.fn() },
-        }) !== undefined,
-      ).toBe(working > 0);
-    },
-  );
-
-  it("keeps queued precedence and separates paused from finished history in Details", () => {
-    const rows = activity([
-      pausedChild,
-      { ...child, status: "queued", hasActiveRun: false, subagentRunState: "paused" },
-      finishedChild,
-    ]);
-    expect(projectDetailsSubagents(rows).counts).toEqual([
-      { status: "queued", count: 1 },
-      { status: "paused", count: 1 },
-      { status: "done", count: 1 },
-    ]);
+    ["paused only", [idleChild], "Subagents: 1 paused", "1 subagent", ["Paused"]],
+    ["queued only", [queuedChild], "Subagents: 1 queued", "1 subagent", ["Queued"]],
+    ["needs input", [attention], "1 subagent running", "1 subagent", ["Running"]],
+    [
+      "finished with a command left",
+      [{ ...commandChild, status: "done", subagentRunState: "historical" }],
+      null,
+      null,
+      ["Done"],
+    ],
+    ["settled parent", [child, commandChild], null, null, []],
+    [
+      "approval pending",
+      [child, idleChild],
+      "Subagents: 1 running · 1 paused",
+      null,
+      ["Running", "Paused"],
+    ],
+  ] as const)("shows the same subagents: %s", (name, children, line, button, words) => {
+    const input = {
+      selectedSession: {
+        ...parent,
+        hasActiveRun: true,
+        hasActiveSubagentRun: name !== "settled parent",
+      },
+      subagentSessionsHydrated: true,
+      subagentSessions: children.map((row, i) => ({ ...row, key: child.key + i })),
+    };
+    const rows = listSubagents(input);
+    const projection = status(input);
+    if (name === "needs input") {
+      const sessions = listResumedHandoffSessions(parent.key, input, {
+        yieldedAt: 1000,
+        resumedAt: 3000,
+      });
+      const handoff = mountSolid(() =>
+        createComponent(ChatHandoffResume, {
+          handoff: { yieldedAt: 1000, resumedAt: 3000 },
+          sessions,
+        }),
+      );
+      onTestFinished(handoff.unmount);
+      handoff.getByRole<HTMLButtonElement>("button").click();
+      flush();
+      expect(sessions).toMatchObject([{ status: "running", note: "Pick one" }]);
+      expect(handoff.container.querySelector(".chat-handoff-sessions__status")?.textContent).toBe(
+        "Running · Needs your input",
+      );
+    }
+    const approvalPending = name === "approval pending";
+    const container = document.createElement("div");
+    mountWorkingIndicator(
+      container,
+      { kind: "reading-indicator", key: "work", startedAt: 1000 },
+      { subagentLine: projection.line, waitingApproval: approvalPending },
+    );
+    const pills = mountSolid(() =>
+      createComponent(ChatActivityPills, {
+        presented: true,
+        approvalPending,
+        subagents: { activities: rows, onOpen: vi.fn() },
+      }),
+    );
+    const details = mountSolid(() =>
+      createComponent(ChatDetailsSubagents, {
+        rows,
+        mobile: false,
+        onOpenSubagent: vi.fn(),
+        onOpenSubagents: vi.fn(),
+      }),
+    );
+    onTestFinished(pills.unmount);
+    onTestFinished(details.unmount);
+    flush();
+    const pill = pills.container.querySelector("button");
+    expect({
+      line: container.querySelector(".chat-working-indicator__subagents")?.textContent ?? null,
+      button: pill?.getAttribute("aria-label") ?? pill?.textContent?.trim() ?? null,
+      animated: Boolean(pill?.querySelector(".text-shimmer")),
+      avatarsRunning:
+        pill?.querySelector(".activity-pill__avatars")?.getAttribute("data-running") ?? null,
+      words: Array.from(
+        details.container.querySelectorAll(".chat-details-subagents__status"),
+        (el) => el.textContent,
+      ),
+      counts: projectDetailsSubagents(rows).counts,
+    }).toEqual({
+      line,
+      button,
+      animated: Boolean(button) && words.some((word) => word === "Running"),
+      avatarsRunning: button ? String(words.some((word) => word === "Running")) : null,
+      words,
+      counts: [...new Set<string>(words)].map((word) => ({
+        status: word.toLowerCase(),
+        count: words.filter((w) => w === word).length,
+      })),
+    });
   });
-
   it("keeps Details activity scoped to current runs and independent of transcript search", () => {
     const active = {
       ...child,
@@ -256,13 +326,13 @@ describe("chat waiting on subagents", () => {
       queued.label,
       "Queued",
       delegated.label,
-      "Waiting on subagents",
+      "Waiting",
     ]) {
       expect(container.textContent).toContain(text);
     }
     container.querySelector("button")?.click();
     expect(onOpenSubagent).toHaveBeenCalledWith(child.key);
-    const acp = activity([{ ...active, key: "agent:main:acp:coder" }]);
+    const acp = [{ ...initialRows[0]!, key: "agent:main:acp:coder", listed: false }];
     update({ rows: acp, onOpenSubagent, onOpenSession });
     flush();
     container.querySelector("button")?.click();
@@ -293,7 +363,6 @@ describe("chat waiting on subagents", () => {
       expect(result).toEqual({
         startedAt: 2_000,
         runId: "parent-run",
-        runningCount: 1,
         sessions: [{ key: child.key, label: "Backend implementation", status: "running" }],
       });
     }
@@ -303,15 +372,16 @@ describe("chat waiting on subagents", () => {
     const derive = (childRows?: GatewaySessionRow[]) =>
       status({ subagentSessions: childRows, subagentSessionsHydrated: childRows !== undefined })
         .wait;
-    expect(derive()).toMatchObject({ runningCount: 0, sessions: [] });
-    const summarize = (childRows: GatewaySessionRow[]) => derive(childRows)?.runningCount;
+    expect(derive()).toMatchObject({ sessions: [] });
+    const summarize = (childRows: GatewaySessionRow[]) =>
+      activity(childRows).filter((row) =>
+        ["running", "waiting", "queued", "paused"].includes(row.status),
+      ).length;
     expect(summarize([child, { ...child, key: "agent:main:subagent:other" }])).toBe(2);
     const delegating = { ...child, key: "agent:main:subagent:yielded", hasActiveRun: false };
     expect(summarize([child, { ...delegating, hasActiveSubagentRun: true }])).toBe(2);
-    expect(derive([{ ...child, spawnedBy: "agent:main:other" }])).toMatchObject({
-      runningCount: 0,
-    });
-    expect(derive([{ ...child, hasActiveRun: false }])).toMatchObject({ runningCount: 0 });
+    expect(summarize([{ ...child, spawnedBy: "agent:main:other" }])).toBe(0);
+    expect(summarize([{ ...child, hasActiveRun: false }])).toBe(0);
     expect(
       summarize([child, { ...child, key: "agent:main:grandchild", spawnedBy: child.key }]),
     ).toBe(1);
@@ -324,11 +394,15 @@ describe("chat waiting on subagents", () => {
     const agentStatus = { note: "Pick one", attention: "hand" as const, expiresAt: 9e15 };
     expect(idle([{ ...paused[0]!, agentStatus }])?.pausedOnly).toBe(true);
     const mixed = status({ subagentSessions: [...paused, { ...child, agentStatus }] }).wait;
-    expect([mixed?.runningCount, mixed?.pausedOnly]).toEqual([1, undefined]);
+    expect(mixed?.sessions).toMatchObject([
+      { status: "running", note: "Pick one" },
+      { status: "paused" },
+    ]);
+    expect(mixed?.pausedOnly).toBeUndefined();
     const resumed = { ...settled, yieldWaitReasons: undefined, startedAt: 3_000, endedAt: 4_000 };
     expect(status({ selectedSession: resumed, subagentSessions: paused }).wait).toBeNull();
-    expect(idle([done])).toMatchObject({ runningCount: 0 });
-    expect(idle(paused, true)).toMatchObject({ runningCount: 0, sessions: [] });
+    expect(idle([done])).not.toBeNull();
+    expect(idle(paused, true)).toMatchObject({ sessions: [] });
   });
 
   it.each([2_500, 1_500])("uses lifecycle end %i, not a later transcript timestamp", (endedAt) => {
@@ -370,8 +444,7 @@ describe("chat waiting on subagents", () => {
   ])("keeps child activity without inventing a wait (start=%s, end=%s)", (startedAt, endedAt) => {
     const projection = status({ selectedSession: { ...parent, startedAt, endedAt } });
     expect(projection.wait).toBeNull();
-    expect(projection.running).toBe(1);
-    expect(projection.listed).toBe(true);
+    expect(projection.line).toBe("1 subagent running");
   });
 
   it.each([{ history: [] }, { history: messages }])(
@@ -383,7 +456,7 @@ describe("chat waiting on subagents", () => {
         messages: history,
         subagentSessionsHydrated: false,
       });
-      expect(wait.wait).toMatchObject({ startedAt: now - 65_000, runningCount: 0 });
+      expect(wait.wait).toMatchObject({ startedAt: now - 65_000 });
       expect(wait.placedWait).toBeUndefined();
     },
   );
@@ -398,8 +471,7 @@ describe("chat waiting on subagents", () => {
     };
     expect(projectSubagentStatus(input, false)).toMatchObject({
       wait: null,
-      running: 1,
-      listed: true,
+      line: "1 subagent running",
     });
   });
 
@@ -410,18 +482,20 @@ describe("chat waiting on subagents", () => {
         subagentSessions,
         runWorking: working,
         messages: working ? [] : messages,
-      }).listed;
-    expect(listed([child])).toBe(true);
-    expect(listed([child], false)).toBe(true);
+      }).line;
+    expect(listed([child])).toBe("1 subagent running");
+    expect(listed([child], false)).toBe("1 subagent running");
     const worker = { ...child, key: "agent:main:subagent:worker", swarmGroupId: "audit" };
-    expect(listed([child, worker])).toBe(true);
+    expect(listed([child, worker])).toBe("2 subagents running");
     for (const key of ["agent:main:acp:coder", "agent:main:worker:unknown"]) {
       const unlisted = { ...child, key };
-      expect(listed([unlisted], false)).toBe(false);
-      expect(listed([child, unlisted], false)).toBe(false);
+      expect(listed([unlisted], false)).toBeUndefined();
+      expect(listed([child, unlisted], false)).toBe("1 subagent running");
     }
-    expect(listed([child, { ...child, key: "agent:main:dashboard:opened" }])).toBe(true);
-    expect(listed([{ ...child, hasActiveRun: false }])).toBe(false);
+    expect(listed([child, { ...child, key: "agent:main:dashboard:opened" }])).toBe(
+      "1 subagent running",
+    );
+    expect(listed([{ ...child, hasActiveRun: false }])).toBeUndefined();
   });
 
   it.each([false, true])(
@@ -436,7 +510,6 @@ describe("chat waiting on subagents", () => {
       const onOpenSessionLink = vi.fn();
       const wait = {
         startedAt: 1_500,
-        runningCount: 1,
         sessions: [{ key: child.key, label: "Backend implementation", status: "running" as const }],
       };
       mountWorkingIndicator(
@@ -445,7 +518,7 @@ describe("chat waiting on subagents", () => {
         {
           bubbleMode,
           waitingSubagents: wait,
-          runningSubagents: wait.runningCount,
+          subagentLine: "1 subagent running",
           sessionLinks: handoffSessionLinks({ subagentSessions: [child], onOpenSessionLink }),
           outputTokens: 4_700,
           workingPhrases: ["Building"],
@@ -472,7 +545,7 @@ describe("chat waiting on subagents", () => {
       { subagentSessions: [child], subagentSessionsHydrated: true, subagentSessionsPending: true },
     ]) {
       const projection = status(roster);
-      expect(projection.wait).toMatchObject({ runningCount: 0, sessions: [] });
+      expect(projection.wait).toMatchObject({ sessions: [] });
       expect(listResumedHandoffSessions(parent.key, roster, handoff)).toEqual([]);
       const container = document.createElement("div");
       mountWorkingIndicator(
@@ -558,7 +631,6 @@ describe("chat waiting on subagents", () => {
     const container = document.createElement("div");
     const wait = {
       startedAt: 1_500,
-      runningCount: 1,
       sessions: [
         { key: child.key, label: "Backend implementation", status: "running" as const },
         { key: "agent:main:subagent:unloaded", label: "Unloaded", status: "done" as const },
@@ -622,7 +694,7 @@ describe("chat waiting on subagents", () => {
       {
         key: "agent:main:subagent:review",
         label: "Review",
-        status: "attention",
+        status: "done",
         note: "Pick a merge method",
       },
       { key: "agent:main:subagent:audit", label: "Audit", status: "paused" },

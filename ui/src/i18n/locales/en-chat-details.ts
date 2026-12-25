@@ -49,6 +49,7 @@ const enChatDetails = {
         failed: "{count} failed",
         stopped: "{count} stopped",
         running: "{count} running",
+        waiting: "{count} waiting",
         queued: "{count} queued",
         paused: "{count} paused",
       },

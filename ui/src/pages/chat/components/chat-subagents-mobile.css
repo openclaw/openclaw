@@ -108,7 +108,7 @@
   color: var(--muted);
 }
 
-.chat-subagents-mobile__indicator[data-status="finished"] {
+.chat-subagents-mobile__indicator[data-status="done"] {
   color: var(--ok);
 }
 

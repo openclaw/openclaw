@@ -4,16 +4,8 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatDetailsEnglish } from "../../../i18n/locales/en-chat-details.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import {
-  DETAILS_SUBAGENT_ACTIVITY_PREVIEW_ROWS as PREVIEW_ROWS,
-  detailsSubagentCollection,
-  projectDetailsSubagents,
-} from "../chat-details-snapshot.ts";
 import { hasLoadedDetailsSubagents } from "../chat-spawned-subagent.ts";
-import {
-  listSubagents,
-  type ChatSubagentActivity as ChatSubagentActivityRow,
-} from "../chat-subagent-wait.ts";
+import { listSubagents, subagentStates } from "../chat-subagent-wait.ts";
 import type { ProcessesPanelData } from "../processes-panel-data.ts";
 import { ReportDesktopDetailsContent } from "./chat-details-content-presence.ts";
 import {
@@ -22,6 +14,11 @@ import {
 } from "./chat-details-desktop-section.tsx";
 import { ChatDetailsProcessRow } from "./chat-details-process-row.tsx";
 import { createDetailsProcessesPresentation } from "./chat-details-processes-presentation.ts";
+import {
+  DETAILS_SUBAGENT_ACTIVITY_PREVIEW_ROWS as PREVIEW_ROWS,
+  detailsSubagentCollection,
+  projectDetailsSubagents,
+} from "./chat-details-subagent-projection.ts";
 import { ChatDetailsSubagents, type ChatDetailsSubagentsProps } from "./chat-details-subagents.tsx";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
 import { createProcessesPresentation } from "./chat-processes-presentation.ts";
@@ -37,19 +34,13 @@ type Props = {
   desktopSubagents?: {
     expanded: boolean;
     onExpandedChange: (expanded: boolean) => void;
-    workingLabel: string;
   };
 };
-const ORDER = { running: 0, queued: 1, paused: 2, failed: 3, stopped: 4, done: 5 };
+const ORDER = { running: 0, waiting: 1, queued: 2, paused: 3, failed: 4, stopped: 5, done: 6 };
 type State = keyof typeof ORDER;
 type Tally = Record<State, number>;
 
-const SEGMENTS = ["done", "failed", "stopped", "running", "queued", "paused"] as const;
-const SUMMARY = ["running", "queued", "paused", "done", "failed", "stopped"] as const;
-
-const subagentState = (row: Pick<ChatSubagentActivityRow, "status">): State =>
-  row.status === "waiting" ? "running" : row.status;
-
+const SEGMENTS = ["done", "failed", "stopped", "running", "waiting", "queued", "paused"] as const;
 function BackgroundMore(props: {
   hidden: number;
   expanded: boolean;
@@ -88,7 +79,8 @@ function BackgroundGroup(props: {
   presented?: boolean;
 }) {
   const summary = () =>
-    SUMMARY.filter((state) => props.tally[state] > 0)
+    subagentStates
+      .filter((state) => props.tally[state] > 0)
       .map((state) =>
         t(`chat.sessionDetails.tally.${state}`, { count: String(props.tally[state]) }),
       )
@@ -202,9 +194,9 @@ export function ChatDetailsBackground(
   const activityReady = createMemo(() =>
     Boolean(hasLoadedDetailsSubagents(props.details) || props.details.subagentSessionsUnavailable),
   );
-  const roster = createMemo(() => listSubagents(props.details).filter((row) => row.listed));
+  const roster = createMemo(() => listSubagents(props.details));
   const subagents = createMemo(() =>
-    roster().toSorted((a, b) => ORDER[subagentState(a)] - ORDER[subagentState(b)]),
+    roster().toSorted((a, b) => ORDER[a.status] - ORDER[b.status]),
   );
   const liveSummary = createMemo(() =>
     props.desktopSubagents && activityReady() ? projectDetailsSubagents(roster()) : undefined,
@@ -229,7 +221,6 @@ export function ChatDetailsBackground(
       rows: roster(),
       presentation: summary(),
       mobile: false,
-      workingLabel: presentation.workingLabel,
       onOpenSubagent: (key) => {
         if (current()) {
           openChild(key);
@@ -243,9 +234,9 @@ export function ChatDetailsBackground(
     };
   });
   const subagentTally = createMemo(() => {
-    const counts = { running: 0, queued: 0, paused: 0, failed: 0, stopped: 0, done: 0 };
+    const counts = { running: 0, waiting: 0, queued: 0, paused: 0, failed: 0, stopped: 0, done: 0 };
     for (const row of cachedActivity() ? (summary()?.counts ?? []) : subagents()) {
-      counts[subagentState(row)] += "count" in row ? row.count : 1;
+      counts[row.status] += "count" in row ? row.count : 1;
     }
     return counts;
   });

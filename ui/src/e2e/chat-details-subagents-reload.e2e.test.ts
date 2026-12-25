@@ -84,7 +84,7 @@ suite.define(() => {
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey, "chat"));
         await gateway.waitForRequest("connect");
         const details = await openChatDetails(page);
-        await details.locator(".chat-details-subagents__summary").waitFor();
+        await details.getByRole("button", { name: "Native review Done", exact: true }).waitFor();
         const frame = await takeControlUiScreenshotFrame(page, details, [details], {
           elements: [details],
         });
@@ -104,7 +104,9 @@ suite.define(() => {
         }
         await page.reload({ waitUntil: "domcontentloaded" });
         const reloadedDetails = await openChatDetails(page);
-        await reloadedDetails.locator(".chat-details-subagents__summary").waitFor();
+        await reloadedDetails
+          .getByRole("button", { name: "Native review Done", exact: true })
+          .waitFor();
         expect(await reloadedDetails.getByText("Coding subsession", { exact: true }).count()).toBe(
           0,
         );

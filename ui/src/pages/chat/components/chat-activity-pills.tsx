@@ -19,9 +19,9 @@ import { listen } from "../../../lib/reactive/listener.ts";
 import { observeIntersection } from "../../../lib/reactive/observers.ts";
 import { createScrollStateRef } from "../../../lib/reactive/scroll-state.ts";
 import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
-import { isDetailsSubagentWorking } from "../chat-details-snapshot.ts";
 import { formatGoalRunStateLabel } from "../chat-goals.ts";
 import { projectProgressCardRuntime } from "../chat-progress-card-runtime.ts";
+import { isUnfinishedActivity, subagentCountLabel } from "../chat-subagent-wait.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
 import { visibleChatActivityPills } from "./chat-activity-pills-visibility.ts";
 import { chatPullRequestId, publicationPullRequestTarget } from "./chat-pull-requests.ts";
@@ -527,9 +527,10 @@ export function ChatActivityPills(input: ChatActivityPillsProps) {
       scheduleLayout?.();
     };
   };
-  const working = createMemo(
-    () => props.subagents?.activities.filter(isDetailsSubagentWorking) ?? [],
+  const unfinished = createMemo(
+    () => props.subagents?.activities.filter(isUnfinishedActivity) ?? [],
   );
+  const running = () => unfinished().some((agent) => agent.status === "running");
   const hasGoal = () => Boolean(props.goal);
   onSettled(() => {
     const scroll = observeScrollState(
@@ -619,21 +620,25 @@ export function ChatActivityPills(input: ChatActivityPillsProps) {
         }}
         class="chat-activity-pills__row"
       >
-        <Show when={!props.approvalPending && working().length > 0}>
+        <Show when={!props.approvalPending && unfinished().length > 0}>
           <ActivityPill
             registerButton={registerButton}
             navigates={props.navigate}
             family="subagents"
             view={{
-              label: t("chat.activityPills.working", { count: String(working().length) }),
+              label: subagentCountLabel(unfinished().length),
               icon: "bot",
-              shine: true,
+              shine: running(),
             }}
             onOpen={(source) => open(props.subagents!.onOpen, source)}
-            flow={working().length >= 10}
+            flow={running() && unfinished().length >= 10}
             leading={
-              <span class="activity-pill__avatars" aria-hidden="true">
-                <For each={working().slice(0, 3)} keyed={(agent) => agent.key}>
+              <span
+                class="activity-pill__avatars"
+                data-running={String(running())}
+                aria-hidden="true"
+              >
+                <For each={unfinished().slice(0, 3)} keyed={(agent) => agent.key}>
                   {(agent, index) => (
                     <span
                       class="activity-pill__avatar"

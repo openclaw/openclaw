@@ -370,6 +370,17 @@ suite.define(() => {
             ".chat-subagents-mobile__copy strong,.subagents-desktop__name",
           );
           expect(await maxName.textContent()).toBe(finished.label);
+          if (mobile) {
+            const colors = await open.locator(".chat-subagents-mobile__status").evaluate((icon) => {
+              const probe = document.createElement("span");
+              probe.style.color = "var(--ok)";
+              icon.after(probe);
+              const expected = getComputedStyle(probe).color;
+              probe.remove();
+              return { actual: getComputedStyle(icon).color, expected };
+            });
+            expect(colors.actual).toBe(colors.expected);
+          }
           expect(await maxName.evaluate((e) => e.getBoundingClientRect().height)).toBeLessThan(145);
           await open.press("Enter");
           const detail = panel.locator(".chat-subagents__detail-pane");

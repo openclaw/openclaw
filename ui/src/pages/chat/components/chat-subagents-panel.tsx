@@ -17,8 +17,12 @@ import { isSessionRunStateActive } from "../../../lib/session-run-state.ts";
 import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
 import type { PaneSessionChangeOptions } from "../chat-pane-shared.ts";
-import { endedWithoutFinishing, isUnfinishedSubagent } from "../chat-spawned-subagent.ts";
 import { SubagentReaderHeader } from "../chat-subagent-reader-header.tsx";
+import {
+  isUnfinishedActivity,
+  subagentStatus,
+  subagentStatusLabel,
+} from "../chat-subagent-wait.ts";
 import type { ChildView } from "../subagents-panel-children.ts";
 import { SubagentsPanelData, type SubagentsPanelRow } from "../subagents-panel-data.ts";
 import {
@@ -31,10 +35,7 @@ import { ChatSubagentsMobileList, type ChatSubagentMobileItem } from "./chat-sub
 import "./chat-session-panels.css";
 import "./chat-subagents-panel.css";
 import { ChatSubagentsNative } from "./chat-subagents-native.tsx";
-import {
-  ChatSubagentsPanelDesktop,
-  pausedSubagentStatus,
-} from "./chat-subagents-panel-desktop.tsx";
+import { ChatSubagentsPanelDesktop } from "./chat-subagents-panel-desktop.tsx";
 import { createSubagentsPresentation } from "./chat-subagents-presentation.ts";
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
@@ -213,7 +214,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
       },
     );
     const unfinished = (row: SubagentsPanelRow) =>
-      row.session.status === "queued" || isUnfinishedSubagent(row.session);
+      isUnfinishedActivity({ status: subagentStatus(row.session) });
     const running = createMemo(() => data().rows.filter(unfinished));
     const finished = createMemo(() => data().rows.filter((row) => !unfinished(row)));
     const detailId = () =>
@@ -245,27 +246,8 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
     const mobileItem = (row: SubagentsPanelRow): ChatSubagentMobileItem => {
       const owner = data();
       const active = isSessionRunStateActive(row.session);
-      const status =
-        row.session.status === "queued"
-          ? "queued"
-          : active
-            ? "running"
-            : isUnfinishedSubagent(row.session)
-              ? "waiting"
-              : (endedWithoutFinishing(row.session) ?? "finished");
+      const status = subagentStatus(row.session);
       const title = resolveSessionDisplayName(row.session.key, row.session);
-      const statusLabel =
-        status === "queued"
-          ? t("common.queued")
-          : status === "running"
-            ? t("common.running")
-            : status === "waiting"
-              ? (pausedSubagentStatus(row.session) ?? t("chat.waitingOnSubagents"))
-              : status === "failed"
-                ? t("common.failed")
-                : status === "stopped"
-                  ? t("chat.sessionDetails.stopped")
-                  : t("common.completed");
       return {
         key: row.session.key,
         title,
@@ -273,7 +255,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
         modelCompactLabel: row.modelCompactLabel,
         modelProvider: row.modelProvider,
         status,
-        statusLabel,
+        statusLabel: subagentStatusLabel(status),
         elapsed: renderElapsed(row),
         stop:
           active && row.session.activeRunIds?.length === 1
@@ -394,7 +376,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                 createStop={createMobileStop}
                 running={mobileRunning()}
                 finished={mobileFinished()}
-                runningLabel={t("common.running")}
+                runningLabel={t("chat.subagentsPanel.desktopFilter.active")}
                 finishedLabel={t("chat.subagentsPanel.mobileFinished")}
                 noRunningLabel={t("chat.subagentsPanel.noRunning")}
                 finishedId={finishedId}
@@ -521,11 +503,12 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                           resolveSessionDisplayName(row().session.key, row().session);
                         const active = () => isSessionRunStateActive(row().session);
                         const activity = () =>
-                          row().session.status === "queued"
-                            ? t("common.queued")
-                            : active()
-                              ? row().activity || row().toolDisplayName
-                              : undefined;
+                          [
+                            subagentStatusLabel(subagentStatus(row().session)),
+                            active() && (row().activity || row().toolDisplayName),
+                          ]
+                            .filter(Boolean)
+                            .join(" · ");
                         const stopLabel = () =>
                           stop.stopping()
                             ? t("chat.subagentsPanel.stopping")

@@ -83,7 +83,6 @@ const catalog = {
     },
     activityPills: {
       label: "Session activity",
-      working: "{count} working",
       withBadge: "{label}, {badge}",
       paused: "Paused",
       pending: "Pending",
@@ -303,8 +302,6 @@ const catalog = {
         interrupted: "Interrupted",
       },
       desktopFilter: { all: "All", active: "Active", waiting: "Waiting", done: "Done" },
-      workingFor: "Working for",
-      desktopWaiting: "Waiting for subagents",
       desktopFor: "for",
       desktopShowMore: "Show more",
       loadedCount: "{count} loaded",

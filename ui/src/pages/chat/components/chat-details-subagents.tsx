@@ -5,13 +5,16 @@ import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import { registerChatDetailsEnglish } from "../../../i18n/locales/en-chat-details.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import type { DetailsSubagent as Subagent, DetailsSubagents } from "../chat-details-snapshot.ts";
+import {
+  isUnfinishedActivity,
+  subagentStatusLabel,
+  subagentTallyLabel,
+} from "../chat-subagent-wait.ts";
 import {
   detailsSubagentCollection,
-  isDetailsSubagentWorking as isWorking,
   projectDetailsSubagents,
-  type DetailsSubagent as Subagent,
-  type DetailsSubagents,
-} from "../chat-details-snapshot.ts";
+} from "./chat-details-subagent-projection.ts";
 import "./chat-details-subagents.css";
 import { SubagentAvatarBadge } from "./chat-subagent-badge.tsx";
 
@@ -23,35 +26,19 @@ export type ChatDetailsSubagentsProps = {
   presentation?: DetailsSubagents;
   mobile: boolean;
   collapsed?: boolean;
-  workingLabel: string;
   onOpenSubagent: (key: string) => void;
   onOpenSubagents: () => void;
 };
 
-const STATUS_KEYS = {
-  queued: "common.queued",
-  waiting: "chat.waitingOnSubagents",
-  paused: "chat.handoffSessionStatus.paused",
-  done: "activity.status.done",
-  failed: "common.failed",
-  stopped: "chat.sessionDetails.stopped",
-} as const;
-
-function statusLabel(row: Subagent, workingLabel: string) {
-  return row.status === "running" ? workingLabel : t(STATUS_KEYS[row.status]);
-}
-
-function isFinished(row: Subagent) {
-  return row.status === "done" || row.status === "failed" || row.status === "stopped";
-}
-
 function SubagentAvatar(props: { row: Subagent; summary?: boolean }) {
   return (
     <SubagentAvatarBadge class="chat-details-subagents__avatar" sessionKey={props.row.key}>
-      <Show when={!props.summary && (isWorking(props.row) || props.row.status === "done")}>
+      <Show
+        when={!props.summary && (props.row.status === "running" || props.row.status === "done")}
+      >
         <span class="chat-details-subagents__badge">
           <Show
-            when={isWorking(props.row)}
+            when={props.row.status === "running"}
             fallback={<Icon name="check" class="chat-details-subagents__check" />}
           >
             <span class="chat-details-subagents__spinner" />
@@ -70,29 +57,23 @@ function SubagentRow(props: ChatDetailsSubagentsProps & { row: Subagent }) {
         type="button"
         class={[
           "chat-details-subagents__row",
-          { "chat-details-subagents__row--finished": isFinished(props.row) },
+          { "chat-details-subagents__row--finished": !isUnfinishedActivity(props.row) },
         ]}
         data-subagent-session-key={props.row.key}
-        aria-label={`${props.row.label} ${statusLabel(props.row, props.workingLabel)}`}
+        aria-label={`${props.row.label} ${subagentStatusLabel(props.row.status)}`}
         onClick={() => props.onOpenSubagent(props.row.key)}
       >
         <SubagentAvatar row={props.row} />
         <span
-          class={["chat-details-subagents__name", { "text-shimmer": isWorking(props.row) }]}
+          class={[
+            "chat-details-subagents__name",
+            { "text-shimmer": props.row.status === "running" },
+          ]}
           ref={nameOverflow}
         >
           {props.row.label}
         </span>
-        <span
-          class={[
-            "chat-details-subagents__status",
-            {
-              "sr-only": props.row.status === "done" || props.row.status === "running",
-            },
-          ]}
-        >
-          {statusLabel(props.row, props.workingLabel)}
-        </span>
+        <span class="chat-details-subagents__status">{subagentStatusLabel(props.row.status)}</span>
         <span class="chat-subagent-activity__elapsed-compact" aria-hidden="true">
           <Show when={props.row.status !== "queued" && props.row.session?.startedAt}>
             {(startedAt) => (
@@ -109,41 +90,23 @@ function SubagentRow(props: ChatDetailsSubagentsProps & { row: Subagent }) {
 }
 
 export function ChatDetailsSubagents(props: ChatDetailsSubagentsProps) {
-  const presentation = createMemo(() => {
-    const value = props.presentation
+  const presentation = createMemo(() =>
+    props.presentation
       ? detailsSubagentCollection(props.presentation)
-      : projectDetailsSubagents(props.rows, props.mobile);
-    return {
-      ...value,
-      counts: value.counts.slice(0, 2),
-    };
-  });
-  const workingCount = () =>
-    presentation().counts.reduce((sum, row) => sum + (isWorking(row) ? row.count : 0), 0);
-  const countLabel = (status: Subagent["status"]) =>
-    status === "running" ? props.workingLabel : t(STATUS_KEYS[status]);
-
+      : projectDetailsSubagents(props.rows, props.mobile),
+  );
+  const summary = () => subagentTallyLabel(presentation().counts);
   return (
     <Show when={presentation().total > 0}>
       <Show
         when={!props.collapsed}
         fallback={
-          <Show when={workingCount() > 0}>
-            <span
-              class="chat-details-subagents__collapsed"
-              role="img"
-              aria-label={
-                workingCount() === 1
-                  ? t("chat.subagentsRunningOne")
-                  : t("chat.subagentsRunning", { count: String(workingCount()) })
-              }
-            >
+          <span class="chat-details-subagents__collapsed" role="img" aria-label={summary()}>
+            <Show when={presentation().counts.some((row) => row.status === "running")}>
               <span class="session-run-spinner" aria-hidden="true" />
-              <span class="chat-details-subagents__count">
-                {workingCount()} {props.workingLabel}
-              </span>
-            </span>
-          </Show>
+            </Show>
+            {summary()}
+          </span>
         }
       >
         <div class={["chat-details-subagents", { "chat-details-subagents--mobile": props.mobile }]}>
@@ -165,9 +128,7 @@ export function ChatDetailsSubagents(props: ChatDetailsSubagentsProps) {
               type="button"
               class="chat-details-subagents__row chat-details-subagents__summary"
               onClick={() => props.onOpenSubagents()}
-              aria-label={`${t("chat.sessionDetails.allSubagents")}. ${presentation()
-                .counts.map((entry) => `${entry.count} ${countLabel(entry.status)}`)
-                .join(", ")}`}
+              aria-label={`${t("chat.sessionDetails.allSubagents")}. ${summary()}`}
             >
               <span class="chat-details-subagents__stack" aria-hidden="true">
                 <For each={presentation().rows} keyed={(row) => row.key}>
@@ -186,7 +147,7 @@ export function ChatDetailsSubagents(props: ChatDetailsSubagentsProps) {
                     >
                       <span>{entry().count}</span>{" "}
                       <span class="chat-details-subagents__count-label">
-                        {countLabel(entry().status)}
+                        {subagentStatusLabel(entry().status)}
                       </span>
                     </span>
                   )}

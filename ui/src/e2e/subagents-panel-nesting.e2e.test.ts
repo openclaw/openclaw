@@ -261,7 +261,7 @@ suite.define(() => {
       const panel = page.locator("openclaw-chat-subagents-panel");
       const row = (group: string) =>
         panel.locator(`[data-group="${group}"][data-session-key="${paused.key}"]`);
-      await row("waiting").getByText("Running in background").waitFor();
+      await row("waiting").getByText("Waiting").waitFor();
       await page.setViewportSize({ width: 390, height: 900 });
       await page.locator(".shell--mobile-nav").waitFor();
       await openChatSidePanelType(page, "Subagents");
@@ -269,7 +269,7 @@ suite.define(() => {
         .locator(
           `[data-session-key="${paused.key}"] .chat-subagents-mobile__indicator[data-status="waiting"]`,
         )
-        .and(page.getByLabel("Running in background"))
+        .and(page.getByLabel("Waiting"))
         .waitFor();
       await page.setViewportSize({ width: 1440, height: 900 });
       await row("waiting").waitFor();

@@ -266,14 +266,14 @@ it.each([false, true])(
     expect([status("background"), status("paused"), status("delegating")]).toEqual(
       mobile
         ? [
-            ["waiting", "Running in background"],
-            ["waiting", "Paused"],
-            ["waiting", "Waiting on subagents"],
+            ["waiting", "Waiting"],
+            ["paused", "Paused"],
+            ["waiting", "Waiting"],
           ]
         : [
-            ["waiting", "Running in background"],
+            ["waiting", "Waiting"],
             ["waiting", "Paused"],
-            ["waiting", "Waiting for subagents"],
+            ["waiting", "Waiting"],
           ],
     );
   },
@@ -357,8 +357,8 @@ it.each([false, true])(
     expect(icon(fallback)).toBeNull();
     expect(icon(unknown)).toBeNull();
     expect(text(named)).toMatch(/18s.*·.*Model A/);
-    expect(text(named)?.includes("Working for")).toBe(!mobile);
-    expect(text(unknown)).toMatch(/Working for.*12s/);
+    expect(text(named)).toContain("Running");
+    expect(text(unknown)).toMatch(/Running.*12s/);
     expect(text(fallback)).toContain("model-c");
     expect(text(fallback)).not.toContain("Model B");
     expect(text(done)).toContain("model-d");

@@ -503,13 +503,11 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     const hotKeys: Array<keyof typeof panelCopy> =
       key === "nativeStatus"
         ? ["title"]
-        : key === "desktopFilter"
-          ? ["desktopWorking"]
-          : key === "mobileFinished"
-            ? ["stopConfirmTitle", "stopConfirmMessage", "stopConfirmAction", "back"]
-            : key === "noRunning"
-              ? ["stop", "stopping"]
-              : [];
+        : key === "mobileFinished"
+          ? ["stopConfirmTitle", "stopConfirmMessage", "stopConfirmAction", "back"]
+          : key === "noRunning"
+            ? ["stop", "stopping"]
+            : [];
     for (const name of hotKeys) {
       subagentsPanel[name] = panelCopy[name];
     }

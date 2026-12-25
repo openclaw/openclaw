@@ -1461,7 +1461,6 @@ const startupEnglish = {
     workerRuntimeInstall: {},
     sendErrors: {},
     waitingForApproval: "Waiting for approval",
-    waitingOnSubagents: "Waiting on subagents",
     waitingForMessage: "Waiting for a message",
     handoffResumed: "Resumed · {duration} later",
     continuationSource: {
@@ -1475,12 +1474,13 @@ const startupEnglish = {
     handoffSessionStatus: {
       attention: "Needs your input",
       paused: "Paused",
-      background: "Running in background",
+      waiting: "Waiting",
       running: "Running",
       failed: "Failed",
       stopped: "Stopped",
       done: "Done",
     },
+    subagentSummary: "Subagents: {states}",
     subagentsRunning: "{count} subagents running",
     subagentsRunningOne: "1 subagent running",
     startupStatus: {
