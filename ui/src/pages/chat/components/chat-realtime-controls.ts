@@ -1,12 +1,11 @@
 import { createMemo, untrack } from "solid-js";
-import { TALK_CLIENT_CONSULT_RUN_PREFIX } from "../../../../../src/talk/agent-consult-identity.js";
 import { resolveMessageRole } from "../../../lib/chat/message-normalizer.ts";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
 import { assistantMessageCanOwnTurnActions } from "../chat-assistant-reply.ts";
 import type { ChatAvatarProps } from "../chat-avatar-view.tsx";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
-import { transcriptRunId } from "../chat-thread-run-identity.ts";
+import { isTalkConsultRun, transcriptRunId } from "../chat-thread-run-identity.ts";
 import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
 import type { ChatThreadProps, ChatThreadState } from "./chat-thread-interactions.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
@@ -53,7 +52,7 @@ export function placeTalkAcknowledgements(
       }
       let to = from;
       const runId = transcriptRunId(result[from - 1]);
-      if (!runId?.startsWith(`${TALK_CLIENT_CONSULT_RUN_PREFIX}-`)) {
+      if (!isTalkConsultRun(runId)) {
         continue;
       }
       while (

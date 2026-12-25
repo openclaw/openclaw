@@ -4,6 +4,7 @@ import {
 } from "@openclaw/gateway-client/browser";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { TALK_CLIENT_CONSULT_RUN_PREFIX } from "../../../../src/talk/agent-consult-identity.js";
 import type { ChatItem, ChatStreamSegment } from "../../lib/chat/chat-types.ts";
 import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
 import type { ChatProjection, TurnInsertionBounds } from "./chat-thread-items.ts";
@@ -11,6 +12,10 @@ import { chatItemStartsUserTurn, isInterSessionMessage } from "./chat-turn-bound
 import { knownStreamCausalInterval, persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { readLiveTerminalRunId } from "./terminal-message-identity.ts";
 import { buildToolStreamIdentity, extractToolMessageRefs } from "./tool-stream-identity.ts";
+
+export function isTalkConsultRun(runId: string | null | undefined): boolean {
+  return runId?.startsWith(`${TALK_CLIENT_CONSULT_RUN_PREFIX}-`) === true;
+}
 
 export function transcriptRunId(message: unknown): string | undefined {
   const identity = readSessionMessageIdentity(message);
