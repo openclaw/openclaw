@@ -763,9 +763,13 @@ describe("ordinary session event execution", () => {
       followupRun.run.scheduledAutomation = createScheduledAutomation();
       useCliFallback(followupRun, "fixture-sdk");
       const read = vi.fn();
+      const terminal = vi.fn<NonNullable<SessionEventExecution["onTerminalEvent"]>>();
+      event.onTerminalEvent = terminal;
+      const handoffAt = Date.now() + 2_000;
       state.runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
         await params.onExecutionStarted?.();
         if (reader) {
+          using _ = vi.spyOn(Date, "now").mockReturnValue(handoffAt);
           await params.beforePrompt?.();
           read();
         }
@@ -777,10 +781,14 @@ describe("ordinary session event execution", () => {
       );
       expect(event.onTerminal).toHaveBeenCalledWith(result.runId, "failed", expect.anything());
       expect(event.onCliLaunch).not.toHaveBeenCalled();
+      expect(terminal).toHaveBeenCalledOnce();
+      const data = terminal.mock.calls[0]?.[0].data;
       if (reader) {
+        expect(data?.startedAt).toBe(handoffAt);
         expect(event.onStarted).toHaveBeenCalledExactlyOnceWith(result.runId);
         expect(event.onStarted).toHaveBeenCalledBefore(read);
       } else {
+        expect(data).not.toHaveProperty("startedAt");
         expect(event.onStarted).not.toHaveBeenCalled();
       }
     },

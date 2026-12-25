@@ -131,12 +131,11 @@ export async function runCliFallbackCandidate(
           storePath: turn.storePath,
         }
       : undefined;
-  const cliLifecycleStartedAt = Date.now();
   const lifecycleBackstop = createAgentLifecycleTerminalBackstop({
     runId: params.runId,
     sessionKey: turn.sessionKey,
     onTerminalEvent: turn.followupRun.run.internalEventExecution?.onTerminalEvent,
-    startedAt: cliLifecycleStartedAt,
+    startedAt: null,
     getLifecycleGeneration: () => params.lifecycleGeneration,
     resolveTerminationFields: (error) =>
       resolveReplyOperationTerminationFields(error, params.runAbortSignal, turn.replyOperation),
@@ -316,7 +315,8 @@ export async function runCliFallbackCandidate(
         const candidateResult = await runCliAgentWithLifecycle({
           runId: params.runId,
           lifecycleGeneration: params.lifecycleGeneration,
-          startedAt: cliLifecycleStartedAt,
+          onExecutionTime: (startedAt) =>
+            lifecycleBackstop.note({ stream: "lifecycle", data: { phase: "start", startedAt } }),
           onAgentRunStart: params.notifyAgentRunStart,
           onCliLaunch: turn.followupRun.run.internalEventExecution?.onCliLaunch,
           suppressAssistantBridge: turn.followupRun.run.silentExpected,

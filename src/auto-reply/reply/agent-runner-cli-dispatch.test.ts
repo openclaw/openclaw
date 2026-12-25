@@ -86,6 +86,8 @@ describe("runCliAgentWithLifecycle", () => {
     async (outcome) => {
       const runId = "cli-slot-wait";
       const started = vi.fn();
+      const recorded = vi.fn();
+      const launchedAt = Date.now() + 3_000;
       const onItemEvent = vi.fn<NonNullable<ProductionLifecycleParams["onItemEvent"]>>();
       const refusal = new Error("host limit");
       cliDispatchState.runCliAgentMock.mockImplementationOnce(
@@ -104,6 +106,7 @@ describe("runCliAgentWithLifecycle", () => {
           }
           emitAgentEvent({ runId, stream: "run_status", data: { phase: "starting_model" } });
           expect(started).not.toHaveBeenCalled();
+          using _ = vi.spyOn(Date, "now").mockReturnValue(launchedAt);
           onExecutionPhase?.({ phase: "process_spawned" });
           expect(started).toHaveBeenCalledOnce();
           return { payloads: [], meta: { durationMs: 1 } };
@@ -112,6 +115,7 @@ describe("runCliAgentWithLifecycle", () => {
       const pending = runCliAgentWithLifecycle({
         runId,
         onAgentRunStart: started,
+        onExecutionTime: recorded,
         onItemEvent: outcome === "progress off" ? undefined : onItemEvent,
         runParams: createRunParams(runId, {
           provider:
@@ -126,6 +130,11 @@ describe("runCliAgentWithLifecycle", () => {
       expect(started).toHaveBeenCalledTimes(
         outcome === "activated" || outcome === "progress off" ? 1 : 0,
       );
+      if (outcome === "activated" || outcome === "progress off") {
+        expect(recorded).toHaveBeenCalledExactlyOnceWith(launchedAt);
+      } else {
+        expect(recorded).not.toHaveBeenCalled();
+      }
       const item = { itemId: "model-wait", kind: "model-wait", suppressDurableProgress: true };
       expect(onItemEvent.mock.calls.map(([event]) => event)).toEqual(
         outcome === "progress off"

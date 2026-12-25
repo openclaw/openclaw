@@ -201,6 +201,7 @@ type RunCliAgentWithLifecycleParams = {
   lifecycleGeneration?: string;
   runParams: RunCliAgentInternalParams;
   startedAt?: number;
+  onExecutionTime?: (startedAt: number) => void;
   onAgentRunStart?: () => void;
   onCliLaunch?: () => void;
   suppressAssistantBridge?: boolean;
@@ -235,8 +236,8 @@ export function runCliAgentWithLifecycle(
 async function runCliAgentWithLifecycleInternal(
   params: RunCliAgentWithLifecycleParams,
 ): Promise<EmbeddedAgentRunResult> {
-  const startedAt = params.startedAt ?? Date.now();
-  const fastModeStartedAtMs = params.runParams.fastModeStartedAtMs ?? startedAt;
+  const fastModeStartedAtMs =
+    params.runParams.fastModeStartedAtMs ?? params.startedAt ?? Date.now();
   const fastModeAutoOnSeconds =
     params.runParams.fastModeAutoOnSeconds ?? DEFAULT_FAST_MODE_AUTO_ON_SECONDS;
   const fastModeAutoProgressState: FastModeAutoProgressState = params.runParams
@@ -283,6 +284,14 @@ async function runCliAgentWithLifecycleInternal(
     fastModeAutoProgressState.offAnnounced = true;
     await emitFastModeAutoProgress(next);
   };
+  let startedAt: number | undefined;
+  const recordExecutionTime = () => {
+    if (startedAt === undefined) {
+      startedAt = params.startedAt ?? Date.now();
+      params.onExecutionTime?.(startedAt);
+    }
+    return startedAt;
+  };
   let lifecycleStarted = false;
   const startLifecycle = () => {
     if (lifecycleStarted) {
@@ -297,7 +306,7 @@ async function runCliAgentWithLifecycleInternal(
       ...(params.runParams.sessionId ? { sessionId: params.runParams.sessionId } : {}),
       ...(params.lifecycleGeneration ? { lifecycleGeneration: params.lifecycleGeneration } : {}),
       stream: "lifecycle",
-      data: { phase: "start", startedAt },
+      data: { phase: "start", startedAt: recordExecutionTime() },
     });
   };
   const progressStartOrder = createAgentEventDeliveryStartOrder({
@@ -493,7 +502,16 @@ async function runCliAgentWithLifecycleInternal(
     await params.runParams.awaitSessionDiffBaseline?.();
     const rawResult = await runCliAgent({
       ...params.runParams,
+      beforePrompt: params.runParams.beforePrompt
+        ? async () => {
+            await params.runParams.beforePrompt?.();
+            recordExecutionTime();
+          }
+        : undefined,
       onExecutionPhase: (info) => {
+        if (info.phase === "before_agent_reply") {
+          recordExecutionTime();
+        }
         if (
           !lifecycleStarted &&
           (info.phase === "process_spawned" || info.phase === "model_call_started")
