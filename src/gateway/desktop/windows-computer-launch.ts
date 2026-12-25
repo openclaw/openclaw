@@ -13,6 +13,16 @@ using System;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class Desktop {
+  public static System.Threading.Tasks.Task ForwardInput(System.IO.Stream source, System.IO.Stream input) {
+    return System.Threading.Tasks.Task.Factory.StartNew(() => {
+      var buffer = new byte[65536];
+      int count;
+      while ((count = source.Read(buffer, 0, buffer.Length)) > 0) {
+        input.Write(buffer, 0, count);
+        input.Flush();
+      }
+    });
+  }
   public static System.Threading.Tasks.Task Relay(System.IO.Stream pipe, System.IO.Stream sink) {
     return System.Threading.Tasks.Task.Factory.StartNew(() => {
       var buffer = new byte[65536];
@@ -138,7 +148,7 @@ foreach ($key in @($start.EnvironmentVariables.Keys)) {
 foreach ($key in $launch.profile.psobject.Properties) { $start.EnvironmentVariables[$key.Name] = $key.Value }
 $worker = [Diagnostics.Process]::Start($start)
 try {
-  $send = $source.CopyToAsync($worker.StandardInput.BaseStream)
+  $send = [Desktop]::ForwardInput($source, $worker.StandardInput.BaseStream)
   $receive = $worker.StandardOutput.BaseStream.CopyToAsync($sink)
   if ([Threading.Tasks.Task]::WaitAny($send, $receive) -eq 0) { $worker.StandardInput.Close() }
   if (!$receive.Wait(10000)) { throw 'Worker did not stop' }

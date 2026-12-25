@@ -262,6 +262,69 @@ it("keeps Windows worker paths and profile selection as data, not shell text or 
 });
 
 it.runIf(process.platform === "win32")(
+  "delivers separate check, start and stop commands before Windows stdin closes",
+  async () => {
+    const { argv, env } = prepareWindowsComputerLaunch({
+      argv: ["node.exe", "worker.js"],
+      env: process.env,
+    });
+    const script = Buffer.from(argv.at(-1) ?? "", "base64").toString("utf16le");
+    const probe = script.slice(script.indexOf("Add-Type"), script.indexOf("$console ="));
+    const send = script
+      .split("\n")
+      .find((line) => line.includes("$worker.StandardInput.BaseStream"));
+    expect(send).toBeDefined();
+    const echo = buildEncodedPowerShellArgs(
+      `while ($null -ne ($line = [Console]::ReadLine())) { [Console]::WriteLine($line); if ($line -eq '{"type":"stop"}') { exit 0 } }`,
+    ).join(" ");
+    const fixture = `
+$ErrorActionPreference = 'Stop'
+${probe}
+foreach ($first in @('{"type":"check"}', '{"type":"start","pluginIds":["cua-computer"]}')) {
+  if ($first -eq '{"type":"check"}') {
+    $writer = [IO.Pipes.AnonymousPipeServerStream]::new('Out')
+    $source = [IO.Pipes.AnonymousPipeClientStream]::new('In', $writer.GetClientHandleAsString())
+  } else {
+    $name = [Guid]::NewGuid().ToString()
+    $writer = [IO.Pipes.NamedPipeServerStream]::new($name, 'InOut', 1, 'Byte', 'Asynchronous')
+    $source = [IO.Pipes.NamedPipeClientStream]::new('.', $name, 'InOut', 'Asynchronous')
+    $pending = $writer.BeginWaitForConnection($null, $null)
+    $source.Connect(2000)
+    $writer.EndWaitForConnection($pending)
+  }
+  $start = [Diagnostics.ProcessStartInfo]::new([Diagnostics.Process]::GetCurrentProcess().MainModule.FileName, '${echo}')
+  $start.UseShellExecute = $false
+  $start.RedirectStandardInput = $start.RedirectStandardOutput = $true
+  $worker = [Diagnostics.Process]::Start($start)
+  try {
+    ${send}
+    foreach ($line in @($first, '{"type":"stop"}')) {
+      $bytes = [Text.Encoding]::UTF8.GetBytes($line + [char]10)
+      $writer.Write($bytes, 0, $bytes.Length)
+      $reply = $worker.StandardOutput.ReadLineAsync()
+      if (!$reply.Wait(5000) -or $reply.Result -cne $line) { throw 'Command blocked or changed' }
+    }
+    if (!$worker.WaitForExit(5000) -or $worker.ExitCode -ne 0) { throw 'Bad stop' }
+  } finally {
+    $writer.Dispose()
+    $source.Dispose()
+    if (!$worker.HasExited) { $worker.Kill() }
+    $worker.Dispose()
+  }
+}
+'confirmed'
+`;
+    const result = await commands.runExec(argv[0]!, buildEncodedPowerShellArgs(fixture), {
+      baseEnv: env,
+      timeoutMs: 25000,
+      logOutput: false,
+    });
+    expect(result.stdout.trim()).toBe("confirmed");
+  },
+  30000,
+);
+
+it.runIf(process.platform === "win32")(
   "forwards checked but requires a final console acknowledgment",
   async () => {
     const { argv, env } = prepareWindowsComputerLaunch({
