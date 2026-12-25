@@ -92,8 +92,11 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
         richMessages.push(template);
       }
     }
-    if (lineData.location) {
-      richMessages.push(outboundRuntime.createLocationMessage(lineData.location));
+    const location = lineData.location
+      ? outboundRuntime.createLocationMessage(lineData.location)
+      : undefined;
+    if (location) {
+      richMessages.push(location);
     }
 
     const processed = payload.text ? outboundRuntime.processLineMessage(payload.text) : [];
@@ -164,7 +167,11 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
     let result: LineSendResult;
     try {
       result = await deliverLinePushBatches({
-        messages: applyLineQuoteToken(messages, quoteToken, { chatId: to, media: mediaMessages }),
+        messages: applyLineQuoteToken(messages, quoteToken, {
+          chatId: to,
+          media: mediaMessages,
+          location,
+        }),
         preparationError: mediaError,
         push: (batch) => outboundRuntime.pushMessagesLine(to, batch, sendOptions),
         onAccepted: (accepted) =>

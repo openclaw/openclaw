@@ -81,8 +81,9 @@ export async function deliverLineAutoReply(params: {
     }
   }
 
-  if (lineData.location) {
-    richMessages.push(createLocationMessage(lineData.location));
+  const location = lineData.location ? createLocationMessage(lineData.location) : undefined;
+  if (location) {
+    richMessages.push(location);
   }
 
   const visibleText = payload.text ? sanitizeAssistantVisibleText(payload.text) : "";
@@ -147,7 +148,11 @@ export async function deliverLineAutoReply(params: {
     chatId: to,
     messageId: payload.replyToId,
   });
-  let pending = applyLineQuoteToken(ordered, replyQuoteToken, { chatId: to, media: mediaMessages });
+  let pending = applyLineQuoteToken(ordered, replyQuoteToken, {
+    chatId: to,
+    media: mediaMessages,
+    location,
+  });
   const options = { cfg: params.cfg, accountId };
   try {
     if (pending.length > 0 && replyToken && !replyTokenUsed) {

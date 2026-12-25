@@ -528,6 +528,48 @@ it("keeps rendered-code quick replies on final media on the actual LINE HTTP wir
   ]);
 });
 
+it.each(["direct", "auto-reply", "location only"] as const)(
+  "does not let location text take the quote on %s",
+  async (route) => {
+    const to = "line:user:Ulocation";
+    const text = route === "location only" ? "" : "Meet me there.";
+    const replyToId = "location-source";
+    const quoteToken = "location-quote";
+    const line = {
+      location: { title: " ", address: "1 Main Street", latitude: 35.6895, longitude: 139.6917 },
+      ...(route === "auto-reply" ? { quickReplies: ["Continue"] } : {}),
+    };
+    recordLineQuoteToken({ accountId: "default", chatId: to, messageId: replyToId, quoteToken });
+    if (route === "auto-reply") {
+      await deliverLineAutoReply({
+        ...baseDeliveryParams,
+        cfg: LINE_TEST_CFG,
+        accountId: "default",
+        to,
+        replyToken: undefined,
+        payload: { text, replyToId },
+        lineData: line,
+      });
+    } else {
+      await lineOutboundAdapter.sendPayload!({
+        cfg: LINE_TEST_CFG,
+        accountId: "default",
+        to,
+        text,
+        replyToId,
+        payload: { text, channelData: { line } },
+      });
+    }
+    expect(requests).toHaveLength(1);
+    const messages = requests[0]?.body.messages;
+    expect(messages?.[0]).toEqual({ type: "text", text: "1 Main Street\n35.6895, 139.6917" });
+    expect(messages).toHaveLength(text ? 2 : 1);
+    if (text) {
+      expect(messages?.[1]).toMatchObject({ type: "text", text, quoteToken });
+    }
+  },
+);
+
 it.each(["direct", "auto-reply", "standalone"] as const)(
   "keeps the quote on the caption when a WebP becomes a link on %s",
   async (route) => {
