@@ -85,7 +85,7 @@ it.each(["list", "get", "reveal", "app", "upload"] as const)(
         { agentId: "main", sessionKey },
         { sessionId: "shared-files-upgrade", updatedAt: 1 },
       );
-      const request = async (operation: "list" | "get" | "reveal", expectedError?: RegExp) => {
+      const request = async (operation: "list" | "get" | "reveal") => {
         const method = `sessions.files.${operation}`;
         const respond = vi.fn();
         await handleGatewayRequest({
@@ -105,14 +105,6 @@ it.each(["list", "get", "reveal", "app", "upload"] as const)(
           extraHandlers: sessionsFilesHandlers,
         });
         expect(respond).toHaveBeenCalledOnce();
-        if (expectedError) {
-          expect(respond.mock.calls[0]).toMatchObject([
-            false,
-            undefined,
-            { message: expect.stringMatching(expectedError) },
-          ]);
-          return;
-        }
         expect(respond.mock.calls[0]?.[2]).toBeUndefined();
         expect(respond.mock.calls[0]?.[0]).toBe(true);
         return respond.mock.calls[0]?.[1];
@@ -198,7 +190,7 @@ it.each(["list", "get", "reveal", "app", "upload"] as const)(
           }
           return previous(engine, args, options);
         });
-        await request("get", /exposes managed workspace root/u);
+        await expect(request("get")).rejects.toThrow(/exposes managed workspace root/u);
         expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "inspect")).toBe(
           true,
         );

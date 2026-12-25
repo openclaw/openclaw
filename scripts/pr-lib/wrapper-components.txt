@@ -474,8 +474,10 @@ src/agents/worktrees/repository-paths.ts
 src/agents/worktrees/retired-worktree-cleanup-contract.ts
 src/agents/worktrees/retired-worktree-process-use.ts
 src/agents/worktrees/run-end-lifecycle.ts
+src/agents/sandbox/registry-currentness.ts
 src/agents/sandbox/registry-lifecycle.ts
 src/agents/sandbox/registry-publication.ts
+src/agents/sandbox/registry.kernel.ts
 src/config/cron-default-destinations.ts
 src/config/zod-schema.database.ts
 src/gateway/session-request-agent.ts

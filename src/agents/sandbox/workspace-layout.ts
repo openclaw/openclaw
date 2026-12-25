@@ -489,7 +489,7 @@ export async function prepareSharedSandboxWorkspaceFileAccess(
     workspaceDir: params.workspaceDir,
   });
   if (paths.scopeKey !== "shared" || selected.cfg.workspaceAccess === "rw") {
-    return;
+    return undefined;
   }
   const files = { rootDir: paths.workspaceRoot, workspaceDir: paths.sandboxWorkspaceDir };
   params.assertCurrent();
