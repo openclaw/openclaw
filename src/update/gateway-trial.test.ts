@@ -670,6 +670,12 @@ it.each([
       "Run `openclaw plugins doctor` to see why.",
     );
 
+    const current = await writes.createUpdateRunAsync({ trigger: "cli" });
+    await writes.recordUpdateRunStepAsync(current.runId, { step: "plugins", status: "completed" });
+    await writes.finishUpdateRunAsync(current.runId, {
+      status: "skipped",
+      reason: "already-current",
+    });
     await bootReady();
     await Promise.all(backgroundWork);
 

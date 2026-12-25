@@ -8,7 +8,7 @@ import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import type { UpdateRunStepInput } from "../infra/update-run-mutation.types.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
-import { getUpdateRunAsync, getUpdateRunStatusAsync } from "../infra/update-run-reader.js";
+import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import { settleTrialHistory } from "../infra/update-run-trial.js";
 import {
   finishUpdateRunAsync,
@@ -145,10 +145,10 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
           }),
         };
       }
-      const { lastRun } = await getUpdateRunStatusAsync();
+      const lastRun = (await listUpdateRunsAsync()).find((run) => run.after?.version === VERSION);
       const pluginStep = lastRun?.steps.find((entry) => entry.step === "plugins");
       if (
-        lastRun?.after?.version === VERSION &&
+        lastRun?.after &&
         (!pluginStep ||
           ["pending", "in_progress"].includes(pluginStep.status) ||
           (pluginStep.status === "failed" &&
