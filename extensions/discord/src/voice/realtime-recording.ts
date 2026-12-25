@@ -101,10 +101,14 @@ export class DiscordRealtimeRecording {
   private unavailable = false;
   private stopped = false;
   private publishing = false;
-  private idleCompletion: ReturnType<typeof createDeferred<void>> | undefined;
   private finishCompletion: ReturnType<typeof createDeferred<void>> | undefined;
   private bytes = 0;
-  private finals: Array<{ text: string; bytes: number; startedAt?: number }> = [];
+  private finals: Array<{
+    text: string;
+    bytes: number;
+    startedAt?: number;
+    stored: ReturnType<typeof createDeferred<void>>;
+  }> = [];
 
   constructor(
     private readonly params: {
@@ -151,7 +155,7 @@ export class DiscordRealtimeRecording {
     changed();
   }
 
-  transcript(text: string): void {
+  transcript(text: string): Promise<void> | undefined {
     if (this.stopped || !this.capture?.isCurrent() || !this.params.isCurrent()) {
       return;
     }
@@ -167,17 +171,15 @@ export class DiscordRealtimeRecording {
       return;
     }
     this.bytes += bytes;
-    this.idleCompletion ??= createDeferred<void>();
+    const stored = createDeferred<void>();
     this.finals.push({
+      stored,
       text,
       bytes,
       ...(this.inputCount < 2 ? { startedAt: this.firstStartedAt } : {}),
     });
     void this.publish();
-  }
-
-  whenIdle(): Promise<void> | undefined {
-    return this.idleCompletion?.promise;
+    return stored.promise;
   }
 
   finish(): void | Promise<void> {
@@ -199,10 +201,9 @@ export class DiscordRealtimeRecording {
     }
     this.inputs.clear();
     this.bytes -= this.finals.reduce((total, final) => total + final.bytes, 0);
+    for (const final of this.finals) final.stored.resolve();
     this.finals = [];
     if (!this.publishing) {
-      this.idleCompletion?.resolve();
-      this.idleCompletion = undefined;
       this.finishCompletion?.resolve();
     }
   }
@@ -212,7 +213,6 @@ export class DiscordRealtimeRecording {
       return;
     }
     this.publishing = true;
-    this.idleCompletion ??= createDeferred<void>();
     try {
       while (this.finals.length > 0 && !this.stopped && this.inputs.size === 0) {
         const capture = this.capture;
@@ -230,14 +230,11 @@ export class DiscordRealtimeRecording {
           );
         } finally {
           this.bytes -= final.bytes;
+          final.stored.resolve();
         }
       }
     } finally {
       this.publishing = false;
-      if (this.finals.length === 0) {
-        this.idleCompletion?.resolve();
-        this.idleCompletion = undefined;
-      }
       if (this.finishCompletion) {
         this.close();
       }

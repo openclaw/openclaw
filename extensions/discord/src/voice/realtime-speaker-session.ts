@@ -71,6 +71,7 @@ export class DiscordRealtimeSpeakerSession {
     DiscordRealtimeRecordingInput,
     ReturnType<typeof createDeferred<void>>
   >();
+  private readonly questionWrites = new WeakMap<DiscordRealtimeRecordingInput, Promise<void>>();
   private lastReplyInput: DiscordRealtimeRecordingInput | undefined;
   private assistantTail: Promise<void> | undefined;
   private assistantPending = 0;
@@ -619,14 +620,18 @@ export class DiscordRealtimeSpeakerSession {
   }
 
   private recordQuestionFinal(text: string): DiscordRealtimeRecordingInput | undefined {
-    this.recording.transcript(text);
+    const stored = this.recording.transcript(text);
     const input = this.pendingQuestions.shift();
     if (input) {
-      this.questionReady.get(input)?.resolve();
-      const current = this.replyInputs.indexOf(input);
-      if (current > 0) {
-        this.replyInputs.splice(0, current);
+      if (stored) {
+        this.questionWrites.set(input, stored);
+      } else {
+        const current = this.replyInputs.indexOf(input);
+        if (current > 0) {
+          this.replyInputs.splice(0, current);
+        }
       }
+      this.questionReady.get(input)?.resolve();
     }
     return input;
   }
@@ -676,10 +681,8 @@ export class DiscordRealtimeSpeakerSession {
           clearTimeout(timer);
         }
       }
-      const idle = this.recording.whenIdle();
-      if (idle) {
-        await idle;
-      }
+      const stored = this.questionWrites.get(input);
+      if (stored) await stored;
       if (
         this.assistantIsClosed ||
         this.lifecycle.status === "stopped" ||
