@@ -110,7 +110,14 @@ function createSessionWorkerOperationContext(
         transferList,
       );
     },
-    writeTransaction(operationLabel, owner, write, diagnosticContext) {
+    writeTransaction(
+      operationLabel,
+      owner,
+      write,
+      diagnosticContext,
+      _singleStatement,
+      postgresSessionKey,
+    ) {
       context.admit("transaction");
       return runOpenClawAgentWriteTransaction(
         (current) => {
@@ -120,7 +127,7 @@ function createSessionWorkerOperationContext(
           return write(current);
         },
         options,
-        { operationLabel, diagnosticContext },
+        { operationLabel, diagnosticContext, postgresSessionKey },
       );
     },
   };
