@@ -544,6 +544,39 @@ async function checkRetirementDurability(client: Client) {
   return true;
 }
 
+async function commitReplicatedRetirement(
+  client: Client,
+  directory: string,
+  abort?: AbortController,
+) {
+  const deferred = new PostgresRetirementDeferredError("standby", directory);
+  let unconfirmed = false;
+  const onWarning = () => {
+    unconfirmed = true;
+  };
+  await client.query("SET LOCAL client_min_messages = warning");
+  client.on("notice", onWarning);
+  const timer = setTimeout(() => {
+    unconfirmed = true;
+    if (abort) {
+      abort.abort(deferred);
+    } else {
+      void client.end().catch(() => {});
+    }
+  }, 3000);
+  try {
+    await client.query("COMMIT");
+  } catch (error) {
+    throw unconfirmed ? deferred : error;
+  } finally {
+    clearTimeout(timer);
+    client.off("notice", onWarning);
+  }
+  if (unconfirmed) {
+    throw deferred;
+  }
+}
+
 export async function pruneOrphanedPostgresCaptures(
   client: Client,
   params: {
@@ -603,19 +636,12 @@ export async function pruneOrphanedPostgresCaptures(
       await assertCurrent();
       await change();
       await assertCurrent();
-      const timer =
-        standbyPath && commitAbort
-          ? setTimeout(
-              () => commitAbort.abort(new PostgresRetirementDeferredError("standby", standbyPath)),
-              3000,
-            )
-          : undefined;
-      try {
+      if (standbyPath) {
+        await commitReplicatedRetirement(client, standbyPath, commitAbort);
+      } else {
         await client.query("COMMIT");
-        params.signal?.throwIfAborted();
-      } finally {
-        clearTimeout(timer);
       }
+      params.signal?.throwIfAborted();
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
       throw error;
