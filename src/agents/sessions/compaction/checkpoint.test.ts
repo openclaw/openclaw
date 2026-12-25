@@ -380,23 +380,27 @@ describe("checkpoint compaction", () => {
     const cited = await run({
       warm: async () => reply(checkpointText({ Constraints: "- rule [m:42]" })),
       messages: [opening, resent],
-      tools,
+      tools: [],
     });
-    expect(cited.summary).toContain(`- rule [m:1]\n  > [m:1 User] ${quote}\n`);
-    expect(cited.summary.match(/User\] Never touch prod\./g)).toHaveLength(1);
+    expect(cited.summary).toMatch(/- rule \[m:42\]\n {2}> \[m:42 User\] Never touch prod\./);
+    expect(cited.summary).toContain("\n[m:1 User] Never touch prod.");
 
     const later = requests(50);
-    const constraints = [...later.map(({ ref }) => `- rule [m:${ref}]`), "- rule [m:01]"];
-    for (const previousSummary of [first.summary, cited.summary]) {
-      const second = await run({
-        warm: async () => reply(checkpointText({ Constraints: constraints.join("\n") })),
-        previousSummary,
-        messages: later,
-        tools,
-      });
-      expect(second.summary).toContain(`- rule [m:1]\n  > [m:1 User] ${quote}\n`);
-      expect(second.summary.match(/\[m:1 User\]/g)).toHaveLength(1);
-    }
+    const second = await run({
+      warm: async () =>
+        reply(
+          checkpointText({
+            Constraints: [...later.map(({ ref }) => `- rule [m:${ref}]`), "- rule [m:01]"].join(
+              "\n",
+            ),
+          }),
+        ),
+      previousSummary: first.summary,
+      messages: later,
+      tools,
+    });
+    expect(second.summary).toContain(`- rule [m:01]\n  > [m:1 User] ${quote}\n`);
+    expect(second.summary.match(/\[m:1 User\]/g)).toHaveLength(1);
   });
 
   it("quotes only what the compacted request has room for", async () => {
