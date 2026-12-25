@@ -595,6 +595,39 @@ if (api.registrationMode === "tool-discovery") {
       });
     });
   });
+
+  it("keeps plugin package capture off the main thread during diagnostics", async () => {
+    const plugin = writePlugin({
+      id: "diagnostics-capture",
+      filename: "index.cjs",
+      registration: "",
+    });
+    const asset = path.join(plugin.dir, "asset.txt");
+    fs.writeFileSync(asset, "plugin package asset");
+    const stateDir = makePluginLoaderTempDir();
+    const opened: string[] = [];
+    const open = fs.openSync;
+    vi.spyOn(fs, "openSync").mockImplementation((file, flags, mode) => {
+      if (String(file) === asset) {
+        opened.push(String(file));
+      }
+      return open(file, flags, mode);
+    });
+    await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+      useNoBundledPlugins();
+      await withPluginDiagnosticsReport(
+        {
+          config: { plugins: { load: { paths: [plugin.file] }, allow: [plugin.id] } },
+          onlyPluginIds: [plugin.id],
+          loadMode: "validate",
+        },
+        (report) => {
+          expect(report.plugins.find((entry) => entry.id === plugin.id)?.status).toBe("loaded");
+        },
+      );
+    });
+    expect(opened).toEqual([]);
+  });
 });
 
 it("retires runtime diagnostics after each actual chat inspect reply", async () => {
