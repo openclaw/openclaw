@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import type { SandboxRegistryEntry } from "./registry.js";
@@ -173,6 +174,72 @@ beforeEach(async () => {
 });
 
 describe("maybePruneSandboxes", () => {
+  it("continues ordinary cleanup during a release trial and starts workspace preparation on commit", async () => {
+    const stateRoot = roots.make("sandbox-prune-release-trial-");
+    const workspaceRoot = path.join(stateRoot, "sandboxes");
+    await fs.mkdir(workspaceRoot);
+    const original = path.join(workspaceRoot, "work.txt");
+    await fs.writeFile(original, "shared work");
+    const current = entry("current");
+    registryMocks.readRegistry.mockResolvedValue({ entries: [current] });
+    configMocks.getRuntimeConfig.mockReturnValue({
+      agents: {
+        defaults: {
+          sandbox: {
+            mode: "all",
+            scope: "shared",
+            workspaceAccess: "none",
+            workspaceRoot,
+            prune: prunePolicy,
+          },
+        },
+      },
+    });
+    const committed = Promise.withResolvers<void>();
+    const trial = vi
+      .spyOn(await import("../../infra/update-release-trial-migration.js"), "pendingReleaseTrial")
+      .mockImplementation((signal) =>
+        Promise.resolve({ committed: racePromiseWithAbortSignal(committed.promise, signal) }),
+      );
+    const admission = vi
+      .spyOn(await import("./shared-workspace-migration.js"), "assertLegacySharedWorkspaceRetired")
+      .mockRejectedValue(new Error("test workspace admission reached"));
+    try {
+      await withEnvAsync({ OPENCLAW_STATE_DIR: stateRoot }, async () => {
+        using owner = acquireSandboxGatewayOwner(stateRoot);
+        owner.assertCurrent();
+        const { prepareSandboxRegistryClose } = await import("./registry-lifecycle.js");
+        const gateway = prepareSandboxRegistryClose();
+        try {
+          await maybePruneSandboxes();
+          expect(trial).toHaveBeenCalledOnce();
+          expect(admission).not.toHaveBeenCalled();
+          expect(await fs.readFile(original, "utf8")).toBe("shared work");
+          expect(
+            persistentExecMocks.recoverSandboxPersistentExecOrphans,
+          ).toHaveBeenCalledExactlyOnceWith([current]);
+          expect(backendMocks.removeRuntime).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ entry: current }),
+          );
+          trial.mockReturnValue(undefined);
+          committed.resolve();
+          await expect
+            .poll(() => persistentExecMocks.recoverSandboxPersistentExecOrphans.mock.calls.length)
+            .toBe(2);
+          expect(admission).toHaveBeenCalledOnce();
+          expect(runtimeMocks.error).toHaveBeenCalledWith(
+            expect.stringContaining("test workspace admission reached"),
+          );
+        } finally {
+          await gateway.drain();
+        }
+      });
+    } finally {
+      admission.mockRestore();
+      trial.mockRestore();
+    }
+  });
+
   it("continues ordinary cleanup with a refreshed snapshot after workspace repair fails", async () => {
     const stateRoot = roots.make("sandbox-prune-failed-repair-");
     const initial = entry("stale-before-repair");

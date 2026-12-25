@@ -131,7 +131,17 @@ beforeAll(async () => {
         providers: { openai: { apiKey: { source: "exec", provider: "vault", id: "talk/key" } } },
       },
     },
-    agents: { defaults: { model: { primary: "openai/gpt-4.1" } } },
+    agents: {
+      defaults: {
+        model: { primary: "openai/gpt-4.1" },
+        sandbox: {
+          mode: "all",
+          scope: "shared",
+          workspaceAccess: "none",
+          workspaceRoot: state.statePath("sandboxes"),
+        },
+      },
+    },
     gateway: {
       mode: "local",
       auth: { mode: "token", token: "canary-startup-test-token" },
@@ -152,6 +162,7 @@ beforeAll(async () => {
     },
   });
 
+  await state.writeText("sandboxes/work.txt", "shared work");
   const [cli, gh, plugins, workers, rows, sidecars, discovery, skills, subagents] =
     await Promise.all([
       import("../infra/openclaw-cli-shim.js"),
@@ -164,8 +175,14 @@ beforeAll(async () => {
       import("../skills/runtime/remote.js"),
       import("../agents/subagents/registry/subagent-registry.js"),
     ]);
+  const [workspace, releaseTrial] = await Promise.all([
+    import("../agents/sandbox/shared-workspace-migration.js"),
+    import("../infra/update-release-trial-migration.js"),
+  ]);
   for (const [spy, name] of [
     [vi.spyOn(cli, "prepareGatewayAgentCliShim"), "agent CLI shim"],
+    [vi.spyOn(workspace, "assertLegacySharedWorkspaceRetired"), "sandbox workspace preparation"],
+    [vi.spyOn(releaseTrial, "pendingReleaseTrial"), "sandbox release-trial registration"],
     [vi.spyOn(gh, "cleanupRetiredManagedGitHubProfiles"), "managed GitHub profile cleanup"],
     [vi.spyOn(plugins, "runGatewayPostReadyStartupMaintenance"), "channel and session maintenance"],
     [vi.spyOn(workers, "loadGatewayWorkerEnvironmentStartupState"), "worker environment recovery"],
@@ -190,6 +207,8 @@ beforeAll(async () => {
       controlUiEnabled: false,
     });
     await server.startupSettled;
+    const { maybePruneSandboxes } = await import("../agents/sandbox/prune.js");
+    await maybePruneSandboxes();
   });
   for (const result of pluginLoad.mock.results) {
     if (result.type === "return") {
@@ -221,6 +240,9 @@ it("serves candidate readiness without running maintenance or settling a legacy 
   await expect(
     fs.readFile(state!.statePath("git-install/releases/.trial"), "utf8").then(JSON.parse),
   ).resolves.toMatchObject({ buildId: installed.buildId, attempts: 1 });
+  await expect(fs.readFile(state!.statePath("sandboxes/work.txt"), "utf8")).resolves.toBe(
+    "shared work",
+  );
   expect(loadedPlugin).toMatchObject({ id: pluginId, status: "loaded" });
   expect(deferredCalls).toEqual([]);
   await expect(fs.access(state!.path("provider-executed"))).rejects.toMatchObject({

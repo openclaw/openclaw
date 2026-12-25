@@ -7,7 +7,10 @@ import { containerState } from "./container-inspect.js";
 import { waitForSandboxContainerUsage } from "./container-usage.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
 import { removeSandboxRuntimeGeneration } from "./manage.js";
-import { withSandboxRuntimePrune } from "./registry-lifecycle.js";
+import {
+  waitForSandboxWorkspaceActivation,
+  withSandboxRuntimePrune,
+} from "./registry-lifecycle.js";
 import {
   assertSandboxRegistryRetirementCurrent,
   removeSandboxRegistryGeneration,
@@ -145,6 +148,9 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
   signal?: AbortSignal;
 }): Promise<void> {
   const context = captureOpenClawStateWorkerContext();
+  await waitForSandboxWorkspaceActivation(context, params.signal);
+  params.assertCurrent();
+  context.admission.assertCurrent();
   const { engine, runtime } = params;
   if (
     params.pending &&

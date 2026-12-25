@@ -38,6 +38,7 @@ import {
   resolveSandboxHostPathViaExistingAncestor,
 } from "./host-paths.js";
 import { captureSandboxWorkspaceRuntimeAdmission } from "./registry-currentness.js";
+import { waitForSandboxWorkspaceActivation } from "./registry-lifecycle.js";
 import {
   readBrowserRegistry,
   readRegistry,
@@ -570,6 +571,8 @@ export async function migrateSharedWorkspaceFiles(params: {
     await source.mkdir(destinationRelative, { mutationSymlinks: "reject" });
     return undefined;
   }
+  await waitForSandboxWorkspaceActivation(context, params.signal);
+  assertCurrent();
   return await withWorkspaceFilesLock(
     filesTarget,
     { waitForLock: params.waitForLock, assertCurrent },

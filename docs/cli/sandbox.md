@@ -65,7 +65,8 @@ Shared workspaces use a separate directory beside agent and session workspaces.
 After the Gateway starts, it prepares older workspaces in batches. Opening Files
 or using an affected sandbox can also finish preparation. The Gateway announces
 preparation before moving files or stopping an old container and can finish
-starting while work continues.
+starting while work continues. During a managed update, preparation waits until
+the new version is confirmed so the previous workspace stays available if the update rolls back.
 
 Settings → Updates and `openclaw gateway call status --admin --json` show active
 or blocked preparation. Updates refreshes while work is active. Opening the page

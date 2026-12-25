@@ -2,8 +2,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { beforeEach, expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { ensureSandboxBrowser } from "./browser.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL } from "./constants.js";
@@ -515,6 +517,49 @@ function generatedDirectory() {
     workspaceDir: agentWorkspace,
   }).sandboxWorkspaceDir;
 }
+
+it.each([false, true])(
+  "preserves shared files and runtimes until the release trial commits (legacy runtime: %s)",
+  async (runtime) => {
+    config.agents!.defaults!.sandbox!.scope = "shared";
+    legacyExists = runtime;
+    if (runtime) {
+      await registerLegacy("shared", "docker", false);
+    }
+    const original = path.join(root, "work.txt");
+    const moved = path.join(generatedDirectory(), "work.txt");
+    await fs.writeFile(original, "shared work");
+    const entered = Promise.withResolvers<void>();
+    const committed = Promise.withResolvers<void>();
+    const trial = vi
+      .spyOn(await import("../../infra/update-release-trial-migration.js"), "pendingReleaseTrial")
+      .mockImplementation((signal) => {
+        entered.resolve();
+        return Promise.resolve({
+          committed: racePromiseWithAbortSignal(committed.promise, signal),
+        });
+      });
+    const pending = prepare();
+    try {
+      await awaitGateBeforeSettlement(
+        entered.promise,
+        pending,
+        "Workspace preparation completed before trial settlement",
+      );
+      expect(await fs.readFile(original, "utf8")).toBe("shared work");
+      await expect(fs.lstat(moved)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(retainSharedWorkspaceRuntime).not.toHaveBeenCalled();
+    } finally {
+      trial.mockReturnValue(undefined);
+      committed.resolve();
+      await pending;
+    }
+    expect((await pending)?.workspaceDir).toBe(generatedDirectory());
+    expect(await fs.readFile(moved, "utf8")).toBe("shared work");
+    await expect(fs.lstat(original)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(vi.mocked(retainSharedWorkspaceRuntime).mock.calls.length).toBe(runtime ? 1 : 0);
+  },
+);
 
 it("starts named private-runtime retention only after its exact replacement is ready", async () => {
   config.agents!.defaults!.sandbox!.scope = "session";

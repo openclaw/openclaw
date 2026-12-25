@@ -31,6 +31,9 @@ export type SandboxPruneCursor = {
   dockerCleanupDeferred?: boolean;
 };
 type Housekeeping = (cursor: SandboxPruneCursor) => Promise<void>;
+type ReleaseTrial = Awaited<
+  ReturnType<typeof import("../../infra/update-release-trial-migration.js").pendingReleaseTrial>
+>;
 
 type RuntimeUseTarget =
   | { scopeKey: string; workspaceDir?: string }
@@ -48,6 +51,12 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
   const slots = new Map<string, RuntimeSlot>();
   const pruneCursor: SandboxPruneCursor = {};
   let housekeeping: Promise<void> | undefined;
+  let updateValidation = false;
+  let releaseTrial: { controller: AbortController; committed: Promise<void> } | undefined;
+  const cancelReleaseTrial = () => {
+    releaseTrial?.controller.abort();
+    releaseTrial = undefined;
+  };
   let housekeepingRequested = false;
   let lastHousekeepingAtMs = -Infinity;
   let recurringHousekeeping: { run: Housekeeping; onError: (error: unknown) => void } | undefined;
@@ -93,11 +102,14 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
     }
   };
   const owner = {
-    retainGateway() {
+    retainGateway(updateCanary: boolean) {
       const gateway = work.retainGateway();
+      updateValidation ||= updateCanary;
       const beginClose = () => {
         gateway.beginClose();
         if (work.isClosing) {
+          cancelReleaseTrial();
+          updateValidation = false;
           stopHousekeepingTimer();
           recurringHousekeeping = undefined;
         }
@@ -109,6 +121,39 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
           return gateway.drain();
         },
       };
+    },
+    async pendingWorkspaceActivation(): Promise<ReleaseTrial | "validation"> {
+      const { pendingReleaseTrial } = await import("../../infra/update-release-trial-migration.js");
+      if (updateValidation) {
+        return "validation";
+      }
+      if (work.isClosing) {
+        throw new Error("Sandbox registry admission is closed");
+      }
+      if (!releaseTrial) {
+        const controller = new AbortController();
+        const registration = pendingReleaseTrial(controller.signal);
+        if (!registration) {
+          return undefined;
+        }
+        const committed = registration.then((trial) => trial.committed);
+        releaseTrial = { controller, committed };
+        void committed
+          .then(
+            () => true,
+            () => false,
+          )
+          .then((settled) => {
+            if (releaseTrial?.controller === controller) {
+              releaseTrial = undefined;
+              if (settled && work.hasGateways && !work.isClosing) {
+                housekeepingRequested = true;
+                void (housekeeping ?? Promise.resolve()).then(tickHousekeeping, tickHousekeeping);
+              }
+            }
+          });
+      }
+      return { committed: releaseTrial.committed };
     },
     run<T>(run: () => Promise<T>): Promise<T> {
       if (work.isClosing && !isAsyncWorkScopeActiveHere(work.scope)) {
@@ -246,6 +291,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
     },
   };
   const unregister = registerOpenClawStatePathAsyncResource(admission, async () => {
+    cancelReleaseTrial();
     stopHousekeepingTimer();
     await work.beginDrainAll();
     if (work.hasGateways) {
@@ -270,6 +316,25 @@ function lifetime(context: OpenClawStateWorkerContext) {
   return owner;
 }
 
+export function pendingSandboxWorkspaceActivation(context: OpenClawStateWorkerContext) {
+  context.admission.assertCurrent();
+  return lifetime(context).pendingWorkspaceActivation();
+}
+
+export async function waitForSandboxWorkspaceActivation(
+  context: OpenClawStateWorkerContext,
+  signal?: AbortSignal,
+): Promise<void> {
+  const pending = await pendingSandboxWorkspaceActivation(context);
+  if (pending === "validation") {
+    throw new Error("Sandbox workspace preparation is unavailable during update validation");
+  }
+  if (pending) {
+    await racePromiseWithAbortSignal(pending.committed, signal);
+  }
+  signal?.throwIfAborted();
+}
+
 export function withSandboxRegistrySettlement<T>(
   context: OpenClawStateWorkerContext,
   run: () => Promise<T>,
@@ -278,11 +343,11 @@ export function withSandboxRegistrySettlement<T>(
   return lifetime(context).run(run);
 }
 
-export function prepareSandboxRegistryClose() {
+export function prepareSandboxRegistryClose(updateCanary = false) {
   const context = captureOpenClawStateWorkerContext();
   resetSandboxWorkspaceRuntimeAdmissions(context);
   const owner = lifetime(context);
-  const gateway = owner.retainGateway();
+  const gateway = owner.retainGateway(updateCanary);
   const detachProgress = attachSharedWorkspaceProgressReporter(context, () =>
     import("../../infra/update-run-trial.js").then(({ createSandboxWorkspaceUpdateReporter }) =>
       createSandboxWorkspaceUpdateReporter(context),

@@ -18,7 +18,10 @@ import { ensureSandboxWorkspace } from "../workspace.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
-import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
+import {
+  acquireSandboxRuntimeUse,
+  pendingSandboxWorkspaceActivation,
+} from "./registry-lifecycle.js";
 import {
   listSharedWorkspaceFilesRecoveryMigrations,
   readBrowserRegistry,
@@ -334,16 +337,20 @@ export async function runSharedSandboxWorkspaceRepair(params: {
   const { repairs, completedRoots, recoveryWarnings, workspaces } =
     await prepareSharedWorkspaceRepairs(params.config, params.containerEntries);
   const progress = captureSharedWorkspaceProgress();
-  if (repairs.length > 0) {
-    params.onPreparation?.();
+  const deferred =
+    params.cursor && repairs.length > 0 && (await pendingSandboxWorkspaceActivation(context));
+  if (!deferred) {
+    if (repairs.length > 0) {
+      params.onPreparation?.();
+    }
+    await progress.plan(
+      repairs.map(({ rootDir }) => resolveSandboxHostPathViaExistingAncestor(rootDir)),
+      completedRoots,
+      recoveryWarnings,
+    );
   }
-  await progress.plan(
-    repairs.map(({ rootDir }) => resolveSandboxHostPathViaExistingAncestor(rootDir)),
-    completedRoots,
-    recoveryWarnings,
-  );
   assertAdmissionCurrent();
-  const limit = Math.max(1, params.limit ?? (params.cursor ? 4 : repairs.length));
+  const limit = deferred ? 0 : Math.max(1, params.limit ?? (params.cursor ? 4 : repairs.length));
   const pendingRoots = new Set(repairs.map(({ rootDir }) => rootDir));
   const after = params.cursor?.afterSharedWorkspaceRoot;
   const first = after
