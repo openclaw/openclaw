@@ -5,9 +5,9 @@
   "description": "OpenClaw Google plugin",
   "type": "module",
   "dependencies": {
-    "@google/genai": "3.9.0",
+    "@google/genai": "3.11.1",
     "dotenv": "18.0.10",
-    "google-auth-library": "11.3.4",
+    "google-auth-library": "11.4.1",
     "zod": "4.6.7"
   },
   "devDependencies": {

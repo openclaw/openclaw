@@ -13,8 +13,8 @@
     "acorn": "8.19.0",
     "semver": "7.8.6",
     "smol-toml": "1.9.1",
-    "typebox": "1.4.5",
-    "ws": "8.23.0",
+    "typebox": "1.4.10",
+    "ws": "8.23.3",
     "zod": "4.6.7"
   },
   "bundleDependencies": [

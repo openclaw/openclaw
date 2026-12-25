@@ -9,21 +9,21 @@
   "type": "module",
   "dependencies": {
     "apache-arrow": "21.2.0",
-    "openai": "7.68.0",
-    "typebox": "1.4.5"
+    "openai": "7.77.0",
+    "typebox": "1.4.10"
   },
   "devDependencies": {
     "@lancedb/lancedb": "0.41.0",
     "@openclaw/plugin-sdk": "workspace:*"
   },
   "optionalDependencies": {
-    "@lancedb/lancedb-darwin-arm64": "0.41.0",
-    "@lancedb/lancedb-linux-arm64-gnu": "0.41.0",
-    "@lancedb/lancedb-linux-arm64-musl": "0.41.0",
-    "@lancedb/lancedb-linux-x64-gnu": "0.41.0",
-    "@lancedb/lancedb-linux-x64-musl": "0.41.0",
-    "@lancedb/lancedb-win32-arm64-msvc": "0.41.0",
-    "@lancedb/lancedb-win32-x64-msvc": "0.41.0"
+    "@lancedb/lancedb-darwin-arm64": "0.42.1",
+    "@lancedb/lancedb-linux-arm64-gnu": "0.42.1",
+    "@lancedb/lancedb-linux-arm64-musl": "0.42.1",
+    "@lancedb/lancedb-linux-x64-gnu": "0.42.1",
+    "@lancedb/lancedb-linux-x64-musl": "0.42.1",
+    "@lancedb/lancedb-win32-arm64-msvc": "0.42.1",
+    "@lancedb/lancedb-win32-x64-msvc": "0.42.1"
   },
   "openclaw": {
     "extensions": [

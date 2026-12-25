@@ -5,7 +5,7 @@
   "type": "module",
   "dependencies": {
     "@solidjs/web": "2.0.5",
-    "linkify-it": "6.1.0",
+    "linkify-it": "6.1.2",
     "solid-js": "2.0.5",
     "tlds": "1.261.0",
     "zod": "4.6.7"
