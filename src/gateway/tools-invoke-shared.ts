@@ -546,14 +546,13 @@ async function invokeGatewayToolWithSignal(
     const toolCallId = idempotencyKey
       ? `${params.toolCallIdPrefix}-${conversationReadOrigin}-${idempotencyKey}`
       : `${params.toolCallIdPrefix}-${conversationReadOrigin}-${Date.now()}`;
-    // Union tools may also accept actionless calls. Dropping a supplied selector can run a different operation.
+    const action = normalizeOptionalString(params.input.action);
     let toolArgs = args;
     if (
       args.action === undefined &&
       params.input.action !== undefined &&
-      hasToolActionSelector(tool.parameters)
+      hasToolActionSelector(tool.parameters, { requiredInBranch: !action })
     ) {
-      const action = normalizeOptionalString(params.input.action);
       if (!action) {
         return failure(400, "invalid_request", "action must be a non-empty string");
       }

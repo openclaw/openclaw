@@ -525,6 +525,16 @@ it.each([true, false])("tool get_status uses persisted fallback (found=%s)", asy
   );
 });
 
+it.each([
+  { mode: "call" },
+  { to: "explicit-recipient", message: "Hello" },
+  { mode: "call", to: "explicit-recipient" },
+  { mode: "status", sid: "call-1" },
+  { action: "get_status", callId: "call-1" },
+])("advertises supported Voice Call forms %j", (params) => {
+  expect(Value.Check(VoiceCallToolSchema, params)).toBe(true);
+});
+
 it("rejects unknown tool actions without placing a call", async () => {
   const tool = await activeTool();
   const result = await tool.execute("id", { action: "hang_up", message: "Hello" });
@@ -556,7 +566,9 @@ it.each([42, null, {}, "", undefined, "toString"])(
 
 it("requires a tool action when neither mode nor to is supplied", async () => {
   const tool = await activeTool();
-  const result = await tool.execute("id", { message: "Hello" });
+  const params = { message: "Hello" };
+  expect(Value.Check(VoiceCallToolSchema, params)).toBe(false);
+  const result = await tool.execute("id", params);
   expect(result.details.error).toBe(
     "action required. Valid actions: initiate_call, steer_call, continue_call, speak_to_user, send_dtmf, end_call, get_status",
   );
@@ -571,9 +583,14 @@ it.each([
   ["mistyped status with a recipient", { mode: "stats", sid: "call-1", to: "explicit-recipient" }],
   ["unsupported mode without a recipient", { mode: "conversation" }],
   ["whitespace recipient without a mode", { to: "   " }],
+  ["a call ID without an action", { to: "explicit-recipient", callId: "call-1" }],
+  ["a legacy ID without status mode", { to: "explicit-recipient", sid: "call-1" }],
+  ["digits without an action", { to: "explicit-recipient", digits: "1" }],
 ])("rejects %s without placing a call", async (_name, params) => {
   const tool = await activeTool();
-  const result = await tool.execute("id", { ...params, message: "Hello" });
+  const args = { ...params, message: "Hello" };
+  expect(Value.Check(VoiceCallToolSchema, args)).toBe(false);
+  const result = await tool.execute("id", args);
   expect(result.details.error).toContain("action");
   expect(result.details.error).not.toContain("+15550001234");
   expect(runtimeStub.manager["initiateCall"]).not.toHaveBeenCalled();
@@ -611,7 +628,11 @@ it("legacy tool status returns the requested call without placing a call", async
 
 it("legacy tool status without sid returns error payload", async () => {
   const tool = await activeTool();
-  const result = await tool.execute("id", { mode: "status" });
+  const params = { mode: "status" };
+  expect(Value.Check(VoiceCallToolSchema, params)).toBe(false);
+  expect(Value.Check(VoiceCallToolSchema, { ...params, to: "explicit-recipient" })).toBe(false);
+  expect(Value.Check(VoiceCallToolSchema, { ...params, sid: " " })).toBe(false);
+  const result = await tool.execute("id", params);
   expect(String(result.details.error)).toContain("sid required");
 });
 

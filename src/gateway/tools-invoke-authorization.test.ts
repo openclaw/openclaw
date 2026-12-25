@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -10,6 +11,7 @@ import { resolveTurnToolSurface } from "../agents/agent-tools.turn-authority.js"
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { callGatewayTool } from "../agents/tools/gateway.js";
+import { resolveGenerateAction } from "../agents/tools/media-tool-shared.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
@@ -181,22 +183,59 @@ it("passes a top-level action to union tools without overwriting a nested action
   });
 });
 
-it.each([" ", 42])("rejects an invalid top-level action %j before execution", async (action) => {
-  await withToolsInvokeTestState({ label: "invalid-tool-action" }, async () => {
-    runtime.createTools.mockResolvedValueOnce([
-      {
+it.each([undefined, "", "   ", 42, null])(
+  "preserves an optional tool's default for action %j",
+  async (action) => {
+    await withToolsInvokeTestState({ label: "default-tool-action" }, async () => {
+      runtime.createTools.mockResolvedValueOnce([
+        {
+          name: "plugin_doctor",
+          parameters: Type.Object({ action: Type.Optional(Type.String()), prompt: Type.String() }),
+          execute: async (_id, params) => ({
+            content: [],
+            details: resolveGenerateAction(asNonArrayRecord(params)),
+          }),
+        },
+      ]);
+      const args = { prompt: "A tree" };
+      const response = await postToolsInvoke({ name: "plugin_doctor", action, args });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ result: { details: "generate" } });
+      expect(runtime.beforeHook).toHaveBeenCalledWith(expect.objectContaining({ params: args }));
+    });
+  },
+);
+
+it.each([
+  { action: " ", union: false },
+  { action: 42, union: false },
+  { action: " ", union: true },
+  { action: 42, union: true },
+  { action: null, union: true },
+])(
+  "rejects invalid top-level action $action before execution (union=$union)",
+  async ({ action, union }) => {
+    await withToolsInvokeTestState({ label: "invalid-tool-action" }, async () => {
+      const explicit = Type.Object({ action: Type.String() });
+      runtime.createTools.mockResolvedValueOnce([
+        {
+          name: "plugin_doctor",
+          parameters: union ? Type.Union([explicit, Type.Object({ to: Type.String() })]) : explicit,
+          execute: runtime.execute,
+        },
+      ]);
+      const response = await postToolsInvoke({
         name: "plugin_doctor",
-        parameters: Type.Object({ action: Type.String() }),
-        execute: runtime.execute,
-      },
-    ]);
-    const response = await postToolsInvoke({ name: "plugin_doctor", action });
-    expect(response.status).toBe(400);
-    expect(await response.json()).toMatchObject({ error: { type: "invalid_request" } });
-    expect(runtime.beforeHook).not.toHaveBeenCalled();
-    expect(runtime.execute).not.toHaveBeenCalled();
-  });
-});
+        action,
+        args: { to: "explicit-recipient" },
+      });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: { type: "invalid_request" } });
+      expect(runtime.beforeHook).not.toHaveBeenCalled();
+      expect(runtime.execute).not.toHaveBeenCalled();
+    });
+  },
+);
 
 it.each(["HTTP", "WebSocket"] as const)(
   "reports a gated tool as blocked before hooks over %s",

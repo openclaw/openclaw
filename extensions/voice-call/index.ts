@@ -33,7 +33,7 @@ import {
   type VoiceCallConfig,
 } from "./src/config.js";
 import { TELEPHONY_DEFAULT_TTS_TIMEOUT_MS } from "./src/telephony-tts.js";
-import { VoiceCallToolSchema } from "./src/tool-schema.js";
+import { voiceCallOperationFields, VoiceCallToolSchema } from "./src/tool-schema.js";
 
 const VOICE_CALL_TOOL_ACTIONS = VoiceCallToolSchema.anyOf
   .flatMap(({ properties }) => ("action" in properties ? [properties.action.const] : []))
@@ -396,7 +396,8 @@ export default definePluginEntry({
       return {
         name: "voice_call",
         label: "Voice Call",
-        description: "Make phone calls and have voice conversations via the voice-call plugin.",
+        description:
+          "Use initiate_call with a message to dial, or get_status with a callId to check a call. Without an action, dialing requires mode 'call' or an explicit to. Legacy status requires mode 'status' and sid.",
         parameters: VoiceCallToolSchema,
         async execute(_toolCallId, params, signal) {
           const rawParams = asParamRecord(params);
@@ -447,7 +448,6 @@ export default definePluginEntry({
               brief: rawParams.brief,
             };
             const placeCall = async () => {
-              // Only an omitted target may fall back to the configured number.
               if (rawParams.to !== undefined && !initiateParams.to) {
                 throw new VoiceCallCommandInputError("to must be a non-empty string");
               }
@@ -542,7 +542,10 @@ export default definePluginEntry({
                 "Without an action, mode must be call or status",
               );
             }
-            if (mode === undefined && !initiateParams.to) {
+            if (
+              mode === undefined &&
+              (!initiateParams.to || voiceCallOperationFields.some((key) => key in rawParams))
+            ) {
               throw new VoiceCallCommandInputError(
                 `action required. Valid actions: ${VOICE_CALL_TOOL_ACTIONS}`,
               );
