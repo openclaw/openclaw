@@ -7,6 +7,7 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { useMockHttp } from "../test-utils/mock-http.js";
+import * as executablePath from "./executable-path.js";
 import {
   fetchNpmPackageTargetStatus,
   type NpmMetadataCommandRunner,
@@ -71,7 +72,7 @@ it.each([
       (await checkUpdateStatus({ root: null, includeRegistry: true })).registry?.latestVersion,
   },
 ])("allows slow registry metadata for $name", async ({ run }) => {
-  vi.stubEnv("PATH", "");
+  vi.spyOn(executablePath, "resolveExecutablePath").mockReturnValue(undefined);
   vi.useFakeTimers();
   vi.stubGlobal(
     "fetch",
@@ -164,7 +165,11 @@ it("normalizes npm 12 singleton-array metadata", async () => {
   );
 });
 
-it("checks package status through the registry npm is configured to use", async () => {
+it.each([
+  { name: "on PATH", path: process.env.PATH },
+  { name: "only beside Node", path: "" },
+])("uses the configured registry with npm $name", async ({ path: searchPath }) => {
+  vi.stubEnv("PATH", searchPath);
   await using mirror = http.createServer((_req, res) => {
     res.setHeader("content-type", "application/json");
     res.end(
@@ -239,7 +244,7 @@ it("stops the npm lookup when the caller cancels", async () => {
 });
 
 it.skipIf(process.versions.bun)("checks the public registry when npm is missing", async () => {
-  vi.stubEnv("PATH", "");
+  vi.spyOn(executablePath, "resolveExecutablePath").mockReturnValue(undefined);
   registryReply("latest", { json: { version: "2026.6.7" } });
 
   const { registry } = await checkUpdateStatus({ root: null, includeRegistry: true });
@@ -554,7 +559,7 @@ it("formats branch, detached tag, and non-git installs", () => {
 it.each(["beta", "latest"])(
   "uses the available beta-channel target when %s fails",
   async (failedTag) => {
-    vi.stubEnv("PATH", "");
+    vi.spyOn(executablePath, "resolveExecutablePath").mockReturnValue(undefined);
     const selectedTag = failedTag === "beta" ? "latest" : "beta";
     for (const tag of ["beta", "latest"]) {
       registryReply(

@@ -9,6 +9,8 @@ import { isMissingPathError } from "./errno.js";
 import { createGitCommandError, executeGitCommand } from "./git-exec.js";
 import { withGitFetchQuarantine } from "./git-object-store-transport.js";
 import { readInstallOwner, type InstallOwner } from "./install-owner.js";
+import { withInstallWorkspace } from "./install-source-utils.js";
+import { parseNpmErrorCode } from "./npm-error.js";
 import { isExactRegistryVersion } from "./npm-registry-spec.js";
 import { readPackageName } from "./package-json.js";
 import { canAccess } from "./path-existence.js";
@@ -563,25 +565,26 @@ async function checkDepsStatus(params: {
 
 function summarizeNpmViewError(error: string): string {
   const failure = /npm view (?:failed|returned invalid JSON)/u.exec(error)?.[0];
-  const code = /(?:failed: |\bcode )(E[A-Z0-9]+)\b/u.exec(error)?.[1];
-  return failure ? [failure, code].filter(Boolean).join(": ") : error;
+  return failure ? [failure, parseNpmErrorCode(error)].filter(Boolean).join(": ") : error;
 }
 
 export async function fetchNpmTagVersion(
   params: Omit<Parameters<typeof fetchNpmPackageTargetStatus>[0], "target"> & { tag: string },
 ): Promise<NpmTagStatus> {
   const { tag, ...options } = params;
-  const runCommand =
+  const runNpm =
     options.command || options.runCommand || options.registryUrl
       ? undefined
       : createNpmMetadataCommandRunner();
+  const runCommand: typeof runNpm =
+    runNpm &&
+    ((argv, runOptions) =>
+      withInstallWorkspace("openclaw-update-check-", (cache) =>
+        runNpm([...argv, "--cache", cache, "--fetch-retries=0"], runOptions),
+      ));
   const res = await fetchNpmPackageTargetStatus({
     ...options,
-    ...(runCommand && {
-      runCommand,
-      spec: undefined,
-      env: { ...options.env, npm_config_fetch_retries: "0" },
-    }),
+    ...(runCommand && { runCommand, spec: undefined }),
     target: tag,
   });
   if (runCommand && res.error) {

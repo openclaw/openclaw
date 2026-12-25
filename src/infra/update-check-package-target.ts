@@ -62,16 +62,22 @@ export function createNpmMetadataCommandRunner(npm?: {
   command: string;
   node: string;
 }): NpmMetadataCommandRunner | undefined {
-  if (!npm && !process.versions.bun && !resolveExecutablePath("npm")) {
+  const baseEnv = withNodeRuntimePath(process.env, npm?.node ?? process.execPath);
+  if (!npm && !process.versions.bun && !resolveExecutablePath("npm", { env: baseEnv })) {
     return undefined;
   }
-  const baseEnv = withNodeRuntimePath(process.env, npm?.node ?? process.execPath);
-  return async (argv, options) =>
-    runCommandWithTimeout([...(npm ? [npm.command] : resolveNpmCommand([])), ...argv.slice(1)], {
+  return async (argv, options) => {
+    const command = [...(npm ? [npm.command] : resolveNpmCommand([])), ...argv.slice(1)];
+    const result = await runCommandWithTimeout(command, {
       ...options,
       env: { ...options.env, npm_config_logs_max: "0", npm_config_update_notifier: "false" },
       baseEnv,
     });
+    if (result.termination === "timeout") {
+      throw new DOMException("request timed out", "TimeoutError");
+    }
+    return result;
+  };
 }
 
 function parseNpmPackageTargetMetadata(
