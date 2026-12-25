@@ -16,6 +16,7 @@ import type { ChatHistoryResult, ChatHistoryDeltaResult } from "./chat-history-s
 import {
   applyChatPendingInputs,
   clearChatPendingInputs,
+  confirmedInputReceipts,
   createPendingInputView,
   publishPendingInputs,
   getChatPendingInputs,
@@ -146,11 +147,7 @@ export function preparePartialInputs<Response extends ChatHistoryResult | ChatHi
   ids: readonly string[],
 ) {
   const owned = () => view === getChatPendingInputs(state) && !view?.ownOnly;
-  const confirmed = owned()
-    ? result.inputReceipts?.filter(
-        (input) => (input.state === "consumed" || input.cancelled) && ids.includes(input.runId),
-      )
-    : undefined;
+  const confirmed = owned() ? confirmedInputReceipts(result.inputReceipts, ids) : undefined;
   const receipts = confirmed?.filter((input) => input.state === "consumed");
   return {
     get response() {
@@ -164,12 +161,17 @@ export function preparePartialInputs<Response extends ChatHistoryResult | ChatHi
         },
       };
     },
-    apply(commit?: "foreground" | "recovered") {
+    apply(this: void, commit?: "foreground" | "recovered") {
       if (!owned()) {
         return;
       }
       const current = issued();
-      const page = result.pendingInputs;
+      let page = result.pendingInputs;
+      if (page && confirmed?.length) {
+        const observed: ObservedPendingInputs = {};
+        observePendingReceipts(observed, confirmed);
+        page = settlePendingPage(observed, page, undefined).pending;
+      }
       const reader = current ? view?.request : undefined;
       const additions = current && (reader?.kind !== "refresh" || reader === request);
       const retained = (key: "id" | "runId", value: string) =>
@@ -182,13 +184,12 @@ export function preparePartialInputs<Response extends ChatHistoryResult | ChatHi
       ) =>
         view?.page.items.some((row) => row.state === "queued" && row[key] === value) ||
         (includeQueue && view?.queuedInputs.some((row) => row[key] === value));
-      const items = page?.items.filter((input) =>
+      const accepted = page?.items.filter((input) =>
         input.queued
           ? additions
           : input.state === "cancelled" &&
-            (reader
-              ? (input.runId && ids.includes(input.runId)) || pending("id", input.id, true)
-              : retained("id", input.id)),
+            ((input.runId && ids.includes(input.runId)) ||
+              (reader ? pending("id", input.id, true) : retained("id", input.id))),
       );
       if (
         view &&
@@ -204,6 +205,16 @@ export function preparePartialInputs<Response extends ChatHistoryResult | ChatHi
       ) {
         void requestPendingInputPage(state, view.before, "refresh");
       }
+      if (accepted?.length || confirmed?.length) {
+        reconcilePendingInputPage(
+          state,
+          accepted?.length ? { items: accepted, total: accepted.length } : undefined,
+          confirmed,
+        );
+      }
+      const items = reader
+        ? accepted
+        : accepted?.filter((row) => row.queued || retained("id", row.id));
       mergePendingInputs(
         state,
         view,
@@ -231,7 +242,7 @@ function mergePendingInputs(
   if (!page && !receipts?.length) {
     return;
   }
-  const displayPage = reconcilePendingInputPage(state, page, receipts);
+  const displayPage = page ?? { items: [], total: 0 };
   const previous = view?.queuedInputs ?? [];
   const queuedInputs = reconcileQueuedInputs(
     state,
@@ -267,6 +278,23 @@ type ObservedPendingInputs = {
   cancelledRuns?: Set<string>;
   settledQueue?: ChatPendingInputView["queuedInputs"];
 };
+
+function observePendingReceipts(
+  observed: ObservedPendingInputs,
+  receipts: ChatInputReceipts | undefined,
+  queriedRunIds?: readonly string[],
+) {
+  for (const receipt of receipts ?? []) {
+    if (queriedRunIds && !queriedRunIds.includes(receipt.runId)) {
+      continue;
+    }
+    if (receipt.state === "consumed") {
+      (observed.consumed ??= new Set()).add(receipt.runId);
+    } else if (receipt.cancelled) {
+      (observed.cancelledRuns ??= new Set()).add(receipt.runId);
+    }
+  }
+}
 
 function settlePendingPage(
   { consumed, cancelledRows, cancelledRuns }: ObservedPendingInputs,
@@ -347,16 +375,7 @@ export async function fetchPendingInputPage(
   const observed: ObservedPendingInputs = {};
   request.observeHistory = (displayPage, options, queued) => {
     const { receipts, merge } = options;
-    for (const receipt of receipts ?? []) {
-      if (!merge && !options.queriedRunIds?.includes(receipt.runId)) {
-        continue;
-      }
-      if (receipt.state === "consumed") {
-        (observed.consumed ??= new Set()).add(receipt.runId);
-      } else if (receipt.cancelled) {
-        (observed.cancelledRuns ??= new Set()).add(receipt.runId);
-      }
-    }
+    observePendingReceipts(observed, receipts, merge ? undefined : (options.queriedRunIds ?? []));
     for (const row of displayPage.items) {
       if (row.state === "cancelled") {
         (observed.cancelledRows ??= new Map()).set(row.id, row);

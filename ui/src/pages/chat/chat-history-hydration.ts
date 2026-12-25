@@ -58,6 +58,7 @@ import {
 import { readRunProjections, applyHistoryRun } from "./chat-history-stream.ts";
 import {
   applyChatPendingInputs,
+  confirmedInputReceipts,
   getChatPendingInputs,
   loadOwnCancelledInputs,
   mayRestoreOwnCancelledInputs,
@@ -147,9 +148,7 @@ function captureInputs(state: ChatHistoryHost) {
     issue: () => {
       issued = snapshot(true);
     },
-    get issued() {
-      return issued;
-    },
+    issued: (chip?: NonNullable<typeof view>["queuedInputs"][number]) => issued(chip),
   };
 }
 
@@ -801,27 +800,30 @@ export async function hydrateChatHistory(
               if (page && !isHistoryCursor(page) && page.windowReset) {
                 beforeReset ??= getChatSessionProjection(state);
               } else if (page && !requiredReset) {
-                if (
-                  !page.pendingInputs?.items.length &&
-                  !inputSnapshot.view &&
-                  !getChatPendingInputs(state)
-                ) {
-                  const consumed = page.inputReceipts?.filter(
-                    (r) => r.state === "consumed" && inputRunIds.includes(r.runId),
-                  );
-                  if (consumed?.length) {
-                    reconcilePendingInputPage(state, undefined, consumed);
+                const { view } = inputSnapshot;
+                const hasRows = page.pendingInputs?.items.length;
+                if (hasRows || page.inputReceipts?.length) {
+                  if (
+                    hasRows ||
+                    view?.request ||
+                    view?.page.items.length ||
+                    view?.queuedInputs.length
+                  ) {
+                    const pending =
+                      loadPendingInputRuntime.peek() ??
+                      (await loadPendingInputRuntime().catch((error: unknown) =>
+                        ownsResult() ? fail(error) : undefined,
+                      ));
+                    if (!pending || !ownsResult() || !settled()) {
+                      return;
+                    }
+                    pending.preparePartialInputs(state, inputSnapshot, page, inputRunIds).apply();
+                  } else if (view === getChatPendingInputs(state) && !view?.ownOnly) {
+                    const confirmed = confirmedInputReceipts(page.inputReceipts, inputRunIds);
+                    if (confirmed?.length) {
+                      reconcilePendingInputPage(state, undefined, confirmed);
+                    }
                   }
-                } else if (page.pendingInputs?.items.length || page.inputReceipts?.length) {
-                  const pending =
-                    loadPendingInputRuntime.peek() ??
-                    (await loadPendingInputRuntime().catch((error: unknown) =>
-                      ownsResult() ? fail(error) : undefined,
-                    ));
-                  if (!pending || !ownsResult() || !settled()) {
-                    return;
-                  }
-                  pending.preparePartialInputs(state, inputSnapshot, page, inputRunIds).apply();
                 }
                 if (!suppressed) {
                   setChatHistoryLoad(state, { phase: "idle" });

@@ -13,6 +13,7 @@ import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
+import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { admitQueuedMessageForSession } from "./chat-outbox-admission.test-support.ts";
@@ -167,6 +168,138 @@ describe("server-owned pending input pagination", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each([
+    ["absent", "receipt", true],
+    ["empty", "receipt", true],
+    ["absent", "row", true],
+    ["empty", "row", true],
+    ["absent", "stale queued row", true],
+    ["empty", "stale queued row", true],
+    ["empty", "mixed queued rows", true],
+    ["empty", "unqueried row", false],
+    ["absent", "unqueried receipt", false],
+    ["empty", "unknown", false],
+    ["empty", "empty receipts", false],
+    ["absent", "missing", false],
+    ["empty", "pending", false],
+    ["absent", "wrong session", false],
+    ["empty", "stale owner", false],
+    ["empty", "replaced view", false],
+  ] as const)(
+    "settles only a confirmed outbox cancellation behind a live answer (%s view, %s)",
+    async (initial, evidence, retired) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const retry = createDeferred<unknown>();
+      const history = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new GatewayProtocolRequestTimeoutError({
+            method: "chat.history",
+            timeoutMs: 30_000,
+            requestSent: true,
+          }),
+        )
+        .mockReturnValueOnce(retry.promise);
+      const host = makeHost(history, { chatRunId: "run" });
+      const empty = { items: [], total: 0, queuedCount: 0 };
+      if (initial === "empty") {
+        applyChatPendingInputs(host, empty);
+      }
+      const admit = (id: string, runId: string) =>
+        expect(
+          admitQueuedMessageForSession(
+            host,
+            captureChatOutboxAdmission(host, sessionKey),
+            retainedSource(id, runId),
+          ),
+        ).toBe(true);
+      const stored = () => listStoredChatOutboxes(host)[0]?.queue.map((item) => item.id);
+      admit("first", "first-run");
+      const loading = loadChatHistory(host, { deferBranches: true });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await loading;
+      expect(getChatHistoryLoadState(host).phase).toBe("failed");
+      expect(history.mock.calls.map(([params]) => params.inputRunIds)).toEqual([
+        ["first-run"],
+        ["first-run"],
+      ]);
+      handleChatGatewayEvent(host, {
+        sessionKey,
+        runId: "run",
+        state: "final",
+        seq: 1,
+        message: { role: "assistant", content: "Live" },
+      });
+      admit("later", "later-run");
+      expect(stored()).toEqual(["first", "later"]);
+      if (evidence === "stale owner") {
+        host.connectionEpoch = (host.connectionEpoch ?? 0) + 1;
+      }
+      if (evidence === "replaced view") {
+        clearChatPendingInputs(host);
+        applyChatPendingInputs(host, empty);
+      }
+      const selected = getChatPendingInputs(host);
+      const rowOnly = evidence === "row" || evidence === "unqueried row";
+      const runId = evidence.startsWith("unqueried")
+        ? "later-run"
+        : evidence === "unknown"
+          ? "unknown-run"
+          : "first-run";
+      const row = queuedInput("server-input", 1, undefined, runId);
+      const mixed = evidence === "mixed queued rows";
+      const fresh = queuedInput("fresh", 2);
+      retry.resolve({
+        sessionInfo: {
+          key: sessionKey,
+          sessionId: evidence === "wrong session" ? "other" : sessionId,
+          lastRunId: "run",
+          status: "done",
+        },
+        messages: [],
+        pendingInputs: rowOnly
+          ? { items: [{ ...row, state: "cancelled", queued: undefined }], total: 1 }
+          : mixed
+            ? { items: [row, fresh], total: 22, queuedCount: 2, nextBefore: 21 }
+            : evidence === "stale queued row"
+              ? { items: [row], total: 1, queuedCount: 1 }
+              : undefined,
+        inputReceipts:
+          rowOnly || evidence === "missing"
+            ? undefined
+            : evidence === "empty receipts"
+              ? []
+              : [
+                  evidence === "pending"
+                    ? { runId, state: "pending", queued: true }
+                    : { runId, state: "pending", cancelled: true },
+                ],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.dynamicImportSettled();
+      const expected = retired ? ["later"] : ["first", "later"];
+      expect(stored()).toEqual(expected);
+      expect(host.chatQueue.map((item) => item.id)).toEqual(expected);
+      expect(getChatPendingInputs(host)).toBe(selected);
+      if (initial === "empty") {
+        expectPage(host, empty);
+        expect(selected?.queuedInputs).toEqual(mixed ? [fresh] : []);
+        expect(selected?.queuedCount).toBe(mixed ? 1 : 0);
+      }
+      if (evidence !== "wrong session" && evidence !== "stale owner") {
+        expect(getChatHistoryLoadState(host).phase).toBe("idle");
+      }
+      expect(host.chatMessages.at(-1)).toMatchObject({ content: "Live" });
+      expect(host.request.mock.calls.map(([method]) => method)).toEqual([
+        "chat.history",
+        "chat.history",
+      ]);
+    },
+  );
 
   it.each(["empty-queue", "complete-page", "partial-page-receipts"] as const)(
     "retires consumed server queue chips outside the transcript window using %s",

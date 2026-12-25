@@ -153,6 +153,15 @@ export function rotateInputReceipts(
   );
 }
 
+export function confirmedInputReceipts(
+  receipts: ChatInputReceipts | undefined,
+  ids: readonly string[],
+) {
+  return receipts?.filter(
+    (input) => (input.state === "consumed" || input.cancelled) && ids.includes(input.runId),
+  );
+}
+
 export function reconcilePendingInputPage(
   state: ChatState,
   page: ChatPendingInputsPage | undefined,
