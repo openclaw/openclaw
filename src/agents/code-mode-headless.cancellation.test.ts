@@ -1,11 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { BroadcastChannel, getEnvironmentData, setEnvironmentData } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import * as runtimeProcess from "../infra/runtime-process-url.js";
 import { CodeModeHeadlessAbortError, CodeModeHeadlessTimeoutError } from "./code-mode-errors.js";
 import { resolveCodeModeConfig } from "./code-mode-runtime.js";
@@ -16,6 +12,7 @@ import {
   resetCodeModeTestState,
   testing,
 } from "./code-mode.test-support.js";
+import { createTestCheckpoint } from "./entered-gate.test-support.js";
 
 describe("headless Code Mode cancellation", () => {
   afterEach(async () => {
@@ -77,7 +74,7 @@ describe("headless Code Mode cancellation", () => {
     const ctx = createHeadlessCodeModeHarness();
     const config = resolveCodeModeConfig(ctx.runtimeConfig ?? ctx.config, ctx.agentId);
     const controller = new AbortController();
-    const published = createDeferred();
+    const published = createTestCheckpoint();
     const notifications = new BroadcastChannel(randomUUID());
     notifications.addEventListener("message", ({ data }) => {
       if (data === 1) {
@@ -107,12 +104,9 @@ describe("headless Code Mode cancellation", () => {
       { timeoutMs: 5000, executor: config.executor, signal: controller.signal },
     );
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          published.promise,
-          resultPromise,
-          "Execution ended before the guest published output",
-        ),
+      await published.waitBefore(
+        resultPromise,
+        "Execution ended before the guest published output",
         signal,
       );
       controller.abort();
@@ -167,8 +161,6 @@ describe("headless Code Mode cancellation", () => {
     async ({ createError, code, error }) => {
       const ctx = createHeadlessCodeModeHarness();
       const config = resolveCodeModeConfig(ctx.runtimeConfig ?? ctx.config, ctx.agentId);
-      // The scope observes its own deadline inside the host exchange, so the run
-      // can reject before the abort controller that shares that deadline settles.
       const scopeSignal = new AbortController().signal;
 
       const result = await testing.runCodeModeExecutor(

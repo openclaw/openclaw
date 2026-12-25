@@ -1,4 +1,3 @@
-// Control UI tests cover schema-backed form constraints, draft recovery, and accessible names.
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -115,7 +114,7 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}settings/agents`);
       await page
         .getByRole("button", {
-          name: "Agent defaults Defaults every agent inherits unless overridden.",
+          name: "Agent defaults",
         })
         .click();
       await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/ai-agents");
@@ -198,7 +197,9 @@ suite.define(() => {
         .toBe("2");
       await expect.poll(() => metadataEditor.inputValue()).toBe('{"mode":');
       await expect.poll(() => metadataEditor.getAttribute("aria-invalid")).toBe("true");
-      await expect.poll(() => page.getByRole("alert").textContent()).toContain("valid JSON");
+      await expect
+        .poll(() => page.getByRole("alert").textContent())
+        .toContain("Enter a JSON value this setting accepts.");
 
       const codes = page.locator(".cfg-array").filter({ hasText: "Codes" });
       await codes.getByRole("button", { name: "Add" }).click();
@@ -286,7 +287,6 @@ suite.define(() => {
       await expect
         .poll(() => status.textContent())
         .toContain("Couldn’t apply settings. Review your changes.");
-      // The reason is in view; clicking it blurs the edited field without resubmitting it.
       await status
         .getByText(
           `invalid config: models.providers.${providerId}.models.#4.name: Invalid model name`,

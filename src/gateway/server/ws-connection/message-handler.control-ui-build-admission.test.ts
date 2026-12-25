@@ -64,8 +64,6 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { gatewayRequest } from "../../request-frame.test-support.js";
 import { attachGatewayWsMessageHandler } from "./message-handler.js";
 
-// A stale Control UI browser still owns a device identity; the build check is
-// only reachable once the device passes connect auth and silent local pairing.
 const temporaryIdentityDirs = useAutoCleanupTempDirTracker(afterEach);
 
 async function prepareSignedControlUiDevice(nonce: string) {
@@ -80,7 +78,6 @@ async function prepareSignedControlUiDevice(nonce: string) {
   );
   const identity = loadOrCreateDeviceIdentity({ path: identityPath });
   const publicKey = publicKeyRawBase64UrlFromPem(identity.publicKeyPem);
-  // Prepare pairing workers before timing admission; connect must still approve this device.
   await requestDevicePairing({
     deviceId: identity.deviceId,
     publicKey,
@@ -130,7 +127,8 @@ it.each([
   { buildId: "stale-build", protocol: PROTOCOL_VERSION },
   { buildId: "stale-build", protocol: PROTOCOL_VERSION + 1 },
   { buildId: "stale-build", protocol: PROTOCOL_VERSION - 1 },
-])("rejects $protocol / $buildId", async ({ buildId, protocol }) => {
+  { buildId: "stale-build", protocol: PROTOCOL_VERSION, credentials: false },
+])("rejects $protocol / $buildId", async ({ buildId, protocol, credentials = true }) => {
   const connectionWork = new GatewayConnectionWork();
   const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await withDeadline(once(wss, "listening"), "listen");
@@ -140,8 +138,6 @@ it.each([
   }
   const origin = `http://127.0.0.1:${address.port}`;
   let handler: ReturnType<typeof createAdmissionHandler> | undefined;
-  // Hold the injected close until the post-rejection frame reaches the handler;
-  // otherwise socket timing can make the no-RPC assertion vacuous.
   const { promise: postRejectionFrameObserved, resolve: releasePostRejectionFrame } =
     createDeferred();
   let closeRequested = false;
@@ -197,8 +193,7 @@ it.each([
           client: { ...client, ...(buildId ? { buildId } : {}) },
           role: "operator",
           caps: [],
-          auth: { token: "test-token" },
-          device,
+          ...(credentials ? { auth: { token: "test-token" }, device } : {}),
         }),
       ),
     );

@@ -12,11 +12,7 @@ import {
   sessionSharingTestContext as context,
   soloClient,
 } from "../../gateway/server-methods/sessions-sharing.test-support.js";
-import type {
-  GatewayClient,
-  GatewayRequestContext,
-  RespondFn,
-} from "../../gateway/server-methods/types.js";
+import type { GatewayRequestContext, RespondFn } from "../../gateway/server-methods/types.js";
 import { createSessionMembershipProjection } from "../../gateway/session-membership-projection.js";
 import { getSessionRowProjection } from "../../gateway/session-row-projection-access.js";
 import { prepareSessionMutationFacts } from "../../gateway/session-sharing-preparation.js";
@@ -205,8 +201,8 @@ async function call(
   method: "session.members.list" | "session.members.listEvidence",
   params: Record<string, unknown>,
   requestContext: GatewayRequestContext,
-  client: GatewayClient = soloClient(),
 ) {
+  const client = soloClient();
   const responses: Parameters<RespondFn>[] = [];
   await sessionSharingHandlers[method]?.({
     req: { type: "req", id: "members-worker-test", method },

@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { createSessionGoalFixture } from "../../../../src/gateway/session-goal.test-support.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
 import { i18n } from "../../i18n/lib/translate.ts";
@@ -9,10 +10,12 @@ import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { mountSolid as mountComponent } from "../../test-helpers/solid-render.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
+import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import {
   createComposerContainer,
   createComposerProps,
   disposeComposer,
+  findComposerButton,
   findPrimaryButton,
   renderComposerInto,
   resetComposerFixture,
@@ -20,6 +23,7 @@ import {
 import { createTestChatPane, getPaneTestRuntime } from "./chat-pane.test-support.ts";
 import { keepVolatileQueuedMessage } from "./chat-queue.ts";
 import { clearSubmittedComposerState, cancelChatDelivery } from "./chat-send-composer.ts";
+import { createPasteEvent } from "./chat-view.test-helpers.ts";
 import { appendChatAttachmentFiles } from "./components/chat-attachments.ts";
 import { ComposerDictationSendAction } from "./components/chat-composer-controls.tsx";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
@@ -73,11 +77,7 @@ function mountOwnedComposer(overrides: Partial<ChatComposerProps> = {}) {
     getDraft: () => state.chatMessage,
     getMentions: () => state.chatMentions ?? [],
     onDraftChange: state.handleChatDraftChange,
-    onGoalDraftModeChange: (mode) => {
-      state.chatGoalDraftMode = mode;
-      state.handleChatDraftChange(state.chatMessage);
-      overrides.onGoalDraftModeChange?.(mode);
-    },
+    onGoalDraftModeChange: owner.setGoalDraftMode,
   });
   const input = (value: string) => {
     const textarea = view.textarea();
@@ -102,7 +102,7 @@ it("rebinds the native composer when its pane presentation changes", () => {
   expect(owner.composerDraft.read().draft).toBe("Describe this shell.");
 });
 
-it("updates edits and history from the draft owner without remounting the input", () => {
+it("updates edits and history from the draft owner without remounting the input", async () => {
   const { owner, state, view } = mountOwnedComposer();
   const textarea = view.textarea();
   inputEvent(textarea, "An ordinary edit", { inputType: "insertText" });
@@ -113,16 +113,10 @@ it("updates edits and history from the draft owner without remounting the input"
   flush();
   expect(textarea.value).toBe("@Alex restored");
   state.chatLocalInputHistoryBySession[state.sessionKey] = [{ text: "Earlier input", ts: 1 }];
-  state.handleChatInputHistoryKey({
+  await state.handleChatInputHistoryKey({
     key: "ArrowUp",
-    keyCode: 38,
     selectionStart: 0,
     selectionEnd: 0,
-    altKey: false,
-    ctrlKey: false,
-    metaKey: false,
-    shiftKey: false,
-    isComposing: false,
   });
   flush();
   expect(textarea.value).toBe("Earlier input");
@@ -248,10 +242,104 @@ it("publishes a restored persisted draft and queue after adopting their revision
   expect(view.textarea()).toBe(textarea);
 });
 
+it.each(["mention", "recall", "reopen", "reload", "reload during recall", "attachments"])(
+  "restores the draft after a goal edit: %s",
+  async (scenario) => {
+    vi.stubGlobal("sessionStorage", createStorageMock());
+    const goal = createSessionGoalFixture("goal", "Verify the deployment");
+    const { owner, state, view } = mountOwnedComposer({
+      currentSessionId: "session",
+      selectedSession: { key: "agent:main:draft-source", kind: "direct", updatedAt: 1, goal },
+      onAttachmentsChange: vi.fn(),
+      onGoalAction: vi.fn(),
+      onGoalSubmit: vi.fn(async () => true),
+    });
+    const draft = "Ask @Alex tomorrow";
+    const mentions = [{ profileId: "alex", start: 4, end: 9 }];
+    state.handleChatDraftChange(draft, mentions);
+    const pasted = "x".repeat(1001);
+    if (scenario === "attachments") {
+      const attachments = owner.attachmentInputProps(state);
+      view.update(attachments);
+      appendChatAttachmentFiles(
+        [new File(["Original attachment"], "original.txt", { type: "text/plain" })],
+        attachments,
+      );
+      await waitForSolid(() => expect(state.chatAttachments).toHaveLength(1));
+      view.textarea().dispatchEvent(createPasteEvent(pasted));
+      await waitForSolid(() => expect(state.chatAttachments).toHaveLength(2));
+    }
+    const press = (key: "ArrowUp" | "ArrowDown") =>
+      state.handleChatInputHistoryKey({ key, selectionStart: 0, selectionEnd: 0 });
+    if (scenario === "recall" || scenario === "reload during recall") {
+      state.chatMessages = [{ role: "user", content: "Earlier prompt" }];
+      expect(await press("ArrowUp")).toBe(true);
+    }
+    const edit = () => findComposerButton(view.container, "Edit goal");
+    await waitForSolid(() => expect(edit().disabled).toBe(false));
+    edit().click();
+    await waitForSolid(() => expect(view.goal()?.textContent).toContain("Edit goal"));
+    const field = view.textarea();
+    expect(field.value).toBe(goal.objective);
+    if (scenario === "attachments") {
+      view.container.querySelector<HTMLButtonElement>(".chat-attachment-text-action")!.click();
+      await waitForSolid(() => expect(state.chatMessage).toBe(goal.objective + "\n\n" + pasted));
+      findComposerButton(view.container, "Remove original.txt").click();
+      appendChatAttachmentFiles(
+        [
+          new File(["Keep this addition"], "keep.txt", { type: "text/plain" }),
+          new File(["Discard this addition"], "discard.txt", { type: "text/plain" }),
+        ],
+        owner.attachmentInputProps(state),
+      );
+      await waitForSolid(() => expect(state.chatAttachments).toHaveLength(2));
+      findComposerButton(view.container, "Remove discard.txt").click();
+    } else {
+      field.focus();
+      field.setSelectionRange(field.value.length, field.value.length);
+      field.dispatchEvent(createPasteEvent(pasted));
+      await waitForSolid(() => expect(state.chatMessage).toBe(goal.objective + pasted));
+    }
+    if (scenario === "reopen") {
+      edit().click();
+      expect(state.chatMessage).toBe(goal.objective + pasted);
+    }
+    if (scenario.startsWith("reload")) {
+      state.connected = true;
+      expect(persistChatComposerState(state, state.sessionKey)).toBe(true);
+      state.chatGoalDraftMode = null;
+      expect(owner.composerPersistence.restore()).toBe(true);
+      flush();
+    }
+    findComposerButton(view.container, "Cancel goal entry").click();
+    flush();
+    expect(view.goal()).toBeNull();
+    if (scenario === "recall") {
+      expect(field.value).toBe("Earlier prompt");
+      expect(await press("ArrowDown")).toBe(true);
+      flush();
+    }
+    expect(field.value).toBe(draft);
+    expect(state.chatMentions).toEqual(mentions);
+    if (scenario === "attachments") {
+      expect(state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(
+        ["Original attachment", pasted, "Keep this addition"].map(
+          (text) => "data:text/plain;base64," + btoa(text),
+        ),
+      );
+      expect(view.container.querySelector(".chat-attachment-text-action")).toBeTruthy();
+    }
+  },
+);
+
 it("restores the conversation draft when a restored goal edit is cancelled", async () => {
   const { state, view } = mountOwnedComposer({
     draft: "Edit this objective",
-    goalDraftMode: { action: "edit", goalId: "goal-one", previousDraft: "Conversation draft" },
+    goalDraftMode: {
+      action: "edit",
+      goalId: "goal-one",
+      previousDraft: { chatMessage: "Conversation draft" },
+    },
     onGoalSubmit: vi.fn(async () => false),
   });
   await waitForSolid(() => expect(view.goal()?.querySelector("button")).toBeTruthy());
@@ -396,7 +484,11 @@ it.each(["replacement", "unmount", "remount"])(
     const onGoalSubmit = vi.fn(() => result.promise);
     const { state, view, enter } = mountOwnedComposer({
       draft: "Updated objective",
-      goalDraftMode: { action: "edit", goalId: "goal-one", previousDraft: "Conversation draft" },
+      goalDraftMode: {
+        action: "edit",
+        goalId: "goal-one",
+        previousDraft: { chatMessage: "Conversation draft" },
+      },
       onGoalSubmit,
     });
     enter();
@@ -404,7 +496,7 @@ it.each(["replacement", "unmount", "remount"])(
       state.chatGoalDraftMode = {
         action: "edit",
         goalId: "goal-two",
-        previousDraft: "New conversation",
+        previousDraft: { chatMessage: "New conversation" },
       };
       state.handleChatDraftChange("Replacement objective");
     } else {
@@ -444,6 +536,7 @@ it("updates composer text on a live locale change without disturbing an IME draf
     expect(view.query(".chat-controls__permission-menu")?.matches(":popover-open")).toBe(true),
   );
   const textarea = view.textarea();
+  await vi.dynamicImportSettled();
   const heading = view.query(".oc-menu-heading__label")!;
   const learnMore = () => view.query(".chat-controls__permission-learn-more")?.textContent?.trim();
   await waitForSolid(() => expect(learnMore()).toBe("Learn more"));
@@ -618,7 +711,7 @@ it("keeps a pending dictation send bound to the action that started it", async (
   });
   vi.spyOn(controller, "active", "get").mockReturnValue(true);
   const finish = createDeferred<boolean>();
-  vi.spyOn(controller, "finishActive").mockReturnValue(finish.promise);
+  vi.spyOn(controller, "finishForSend").mockReturnValue(finish.promise);
   const firstSend = vi.fn();
   const laterSend = vi.fn();
   const view = mountComponent(ComposerDictationSendAction, {
@@ -632,6 +725,34 @@ it("keeps a pending dictation send bound to the action that started it", async (
   await Promise.resolve();
   expect(firstSend).toHaveBeenCalledOnce();
   expect(laterSend).not.toHaveBeenCalled();
+});
+
+it("keeps Enter and Send from submitting the old text while a recalled message loads", async () => {
+  const recall = createDeferred<boolean>();
+  const onSend = vi.fn();
+  const { view, input, enter } = mountOwnedComposer({
+    onSend,
+    canAbort: true,
+    stream: "A reply in progress",
+    onAbort: vi.fn(),
+    onHistoryKeydown: () => recall.promise,
+  });
+  input("Previous short prompt");
+  await waitForSolid(() => expect(findPrimaryButton(view.container).disabled).toBe(false));
+  const textarea = view.textarea();
+  textarea.setSelectionRange(0, 0);
+  textarea.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
+  );
+  enter();
+  findPrimaryButton(view.container).click();
+  expect(onSend).not.toHaveBeenCalled();
+  await waitForSolid(() => expect(findPrimaryButton(view.container).disabled).toBe(true));
+  expect(view.query(".chat-send-btn--stop")).toBeNull();
+  recall.resolve(true);
+  await waitForSolid(() => expect(findPrimaryButton(view.container).disabled).toBe(false));
+  enter();
+  expect(onSend).toHaveBeenCalledOnce();
 });
 
 it("recalls each multiline prompt once per round and restores the unsent draft", () => {
@@ -681,7 +802,6 @@ it("recalls each multiline prompt once per round and restores the unsent draft",
         timestamp: 100 - 2 * index,
       }))
       .toReversed();
-    // The newest prompt is represented twice, with different newline encodings.
     state.chatLocalInputHistoryBySession[state.sessionKey] = [
       { text: expected[0]!, ts: next(2) === 0 ? 99 : 101 },
     ];

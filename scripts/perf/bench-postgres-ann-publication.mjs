@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Real memory publication/reindex owners; no provider calls or live Gateway state.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
@@ -302,7 +301,6 @@ async function runArm(pair, mode) {
       admitStoreSearch(db, memoryVectorSearchSchema(1536), { extension: "memory.vector" });
       db.exec("INSERT INTO memory_index_state(id,revision) VALUES (1,0)");
     });
-    // Both layouts are admitted by the schema owner, never changed behind its catalog seal.
     const columns = (
       await client.query(
         "SELECT attname FROM pg_attribute WHERE attrelid='memory_index_chunks_vec'::regclass AND attgenerated='s' AND NOT attisdropped",

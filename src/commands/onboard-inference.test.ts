@@ -1,4 +1,3 @@
-// Passive discovery preserves candidate order without running native login flows.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -7,11 +6,8 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as cliCredentials from "../agents/cli-credentials.js";
 import * as facadeRuntime from "../plugin-sdk/facade-runtime.js";
 import * as probes from "../system-agent/probes.js";
-import {
-  ANTHROPIC_API_DEFAULT_MODEL_REF,
-  CLAUDE_CLI_DEFAULT_MODEL_REF,
-  detectInferenceBackends,
-} from "./onboard-inference.js";
+import { unstubEnvsAndRestoreMocks } from "../test-utils/mock-cleanup.js";
+import { detectInferenceBackends } from "./onboard-inference.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const geminiCredential: cliCredentials.GeminiCliCredential = {
@@ -58,10 +54,7 @@ beforeEach(() => {
   );
 });
 
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(unstubEnvsAndRestoreMocks);
 
 function probeDeps(found: Record<string, boolean>) {
   return async (command: string): Promise<probes.LocalCommandProbe> => ({
@@ -214,8 +207,8 @@ describe("detectInferenceBackends", () => {
     expect(candidates[0]?.modelRef).toBe("zai/glm-5.2");
     expect(candidates[0]?.detail).toBe("zai/glm-5.2 — already configured");
     expect(candidates[1]?.modelRef).toBe("openai/gpt-6-astra");
-    expect(candidates[2]?.modelRef).toBe(ANTHROPIC_API_DEFAULT_MODEL_REF);
-    expect(candidates[3]?.modelRef).toBe(CLAUDE_CLI_DEFAULT_MODEL_REF);
+    expect(candidates[2]?.modelRef).toBe("anthropic/claude-opus-5-6");
+    expect(candidates[3]?.modelRef).toBe("claude-cli/claude-opus-5-6");
     expect(candidates[4]?.modelRef).toBe("openai/gpt-6-astra");
   });
 

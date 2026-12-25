@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFile, readlink, symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { listDirectoryTreeStrictSync } from "openclaw/plugin-sdk/file-access-runtime";
 import { Check } from "typebox/value";
@@ -17,6 +18,7 @@ import {
   storeFixture,
   toolContext,
   useTestTempDirs,
+  withUserMessage,
 } from "./test-support.js";
 import { digest } from "./vault.js";
 
@@ -39,17 +41,21 @@ async function fixture() {
       { requestId: randomUUID(), title, type: "project", body: "Project page.\n", ...extra },
       owner,
     );
-  const remember = (items: any, extra = {}) =>
-    service.remember(
+  const remember = (items: any, extra: Partial<RememberInput> = {}) => {
+    const excerpt =
+      extra.excerpt ??
+      "User: we picked option B because it ships sooner.\nUser: I prefer short replies.";
+    return service.remember(
       {
         requestId: randomUUID(),
         attribution: "user in test session, 2026-10-19",
-        excerpt: "User: we picked option B because it ships sooner.\nUser: I prefer short replies.",
+        excerpt,
         items,
         ...extra,
       },
-      owner,
+      withUserMessage(owner, excerpt),
     );
+  };
   const record = (id: string) =>
     service.record_detail({ id, includeMetadata: true, includeEvidence: true }, owner);
   const withdraw = (saved: SavedRevision, reason: string) =>
@@ -72,94 +78,157 @@ async function fixture() {
     listDirectoryTreeStrictSync(path.join(f.root, "private", "artifacts")).map(
       (e) => e.relativePath,
     );
-  return { ...f, service, owner, page, remember, record, withdraw, retry, resume, stopAt, files };
+  const retainedChunks = () =>
+    new SqliteIdentityStore(f.config.statePath).withDatabase(
+      (db) => db.prepare("SELECT count(data) AS retained FROM attachment_chunks").get()?.retained,
+    );
+  return {
+    ...f,
+    service,
+    owner,
+    page,
+    remember,
+    record,
+    withdraw,
+    retry,
+    resume,
+    stopAt,
+    files,
+    retainedChunks,
+  };
 }
 
 it("publishes a readable conversation's lessons and checkpoint together, including on replay", async () => {
   const f = await fixture();
+  const first = "We chose glass because it is legible underwater.";
+  const excerpts = [first, "The dive team chose glass for legibility.", "\uFEFF" + first];
+  const concurrent = { kind: "fact" as const, text: "The boat is blue." };
   const input = {
     sessionKey: "agent:main:readable",
     through: 1_800_000_000_000,
     lessons: [
-      {
-        excerpt: "We chose glass because it is legible underwater.",
+      ...excerpts.map((excerpt) => ({
+        excerpt,
         text: "The team chose glass for underwater legibility.",
         kind: "decision" as const,
-      },
+        occurred_at: "2025-01",
+      })),
+      { ...concurrent, excerpt: concurrent.text },
     ],
   };
   const legacy = { sessionKey: "agent:main:legacy", updatedAt: input.through - 100 };
+  const tabbed = { ...legacy, sessionKey: "agent:main:tabbed" };
+  const colon = { ...legacy, sessionKey: "agent:main:colon" };
+  const period = { ...legacy, sessionKey: "agent:main:period" };
+  const stamp = new Date(legacy.updatedAt).toISOString();
   await f.service.save_page(
     {
       requestId: randomUUID(),
       type: "note",
       title: "Knowledge scribe checkpoint · Learn from conversations",
-      body: "- Session `" + legacy.sessionKey + "` — " + new Date(legacy.updatedAt).toISOString(),
+      body: [
+        `- Session \`${legacy.sessionKey}\` — ${stamp}`,
+        `- Session \`${tabbed.sessionKey}\`\t${stamp}`,
+        `${colon.sessionKey}:\t${stamp}`,
+        `${period.sessionKey}.\t${stamp}`,
+        "x".repeat(9400),
+      ].join("\n"),
     },
     f.owner,
   );
   const updatedAt = input.through + 46;
   const sources = [{ sessionKey: input.sessionKey, updatedAt }];
+  const newerListing = { sources: [{ sessionKey: input.sessionKey, updatedAt: updatedAt + 1 }] };
   f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt };
-  expect(await f.service.plan_conversations({ sources: [...sources, legacy] }, f.owner)).toEqual({
-    pending: [input.sessionKey],
-    covered: [{ ...legacy, through: legacy.updatedAt }],
-  });
-  const result = await f.service.finish_conversation(input, f.owner);
-  expect(await f.service.plan_conversations({ sources }, f.owner)).toEqual({
-    pending: [],
-    covered: [
-      {
-        sessionKey: input.sessionKey,
-        through: input.through,
-        updatedAt,
-        requestId: result.requestId,
-      },
-    ],
-  });
-  expect(result.state).toBe("published");
-  expect(result.items?.map((item) => item.key)).toEqual(["checkpoint", "lesson0"]);
-  expect(
-    await f.service.plan_conversations(
-      { sources: [{ sessionKey: input.sessionKey, updatedAt: updatedAt + 1 }] },
+  for (const previous of [legacy, tabbed, colon, period]) {
+    expect(
+      await f.service.plan_conversations({ sources: [...sources, previous] }, f.owner),
+    ).toEqual({
+      pending: [input.sessionKey],
+      covered: [{ ...previous, through: previous.updatedAt }],
+    });
+    expect(
+      await f.service.plan_conversations({ sources: [{ ...previous, updatedAt }] }, f.owner),
+    ).toEqual({
+      pending: [previous.sessionKey],
+      covered: [],
+      previousCursors: [{ sessionKey: previous.sessionKey, through: previous.updatedAt }],
+    });
+  }
+  await expect(
+    f.service.finish_conversation(
+      { ...input, sessionKey: legacy.sessionKey, through: legacy.updatedAt },
       f.owner,
     ),
-  ).toEqual({
+  ).rejects.toThrow("No published receipt");
+  expect(await f.service.plan_conversations({ sources: [legacy] }, f.owner)).toEqual({
+    pending: [],
+    covered: [{ ...legacy, through: legacy.updatedAt }],
+  });
+  await expect(
+    f
+      .stopAt("attachment-after-chunk")
+      .finishConversation(input, accessFor(f.owner, true), updatedAt),
+  ).rejects.toThrow("interrupted");
+  await f.remember([concurrent], { excerpt: concurrent.text });
+  const result = await f.service.finish_conversation(input, f.owner);
+  expect(f.retainedChunks()).toBe(0);
+  const coveredWindow = {
+    sessionKey: input.sessionKey,
+    through: input.through,
+    requestId: result.requestId,
+  };
+  expect(await f.service.plan_conversations({ sources }, f.owner)).toEqual({
+    pending: [],
+    covered: [{ ...coveredWindow, updatedAt }],
+  });
+  expect(result.state).toBe("published");
+  expect(result.items?.map((item) => item.key)).toEqual(["checkpoint", "lesson0", "lesson1"]);
+  for (const [n, item] of result.items!.slice(1).entries()) {
+    expect((await f.record(item.id)).evidence?.[0]?.excerpt).toBe(excerpts[n]);
+  }
+  expect(await f.service.plan_conversations(newerListing, f.owner)).toEqual({
     pending: [input.sessionKey],
     covered: [],
-    previousCursors: [{ sessionKey: input.sessionKey, through: input.through }],
+    previousCursors: [
+      { sessionKey: input.sessionKey, through: input.through, recoverBoundary: true },
+    ],
   });
-  // A fresh interpretation of the same window can find nothing new. Recovery returns only the original publication.
-  f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt + 1 };
   const reopened = createKnowledgeService(f.api);
+  const previousCursors = [
+    { sessionKey: input.sessionKey, through: input.through, recoverBoundary: true },
+  ];
+  f.owner.tool.toolBindings = {
+    knowledge_conversation_inventory: () => ({
+      sources: [],
+      outstanding: [input.sessionKey],
+      previousCursors,
+      batchLimit: 7,
+    }),
+  };
+  expect(await reopened.plan_conversations({ sources: [] }, f.owner)).toMatchObject({
+    pending: [input.sessionKey],
+    previousCursors,
+  });
+  f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt + 1 };
   const again = await reopened.finish_conversation({ ...input, lessons: [] }, f.owner);
-  expect(again).toEqual({ ...result, alreadyPublished: true });
+  const { checkpointReceipt, ...replay } = again;
+  expect(replay).toEqual({ ...result, alreadyPublished: true });
+  expect(checkpointReceipt?.items?.map((item) => item.key)).toEqual(["checkpoint"]);
   await expect(
     f.remember([{ kind: "fact", text: "A different claim." }], { requestId: result.requestId }),
   ).rejects.toThrow("different payload");
-  expect(
-    await reopened.plan_conversations(
-      { sources: [{ sessionKey: input.sessionKey, updatedAt: updatedAt + 1 }] },
-      f.owner,
-    ),
-  ).toEqual({
+  expect(await reopened.plan_conversations(newerListing, f.owner)).toEqual({
     pending: [],
-    covered: [
-      {
-        sessionKey: input.sessionKey,
-        through: input.through,
-        updatedAt: updatedAt + 1,
-        requestId: result.requestId,
-      },
-    ],
+    covered: [{ ...coveredWindow, updatedAt: updatedAt + 1 }],
   });
   f.owner.tool.toolBindings = { knowledge_finish_conversation: () => "covered" };
-  expect(await reopened.finish_conversation(input, f.owner)).toEqual(again);
+  expect(await reopened.finish_conversation(input, f.owner)).toEqual(replay);
   await expect(
     reopened.finish_conversation({ ...input, through: input.through + 1 }, f.owner),
   ).rejects.toThrow("No published receipt");
   f.owner.tool.toolBindings = {};
-  expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(1);
+  expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(3);
   const checkpointId = result.items![0]!.id;
   expect((await f.record(checkpointId)).record?.body).toContain(input.sessionKey);
   const next = await f.service.finish_conversation(
@@ -170,6 +239,114 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   const checkpoint = (await f.record(checkpointId)).record!.body;
   expect(checkpoint).toContain(input.sessionKey);
   expect(checkpoint).toContain("agent:main:quiet");
+  const chats = Array.from({ length: 18 }, (_, i) => ({
+    sessionKey: `agent:main:batch-${i}`,
+    createdAt: updatedAt + i,
+    updatedAt: updatedAt + i,
+  }));
+  for (const [start, end] of [
+    [0, 8],
+    [8, 16],
+    [16, 18],
+  ] as const) {
+    if (start <= 9) {
+      chats[9]!.updatedAt += 100;
+    }
+    const inventory = chats.slice(0, start === 0 ? 17 : 18).toReversed();
+    f.owner.tool.toolBindings = {
+      knowledge_conversation_inventory: () => ({ sources: inventory, batchLimit: 8 }),
+      knowledge_finish_conversation: (key: string) =>
+        inventory.find((row) => row.sessionKey === key)?.updatedAt,
+    };
+    const plan = await reopened.plan_conversations({ sources: [] }, f.owner);
+    expect(plan.pending).toEqual(chats.slice(start, end).map((row) => row.sessionKey));
+    expect(plan.remaining).toBe(inventory.length - end);
+    for (const sessionKey of plan.pending) {
+      await reopened.finish_conversation(
+        { sessionKey, through: input.through, lessons: [] },
+        f.owner,
+      );
+    }
+  }
+});
+
+it.each([
+  ["attachment-after-link", "edit"],
+  ["attachment-after-receipt", "edit"],
+  ["attachment-after-link", "dangling symlink"],
+  ["attachment-before-receipt", "damaged descriptor"],
+  ["attachment-after-receipt", "restored excerpt"],
+])(
+  "retries an unpublished conversation after %s without overwriting a local %s",
+  async (stage, change) => {
+    const f = await fixture();
+    const text = "The harbor office opens on Monday.";
+    const input = {
+      sessionKey: "agent:main:harbor",
+      through: 1_800_000_000_000,
+      lessons: [{ kind: "fact" as const, text, excerpt: text }],
+    };
+    await expect(
+      f.stopAt(stage).finishConversation(input, accessFor(f.owner, true)),
+    ).rejects.toThrow("interrupted");
+    const files = f.files();
+    const artifact = (suffix: string) =>
+      path.join(
+        f.root,
+        "private",
+        "artifacts",
+        files.find((p) => p.endsWith(suffix))!,
+      );
+    const original = artifact("excerpt.txt");
+    const file = change === "damaged descriptor" ? artifact(".json") : original;
+    if (file !== original) {
+      await unlink(original);
+    }
+    if (change === "dangling symlink") {
+      await unlink(file);
+      await symlink("missing", file);
+    } else {
+      await writeFile(file, "external edit");
+    }
+    if (change === "restored excerpt") {
+      await expect(
+        f.stopAt("attachment-after-chunk").finishConversation(input, accessFor(f.owner, true)),
+      ).rejects.toThrow("interrupted");
+      expect(f.retainedChunks()).toBe(1);
+      await writeFile(original, text);
+    }
+    const saved = await f.service.finish_conversation(input, f.owner);
+    const claim = await f.record(saved.items![1]!.id);
+    expect(claim.evidence?.[0]).toMatchObject({ verified: true, excerpt: text });
+    if (file !== original) {
+      await expect(readFile(original)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    if (change === "dangling symlink") {
+      expect(await readlink(file)).toBe("missing");
+    } else {
+      expect(await readFile(file, "utf8")).toBe(
+        change === "restored excerpt" ? text : "external edit",
+      );
+    }
+    expect(f.retainedChunks()).toBe(0);
+  },
+);
+
+it("asks for the source capitalization when a quoted passage starts mid-sentence", async () => {
+  const f = await fixture();
+  const message = "Please remember that my preferred color is green.";
+  const context = withUserMessage(f.owner, message);
+  const input = {
+    attribution: "User",
+    excerpt: "My preferred color is green.",
+    items: [{ kind: "preference", text: "Preferred color is green." }],
+  } satisfies RememberInput;
+  await expect(f.service.remember(input, context)).rejects.toThrow(/preserving capitalization/);
+  const saved = await f.service.remember(
+    { ...input, excerpt: "my preferred color is green." },
+    context,
+  );
+  expect(saved.items[0]?.status).toBe("inserted");
 });
 
 it("remember links a claim to a uniquely matching page and cites the retained excerpt", async () => {
@@ -288,6 +465,11 @@ it("remember preserves different assertion dates and origins within calls and ag
   }
   expect(saved.items.at(-1)!.status).toBe("duplicate");
   expect(saved.items.at(-1)!.id).toBe(saved.items.at(-2)!.id);
+  const month = { kind: "event", text: "The workshop opened.", occurred_at: "2025-01" };
+  const same = await f.remember([month, month], { excerpt: "Workshop\0minutes" });
+  expect(same.items.map((i) => i.status)).toEqual(["inserted", "duplicate"]);
+  expect(same.items[1]!.id).toBe(same.items[0]!.id);
+
   const repeated = await f.remember(items);
   expect(repeated.receipt).toBe(null);
   expect(repeated.items.map((i) => i.status)).toStrictEqual(items.map(() => "duplicate"));
@@ -315,6 +497,8 @@ it("remember rejects agent inference and oversized excerpts and replays a host f
   await expect(readOnly.remember(input, f.owner)).rejects.toThrow(
     "Knowledge writes are disabled. This call used request ID",
   );
+  flush.tool.resolveUserMessageExcerpt = (excerpt: string) =>
+    excerpt === input.excerpt ? excerpt : undefined;
   const saved = await f.service.remember(input, flush),
     retried = await f.service.remember(input, flush);
   expect(saved.items[0]!.status).toBe("inserted");
@@ -381,13 +565,18 @@ it("requires explicit receipt recovery when a legacy batch omitted an assertion"
     ],
     deriveMemoryFlushRequestId(flushId, "Ships Friday.\nShips Friday."),
   );
-  // The original writer collapsed equal text/kind/subjects before attach + batch.
   const receipt = await retainedRememberBatch(f, input);
   const changedDates = [input.items[0]!, { ...input.items[1]!, occurred_at: "2026-11-03" }];
   await expect(f.retry({ ...input, requestId: undefined }, flushId)).rejects.toThrow(
     receipt.requestId,
   );
-  const fresh = await f.retry({ ...input, requestId: randomUUID(), items: changedDates });
+  f.owner.tool.resolveUserMessageExcerpt = (excerpt: string) =>
+    excerpt === input.excerpt ? excerpt : undefined;
+  const fresh = await f.retry({
+    ...input,
+    requestId: randomUUID(),
+    items: changedDates,
+  });
   expect(fresh.items.map((item) => item.status)).toEqual(["duplicate", "inserted"]);
   expect((await f.record(fresh.items[1]!.id)).record?.metadata?.occurred_at).toBe("2026-11-03");
   await f.withdraw(receipt, "Original withdrawn.");
@@ -427,7 +616,7 @@ it("does not substitute a replacement for an unrecorded external duplicate in a 
 const rememberIntent = (input: RememberInput) =>
   digest(canonical({ operation: "remember", input }));
 
-function archiveUpload(input: RememberInput & { requestId: string }) {
+function archiveUpload(input: ReturnType<typeof archiveRequest>) {
   return {
     requestId: input.requestId,
     filename: "excerpt.txt",
@@ -464,6 +653,8 @@ it.each(["attachment-after-chunk", "attachment-after-receipt", "implicit flush",
       "interrupted",
     );
     const before = duplicate ? f.files() : undefined;
+    f.owner.tool.resolveUserMessageExcerpt = (excerpt: string) =>
+      [input.excerpt, "Other bytes."].includes(excerpt) ? excerpt : undefined;
     const retry = (changes = {}) => f.retry({ ...input, ...changes });
     await expect(retry({ attribution: "Another speaker" })).rejects.toThrow(/different metadata/);
     await expect(retry({ excerpt: "Other bytes." })).rejects.toThrow(/differs/);
@@ -484,7 +675,7 @@ it.each(["attachment-after-chunk", "attachment-after-receipt", "implicit flush",
 
 async function retainedRememberBatch(
   f: Awaited<ReturnType<typeof fixture>>,
-  input: RememberInput & { requestId: string },
+  input: ReturnType<typeof archiveRequest>,
   intent?: string,
   subjectId?: string,
   storage = new KnowledgeStorage(f.config),
@@ -665,6 +856,8 @@ it("returns the winning duplicate when another writer accepts a planned insert",
   let originalFiles: string[] = [];
   writer.run = async (access, operation) => {
     const planned = await scan(access, operation);
+    f.owner.tool.resolveUserMessageExcerpt = (excerpt: string) =>
+      excerpt === text ? excerpt : undefined;
     await f.service.remember({ ...input, requestId: randomUUID() }, f.owner);
     winner = await f.retry(input);
     originalFiles = f.files();

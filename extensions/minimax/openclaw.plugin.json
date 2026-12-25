@@ -1,6 +1,9 @@
 {
   "id": "minimax",
   "categories": ["models"],
+  "homepage": "https://www.minimax.io/",
+  "privacyPolicyUrl": "https://platform.minimax.io/protocol/privacy-policy",
+  "termsOfServiceUrl": "https://platform.minimax.io/protocol/terms-of-service",
   "capabilityCatalogEntry": "./capability-catalog.ts",
   "activation": {
     "onStartup": false
@@ -8,6 +11,10 @@
   "enabledByDefault": true,
   "legacyPluginIds": ["minimax-portal-auth"],
   "providers": ["minimax", "minimax-portal"],
+  "providerNames": {
+    "minimax": "MiniMax",
+    "minimax-portal": "MiniMax Coding Plan"
+  },
   "modelCatalog": {
     "discovery": {
       "minimax": "runtime",

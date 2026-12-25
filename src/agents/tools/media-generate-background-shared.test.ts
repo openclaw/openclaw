@@ -274,7 +274,6 @@ describe("scheduleMediaGenerationTaskCompletion", () => {
             taskLabel: "QA lighthouse",
           }),
           scheduleBackgroundWork: (work) => {
-            // Register under the attempt owner, then execute after it is disposed.
             scheduled = backgroundReady.promise.then(work);
           },
           run,
@@ -317,8 +316,6 @@ describe("scheduleMediaGenerationTaskCompletion", () => {
   });
 
   it("keeps a generated media task active until completion delivery finishes", async () => {
-    // Mark completion only after the requester wake has been attempted; otherwise
-    // task status can say done before the visible media reaches the requester.
     const order: string[] = [];
     const scheduled: Array<() => Promise<void>> = [];
     const completeTaskRun = vi.fn(() => {
@@ -659,7 +656,7 @@ describe("createMediaGenerationTaskLifecycle", () => {
           status: "ok",
           statusLabel: "completed successfully",
           result: "generated",
-          ...(mediaUrls ? { mediaUrls } : {}),
+          mediaUrls,
         }),
       ).resolves.toEqual({ status: outcome });
     },

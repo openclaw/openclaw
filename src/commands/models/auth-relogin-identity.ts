@@ -28,9 +28,6 @@ export async function snapshotReloginAuthProfiles(params: {
   if (!(params.method.matchesSharedAccount ?? params.method.matchesPersonalAccount)) {
     return undefined;
   }
-  // Main-agent OAuth writes are redirected to the shared owner. Read that owner
-  // directly so its profiles are local candidates, while derived agents still
-  // exclude credentials inherited from the shared store.
   const storeAgentDir =
     path.resolve(params.agentDir) === path.resolve(resolveSharedMainAuthAgentDir())
       ? undefined
@@ -64,23 +61,20 @@ export function resolveReloginProfileIdentity(params: {
       profileId: requestedProfileId,
     };
     const previous = params.existingProfiles?.[requestedProfileId];
-    // An explicit slot can intentionally replace an account. Preserve the name
-    // only when the provider confirms the same account; never change slot routing.
-    if (previous?.displayName && matcher) {
+    if (previous && matcher) {
       try {
         if (matcher(profile.credential, previous)) {
-          return { profiles: [keepReloginDisplayName(profile, previous)] };
+          return { profiles: [keepReloginDisplayName(profile, previous)], reconnect: true };
         }
-      } catch {
-        // Unknown identity means no carried name, not a failed explicit sign-in.
-      }
+      } catch {}
     }
-    return { profiles: [profile] };
+    return { profiles: [profile], reconnect: false };
   }
 
   const canReplaceGeneratedProfile = params.method?.canReplaceGeneratedProfile;
   const generated = {
     profiles: params.profiles,
+    reconnect: false,
     ...(canReplaceGeneratedProfile && {
       validateCurrentCredential: (
         profileId: string,
@@ -90,7 +84,6 @@ export function resolveReloginProfileIdentity(params: {
           return;
         }
         const profile = params.profiles.find((candidate) => candidate.profileId === profileId);
-        // The writer supplies the authoritative row, including other providers.
         if (
           !profile ||
           current.provider !== profile.credential.provider ||
@@ -123,6 +116,7 @@ export function resolveReloginProfileIdentity(params: {
 
   const reusedProfileId = expectDefined(matchingProfileIds[0], "matched auth profile id");
   return {
+    reconnect: true,
     profiles: [
       keepReloginDisplayName(
         { ...returnedProfile, profileId: reusedProfileId },

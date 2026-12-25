@@ -105,7 +105,6 @@ it("retains management construction before late admission without granting anoth
   let construct: ReturnType<typeof bindCronManagementToolConstruction>;
   await runWithCronCreatorAuthorityCapability(scope, async () => {
     expect(bindCronManagementToolConstruction("other-run")).toBeUndefined();
-    // CLI preparation can precede the native runtime's delegated caller admission.
     construct = withoutGatewayToolCallerIdentity(() => bindCronManagementToolConstruction(runId));
     expect(construct).toBeTypeOf("function");
     await runInDetachedAsyncContext(async () => {
@@ -121,7 +120,6 @@ it("retains management construction before late admission without granting anoth
   const later = admittedFixture("later-owner");
   await later.run(() => {
     expect(bindCronManagementGrant(later.scope.runId)).toBeDefined();
-    // An expired callback cannot fall through to an unrelated ambient management scope.
     expect(construct!(() => bindCronManagementGrant(later.scope.runId))).toBeUndefined();
   });
 });

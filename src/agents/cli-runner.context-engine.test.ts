@@ -1,4 +1,3 @@
-/** Tests CLI runner integration with context-engine lifecycle hooks. */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
@@ -73,8 +72,6 @@ function createLifecycle() {
   };
 }
 
-// The context engine reads history from the canonical store, so the runner must forward
-// the exact target it was given rather than re-deriving one from a session file token.
 const sessionTarget = {
   agentId: "main",
   sessionId: "openclaw-session-1",
@@ -232,7 +229,6 @@ describe("runPreparedCliAgent context engine lifecycle", () => {
     const result = await runCliAgent(context.params);
 
     expect(result.meta.agentMeta?.sessionId).toBe("existing-external-cli-session");
-    // An acknowledgement-only backend has no checkpoint update for the store to apply.
     expect(result.meta.agentMeta?.cliSessionBinding).toBeUndefined();
     expect(result.meta.terminalReply).toEqual({ disposition: "empty" });
     expect(executeMock).toHaveBeenCalledWith(context, "existing-external-cli-session", undefined);
@@ -246,15 +242,49 @@ describe("runPreparedCliAgent context engine lifecycle", () => {
     );
   });
 
-  it.each(["", "NO_REPLY"])("rejects a result-required ordinary completion %j", async (text) => {
+  it("rejects a result-required ordinary empty completion", async () => {
     const context = buildPreparedContext(createContextEngine());
     context.params.terminalReplyExpectation = "result-required";
-    executeMock.mockResolvedValue({ text, rawText: text });
+    executeMock.mockResolvedValue({ text: "", rawText: "" });
 
     await expect(runPreparedCliAgent(context)).rejects.toMatchObject({
       reason: "empty_response",
     });
   });
+
+  it.each([
+    {
+      verdict: "missing result",
+      output: {},
+      expected: {
+        error: { kind: "incomplete_turn", fallbackSafe: false },
+        terminalReply: { disposition: "empty" },
+      },
+    },
+    {
+      verdict: "an interrupted turn",
+      output: { terminalInterruption: { reason: "aborted" as const } },
+      expected: { aborted: true, providerStarted: true, stopReason: "aborted" },
+    },
+    {
+      verdict: "a yielded turn",
+      output: { yielded: true as const },
+      expected: { yielded: true, livenessState: "paused", stopReason: "end_turn" },
+    },
+  ] satisfies Array<{ verdict: string; output: object; expected: Record<string, unknown> }>)(
+    "settles a result-required NO_REPLY as $verdict",
+    async ({ output, expected }) => {
+      const context = buildPreparedContext(createContextEngine());
+      context.params.terminalReplyExpectation = "result-required";
+      executeMock.mockResolvedValue({ text: "NO_REPLY", rawText: "NO_REPLY", ...output });
+
+      const result = await runPreparedCliAgent(context);
+      expect(result.meta).toMatchObject(expected);
+      if ("error" in expected) {
+        expect(result.meta.executionTrace?.fallbackUsed).toBe(false);
+      }
+    },
+  );
 
   it("finalizes full post-bootstrap history with transcript turn text", async () => {
     const { bootstrap, afterTurn, maintain, dispose } = createLifecycle();
@@ -334,9 +364,13 @@ describe("runPreparedCliAgent context engine lifecycle", () => {
     }));
     const context = buildPreparedContext(createContextEngine({ bootstrap, assemble }));
     const { systemPrompt } = context;
+    const beforePrompt = vi.fn(async () => {});
+    context.params.beforePrompt = beforePrompt;
 
     await runPreparedCliAgent(context);
 
+    expect(historyMock).toHaveBeenCalledBefore(beforePrompt);
+    expect(beforePrompt).toHaveBeenCalledBefore(assemble);
     expect(assemble).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ messages: history, prompt: "transcript visible ask" }),
     );
@@ -419,7 +453,6 @@ describe("runPreparedCliAgent context engine lifecycle", () => {
       expect(lifecycle).toEqual(["open"]);
       finishBootstrap.resolve();
       await run;
-      // Assembly then reopens the same fenced source.
       expect(lifecycle).toEqual(["open", "bootstrap-settled", "release", "open", "release"]);
     } finally {
       finishBootstrap.resolve();

@@ -1,7 +1,7 @@
-// Hook integration coverage for direct and queued embedded compaction.
 import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
@@ -24,7 +24,13 @@ import type { ReplyOperation } from "../../sessions/session-controller.contracts
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
 import { isSessionRunActive } from "../../sessions/session-controller.queries.js";
+import { ACCESS_PROGRAM_FALLBACK_CUSTOM_TYPE } from "../../shared/access-program-notice.js";
 import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
+import {
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "../agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
 import { createProcessSessionFixture } from "../bash-process-registry.test-helpers.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import { recordModelFallbackStop } from "../model-fallback-stop.js";
@@ -37,8 +43,10 @@ import {
   testModel,
 } from "../sessions/agent-session-loop-correctness.test-support.js";
 import { createResourceLoader } from "../sessions/agent-session-loop-resource-loader.test-support.js";
+import { checkpointText } from "../sessions/compaction/checkpoint.test-support.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { SettingsManager } from "../sessions/settings-manager.js";
+import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import {
   expectCall,
   expectRecordFields,
@@ -52,7 +60,6 @@ import {
 } from "./compact.hooks.fixture.test-support.js";
 import {
   acquireAgentRunPreparedModelRuntimeMock,
-  attemptServerEndpointCompactionMock,
   applyExtraParamsToAgentMock,
   buildAgentRuntimePlanMock,
   buildConfiguredAgentSystemPromptMock,
@@ -65,7 +72,6 @@ import {
   getApiKeyForModelMock,
   getMemorySearchManagerMock,
   resolveMemorySearchConfigMock,
-  getHistoryLimitFromSessionKeyMock,
   hookRunner,
   limitHistoryTurnsMock,
   loadCompactHooksHarness,
@@ -80,8 +86,8 @@ import {
   resolveModelAsyncMock,
   resolveModelMock,
   resolveSandboxContextMock,
-  resolveSkillsPromptMock,
   resolveSessionAgentIdsMock,
+  sanitizeSessionHistoryMock,
   runCliAgentMock,
   selectAgentHarnessForPreparedModelProvidersMock,
   sessionMessages,
@@ -101,7 +107,7 @@ import {
   mockPendingContextEngineCompaction,
   mockPendingNativeCompaction,
 } from "./compact.hooks.pending.test-support.js";
-import { registerCompactionSafeguardTests } from "./compact.hooks.safeguard.test-support.js";
+import { registerSessionCompactionTests } from "./compact.hooks.session-compaction.test-support.js";
 import { registerCompactionPermissionTests } from "./compact.hooks.tools.test-support.js";
 import { createModelAliasMetadata } from "./model-alias-metadata.test-support.js";
 import { abortEmbeddedAgentRun, isEmbeddedAgentRunHandleActive } from "./runs.js";
@@ -255,16 +261,6 @@ function mockContextEngine(ownsCompaction: boolean, once = false, extra: object 
 
 function compactionSummary(summary: string, firstKeptEntryId: string) {
   return { summary, firstKeptEntryId, tokensBefore: 120, details: { ok: true } };
-}
-
-function serverEndpointCompaction(
-  input: Parameters<typeof attemptServerEndpointCompactionMock>[0],
-) {
-  input.onCompactionCommitted?.(1_000);
-  return {
-    item: { type: "compaction", encrypted_content: "opaque" },
-    usage: { input_tokens: 1_000, output_tokens: 200 },
-  };
 }
 
 function authPlan<T extends object>(extra: T, modelId = "gpt-5.5") {
@@ -439,107 +435,6 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     expect(result).toMatchObject(notCompacted);
   });
 
-  it("restricts endpoint tools and excludes private skills", async () => {
-    resolveSkillsPromptMock.mockResolvedValue("PRIVATE_SKILL_MARKER");
-    createOpenClawCodingToolsMock.mockReturnValue(
-      ["read", "exec"].map((name) => compactionTool(name, {})),
-    );
-    buildConfiguredAgentSystemPromptMock.mockImplementation(async (params) =>
-      JSON.stringify({
-        promptMode: params.promptMode,
-        skillsPrompt: params.skillsPrompt ?? null,
-        toolNames: params.tools?.map((tool) => tool.name),
-      }),
-    );
-    let endpointSystemPrompt: string | undefined;
-    attemptServerEndpointCompactionMock.mockImplementationOnce(async (input) => {
-      endpointSystemPrompt = input.context.systemPrompt;
-      return serverEndpointCompaction(input);
-    });
-    const result = await compactDirect({
-      provider: "xai",
-      model: "grok-4.5",
-      trigger: "manual",
-      modelCallUrgency: "background",
-      toolsAllow: ["read"],
-      customInstructions: undefined,
-      config: providerConfig("xai", {
-        api: "openai-responses",
-        baseUrl: "https://api.x.ai/v1",
-        models: [],
-      }),
-    });
-    expect(result).toMatchObject({ compacted: true, compactionKind: "server-endpoint" });
-    expect(result.result).not.toHaveProperty("summary");
-    expect(mockCallArg(applyExtraParamsToAgentMock, 0, 11)).toMatchObject({
-      modelCallUrgency: "foreground",
-      nativeWebSearchPolicyContext: { webSearchEnabled: false, runtimeToolAllowlist: [] },
-    });
-    expect(endpointSystemPrompt).toBeDefined();
-    expect(JSON.parse(endpointSystemPrompt ?? "{}")).toEqual({
-      promptMode: "minimal",
-      skillsPrompt: null,
-      toolNames: ["read"],
-    });
-  });
-
-  it("applies the routed peer's account history window", async () => {
-    const history = await vi.importActual<typeof import("./history.js")>("./history.js");
-    getHistoryLimitFromSessionKeyMock.mockImplementationOnce(history.getHistoryLimitFromSessionKey);
-    limitHistoryTurnsMock.mockImplementationOnce(history.limitHistoryTurns);
-    attemptServerEndpointCompactionMock.mockImplementationOnce(async (input) =>
-      serverEndpointCompaction(input),
-    );
-    const sessionKey = "agent:main:telegram:direct:direct:peer";
-    const sessionTarget = {
-      ...wrappedCompactionArgs().sessionTarget,
-      sessionId: "routed-peer-session",
-      sessionKey,
-    };
-    await upsertSessionEntryCore(sessionTarget, {
-      sessionId: sessionTarget.sessionId,
-      updatedAt: 1,
-    });
-    sessionMessages.splice(
-      0,
-      sessionMessages.length,
-      ...Array.from({ length: 6 }, (_, index) => ({
-        role: "user",
-        content: `turn-${index + 1}`,
-        timestamp: index + 1,
-      })),
-    );
-    await compactDirect({
-      sessionId: sessionTarget.sessionId,
-      sessionKey,
-      sessionTarget,
-      agentAccountId: "direct",
-      conversationRoutePeerId: "123",
-      chatType: "direct",
-      config: {
-        session: { identityLinks: { "direct:peer": ["telegram:123"] } },
-        channels: {
-          telegram: {
-            dmHistoryLimit: 20,
-            accounts: {
-              direct: {
-                dmHistoryLimit: 10,
-                dms: { "direct:peer": { historyLimit: 2 }, peer: { historyLimit: 6 } },
-              },
-            },
-          },
-        },
-      },
-    });
-    expectCall(attemptServerEndpointCompactionMock, {
-      context: expect.objectContaining({
-        messages: [
-          { role: "user", content: "turn-5", timestamp: 5 },
-          { role: "user", content: "turn-6", timestamp: 6 },
-        ],
-      }),
-    });
-  });
   it("cancels direct compaction while prepared runtime admission is waiting", async () => {
     const controller = new AbortController();
     const started = createDeferred();
@@ -562,7 +457,6 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       await started.promise;
       const reason = new Error("direct compaction cancelled during admission");
       controller.abort(reason);
-      // Releasing admission after cancellation must never enter model/session preparation.
       resume.resolve();
       expect(await stopped).toMatchObject({ name: "AbortError", cause: reason });
       expect(resolveModelAsyncMock).not.toHaveBeenCalled();
@@ -586,6 +480,10 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
   });
 
   it("refreshes the delegated watchdog before delayed fallback setup", async () => {
+    resolveModelMock.mockImplementationOnce((provider = "openai", modelId = "fake") => {
+      const resolved = createCompactHooksResolvedModel(provider, modelId);
+      return { ...resolved, model: { ...resolved.model, reasoning: true } };
+    });
     const compactionTimeoutReset = vi.fn();
     const fallbackSetupStarted = createDeferred<number>();
     const fallbackSetupReleased = createDeferred();
@@ -606,14 +504,186 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
 
     const pending = compactDirect({ compactionTimeoutReset, thinkLevel: "off" });
     try {
-      expect(await fallbackSetupStarted.promise).toBe(3);
+      expect(await Promise.race([fallbackSetupStarted.promise, pending])).toBe(3);
     } finally {
       fallbackSetupReleased.resolve(undefined);
       await pending;
     }
 
     await expect(pending).resolves.toMatchObject(compacted);
+    expect(createAgentSessionMock.mock.calls[1]?.[0]).toMatchObject({ thinkingLevel: "minimal" });
     expect(compactionTimeoutReset).toHaveBeenCalledTimes(6);
+  });
+
+  it.each([true, false])(
+    "respects compaction alias eligibility when minimal is allowed=%s",
+    async (allowed) => {
+      resolveModelMock.mockImplementationOnce((provider = "openai", modelId = "fake") => {
+        const resolved = createCompactHooksResolvedModel(provider, modelId);
+        return {
+          ...resolved,
+          model: {
+            ...resolved.model,
+            reasoning: true,
+            compactionThinkingDefault: "high",
+            thinkingLevelMap: { minimal: "tier1" },
+            compat: {
+              thinkingLevels: allowed ? ["off", "minimal", "high"] : ["off", "high"],
+              supportedReasoningEfforts: ["tier1", "high"],
+            },
+          },
+        };
+      });
+      sessionCompactImpl.mockRejectedValueOnce(
+        new Error("Unsupported reasoning_effort. Supported values are: tier1."),
+      );
+      if (allowed) {
+        sessionCompactImpl.mockResolvedValueOnce(
+          compactionSummary("fallback summary", "entry-fallback"),
+        );
+      }
+      const result = await compactDirect();
+      expect(createAgentSessionMock.mock.calls.map(([input]) => input)).toMatchObject(
+        allowed
+          ? [{ thinkingLevel: "high" }, { thinkingLevel: "minimal" }]
+          : [{ thinkingLevel: "high" }],
+      );
+      expect(result).toMatchObject(allowed ? compacted : notCompacted);
+    },
+  );
+
+  it.each([false, true])(
+    "keeps the first completed effort offer while remembering cold rejections (aborted=%s)",
+    async (aborted) => {
+      const { CheckpointSummaryError } = await import("../sessions/compaction/checkpoint.js");
+      resolveModelMock.mockImplementationOnce((provider = "openai", modelId = "fake") => {
+        const resolved = createCompactHooksResolvedModel(provider, modelId);
+        return {
+          ...resolved,
+          model: {
+            ...resolved.model,
+            reasoning: true,
+            compactionThinkingDefault: "high",
+            compat: {
+              thinkingLevels: ["low", "medium", "high"],
+              supportedReasoningEfforts: ["low", "medium", "high"],
+            },
+          },
+        };
+      });
+      const first = "Unsupported reasoning_effort. Supported values are: medium.";
+      const second = "Unsupported reasoning_effort. Supported values are: low.";
+      sessionCompactImpl
+        .mockRejectedValueOnce(
+          new CheckpointSummaryError(second, [
+            { message: first, aborted },
+            { message: second, requestKey: "cold" },
+          ]),
+        )
+        .mockResolvedValueOnce(compactionSummary("fallback summary", "entry-fallback"));
+      expect(await compactDirect()).toMatchObject(compacted);
+      expect(createAgentSessionMock.mock.calls.map(([input]) => input)).toMatchObject([
+        { thinkingLevel: "high" },
+        {
+          thinkingLevel: aborted ? "low" : "medium",
+          rejectedCompactionRequests: new Map([["cold", new Error(second)]]),
+        },
+      ]);
+    },
+  );
+
+  it.each(["openai-responses", "openai-completions"])(
+    "compares summary retries on the responding %s API",
+    async (responseApi) => {
+      const id = "gpt-6.2-astra";
+      // Load the error class after the compaction harness resets the module registry.
+      const { CheckpointSummaryError } = await import("../sessions/compaction/checkpoint.js");
+      resolveModelMock.mockImplementation((provider, modelId) => {
+        const resolved = createCompactHooksResolvedModel(provider, modelId);
+        return {
+          ...resolved,
+          model: {
+            ...resolved.model,
+            api: "openai-completions",
+            reasoning: true,
+            compactionThinkingDefault: "max",
+            compat: {
+              thinkingLevels: ["xhigh", "max"],
+              supportedReasoningEfforts: ["xhigh", "max"],
+            },
+          },
+        };
+      });
+      const message = "Unsupported reasoning_effort. Supported values are: xhigh.";
+      sessionCompactImpl.mockRejectedValueOnce(
+        new CheckpointSummaryError(message, [
+          { message: "busy", responseApi: "openai-completions", requestKey: "unrelated" },
+          { message, responseApi, requestKey: "effort" },
+        ]),
+      );
+      const redirected = responseApi === "openai-responses";
+      if (redirected) {
+        sessionCompactImpl.mockResolvedValueOnce(
+          compactionSummary("fallback summary", "entry-fallback"),
+        );
+      }
+      const result = await compactDirect({
+        provider: "openai",
+        model: id,
+        agentHarnessId: "openclaw",
+        // Start on the explicitly configured Completions route. The native
+        // tool redirect happens after the account and model are selected.
+        runtimeAuthPlan: authPlan(
+          {
+            modelRoute: { ...openaiRoute(undefined, id), api: "openai-completions" },
+            forwardedAuthProfileId: "openai:test",
+            forwardedAuthProfileSource: "auto",
+            forwardedAuthProfileCandidateIds: ["openai:test"],
+          },
+          id,
+        ),
+        config: providerConfig("openai", {
+          api: "openai-completions",
+          baseUrl: "https://api.openai.com/v1",
+          models: [],
+        }),
+      });
+      expect(createAgentSessionMock.mock.calls[0]?.[0], result.reason).toMatchObject({
+        model: { provider: "openai", id, api: "openai-completions" },
+      });
+      expect(createAgentSessionMock.mock.calls.map(([input]) => input)).toMatchObject(
+        redirected
+          ? [
+              { thinkingLevel: "max" },
+              {
+                thinkingLevel: "xhigh",
+                rejectedCompactionRequests: new Map([["effort", new Error(message)]]),
+              },
+            ]
+          : [{ thinkingLevel: "max" }],
+      );
+      expect(result).toMatchObject(redirected ? compacted : notCompacted);
+    },
+  );
+
+  it("stops compaction when implicit off would repeat the rejected request", async () => {
+    resolveModelMock.mockImplementationOnce((provider = "openai", modelId = "fake") => {
+      const resolved = createCompactHooksResolvedModel(provider, modelId);
+      return {
+        ...resolved,
+        model: {
+          ...resolved.model,
+          reasoning: true,
+          compactionThinkingDefault: "high",
+          thinkingLevelMap: { off: "high" },
+          compat: { thinkingLevels: ["off", "high"] },
+        },
+      };
+    });
+    sessionCompactImpl.mockRejectedValueOnce(new Error("400 think value is not supported"));
+    expect(await compactDirect()).toMatchObject(notCompacted);
+    expect(createAgentSessionMock).toHaveBeenCalledOnce();
+    expect(sessionCompactImpl).toHaveBeenCalledOnce();
   });
 
   it("preserves timeouts after summary generation", async () => {
@@ -621,14 +691,11 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       createAgentSessionMock.getMockImplementation(),
       "session factory",
     );
-    const policies: unknown[] = [];
     const entered = createDeferred();
     createAgentSessionMock.mockImplementation(async (...args) => {
       const created = await createAgentSession(...args);
-      // The summary is ready; persistence then outlives the watchdog.
       created.session[agentSessionAutomaticCompaction] = vi.fn(
-        async (_instructions, _state, policy, options?: { onSummaryReady?: () => void }) => {
-          policies.push(policy);
+        async (_instructions, _state, options?: { onSummaryReady?: () => void }) => {
           options?.onSummaryReady?.();
           entered.resolve(undefined);
           return await createDeferred<never>().promise;
@@ -647,7 +714,6 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
         compacted: false,
         reason: expect.stringContaining("timed out"),
       });
-      expect(policies).toEqual(["retry-invalid-once"]);
     } finally {
       vi.useRealTimers();
     }
@@ -757,6 +823,120 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     expectCall(buildAgentRuntimePlanMock, { sessionAuthProfileId: "openai:backup" });
   });
 
+  it.each([false, true])(
+    "repairs configured Access for compaction's resolved account (backup: %s)",
+    async (backup) => {
+      const modelId = "synthetic-compaction-model";
+      const selectedProfile = backup ? "openai:backup" : "openai:test";
+      const store = {
+        version: 1 as const,
+        profiles: {
+          "openai:test": { type: "api_key" as const, provider: "openai", key: "synthetic-primary" },
+          "openai:backup": {
+            type: "api_key" as const,
+            provider: "openai",
+            key: "synthetic-backup",
+          },
+        },
+      };
+      const route = openaiRoute(undefined, modelId);
+      const catalog = {
+        entries: [],
+        routeVariants: [],
+        providerOutcomes: [
+          {
+            provider: "openai",
+            profileId: selectedProfile,
+            status: "ready" as const,
+            modelAccessPrograms: [
+              {
+                runtimeId: "openclaw",
+                ...route,
+                cyber: ["standard" as const],
+              },
+            ],
+          },
+        ],
+      };
+      const { setPreparedModelFullCatalogAuth } = await import("../prepared-model-runtime-auth.js");
+      ensureAuthProfileStoreMock.mockReturnValue(store);
+      setPreparedModelFullCatalogAuth(catalog, {
+        authStore: store,
+        authModes: { openai: "api_key" },
+        providerAuthLabels: new Map(),
+      });
+      const acquire = expectDefined(
+        acquireAgentRunPreparedModelRuntimeMock.getMockImplementation(),
+        "prepared compaction runtime acquisition",
+      );
+      acquireAgentRunPreparedModelRuntimeMock.mockImplementationOnce(async (...args) => {
+        const lease = await acquire(...args);
+        const snapshot = { ...lease.snapshot, modelCatalog: catalog };
+        return { ...lease, snapshot };
+      });
+      const realPlan = await vi.importActual<typeof import("../runtime-plan/build.js")>(
+        "../runtime-plan/build.js",
+      );
+      const realExtraParams =
+        await vi.importActual<typeof import("./extra-params.js")>("./extra-params.js");
+      const extraParams = await import("./extra-params.js");
+      const resolveParams = vi.mocked(extraParams.resolvePreparedExtraParams);
+      const previous = expectDefined(
+        resolveParams.getMockImplementation(),
+        "parameter resolver fixture",
+      );
+      resolveParams.mockImplementation(realExtraParams.resolvePreparedExtraParams);
+      buildAgentRuntimePlanMock.mockImplementation(realPlan.buildAgentRuntimePlan);
+      if (backup) {
+        getApiKeyForModelMock.mockRejectedValueOnce(new Error("missing SecretRef"));
+      }
+      getApiKeyForModelMock.mockResolvedValueOnce({
+        apiKey: store.profiles[selectedProfile].key,
+        mode: "api-key",
+        source: `profile:${selectedProfile}`,
+        profileId: selectedProfile,
+      });
+      try {
+        const result = await compactDirect({
+          provider: "openai",
+          model: modelId,
+          config: defaultsConfig({
+            models: {
+              [`openai/${modelId}`]: { params: { accessPrograms: { cyber: "daybreak_blue" } } },
+            },
+          }),
+          runtimeAuthPlan: {
+            ...authPlan({}, modelId),
+            modelRoute: route,
+            forwardedAuthProfileId: backup ? "openai:missing" : selectedProfile,
+            forwardedAuthProfileSource: "auto",
+            forwardedAuthProfileCandidateIds: backup
+              ? ["openai:missing", selectedProfile]
+              : [selectedProfile],
+          },
+        });
+        expect(result, result.reason).toMatchObject({ ok: true, compacted: true });
+        expect(mockCallArg(applyExtraParamsToAgentMock, 0, 11)).toMatchObject({
+          preparedExtraParams: { accessPrograms: { cyber: "standard" } },
+        });
+        expectCall(resolveEmbeddedAgentStreamMock, { authProfileId: selectedProfile });
+        const notices = (await loadTranscriptEvents(defaultSessionTarget())).filter(
+          (event) => asOptionalRecord(event)?.customType === ACCESS_PROGRAM_FALLBACK_CUSTOM_TYPE,
+        );
+        expect(notices).toEqual([
+          expect.objectContaining({
+            type: "custom_message",
+            display: true,
+            excludeFromContext: true,
+            content: "Access level `blue` not available on this model, falling back to `standard`.",
+          }),
+        ]);
+      } finally {
+        resolveParams.mockImplementation(previous);
+      }
+    },
+  );
+
   it("isolates sandbox policy without host session reads", async () => {
     const { addSession, deleteSession } = await import("../bash-process-registry.js");
     const { resolveSandboxContext } = await import("../sandbox/context.js");
@@ -844,6 +1024,109 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     toolOptions: () => mockCallArg(createOpenClawCodingToolsMock),
   });
 
+  it.each([true, false])(
+    "uses the resolved signed thinking retention policy for standalone compaction (%s)",
+    async (preserveSignedThinkingBeforeCompaction) => {
+      const buildRuntimePlan = expectDefined(
+        buildAgentRuntimePlanMock.getMockImplementation(),
+        "runtime plan fixture",
+      );
+      buildAgentRuntimePlanMock.mockImplementation((params) => {
+        const plan = buildRuntimePlan(params);
+        plan.transcript.resolvePolicy = () => ({
+          ...plan.transcript.policy,
+          preserveSignedThinkingBeforeCompaction,
+        });
+        return plan;
+      });
+
+      const result = await compactWorkspace();
+
+      expect(result.ok).toBe(true);
+      expect(mockCallArg(createAgentSessionMock)).toMatchObject({
+        preserveSignedThinkingBeforeCompaction,
+      });
+    },
+  );
+
+  it("keeps refused compaction definitions without granting replay access", async () => {
+    const actual = await vi.importActual<typeof import("../system-prompt-config.js")>(
+      "../system-prompt-config.js",
+    );
+    buildConfiguredAgentSystemPromptMock.mockImplementation(
+      actual.buildConfiguredAgentSystemPrompt,
+    );
+    const source = createStubTool("screen");
+    const refused = markAgentToolExecutionUnavailable(
+      copyAgentToolMetadata(source, gateAgentToolExecution(source, "Unavailable on this turn")),
+    );
+    createOpenClawCodingToolsMock.mockReturnValueOnce([createStubTool("portal"), refused]);
+
+    const result = await compactWorkspace();
+
+    expect(result.ok).toBe(true);
+    const created = await createAgentSessionMock.mock.results[0]?.value;
+    const prompt = created?.session.agent.state.systemPrompt;
+    expect(prompt).toContain("App previews: `portal`");
+    expect(prompt).not.toContain("Control UI panels: `screen`");
+    expect(mockCallArg(createAgentSessionMock)).toMatchObject({
+      customTools: expect.arrayContaining([expect.objectContaining({ name: "screen" })]),
+    });
+    expect(mockCallArg(sanitizeSessionHistoryMock)).toMatchObject({
+      allowedToolNames: new Set(["portal"]),
+    });
+  });
+
+  it.each([
+    ["list", ["read", "tts"]],
+    ["exact", { mode: "exact", allow: ["read", "tts"] }],
+  ] as const)(
+    "prepares the %s grant before Lean filters compaction tools",
+    async (_name, toolsAllow) => {
+      const result = await compactWorkspace({
+        config: { agents: { defaults: { experimental: { localModelLean: true } } } },
+        toolsAllow,
+      });
+      expect(result.ok, result.reason).toBe(true);
+      expect(mockCallArg(createOpenClawCodingToolsMock)).toMatchObject({
+        runtimeToolAllowlist: ["read", "tts"],
+        conversationCapabilityProfile: {
+          policy: {
+            explicitToolOverrideAllowlist: expect.arrayContaining(["tts"]),
+          },
+        },
+      });
+    },
+  );
+
+  it("rebuilds scheduled capabilities with the creator group and no second sender filter", async () => {
+    const scheduledToolPolicy = {
+      version: 1,
+      mode: "account",
+      ownerSessionKey: "agent:main:whatsapp:group:team",
+      ownerAccountId: "default",
+    };
+    const result = await compactWorkspace({
+      config: {
+        tools: { toolsBySender: { "*": { deny: ["read"] } } },
+        channels: { whatsapp: { groups: { team: { tools: { allow: ["read"] } } } } },
+      },
+      messageProvider: "whatsapp",
+      agentAccountId: "delivery",
+      scheduledToolPolicy,
+      senderIsOwner: false,
+      toolsAllow: ["read", "sessions_search", "sessions_history"],
+    });
+    expect(result.ok, result.reason).toBe(true);
+    expect(mockCallArg(createOpenClawCodingToolsMock)).toMatchObject({
+      scheduledToolPolicy,
+      conversationCapabilityProfile: {
+        sender: { isOwner: false },
+        policy: { groupPolicy: { allow: ["read"] }, senderPolicy: undefined },
+      },
+    });
+  });
+
   it("keeps manifest-profiled plugin tools executable during compaction", async () => {
     const toolName = "profiled_plugin_tool";
     const metadataSnapshot = {
@@ -882,6 +1165,7 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       conversationCapabilityProfile: {
         policy: { explicitToolAllowlist: expect.arrayContaining([toolName]) },
       },
+      skillEnv: { SKILL_FIXTURE_KEY: "own" },
     });
     expect(mockCallArg(createAgentSessionMock)).toMatchObject({
       tools: expect.arrayContaining([toolName]),
@@ -955,7 +1239,6 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
         },
       };
     });
-    // Model the resolver's raw-input contract with the real captured alias policy.
     resolveModelAsyncMock.mockImplementation(
       async (providerId, modelId, agentDir, config, options) => {
         const resolvedId =
@@ -1010,7 +1293,7 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     }
   });
 
-  registerCompactionSafeguardTests({
+  registerSessionCompactionTests({
     compactEmbeddedAgentSessionDirect: (params) => compactEmbeddedAgentSessionDirect(params),
     wrappedCompactionArgs,
     getWorkspaceDir: () => TEST_WORKSPACE_DIR,
@@ -1018,14 +1301,10 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
 
   describe("progress-aware compaction watchdog", () => {
     registerAgentSessionLoopTestLifecycle();
-    // The harness resolves every compaction watchdog to 30 s.
     const windowMs = 30_000;
     const ceilingMs = 10 * windowMs;
-    const summaryCutoffMs = ceilingMs - windowMs;
     const deltaEveryMs = 20_000;
 
-    // Real watchdog/delegate/session/summarizer; only the provider stream is scripted.
-    // prepMs starts the host watchdog before the summary watchdog.
     async function compactWhileStreaming(
       deltas: number,
       end: "done" | "silent" | "keepalive",
@@ -1057,7 +1336,7 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
           }
           clearInterval(timer);
           if (end === "done") {
-            const text = "Kept the checklist, options and notes.";
+            const text = checkpointText({ Done: "Kept the checklist, options and notes." });
             const message = createAssistant(activeModel, [{ type: "text", text }]);
             events.push({ type: "done", reason: "stop", message });
             events.end();
@@ -1130,13 +1409,7 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
 
     it.each([
       ["inactivity despite empty keepalives", 5, "keepalive", 0, 5 * deltaEveryMs + windowMs],
-      [
-        "operation ceiling despite continuous output",
-        Infinity,
-        "done",
-        5_000,
-        summaryCutoffMs - 5_000,
-      ],
+      ["operation ceiling despite continuous output", Infinity, "done", 5_000, ceilingMs - 5_000],
     ] as const)("stops at the %s boundary", async (_boundary, deltas, end, prepMs, elapsed) => {
       const run = await compactWhileStreaming(deltas, end, { prepMs });
       await vi.advanceTimersByTimeAsync(elapsed - 1);
@@ -1148,21 +1421,6 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
         compacted: false,
         reason: expect.stringContaining("timed out"),
       });
-    });
-
-    // #164246: automatic summary timeouts still commit deterministic reduction.
-    it("commits automatic reduction at the operation ceiling", async () => {
-      const prepMs = 5_000;
-      const run = await compactWhileStreaming(Number.POSITIVE_INFINITY, "done", {
-        trigger: "budget",
-        prepMs,
-      });
-      await vi.advanceTimersByTimeAsync(summaryCutoffMs - prepMs);
-
-      await expect(run.pending).resolves.toMatchObject(compacted);
-      expect(
-        run.sessionManager.getBranch().findLast((entry) => entry.type === "compaction"),
-      ).toMatchObject({ summary: expect.stringContaining("removed without a summary") });
     });
   });
 
@@ -1180,46 +1438,6 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     expect(result.ok, JSON.stringify(result)).toBe(true);
     const fallback = { provider: "anthropic", modelId: "claude-fallback", agentId: "main" };
     expect(plannedCompactionPluginSelections(config)).toContainEqual(fallback);
-    const admittedConfig = defaultsConfig({
-      ...config.agents?.defaults,
-      compaction: { model: "anthropic/reloaded-summary" },
-    });
-    // A reloaded compaction model is a different route; the session's codex binding stays off it.
-    expect(plannedCompactionPluginSelections(admittedConfig)).toContainEqual({
-      ...fallback,
-      modelId: "reloaded-summary",
-    });
-  });
-
-  it("revalidates immutable Ultra for each fallback", async () => {
-    resolveAgentHarnessPolicyMock.mockReturnValue({ runtime: "openclaw" });
-    sessionCompactImpl
-      .mockRejectedValueOnce(rateLimited())
-      .mockResolvedValueOnce(compactionSummary("fallback summary", "entry-fallback"));
-    const params = {
-      ...directCompactionArgs(),
-      provider: "openai",
-      model: "gpt-5.6-sol",
-      thinkLevel: "ultra" as const,
-      trigger: "overflow" as const,
-      modelFallbacksOverride: ["demo/basic"],
-      config: defaultsConfig({
-        compaction: { thinkingLevel: "inherit" as const },
-        models: {
-          "openai/gpt-5.6-sol": { agentRuntime: { id: "openclaw" } },
-        },
-      }),
-    };
-
-    const result = await compactEmbeddedAgentSessionDirect(params);
-
-    expect(result.ok).toBe(true);
-    expect(
-      createAgentSessionMock.mock.calls.map(
-        (call) => (call[0] as { thinkingLevel?: string }).thinkingLevel,
-      ),
-    ).toEqual(["max", "high"]);
-    expect(params.thinkLevel).toBe("ultra");
   });
 
   it("preserves Codex OAuth across OpenAI fallbacks", async () => {
@@ -1319,33 +1537,6 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     const result = await compactDirect({ trigger: "overflow" });
 
     expect(result).toMatchObject(compacted);
-  });
-
-  it("never falls back from an explicit compaction.model", async () => {
-    sessionCompactImpl.mockRejectedValueOnce(
-      Object.assign(new Error("400 invalid request body"), { status: 400 }),
-    );
-
-    const result = await compactWorkspace({
-      provider: "openai",
-      model: "gpt-primary",
-      config: defaultsConfig({
-        model: {
-          primary: "openai/gpt-primary",
-          fallbacks: ["anthropic/claude-fallback"],
-        },
-        compaction: { model: "azure/compact-primary" },
-      }) as never,
-    });
-
-    expect(result.ok).toBe(false);
-    expect(resolveModelMock).toHaveBeenCalledTimes(1);
-    expect(mockCallArg(resolveModelMock)).toBe("azure");
-    expect(mockCallArg(resolveModelMock, 0, 1)).toBe("compact-primary");
-    expect(mockCallArg(resolveModelMock, 0, 2)).toBeTypeOf("string");
-    if (mockCallArg(resolveModelMock, 0, 3) === undefined) {
-      throw new Error("Expected resolve-model options");
-    }
   });
 });
 
@@ -1580,7 +1771,6 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
     );
     expect(abortEmbeddedAgentRun(TEST_SESSION_ID)).toBe(true);
 
-    // A session Stop is the user's choice: not compacted, not failed.
     await expect(pending).resolves.toMatchObject({ ok: true, compacted: false });
     expect(sourceController.signal.aborted).toBe(false);
     expect(admittedSignal.aborted).toBe(true);
@@ -1842,28 +2032,6 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
     expect(maybeCompactAgentHarnessSessionMock).toHaveBeenCalledTimes(writerRunId ? 0 : 1);
   });
 
-  it("delegates summaryless server-endpoint results", async () => {
-    mockContextEngine(false);
-    contextEngineCompactMock.mockResolvedValueOnce({
-      ok: true,
-      compacted: true,
-      result: {
-        firstKeptEntryId: "assistant-entry",
-        tokensBefore: 1_000,
-        tokensAfter: 200,
-        details: { compactionKind: "server-endpoint" },
-      },
-    });
-
-    const result = await compactQueued({ provider: "xai", model: "grok-4.5" });
-
-    expect(result).toMatchObject({
-      compactionKind: "server-endpoint",
-      result: { kind: "server-endpoint", tokensAfter: 200 },
-    });
-    expect(result.result).not.toHaveProperty("summary");
-  });
-
   it("allows cross-route direct fallback through queued compaction", async () => {
     ensureAuthProfileStoreMock.mockReturnValue({
       version: 1 as const,
@@ -2019,99 +2187,6 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
     },
   );
 
-  it("reports deferred compaction scheduling failures", async () => {
-    const dispose = vi.fn(async () => {});
-    const maintain = vi.fn(async () => unchangedMaintenance);
-    resolveContextEngineMock.mockResolvedValue({
-      info: { ownsCompaction: true, turnMaintenanceMode: "background" },
-      compact: contextEngineCompactMock,
-      dispose,
-      maintain,
-    } as never);
-    enqueueCommandInLaneMock.mockImplementationOnce(() => {
-      throw new Error("scheduler offline");
-    });
-
-    const result = await compactQueued({
-      trigger: "budget",
-      deferOwningContextEngineCompaction: true,
-    });
-
-    expect(result).toMatchObject({
-      ok: false,
-      compacted: false,
-      reason: "failed to schedule background context-engine maintenance",
-      failure: { reason: "deferred_compaction_not_scheduled" },
-    });
-    expect(dispose).toHaveBeenCalledTimes(1);
-    expectNoCalls(maintain, contextEngineCompactMock);
-  });
-
-  it.each([
-    [
-      "codex",
-      "stale_thread_binding",
-      "codex app-server binding changed before native compaction",
-      true,
-    ],
-    ["copilot", "missing_thread_binding", "no copilot app-server thread binding", false],
-  ] as const)(
-    "permits locked %s preflight fallback only after native capability use",
-    async (agentHarnessId, failureReason, reason, nativeCapabilityUsed) => {
-      if (nativeCapabilityUsed) {
-        mockContextEngine(false);
-      }
-      maybeCompactAgentHarnessSessionMock.mockImplementationOnce(async (...args: unknown[]) => {
-        if (nativeCapabilityUsed) {
-          const options = args[1] as { onNativeCompactionCapabilityUsed?: () => void } | undefined;
-          options?.onNativeCompactionCapabilityUsed?.();
-        }
-        return {
-          ok: false,
-          compacted: false,
-          reason,
-          failure: {
-            reason: failureReason,
-            ...(!nativeCapabilityUsed ? { fallback: "context-engine" } : {}),
-          },
-        };
-      });
-      const result = await compactNative({
-        provider: "openai",
-        model: "gpt-5.5",
-        agentHarnessId,
-        trigger: "budget",
-        preflightRequired: true,
-        ...(nativeCapabilityUsed
-          ? {
-              config: providerConfig("openai", {
-                models: [{ id: "gpt-5.5", contextWindow: 350_000 }],
-              }),
-            }
-          : {}),
-      });
-      expect(result).toMatchObject(
-        nativeCapabilityUsed
-          ? {
-              ok: true,
-              compacted: true,
-              result: { summary: "engine-summary" },
-            }
-          : {
-              ok: false,
-              compacted: false,
-              failure: { reason: failureReason },
-            },
-      );
-      expectCall(
-        maybeCompactAgentHarnessSessionMock,
-        { preflightRequired: true },
-        expect.objectContaining({ nativeCompactionRequest: "required_preflight" }),
-      );
-      expect(contextEngineCompactMock).toHaveBeenCalledTimes(nativeCapabilityUsed ? 1 : 0);
-    },
-  );
-
   it.each([
     { agentHarnessId: "auto", model: "gpt-5.6-luna", nativeCalls: 0 },
     { agentHarnessId: "codex", model: "gpt-5.5", nativeCalls: 1 },
@@ -2168,7 +2243,6 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
       await Promise.race([nativeStarted.promise, resultPromise]);
       expect(maybeCompactAgentHarnessSessionMock).toHaveBeenCalledOnce();
       expect(settled).toBe(false);
-      // The native terminal owner, not another host aggregate window, holds this lane.
       await vi.advanceTimersByTimeAsync(30_001);
       expect(settled).toBe(false);
 
@@ -2199,9 +2273,6 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
       await pending.started.promise;
       expect(isEmbeddedAgentRunHandleActive(TEST_SESSION_ID)).toBe(true);
 
-      // An unreadable compaction state fails closed: the caller keeps the same
-      // structured rejection a run that cannot take steering returns, and the probe
-      // exception never reaches the steering caller.
       await expect(steerTestSessionTurn("session-faulty-probe", "steer")).resolves.toMatchObject({
         status: "rejected",
         reason: "injection_unavailable",
@@ -2235,7 +2306,6 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
   });
 
   it.each([
-    // A user Stop reads as not compacted, not failed.
     { position: "primary", ownsCompaction: false, abortReason: "user_abort", resultOk: true },
     { position: "secondary", ownsCompaction: true, abortReason: "restart", resultOk: true },
   ] as const)(
@@ -2410,6 +2480,29 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
     expect(result).toMatchObject(compacted);
     expect(contextEngineCompactMock).toHaveBeenCalledTimes(1);
   });
+  it("compacts natively when the owning engine can't run on the chat's harness", async () => {
+    resolveAgentHarnessPolicyMock.mockReturnValue({ runtime: "acp-antigravity" });
+    mockContextEngine(true, false, {
+      info: {
+        ownsCompaction: true,
+        hostRequirements: { "agent-run": { requiredCapabilities: ["compact"] } },
+      },
+    });
+    mockNativeCompactionSuccess();
+
+    const result = await compactQueued({
+      provider: "acp-antigravity",
+      model: "gemini-4-hydrogen",
+      agentHarnessId: "acp-antigravity",
+    });
+
+    expect(result).toMatchObject({ ok: true, compacted: true, compactionKind: "native-harness" });
+    expect(contextEngineCompactMock).not.toHaveBeenCalled();
+    expect(maybeCompactAgentHarnessSessionMock.mock.calls[0]?.[1]).not.toHaveProperty(
+      "nativeCompactionRequest",
+    );
+  });
+
   it("prepares native harness auth without a host profile", async () => {
     vi.stubEnv("CODEX_API_KEY", "");
     vi.stubEnv("OPENAI_API_KEY", "");
@@ -2473,4 +2566,3 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

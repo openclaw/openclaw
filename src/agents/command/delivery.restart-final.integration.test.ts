@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { getCommandOwnerAuthority } from "../../auto-reply/command-owner-authority.js";
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
@@ -50,6 +49,7 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { drainSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { createAgentRunRestartAbortError } from "../run-termination.js";
 import {
   deliverFinal,
@@ -86,7 +86,6 @@ beforeEach(async () => {
   privatePaths.root = root;
   const databasePath = resolveManagedUpdateLeaseDatabasePath();
   expect(databasePath).toBe(path.join(root, "managed-update-handoffs.sqlite"));
-  // Check the physical parent before any executor/config write can open the store.
   expect(fs.realpathSync(path.dirname(databasePath))).toBe(root);
   ingress = await createAdminIngressFixture(suiteState, "role", "discord");
 });
@@ -94,7 +93,6 @@ afterEach(async () => {
   ingress?.unregister();
   ingress = undefined;
   resetPluginRuntimeStateForTest();
-  // Keep workers warm while removing the prior case's reused session identity and window.
   await drainSessionStateForTest({ stateDir: suiteState.stateDir });
   await applySessionEntryLifecycleMutation({
     agentId: "main",
@@ -131,8 +129,6 @@ it.each(
         "cancelled",
       ] as const
     )
-      // Both callbacks share the guard; retain both timings for restart retention
-      // and authority changes inside the recovered adapter.
       .filter(
         (boundary) =>
           handoff === "assertDirectAdapterHandoff" ||
@@ -184,7 +180,6 @@ it.each(
     const configured = boundary.startsWith("restart-configured-");
     if (configured) {
       cfg.commands!.ownerAllowFrom = [admin.identity.senderId, admins[1]!.identity.senderId];
-      // Configured command owners do not depend on a profile role or channel link.
       unlinkUserChannelIdentity(admin.profile.id, admin.identity);
       await activatePolicy({});
     }
@@ -193,7 +188,6 @@ it.each(
       "Channel owner was not admitted",
     );
     expect(owner.isCurrent()).toBe(true);
-    // Confirm every database selector before the first session/queue write.
     expect(process.env.OPENCLAW_STATE_DIR).toBe(state.stateDir);
     const databasePaths: [string, string][] = [
       [resolveOpenClawStateSqlitePath(), state.statePath("state", "openclaw.sqlite")],
@@ -229,14 +223,12 @@ it.each(
       commandOwnerReference: owner.recoveryReference ?? null,
     });
     expect(marker.pendingFinalDeliveryMarkerPersisted).toBe(true);
-    const entered = createDeferred();
-    const release = createDeferred();
+    const gate = createEnteredGate();
     const writes: string[] = [];
     let held = true;
     const hold = async () => {
       if (held) {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
       } else if (boundary === "restart-retained-recovered-handoff-revoked") {
         setUserProfileRole(admin.profile.id, "member");
       } else if (boundary === "restart-retained-grant-handoff-replaced") {
@@ -296,12 +288,11 @@ it.each(
     );
     try {
       await Promise.race([
-        entered.promise,
+        gate.entered,
         delivery.then((settled) => {
           throw new Error("sender settled before preparation", { cause: settled });
         }),
       ]);
-      // The real sender has admitted custody before either adapter callback.
       expect(await loadPendingDeliveries(state.stateDir)).toHaveLength(1);
       const captured = loadSessionEntry(target)!;
       const replaced = boundary === "restart-replaced";
@@ -346,17 +337,15 @@ it.each(
             ? new SessionWorkStartInvalidatedError("Source admission invalidated")
             : new SessionWorkStartChangedError("Source admission changed");
       }
-      release.resolve();
+      gate.release();
       await delivery;
       expect(writes).toEqual([]);
-      // Concurrent replacement may reject now or at recovery, but must never send.
       if (!replaced) {
         expect
           .soft(await loadPendingDeliveries(state.stateDir))
           .toHaveLength(recoverable || (restarting && ownerRevoked) ? 1 : 0);
       }
       if (boundary === "restart-configured-allowed") {
-        // Membership is set-like: order, duplicate entries, and outer whitespace do not revoke.
         cfg.commands!.ownerAllowFrom = [
           admins[1]!.identity.senderId,
           ` ${admin.identity.senderId} `,
@@ -367,7 +356,6 @@ it.each(
         roles.definitions.admin!.scopes = ["operator.read"];
         await activatePolicy({ roles });
       } else if (boundary === "restart-configured-older-writer") {
-        // A schema-19 predecessor publishes only these facts, replacing the whole JSON row.
         runOpenClawStateWriteTransaction(({ db }) =>
           publishUserChannelPolicyInDatabase(
             db,
@@ -410,7 +398,6 @@ it.each(
           );
         }
       }
-      // Capture older executors' inventory before recovery consumes this intent.
       const olderQueueRows = recoverable
         ? [
             ...loadDeliveryQueueEntries(OUTBOUND_DELIVERY_QUEUE_NAME, state.stateDir),
@@ -431,8 +418,6 @@ it.each(
           boundary === "restart-retained-grant-handoff-replaced" ||
           boundary === "restart-retained-recovered-handoff-revoked");
       held = false;
-      // Recovery admits once. Policy changes inside the adapter affect the next
-      // start, not the admitted batch; writer and cancellation fences still apply.
       await recover();
       expect(writes).toEqual(mayRecover ? ["Captured final answer", "Final detail"] : []);
       expect(await loadPendingDeliveries(state.stateDir)).toHaveLength(0);
@@ -449,12 +434,11 @@ it.each(
           },
         ]);
       }
-      // Re-enter recovery after settlement; neither success nor revocation may replay.
       await recover();
       expect(writes).toEqual(mayRecover ? ["Captured final answer", "Final detail"] : []);
     } finally {
       controller.abort();
-      release.resolve();
+      gate.release();
       await delivery;
     }
   },

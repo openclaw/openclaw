@@ -1,11 +1,11 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { isThinTitleOpening } from "../../../../src/shared/session-title-opening.ts";
 import type { SessionCreateParams } from "../../lib/sessions/create.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import type { DraftSessionCreateSelection } from "./create-params.ts";
 import type { DraftPlaceState } from "./draft-place-state.ts";
 
-/** The registered project this draft would create its session in, if any. */
 export function selectedDraftProjectId(
   place: Pick<DraftPlaceState, "hostedEnvironment" | "browser">,
 ): string | undefined {
@@ -52,7 +52,7 @@ export function buildSelectedSessionCreateParams(
   const thinkingLevel = normalizeOptionalString(draft.thinkingLevel);
   const message = draft.deferInitialTurn ? "" : draft.message;
   const titleSource =
-    draft.deferInitialTurn && draft.visibility !== "incognito"
+    draft.deferInitialTurn && draft.visibility !== "incognito" && !isThinTitleOpening(draft.message)
       ? truncateUtf16Safe(draft.message.trim(), 1_000)
       : undefined;
   const deviceFolder = draft.deviceFolder;
@@ -114,7 +114,6 @@ export function buildSelectedSessionCreateParams(
     ...(draft.worktree && !deviceFolder && !repository && !emptyWorkspace
       ? {
           worktree: true,
-          // Passing the base explicitly also skips the create-time origin fetch.
           ...(baseRef ? { worktreeBaseRef: baseRef } : {}),
           ...(worktreeName ? { worktreeName } : {}),
         }

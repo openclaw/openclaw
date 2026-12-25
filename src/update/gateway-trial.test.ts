@@ -1,45 +1,65 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  GatewayProtocolRequestError,
+  retainGatewayResponsePayload,
+} from "../../packages/gateway-client/src/protocol-request.js";
+import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import type * as PluginLifecycleClient from "../cli/plugins-lifecycle-client.js";
 import { resolvePluginBatchReload } from "../cli/plugins-lifecycle-client.js";
 import { collectPluginReloadTargets } from "../cli/update-cli/update-command-plugin-records.js";
 import { createPostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
+import {
+  loadTranscriptEvents,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
+import { GATEWAY_SERVICE_SELECTOR_ENV_KEYS } from "../daemon/constants.js";
+import * as daemonService from "../daemon/service.js";
+import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import {
   createGatewayReadyAnnouncer,
   logGatewayReady,
 } from "../gateway/server-startup-readiness.js";
 import { createPreparedReadinessFixture } from "../gateway/server/readiness.test-support.js";
-import { registerGatewayInstallationReplacementHandler } from "../gateway/stale-install.js";
+import {
+  checkGatewayInstallationReplacement,
+  registerGatewayInstallationReplacementHandler,
+} from "../gateway/stale-install.js";
 import * as UpdateNotices from "../gateway/update-run-notice.runtime.js";
 import * as watcherModule from "../gateway/update-run-watcher.js";
+import * as windowsBoot from "../gateway/windows-boot-plugin-command.js";
+import * as resourceProfile from "../infra/gateway-resource-profile.js";
+import * as hostMemory from "../infra/host-memory.js";
 import * as rootModule from "../infra/openclaw-root.js";
 import { PACKAGE_RELEASE_MIN_AGE_MS } from "../infra/package-release-retention.js";
 import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js";
 import type * as UpdateInstallStatus from "../infra/update-install-status.js";
+import { recordUpdateRunOwedStep } from "../infra/update-run-ledger.js";
 import { UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
+import { selectUpdateOwedSteps } from "../infra/update-run-owed-step.js";
 import {
   getUpdateRunAsync,
   getUpdateRunStatusAsync,
   listUpdateRunsAsync,
 } from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
-import {
-  createUpdateRunAsync,
-  finishUpdateRunAsync,
-  recordUpdateRunStepAsync,
-} from "../infra/update-run-write.async.js";
-import * as updateWrites from "../infra/update-run-write.async.js";
+import { readUpdateRunStatusWithOwedSteps } from "../infra/update-run-status.js";
+import { updateRunWarningMessages } from "../infra/update-run-step.js";
+import { recordUpdateRestartFence, settleTrialHistory } from "../infra/update-run-trial.js";
+import * as writes from "../infra/update-run-write.async.js";
 import { hashStableJson } from "../plugins/installed-plugin-index-hash.js";
 import type * as ProcessExec from "../process/exec.js";
 import type { SpawnResult } from "../process/exec.js";
 import { runCommandWithTimeout } from "../process/exec.js";
-import { killProcessTree } from "../process/kill-tree.js";
+import { tryBeginGatewayRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 import {
@@ -47,7 +67,10 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
-import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import {
+  createGatewaySchedulerClock,
+  createTestGatewayScheduler,
+} from "../test-utils/gateway-scheduler-clock.js";
 import { VERSION } from "../version.js";
 import { announceReady } from "./gateway-trial.js";
 import * as trialStore from "./store.js";
@@ -65,11 +88,18 @@ import {
 } from "./store.js";
 
 const notices = vi.hoisted(() => [] as Array<{ runId: string; kind: string; status: string }>);
-const backgroundWork = vi.hoisted(() => {
-  const jobs: Promise<void>[] = [];
-  return jobs;
-});
+const backgroundWork = vi.hoisted(() => [] as Promise<void>[]);
 const maintenanceWarning = vi.hoisted(() => vi.fn<(message: string) => void>());
+
+// mock-isolation: Boot maintenance must not initialize the Git checkout preparation path.
+vi.mock("./prepare-git.js", () => {
+  throw new Error("Gateway readiness loaded Git release preparation");
+});
+// mock-isolation: Package preparation is independent and must stay out of boot maintenance too.
+vi.mock("./prepare-package.js", () => {
+  throw new Error("Gateway readiness loaded package release preparation");
+});
+
 vi.mock("../logging/subsystem.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
   return {
@@ -82,13 +112,17 @@ vi.mock("../logging/subsystem.js", async (importOriginal) => {
 });
 vi.mock("../gateway/update-run-notice.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof UpdateNotices>()),
-  createUpdateRunNotifier:
-    async () => async (run: { runId: string; status: string }, kind: string) => {
-      notices.push({ runId: run.runId, kind, status: run.status });
-      return { delivered: true, owned: true };
-    },
+  notifyUpdateRunPhase: async (run: { runId: string; phase: string; status: string }) => {
+    notices.push({ runId: run.runId, kind: run.phase, status: run.status });
+  },
 }));
 
+vi.mock("../gateway/windows-boot-plugin-command.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof windowsBoot>()),
+  runWindowsBootPluginCommand: vi.fn<typeof windowsBoot.runWindowsBootPluginCommand>((...args) =>
+    runCommandWithTimeout(...args),
+  ),
+}));
 vi.mock("../process/exec.js", async (importOriginal) => ({
   ...(await importOriginal<typeof ProcessExec>()),
   runCommandWithTimeout: vi.fn(async () => ({
@@ -114,17 +148,28 @@ vi.mock("../infra/update-install-status.js", async (importOriginal) => ({
   ...(await importOriginal<typeof UpdateInstallStatus>()),
   resolveStartupInstallStatus: vi.fn(async () => ({ status: { installKind: "package" } })),
 }));
-vi.mock("../gateway/update-run-watcher.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof watcherModule>()),
-  wakeUpdateRunWatcher: (_runId?: string, advisoryWork?: () => Promise<void>) => {
-    if (advisoryWork) {
-      backgroundWork.push(trackAsyncWork(advisoryWork));
-    }
-    return true;
-  },
-}));
+vi.mock("../gateway/update-run-watcher.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof watcherModule>();
+  return {
+    ...actual,
+    wakeUpdateRunWatcher: (runId?: string, advisoryWork?: () => Promise<void>) => {
+      if (advisoryWork) {
+        // The real watcher always owns an update lifecycle before it admits maintenance.
+        if (!mockWatcherLifecycle) {
+          mockWatcherLifecycle = createGatewayUpdateLifecycle(createTestGatewayScheduler());
+        }
+        backgroundWork.push(trackAsyncWork(advisoryWork));
+      } else {
+        actual.wakeUpdateRunWatcher(runId);
+      }
+      return true;
+    },
+  };
+});
 
+const bootPlugins = process.platform === "win32" ? "plugins-on-boot" : "plugins";
 const directories: string[] = [];
+let mockWatcherLifecycle: ReturnType<typeof createGatewayUpdateLifecycle> | undefined;
 
 async function useState(prefix: string) {
   const state = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
@@ -146,7 +191,6 @@ function trialFor(runId: string, phase: Trial["phase"]): Trial {
   };
 }
 
-// These records model another process's custody, not a native handle held by this test.
 async function seedPreparationLock(input: Omit<UpdateLock, "startedAt"> & { startedAt?: number }) {
   const file = path.join(resolvePrefix(), "releases", ".update.lock");
   await fs.mkdir(path.dirname(file), { recursive: true });
@@ -164,7 +208,16 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "");
 });
 afterEach(async () => {
-  await Promise.all(backgroundWork.splice(0));
+  try {
+    await Promise.all(backgroundWork.splice(0));
+  } finally {
+    const lifecycle = mockWatcherLifecycle;
+    mockWatcherLifecycle = undefined;
+    if (lifecycle) {
+      await lifecycle.stop();
+      await lifecycle.scheduler.stop();
+    }
+  }
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
   vi.unstubAllEnvs();
@@ -178,15 +231,82 @@ afterEach(async () => {
 
 async function bootReady(): Promise<void> {
   const dispose = registerGatewayInstallationReplacementHandler(() => {});
-  try {
-    await logGatewayReady({
-      getReadiness: createPreparedReadinessFixture(),
-      log: { info: vi.fn() },
-    });
-  } finally {
-    dispose();
-  }
+  await logGatewayReady({
+    getReadiness: createPreparedReadinessFixture(),
+    log: { info: vi.fn() },
+  }).finally(dispose);
 }
+
+it.skipIf(process.platform === "win32").each(["checkout", "release"] as const)(
+  "attaches a stuck installer Git wrapper at committed readiness from a %s, outside the service PATH",
+  async (previous) => {
+    const state = await fs.realpath(await useState("openclaw-wrapper-readiness-"));
+    const home = path.join(state, "home");
+    const checkout = path.join(home, "checkout");
+    const bin = path.join(home, ".local", "bin");
+    const wrapper = path.join(bin, "openclaw");
+    await fs.mkdir(bin, { recursive: true });
+    const original = `#!/usr/bin/env bash\nset -euo pipefail\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(checkout, "dist", "entry.js"))} "$@"\n`;
+    await fs.writeFile(wrapper, original, { mode: 0o755 });
+    let previousRoot = checkout;
+    if (previous === "release") {
+      const git = (...args: string[]) =>
+        spawnSync("git", ["-C", checkout, ...args], { encoding: "utf8" });
+      await fs.mkdir(checkout);
+      expect(git("init", "-q").status).toBe(0);
+      expect(
+        git(
+          "-c",
+          "user.email=t@t",
+          "-c",
+          "user.name=t",
+          "-c",
+          "commit.gpgsign=false",
+          "commit",
+          "-q",
+          "--allow-empty",
+          "-m",
+          "fixture",
+        ).status,
+      ).toBe(0);
+      previousRoot = path.join(state, "old-release");
+      expect(git("worktree", "add", "-q", "--detach", previousRoot).status).toBe(0);
+      const actual = await vi.importActual<typeof ProcessExec>("../process/exec.js");
+      vi.mocked(runCommandWithTimeout).mockImplementationOnce(actual.runCommandWithTimeout);
+    }
+    const servicePath = [path.dirname(process.execPath), "/usr/bin", "/bin"].join(path.delimiter);
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PATH", servicePath);
+    const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+    const prefix = resolvePrefix();
+    // Committed readiness writes the real launcher, which runs the selected release's entry.
+    await fs.mkdir(path.join(prefix, "openclaw", "dist"), { recursive: true });
+    await fs.writeFile(
+      path.join(prefix, "openclaw", "dist", "entry.js"),
+      'console.log("selected release", ...process.argv.slice(2));\n',
+    );
+    await writeTrial({
+      ...trialFor(run.runId, "committed"),
+      previous: path.relative(prefix, previousRoot),
+      outcome: { status: "succeeded", at: Date.now() },
+    });
+
+    await announceReady(null);
+
+    const contents = await fs.readFile(wrapper, "utf8");
+    expect(contents).toContain(path.join(prefix, "openclaw-launcher.mjs"));
+    const child = spawn("/bin/bash", [wrapper, "--version"], {
+      env: { ...process.env, PATH: servicePath },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let output = "";
+    child.stdout.on("data", (data) => (output += data));
+    expect((await once(child, "close"))[0]).toBe(0);
+    expect(output).toBe("selected release --version\n");
+    await announceReady(null);
+    expect(await fs.readFile(wrapper, "utf8")).toBe(contents);
+  },
+);
 
 it.each([undefined, "offline", "pending", "trial", "restoring"] as const)(
   "converges plugins on a ready boot without update history, deferring active trials (%s)",
@@ -220,7 +340,7 @@ it.each([undefined, "offline", "pending", "trial", "restoring"] as const)(
     } else {
       expect(runCommandWithTimeout).toHaveBeenCalledOnce();
       expect(vi.mocked(runCommandWithTimeout).mock.calls[0]?.[0]).toEqual(
-        expect.arrayContaining(["update", "plugins", "--json"]),
+        expect.arrayContaining(["update", bootPlugins, "--json"]),
       );
       expect(await readTrial()).toBeNull();
       expect(await getUpdateRunStatusAsync()).toEqual({});
@@ -236,23 +356,41 @@ it.each([undefined, "offline", "pending", "trial", "restoring"] as const)(
   },
 );
 
-it.each(["timestamps", "gitCommit"] as const)(
+it.each(["timestamps", "gitCommit", "npmSelector", "clawhubSelector"] as const)(
   "reloads a boot-maintained plugin only when its artifact changes (%s)",
   async (change) => {
     const state = await useState("openclaw-boot-plugin-identity-");
+    const source =
+      change === "npmSelector"
+        ? {
+            source: "npm" as const,
+            spec: "@example/plugin@1.0.0",
+            resolvedSpec: "@example/plugin@1.0.0",
+          }
+        : change === "clawhubSelector"
+          ? {
+              source: "clawhub" as const,
+              spec: "clawhub:@example/plugin@1.0.0",
+              clawhubPackage: "@example/plugin",
+            }
+          : {
+              source: "git" as const,
+              spec: "git+https://example.com/example.git",
+              gitCommit: "a".repeat(40),
+            };
     const previous = {
-      source: "git" as const,
-      spec: "git+https://example.com/example.git",
+      ...source,
       installPath: path.join(state, "plugins", "example"),
       version: "1.0.0",
-      gitCommit: "a".repeat(40),
       resolvedAt: "2026-11-27T00:00:00.000Z",
       installedAt: "2026-11-27T00:00:00.000Z",
       acceptedSurfaceAt: "2026-11-27T00:00:00.000Z",
     };
     const current = {
       ...previous,
-      gitCommit: change === "gitCommit" ? "b".repeat(40) : previous.gitCommit,
+      ...(change === "gitCommit" ? { gitCommit: "b".repeat(40) } : {}),
+      ...(change === "npmSelector" ? { spec: "@example/plugin" } : {}),
+      ...(change === "clawhubSelector" ? { spec: "clawhub:@example/plugin" } : {}),
       resolvedAt: "2026-11-29T00:00:00.000Z",
       installedAt: "2026-11-29T00:00:00.000Z",
       acceptedSurfaceAt: "2026-11-29T00:00:00.000Z",
@@ -294,6 +432,75 @@ it.each(["timestamps", "gitCommit"] as const)(
   },
 );
 
+it.each(["queued", "uncertain", "partial"] as const)(
+  "settles plugin activation without reinstalling (%s)",
+  async (outcome) => {
+    await useState("openclaw-boot-plugin-retry-");
+    const prior = await writes.createUpdateRunAsync({ trigger: "cli" });
+    await writes.finishUpdateRunAsync(prior.runId, { status: "succeeded" });
+    await writes.recordUpdateRunStepAsync(prior.runId, { step: "plugins", status: "failed" });
+    const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+    await writes.finishUpdateRunAsync(run.runId, {
+      status: "succeeded",
+      after: { version: VERSION },
+    });
+    const targets = [{ pluginId: "example", installHash: "1".repeat(64) }];
+    vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
+      stdout: JSON.stringify(
+        createPostCorePluginUpdateResult({ status: "ok", changed: true, reloadTargets: targets }),
+      ),
+      stderr: "",
+      code: 0,
+      signal: null,
+      killed: false,
+      termination: "exit",
+    });
+    const refusal = new GatewayProtocolRequestError({
+      code: "UNAVAILABLE",
+      message: "Admitted plugin work did not settle",
+      details: { retryActivation: true, runtime: { phase: "drain", committed: false } },
+    });
+    if (outcome !== "uncertain") {
+      retainGatewayResponsePayload(refusal, undefined);
+    }
+    const reload = vi.fn(async () => ({
+      operationId: "reload",
+      generation: 2,
+      pluginIds: outcome === "partial" ? ["other"] : ["example"],
+    }));
+    if (outcome !== "partial") {
+      reload.mockRejectedValueOnce(refusal);
+    }
+    vi.mocked(resolvePluginBatchReload).mockResolvedValueOnce(reload);
+
+    await bootReady();
+    await Promise.all(backgroundWork);
+
+    const finished = await getUpdateRunAsync(run.runId);
+    expect(finished).toMatchObject({
+      status: "succeeded",
+      steps: expect.arrayContaining([
+        expect.objectContaining({
+          step: "plugins",
+          status: outcome === "uncertain" ? "failed" : "completed",
+          ...(outcome === "queued"
+            ? { detail: expect.stringContaining("example replacement waits for running turns") }
+            : {}),
+        }),
+      ]),
+    });
+    expect(selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 2 }))).toEqual([
+      expect.objectContaining({
+        id: "plugin-convergence",
+        runId: outcome === "uncertain" ? run.runId : prior.runId,
+      }),
+    ]);
+    expect(runCommandWithTimeout).toHaveBeenCalledOnce();
+    expect(reload.mock.calls).toEqual([[targets]]);
+    expect(notices).toEqual([]);
+  },
+);
+
 it.each([false, true])(
   "reports plugin repair advisories when history is absent or settled (settled=%s)",
   async (settled) => {
@@ -301,13 +508,13 @@ it.each([false, true])(
     openOpenClawStateDatabase({ env: process.env });
     let before: UpdateRunRecord | undefined;
     if (settled) {
-      const run = await createUpdateRunAsync({ trigger: "cli" });
-      await recordUpdateRunStepAsync(run.runId, {
+      const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+      await writes.recordUpdateRunStepAsync(run.runId, {
         step: "plugins",
         status: "completed",
         detail: "previously recorded plugin result",
       });
-      before = await finishUpdateRunAsync(run.runId, {
+      before = await writes.finishUpdateRunAsync(run.runId, {
         status: "succeeded",
         after: { version: VERSION },
       });
@@ -343,6 +550,40 @@ it.each([false, true])(
   },
 );
 
+it("logs consent advice when boot maintenance has no update history", async () => {
+  await useState("openclaw-boot-plugin-consent-");
+  vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
+    stdout: JSON.stringify(
+      createPostCorePluginUpdateResult({
+        status: "error",
+        npm: {
+          changed: false,
+          outcomes: [
+            {
+              pluginId: "linear",
+              status: "error",
+              code: PLUGIN_CAPABILITY_CONSENT_REQUIRED,
+              message: "Plugin linear requires capability consent.",
+            },
+          ],
+        },
+      }),
+    ),
+    stderr: "",
+    code: 1,
+    signal: null,
+    killed: false,
+    termination: "exit",
+  });
+
+  await bootReady();
+  await Promise.all(backgroundWork);
+
+  expect(maintenanceWarning).toHaveBeenCalledExactlyOnceWith(
+    "linear wants new permissions. Stop the Gateway, run `openclaw plugins update linear` to review and approve, then start the Gateway again, even if the update fails.",
+  );
+});
+
 it("lets a launcher child exit naturally while its IPC peer remains connected", async ({
   signal,
 }) => {
@@ -353,7 +594,8 @@ it("lets a launcher child exit naturally while its IPC peer remains connected", 
       "tsx",
       "--input-type=module",
       "--eval",
-      `import ${JSON.stringify(new URL("./gateway-trial.ts", import.meta.url).href)};
+      `import { captureGatewayInstallationTrial } from ${JSON.stringify(new URL("../gateway/stale-install.ts", import.meta.url).href)};
+       await captureGatewayInstallationTrial(Object.assign(() => ({ ready: true }), { prepare: async () => ({}) }));
        process.send("loaded");`,
     ],
     {
@@ -371,8 +613,6 @@ it("lets a launcher child exit naturally while its IPC peer remains connected", 
   child.stderr!.setEncoding("utf8").on("data", (chunk: string) => {
     stderr += chunk;
   });
-  // No wall-clock deadline: a child the IPC channel keeps alive fails at the test timeout,
-  // and the tsx import of the module graph on a loaded runner cannot lose a race.
   const exited = once(child, "exit");
   try {
     const [message] = await withinTest(once(child, "message"), signal);
@@ -387,11 +627,15 @@ it("lets a launcher child exit naturally while its IPC peer remains connected", 
   }
 }, 15_000);
 
-it.each(["succeeded", "rolled-back"] as const)(
-  "settles a %s activation run when the serving Gateway becomes ready",
-  async (status) => {
+it.each([
+  ["succeeded", undefined],
+  ["rolled-back", undefined],
+  ["rolled-back", false],
+  ["rolled-back", true],
+] as const)(
+  "settles a %s activation run at readiness (already settled: %s)",
+  async (status, reported) => {
     await useState("openclaw-trial-");
-    vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "");
     const options = { env: process.env };
     openOpenClawStateDatabase(options);
     const releaseAdmission: NonNullable<UpdateRunRecord["origin"]["releaseAdmission"]> = {
@@ -400,12 +644,13 @@ it.each(["succeeded", "rolled-back"] as const)(
       verdict: "admit",
       warnings: [{ code: "configured-plugin-path-unavailable", message: "Plugin path is absent" }],
     };
-    const run = await createUpdateRunAsync(
+    const run = await writes.createUpdateRunAsync(
       { trigger: "cli", origin: { releaseAdmission } },
       options,
     );
     const trial: Trial = {
       ...trialFor(run.runId, status === "succeeded" ? "committed" : "rolled-back"),
+      reported,
       outcome: {
         status,
         reason: status === "rolled-back" ? "new build failed to start" : undefined,
@@ -417,27 +662,31 @@ it.each(["succeeded", "rolled-back"] as const)(
       },
     };
     await writeTrial(trial);
+    const historical = reported === undefined ? undefined : await settleTrialHistory(trial);
     await seedDeadPreparationLock(run.runId);
     const work = new AsyncWorkScope();
-    const dispose = registerGatewayInstallationReplacementHandler(() => {});
-    try {
-      await work.run(() =>
-        logGatewayReady({ getReadiness: createPreparedReadinessFixture(), log: { info: vi.fn() } }),
-      );
-      expect(await readUpdateLock()).toBeNull();
-    } finally {
-      dispose();
-    }
+    await work.run(bootReady);
+    expect(await readUpdateLock()).toBeNull();
     await Promise.all(backgroundWork);
     await work.drain();
     const finished = await getUpdateRunAsync(run.runId, options);
+    if (historical) {
+      expect(historical.verification.coreReady).toBeUndefined();
+      expect(finished?.after).toEqual(historical.after);
+      expect(finished?.finishedAtMs).toBe(historical.finishedAtMs);
+      expect(finished?.reason).toBe(historical.reason);
+    }
     expect(finished).toMatchObject({
       status: status === "succeeded" ? "succeeded" : "failed",
       phase: "finished",
       origin: { releaseAdmission },
     });
     if (status === "succeeded") {
+      expect(finished?.steps.find((step) => step.step === "restarting")).toMatchObject({
+        status: "completed",
+      });
       expect(finished).toMatchObject({
+        confirmedAtMs: trial.outcome?.at,
         after: { version: VERSION },
         verification: {
           runningVersion: VERSION,
@@ -448,7 +697,9 @@ it.each(["succeeded", "rolled-back"] as const)(
         },
       });
     } else {
-      expect(finished?.reason).toBe(`new build failed to start; v${VERSION} is still running`);
+      expect(finished?.reason).toBe(
+        historical?.reason ?? `new build failed to start; v${VERSION} is still running`,
+      );
       expect(finished?.verification).toMatchObject({
         runningVersion: VERSION,
         booted: true,
@@ -456,7 +707,11 @@ it.each(["succeeded", "rolled-back"] as const)(
         coreReady: true,
         rollbackOutcome: { status: "succeeded", reason: "new build failed to start" },
       });
+      expect(finished?.confirmedAtMs).toBeNull();
       expect(finished?.steps.some((step) => step.step === "outcome")).toBe(false);
+      expect(finished?.steps.find((step) => step.step === "restarting")).toMatchObject({
+        status: "failed",
+      });
       const startup = finished?.steps.find((step) => step.step === "diagnostic:startup");
       expect(startup).toMatchObject({ status: "completed" });
       expect(startup?.detail).not.toContain("sk-abcdefghijklmnopqrstuvwxyz123456");
@@ -471,13 +726,84 @@ it.each(["succeeded", "rolled-back"] as const)(
   },
 );
 
+it("keeps the launcher's restart window when an earlier trial settles hours later", async () => {
+  await useState("openclaw-trial-");
+  const options = { env: process.env };
+  openOpenClawStateDatabase(options);
+  const run = await writes.createUpdateRunAsync({ trigger: "cli" }, options);
+  const at = Date.now() - 2 * 60 * 60 * 1000;
+  const settled = await settleTrialHistory({
+    ...trialFor(run.runId, "committed"),
+    outcome: { status: "succeeded", downtimeMs: 26_000, at },
+  });
+  expect(settled?.steps.find((step) => step.step === "restarting")).toMatchObject({
+    status: "completed",
+    startedAtMs: at - 26_000,
+    endedAtMs: at,
+  });
+});
+
+it("leaves an unmeasured restart start unknown", async () => {
+  await useState("openclaw-trial-");
+  const options = { env: process.env };
+  openOpenClawStateDatabase(options);
+  const run = await writes.createUpdateRunAsync({ trigger: "cli" }, options);
+  await writes.recordUpdateRunPhaseAsync(run.runId, "activating", undefined, options);
+  const at = Date.now() - 60_000;
+  const settled = await settleTrialHistory({
+    ...trialFor(run.runId, "committed"),
+    outcome: { status: "succeeded", at },
+  });
+  const restarting = settled?.steps.find((step) => step.step === "restarting");
+  expect(restarting?.endedAtMs).toBe(at);
+  expect(restarting?.startedAtMs).toBeUndefined();
+});
+
+it("includes old Gateway shutdown in a locally prepared update's downtime", async () => {
+  await useState("openclaw-trial-");
+  openOpenClawStateDatabase({ env: process.env });
+  const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+  await writes.recordUpdateRunPhaseAsync(run.runId, "activating");
+  const trial = trialFor(run.runId, "pending");
+  await writeTrial(trial);
+  const fence = Date.now();
+  await recordUpdateRestartFence(undefined, fence);
+  await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(fence));
+  const settled = await settleTrialHistory({
+    ...trial,
+    phase: "committed",
+    outcome: { status: "succeeded", at: fence + 675_970, downtimeMs: 346_577 },
+  });
+  expect(settled?.downtimeMs).toBe(675_970);
+  expect(settled?.steps.find((step) => step.step === "activating")?.endedAtMs).toBe(fence);
+  expect(settled?.steps.find((step) => step.step === "restarting")?.startedAtMs).toBe(fence);
+});
+
+it("measures restart downtime from the Gateway fence when the launcher reports none", async () => {
+  await useState("openclaw-trial-");
+  const options = { env: process.env };
+  openOpenClawStateDatabase(options);
+  const run = await writes.createUpdateRunAsync({ trigger: "cli" }, options);
+  const at = Date.now();
+  await recordUpdateRestartFence(run.runId, at - 40_000);
+  const settled = await settleTrialHistory({
+    ...trialFor(run.runId, "committed"),
+    outcome: { status: "succeeded", at },
+  });
+  expect(settled).toMatchObject({ status: "succeeded", downtimeMs: 40_000 });
+  expect(settled?.steps.find((step) => step.step === "restarting")).toMatchObject({
+    startedAtMs: at - 40_000,
+    endedAtMs: at,
+  });
+});
+
 it.each(["acknowledgement", "disconnect"] as const)(
   "sends core readiness before startup finish, then settles after delayed launcher %s",
   async (event) => {
     await useState("openclaw-trial-ipc-");
     vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "1");
     openOpenClawStateDatabase({ env: process.env });
-    const run = await createUpdateRunAsync({ trigger: "cli" });
+    const run = await writes.createUpdateRunAsync({ trigger: "cli" });
     const trial = await createTrialPending({
       runId: run.runId,
       target: "releases/new/openclaw",
@@ -487,6 +813,7 @@ it.each(["acknowledgement", "disconnect"] as const)(
     await writeTrial({ ...trial, phase: "trial" });
     const connected = Object.getOwnPropertyDescriptor(process, "connected");
     const send = Object.getOwnPropertyDescriptor(process, "send");
+    const existingDisconnectListeners = new Set(process.rawListeners("disconnect"));
     const sent = Promise.withResolvers<void>();
     const dispose = registerGatewayInstallationReplacementHandler(() => {});
     const fallbackReads: Array<Promise<Trial | null>> = [];
@@ -526,19 +853,33 @@ it.each(["acknowledgement", "disconnect"] as const)(
       const committed: Trial = {
         ...trial,
         phase: "committed",
-        outcome: { status: "succeeded", at: Date.now() },
+        outcome: { status: "succeeded", downtimeMs: 26_000, at: Date.now() },
       };
       await writeTrial(committed);
       if (event === "acknowledgement") {
         process.emit("message", { type: "openclaw.trial", trial: committed });
       } else {
-        process.emit("disconnect");
+        const disconnectListeners = process
+          .rawListeners("disconnect")
+          .filter((listener) => !existingDisconnectListeners.has(listener));
+        expect(disconnectListeners).toHaveLength(1);
+        disconnectListeners[0]!.call(process);
       }
       await ready;
       await Promise.all(backgroundWork);
+      const restartedAtMs = committed.outcome!.at - 26_000;
       expect(await getUpdateRunAsync(run.runId)).toMatchObject({
         phase: "finished",
         status: "succeeded",
+        downtimeMs: 26_000,
+        steps: expect.arrayContaining([
+          expect.objectContaining({ step: "activating", endedAtMs: restartedAtMs }),
+          expect.objectContaining({
+            step: "restarting",
+            status: "completed",
+            startedAtMs: restartedAtMs,
+          }),
+        ]),
       });
       expect(await readTrial()).toMatchObject({ reported: true });
     } finally {
@@ -562,9 +903,8 @@ it.each(["pending", "trial", "restoring"] as const)(
   "leaves a %s trial running after its preparer exits",
   async (phase) => {
     await useState("openclaw-trial-");
-    vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "");
     openOpenClawStateDatabase({ env: process.env });
-    const run = await createUpdateRunAsync({ trigger: "cli" });
+    const run = await writes.createUpdateRunAsync({ trigger: "cli" });
     await writeTrial(trialFor(run.runId, phase));
     await seedDeadPreparationLock(run.runId);
     expect(await readUpdateLock()).toMatchObject({ runId: run.runId, dead: true });
@@ -574,40 +914,92 @@ it.each(["pending", "trial", "restoring"] as const)(
   },
 );
 
-it("keeps boot plugin maintenance when result notice preparation fails", async () => {
-  await useState("openclaw-trial-notice-");
-  openOpenClawStateDatabase({ env: process.env });
-  const run = await createUpdateRunAsync({ trigger: "control-ui" });
-  await recordUpdateRunStepAsync(run.runId, { step: "notice:ack", status: "completed" });
-  vi.spyOn(UpdateNotices, "createUpdateRunNotifier").mockRejectedValueOnce(
-    new Error("notice preparation failed"),
-  );
-  await writeTrial({
-    ...trialFor(run.runId, "committed"),
-    outcome: { status: "succeeded", at: Date.now() },
-  });
-  await bootReady();
-  await Promise.all(backgroundWork);
-  expect(await getUpdateRunAsync(run.runId)).toMatchObject({
-    status: "succeeded",
-    steps: expect.arrayContaining([
-      expect.objectContaining({ step: "plugins", status: "completed" }),
-    ]),
-  });
-});
+it.for([{ overlap: true }, { overlap: false }])(
+  "runs boot plugin maintenance across a readiness retry (overlap: $overlap)",
+  async ({ overlap }, { signal }) => {
+    await useState("openclaw-trial-notice-");
+    openOpenClawStateDatabase({ env: process.env });
+    const run = await writes.createUpdateRunAsync({ trigger: "control-ui" });
+    await writes.recordUpdateRunStepAsync(run.runId, {
+      step: "notice:ack",
+      status: "completed",
+    });
+    const wake = watcherModule.wakeUpdateRunWatcher;
+    let failWake = true;
+    vi.spyOn(watcherModule, "wakeUpdateRunWatcher").mockImplementation((runId, advisoryWork) => {
+      if (failWake && !advisoryWork) {
+        failWake = false;
+        throw new Error("watcher wake failed");
+      }
+      return wake(runId, advisoryWork);
+    });
+    await writeTrial({
+      ...trialFor(run.runId, "committed"),
+      outcome: { status: "succeeded", at: Date.now() },
+    });
+    const command = vi.mocked(runCommandWithTimeout);
+    const result = command.getMockImplementation()!;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    command.mockImplementationOnce(async (...args) => {
+      entered.resolve();
+      await release.promise;
+      return result(...args);
+    });
+    const dispose = registerGatewayInstallationReplacementHandler(() => {});
+    try {
+      await logGatewayReady({
+        getReadiness: createPreparedReadinessFixture(),
+        log: { info: vi.fn() },
+      });
+      await withinTest(entered.promise, signal);
+      if (!overlap) {
+        release.resolve();
+        await Promise.all(backgroundWork);
+      }
+      const earlierWork = backgroundWork.length;
+      await checkGatewayInstallationReplacement();
+      await withinTest(Promise.all(backgroundWork.slice(earlierWork)), signal);
+      expect(command.mock.calls.length).toBe(overlap ? 1 : 2);
+    } finally {
+      release.resolve();
+      await Promise.all(backgroundWork);
+      dispose();
+    }
+    expect(await getUpdateRunAsync(run.runId)).toMatchObject({
+      status: "succeeded",
+      steps: expect.arrayContaining([
+        expect.objectContaining({ step: "plugins", status: "completed" }),
+      ]),
+    });
+  },
+);
 
 it.each([true, false])(
   "sends the outcome to a requester that received the start notice (acknowledged=%s)",
   async (acknowledged) => {
-    await useState("openclaw-trial-");
+    const state = await useState("openclaw-trial-");
     const options = { env: process.env };
     openOpenClawStateDatabase(options);
-    const run = await createUpdateRunAsync(
-      { trigger: "chat", origin: { sessionKey: "agent:main:telegram:dm:1" } },
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      sessionId: "update-session",
+      storePath: path.join(state, "agents", "main", "sessions", "sessions.json"),
+    };
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+    const actual = await vi.importActual<typeof UpdateNotices>(
+      "../gateway/update-run-notice.runtime.js",
+    );
+    const notify = vi
+      .spyOn(UpdateNotices, "notifyUpdateRunPhase")
+      .mockImplementation(actual.notifyUpdateRunPhase);
+    const run = await writes.createUpdateRunAsync(
+      { trigger: "chat", origin: { sessionKey: target.sessionKey } },
       options,
     );
     if (acknowledged) {
-      await recordUpdateRunStepAsync(
+      await writes.recordUpdateRunStepAsync(
         run.runId,
         { step: "notice:ack", status: "completed", endedAtMs: Date.now() },
         options,
@@ -624,10 +1016,60 @@ it.each([true, false])(
       createdAt: Date.now(),
       outcome: { status: "rolled-back", reason: "new build failed to start", at: Date.now() },
     });
-    await announceReady(null);
-    expect(notices).toEqual(
-      acknowledged ? [{ runId: run.runId, kind: "finished", status: "failed" }] : [],
+    const scheduler = createTestGatewayScheduler();
+    const lifecycle = createGatewayUpdateLifecycle(scheduler);
+    const settled = Promise.withResolvers<void>();
+    setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
+    const watcher = watcherModule.startUpdateRunWatcher({
+      lifecycle,
+      broadcast: (_event, payload) => {
+        if ((payload as { status?: string }).status === "failed") {
+          settled.resolve();
+        }
+      },
+      log: { warn: vi.fn() },
+    });
+    try {
+      await announceReady(null);
+      await settled.promise;
+      await vi.dynamicImportSettled();
+      if (acknowledged) {
+        await vi.waitFor(() => expect(notify).toHaveBeenCalled());
+        await notify.mock.results[0]!.value;
+        expect((await getUpdateRunAsync(run.runId))?.verification.noticeDelivered).toBe(true);
+        const attempts = notify.mock.calls.length;
+        watcherModule.wakeUpdateRunWatcher(run.runId);
+        await vi.waitFor(() => expect(notify.mock.calls.length).toBeGreaterThan(attempts));
+        await notify.mock.results[attempts]!.value;
+      }
+    } finally {
+      await watcher.stop();
+      await lifecycle.stop();
+      await scheduler.stop();
+      clearRuntimeConfigSnapshot();
+    }
+    const messages = (await loadTranscriptEvents(target)).filter(
+      (event) => asOptionalRecord(event)?.type === "message",
     );
+    expect(messages).toMatchObject(
+      acknowledged
+        ? [
+            {
+              message: {
+                role: "assistant",
+                content: [{ type: "text", text: expect.stringContaining("The update failed") }],
+              },
+            },
+          ]
+        : [],
+    );
+    if (acknowledged) {
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({ runId: run.runId, phase: "finished", status: "failed" }),
+      );
+    } else {
+      expect(notify).not.toHaveBeenCalled();
+    }
   },
 );
 
@@ -635,14 +1077,13 @@ it.each(["dead", "reused-pid", "same-pid", "own-live", "live"] as const)(
   "settles interrupted preparation at Gateway start without taking a live lock (%s)",
   async (ownerState) => {
     await useState("openclaw-trial-");
-    vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "");
     const options = { env: process.env };
     openOpenClawStateDatabase(options);
-    const run = await createUpdateRunAsync(
+    const run = await writes.createUpdateRunAsync(
       { trigger: ownerState === "live" ? "cli" : "control-ui" },
       options,
     );
-    await recordUpdateRunStepAsync(
+    await writes.recordUpdateRunStepAsync(
       run.runId,
       { step: "prepare:install", status: "in_progress", startedAtMs: Date.now() },
       options,
@@ -670,7 +1111,6 @@ it.each(["dead", "reused-pid", "same-pid", "own-live", "live"] as const)(
       await announceReady(null);
 
       if (ownerState !== "dead" && ownerState !== "reused-pid") {
-        // This Gateway's own update in progress (or a live CLI) keeps running and keeps its lock.
         expect(await getUpdateRunAsync(run.runId, options)).toMatchObject({ status: "running" });
         expect(await readUpdateLock()).toMatchObject({
           runId: run.runId,
@@ -697,14 +1137,13 @@ it.each(["dead", "reused-pid", "same-pid", "own-live", "live"] as const)(
 it("preserves a new preparer while settling a previously observed dead run", async () => {
   await useState("openclaw-trial-");
   openOpenClawStateDatabase({ env: process.env });
-  const stale = await createUpdateRunAsync({ trigger: "cli" });
-  const successor = await createUpdateRunAsync({ trigger: "cli" });
+  const stale = await writes.createUpdateRunAsync({ trigger: "cli" });
+  const successor = await writes.createUpdateRunAsync({ trigger: "cli" });
   await seedDeadPreparationLock(stale.runId);
-  const finish = updateWrites.finishUpdateRunAsync;
-  vi.spyOn(updateWrites, "finishUpdateRunAsync").mockImplementation(async (runId, ...args) => {
+  const finish = writes.finishUpdateRunAsync;
+  vi.spyOn(writes, "finishUpdateRunAsync").mockImplementation(async (runId, ...args) => {
     const result = await finish(runId, ...args);
     if (runId === stale.runId) {
-      // Another process publishes custody while the Gateway joins the old row's settlement.
       await seedPreparationLock({ runId: successor.runId, pid: process.pid, deadlineMs: 60_000 });
     }
     return result;
@@ -728,8 +1167,11 @@ it.each([undefined, true, false])(
     await useState("openclaw-trial-plugins-");
     const options = { env: process.env };
     openOpenClawStateDatabase(options);
-    const run = await createUpdateRunAsync({ trigger: "control-ui" }, options);
-    await recordUpdateRunStepAsync(run.runId, { step: "notice:ack", status: "completed" });
+    const run = await writes.createUpdateRunAsync({ trigger: "control-ui" }, options);
+    await writes.recordUpdateRunStepAsync(run.runId, {
+      step: "notice:ack",
+      status: "completed",
+    });
     const entered = Promise.withResolvers<void>();
     const command = Promise.withResolvers<SpawnResult>();
     const targets = [
@@ -816,10 +1258,9 @@ it.each([undefined, true, false])(
       );
       expect(await readTrial()).toMatchObject({ phase: "committed" });
       expect((await readTrial())?.reported).toBe(true);
-      expect(notices).toEqual([{ runId: run.runId, kind: "finished", status: "succeeded" }]);
       expect(reload).not.toHaveBeenCalled();
       const [argv, commandOptions] = vi.mocked(runCommandWithTimeout).mock.calls[0]!;
-      expect(argv).toEqual(expect.arrayContaining(["update", "plugins", "--json"]));
+      expect(argv).toEqual(expect.arrayContaining(["update", bootPlugins, "--json"]));
       expect(argv).not.toContain("--accept-capabilities");
       expect(commandOptions).toMatchObject({ timeoutMs: 10 * 60_000, killProcessTree: true });
       await createTrialPending({
@@ -853,15 +1294,14 @@ it.each([undefined, true, false])(
       }),
     );
     expect(reload).toHaveBeenCalledExactlyOnceWith(targets);
-    expect(notices).toEqual([{ runId: run.runId, kind: "finished", status: "succeeded" }]);
     expect(await readTrial()).toMatchObject({ runId: "next-run", phase: "pending" });
     const summary = renderUpdateRunSummary(maintained!);
     const pluginStep = maintained?.steps.find(({ step }) => step === "plugins");
     if (failed) {
       expect(pluginStep?.detail).toContain('Plugin "broken" requires capability consent.');
       expect(pluginStep?.detail).toContain("command with --accept-capabilities");
-      expect(summary).toContain("Failed step: plugins.");
-      expect(summary).toContain("Run `openclaw plugins update broken` to retry.");
+      expect(summary).toContain("Plugin maintenance didn't finish.");
+      expect(summary).toContain("run `openclaw plugins update broken` to retry");
     } else if (acceptCapabilities === false) {
       expect(pluginStep?.detail).toContain("changed after the installation batch");
       expect(summary).toContain(
@@ -889,17 +1329,73 @@ it.each([undefined, true, false])(
   },
 );
 
+it("settles a lean boot trial while a turn defers plugin maintenance", async ({ signal }) => {
+  await useState("openclaw-lean-boot-");
+  vi.spyOn(resourceProfile, "getResourceProfile").mockReturnValue("lean");
+  vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+  const actualWatcher = await vi.importActual<typeof watcherModule>(
+    "../gateway/update-run-watcher.js",
+  );
+  const admitted = vi.fn((maintenance: () => Promise<void>) => maintenance());
+  const completed = Promise.withResolvers<void>();
+  vi.spyOn(watcherModule, "wakeUpdateRunWatcher").mockImplementation((runId, maintenance) =>
+    actualWatcher.wakeUpdateRunWatcher(
+      runId,
+      maintenance && (() => admitted(maintenance).finally(completed.resolve)),
+    ),
+  );
+  const clock = createGatewaySchedulerClock();
+  const scheduler = createTestGatewayScheduler(clock.clock);
+  const lifecycle = createGatewayUpdateLifecycle(scheduler);
+  const watcher = actualWatcher.startUpdateRunWatcher({
+    lifecycle,
+    broadcast: vi.fn(),
+    log: { warn: vi.fn() },
+  });
+  const turn = tryBeginGatewayRootWorkAdmission("test:first-turn");
+  try {
+    expect(turn).not.toBeNull();
+    openOpenClawStateDatabase({ env: process.env });
+    const run = await writes.createUpdateRunAsync({ trigger: "control-ui" });
+    await writeTrial({
+      ...trialFor(run.runId, "committed"),
+      outcome: { status: "succeeded", at: Date.now() },
+    });
+    await bootReady();
+    expect(await getUpdateRunAsync(run.runId)).toMatchObject({
+      status: "succeeded",
+      phase: "finished",
+    });
+    await clock.advanceBy(2_000);
+    expect(admitted).not.toHaveBeenCalled();
+    turn!.release();
+    await clock.advanceBy(1_000);
+    expect(admitted).toHaveBeenCalledOnce();
+    await withinTest(completed.promise, signal);
+    expect(runCommandWithTimeout).toHaveBeenCalledOnce();
+    expect(vi.mocked(runCommandWithTimeout).mock.calls[0]?.[0]).toEqual(
+      expect.arrayContaining(["update", bootPlugins, "--json"]),
+    );
+  } finally {
+    turn?.release();
+    await watcher.stop();
+    await lifecycle.stop();
+    await scheduler.stop();
+  }
+});
+
 it("finishes a ready update before plugin work can be aborted", async ({ signal }) => {
   const state = await useState("openclaw-trial-stop-");
   const release = path.join(state, "release");
   await fs.mkdir(release);
-  // Ref'd timers keep both fixture processes alive until the command scope stops them.
+  const installer = `if (process.platform === "win32") process.stdin.destroy();
+require("node:fs").writeFileSync("maintenance-ready", "ready");
+setInterval(() => {}, 60_000);`;
   await fs.writeFile(
     path.join(release, "openclaw.mjs"),
     `import { spawn } from "node:child_process";
-spawn(process.execPath, ["-e", "setInterval(() => {}, 60_000);"], { stdio: "ignore" });
-setInterval(() => {}, 60_000);
-process.stdout.write("maintenance-ready\\n");`,
+if (process.platform === "win32") process.stdin.resume();
+spawn(process.execPath, ["-e", ${JSON.stringify(installer)}], { stdio: "inherit" });`,
   );
   const actualExec = await vi.importActual<typeof ProcessExec>("../process/exec.js");
   const actualWatcher = await vi.importActual<typeof watcherModule>(
@@ -909,27 +1405,13 @@ process.stdout.write("maintenance-ready\\n");`,
   vi.spyOn(watcherModule, "wakeUpdateRunWatcher").mockImplementation(
     actualWatcher.wakeUpdateRunWatcher,
   );
-  const entered = Promise.withResolvers<void>();
-  const stopped = Promise.withResolvers<SpawnResult>();
-  let childPid: number | undefined;
-  let commandFinished = false;
-  vi.mocked(runCommandWithTimeout).mockImplementationOnce(async (argv, options) => {
-    const result = await actualExec.runCommandWithTimeout(argv, {
-      ...(typeof options === "number" ? { timeoutMs: options } : options),
-      input: "",
-      beforeInput: (pid) => {
-        childPid = pid;
-      },
-      onOutputChunk: (chunk) => {
-        if (chunk.toString().includes("maintenance-ready")) {
-          entered.resolve();
-        }
-      },
-    });
-    commandFinished = true;
-    stopped.resolve(result);
-    return result;
-  });
+  vi.mocked(runCommandWithTimeout).mockImplementationOnce(actualExec.runCommandWithTimeout);
+  const nativeBoot = await vi.importActual<typeof windowsBoot>(
+    "../gateway/windows-boot-plugin-command.js",
+  );
+  vi.mocked(windowsBoot.runWindowsBootPluginCommand).mockImplementationOnce(
+    nativeBoot.runWindowsBootPluginCommand,
+  );
   const lifecycle = createGatewayUpdateLifecycle(createTestGatewayScheduler());
   const watcher = actualWatcher.startUpdateRunWatcher({
     lifecycle,
@@ -937,14 +1419,24 @@ process.stdout.write("maintenance-ready\\n");`,
     log: { warn: vi.fn() },
   });
   openOpenClawStateDatabase({ env: process.env });
-  const run = await createUpdateRunAsync({ trigger: "control-ui" });
+  const run = await writes.createUpdateRunAsync({ trigger: "control-ui" });
+  const ready = fs.watch(release, { signal })[Symbol.asyncIterator]();
+  const entered = (async () => {
+    for (;;) {
+      const event = await ready.next();
+      if (event.done || event.value.filename === "maintenance-ready") {
+        return event;
+      }
+    }
+  })();
   try {
+    await fs.utimes(path.join(release, "openclaw.mjs"), new Date(1000), new Date(1000));
     await writeTrial({
       ...trialFor(run.runId, "committed"),
       outcome: { status: "succeeded", at: Date.now() },
     });
     await bootReady();
-    await withinTest(entered.promise, signal);
+    expect((await withinTest(entered, signal)).value?.filename).toBe("maintenance-ready");
     const committed = await getUpdateRunAsync(run.runId);
     expect(committed).toMatchObject({
       status: "succeeded",
@@ -952,14 +1444,18 @@ process.stdout.write("maintenance-ready\\n");`,
       finishedAtMs: expect.any(Number),
     });
     await withinTest(watcher.stop(), signal);
-    expect((await stopped.promise).termination).toBe("signal");
+    const command =
+      process.platform === "win32"
+        ? windowsBoot.runWindowsBootPluginCommand
+        : runCommandWithTimeout;
+    expect(await vi.mocked(command).mock.results.at(-1)?.value).toMatchObject({
+      termination: "signal",
+    });
     const finished = await getUpdateRunAsync(run.runId);
     expect(finished?.status).toBe("succeeded");
     expect(finished?.finishedAtMs).toBe(committed?.finishedAtMs);
   } finally {
-    if (childPid && !commandFinished) {
-      killProcessTree(childPid, { detached: true, force: true });
-    }
+    await ready.return?.();
     await watcher.stop();
     await lifecycle.stop();
   }
@@ -973,8 +1469,9 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
   vi.stubEnv("OPENCLAW_STATE_DIR", state);
   const prefix = resolvePrefix();
   const manifest = JSON.stringify({ name: "openclaw", version: VERSION });
+  await fs.mkdir(path.join(prefix, "releases"), { recursive: true });
   const publish = async (id: string) => {
-    const staging = await allocateStaging({ kind: "package", id }, prefix);
+    const staging = await allocateStaging({ id }, prefix);
     await fs.mkdir(path.join(staging.releaseRoot, "dist"), { recursive: true });
     await fs.writeFile(path.join(staging.releaseRoot, "package.json"), manifest);
     await fs.writeFile(
@@ -988,11 +1485,13 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
     return publishStaging(staging);
   };
   const obsolete = await publish("obsolete");
+  const blocked = await publish("blocked");
+  await fs.writeFile(path.join(blocked, ".git"), "gitdir: missing\n");
   const previous = await publish("previous");
   const selected = await publish("selected");
   await switchLink(path.relative(prefix, previous), prefix);
   openOpenClawStateDatabase();
-  const run = await createUpdateRunAsync({ trigger: "cli" });
+  const run = await writes.createUpdateRunAsync({ trigger: "cli" });
   const pending = await createTrialPending(
     {
       runId: run.runId,
@@ -1012,9 +1511,9 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
     },
     prefix,
   );
-  await finishUpdateRunAsync(run.runId, { status: "succeeded" });
+  const finished = await writes.finishUpdateRunAsync(run.runId, { status: "succeeded" });
   const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
-  for (const release of [obsolete, previous, selected]) {
+  for (const release of [obsolete, blocked, previous, selected]) {
     await fs.utimes(path.dirname(release), past, past);
   }
   await announceReady(null);
@@ -1022,13 +1521,94 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
     async () =>
       expect((await fs.readdir(path.join(prefix, "releases"))).toSorted()).toEqual([
         ".trial",
+        "blocked",
         "previous",
         "selected",
       ]),
     { timeout: 10_000 },
   );
   expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(selected);
+  await vi.waitFor(async () => {
+    const { lastRun } = await getUpdateRunStatusAsync();
+    expect(lastRun).toMatchObject({
+      runId: run.runId,
+      status: "succeeded",
+      finishedAtMs: finished.finishedAtMs,
+    });
+    expect(updateRunWarningMessages(lastRun?.steps ?? [])).toEqual([
+      expect.stringContaining("remove an old version"),
+    ]);
+  });
+  expect(maintenanceWarning).toHaveBeenCalledWith(
+    expect.stringContaining(`Could not remove release ${path.dirname(blocked)}`),
+  );
   for (const kept of [previous, selected]) {
     expect(await fs.readFile(path.join(kept, "package.json"), "utf8")).toBe(manifest);
   }
 });
+
+it.each([
+  { service: "the release launcher", finished: false, owed: false },
+  { service: "the release launcher", finished: true, owed: false },
+  { service: "another installation", finished: false, owed: true },
+])(
+  "checks the owed service definition at readiness with $service (run already finished: $finished)",
+  async ({ finished, owed }) => {
+    const state = await fs.realpath(await useState("openclaw-owed-service-"));
+    vi.spyOn(os, "userInfo").mockReturnValue({ ...os.userInfo(), homedir: state });
+    for (const key of [
+      "OPENCLAW_HOME",
+      "OPENCLAW_SUPERVISOR_MODE",
+      ...GATEWAY_SERVICE_SELECTOR_ENV_KEYS,
+    ]) {
+      vi.stubEnv(key, undefined);
+    }
+    vi.stubEnv("HOME", state);
+    vi.stubEnv("USERPROFILE", state);
+    const prefix = resolvePrefix();
+    const release = path.join(prefix, "releases", "new", "openclaw");
+    const other = path.join(state, "npm", "openclaw");
+    for (const root of [release, other]) {
+      await fs.mkdir(path.join(root, "dist"), { recursive: true });
+      await fs.writeFile(path.join(root, "package.json"), JSON.stringify({ name: "openclaw" }));
+      await fs.writeFile(path.join(root, "dist", "index.js"), "");
+    }
+    await switchLink(path.relative(prefix, release), prefix);
+    const entry = owed
+      ? path.join(other, "dist", "index.js")
+      : path.join(prefix, "openclaw-launcher.mjs");
+    const command = { programArguments: [process.execPath, entry, "gateway", "run"] };
+    vi.spyOn(daemonService, "resolveGatewayService").mockReturnValue(
+      createMockGatewayService({
+        isLoaded: vi.fn(async () => true),
+        readCommand: vi.fn(async () => ({
+          ...command,
+          managedDefinition: command,
+          sourcePath: path.join(state, "gateway.service"),
+        })),
+        readRuntime: vi.fn(async () => ({ status: "running" as const, pid: process.pid })),
+      }),
+    );
+    vi.spyOn(rootModule, "resolveOpenClawPackageRoot").mockResolvedValue(release);
+    const earlier = await writes.createUpdateRunAsync({ trigger: "cli" });
+    await writes.finishUpdateRunAsync(earlier.runId, { status: "succeeded" });
+    const denied = "Scheduled Task definition upgrade failed: ERROR: Access is denied.";
+    recordUpdateRunOwedStep(earlier.runId, "service-definition", denied);
+    const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+    if (finished) {
+      await writes.finishUpdateRunAsync(run.runId, { status: "succeeded" });
+    }
+    await writeTrial({
+      ...trialFor(run.runId, "committed"),
+      outcome: { status: "succeeded", at: Date.now() },
+    });
+
+    await announceReady(null);
+
+    const status = await readUpdateRunStatusWithOwedSteps(() => {});
+    expect(status).toMatchObject({ lastRun: { runId: run.runId, status: "succeeded" } });
+    expect(status.owedSteps?.map(({ id, reason }) => ({ id, reason }))).toEqual(
+      owed ? [{ id: "service-definition", reason: denied }] : undefined,
+    );
+  },
+);

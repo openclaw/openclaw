@@ -58,7 +58,6 @@ export const agentListHandlers: GatewayRequestHandlers = {
             ? (cfg.gateway?.controlUi?.basePath ?? "")
             : undefined,
       };
-      // An empty captured roster needs no catalog; later grants appear on the next request.
       const initialAllowedAgents = emptyAgentAllowlist
         ? []
         : resolveOperatorRolePolicy(client, context.getRuntimeConfig())?.agents;
@@ -76,7 +75,6 @@ export const agentListHandlers: GatewayRequestHandlers = {
         respond(false, undefined, roleError);
         return;
       }
-      // Grants during enrichment appear on the next request; revocations apply now.
       const allowedAgents = resolveOperatorRolePolicy(client, currentConfig)?.agents;
       const agents = (
         allowedAgents && allowedAgents !== "*"
@@ -98,7 +96,6 @@ export const agentListHandlers: GatewayRequestHandlers = {
       });
       const required = currentConfig.cloudWorkers?.requiredProfile;
       const profile = required ? currentConfig.cloudWorkers?.profiles?.[required] : undefined;
-      // Keep legacy replies unchanged. This opt-in bootstrap fact grants no inventory or execution.
       const projected =
         params.includeSessionPlacement === true
           ? {
@@ -117,13 +114,13 @@ export const agentListHandlers: GatewayRequestHandlers = {
                         ...(profile
                           ? {
                               providerId: profile.provider,
-                              executionModes:
-                                context.workerEnvironmentService?.supportsExecutionMode(
-                                  required,
-                                  "worker-turn",
-                                ) === true
-                                  ? ["worker-turn" as const]
-                                  : [],
+                              executionModes: (["worker-turn", "remote-exec"] as const).filter(
+                                (mode) =>
+                                  context.workerEnvironmentService?.supportsExecutionMode(
+                                    required,
+                                    mode,
+                                  ) === true,
+                              ),
                               ...workerInferenceMetadata({
                                 providerId: profile.provider,
                                 profileSnapshot: profile,

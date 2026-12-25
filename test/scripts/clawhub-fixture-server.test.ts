@@ -14,7 +14,6 @@ const servers: ChildProcess[] = [];
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
     vi.unstubAllEnvs();
-    // Keep startup records and artifacts alive until every fixture process has exited.
     await Promise.all(servers.splice(0).map(stopServer));
     cleanup();
   }),
@@ -34,7 +33,6 @@ function packFixture(root: string, tarball: string, files: Record<string, unknow
   execFileSync("tar", ["-czf", tarballPath, "-C", root, "package"]);
   const archive = readFileSync(tarballPath);
   return {
-    packageDir,
     tarballPath,
     archive,
     sha256: createHash("sha256").update(archive).digest("hex"),
@@ -94,7 +92,6 @@ async function startFixtureServer(
   const readStderr = collectStream(expectDefined(child.stderr, "fixture stderr pipe"));
   servers.push(child);
 
-  // The fixture publishes its port only after listen and the synchronous port-file write.
   let onMessage: (message: unknown) => void = () => {};
   let onClose = () => {};
   let onError: (error: Error) => void = () => {};
@@ -147,7 +144,6 @@ function runFixtureAssertion(cwd: string, ...args: string[]) {
 
 describe("ClawHub fixture server", () => {
   beforeEach(() => {
-    // Fixture traffic stays on loopback even when the host has an outbound proxy.
     vi.stubEnv("no_proxy", "127.0.0.1");
   });
 
@@ -281,8 +277,6 @@ describe("ClawHub fixture server", () => {
         },
       );
     };
-    // Artifact binding is covered by upgrade-survivor-registry-identity.test.ts;
-    // record/consent checks by upgrade-survivor-assertions.test.ts.
     const pending = assertPending("whatsapp");
     expect(pending.status, pending.stderr).toBe(0);
     expect(pending.stdout).toContain('Plugin "whatsapp" is awaiting fixture capability consent.');
@@ -291,11 +285,12 @@ describe("ClawHub fixture server", () => {
     const whatsappPath = `/api/v1/packages/${encodeURIComponent("@openclaw/whatsapp")}`;
     const detail = await fetchJson(baseUrl, whatsappPath);
     const versionPath = `${whatsappPath}/versions/${detail.package.tags.alpha}`;
+    const downloadPath = `${versionPath}/artifact/download?installSource=openclaw-cli`;
     const completeRequestPaths = [
       whatsappPath,
       `${versionPath}/artifact`,
       `${versionPath}/security`,
-      `${versionPath}/artifact/download`,
+      downloadPath,
       `${whatsappPath}/detail`,
     ];
     expect(detail.package).toMatchObject({
@@ -317,7 +312,7 @@ describe("ClawHub fixture server", () => {
         clawhubTrustCheckedAt: expect.any(String),
       },
     });
-    const download = await fetch(`${baseUrl}${versionPath}/artifact/download`);
+    const download = await fetch(`${baseUrl}${downloadPath}`);
     expect(download.headers.get("x-clawhub-artifact-sha256")).toBe(sha256);
     expect(Buffer.from(await download.arrayBuffer())).toEqual(archive);
     expect((await fetch(`${baseUrl}${whatsappPath}/detail`)).status).toBe(404);

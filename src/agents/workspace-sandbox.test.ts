@@ -6,13 +6,17 @@ import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { AgentSandboxConfig } from "../config/types.agents-shared.js";
 import { resolveExecModePolicy } from "../infra/exec-approvals-core.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
+import {
+  InactiveAdmittedRunError,
+  prepareSystemAgentRunAdmission,
+} from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { projectAgentToolsExecPolicy } from "./agent-tools.execution-policy.js";
 import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { prepareParticipationTestRun } from "./participation-ceiling.test-support.js";
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
 import { prepareRunSessionPermissionPolicy } from "./session-permission-policy.js";
+import { runWithAgentWorkspaceReadiness } from "./workspace-readiness.js";
 import { resolveAttemptWorkspaceSandbox, resolveHarnessWorkspace } from "./workspace-sandbox.js";
 import { readRegistryWorktrees } from "./worktrees/registry-read.js";
 import { insertRegistryWorktree } from "./worktrees/registry.js";
@@ -24,6 +28,39 @@ const runParams = (workspaceDir: string, sessionId = "execution") => ({
   sessionId,
   sessionKey: "agent:main:" + sessionId,
   agentId: "main",
+});
+
+it("passes the bound checkout to bootstrap before registry publication", async () => {
+  await withOpenClawTestState({ label: "prompt-worktree" }, async (state) => {
+    await captureRuntimeConfigAsyncReader()();
+    const params = runParams(state.workspaceDir, "prompt");
+    const { id, branch, repoRoot } = makeWorktreeRecord(state.workspaceDir, "prompt-worktree", {
+      ownerId: params.sessionKey,
+    });
+    await upsertSessionEntryCore(
+      { agentId: params.agentId, sessionKey: params.sessionKey },
+      {
+        sessionId: params.sessionId,
+        updatedAt: 1,
+        worktree: { id, branch, repoRoot },
+        sessionRoot: state.workspaceDir,
+        spawnedCwd: state.workspaceDir,
+      },
+    );
+    const waitUntilReady = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    using owner = await runWithAgentWorkspaceReadiness(
+      {
+        sessionKey: params.sessionKey,
+        assertCurrent: vi.fn(),
+        isReady: () => false,
+        waitUntilReady,
+      },
+      () => resolveAttemptWorkspaceSandbox({ ...params, config: sandboxConfig({ mode: "off" }) }),
+    );
+    expect(owner.sessionWorktreePath).toBe(state.workspaceDir);
+    expect(waitUntilReady).not.toHaveBeenCalled();
+    expect((await readRegistryWorktrees(state.env)).some((row) => row.id === id)).toBe(false);
+  });
 });
 
 it("records managed workspace use and retains default-mode participant execution policy", async () => {
@@ -50,6 +87,7 @@ it("records managed workspace use and retains default-mode participant execution
     const updated = (await readRegistryWorktrees(state.env)).find((row) => row.id === record.id);
     expect(updated?.lastActiveAt).toBeGreaterThanOrEqual(started);
     expect(owner.effectiveCwd).toBe(state.workspaceDir);
+    expect(owner.sessionWorktreePath).toBe(record.path);
     expect(owner.sessionPermissionPolicy).toBeUndefined();
     const participationCeiling = {
       kind: "send",
@@ -202,13 +240,15 @@ it("keeps cwd authority with the selected local or remote workspace owner", () =
 it("refuses a retired admitted run before creating or preparing its workspace", async () => {
   await withOpenClawTestState({ label: "retired-workspace" }, async (state) => {
     const workspaceDir = state.path("must-not-exist");
-    await expect(
+    const refusal = expect(
       resolveAttemptWorkspaceSandbox({
         ...runParams(workspaceDir, "retired"),
         config: { agents: { entries: { main: { workspace: workspaceDir } } } },
         admittedRunContext: { operationalRunInstance: { runId: "retired", instanceId: "retired" } },
       }),
-    ).rejects.toThrow("active admitted run");
+    ).rejects;
+    await refusal.toThrow("Sandbox preparation requires an active admitted run");
+    await refusal.toBeInstanceOf(InactiveAdmittedRunError);
     await expect(fs.stat(workspaceDir)).rejects.toMatchObject({ code: "ENOENT" });
   });
 });
@@ -271,7 +311,6 @@ it.each(["realpath", "mkdir"] as const)(
           admittedRunContext,
         }),
       ).rejects.toThrow("This agent run is no longer active. Start a new turn to retry.");
-      // A revoked path lookup must not admit the following directory mutation.
       expect(mkdir).toHaveBeenCalledOnce();
     });
   },
@@ -327,3 +366,74 @@ it.each([false, true])("uses independent policy session (required=%s)", async (r
     ).toEqual([]);
   });
 });
+
+it.each([false, true])(
+  "carries the admitted sandbox requirement into a native placement (required=%s)",
+  async (required) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      await captureRuntimeConfigAsyncReader()();
+      const sessionId = required ? "placed-required" : "placed-optional";
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: "agent:main:" + sessionId },
+        { sessionId, updatedAt: 1, ...(required ? { sandbox: "required" as const } : {}) },
+      );
+      const placed = { ...createSandboxTestContext(), placement: true as const };
+      using workspace = await resolveAttemptWorkspaceSandbox({
+        ...runParams(state.workspaceDir, sessionId),
+        config: {},
+        nativePlacementSandbox: placed,
+      });
+      expect(workspace.sandbox).toMatchObject({ placement: true });
+      expect(workspace.sandbox?.required).toBe(required ? true : undefined);
+    });
+  },
+);
+
+it.each(["off", "all"] as const)(
+  "a native placement keeps the session's ordinary sandbox tool policy (mode=%s)",
+  async (mode) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      await captureRuntimeConfigAsyncReader()();
+      const sessionId = `placed-policy-${mode}`;
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: "agent:main:" + sessionId },
+        { sessionId, updatedAt: 1 },
+      );
+      const placed = { ...createSandboxTestContext(), placement: true as const, tools: {} };
+      using workspace = await resolveAttemptWorkspaceSandbox({
+        ...runParams(state.workspaceDir, sessionId),
+        config: {
+          agents: { defaults: { sandbox: { mode } } },
+          tools: { sandbox: { tools: { allow: ["read"] } } },
+        },
+        nativePlacementSandbox: placed,
+      });
+      expect(workspace.sandbox).toMatchObject({ placement: true });
+      if (mode === "off") {
+        expect(workspace.sandbox?.tools).toEqual({});
+      } else {
+        expect(workspace.sandbox?.tools.allow).toContain("read");
+        expect(workspace.sandbox?.tools.allow).not.toContain("exec");
+      }
+    });
+  },
+);
+
+it.each([
+  [{ mode: "deny" }, undefined],
+  [{ mode: "full" }, "guarded"],
+] as const)(
+  "a sender ceiling keeps an unset target's configured exec %o when it is already as strict",
+  async (exec, expectedMode) => {
+    await withOpenClawTestState({ label: "sender-ceiling-configured" }, async (state) => {
+      const policy = await prepareRunSessionPermissionPolicy({
+        root: state.workspaceDir,
+        agentId: "main",
+        sandboxAvailable: false,
+        config: { tools: { exec } },
+        permissionCeiling: "guarded",
+      });
+      expect(policy?.mode).toBe(expectedMode);
+    });
+  },
+);

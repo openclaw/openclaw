@@ -20,14 +20,11 @@ import type { Slot, WorkerTaskPoolOptions } from "./worker-task-pool.types.js";
 
 const WORKER_WARM_WINDOW_MS = 5 * 60_000;
 
-// Moderate pressure preserves reuse; critical pressure cannot afford the idle grace.
 export function isWorkerIdleForPressure(idleSince: number | undefined, critical = false): boolean {
   return idleSince !== undefined && (critical || performance.now() - idleSince >= 1_000);
 }
 
-/** Repeated idle notifications preserve the deadline; only admitted work clears it. */
 export function createWorkerIdleTimers(runInContext: <T>(operation: () => T) => T) {
-  // Replies may arrive under another clock; retain the execution owner's clock.
   const schedule = setTimeout;
   const cancel = clearTimeout;
   return {
@@ -173,7 +170,6 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
           if (cleaned.status === "rejected") {
             throw cleaned.error;
           }
-          // An empty pool also starts fresh after rotation.
           lastIdleRetirementAt = -Infinity;
           lastBurstRetirementAt = -Infinity;
           rotation = undefined;
@@ -264,7 +260,6 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
                 return;
               }
             } catch {
-              // Telemetry cannot prevent native termination or turn it into a failed retirement.
               diagnosticFlush = null;
             }
             if (slot.native) {
@@ -272,7 +267,6 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
             } else {
               const stopped = createRetainedOperation<void>(() => {});
               nativeStop = stopped.operation;
-              // Direct SDK Workers retain their existing awaited native barrier.
               void Promise.resolve()
                 .then(() => slot.worker!.terminate())
                 .then(() => stopped.resolve(), stopped.reject);
@@ -309,12 +303,9 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
                 } catch (error) {
                   try {
                     process.emitWarning(`Worker task resource release failed: ${String(error)}`);
-                  } catch {
-                    // Warning sinks cannot replace the task's original outcome.
-                  }
+                  } catch {}
                 }
               })();
-              // Release execution capacity at exit; terminal close still joins disposable files.
               const settled = createRetainedOperation<void>(() => {});
               artifactCleanups.set(cleanup, settled.operation);
               void cleanup.then(() => {
@@ -334,10 +325,7 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
         } catch (error) {
           try {
             void Promise.resolve(options.onRetirementFailure?.(error)).catch(() => undefined);
-          } catch {
-            // Observer failures cannot replace native custody or its original failure.
-          }
-          // Keep native custody and queued input charges until a later close/rotation joins exit.
+          } catch {}
           slot.retirementFailed = true;
           slot.retiring = undefined;
           completion.reject(error);
@@ -346,7 +334,6 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
         }
       });
     slot.retiring = completion.operation;
-    // Constructor observers may retire before the returned Worker is installed.
     void Promise.resolve().then(advance);
     return completion.operation;
   }
@@ -379,7 +366,6 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
     return joined.operation;
   }
 
-  /** Join failed native retirements without interrupting healthy tasks. */
   async function retryFailedRetirements(): Promise<void> {
     const outcomes = await Promise.allSettled(
       [...slots].filter((slot) => slot.retirementFailed).map((slot) => retire(slot)),
@@ -398,6 +384,20 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
     }
   }
 
+  function retireAfterIdle(slot: Slot<Input, Output>): void {
+    const idleSince = slot.idleSince;
+    const settled = waitForWorkerNativeSections(slot.nativeSections);
+    if (!settled) {
+      void retire(slot, "idle_timeout").catch(() => undefined);
+      return;
+    }
+    void settled.then(() => {
+      if (slot.idleSince === idleSince && !slot.retiring && newestIdle() !== slot) {
+        retireAfterIdle(slot);
+      }
+    });
+  }
+
   function idle(slot: Slot<Input, Output>): void {
     const burst = isBurstSlot(slot);
     const idleMs = (burst ? options.burstIdleTimeoutMs : options.idleTimeoutMs) ?? 60_000;
@@ -409,12 +409,10 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
     if (idleSlots && !idleSlots.has(slot)) {
       const previous = newestIdle();
       idleSlots.add(slot);
-      // A former floor whose original deadline elapsed is surplus again.
       if (previous && !previous.idleTimer) {
-        void retire(previous, "idle_timeout").catch(() => undefined);
+        retireAfterIdle(previous);
       }
     }
-    // Primary and burst reuse have separate histories so neither extends the other's lifetime.
     if (!burst && !warmSlot && now() - lastIdleRetirementAt < WORKER_WARM_WINDOW_MS) {
       warmSlot = slot;
     }
@@ -425,7 +423,6 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
     ) {
       warmBurstSlot = slot;
     }
-    // Retain only one recently needed burst across polling gaps, then still expire it.
     const timeoutMs = burst
       ? warmBurstSlot === slot
         ? idleMs * 3
@@ -437,12 +434,11 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
       if (newestIdle() === slot) {
         return;
       }
-      // A cancellation can leave this formerly surplus worker as the first live slot.
       if (burst && !isBurstSlot(slot)) {
         idle(slot);
         return;
       }
-      void retire(slot, "idle_timeout").catch(() => undefined);
+      retireAfterIdle(slot);
     });
   }
 
@@ -456,8 +452,6 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
       ) {
         return;
       }
-      // Preparation can construct the shared endpoint after a dedicated primary is already idle.
-      // Move that reader to the burst deadline measured from its original idle transition.
       const previous = primarySlot();
       shared = slot;
       if (previous && previous !== slot) {
@@ -496,6 +490,7 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
           !slot.retirementFailed &&
           slot.worker &&
           isWorkerIdleForPressure(slot.idleSince, critical) &&
+          areWorkerNativeSectionsSettled(slot.nativeSections) &&
           !resourceClosures.get(slot.worker)?.pending
         ) {
           void retire(slot, "memory_pressure").catch(() => undefined);

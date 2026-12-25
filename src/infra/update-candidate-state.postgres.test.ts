@@ -28,10 +28,7 @@ import { statePortProvider } from "./database-engine/state-port.js";
 import { workboardPortProvider } from "./database-engine/workboard-port.js";
 import { ignoreMissingPath } from "./errno.js";
 import { openNodeSqliteDatabase as openDatabase } from "./node-sqlite.js";
-import {
-  prepareSqliteDatabaseCleanClose,
-  recordSqliteDatabaseIntegrity,
-} from "./sqlite-database-admission.js";
+import { recordSqliteDatabaseIntegrity } from "./sqlite-database-admission.js";
 import { admitSqliteSchema } from "./sqlite-schema-facts.js";
 import { readUpdateStateSchemaVersions as readVersions } from "./update-candidate-state.js";
 import {
@@ -164,9 +161,7 @@ describe.skipIf(!connection)("mixed-engine update inventory", () => {
           using anchor = openDatabase(file);
           admitSqliteSchema(anchor);
           recordSqliteDatabaseIntegrity(anchor);
-          using seal = prepareSqliteDatabaseCleanClose(anchor);
           anchor.close();
-          expect(seal.publish()).toBe(true);
         }
       }
       if (choice === "retained-sqlite-agent") {
@@ -241,8 +236,6 @@ describe.skipIf(!connection)("mixed-engine update inventory", () => {
       }
     },
   );
-  // Released drivers serialize their own config read, without the candidate's
-  // 2026.11.1 Workboard-only normalization; inventory must not switch shared state.
   it("snapshots SQLite state under the published Workboard-only PostgreSQL setting", async () => {
     const root = await fs.realpath(directories.make("update-legacy-workboard-postgres-"));
     const stateDir = path.join(root, "source");
@@ -282,7 +275,6 @@ describe.skipIf(!connection)("mixed-engine update inventory", () => {
       userVersion: STATE_VERSION,
     });
     {
-      // The rehearsal copy is a private SQLite image of the PostgreSQL store.
       using copied = openDatabase(path.join(targetStateDir, path.relative(stateDir, workboard)), {
         readOnly: true,
       });
@@ -290,7 +282,6 @@ describe.skipIf(!connection)("mixed-engine update inventory", () => {
         { name: "Card A board" },
       ]);
     }
-    // Released drivers copy the source database selection into the rehearsal config.
     await fs.writeFile(
       path.join(targetStateDir, "openclaw.json"),
       JSON.stringify({ database: { engine: "postgres", postgres: { connection } } }),

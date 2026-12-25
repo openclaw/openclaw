@@ -62,8 +62,6 @@ describe("config form integrity", () => {
         ),
       }),
     );
-    // Zod emits `format` for .url()/.email(); the form must keep those fields
-    // editable instead of forcing the whole section into Raw mode.
     expect(analysis.unsupportedPaths).toEqual([]);
     renderAnalyzedFormFixture(container, analysis, {
       value: {
@@ -461,7 +459,7 @@ describe("config form integrity", () => {
     const error = expectElement(container.querySelector<HTMLElement>(`#${errorId}`), `#${errorId}`);
     expect(error.getAttribute("role")).toBe("alert");
     expect(error.hidden).toBe(false);
-    expect(error.textContent).toContain("valid JSON");
+    expect(error.textContent).toContain("Enter a JSON value this setting accepts.");
     expect(onPatch).not.toHaveBeenCalled();
 
     typeValue(textarea, '{"enabled":false}');

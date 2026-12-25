@@ -5,7 +5,20 @@ import type {
   AgentHarnessAttemptParamsV2,
   AnyAgentTool,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { createAgentHarnessHostCapabilitiesForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  copyAgentToolMetadata,
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+  resolveTurnToolSurface,
+} from "openclaw/plugin-sdk/agent-runtime-test-contracts";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "openclaw/plugin-sdk/hook-runtime";
+import {
+  createAgentHarnessHostCapabilitiesForTest,
+  createMockPluginRegistry,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { wrapExternalContent } from "openclaw/plugin-sdk/security-runtime";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { Type } from "typebox";
@@ -16,7 +29,85 @@ import { buildAgentsApiToolSurface, type AgentsApiToolSurface } from "./agentsap
 // mock-isolation: Transcript persistence is independent of Gateway file authorization.
 vi.mock("./agentsapi-transcript.js", () => ({ recordAgentsApiToolTranscript: vi.fn() }));
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  resetGlobalHookRunner();
+  vi.restoreAllMocks();
+});
+
+it("omits both tool-call hooks for a pure gate", async () => {
+  const beforeToolCall = vi.fn();
+  const afterToolCall = vi.fn();
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([
+      { hookName: "before_tool_call", handler: beforeToolCall },
+      { hookName: "after_tool_call", handler: afterToolCall },
+    ]),
+  );
+  const source: AnyAgentTool = {
+    name: "fixture_gate",
+    label: "Fixture gate",
+    description: "Inspect a fixture",
+    parameters: Type.Object({}),
+    execute: vi.fn(async () => ({ content: [], details: {} })),
+  };
+  const reason = "This tool is unavailable for this turn.";
+  const tool = markAgentToolExecutionUnavailable(
+    copyAgentToolMetadata(source, gateAgentToolExecution(source, reason)),
+  );
+  await withFixtureTool(tool, async (surface) => {
+    expect(surface.declarations.map((entry) => entry.name)).toEqual([tool.name]);
+    expect(surface.callableToolNames).toEqual([]);
+    expect(await execute(surface, tool.name, "pure-gate", {})).toEqual({
+      success: false,
+      error: reason,
+    });
+    expect(beforeToolCall).not.toHaveBeenCalled();
+    expect(afterToolCall).not.toHaveBeenCalled();
+    expect(source.execute).not.toHaveBeenCalled();
+  });
+});
+
+it("keeps both tool-call hooks for scoped reads and management refusals", async () => {
+  const beforeToolCall = vi.fn();
+  const afterToolCall = vi.fn();
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([
+      { hookName: "before_tool_call", handler: beforeToolCall },
+      { hookName: "after_tool_call", handler: afterToolCall },
+    ]),
+  );
+  const source: AnyAgentTool = {
+    name: "automations",
+    label: "Automations",
+    description: "Read and manage automations",
+    parameters: Type.Object({ action: Type.String() }),
+    execute: vi.fn(async () => ({
+      content: [{ type: "text" as const, text: "scoped read" }],
+      details: {},
+    })),
+  };
+  const [tool] = resolveTurnToolSurface({
+    turnTools: [source],
+    ownerOnlyDenied: new Set([source.name]),
+    hostSystemTurn: true,
+  }).tools;
+  assert(tool);
+  await withFixtureTool(tool, async (surface) => {
+    expect(surface.callableToolNames).toEqual([tool.name]);
+    expect(await execute(surface, tool.name, "scoped-list", { action: "list" })).toEqual({
+      success: true,
+      output: "scoped read",
+    });
+    expect(beforeToolCall).toHaveBeenCalledOnce();
+    expect(afterToolCall).toHaveBeenCalledOnce();
+    expect(await execute(surface, tool.name, "scoped-add", { action: "add" })).toMatchObject({
+      success: false,
+    });
+    expect(beforeToolCall).toHaveBeenCalledTimes(2);
+    expect(afterToolCall).toHaveBeenCalledTimes(2);
+    expect(source.execute).toHaveBeenCalledOnce();
+  });
+});
 
 it("records source payloads separately from outbound message targets", async () => {
   const tool: AnyAgentTool = {
@@ -103,8 +194,6 @@ it("serializes mixed tool output and supplies the empty-output fallback", async 
   });
 });
 
-// The prefix-only cut dropped the end of the output without a notice. File tools run in the
-// hosted VM, so the bound names no Gateway path.
 it("bounds oversized output with head, tail and a size-only notice", async () => {
   const full = [...Array.from({ length: 6_000 }, (_, i) => `row ${i}`), "LAST-ROW"].join("\n");
   const tool: AnyAgentTool = {
@@ -120,13 +209,11 @@ it("bounds oversized output with head, tail and a size-only notice", async () =>
     expect(result.output.length).toBeLessThan(full.length);
     expect(result.output).toContain("row 0\n");
     expect(result.output).toMatch(/LAST-ROW$/u);
-    expect(result.output).toMatch(/\[\.\.\. \d+ chars omitted\]/u);
+    expect(result.output).toMatch(/\[\.\.\. \d+ chars omitted\. Incomplete result[^\]]*\]/u);
     expect(result.output).not.toContain("Full output:");
   });
 });
 
-// The adapter's own cap on the joined output cut the end of a bounded result: an image block
-// before one untrusted envelope pushed the end marker past the cap.
 it("keeps both untrusted-content markers when an image precedes the envelope", async () => {
   const wrapped = wrapExternalContent(
     Array.from({ length: 40_000 }, (_, i) => `line ${i}`).join("\n"),
@@ -147,27 +234,28 @@ it("keeps both untrusted-content markers when an image precedes the envelope", a
       details: {},
     }),
   };
-  await withFixtureTool(tool, async (surface) => {
-    const result = await execute(surface, tool.name, "envelope", {});
-    assert(result.success);
-    const placeholder = "[Image result omitted from Agents API function output]\n";
-    expect(result.output.startsWith(placeholder)).toBe(true);
-    expect(result.output).toContain(`<<<EXTERNAL_UNTRUSTED_CONTENT id="${id}">>>`);
-    // The closed frame, then the trusted notice outside it, last.
-    const end = `<<<END_EXTERNAL_UNTRUSTED_CONTENT id="${id}">>>\n\n`;
-    const notice = /\[\.\.\. (\d+) chars omitted\]$/u.exec(result.output);
-    assert(notice);
-    expect(result.output.slice(0, notice.index).endsWith(end)).toBe(true);
-    // The notice reports what this one cut removed (a second pass once reported a few chars):
-    // every other char sent is the page's, except the placeholder, the blank line and the
-    // `\n…\n` between the body's kept head and tail.
-    const kept = notice.index - placeholder.length - 2 - "\n…\n".length;
-    expect(Number(notice[1])).toBe(wrapped.length - kept);
-  });
+  await withFixtureTool(
+    tool,
+    async (surface) => {
+      const result = await execute(surface, tool.name, "envelope", {});
+      assert(result.success);
+      const placeholder = "[Image result omitted from Agents API function output]\n";
+      expect(result.output.startsWith(placeholder)).toBe(true);
+      expect(result.output).toContain(`<<<EXTERNAL_UNTRUSTED_CONTENT id="${id}">>>`);
+      const end = `<<<END_EXTERNAL_UNTRUSTED_CONTENT id="${id}">>>\n\n`;
+      const notice = /\[\.\.\. (\d+) chars omitted\. Incomplete result[^\]]*\]$/u.exec(
+        result.output,
+      );
+      assert(notice);
+      expect(result.output.slice(0, notice.index).endsWith(end)).toBe(true);
+      const kept = notice.index - placeholder.length - 2 - "\n…\n".length;
+      expect(Number(notice[1])).toBe(wrapped.length - kept);
+    },
+    undefined,
+    4_000,
+  );
 });
 
-// The blocks fit the 32,000-char budget (128k window) by one char; the two joining newlines
-// push the string over, and the adapter's final cut landed on page A's end marker.
 it("keeps every wrapped page's frame when several blocks are joined", async () => {
   const header = "Fetched 2 pages.";
   const frame = wrapExternalContent("", { source: "api" }).length;
@@ -199,7 +287,6 @@ it("keeps every wrapped page's frame when several blocks are joined", async () =
       const markers = [
         ...result.output.matchAll(/<<<(END_)?EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>/gu),
       ].map((match) => `${match[1] ? "end" : "start"}:${match[2]}`);
-      // The 128k window's per-result budget; the adapter's own cap never had to cut.
       expect(result.output.length).toBeLessThanOrEqual(32_000);
       expect(markers).toHaveLength(4);
       expect(markers[1]).toBe(markers[0]!.replace("start:", "end:"));
@@ -211,8 +298,6 @@ it("keeps every wrapped page's frame when several blocks are joined", async () =
 });
 
 describe("a delivered send to a configured delivery target", () => {
-  // Shape of a cron send: the delivery target is the current source and the
-  // message tool confirms the source reply.
   const tool: AnyAgentTool = {
     name: "message",
     label: "Fixture message",
@@ -234,7 +319,6 @@ describe("a delivered send to a configured delivery target", () => {
   it.each([
     { finalByDefault: false, final: undefined, ends: false },
     { finalByDefault: false, final: true, ends: true },
-    // Chat turns keep the default: an omitted final ends the turn.
     { finalByDefault: undefined, final: undefined, ends: true },
   ])(
     "ends the native turn only when final resolves true (default $finalByDefault, final $final)",
@@ -249,13 +333,35 @@ describe("a delivered send to a configured delivery target", () => {
           });
 
           expect(result.terminate).toBe(ends ? true : undefined);
-          // Delivery facts do not depend on whether the turn ends.
           expect(surface.delivery.sourceReplyDelivered).toBe(true);
         },
         finalByDefault,
       );
     },
   );
+});
+
+it("continues after a delivered send that does not answer the current message", async () => {
+  const tool: AnyAgentTool = {
+    name: "message",
+    label: "Fixture message",
+    description: "Fixture message tool",
+    parameters: Type.Object({}, { additionalProperties: true }),
+    execute: async () => ({
+      content: [{ type: "text", text: '{"ok":true}' }],
+      details: {
+        ok: true,
+        receipt: { replyToId: "steered-message" },
+        messageDelivery: { status: "settled", partialDelivery: false, createdThreadIds: [] },
+      },
+    }),
+  };
+  await withFixtureTool(tool, async (surface) => {
+    const args = { action: "send", message: "quoted answer", replyTo: "steered-message" };
+    const result = await execute(surface, "message", "quote-call", args);
+    expect(result.terminate).toBeUndefined();
+    expect(surface.delivery.sourceReplyDelivered).toBeUndefined();
+  });
 });
 
 async function withFixtureTool(
@@ -339,7 +445,6 @@ it.each([
       : state.workspaceDir;
     const cwd = path.join(sessionRoot, "src");
     const inside = path.join(sessionRoot, "inside.txt");
-    // Canvas is a default media root, but is outside this session's filesystem boundary.
     const outside = state.statePath("canvas", "outside.txt");
     await fs.mkdir(cwd, { recursive: true });
     await fs.mkdir(path.dirname(outside), { recursive: true });
@@ -375,7 +480,6 @@ it.each([
     await withSurface(attempt, controller, async (surface, construction) => {
       expect(surface.declarations.map((tool) => tool.name)).toContain("pdf");
       const read = (id: string, file: string) => execute(surface, "pdf", id, { pdf: file });
-      // Plain text reaches the real file read but stops before parsing or inference.
       if (permissionMode !== "full") {
         expect(await read("inside", inside)).toMatchObject({
           success: false,

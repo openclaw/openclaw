@@ -4,9 +4,9 @@ import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session
 import {
   chatMetadataSessionFields,
   type ChatMetadataSessionEntry,
+  readChatMetadataSessionField,
 } from "./server-methods/chat-metadata-contract.js";
 
-/** Compare saved and prepared native catalog inputs without exposing private account locators. */
 export function sessionModelRevision(
   entry: ChatMetadataSessionEntry | undefined,
   workerInference?: "worker",
@@ -19,7 +19,7 @@ export function sessionModelRevision(
   return createHash("sha256")
     .update(
       JSON.stringify([
-        ...chatMetadataSessionFields.map((field) => entry?.[field]),
+        ...chatMetadataSessionFields.map((field) => readChatMetadataSessionField(entry, field)),
         workerInference,
         runtimeOwnership?.auth,
         runtimeOwnership?.modelRef?.provider,

@@ -1,4 +1,3 @@
-// Covers config IO recovery observation after corrupt or missing files.
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -132,8 +131,6 @@ describe("config observe recovery", () => {
   ) {
     const configPath = path.join(fixtureHome, ".openclaw", "openclaw.json");
     const error = vi.fn();
-    // Keep recovery validation out of host/workspace plugin state. Preserve the
-    // caller's env identity because rollback tests inspect that exact object.
     const env = createRecoveryConfigEnv(
       fixtureHome,
       configPath,
@@ -613,7 +610,6 @@ ${snapshot.raw}`;
     if (route === "prefix" || route === "last-good") {
       expect(result).toBe(false);
     } else {
-      // Ordinary reads may use the validated backup in memory while disk repair is deferred.
       expect(result).toEqual({ raw: backupRaw, parsed: recoverableCoreConfig });
     }
 
@@ -940,11 +936,13 @@ ${snapshot.raw}`;
     const entered = createDeferredCore();
     const release = createDeferredCore();
     const readFingerprint = configObserveState.readConfigFingerprintForPath;
+    let held = false;
     const spy = vi
       .spyOn(configObserveState, "readConfigFingerprintForPath")
       .mockImplementation(async (deps, candidatePath) => {
         const result = await readFingerprint(deps, candidatePath);
-        if (candidatePath === `${first.configPath}.bak`) {
+        if (candidatePath === `${first.configPath}.bak` && !held) {
+          held = true;
           entered.resolve();
           await release.promise;
         }

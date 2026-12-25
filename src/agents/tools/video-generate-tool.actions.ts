@@ -20,14 +20,20 @@ export const createVideoGenerateListActionResult = createMediaGenerateProviderLi
   listModes: listSupportedVideoGenerationModes,
   summarizeCapabilities: (provider, options) => {
     const supportedModes = options?.modes ?? listSupportedVideoGenerationModes(provider);
-    const generate = provider.capabilities.generate;
-    const imageToVideo = provider.capabilities.imageToVideo;
-    const videoToVideo = provider.capabilities.videoToVideo;
-    const activeModeCapabilities = [
-      supportedModes.includes("generate") ? generate : undefined,
-      supportedModes.includes("imageToVideo") && imageToVideo?.enabled ? imageToVideo : undefined,
-      supportedModes.includes("videoToVideo") && videoToVideo?.enabled ? videoToVideo : undefined,
-    ].filter((capabilities) => capabilities !== undefined);
+    const {
+      generate: text = {},
+      imageToVideo: image,
+      videoToVideo: video,
+      providerOptions,
+    } = provider.capabilities;
+    const generate = supportedModes.includes("generate") ? text : undefined;
+    const imageToVideo =
+      supportedModes.includes("imageToVideo") && image?.enabled ? image : undefined;
+    const videoToVideo =
+      supportedModes.includes("videoToVideo") && video?.enabled ? video : undefined;
+    const activeModeCapabilities = [generate, imageToVideo, videoToVideo].filter(
+      (capabilities) => capabilities !== undefined,
+    );
     const maxDurationSeconds = activeModeCapabilities
       .map((capabilities) => capabilities.maxDurationSeconds)
       .find((value) => typeof value === "number");
@@ -37,18 +43,18 @@ export const createVideoGenerateListActionResult = createMediaGenerateProviderLi
     const supportedDurationSecondsByModel = activeModeCapabilities
       .map((capabilities) => capabilities.supportedDurationSecondsByModel)
       .find((value) => value && Object.keys(value).length > 0);
-    // Match the runtime's union of provider-level and mode-level options.
-    const declaredProviderOptions = {
-      ...provider.capabilities.providerOptions,
-      ...generate?.providerOptions,
-      ...imageToVideo?.providerOptions,
-      ...videoToVideo?.providerOptions,
-    };
+    // Match request validation. An empty mode map rejects every key, while
+    // an omitted map inherits the provider options for that mode.
+    const declaredProviderOptions = Object.fromEntries(
+      activeModeCapabilities.flatMap((mode) =>
+        Object.entries(mode.providerOptions ?? providerOptions ?? {}),
+      ),
+    );
     const maxInputAudios =
       generate?.maxInputAudios ??
       imageToVideo?.maxInputAudios ??
       videoToVideo?.maxInputAudios ??
-      provider.capabilities.maxInputAudios;
+      (activeModeCapabilities.length ? provider.capabilities.maxInputAudios : undefined);
     const capabilities = [
       options?.includeModes !== false && supportedModes.length > 0
         ? `modes=${supportedModes.join("/")}`

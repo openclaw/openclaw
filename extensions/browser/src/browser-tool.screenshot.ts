@@ -1,4 +1,3 @@
-/** Browser tool screenshot capture, private vision output, and explicit sharing hints. */
 import type { AgentToolResult } from "openclaw/plugin-sdk/agent-core";
 import {
   imageResultFromFile,
@@ -6,6 +5,7 @@ import {
   readStringParam,
 } from "openclaw/plugin-sdk/channel-actions";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { getImageMetadata } from "openclaw/plugin-sdk/media-runtime";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -93,18 +93,12 @@ export async function executeScreenshotAction({
   const imageSanitization = resolveRuntimeImageSanitization(getConfig);
   let shareHint = SCREENSHOT_SHARE_UNAVAILABLE;
   try {
-    // The original result remains private. Only this bounded outbound
-    // copy may cross the sandbox boundary after an explicit message call.
     const sharePath = await stageBrowserScreenshotForSharing(
       screenshotPath,
       imageSanitization?.maxDimensionPx,
     );
     shareHint = `[Screenshot saved to ${JSON.stringify(sharePath)}. A sanitized outbound copy is ready at this path for explicit sharing.]`;
-  } catch {
-    // Screenshot viewing remains useful when optional outbound staging fails.
-  }
-  // Screenshots stay in the tool result for agent vision, but channel
-  // delivery must remain an explicit outbound-delivery action.
+  } catch {}
   const screenshotDetails = {
     ...result,
     media: { outbound: false },
@@ -126,18 +120,10 @@ export async function executeScreenshotAction({
         described.provider && described.model
           ? `${described.provider}/${described.model}`
           : "media image understanding";
-      // Vision model descriptions contain web page content which is
-      // untrusted external input — wrap it the same way snapshot and
-      // tabs results are wrapped to mitigate prompt injection.
       const wrappedDescription = wrapBrowserExternalContent(described.text.trim(), true);
       const text = `[analyzed by ${analyzedBy}]\n${wrappedDescription}\n${shareHint}`;
       return textResult(text, {
         ...result,
-        // Do NOT include details.media here — the vision path returns
-        // a text description as the deliverable output. Exposing the raw
-        // screenshot as media would cause channel delivery to auto-send
-        // potentially sensitive page content. The text block carries the
-        // staged outbound-copy path for an explicit outbound-delivery send.
         vision: {
           provider: described.provider,
           model: described.model,
@@ -146,18 +132,33 @@ export async function executeScreenshotAction({
       });
     }
   } catch (err) {
-    // Fall back to returning the raw image block so the agent loop can
-    // still recover. Provider/runtime errors are untrusted page input;
-    // preserve their trust boundary and defang reply-media directives.
     const rawReason = err instanceof Error ? err.message : String(err);
     const reason = wrapBrowserExternalContent(rawReason, false);
     extraText = `[browser screenshot vision failed: ${reason}]\n${shareHint}`;
   }
-  return await imageResultFromFile({
+  const imageResult = await imageResultFromFile({
     label: "browser:screenshot",
     path: screenshotPath,
     extraText,
     details: screenshotDetails,
     imageSanitization,
   });
+  const image = imageResult.content.find((block) => block.type === "image");
+  const shown =
+    result.viewport && image?.type === "image"
+      ? await getImageMetadata(Buffer.from(image.data, "base64"))
+      : null;
+  if (
+    result.viewport &&
+    shown &&
+    (shown.width !== result.viewport.width || shown.height !== result.viewport.height)
+  ) {
+    const { width, height } = result.viewport;
+    const factor = (css: number, px: number) => Number((css / px).toFixed(4));
+    imageResult.content.push({
+      type: "text",
+      text: `[This image shows the ${width}x${height} viewport at ${shown.width}x${shown.height}. clickCoords takes viewport coordinates: multiply image x by ${factor(width, shown.width)} and image y by ${factor(height, shown.height)}.]`,
+    });
+  }
+  return imageResult;
 }

@@ -12,8 +12,6 @@ import {
 
 const STRUCTURED_AUTH_MARKER_PREFIX = ";__openclaw_structured_auth_redacted_";
 
-// Minimal fallback for standalone or unwired ACP core. OpenClaw injects canonical
-// redaction via configureAcpErrorRedactor; grow src/logging/redact-patterns.ts, not this table.
 const SECRET_PATTERNS: RegExp[] = [
   /\b[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CARD[_-]?NUMBER|CARD[_-]?CVC|CARD[_-]?CVV|CVC|CVV|SECURITY[_-]?CODE|PAYMENT[_-]?CREDENTIAL|SHARED[_-]?PAYMENT[_-]?TOKEN)\b\s*[=:]\s*(["']?)([^\s"'\\]+)\1/g,
   /\b[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CARD[_-]?NUMBER|CARD[_-]?CVC|CARD[_-]?CVV|CVC|CVV|SECURITY[_-]?CODE|PAYMENT[_-]?CREDENTIAL|SHARED[_-]?PAYMENT[_-]?TOKEN)\b\s*[=:]\s*\\+(["'])([^\s"'\\]+)\\+\1/g,
@@ -89,12 +87,10 @@ function createStructuredAuthMarker(value: string): string {
   return `${STRUCTURED_AUTH_MARKER_PREFIX}${id};`;
 }
 
-/** Installs a host-provided redactor used before ACP fallback secret-pattern redaction. */
 export function configureAcpErrorRedactor(redactor: ((value: string) => string) | undefined): void {
   configuredRedactor = redactor;
 }
 
-/** Redacts common HTTP, payment, assignment, and private-key secrets from error text. */
 export function redactSensitiveText(value: string): string {
   const configured = configuredRedactor ? configuredRedactor(value) : value;
   const structuredAuthMarker = createStructuredAuthMarker(configured);
@@ -105,7 +101,6 @@ export function redactSensitiveText(value: string): string {
         return "[REDACTED_PRIVATE_KEY]";
       }
       const groups = args.slice(0, -2);
-      // Replace only the captured secret when possible so surrounding diagnostics stay useful.
       const token = groups.findLast((group) => typeof group === "string" && group.length > 0);
       return token ? match.replace(token, "[REDACTED]") : "[REDACTED]";
     });

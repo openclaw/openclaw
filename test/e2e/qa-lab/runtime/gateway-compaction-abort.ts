@@ -188,7 +188,7 @@ async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string
             ...config.agents,
             defaults: {
               ...config.agents?.defaults,
-              compaction: { mode: "default", memoryFlush: { enabled: false } },
+              compaction: { memoryFlush: { enabled: false } },
             },
           },
         };
@@ -327,8 +327,6 @@ async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string
               compactionCount: abortedWhileHookHeld.compactionCount,
               afterHookPending: proof.afterHookPending,
             });
-            // The auxiliary compactor may outlive the outer lane. Its unfinished
-            // after hook must not hide a compaction that already committed.
             inspectInvariant(() => assertCommittedHistory(committedSnapshot, abortedWhileHookHeld));
           } finally {
             recordCompactionProofCheckpoint(proof, "release-after-hook");
@@ -370,8 +368,6 @@ async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string
           assert.equal(ended.status, "ok", "Active recovery did not complete");
           await waitForCompactionReply(state, runId, proof.finalMarker);
         }
-        // Abort emits terminal state before recovery unwinds. A fresh turn's real
-        // provider request can only enter after the same session lane releases.
         const successorId = await startChat(runtime, gateway, proof, proof.recoveryMarker);
         evidence.successorId = successorId;
         await waitForCompactionProofCheckpoint(
@@ -386,8 +382,6 @@ async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string
         assert.equal(successorTerminal.status, "ok", "The same-session successor did not complete");
         await waitForCompactionReply(state, successorId, proof.recoveryMarker);
         if (mode === "cancelled-after-commit") {
-          // The held auxiliary compactor can outlive the original session lane.
-          // Join only this owned Gateway before the final no-late-write snapshot.
           const stopped = await owner.stop({ keepTemp: true });
           evidence.gatewayStop = stopped.process;
           assert.equal(stopped.process, "confirmed-stopped", "Gateway process tree did not settle");
@@ -524,8 +518,6 @@ async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string
         if (!retainedGateway || !gatewayStopped) {
           return;
         }
-        // Database paths stay in namespace-owned state until the producer exits.
-        // Only separately staged code is removed here, after the Gateway joins.
         const stagedRoot = retainedGateway.runtimeEnv.OPENCLAW_QA_STAGED_RUNTIME_ROOT;
         assert.ok(stagedRoot, "Retained Gateway omitted its owned staging root");
         assert.equal(
@@ -562,8 +554,6 @@ async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string
 }
 
 export async function runGatewayCompactionAbort(argv: readonly string[]) {
-  // Only Node built-ins and inert proof fixtures load before this guard.
-  // The outer process owns these paths through shutdown, including import-time SQLite state.
   const tmpRoot = await requireOwnedEnvironment();
   const { values } = parseArgs({
     args: [...argv],
@@ -626,8 +616,6 @@ async function launch(argv: string[]) {
   if (argv.includes("--isolated-child")) {
     return await runGatewayCompactionAbort(argv);
   }
-  // The catalog can invoke this producer directly. Its outer process imports
-  // only process tooling and owns the child's namespace until verified shutdown.
   const { runManagedCommand } = await import("../../../../scripts/lib/managed-child-process.mts");
   const root = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-compaction-proof-")),

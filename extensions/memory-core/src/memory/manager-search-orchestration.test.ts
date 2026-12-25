@@ -6,8 +6,8 @@ import type { MemoryEmbeddingProvider } from "openclaw/plugin-sdk/memory-core-ho
 import { DatabaseSearchCapabilityUnavailableError } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { resolveRuntimeWorkerUrl, WorkerTaskPool } from "openclaw/plugin-sdk/process-runtime";
 import { describe, expect, it, vi } from "vitest";
-import { recordMemoryEntryOrigins } from "../memory-entry-origins.js";
 import { forgetMemoryEntries } from "../memory-forget.js";
+import { seedMemoryEntryOriginsForTest } from "../test-helpers.js";
 import { memoryCpuProcessEntrypoints } from "./manager-cpu-entrypoints.js";
 import * as memoryCpuWorkerRuntime from "./manager-cpu-worker-runtime.js";
 import {
@@ -238,8 +238,6 @@ describe("memory index", () => {
     expectFixtureHit(await manager.search("alpha"));
   });
 
-  // #183425: an all-zero query embedding skips vector recall; that must be visible
-  // in the Gateway log instead of silently returning keyword-only results.
   it("warns when the query embedding is all zeros and keeps keyword results", async () => {
     const manager = await syncedManager({ provider: "openai", minScore: 0 }, true);
     const query = vi.spyOn(provider(manager), "embed").mockResolvedValue([0, 0, 0, 0]);
@@ -559,7 +557,7 @@ describe("memory index", () => {
       memoryPath,
       "# Memory\n<!-- openclaw-memory-promotion:private-entry -->\n- Private violet alpha fragment.\n",
     );
-    await recordMemoryEntryOrigins({
+    await seedMemoryEntryOriginsForTest({
       agentId: "main",
       origins: [
         {

@@ -18,7 +18,6 @@ it.runIf(process.platform === "darwin").each([false, true])(
       import.meta.resolve("./darwin-process-inspection.test-support.mjs"),
     );
     const command = seatbelt ? "/usr/bin/sandbox-exec" : process.execPath;
-    // Seatbelt refuses Apple's setuid ps even with default access allowed.
     const args = seatbelt
       ? ["-p", "(version 1)(allow default)", process.execPath, fixture, "--seatbelt"]
       : [fixture];
@@ -32,9 +31,6 @@ it.runIf(process.platform === "darwin").each([false, true])(
   },
 );
 
-// The setsid child's last pty close must drain output nobody reads, which holds
-// it where libproc reports ESRCH while kern.proc.pid still shows P_WEXIT. Each
-// "exiting" line re-verifies that kernel window, so a late census cannot pass.
 const EXITING_CHILD_FIXTURE = String.raw`
 #include <errno.h>
 #include <fcntl.h>

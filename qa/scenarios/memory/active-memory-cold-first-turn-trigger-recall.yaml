@@ -35,7 +35,7 @@ scenario:
     - The sole main-model request contains the Active Memory envelope and fact without a memory search helper request.
   docsRefs:
     - docs/concepts/active-memory.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - extensions/active-memory/index.ts
     - extensions/qa-channel/src/inbound.ts

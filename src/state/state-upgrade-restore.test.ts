@@ -13,7 +13,11 @@ import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
 import { ensureOpenClawAgentSchema } from "./openclaw-agent-db-schema.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import type { DatabaseTarget } from "./state-upgrade-databases.js";
-import { beginStateUpgradeRestore, publishStateUpgradeRestore } from "./state-upgrade-restore.js";
+import {
+  beginStateUpgradeRestore,
+  pruneGenerations,
+  publishStateUpgradeRestore,
+} from "./state-upgrade-restore.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
@@ -71,10 +75,89 @@ async function prepareNextTrial(
 }
 
 function value(file: string): string {
-  // No companion file can supply a missing committed frame to this assertion.
   using db = new DatabaseSync(`${pathToFileURL(file).href}?immutable=1`, { readOnly: true });
   return String(db.prepare("SELECT value FROM witness").get()?.value);
 }
+
+it("removes obsolete SQLite images without inspecting bytes and keeps exact pending images", async () => {
+  const f = await fixture();
+  const old = "2026.12.10";
+  const build = "2026.12.18-beta.2-release-012a4574c4f1-2026-12-19T04-27-25.000Z";
+  const suffixes = [old, `${old}.convergence`, `${old}.tmp-123`, `${old}-wal`];
+  const kept = [`${build}.convergence`, "2026.12.16", "2026.12.16-shm"];
+  for (const suffix of [...suffixes, ...kept]) {
+    fs.writeFileSync(`${f.file}.pre-${suffix}`, "unopened recovery bytes");
+  }
+  const pending = `${f.file}.pre-${build}.convergence`;
+  const removed = await pruneGenerations(
+    f.root,
+    f.generation,
+    () => ["2026.12.16", pending],
+    new Set([f.file]),
+    {
+      config: {},
+      activeAnchors: [],
+      warn: (message) => {
+        throw new Error(message);
+      },
+    },
+  );
+  expect(removed.toSorted()).toEqual(
+    suffixes.map((suffix) => `live.sqlite.pre-${suffix}`).toSorted(),
+  );
+  for (const suffix of kept) {
+    expect(fs.existsSync(`${f.file}.pre-${suffix}`)).toBe(true);
+  }
+});
+
+it("keeps operator backups that only share the recovery image prefix", async () => {
+  const f = await fixture();
+  const config = path.join(f.root, "openclaw.json");
+  fs.writeFileSync(config, "{}");
+  const operator = [
+    "manual-wave1",
+    "upgrade",
+    "update",
+    "fts-rebuild-20261021-shm",
+    "2026.12.01",
+    "2026.13.1",
+    "2026.12.10-rc.1",
+  ].flatMap((suffix) => [`${f.file}.pre-${suffix}`, `${config}.pre-${suffix}`]);
+  for (const file of [...operator, `${f.file}.pre-2026.12.10`]) {
+    fs.writeFileSync(file, "operator bytes");
+  }
+  const removed = await pruneGenerations(
+    f.root,
+    f.generation,
+    () => [],
+    new Set([f.file, config]),
+    {
+      config: {},
+      activeAnchors: [],
+      warn: (message) => {
+        throw new Error(message);
+      },
+    },
+  );
+  expect(removed).toEqual(["live.sqlite.pre-2026.12.10"]);
+  for (const file of operator) {
+    expect(fs.readFileSync(file, "utf8")).toBe("operator bytes");
+  }
+});
+
+it("does not inspect partial images even beside a PostgreSQL candidate", async () => {
+  const f = await fixture();
+  fs.writeFileSync(`${f.file}.pre-2026.12.10.tmp-456`, "partial image");
+  expect(
+    await pruneGenerations(f.root, f.generation, () => [], new Set([f.file]), {
+      config: {},
+      activeAnchors: [f.file],
+      warn: (message) => {
+        throw new Error(message);
+      },
+    }),
+  ).toHaveLength(1);
+});
 
 it.each(["pending", "committed", "rolled-back"] as const)(
   "does not authorize restore writes from phase %s",
@@ -304,7 +387,6 @@ it("narrows unused legacy-import stores before runtime while preserving boot-cre
     ensureOpenClawAgentSchema(later, "later", laterPath);
     later.exec("CREATE TABLE witness(value TEXT); INSERT INTO witness VALUES ('later-base')");
   }
-  // A failed candidate can leave committed WAL companions for the old launcher to remove.
   const crashed = spawnSync(process.execPath, [
     "--input-type=module",
     "-e",

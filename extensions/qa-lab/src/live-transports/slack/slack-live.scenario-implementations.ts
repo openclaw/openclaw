@@ -59,8 +59,6 @@ export const slackQaMentionGatingScenario = createSlackMarkerScenario("NOMENTION
 });
 
 export const slackQaMpimAppMentionDedupeScenario: SlackQaScenarioImplementation = {
-  // Keep the event-dedupe assertion independent from Slack's separate
-  // streaming preview/final message lifecycle.
   configOverrides: { groupDmEnabled: true, replyToMode: "all", streamingMode: "off" },
   buildRun: (sutUserId) => {
     const suffix = randomUUID().slice(0, 8).toUpperCase();
@@ -82,8 +80,6 @@ export const slackQaMpimAppMentionDedupeScenario: SlackQaScenarioImplementation 
           if (attempt === 2) {
             throw error;
           }
-          // Retain ownership until Slack confirms closure; one bounded retry
-          // covers a transient API failure without hiding a leaked MPIM.
           await sleep(500);
         }
       }
@@ -124,8 +120,6 @@ export const slackQaMpimAppMentionDedupeScenario: SlackQaScenarioImplementation 
           if (!channelId) {
             continue;
           }
-          // Track ownership before the metadata call so outer cleanup can still
-          // close the MPIM when Slack rejects or times out during inspection.
           openedChannelId = channelId;
           const info = await context.sutReadClient.conversations.info({ channel: channelId });
           if (info.channel?.is_mpim && channelId.startsWith("C")) {
@@ -280,8 +274,6 @@ export const slackQaProgressCommentaryFalseScenario = createSlackProgressScenari
   { commentary: "headline", toolProgress: "absent" },
 );
 
-// This proof inspects chat.update history for one editable text draft.
-// Native and Block Kit cards have separate transport proofs.
 export const slackQaProgressCommentaryOmittedScenario = createSlackProgressScenario(
   { style: "compact", toolProgress: true },
   { commentary: "headline", toolProgress: "draft" },
@@ -309,7 +301,6 @@ function createSlackNativeDataScenario(kind: "chart" | "table"): SlackQaScenario
       const messageToolArgs = isChart
         ? buildSlackChartMessageToolArgs(summaryText)
         : buildSlackTableMessageToolArgs(summaryText);
-      // Retain the native write identity per run before final-reply history can evict it.
       let messageId: string | undefined;
       return {
         expectReply: true,
@@ -371,7 +362,7 @@ export const slackQaReactionGlyphNativeScenario: SlackQaScenarioImplementation =
       expectReply: true,
       input: [
         `<@${sutUserId}> use the message tool exactly once to react to this message.`,
-        'Set action to "react", channel to "slack", and emoji to exactly "✅".',
+        'Set action to "react", channel to "slack", final to false, and emoji to exactly "✅".',
         "Do not substitute a shortcode.",
         `After the reaction succeeds, reply with only this exact marker: ${token}`,
       ].join(" "),

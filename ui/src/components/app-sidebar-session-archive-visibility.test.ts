@@ -5,6 +5,7 @@ import {
   sessionsResult,
 } from "../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../test-helpers/gateway-frames.test-support.ts";
 import { projectSidebarAgentVisibility } from "./app-sidebar-session-archive-visibility.ts";
 import type { SidebarSessionStatusFilter } from "./app-sidebar-session-types.ts";
 import { createSessionDataHost } from "./session-data-controller.test-support.ts";
@@ -76,17 +77,15 @@ describe("sidebar snooze visibility", () => {
         updatedAt: snoozed ? 101 : 102,
         ...(snoozed ? { snoozedUntil: 200, snoozedAt: 101 } : {}),
       };
-      emitEvent({
-        type: "event",
-        event: "sessions.changed",
-        payload: {
+      emitEvent(
+        gatewayEventFrame("sessions.changed", {
           sessionKey: row.key,
           reason: "patch",
           ts: changed.updatedAt,
           session: changed,
           ancestorSessions: [],
-        },
-      });
+        }),
+      );
       expect(
         project(sessions.state.result?.sessions ?? [], "active").rows.map((entry) => entry.key),
       ).toEqual(snoozed ? [] : [row.key]);
@@ -102,14 +101,19 @@ describe("sidebar child link visibility", () => {
   const unlisted = "agent:main:dashboard:unlisted";
   const publication = "agent:main:dashboard:github-publication-e205588962dd675361e7676e2da8088e";
 
-  function childVisibility(params: {
-    loaded?: boolean;
-    loading?: boolean;
-    error?: boolean;
-    showSystem?: boolean;
-  }) {
-    const sessionData = new SessionDataOwner(createSessionDataHost(), () => undefined);
-    sessionData.childSessionRowsByParent = params.loaded ? { [parentKey]: [listed] } : {};
+  function childVisibility(
+    params: {
+      loaded?: boolean;
+      loading?: boolean;
+      error?: boolean;
+      showSystem?: boolean;
+      rows?: readonly GatewaySessionRow[];
+    },
+    sessionData = new SessionDataOwner(createSessionDataHost(), () => undefined),
+  ) {
+    sessionData.childSessionRowsByParent = params.loaded
+      ? { [parentKey]: params.rows ?? [listed] }
+      : {};
     sessionData.loadedChildSessionKeys = new Set(params.loaded ? [parentKey] : []);
     sessionData.loadingChildSessionKeys = new Set(params.loading ? [parentKey] : []);
     sessionData.childSessionErrorsByParent = new Map(params.error ? [[parentKey, "failed"]] : []);
@@ -134,6 +138,30 @@ describe("sidebar child link visibility", () => {
       expect(visible(listed.key)).toBe(true);
       expect(visible(unlisted)).toBe(false);
     }
+  });
+
+  it("checks a complete child window in linear work and follows its replacement", () => {
+    const data = new SessionDataOwner(createSessionDataHost(), () => undefined);
+    const keys = Array.from({ length: 256 }, (_, i) => `agent:main:subagent:child-${i}`);
+    let keyReads = 0;
+    const rows = keys.map((key): GatewaySessionRow => ({
+      kind: "direct",
+      get key() {
+        keyReads++;
+        return key;
+      },
+    }));
+    const visible = childVisibility({ loaded: true, rows }, data);
+    const otherView = childVisibility({ loaded: true, rows }, data);
+    keyReads = 0;
+    expect(keys.some((key) => visible(`${key}-missing`))).toBe(false);
+    expect(otherView(unlisted)).toBe(false);
+    expect(keyReads).toBeLessThanOrEqual(rows.length);
+    expect(keys.every(visible)).toBe(true);
+
+    data.childSessionRowsByParent = { [parentKey]: [listed] };
+    expect(visible(keys[0]!)).toBe(false);
+    expect(visible(listed.key)).toBe(true);
   });
 
   it("retains unconfirmed links before the first window and after a failed read", () => {

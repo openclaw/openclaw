@@ -37,12 +37,7 @@ export const matrixSingleAccountKeysToMove = [
   "actions",
 ] as const;
 
-export const matrixNamedAccountPromotionKeys = [
-  // When named accounts already exist, only move auth/bootstrap fields into the
-  // promoted account. Shared delivery-policy fields stay at the top level.
-  "name",
-  ...matrixAuthBootstrapKeys,
-] as const;
+export const matrixNamedAccountPromotionKeys = ["name", ...matrixAuthBootstrapKeys] as const;
 
 export const singleAccountKeysToMove = [...matrixSingleAccountKeysToMove];
 export const namedAccountPromotionKeys = [...matrixNamedAccountPromotionKeys];

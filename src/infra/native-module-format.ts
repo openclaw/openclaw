@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 
-/** Read the nearest package type for native ESM retention decisions. */
 export function isNativeEsmPackage(source: string): boolean {
   let directory = path.dirname(source);
   while (true) {

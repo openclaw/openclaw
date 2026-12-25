@@ -19,6 +19,7 @@ vi.mock("../../plugins/official-external-plugin-repair-hints.js", () => ({
     mocks.resolveMissingOfficialExternalChannelPluginRepairHints,
 }));
 
+import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
 import { webHandlers } from "./web.js";
 
 function createRunningWhatsappContext(
@@ -83,14 +84,10 @@ function provider(
 }
 
 function expectInvalidRequest(respond: ReturnType<typeof vi.fn>, message?: unknown) {
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({
-      code: "INVALID_REQUEST",
-      ...(message === undefined ? {} : { message }),
-    }),
-  );
+  expectRpcError(respond, {
+    code: "INVALID_REQUEST",
+    ...(message === undefined ? {} : { message }),
+  });
 }
 
 function startArgs(accountId: string) {
@@ -210,6 +207,58 @@ describe("webHandlers web.login.start", () => {
     expect(respond).toHaveBeenCalledWith(true, result, undefined);
   });
 
+  it("refuses a new QR before any effect while config application finishes", async () => {
+    const start = vi.fn().mockResolvedValue({ qrDataUrl: "fresh-code" });
+    mocks.listChannelPlugins.mockReturnValue([provider({ loginWithQrStart: start })]);
+    const { context, stopChannel } = createRunningWhatsappContext();
+    let settled = false;
+    context.isConfigReloadSettled = () => settled;
+    const refused = await invokeWeb(
+      "web.login.start",
+      { channel: "whatsapp", accountId: "default" },
+      context,
+    );
+    expect(refused.mock.calls[0]?.[2]).toMatchObject({
+      code: "UNAVAILABLE",
+      retryable: true,
+      details: { code: "SETUP_ADMISSION_BUSY" },
+    });
+    expect(stopChannel).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+    settled = true;
+    const accepted = await invokeWeb(
+      "web.login.start",
+      { channel: "whatsapp", accountId: "default" },
+      context,
+    );
+    expect(accepted).toHaveBeenCalledWith(true, { qrDataUrl: "fresh-code" }, undefined);
+    expect(start).toHaveBeenCalledOnce();
+  });
+
+  it("does not promise a retry if reload starts after the channel was stopped", async () => {
+    const start = vi.fn();
+    mocks.listChannelPlugins.mockReturnValue([provider({ loginWithQrStart: start })]);
+    const { context, stopChannel } = createRunningWhatsappContext();
+    let settled = true;
+    context.isConfigReloadSettled = () => settled;
+    stopChannel.mockImplementation(() => {
+      settled = false;
+    });
+    const respond = await invokeWeb(
+      "web.login.start",
+      { channel: "whatsapp", force: true },
+      context,
+    );
+    expect(stopChannel).toHaveBeenCalledOnce();
+    expect(start).not.toHaveBeenCalled();
+    const error = respond.mock.calls[0]?.[2];
+    expect(error).toMatchObject({
+      code: "UNAVAILABLE",
+      message: expect.stringContaining("changed during login"),
+    });
+    expect(error?.details).toBeUndefined();
+  });
+
   it("preserves gateway method receiver state for login start", async () => {
     const gateway = {
       marker: "gateway-state",
@@ -225,14 +274,10 @@ describe("webHandlers web.login.start", () => {
     const respond = await invokeWeb("web.login.start", { accountId: "default" });
 
     expect(loginWithQrStart).toHaveBeenCalledWith(startArgs("default"));
-    expect(respond).toHaveBeenCalledWith(
-      true,
-      {
-        connected: true,
-        message: "gateway-state",
-      },
-      undefined,
-    );
+    expectRpcResult(respond, {
+      connected: true,
+      message: "gateway-state",
+    });
   });
 
   it("routes the explicit WeChat alias to its QR-login provider", async () => {
@@ -250,11 +295,7 @@ describe("webHandlers web.login.start", () => {
 
     expect(whatsappLogin).not.toHaveBeenCalled();
     expect(weixinLogin).toHaveBeenCalledWith(startArgs("work"));
-    expect(respond).toHaveBeenCalledWith(
-      true,
-      expect.objectContaining({ sessionKey: "weixin-session" }),
-      undefined,
-    );
+    expectRpcResult(respond, expect.objectContaining({ sessionKey: "weixin-session" }));
   });
 
   it("does not fall back to the first provider for an unknown channel", async () => {
@@ -366,15 +407,26 @@ describe("webHandlers web.login.wait", () => {
       currentQrDataUrl: "data:image/png;base64,current-qr",
       sessionKey: undefined,
     });
-    expect(respond).toHaveBeenCalledWith(
-      true,
-      {
-        connected: false,
-        message: "QR refreshed. Scan the latest code in WhatsApp → Linked Devices.",
-        qrDataUrl: "data:image/png;base64,next-qr",
-      },
-      undefined,
-    );
+    expectRpcResult(respond, {
+      connected: false,
+      message: "QR refreshed. Scan the latest code in WhatsApp → Linked Devices.",
+      qrDataUrl: "data:image/png;base64,next-qr",
+    });
+  });
+
+  it("reports the link when the started channel changes config", async () => {
+    const loginWithQrWait = vi.fn().mockResolvedValue({ connected: true, message: "connected" });
+    mocks.listChannelPlugins.mockReturnValue([provider({ loginWithQrWait })]);
+    const { context, startChannel } = createRunningWhatsappContext();
+    startChannel.mockImplementation(async () => {
+      vi.mocked(context.getRuntimeConfig).mockReturnValue({
+        channels: { whatsapp: { allowFrom: ["+15555550123"] } },
+      });
+    });
+    const respond = await invokeWeb("web.login.wait", { accountId: "default" }, context);
+
+    expect(startChannel).toHaveBeenCalledExactlyOnceWith("whatsapp", "default");
+    expectRpcResult(respond, { connected: true, message: "connected" });
   });
 
   it("routes and correlates the explicit Weixin alias login session", async () => {

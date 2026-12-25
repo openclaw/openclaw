@@ -23,6 +23,15 @@ suite.define(() => {
       workspaceGit: true,
       featureMethods: ["projects.list", "sessions.create", "worktrees.branches"],
       methodResponses: {
+        "agents.list": {
+          agents: [
+            { id: "main", name: "Roboclaw", workspace: "/workspace/openclaw", workspaceGit: true },
+            { id: "research", name: "Research", workspace: "/workspace/research" },
+          ],
+          defaultId: "main",
+          mainKey: "main",
+          scope: "agent",
+        },
         "worktrees.branches": {
           branches: [{ kind: "local", name: "main" }],
           defaultBranch: "main",
@@ -39,10 +48,10 @@ suite.define(() => {
     const composer = page.locator(".new-session-page__composer");
     const send = page.locator(".new-session-page__start-submit");
     await editor.fill("Please check the mobile layout.");
+    const faces = page.locator(".agent-arc__face:visible");
+    await expect.poll(() => faces.count()).toBe(2);
     const initialAvatar = await page.locator(".agent-chat__welcome-avatar").boundingBox();
 
-    // Safari resizes VisualViewport, not the layout viewport/media queries.
-    // It may also pan the whole layout to the caret, which keeps the shell tall.
     for (const offsetTop of [0, 48, 874 - 380]) {
       await page.evaluate((offset) => {
         for (const [key, value] of Object.entries({ height: 380, offsetTop: offset })) {
@@ -52,6 +61,16 @@ suite.define(() => {
         window.visualViewport!.dispatchEvent(new Event("scroll"));
       }, offsetTop);
       await waitForLayoutSettled(page, ".new-session-page__composer");
+      if (offsetTop === 0) {
+        await captureUiProof(suite, page, "mobile-keyboard-compact.png");
+        expect(await faces.count()).toBe(1);
+        expect(await faces.getAttribute("data-agent-id")).toBe("main");
+        const avatar = (await faces.boundingBox())!;
+        const name = (await page
+          .locator(".agent-chat__welcome-name .agent-select__label")
+          .boundingBox())!;
+        expect(name.x - (avatar.x + avatar.width)).toBeCloseTo(8, 0);
+      }
       for (const prompt of [
         "Please check the mobile layout.",
         "A longer first prompt.\n".repeat(20),
@@ -61,7 +80,6 @@ suite.define(() => {
         const box = (await composer.boundingBox())!;
         expect(box.y).toBeGreaterThanOrEqual(offsetTop);
         expect(box.y + box.height).toBeLessThanOrEqual(380 + offsetTop);
-        // Docked on the keyboard with the mobile chat composer's bottom gap.
         expect(380 + offsetTop - (box.y + box.height)).toBe(10);
         expect(
           await send.evaluate((element) => {
@@ -74,7 +92,6 @@ suite.define(() => {
       }
     }
 
-    // Exercise the roomy layout just above its 500px breakpoint as well as at 600px.
     for (const height of [501, 600]) {
       const offsetTop = 874 - height;
       await page.evaluate(
@@ -88,6 +105,7 @@ suite.define(() => {
       );
       await editor.fill("A longer first prompt.\n".repeat(20));
       await waitForLayoutSettled(page, ".new-session-page__composer");
+      expect(await faces.count()).toBe(1);
       expect((await editor.boundingBox())!.height).toBeGreaterThan(48);
       const roomyBox = (await composer.boundingBox())!;
       expect(roomyBox.y).toBeGreaterThanOrEqual(offsetTop);
@@ -114,6 +132,7 @@ suite.define(() => {
     expect((await page.locator(".agent-chat__welcome-avatar").boundingBox())!.height).toBe(
       initialAvatar!.height,
     );
+    expect(await faces.count()).toBe(2);
     expect(await editor.inputValue()).toBe("Please check the mobile layout.");
   });
 });

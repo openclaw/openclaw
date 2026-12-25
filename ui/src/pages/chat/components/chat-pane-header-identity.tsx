@@ -14,7 +14,7 @@ import {
   recordCompositionEnd,
 } from "../../../lib/ime.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { isSessionTitlePending } from "../../../lib/session-display.ts";
+import { isSessionTitlePending, resolveSessionTitleText } from "../../../lib/session-display.ts";
 import { nativeListener } from "../../../lib/solid-native-listener.ts";
 import type { ChatPaneHeaderProps } from "./chat-pane-header.types.ts";
 import { ChatSessionPublicIndicator } from "./chat-session-sharing-shared.tsx";
@@ -122,7 +122,6 @@ export function IdentityCrumbs(props: IdentityProps) {
   );
 }
 
-// Roster identity remains one settings target.
 export function AgentCrumb(
   props: ChatPaneHeaderProps & { agent: NonNullable<ChatPaneHeaderProps["agent"]> },
 ) {
@@ -144,6 +143,15 @@ export function AgentCrumb(
 }
 
 function SessionTitle(props: IdentityProps) {
+  const sideTitle = createMemo(() => {
+    const row = props.session;
+    if (props.catalog || row?.createdSurface !== "side-chat") {
+      return undefined;
+    }
+    const label = t("chat.sessionHeader.sideChat");
+    const title = resolveSessionTitleText(row.key, row);
+    return title && title !== label ? `${label} · ${title}` : label;
+  });
   const overflow = useScrollState(true, false);
   return (
     <>
@@ -154,14 +162,16 @@ function SessionTitle(props: IdentityProps) {
       </Show>
       <span
         ref={overflow}
+        data-side-chat={sideTitle() ? "" : undefined}
         class={props.mobileHost ? "mobile-header__title-text" : "chat-pane__session-title-text"}
       >
         <Show
           when={
-            props.titlePending ??
-            (!props.catalog && isSessionTitlePending(props.session?.key ?? "", props.session))
+            !sideTitle() &&
+            (props.titlePending ??
+              (!props.catalog && isSessionTitlePending(props.session?.key ?? "", props.session)))
           }
-          fallback={props.title}
+          fallback={sideTitle() ?? props.title}
         >
           <SessionTitlePlaceholder />
         </Show>

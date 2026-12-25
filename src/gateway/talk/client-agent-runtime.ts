@@ -6,6 +6,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { drainAgentRunTerminalWrites } from "../../infra/agent-run-terminal-writes.js";
 import { adoptExecRequestSession } from "../../infra/exec-request-context.js";
+import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import { createPluginRuntime } from "../../plugins/runtime/index.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
@@ -48,7 +49,6 @@ export function createTalkClientAgentRuntime(params: {
   getPreparedSessionEntry?: () => SessionEntry | undefined;
   resolveGatewayContext?: GatewayContextResolver;
   rawSourceRef?: string;
-  /** Present only when this consultation registers an exact source before execution. */
   getRegisteredSource?: () => RpcSourceRef | undefined;
   runAuthority?: TalkClientRunAuthority;
   assertCurrent?: () => void;
@@ -64,8 +64,6 @@ export function createTalkClientAgentRuntime(params: {
       const authority = request.authority;
       return preparePatch({
         ...request,
-        // Consult metadata commits before backend registration. Carry its live
-        // admission through storage preparation to the existing commit guard.
         authority:
           authority?.kind === "host"
             ? {
@@ -121,7 +119,6 @@ export function createTalkClientAgentRuntime(params: {
     };
     params.assertCurrent?.();
     assertSourceCurrent();
-    // One execution consumes this consultation's registration, never a later retry.
     sourceAcquired = params.getRegisteredSource !== undefined;
     return await withSessionTurn(
       {
@@ -143,13 +140,10 @@ export function createTalkClientAgentRuntime(params: {
           runParams.abortSignal?.throwIfAborted();
           const execution = await loadTalkAgentExecution();
           runParams.abortSignal?.throwIfAborted();
-          // Accepted work outlives audio transport; the source and retained run authority govern it.
           assertSourceCurrent();
           const operationalRunInstance = execution.createOperationalRunInstanceRef(runParams.runId);
           retained?.assertSourceCurrent();
           params.bindOperationalRunInstance?.(operationalRunInstance);
-          // Voice is a turn of the same chat: the command owner selects the session's own
-          // runtime (Claude CLI, native harness or embedded) exactly as for a typed turn.
           const runContext = {
             messageChannel: runParams.messageProvider,
             accountId: runParams.agentAccountId,
@@ -165,7 +159,6 @@ export function createTalkClientAgentRuntime(params: {
               ...(params.rawSourceRef ? { rawSourceRef: params.rawSourceRef } : {}),
             },
           });
-          // Abort revokes delegated authority at once, independently of command completion.
           let admitted: AdmittedRunContext | undefined;
           const revoke = () => {
             if (admitted) {
@@ -175,9 +168,6 @@ export function createTalkClientAgentRuntime(params: {
           runParams.abortSignal?.addEventListener("abort", revoke, { once: true });
           try {
             runParams.abortSignal?.throwIfAborted();
-            // Provider-owned work can outlive or replace its audio transport. Unlike
-            // chat-backed Talk, it has no independent Chat terminal delivery; hiding
-            // its final transcript would lose the answer when no spoken replacement arrives.
             const result = await execution.withTalkConsultPublishedRuntime(
               {
                 agentId,
@@ -194,20 +184,16 @@ export function createTalkClientAgentRuntime(params: {
                     sessionKey,
                     sessionId,
                     runId: runParams.runId,
-                    // Chat turns run a pinned session worktree as their workspace, not only as cwd.
                     workspaceDir: runParams.workspaceDir,
                     cwd: runParams.cwd,
                     lane: runParams.lane,
                     extraSystemPrompt: runParams.extraSystemPrompt,
-                    // Per-run only: `thinking`/`verbose` would persist onto the chat session.
                     thinkingOnce: runParams.thinkLevel,
-                    // Talk settings are machine preferences, as in chat-backed Talk (#194184).
                     normalizeThinkingLevelOverride: runParams.thinkLevel !== undefined,
                     fastMode: runParams.fastMode,
                     timeout: String(Math.max(1, Math.ceil(runParams.timeoutMs / 1000))),
                     deliver: false,
                     bestEffortDeliver: false,
-                    // The voice consult uses the chat's selected model; it carries no override.
                     allowModelOverride: false,
                     messageChannel: runParams.messageProvider,
                     messageProvider: runParams.messageProvider,
@@ -225,8 +211,6 @@ export function createTalkClientAgentRuntime(params: {
                     onSessionIdChanged: (nextSessionId) => {
                       runParams.abortSignal?.throwIfAborted();
                       if (source) {
-                        // The command may already have advanced its controller operation.
-                        // Validate the exact retained source, not the predecessor incarnation.
                         const identity = getRpcSourceIdentity(source);
                         if (
                           params.getRegisteredSource?.() !== source ||
@@ -261,13 +245,11 @@ export function createTalkClientAgentRuntime(params: {
                     },
                     onAdmittedRunContext: (context) => {
                       admitted = context;
-                      // Closes the admission-to-listener race.
+                      bindGatewayContextResolver(context, params.resolveGatewayContext);
                       if (runParams.abortSignal?.aborted) {
                         revoke();
                       }
                     },
-                    // Speech is mirrored separately. Hide generated input from the transcript UI,
-                    // but retain it in model history after dispatch to preserve the session prefix.
                     userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
                       sessionLifecyclePatch: { lastInteractionAt: Date.now() },
                       input: {
@@ -288,7 +270,6 @@ export function createTalkClientAgentRuntime(params: {
                     }),
                   },
                   execution.defaultRuntime,
-                  // The command owner resolves its default dependencies lazily.
                   undefined,
                   runtimeContext,
                 ),
@@ -296,12 +277,8 @@ export function createTalkClientAgentRuntime(params: {
             if (!result) {
               throw new Error("Talk consult produced no agent result");
             }
-            // Completion is a command-owner fact, independent of the selected backend's
-            // embedded attachment. Accepted terminal writes must settle before publication.
             await drainAgentRunTerminalWrites(operationalRunInstance);
             runParams.abortSignal?.throwIfAborted();
-            // This result is the awaited settlement of the command admitted for
-            // operationalRunInstance, so it belongs to that run by construction.
             if (
               !result.meta.aborted &&
               !result.meta.error &&
@@ -313,7 +290,6 @@ export function createTalkClientAgentRuntime(params: {
             // SAFETY: the command owner returns the embedded run result shape (payloads + meta) it received from the runner.
             return result as Awaited<ReturnType<typeof agentRuntime.runEmbeddedAgent>>;
           } finally {
-            // The command owner closes its admission; join accepted terminal writes here too.
             try {
               await drainAgentRunTerminalWrites(operationalRunInstance);
             } finally {

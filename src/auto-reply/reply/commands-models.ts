@@ -9,6 +9,7 @@ import {
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePublicationSupersededError,
 } from "../../agents/prepared-model-runtime.errors.js";
+import { resolveProviderDisplayName } from "../../agents/provider-display-name.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
@@ -26,6 +27,8 @@ const PAGE_SIZE_DEFAULT = 20;
 const PAGE_SIZE_MAX = 100;
 const MODELS_ADD_DEPRECATED_TEXT =
   "⚠️ /models add is deprecated. Use /models to browse providers and /model to switch models.";
+const MODELS_NO_PROVIDERS_GUIDANCE =
+  "No models are available to this agent. Ask the Gateway owner to connect a provider. If you're the owner, run /login in a private chat with OpenClaw or open Models in the OpenClaw app.";
 export const MODEL_PICKER_CHANGED_MESSAGE =
   "Available models changed. Open /models and choose again.";
 
@@ -101,15 +104,21 @@ type ProviderLabelParams = {
   sessionEntry?: ModelsCommandSessionEntry;
 };
 
-function formatProviderLabel(provider: string, authLabel: string | undefined): string {
+function formatProviderLabel(params: ProviderLabelParams, authLabel: string | undefined): string {
+  const name = resolveProviderDisplayName(params.provider, { config: params.cfg });
   if (!authLabel || authLabel === "unknown") {
-    return provider;
+    return name;
   }
-  return `${provider} · 🔑 ${authLabel}`;
+  return `${name} · 🔑 ${authLabel}`;
+}
+
+function formatProviderEntry(provider: string, name: string, count?: number): string {
+  const details = [name === provider ? undefined : provider, count?.toString()].filter(Boolean);
+  return details.length ? `${name} (${details.join(", ")})` : name;
 }
 
 async function resolveProviderLabelAsync(params: ProviderLabelParams): Promise<string> {
-  return formatProviderLabel(params.provider, await resolveModelAuthLabelAsync(params));
+  return formatProviderLabel(params, await resolveModelAuthLabelAsync(params));
 }
 
 /** @deprecated Use formatModelsAvailableHeaderAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
@@ -128,7 +137,7 @@ export function formatModelsAvailableHeader(params: {
     method: "formatModelsAvailableHeader",
     replacement: "formatModelsAvailableHeaderAsync",
   });
-  const providerLabel = formatProviderLabel(params.provider, resolveModelAuthLabel(params));
+  const providerLabel = formatProviderLabel(params, resolveModelAuthLabel(params));
   return formatModelsHeader(params, providerLabel);
 }
 
@@ -196,6 +205,11 @@ export async function resolveModelsCommandReply(
     }
     throw error;
   }
+  if (data.refreshWarning && data.providers.length === 0 && parsed.action !== "add") {
+    return {
+      text: "The model catalog could not be refreshed. No models are visible to this agent. Try /models again shortly.",
+    };
+  }
   const reply = await buildModelsCommandReply(params, parsed, data);
   return { ...reply, text: [data.refreshWarning, reply.text].filter(Boolean).join("\n\n") };
 }
@@ -205,7 +219,8 @@ async function buildModelsCommandReply(
   parsed: ParsedModelsCommand,
   data: PreparedModelsProviderData,
 ): Promise<ReplyPayload & { text: string }> {
-  const { byProvider, providers } = data;
+  const { byProvider, providers, providerNames } = data;
+  const nameOf = (provider: string) => providerNames?.get(provider) ?? provider;
   const availability =
     parsed.action === "list" && parsed.provider
       ? data.modelMenu?.byProvider.get(parsed.provider)
@@ -222,16 +237,20 @@ async function buildModelsCommandReply(
     ?.filter(
       (provider) => parsed.action !== "list" || !parsed.provider || parsed.provider === provider,
     )
-    .map((provider) => `${provider}: checking models…`)
+    .map((provider) => `${nameOf(provider)}: checking models…`)
     .join("\n");
   const withAvailability = (text: string) => [text, notice, checking].filter(Boolean).join("\n\n");
   const commandPlugin = params.surface ? getChannelPlugin(params.surface) : null;
   const providerInfos = providers.map((provider) => ({
     id: provider,
+    name: nameOf(provider),
     count: byProvider.get(provider)?.size ?? 0,
   }));
 
   const providerMenuReply = (preferMenu: boolean): ReplyPayload & { text: string } => {
+    if (providers.length === 0) {
+      return { text: withAvailability(MODELS_NO_PROVIDERS_GUIDANCE) };
+    }
     const channelData =
       (preferMenu
         ? commandPlugin?.commands?.buildModelsMenuChannelData?.({ providers: providerInfos })
@@ -249,7 +268,10 @@ async function buildModelsCommandReply(
       text: withAvailability(
         [
           "Providers:",
-          ...providers.map((provider) => `- ${provider} (${byProvider.get(provider)?.size ?? 0})`),
+          ...providers.map(
+            (provider) =>
+              `- ${formatProviderEntry(provider, nameOf(provider), byProvider.get(provider)?.size ?? 0)}`,
+          ),
           "",
           "Use: /models <provider>",
           "Switch: /model <provider/model>",
@@ -273,12 +295,17 @@ async function buildModelsCommandReply(
 
   const providerModels = byProvider.get(provider);
   if (!providerModels) {
+    if (providers.length === 0) {
+      return {
+        text: [`Unknown provider: ${provider}`, "", MODELS_NO_PROVIDERS_GUIDANCE].join("\n"),
+      };
+    }
     return {
       text: [
         `Unknown provider: ${provider}`,
         "",
         "Available providers:",
-        ...providers.map((entry) => `- ${entry}`),
+        ...providers.map((entry) => `- ${formatProviderEntry(entry, nameOf(entry))}`),
         "",
         "Use: /models <provider>",
       ].join("\n"),
@@ -308,7 +335,6 @@ async function buildModelsCommandReply(
   const interactivePage = Math.max(1, Math.min(page, interactiveTotalPages));
   const interactiveChannelData = commandPlugin?.commands?.buildModelsListChannelData?.({
     provider,
-    // Interactive callback offsets are interpreted against alphabetical rows.
     models: models.toSorted(),
     currentModel: params.currentModel,
     currentPage: interactivePage,

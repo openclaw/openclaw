@@ -1,6 +1,3 @@
-/**
- * Installs bundled plugin registration contract cases used across provider tests.
- */
 import type { PluginRegistrationContractParams } from "./plugin-registration-contract.js";
 
 export const pluginRegistrationContractCases = {
@@ -65,7 +62,7 @@ export const pluginRegistrationContractCases = {
     webSearchProviderIds: ["gemini"],
     realtimeVoiceProviderIds: ["google"],
     speechProviderIds: ["google"],
-    mediaUnderstandingProviderIds: ["google"],
+    mediaUnderstandingProviderIds: ["google", "google-vertex"],
     imageGenerationProviderIds: ["google"],
     videoGenerationProviderIds: ["google"],
   },

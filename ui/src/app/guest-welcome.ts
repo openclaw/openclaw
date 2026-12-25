@@ -1,14 +1,13 @@
 import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
-import { isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
 import {
   GUEST_WELCOME_ENSURE_METHOD,
+  guestWelcomeApplies,
   type GuestWelcomeOptions,
   type GuestWelcomePresentation,
 } from "./guest-welcome-handle.ts";
-import { isRestrictedSessionGuest } from "./operator-access.ts";
 
 type GuestWelcomeEnsureResult =
   | { status: "not_applicable" }
@@ -58,11 +57,6 @@ function parseEnsureResult(value: unknown): GuestWelcomeEnsureResult | null {
   }
 }
 
-/**
- * Asks Visitor Access for the signed-in guest's welcome session after connect.
- * The plugin owns creation and idempotency; this owner polls, presents progress,
- * and lands a guest from Home on the session at most once per browser.
- */
 export class GuestWelcome {
   private current: GuestWelcomePresentation = { kind: "hidden" };
   private readonly listeners = new Set<() => void>();
@@ -71,7 +65,6 @@ export class GuestWelcome {
   private epoch = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private pendingSince: number | null = null;
-  /** Ready or not applicable: nothing more to ask in this scope. */
   private settled = false;
 
   constructor(private readonly options: GuestWelcomeOptions) {}
@@ -95,7 +88,6 @@ export class GuestWelcome {
     };
   }
 
-  /** Try again after a failure; shows progress at once while the call runs. */
   retry(): void {
     if (!this.client || this.current.kind !== "failed") {
       return;
@@ -131,7 +123,6 @@ export class GuestWelcome {
     const { gateway } = this.options;
     const snapshot = gateway.snapshot;
     if (snapshot.phase !== "connected" || !snapshot.client) {
-      // A dropped connection abandons its call and poll; the next client asks again.
       if (this.client) {
         this.client = null;
         this.cancel();
@@ -152,11 +143,7 @@ export class GuestWelcome {
       return;
     }
     this.client = snapshot.client;
-    // Plugin off, older Gateway, or a non-guest caller: change nothing.
-    if (
-      isGatewayMethodAdvertised(snapshot, GUEST_WELCOME_ENSURE_METHOD) !== true ||
-      !isRestrictedSessionGuest(snapshot.hello?.auth ?? null)
-    ) {
+    if (!guestWelcomeApplies(snapshot)) {
       this.publish({ kind: "hidden" });
       return;
     }
@@ -181,7 +168,6 @@ export class GuestWelcome {
     try {
       result = parseEnsureResult(await client.request(GUEST_WELCOME_ENSURE_METHOD, {}));
     } catch {
-      // A dropped connection retries on the next client instead.
       if (epoch === this.epoch && this.options.gateway.snapshot.client === client) {
         this.fail(null);
       }
@@ -202,7 +188,6 @@ export class GuestWelcome {
       case "pending": {
         const now = Date.now();
         this.pendingSince ??= now;
-        // Stop polling after three minutes; retry starts a fresh window.
         if (now - this.pendingSince >= 3 * 60_000) {
           this.fail(null);
           return;
@@ -233,15 +218,11 @@ export class GuestWelcome {
           if (getSafeLocalStorage()?.getItem(key) === "1") {
             return;
           }
-        } catch {
-          // Unreadable storage cannot prove a visit; the write below decides.
-        }
+        } catch {}
         let home = false;
         try {
           home = await this.options.isHomeLanding();
-        } catch {
-          // An unresolved landing never redirects.
-        }
+        } catch {}
         if (!home || epoch !== this.epoch) {
           return;
         }
@@ -250,10 +231,7 @@ export class GuestWelcome {
           const storage = getSafeLocalStorage();
           storage?.setItem(key, "1");
           recorded = storage !== null;
-        } catch {
-          // Blocked or full storage leaves no record.
-        }
-        // Without a durable record, only the call that created the session lands the guest.
+        } catch {}
         if (!recorded && !result.created) {
           return;
         }

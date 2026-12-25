@@ -158,7 +158,6 @@ export function resolveAdvertisedBaseUrl(params: {
     typeof params.advertisePort === "number" && Number.isFinite(params.advertisePort)
       ? params.advertisePort
       : params.bindPort;
-  // Keep explicit zero ports: url.format drops numeric zero.
   return formatUrl({ protocol: "http", hostname: advertisedHost, port: String(advertisedPort) });
 }
 
@@ -235,8 +234,6 @@ export async function proxyHttpRequest(params: {
   params.req.pipe(upstreamReq);
 }
 
-// Bound only the opening transport stage. Established WebSocket streams remain
-// unbounded after TCP connect for HTTP or the completed handshake for HTTPS.
 const PROXY_UPSTREAM_CONNECT_TIMEOUT_MS = 10_000;
 
 export function proxyUpgradeRequest(params: {

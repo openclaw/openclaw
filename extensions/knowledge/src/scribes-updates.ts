@@ -1,23 +1,11 @@
-/** Bringing scribe automations up to date: the update on load, Upgrade, and Replace with new. */
 import type { Page } from "./page-context.js";
 import { button, el } from "./page-dom.js";
 import { changedLines, openConfirmDialog } from "./scribe-dialog.js";
 import { needsUpdate, updateScribe } from "./scribes-actions.js";
 import type { ScribeJob, ScribeSnapshot } from "./scribes-state.js";
 
-/**
- * Per Gateway, by its Control UI base path (the page gets a new host on every reconnect): the
- * automation revisions an update was already tried for, so a failing one is tried once per
- * revision rather than on every reload.
- */
 const tried = new Map<string, Set<string>>();
 
-/**
- * Bring a scribe's automation up to date with this version of Knowledge: an administrator's
- * automation in its conversation, each run in a fresh session, and an unedited run message from
- * an earlier version replaced. The Scribes page owns this because it is where an administrator
- * manages scribe automations. Answers whether it wrote anything.
- */
 export async function update(ui: Page, snapshot: ScribeSnapshot, agentId: string) {
   const { job } = snapshot;
   const gateway = ui.s.context.host.basePath;
@@ -40,10 +28,6 @@ export async function update(ui: Page, snapshot: ScribeSnapshot, agentId: string
   }
 }
 
-/**
- * The notice for a scribe still on an automation an agent turn created, with Upgrade: its
- * scheduled runs can't read channel plugins such as Slack until an administrator replaces it.
- */
 export function upgradeNotice(ui: Page, snapshot: ScribeSnapshot, job: ScribeJob, agentId: string) {
   const { scribe } = snapshot;
   const notice = el("div", undefined, "knowledge-notice scribe-update");
@@ -61,10 +45,6 @@ export function upgradeNotice(ui: Page, snapshot: ScribeSnapshot, job: ScribeJob
   return notice;
 }
 
-/**
- * A control that replaces an automation an agent turn created (Upgrade, or Repair of one), behind
- * the confirmation that says what replacing it changes.
- */
 export function replacementButton(
   ui: Page,
   snapshot: ScribeSnapshot,
@@ -94,10 +74,24 @@ export function replacementButton(
   return control;
 }
 
-/** The lines a new run message changes, removed and added, for a confirmation. */
-export function messageDiff(before: string, after: string) {
+export function messageDiff(before: string, after: string, context = 0) {
   const diff = el("pre", undefined, "scribe-prompt-text scribe-update-message");
-  for (const line of changedLines(before, after)) {
+  const lines = changedLines(before, after);
+  let last = -1;
+  for (const [at, line] of lines.entries()) {
+    if (
+      lines.slice(Math.max(0, at - context), at + context + 1).every(({ kind }) => kind === "same")
+    ) {
+      continue;
+    }
+    if (context && at > last + 1) {
+      diff.append("…\n");
+    }
+    last = at;
+    if (line.kind === "same") {
+      diff.append(`  ${line.text}\n`);
+      continue;
+    }
     const removed = line.kind === "removed";
     diff.append(
       el(
@@ -110,10 +104,6 @@ export function messageDiff(before: string, after: string) {
   return diff;
 }
 
-/**
- * The notice for a run message that differs from what this version generates and still carries
- * replaced wording: it is kept until the owner replaces it with the new one.
- */
 export function updateNotice(
   ui: Page,
   snapshot: ScribeSnapshot,

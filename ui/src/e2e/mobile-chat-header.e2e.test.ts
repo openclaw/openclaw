@@ -1,5 +1,6 @@
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
+import { iconData } from "../components/icon-data.ts";
 import { closeChatDetails, openChatDetails } from "./chat-details.test-support.ts";
 import {
   chatSessionListResponse,
@@ -164,7 +165,6 @@ suite.define(() => {
           const titleBox = (await header.locator(".mobile-header__title-text").boundingBox())!;
           const projectBox = (await project.boundingBox())!;
           expect(titleBox.y).toBeLessThan(projectBox.y);
-          // The project reads as the title's subtitle: line centers stay within 17px.
           expect(
             projectBox.y + projectBox.height / 2 - (titleBox.y + titleBox.height / 2),
           ).toBeLessThanOrEqual(17);
@@ -185,7 +185,10 @@ suite.define(() => {
             await actions.click();
             await page.getByRole("menuitem", { name: "Panels", exact: true }).click();
           } else {
+            const arrow = () => panels.locator("svg path").getAttribute("d");
+            expect(await arrow()).toBe(iconData.panelBottomClose.children[1]![1].d);
             await panels.click();
+            await expect.poll(arrow).toBe(iconData.panelBottomOpen.children[1]![1].d);
           }
           const host = page.locator(".chat-pane-cache__pane--active .chat-mobile-host");
           await host.getByRole("button", { name: "Panels", exact: true }).click();
@@ -199,7 +202,6 @@ suite.define(() => {
             .first()
             .waitFor();
           expect((await files.boundingBox())!.width).toBeGreaterThanOrEqual(viewport.width - 24);
-          // Threshold rows cover entry; 320, 390 and short-landscape rows retain the full journey.
           if (viewport.width === 349 || viewport.width === 350) {
             return;
           }

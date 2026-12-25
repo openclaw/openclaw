@@ -29,7 +29,6 @@ const matchesTokenSharingAccount: NonNullable<
   ) {
     return false;
   }
-  // Issuance verified these ID tokens; decoding here only compares persisted subjects.
   const current = decodeOpenAICodexJwtPayload(credential.idToken);
   const previous = decodeOpenAICodexJwtPayload(existing.idToken);
   return Boolean(current?.sub && current.sub === previous?.sub && current.iss === previous?.iss);
@@ -57,8 +56,6 @@ const matchesPersonalAccount: NonNullable<
   ) {
     return false;
   }
-  // A ChatGPT account is a workspace, not a person. Reconnect also requires
-  // the exact user; missing claims must not replace any owned credential.
   const subject = accountSubject(credential.access);
   const previous = accountSubject(existing.access);
   return Boolean(
@@ -85,8 +82,6 @@ const matchesSharedAccount: NonNullable<ProviderPlugin["auth"][number]["matchesS
   }
   const incoming = accountSubject(credential.access);
   const savedAccess = accountSubject(existing.access);
-  // Stable Codex imports can retain the workspace separately and keep the ID
-  // token with the user claim missing from the saved access token.
   const savedId = accountSubject(existing.idToken);
   const workspaces = [
     savedAccess.accountId,
@@ -121,8 +116,6 @@ const canReplaceGeneratedProfile: NonNullable<
   if (!isFailedOAuthRefreshFence(existing)) {
     return false;
   }
-  // The fence drops the old access-token subject. Only recover this generated
-  // slot if both the workspace and the provider-verified email still match.
   const incoming = resolveOpenAICodexAuthIdentity({ access: credential.access });
   const claims = asNonArrayRecord(
     decodeOpenAICodexJwtPayload(credential.access)?.["https://api.openai.com/profile"],

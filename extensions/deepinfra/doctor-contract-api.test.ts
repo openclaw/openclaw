@@ -13,7 +13,6 @@ const deepinfraConfig = (provider: Record<string, unknown>): OpenClawConfig =>
   ({ models: { providers: { deepinfra: provider } } }) as unknown as OpenClawConfig;
 const migrate = (provider: Record<string, unknown>) =>
   normalizeCompatibilityConfig({ cfg: deepinfraConfig(provider) });
-// Assemble credential-shaped fixture URLs at runtime to avoid scanner false positives.
 const credentialUrl = (rest: string) => ["https://user", `password@${rest}`].join(":");
 
 describe("DeepInfra doctor contract", () => {
@@ -80,7 +79,6 @@ describe("DeepInfra doctor contract", () => {
     const url = credentialUrl("api.deepinfra.com/v1/inference?token=secret");
     const result = migrate({ baseUrl: url, nativeBaseUrl: url });
     expect(result.changes.join("\n")).not.toMatch(/password|secret/);
-    // Redact messages, not the operator's migrated URL.
     const migratedUrl = credentialUrl("api.deepinfra.com/v1/openai?token=secret");
     expect(result.config).toEqual(deepinfraConfig({ baseUrl: migratedUrl }));
   });

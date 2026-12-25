@@ -3,13 +3,20 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { makeUserMessage } from "../../test/helpers/user-message.js";
+import {
+  deleteSessionEntryLifecycle,
+  resetSessionEntryLifecycle,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
 import { withPreparedTranscriptCorrection } from "../config/sessions/session-transcript-correction.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../state/openclaw-agent-db.js";
 import * as codeModeJson from "./code-mode-json.js";
+import { CODE_MODE_STORE_CUSTOM_TYPE } from "./code-mode-session-store-replay.js";
 import {
   bindCodeModeSessionStore,
   createCodeModeSessionStoreAccess,
 } from "./code-mode-session-store.js";
+import { createParticipationTestAuthority } from "./participation-ceiling.test-support.js";
 import { withSessionState } from "./sessions/session-manager-fixtures.test-support.js";
 import { withSelectedTranscriptReader } from "./sessions/session-manager-reader.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
@@ -346,6 +353,98 @@ it("rechecks total capacity in commit order when cells buffered against the same
   expect(manager.getEntries()).toHaveLength(2);
 });
 
+it("names the largest stored keys when the store is full so a later cell can free space", async () => {
+  const { manager, ...owner } = run();
+  const turns = [
+    ["quote-sheet", 240 * 1024],
+    ["supplier-prices", 230 * 1024],
+    ["order-draft", 200 * 1024],
+    ["route-plan", 180 * 1024],
+    ["notes", 150 * 1024],
+    ["tiny", 10],
+  ] as const;
+  for (const [key, size] of turns) {
+    await saveCell(owner, key, "x".repeat(size));
+  }
+
+  const blocked = owner.cell();
+  const error = await blocked
+    .save("latest", "y".repeat(64 * 1024), false)
+    .catch((rejection: unknown) => rejection);
+  expect(error).toBeInstanceOf(RangeError);
+  const message = (error as RangeError).message;
+  expect(message).toContain(
+    'Stored keys, largest first: "quote-sheet" (241 KiB), "supplier-prices"',
+  );
+  expect(message).toContain('"tiny" (1 KiB)');
+  expect(message).toContain("store(key, undefined)");
+
+  const recovery = owner.cell();
+  const [, largest] = /Stored keys, largest first: "([^"]+)"/.exec(message) ?? [];
+  await recovery.delete(largest);
+  await recovery.save("latest", "y".repeat(64 * 1024), false);
+  await recovery.commit();
+  owner.close();
+  const reloaded = run(manager).cell();
+  await expect(reloaded.load("latest")).resolves.toMatchObject({ value: "y".repeat(64 * 1024) });
+  await expect(reloaded.load("quote-sheet")).resolves.toEqual({ networkContent: false });
+});
+
+it.each(["empty", "previously saved"])(
+  "shows the keys still available to delete in a cell (initial store %s)",
+  async (initial) => {
+    const owner = run();
+    const value = "x".repeat(256 * 1024 - 2);
+    if (initial === "previously saved") {
+      await saveCell(owner, "removed", value);
+    }
+    const cell = owner.cell();
+    if (initial === "previously saved") {
+      await cell.delete("removed");
+    }
+    for (const key of ["a", "b", "c", "d"]) {
+      await cell.save(key, value, false);
+    }
+
+    const error = await cell.save("extra", true, false).catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(RangeError);
+    const message = (error as RangeError).message;
+    expect(message).toContain('"d" (256 KiB)');
+    expect(message).not.toContain('"removed"');
+    expect(message).not.toContain('"extra"');
+    await cell.delete("d");
+    await cell.save("extra", true, false);
+    await cell.commit();
+    await expect(owner.cell().load("extra")).resolves.toMatchObject({ value: true });
+  },
+);
+
+it.each([
+  { networkIndex: 39, listed: true },
+  { networkIndex: 0, listed: false },
+])(
+  "preserves network provenance for listed keys only (listed=$listed)",
+  async ({ networkIndex, listed }) => {
+    const owner = run();
+    const seed = owner.cell();
+    for (let index = 0; index < 40; index += 1) {
+      await seed.save(`key-${index}`, "x".repeat(25 * 1024 + index), index === networkIndex);
+    }
+    await seed.commit();
+    const error = await owner
+      .cell()
+      .save("more", "y".repeat(64 * 1024), false)
+      .catch((rejection: unknown) => rejection);
+    expect(error).toBeInstanceOf(RangeError);
+    const message = (error as RangeError).message;
+    expect(error).toMatchObject({ networkContent: listed });
+    expect(message.match(/"key-\d+"/g)).toHaveLength(10);
+    expect(message).toContain('"key-39"');
+    expect(message).toMatch(/, and 30 more\.$/);
+    owner.close();
+  },
+);
+
 it("discards a completed cell's buffer when ownership closes before queued write admission", async () => {
   const { manager, ...owner } = run();
   const entered = createDeferred();
@@ -455,3 +554,174 @@ it("checks total replay capacity after the whole entry, including deletions", as
   await expect(cell.load("e")).resolves.toEqual({ value, networkContent: true });
   await expect(cell.load("a")).resolves.toEqual({ networkContent: false });
 });
+
+function turn(manager: SessionManager, participant?: string) {
+  const catalogRef: ToolSearchCatalogRef = {
+    current: { entries: [], counterScope: "store", searchCount: 0, describeCount: 0, callCount: 0 },
+  };
+  owners.push(catalogRef);
+  bindCodeModeSessionStore(catalogRef, manager);
+  const ctx = {
+    catalogRef,
+    sessionId: manager.getSessionId(),
+    runId: `run-${owners.length}`,
+    ...(participant && {
+      pluginExecutionAuthority: createParticipationTestAuthority({
+        kind: "send",
+        profileId: participant,
+        sessionKey: "agent:main:shared",
+      }),
+    }),
+  };
+  const cell = () => createCodeModeSessionStoreAccess(ctx, new AbortController().signal);
+  return {
+    cell,
+    async save(key: string, value: unknown) {
+      const access = cell();
+      await access.save(key, value, false);
+      await access.commit();
+    },
+    async load(key: string) {
+      return (await cell().load(key)).value;
+    },
+  };
+}
+
+function storeEntries(manager: SessionManager) {
+  return manager
+    .getBranch()
+    .flatMap((entry) =>
+      entry.type === "custom" && entry.customType === CODE_MODE_STORE_CUSTOM_TYPE
+        ? [entry.data]
+        : [],
+    );
+}
+
+it("gives the owner and each participant a separate namespace for the same keys", async () => {
+  const manager = SessionManager.inMemory();
+  await turn(manager).save("plan", "owner plan");
+  await turn(manager, "alice").save("plan", "alice plan");
+  await turn(manager, "bob").save("plan", "bob plan");
+  await turn(manager, "alice").save("note", "alice only");
+
+  await expect(turn(manager).load("plan")).resolves.toBe("owner plan");
+  await expect(turn(manager, "alice").load("plan")).resolves.toBe("alice plan");
+  await expect(turn(manager, "bob").load("plan")).resolves.toBe("bob plan");
+  await expect(turn(manager).load("note")).resolves.toBeUndefined();
+  await expect(turn(manager, "bob").load("note")).resolves.toBeUndefined();
+
+  const alice = turn(manager, "alice").cell();
+  await alice.delete("plan");
+  await alice.commit();
+  await expect(turn(manager).load("plan")).resolves.toBe("owner plan");
+  await expect(turn(manager, "bob").load("plan")).resolves.toBe("bob plan");
+  await expect(turn(manager, "alice").load("plan")).resolves.toBeUndefined();
+
+  expect(storeEntries(manager)).toEqual([
+    { set: { plan: "owner plan" }, delete: [], networkContent: { plan: false } },
+    {
+      set: { plan: "alice plan" },
+      delete: [],
+      networkContent: { plan: false },
+      participantProfileId: "alice",
+    },
+    {
+      set: { plan: "bob plan" },
+      delete: [],
+      networkContent: { plan: false },
+      participantProfileId: "bob",
+    },
+    {
+      set: { note: "alice only" },
+      delete: [],
+      networkContent: { note: false },
+      participantProfileId: "alice",
+    },
+    { set: {}, delete: ["plan"], networkContent: {}, participantProfileId: "alice" },
+  ]);
+});
+
+it("charges the total capacity to each person separately", async () => {
+  const manager = SessionManager.inMemory();
+  const quarter = "x".repeat(250 * 1024);
+  const alice = turn(manager, "alice").cell();
+  for (const key of ["a", "b", "c", "d"]) {
+    await alice.save(key, quarter, false);
+  }
+  await alice.commit();
+  await expect(turn(manager, "alice").save("e", quarter)).rejects.toThrow(RangeError);
+
+  await turn(manager).save("owner", quarter);
+  await expect(turn(manager).load("owner")).resolves.toBe(quarter);
+});
+
+it("loads owner values saved before namespaces existed and keeps them from participants", () =>
+  withSessionState("store-participant-legacy", async ({ scope }) => {
+    const admitted = <T>(operation: () => Promise<T>) =>
+      withSelectedTranscriptReader(scope, operation, true);
+    await admitted(async () => {
+      const manager = await SessionManager.openAsync(scope);
+      await manager.appendCustomEntryAsync(CODE_MODE_STORE_CUSTOM_TYPE, {
+        set: { saved: { before: true } },
+        delete: [],
+        networkContent: { saved: true },
+      });
+    });
+
+    await admitted(async () => {
+      const manager = await SessionManager.openAsync(scope);
+      await expect(turn(manager).cell().load("saved")).resolves.toEqual({
+        value: { before: true },
+        networkContent: true,
+      });
+      await expect(turn(manager, "alice").load("saved")).resolves.toBeUndefined();
+      await turn(manager, "alice").save("saved", "alice value");
+    });
+
+    await admitted(async () => {
+      const manager = await SessionManager.openAsync(scope);
+      await expect(turn(manager).load("saved")).resolves.toEqual({ before: true });
+      await expect(turn(manager, "alice").load("saved")).resolves.toBe("alice value");
+    });
+  }));
+
+it.each(["reset", "delete"])(
+  "clears every namespace when %s replaces the session transcript",
+  (lifecycle) =>
+    withSessionState(`store-participant-${lifecycle}`, async ({ scope }) => {
+      const admitted = <T>(target: typeof scope, operation: () => Promise<T>) =>
+        withSelectedTranscriptReader(target, operation, true);
+      await admitted(scope, async () => {
+        const manager = await SessionManager.openAsync(scope);
+        await turn(manager).save("key", "owner");
+        await turn(manager, "alice").save("key", "alice");
+      });
+
+      const target = { canonicalKey: scope.sessionKey, storeKeys: [scope.sessionKey] };
+      let next = scope;
+      if (lifecycle === "reset") {
+        next = { ...scope, sessionId: "store-participant-reset-next" };
+        await resetSessionEntryLifecycle({
+          agentId: scope.agentId,
+          storePath: scope.storePath,
+          target,
+          buildNextEntry: () => ({ sessionId: next.sessionId, updatedAt: 2 }),
+        });
+      } else {
+        await deleteSessionEntryLifecycle({
+          agentId: scope.agentId,
+          storePath: scope.storePath,
+          target,
+          archiveTranscript: false,
+          deleteTranscriptWithoutArchive: true,
+        });
+        await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 2 });
+      }
+
+      await admitted(next, async () => {
+        const manager = await SessionManager.openAsync(next);
+        await expect(turn(manager).load("key")).resolves.toBeUndefined();
+        await expect(turn(manager, "alice").load("key")).resolves.toBeUndefined();
+      });
+    }),
+);

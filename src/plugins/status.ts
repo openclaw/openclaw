@@ -1,8 +1,6 @@
 import { getRuntimeConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { normalizeOpenClawVersionBase } from "../config/version.js";
 import { listImportedBundledPluginFacadeIds } from "../plugin-sdk/facade-runtime.js";
-import { resolveCompatibilityHostVersion } from "../version.js";
 import { inspectBundleLspRuntimeSupport } from "./bundle-lsp.js";
 import {
   inspectBundleMcpRuntimeSupport,
@@ -39,15 +37,13 @@ import { normalizePluginIdScope } from "./plugin-scope.js";
 import { resolveBundledProviderCompatPluginIds } from "./providers.js";
 import { groupPluginRecords } from "./record-groups.js";
 import type { PluginRegistry } from "./registry.js";
+import { resolveReportedPluginVersion } from "./reported-version.js";
 import { listImportedRuntimePluginIds } from "./runtime.js";
 import { buildPluginRuntimeLoadOptions } from "./runtime/load-context.js";
 import { resolvePluginRuntimeLoadContext } from "./runtime/load-context.resolve.js";
 import { loadPluginMetadataRegistrySnapshot } from "./runtime/metadata-registry-loader.js";
 import { buildPluginSdkDeprecationNotices } from "./sdk-deprecation-notices.js";
-import {
-  formatPluginCompatibilityNotice,
-  type PluginCompatibilityNotice,
-} from "./status-compatibility.js";
+import type { PluginCompatibilityNotice } from "./status-compatibility.js";
 import { projectPluginInstallHealth } from "./status-snapshot.js";
 import type { PluginHookName, PluginLogger } from "./types.js";
 
@@ -169,29 +165,13 @@ function usesRemovedSessionTranscriptFileApi(
   );
 }
 
-function resolveReportedPluginVersion(
-  plugin: PluginRegistry["plugins"][number],
-  env: NodeJS.ProcessEnv | undefined,
-): string | undefined {
-  if (plugin.origin !== "bundled") {
-    return plugin.version;
-  }
-  return (
-    normalizeOpenClawVersionBase(resolveCompatibilityHostVersion(env)) ??
-    normalizeOpenClawVersionBase(plugin.version) ??
-    plugin.version
-  );
-}
-
 type PluginReportParams = {
   config?: OpenClawConfig;
   effectiveOnly?: boolean;
   onlyPluginIds?: readonly string[];
-  /** Capture full registrations without starting channel runtime sidecars. */
   runtimeInspection?: boolean;
   loadMode?: "validate";
   workspaceDir?: string;
-  /** Use an explicit env when plugin roots should resolve independently from process.env. */
   env?: NodeJS.ProcessEnv;
   logger?: PluginLogger;
   metadataSnapshot?: PluginMetadataSnapshot;
@@ -231,8 +211,6 @@ function preparePluginReport(params: PluginReportParams | undefined) {
         };
   const config = context.config;
 
-  // Apply bundled-provider allowlist compat so that `plugins list` and `doctor`
-  // report the same loaded/disabled status the gateway uses at runtime.
   const bundledProviderIds = resolveBundledProviderCompatPluginIds({
     config,
     workspaceDir,
@@ -373,7 +351,6 @@ export async function buildPluginSnapshotReportAsync(
   return buildPluginReport(params, false, prepared);
 }
 
-/** Complete diagnostics projection before retiring its imported plugin generation. */
 export async function withPluginDiagnosticsReport<T>(
   params: PluginReportParams | undefined,
   consume: (report: PluginStatusReport) => T | Promise<T>,
@@ -382,7 +359,6 @@ export async function withPluginDiagnosticsReport<T>(
   return await withPluginCache(cache, () => consume(buildPluginReport(params, true)));
 }
 
-/** Serializes an owned inspection before disposing its registration resources. */
 export async function withPluginDiagnosticsReportForInspection<Result extends string | undefined>(
   params: PluginReportParams,
   formatReport: (report: PluginStatusReport) => Result,
@@ -487,7 +463,6 @@ function buildPluginInspectRecord(
     )
   ).map((descriptor) => descriptor.name);
 
-  // MCP metadata is process-stable and comes from the discovered plugin manifest.
   let mcpServers: PluginInspectReport["mcpServers"] = [];
   if (plugin.rootDir) {
     const mcpSupport =
@@ -519,7 +494,6 @@ function buildPluginInspectRecord(
     }
   }
 
-  // Populate LSP server info for bundle-format plugins with a known rootDir.
   let lspServers: PluginInspectReport["lspServers"] = [];
   if (plugin.format === "bundle" && plugin.bundleFormat && plugin.rootDir) {
     const lspSupport = inspectBundleLspRuntimeSupport({
@@ -610,10 +584,6 @@ export function buildAllPluginInspectReports(params: PluginInspectParams): Plugi
   );
 }
 
-export function buildPluginCompatibilityWarnings(params: PluginInspectParams): string[] {
-  return buildPluginCompatibilityNotices(params).map(formatPluginCompatibilityNotice);
-}
-
 export function buildPluginCompatibilityNotices(
   params: PluginInspectParams,
 ): PluginCompatibilityNotice[] {
@@ -636,8 +606,6 @@ export function buildPluginCompatibilitySnapshotNotices(params?: {
     buildPluginRuntimeLoadOptions(context),
   );
   const registeredPlugins = new Map(runtimeRegistry?.plugins.map((plugin) => [plugin.id, plugin]));
-  // Hook shape is a runtime registration fact. Reuse compatible live registrations without
-  // importing cold plugins or guessing their capabilities from a manifest-only snapshot.
   const registrationReport = runtimeRegistry
     ? {
         ...report,

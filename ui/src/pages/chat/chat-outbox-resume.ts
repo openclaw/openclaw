@@ -1,6 +1,6 @@
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
+import { visibleStoredSessionMatches } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { collectChatOutboxes } from "./chat-outbox-scopes.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
@@ -20,7 +20,7 @@ export async function resumeStoredChatOutboxes(host: ChatHost, event?: GatewayEv
 export async function flushChatQueueForEvent(host: ChatHost) {
   if (
     !listStoredChatOutboxes(host).some((outbox) =>
-      visibleSessionMatches(host, outbox.sessionKey, outbox.agentId),
+      visibleStoredSessionMatches(host, outbox.sessionKey, outbox.agentId),
     )
   ) {
     return;

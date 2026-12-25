@@ -32,7 +32,6 @@ type JoinedSessionEntryWindow = {
     | null;
 };
 
-/** Detach the scalar LEFT JOIN projection from the canonical node columns. */
 export function takeSessionEntryWindowFacts(
   row: JoinedSessionEntryWindow & { session_key: string },
 ): SessionEntryWindowRow | null {
@@ -56,8 +55,6 @@ type SessionProvenanceRow = {
 
 export function bindSessionEntryProvenance(entry: SessionEntry): SessionProvenanceRow {
   const hookSource = entry.hookExternalContentSource;
-  // Existing session schemas only admit Gmail/webhook; retain explicit email
-  // as generic untrusted provenance instead of dropping its security marker.
   const persistedHookSource = hookSource === "email" ? "webhook" : hookSource;
   return {
     session_entry_provenance: 1,
@@ -108,13 +105,10 @@ export function prepareSessionEntryWindowRow<
     existingRoot && !actor && params.stagedTranscriptUpdatedAt !== undefined
       ? Math.max(existingRoot.transcript_updated_at ?? 0, params.stagedTranscriptUpdatedAt)
       : (existingRoot?.transcript_updated_at ?? null);
-  // Registry writes snapshot the current transcript watermark so recovery can
-  // distinguish same-millisecond transcript writes before and after this row.
   let row = {
     ...params.boundSessionRow,
     transcript_observed_at: transcriptUpdatedAt ?? params.entry.updatedAt,
   };
-  // Updates cannot prove provenance for a migrated transcript. Known exclusion metadata is monotonic.
   if (
     existingRoot?.session_entry_provenance === 0 &&
     (params.previousEntry?.sessionId === params.entry.sessionId ||
@@ -149,7 +143,6 @@ export function prepareSessionEntryWindowRow<
       !existingRoot ||
       Object.entries(row).some(
         ([key, value]) =>
-          // Conflict updates retain creation time and, for metadata patches, window ownership.
           key !== "created_at" &&
           !(params.retainOwner && key === "session_key") &&
           previous.get(key) !== value,

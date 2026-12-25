@@ -4,9 +4,13 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createSelectedAuthProfileUnavailableError } from "../../agents/auth-profiles/selection-error.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
-import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "../../agents/run-termination.js";
 import { DispatchSessionRefreshRequiredError } from "../../auto-reply/reply/dispatch-session-refresh-error.js";
 import { MessageInjectionAuthorityError } from "../../auto-reply/reply/message-injection-authority.js";
 import { retainLegacyDefaultAgentId } from "../../config/legacy.default-agent-owner.js";
@@ -19,6 +23,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { SessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import { getAgentEventLifecycleGeneration, onAgentRuntimeEvent } from "../../infra/agent-events.js";
+import { createOperatorAuthorityInactiveError } from "../../infra/operator-authority-error.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import {
   GatewayDrainingError,
@@ -27,9 +32,12 @@ import {
 } from "../../process/gateway-work-admission.js";
 import {
   beginSessionEffect,
+  SessionMutationPreemptTimeoutError,
   getTerminalSessionWorkAdmissionRelease,
 } from "../../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
 import {
   AgentDatabaseAdmissionError,
   createAgentDatabaseInspectionRefusal,
@@ -41,11 +49,13 @@ import { projectChatDisplayMessages } from "../chat-display-projection.js";
 import { createChatRunState } from "../server-chat-state.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import * as sessionLifecycleState from "../session-lifecycle-state.js";
+import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
 import { broadcastChatDelta } from "./chat-broadcast.js";
 import {
   createChatSendDispatchErrorLifecycle,
   handleChatSendSetupError,
 } from "./chat-send-dispatch-errors.js";
+import { createChatSendInjectionDisposition } from "./chat-send-message-injection.js";
 import {
   createActiveRpcSourceForTest,
   registerRpcSourceForTest,
@@ -184,15 +194,19 @@ describe("createChatSendDispatchErrorLifecycle", () => {
   it.each([
     { missingProfile: false, policyFailure: false, sessionChanged: false },
     { unstarted: true },
+    { unstarted: true, rolloverTimeout: true },
+    { unstarted: true, providerTimeout: true },
+    { unstarted: true, rolloverTimeout: true, flattenedStartup: true },
     { unstarted: true, stateContention: true, flattenedStartup: true },
     { stateContention: true },
     { restartFailure: true },
+    { unstarted: true, resetDuringFailure: true },
     { missingProfile: true, policyFailure: false, sessionChanged: false },
     { missingProfile: false, policyFailure: true, sessionChanged: false },
     { missingProfile: false, policyFailure: false, sessionChanged: true },
     { injectionAuthorityFailure: true },
   ])(
-    "records the rejected input and bounded error (missing profile: $missingProfile, policy refusal: $policyFailure, session changed: $sessionChanged, unstarted: $unstarted)",
+    "records the rejected input and bounded error in case %#",
     async ({
       injectionAuthorityFailure,
       missingProfile,
@@ -200,7 +214,10 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       sessionChanged,
       stateContention,
       restartFailure,
+      resetDuringFailure,
       unstarted,
+      rolloverTimeout,
+      providerTimeout,
       flattenedStartup,
     }) => {
       await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -241,13 +258,18 @@ describe("createChatSendDispatchErrorLifecycle", () => {
           isCurrent: () => true,
         });
         const previewGroup = chatRunState.runs.get(runId)?.liveTextGroup;
+        const dedupe = new Map();
+        const activeRunAbort = registerRpcSourceForTest({
+          runId,
+          ...target,
+          storeScope: target.storePath,
+        });
+        if (resetDuringFailure) {
+          activeRunAbort.controller.abort(createAgentRunDirectAbortError("reset"));
+        }
         const lifecycle = createChatSendDispatchErrorLifecycle({
           admission: {
-            activeRunAbort: registerRpcSourceForTest({
-              runId,
-              ...target,
-              storeScope: target.storePath,
-            }),
+            activeRunAbort,
             cleanupAdmittedRun: vi.fn(),
             lifecycleGeneration,
           },
@@ -256,7 +278,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
             broadcast,
             broadcastToConnIds: vi.fn(),
             chatRunState,
-            dedupe: new Map(),
+            dedupe,
             getRuntimeConfig: () => ({}),
             getSessionEventSubscriberConnIds: () => new Set<string>(),
             logGateway: { warn },
@@ -299,7 +321,35 @@ describe("createChatSendDispatchErrorLifecycle", () => {
                   ? new AgentHarnessPreflightError("private-policy-diagnostic", {
                       userMessage: policyMessage,
                     })
-                  : new Error("Cloud worker unavailable");
+                  : rolloverTimeout
+                    ? new Error(
+                        `timed out draining work before reply session rollover: ${target.sessionKey}`,
+                        {
+                          cause: new SessionMutationPreemptTimeoutError(target.sessionKey, "reset"),
+                        },
+                      )
+                    : new Error(
+                        providerTimeout ? "provider request timed out" : "Cloud worker unavailable",
+                      );
+        const resetSummary =
+          "This conversation couldn't reset because earlier work didn't finish in time. Check for completed work before trying again.";
+        if (rolloverTimeout && flattenedStartup) {
+          expect(() => lifecycle.captureUnstartedFailure(failure)).toThrow(failure);
+          const diagnostic = "Wrapped startup failure";
+          await lifecycle.recordUnstartedFailure({ error: diagnostic, notice: diagnostic });
+          await lifecycle.finalize();
+          const notices = (await loadTranscriptEvents(target)).filter(
+            (entry) => isRecord(entry) && entry.type === "custom_message",
+          );
+          expect(notices).toMatchObject([
+            {
+              content: resetSummary,
+              details: { error: diagnostic, summaryAsTitle: true },
+            },
+          ]);
+          expect(loadSessionEntry(target)?.lastRunError).toBe(resetSummary);
+          return;
+        }
         if (restartFailure) {
           markGatewayRestartDraining();
         }
@@ -376,6 +426,36 @@ describe("createChatSendDispatchErrorLifecycle", () => {
             details: { runId },
           },
         ]);
+        if (rolloverTimeout) {
+          expect(loadSessionEntry(target)?.lastRunError).toBe(resetSummary);
+          expect(broadcast.mock.calls.at(-1)?.[1]).toMatchObject({ errorMessage: resetSummary });
+          expect(dedupe.get(`chat:${runId}`)).toMatchObject({
+            ok: false,
+            payload: { summary: resetSummary },
+            error: { message: resetSummary },
+          });
+          const notice = messages[1];
+          expect(notice).toMatchObject({
+            content: resetSummary,
+            details: {
+              error: String(failure),
+              desktopNotice:
+                "This conversation couldn't reset because earlier work didn't finish in time.",
+              summaryAsTitle: true,
+            },
+          });
+          if (!isRecord(notice)) {
+            throw new Error("Missing reset failure notice");
+          }
+          const [restored] = projectChatDisplayMessages([{ role: "custom", ...notice }]);
+          expect(restored).toMatchObject({
+            content: resetSummary,
+            openclawRunError: { summary: resetSummary, presentation: { title: resetSummary } },
+          });
+        }
+        if (providerTimeout) {
+          expect(loadSessionEntry(target)?.lastRunError).toBe("LLM request timed out.");
+        }
         if (stateContention) {
           const summary =
             "Your request was interrupted while the server was busy. Check its status before trying again.";
@@ -394,6 +474,15 @@ describe("createChatSendDispatchErrorLifecycle", () => {
           const restored = projectChatDisplayMessages([{ role: "custom", ...notice }]);
           expect(restored[0]).toMatchObject({
             content: summary,
+            openclawRunError: {
+              summary,
+              presentation: {
+                title: "Your request was interrupted while the server was busy.",
+                description: "Check its status before trying again.",
+                recoveries: ["refresh"],
+                details: terminal.errorMessage.split("\n\n")[1],
+              },
+            },
             details: {
               errorKind: "state_contention",
               diagnostic: terminal.errorMessage.split("\n\n")[1],
@@ -610,24 +699,105 @@ describe("createChatSendDispatchErrorLifecycle", () => {
     },
   );
 
-  it.each([false, true])(
-    "classifies dispatch authority failure from typed restart=%s",
-    async (restart) => {
+  it.each([
+    { reason: new Error("restart interrupted dispatch"), stopReason: undefined },
+    { reason: createAgentRunRestartAbortError(), stopReason: "restart", replay: true },
+    {
+      reason: Object.assign(createAgentRunRestartAbortError(), { abortCause: "reset" }),
+      backend: true,
+      stopReason: "aborted",
+    },
+    {
+      reason: Object.assign(createAgentRunRestartAbortError(), { abortCause: "reset" }),
+      backend: true,
+      stopReason: undefined,
+      rejection: "preparation",
+    },
+    { reason: createAgentRunDirectAbortError("reset"), stopReason: "aborted" },
+    {
+      reason: createAgentRunDirectAbortError("reset"),
+      stopReason: "aborted",
+      rejection: "wrapped",
+    },
+    {
+      reason: createAgentRunDirectAbortError("reset"),
+      stopReason: "aborted",
+      rejection: "released",
+    },
+    { reason: createAgentRunDirectAbortError("reset"), stopReason: "aborted", refusal: "settled" },
+    { reason: createAgentRunDirectAbortError("reset"), stopReason: undefined, refusal: "failed" },
+    {
+      reason: createAgentRunDirectAbortError("reset"),
+      stopReason: undefined,
+      rejection: "preparation",
+    },
+  ])(
+    "classifies dispatch rejection from typed cancellation: $stopReason, refusal: $refusal, rejection: $rejection",
+    async ({ reason, stopReason, refusal, rejection, replay, backend }) => {
       const registration = registerRpcSourceForTest({
         runId: "signal-only-dispatch-rejection",
         sessionId: "sess-main",
         sessionKey: "agent:main:main",
         agentId: "main",
       });
-      registration.controller.abort(
-        restart ? createAgentRunRestartAbortError() : new Error("restart interrupted dispatch"),
+      const recorder = createUserTurnTranscriptRecorder({
+        target: createTestUserTurnTranscriptTarget(),
+        message: { role: "user", content: "Please continue.", timestamp: 1 },
+      });
+      const settle = vi.fn(async () => {
+        if (refusal === "failed") {
+          throw new Error("pending input write failed");
+        }
+      });
+      recorder.waitForPendingInputSettlement = settle;
+      const relinquish = vi.fn();
+      recorder.relinquishPendingInput = relinquish;
+      recorder.getPendingInputMessage = () => recorder.message;
+      const injectionDisposition = createChatSendInjectionDisposition(
+        {
+          controllerInput: registration.entry.input,
+          turnAdoptionLifecycle: {
+            onAdopted: () => registration.controller.signal.throwIfAborted(),
+          },
+          userTurnTranscriptRecorder: recorder,
+        },
+        { collaborativeSteeringFallback: "reject" },
       );
+      if (refusal) {
+        await injectionDisposition.observe({
+          targetRunId: "other-turn",
+          acceptance: Promise.resolve(false),
+          outcome: Promise.resolve({
+            status: "rejected",
+            reason: "collaborative_steering_disabled",
+          }),
+        });
+      }
+      const cancel = vi.fn();
+      if (backend) {
+        await claimRpcSourceForTest(registration.entry);
+        const operation = expectDefined(
+          registration.entry.input.claim?.operation,
+          "claimed operation",
+        );
+        operation.attachBackend({ kind: "embedded", cancel, isStreaming: () => false });
+      }
+      registration.controller.abort(reason);
+      if (backend) {
+        expect(cancel).toHaveBeenCalledWith("restart");
+        expect(registration.controller.signal.reason).toBe(reason);
+      }
       const chatRunState = createChatRunState();
       const dedupe = new Map();
       const broadcast = vi.fn();
+      using persist = vi
+        .spyOn(sessionLifecycleState, "persistGatewaySessionLifecycleEvent")
+        .mockResolvedValue(undefined);
+      const recordFailureNotice = vi.fn();
       const lifecycle = createChatSendDispatchErrorLifecycle({
         admission: {
           activeRunAbort: registration,
+          recordFailureNotice,
           cleanupAdmittedRun: vi.fn(),
           lifecycleGeneration: "test-generation",
         },
@@ -653,21 +823,55 @@ describe("createChatSendDispatchErrorLifecycle", () => {
           rawSessionKey: "agent:main:main",
           sessionKey: "agent:main:main",
         },
-        userTurnRecorder: { hasPersisted: () => true, isBlocked: () => false },
+        injectionDisposition,
+        userTurnRecorder: recorder,
       });
 
-      await lifecycle.handleError(new Error("operator source authority is no longer active"));
+      let failure =
+        refusal || stopReason === "aborted"
+          ? reason
+          : new Error("operator source authority is no longer active");
+      if (rejection === "preparation") {
+        failure = new Error("Invalid TTS preference path: expected a string");
+      } else if (rejection === "released") {
+        failure = createOperatorAuthorityInactiveError("closure-released", "before-sources", 0);
+      } else if (rejection === "wrapped") {
+        failure = Object.assign(new Error("Preparation interrupted", { cause: reason }), {
+          name: "AbortError",
+        });
+      }
+      await lifecycle.handleError(failure);
       await lifecycle.finalize();
+      expect(settle).toHaveBeenCalledTimes(refusal ? 1 : 0);
+      expect(relinquish).toHaveBeenCalledTimes(replay ? 1 : 0);
+      expect(persist).toHaveBeenCalledOnce();
+      const data = persist.mock.calls[0]?.[0].event.data;
+      if (stopReason === "aborted") {
+        expect(data?.executionStarted).toBe(false);
+      }
+      if (stopReason) {
+        expect(data).toMatchObject({ aborted: true, stopReason });
+        expect(recordFailureNotice).not.toHaveBeenCalled();
+      } else {
+        expect(data).not.toHaveProperty("aborted");
+        expect(data).not.toHaveProperty("stopReason");
+        expect(recordFailureNotice).toHaveBeenCalledOnce();
+      }
 
       expect(dedupe.get("chat:signal-only-dispatch-rejection")).toMatchObject({
-        ok: restart,
-        payload: { runId: "signal-only-dispatch-rejection", status: restart ? "timeout" : "error" },
+        ok: stopReason !== undefined,
+        payload: {
+          runId: "signal-only-dispatch-rejection",
+          ...(stopReason
+            ? { status: "timeout", summary: "aborted", stopReason }
+            : { status: "error" }),
+        },
       });
       expect(broadcast).toHaveBeenCalledWith(
         "chat",
         expect.objectContaining({
           runId: "signal-only-dispatch-rejection",
-          state: restart ? "aborted" : "error",
+          ...(stopReason ? { state: "aborted", stopReason } : { state: "error" }),
         }),
         { sessionKeys: ["agent:main:main"] },
       );
@@ -780,14 +984,10 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       },
       "main",
     );
-    const persistenceEntered = createDeferred();
-    const releasePersistence = createDeferred();
+    const persistenceEnteredGate = createEnteredGate();
     const persistLifecycleEvent = vi
       .spyOn(sessionLifecycleState, "persistGatewaySessionLifecycleEvent")
-      .mockImplementation(async () => {
-        persistenceEntered.resolve();
-        await releasePersistence.promise;
-      });
+      .mockImplementation(persistenceEnteredGate.wait);
     const clientRunId = "failed-ops-global-send";
     const target = {
       scope: "/isolated/dispatch-terminal",
@@ -861,7 +1061,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       expect(getTerminalSessionWorkAdmissionRelease(target)).toBe(false);
       await lifecycle.handleError(new Error("dispatch rejected"));
       const finalization = lifecycle.finalize();
-      await persistenceEntered.promise;
+      await persistenceEnteredGate.entered;
       expect(dedupe.get(`chat:${clientRunId}`)).toBeUndefined();
       expect(broadcast).not.toHaveBeenCalled();
       expect(persistLifecycleEvent).toHaveBeenCalledWith({
@@ -883,7 +1083,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       });
       expect(cleanupAdmittedRun).not.toHaveBeenCalled();
       expect(recordFailureNotice).not.toHaveBeenCalled();
-      releasePersistence.resolve();
+      persistenceEnteredGate.release();
       await finalization;
       expect(recordFailureNotice).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ runId: clientRunId, error: "Error: dispatch rejected" }),
@@ -901,7 +1101,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       expect(activeRunCleanup).toHaveBeenCalledExactlyOnceWith();
       expect(cleanupAdmittedRun).toHaveBeenCalledOnce();
     } finally {
-      releasePersistence.resolve();
+      persistenceEnteredGate.release();
       work.release();
       registration.cleanup();
       persistLifecycleEvent.mockRestore();

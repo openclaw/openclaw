@@ -41,17 +41,12 @@
       crossorigin="use-credentials"
     />
     <script data-cfasync="false">
-      // Advertise command readiness before deferred startup can outlive document load.
-      // The shell listener owner changes this to true after installing its handlers.
       window.__OPENCLAW_NATIVE_COMMANDS_READY__ = false;
 
-      // Configure Zod before module evaluation so its JIT probe cannot violate strict CSP.
       globalThis.__zod_globalConfig ??= {};
       globalThis.__zod_globalConfig.jitless = true;
 
       (function () {
-        // The critical frame can paint while the entry stylesheet downloads.
-        // Activate it before the app mounts, including when module loading stalls.
         function activateBootStyles(event) {
           var link = event.target;
           if (link.id !== "openclaw-boot-styles") return;
@@ -61,10 +56,9 @@
         }
         document.addEventListener("load", activateBootStyles, true);
         document.addEventListener("error", activateBootStyles, true);
-        var bootBase =
-          document.documentElement.getAttribute("data-openclaw-control-ui-base-path") || "";
+        var root = document.documentElement;
+        var bootBase = root.getAttribute("data-openclaw-control-ui-base-path") || "";
         var bootPath = location.pathname.slice(bootBase.length) || "/";
-        // Keep this data-free route selection in sync with ConnectingSplash.
         var bootRoute = /^\/new\/?$/.test(bootPath)
           ? "new"
           : /^\/(?:settings\/)?sessions\/?$/.test(bootPath)
@@ -77,8 +71,14 @@
                     !new URLSearchParams(location.search).has("catalog")
                   ? "chat"
                   : "other";
-        document.documentElement.setAttribute("data-openclaw-boot-route", bootRoute);
-        document.documentElement.toggleAttribute("data-openclaw-boot-chat", bootRoute === "chat");
+        root.setAttribute("data-openclaw-boot-route", bootRoute);
+        root.toggleAttribute("data-openclaw-boot-chat", bootRoute === "chat");
+        var nativeHost = window.__OPENCLAW_NATIVE_EMBED__;
+        var nativeIOS =
+          nativeHost &&
+          nativeHost.platform === "ios" &&
+          (nativeHost.formFactor === "phone" || nativeHost.formFactor === "pad");
+        if (nativeIOS) root.classList.add("openclaw-native-ios");
         var THEMES = {
           claw: 1,
           knot: 1,
@@ -92,7 +92,6 @@
           rose: 1,
           miami: 1,
         };
-        var MODES = { system: 1, light: 1, dark: 1 };
         var LEGACY = {
           dark: "claw:dark",
           light: "claw:light",
@@ -101,106 +100,92 @@
           clawdash: "dash:light",
           system: "claw:system",
         };
+        var s, settingsKey;
         try {
-          var keys = Object.keys(localStorage);
-          var raw;
-          for (var i = 0; i < keys.length; i++) {
-            if (keys[i].indexOf("openclaw.control.settings.v1") === 0) {
-              raw = localStorage.getItem(keys[i]);
-              if (raw) break;
-            }
+          var bootScope = location.origin.replace("http", "ws") + bootBase;
+          var selected = localStorage.getItem("openclaw.control.currentGateway.v1:" + bootScope);
+          function readSettings(scope) {
+            settingsKey = "openclaw.control.settings.v1:" + scope;
+            return JSON.parse(localStorage.getItem(settingsKey));
           }
-          var s = raw ? JSON.parse(raw) : null;
-          // A hint only: startup still admits the account and exact snapshot.
-          var bootScope =
-            (location.protocol === "https:" ? "wss:" : "ws:") + "//" + location.host + bootBase;
+          if (selected) {
+            var target = new URL(selected, location.href);
+            s = readSettings(target.origin + target.pathname.replace(/\/+$/, ""));
+          }
+          if (!s) s = readSettings(bootScope);
           if (
             bootRoute === "chat" &&
             localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope)
           ) {
-            document.documentElement.setAttribute("data-openclaw-warm-frame", "holding");
+            root.setAttribute("data-openclaw-warm-frame", "holding");
             var warmDeadline = performance.now() + 450;
-            // Check wall time before paint; a delayed frame's animation timestamp can be stale.
             function expireWarmFrame() {
-              if (document.documentElement.getAttribute("data-openclaw-warm-frame") !== "holding")
-                return;
+              if (root.getAttribute("data-openclaw-warm-frame") !== "holding") return;
               if (performance.now() >= warmDeadline)
-                document.documentElement.setAttribute("data-openclaw-warm-frame", "fallback");
+                root.setAttribute("data-openclaw-warm-frame", "fallback");
               else requestAnimationFrame(expireWarmFrame);
             }
             requestAnimationFrame(expireWarmFrame);
           }
           if (s && typeof s.navWidth === "number" && s.navWidth >= 240 && s.navWidth <= 400) {
-            document.documentElement.style.setProperty(
-              "--openclaw-boot-nav-width",
-              s.navWidth + "px",
-            );
+            root.style.setProperty("--openclaw-boot-nav-width", s.navWidth + "px");
           }
-          // The boot composer follows the saved send shortcut before the app loads.
           if (s && s.chatSendShortcut === "modifier-enter") {
-            document.documentElement.setAttribute("data-openclaw-boot-send-shortcut", "modifier");
+            root.setAttribute("data-openclaw-boot-send-shortcut", "modifier");
           }
-          var t = s && s.theme;
-          var m = s && s.themeMode;
-          if (typeof t !== "string") t = "";
-          if (typeof m !== "string") m = "";
-          var legacy = LEGACY[t];
-          var theme = THEMES[t] ? t : legacy ? legacy.split(":")[0] : "claw";
-          var mode = MODES[m] ? m : legacy ? legacy.split(":")[1] : "system";
-          if (mode === "system") {
-            mode = window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+        } catch (e) {
+          if (!nativeIOS) return;
+        }
+        try {
+          var t = nativeIOS ? "claw" : s?.theme;
+          var legacy = LEGACY[t]?.split(":");
+          var theme = Object.hasOwn(THEMES, t) ? t : legacy?.[0] || "claw";
+          var mode = nativeIOS ? "system" : s?.themeMode || legacy?.[1];
+          if (mode !== "light" && mode !== "dark") {
+            mode = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
           }
-          // family -> [dark, light] resolved names. Kept in lockstep with
-          // resolveTheme() in app/theme.ts and the files in public/themes.
-          var FAMILIES = {
-            knot: ["openknot", "openknot-light"],
-            dash: ["dash", "dash-light"],
-            absolutely: ["absolutely", "absolutely-light"],
-            tide: ["tide", "tide-light"],
-            beacon: ["beacon", "beacon-light"],
-            phosphor: ["phosphor", "phosphor-light"],
-            crt: ["crt", "crt-light"],
-            manuscript: ["manuscript", "manuscript-light"],
-            rose: ["rose", "rose-light"],
-            miami: ["miami", "miami-light"],
-          };
-          var pair = FAMILIES[theme];
-          var resolved = pair
-            ? pair[mode === "light" ? 1 : 0]
-            : mode === "light"
-              ? "light"
-              : "dark";
-          if (pair) {
-            // Script-created links need explicit render blocking before first paint.
-            // The gateway stamps the mount prefix and asset version before this runs.
-            var base =
-              document.documentElement.getAttribute("data-openclaw-control-ui-base-path") || "";
-            var buildId = document.documentElement.getAttribute(
-              "data-openclaw-control-ui-build-id",
-            );
-            // Keep the first-paint URL identical to app/public-assets.ts.
-            var version = buildId ? "?v=" + encodeURIComponent(buildId.slice(-64)) : "";
-            var palette = document.createElement("link");
-            palette.rel = "stylesheet";
+          var family = theme === "knot" ? "openknot" : theme;
+          root.dataset.theme =
+            theme === "claw" ? mode : family + (mode === "light" ? "-light" : "");
+          root.dataset.themeMode = root.dataset.themeResolved = mode;
+          var custom = t === "custom" || t?.includes("/");
+          if (custom || theme !== "claw" || nativeIOS) {
+            var palette = document.createElement(custom ? "script" : "link");
             palette.setAttribute("blocking", "render");
-            palette.id = "openclaw-theme-palette-" + theme;
             palette.onerror = function () {
               palette.remove();
             };
-            palette.href = base + "/themes/" + theme + ".css" + version;
+            if (custom) {
+              palette.id = "openclaw-boot-theme";
+              palette.dataset.base = bootBase;
+              palette.themeKey = settingsKey;
+              palette.settings = s;
+              palette.src = bootBase + "/theme-boot.js";
+            } else {
+              var buildId = root.dataset.openclawControlUiBuildId;
+              var version = buildId ? "?v=" + encodeURIComponent(buildId.slice(-64)) : "";
+              var paletteName = nativeIOS ? "native-ios" : theme;
+              palette.rel = "stylesheet";
+              palette.id = "openclaw-theme-palette-" + paletteName;
+              palette.href = bootBase + "/themes/" + paletteName + ".css" + version;
+            }
             document.head.appendChild(palette);
           }
-          document.documentElement.setAttribute("data-theme", resolved);
-          var resolvedMode = resolved.includes("light") ? "light" : "dark";
-          document.documentElement.setAttribute("data-theme-mode", resolvedMode);
-          // Plugin semantic styles select on [data-theme-resolved]; keep in lockstep.
-          document.documentElement.setAttribute("data-theme-resolved", resolvedMode);
         } catch (e) {}
       })();
     </script>
     <style>
-      /* Paint before the app stylesheet arrives so WebKit never exposes a white
-         document between its native dark canvas and the persisted UI theme. */
+      #openclaw-style-error {
+        position: fixed;
+        inset: 0 0 auto;
+        z-index: 2147483647;
+        padding: 12px;
+        text-align: center;
+        background: #1f2937;
+        color: #fff;
+        font: 14px system-ui;
+      }
+
       html,
       body {
         min-height: 100%;
@@ -214,6 +199,12 @@
       html[data-theme-mode="light"] {
         background: #f4f4f4;
         color-scheme: light;
+      }
+
+      html[data-theme^="custom"] {
+        --chat-composer-surface: var(--popover);
+        --sidebar-rail-surface: var(--bg);
+        background: var(--bg);
       }
 
       html[data-theme="openknot"] {
@@ -303,7 +294,7 @@
         color-scheme: inherit;
       }
 
-      html[data-openclaw-warm-frame="holding"],
+      html[data-openclaw-warm-frame="holding"]:not([data-theme-id]),
       html[data-openclaw-warm-frame="holding"] body {
         background: transparent !important;
       }
@@ -311,8 +302,6 @@
         opacity: 0;
       }
 
-      /* Critical loading layout lives here so HTML and the Solid fallback share
-         one geometry owner before either the entry stylesheet or JS arrives. */
       openclaw-app {
         display: block;
         box-sizing: border-box;
@@ -321,7 +310,6 @@
           env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
       }
 
-      /* Connection and route loading share the document's static placeholder paint. */
       .connect-splash--skeleton,
       .content--workbench .lazy-view-state--route {
         --boot-ink: var(--text, #bcbcc0);
@@ -377,8 +365,6 @@
 
       /* control-ui-status-sidebar-styles */
 
-      /* The standalone recovery sidebar keeps its defaults. In the boot shell,
-         use the same palette as the chat, even before the app CSS arrives. */
       .connect-splash__sidebar {
         --status-sidebar-canvas: var(--bg-content, var(--boot-content-bg));
         --status-sidebar-ink: var(--boot-ink);
@@ -408,7 +394,6 @@
         background: color-mix(in srgb, var(--boot-ink) 8%, transparent);
       }
 
-      /* Static placeholders do not animate or hold compositor layers during boot. */
       :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route) .skeleton::after {
         content: none;
         animation: none;
@@ -516,21 +501,14 @@
         border-radius: 20px;
       }
 
-      /* Chat frames hold the live boot composer; status text stays above it.
-         First-paint tokens only, so every loading frame paints identical pixels.
-         Sizes mirror the chat composer (one editor line plus its action row,
-         growing to six lines) so the handoff keeps text and frame still. */
       html:not([data-openclaw-boot-chat]) #openclaw-boot-composer {
         display: none;
       }
 
-      /* Before session metadata arrives, chat cannot promise saved messages. */
       html[data-openclaw-boot-chat] #openclaw-boot-shell .loading-skeleton__message {
         display: none;
       }
 
-      /* The chat composer's surface; fallbacks match the default theme's tokens
-         until the app stylesheet defines --chat-composer-surface. */
       html[data-openclaw-boot-chat]
         :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
         .loading-skeleton__composer:has(> #openclaw-boot-composer) {
@@ -582,7 +560,6 @@
         bottom: 132px;
       }
 
-      /* A growing draft needs no status text over it. */
       .connect-splash__main:has(> .loading-skeleton #openclaw-boot-composer:not(:placeholder-shown))
         > .connect-splash__status {
         visibility: hidden;
@@ -597,7 +574,6 @@
 
       @media (max-width: 900px),
         (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
-        /* Merged web chrome uses the mobile composer; native shells retain its base gap. */
         html:not(.openclaw-native-macos, .openclaw-native-nav, .openclaw-native-web-chrome)
           :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
           .loading-skeleton:has(#openclaw-boot-composer:focus, .loading-skeleton__content) {
@@ -609,7 +585,6 @@
         html:not(.openclaw-native-macos, .openclaw-native-nav, .openclaw-native-web-chrome)
           :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
           .loading-skeleton:has(#openclaw-boot-composer) {
-          /* Measure available width outside the border, like the live composer. */
           container-name: chat-composer;
           container-type: inline-size;
           padding-inline: 16px;
@@ -623,7 +598,6 @@
           :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
           .loading-skeleton:has(#openclaw-boot-composer:focus)
           > .loading-skeleton__messages:not(.loading-skeleton__content) {
-          /* Decorative messages yield space to the focused composer in a short pane. */
           min-height: 0;
           overflow: hidden;
         }
@@ -637,7 +611,6 @@
             :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
             .loading-skeleton:has(#openclaw-boot-composer:focus, .loading-skeleton__content)
             .loading-skeleton__composer:has(> #openclaw-boot-composer) {
-            /* Match the native mobile editor's three-line cap and footer. */
             min-height: 112px;
             padding: 6px 0 48px;
           }
@@ -667,7 +640,6 @@
             :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
             .loading-skeleton:has(#openclaw-boot-composer:focus, .loading-skeleton__content)
             .loading-skeleton__composer:has(> #openclaw-boot-composer) {
-            /* Reserve the live row and footer outside the editor's scrollport. */
             min-height: 112px;
             padding: 6px 0 48px;
           }
@@ -690,8 +662,6 @@
       }
 
       @media (max-width: 768px) {
-        /* The idle mobile capsule shows one line beside its attachment button;
-           focus opens the editing form like the chat composer. */
         #openclaw-boot-composer {
           min-height: 50px;
           max-height: 50px;
@@ -705,8 +675,6 @@
           border-radius: 20px;
         }
 
-        /* Recovery controls must not move between pointer down and click when
-           the editor loses focus. Keep its editing space while recovery is shown. */
         #openclaw-boot-composer:focus,
         .loading-skeleton:has(.loading-skeleton__content) #openclaw-boot-composer {
           min-height: 90px;
@@ -718,7 +686,6 @@
 
       @media (pointer: coarse) {
         #openclaw-boot-composer {
-          /* Touch browsers zoom into editors below 16px. */
           font-size: 16px;
           line-height: 24px;
         }
@@ -735,8 +702,6 @@
         html[data-openclaw-boot-chat] #openclaw-boot-shell .loading-skeleton__composer,
         .connect-splash[data-chat] .loading-skeleton__composer,
         .content--workbench .lazy-view-state--route .loading-skeleton__composer {
-          /* Match composer-surface: one editor line, five vertical insets,
-             the send control, the footer margin, and both surface borders. */
           height: max(
             var(--chat-composer-min-height, 88px),
             calc(
@@ -748,8 +713,6 @@
         }
       }
 
-      /* Use the same skeleton nodes before and after Solid takes over. New
-         Session starts with its welcome and draft, never a chat transcript. */
       :is(
           html[data-openclaw-boot-route="new"] #openclaw-boot-shell,
           .connect-splash[data-route="new"]
@@ -849,8 +812,6 @@
         border-radius: 12px;
       }
 
-      /* Settings owns a narrower sidebar; list routes retain the normal
-         rail. No route below starts with a transcript or a chat composer. */
       :is(
           html[data-openclaw-boot-route="settings"] #openclaw-boot-shell,
           .connect-splash[data-route="settings"]
@@ -1134,7 +1095,6 @@
         }
       }
 
-      /* The standalone recovery screen uses the Claw palette, like Gateway startup. */
       body.openclaw-mount-fallback-active {
         --mount-fallback-bg: light-dark(#f8f8f8, #0e1015);
         --mount-fallback-text: light-dark(#202020, #f4f4f5);
@@ -1187,8 +1147,6 @@
         flex-direction: column;
         min-width: 0;
         min-height: 0;
-        /* The app stylesheet clips the root scrollers, so this pre-app error
-           surface must own its scrolling on short windows. */
         overflow-y: auto;
       }
 
@@ -1201,7 +1159,6 @@
         color: var(--mount-fallback-text);
       }
 
-      /* On desktop the sidebar header carries the wordmark; the bar keeps its height. */
       .mount-fallback__wordmark {
         display: block;
         width: 105px;
@@ -1213,8 +1170,6 @@
         flex: 1;
       }
 
-      /* Every status page shares one anatomy: the OpenClaw mascot stands above a centred
-         title, which holds a fixed height a little above centre, so nothing jumps. */
       .mount-fallback__main {
         position: relative;
       }
@@ -1229,8 +1184,6 @@
         text-align: center;
       }
 
-      /* The mascot is the busy indicator while recovery runs; once it stops, the mascot
-         stands still and looks down toward Reload. */
       .mount-fallback__mascot {
         --mascot-size: 88px;
         --mascot-gx: 0px;
@@ -1535,36 +1488,33 @@
         <!-- control-ui-status-sidebar-brand -->
         <g id="openclaw-wordmark-letters">
           <path
-            d="M385 -10Q219 -10 122.0 84.0Q25 178 25.0 335.0Q25 492 122.0 586.0Q219 680 385 680Q554 680 651.5 586.5Q749 493 749.0 335.0Q749 177 651.5 83.5Q554 -10 385 -10ZM229.0 179.0Q274 134 385.0 134.0Q496 134 542.5 179.0Q589 224 589.0 335.0Q589 446 542.5 491.0Q496 536 385.0 536.0Q274 536 229.0 491.0Q184 446 184.0 335.0Q184 224 229.0 179.0Z"
-            transform="translate(0.0000 0.0000) scale(0.108000 -0.108000)"
+            d="M385 -10Q219 -10 122 84Q25 178 25 335Q25 492 122 586Q219 680 385 680Q554 680 651.5 586.5Q749 493 749 335Q749 177 651.5 83.5Q554 -10 385 -10ZM229 179Q274 134 385 134Q496 134 542.5 179Q589 224 589 335Q589 446 542.5 491Q496 536 385 536Q274 536 229 491Q184 446 184 335Q184 224 229 179Z"
+            transform="translate(0 0) scale(0.108 -0.108)"
           />
           <path
-            d="M190 -170H40V501H179V364H189Q217 511 389 511Q503 511 566.0 441.0Q629 371 629.0 250.0Q629 129 567.5 59.5Q506 -10 394 -10Q309 -10 259.5 28.5Q210 67 197 135H190ZM190 243Q190 181 226.5 154.0Q263 127 336 127Q410 127 443.5 155.0Q477 183 477.0 250.0Q477 317 443.5 345.0Q410 373 337 373Q262 373 226.0 344.5Q190 316 190 251Z"
-            transform="translate(85.7520 0.0000) scale(0.108000 -0.108000)"
+            d="M190 -170H40V501H179V364H189Q217 511 389 511Q503 511 566 441Q629 371 629 250Q629 129 567.5 59.5Q506 -10 394 -10Q309 -10 259.5 28.5Q210 67 197 135H190ZM190 243Q190 181 226.5 154Q263 127 336 127Q410 127 443.5 155Q477 183 477 250Q477 317 443.5 345Q410 373 337 373Q262 373 226 344.5Q190 316 190 251Z"
+            transform="translate(85.752 0) scale(0.108 -0.108)"
           />
           <path
-            d="M306 -10Q176 -10 100.5 55.5Q25 121 25 250Q25 369 101.5 440.0Q178 511 303.0 511.0Q428 511 502.0 447.5Q576 384 576 268Q576 254 572 220H164Q167 161 198.0 135.5Q229 110 301 110Q366 110 393.5 126.5Q421 143 421 176V186H571V175Q571 93 498.0 41.5Q425 -10 306 -10ZM166 299H432Q429 349 397.5 371.5Q366 394 300.0 394.0Q234 394 202.5 371.0Q171 348 166 299Z"
-            transform="translate(158.2200 0.0000) scale(0.108000 -0.108000)"
+            d="M306 -10Q176 -10 100.5 55.5Q25 121 25 250Q25 369 101.5 440Q178 511 303 511Q428 511 502 447.5Q576 384 576 268Q576 254 572 220H164Q167 161 198 135.5Q229 110 301 110Q366 110 393.5 126.5Q421 143 421 176V186H571V175Q571 93 498 41.5Q425 -10 306 -10ZM166 299H432Q429 349 397.5 371.5Q366 394 300 394Q234 394 202.5 371Q171 348 166 299Z"
+            transform="translate(158.22 0) scale(0.108 -0.108)"
           />
           <path
-            d="M190 0H40V501H179V347H188Q199 417 249.5 464.0Q300 511 392 511Q491 511 542.5 455.5Q594 400 594 312V0H444V262Q444 323 415.5 349.5Q387 376 319 376Q249 376 219.5 347.0Q190 318 190 253Z"
-            transform="translate(225.1800 0.0000) scale(0.108000 -0.108000)"
+            d="M190 0H40V501H179V347H188Q199 417 249.5 464Q300 511 392 511Q491 511 542.5 455.5Q594 400 594 312V0H444V262Q444 323 415.5 349.5Q387 376 319 376Q249 376 219.5 347Q190 318 190 253Z"
+            transform="translate(225.18 0) scale(0.108 -0.108)"
           />
           <path
-            d="M383 -10Q218 -10 121.5 84.0Q25 178 25.0 335.0Q25 492 121.5 586.0Q218 680 383 680Q540 680 632.5 606.5Q725 533 725 406V391H558V406Q558 473 517.0 504.5Q476 536 386 536Q275 536 229.5 491.0Q184 446 184.0 335.0Q184 224 229.5 179.0Q275 134 386 134Q476 134 517.0 165.5Q558 197 558 264V279H725V264Q725 137 632.5 63.5Q540 -10 383 -10Z"
-            transform="translate(295.3800 0.0000) scale(0.108000 -0.108000)"
+            d="M383 -10Q218 -10 121.5 84Q25 178 25 335Q25 492 121.5 586Q218 680 383 680Q540 680 632.5 606.5Q725 533 725 406V391H558V406Q558 473 517 504.5Q476 536 386 536Q275 536 229.5 491Q184 446 184 335Q184 224 229.5 179Q275 134 386 134Q476 134 517 165.5Q558 197 558 264V279H725V264Q725 137 632.5 63.5Q540 -10 383 -10Z"
+            transform="translate(295.38 0) scale(0.108 -0.108)"
           />
+          <path d="M190 0H40V670H190Z" transform="translate(378.54 0) scale(0.108 -0.108)" />
           <path
-            d="M190 0H40V670H190Z"
-            transform="translate(378.5400 0.0000) scale(0.108000 -0.108000)"
-          />
-          <path
-            d="M194 -10Q113 -10 67.0 25.5Q21 61 21 124Q21 238 183 255L398 277V296Q398 344 374.0 361.5Q350 379 289 379Q231 379 206.5 361.5Q182 344 182 302V298H31V301Q31 395 104.0 453.0Q177 511 300 511Q422 511 484.0 453.0Q546 395 546 294V0H406V115H398Q380 56 328.0 23.0Q276 -10 194 -10ZM172 134Q172 96 237 96Q316 96 355.5 117.5Q395 139 398 191L224 171Q172 167 172 134Z"
-            transform="translate(405.4320 0.0000) scale(0.108000 -0.108000)"
+            d="M194 -10Q113 -10 67 25.5Q21 61 21 124Q21 238 183 255L398 277V296Q398 344 374 361.5Q350 379 289 379Q231 379 206.5 361.5Q182 344 182 302V298H31V301Q31 395 104 453Q177 511 300 511Q422 511 484 453Q546 395 546 294V0H406V115H398Q380 56 328 23Q276 -10 194 -10ZM172 134Q172 96 237 96Q316 96 355.5 117.5Q395 139 398 191L224 171Q172 167 172 134Z"
+            transform="translate(405.432 0) scale(0.108 -0.108)"
           />
           <path
             d="M324 0H137L0 501H155L214 272L235 116H245L285 287L361 501H554L629 287L669 116H679L701 272L759 501H912L770 0H583L497 241L460 379H449L411 241Z"
-            transform="translate(470.4480 0.0000) scale(0.108000 -0.108000)"
+            transform="translate(470.448 0) scale(0.108 -0.108)"
           />
         </g>
       </defs>
@@ -1601,6 +1551,7 @@
               <div class="skeleton loading-skeleton__composer">
                 <textarea
                   id="openclaw-boot-composer"
+                  name="openclaw-route-composer"
                   rows="1"
                   dir="auto"
                   enterkeyhint="enter"
@@ -1613,16 +1564,11 @@
       </main>
     </openclaw-app>
     <script data-cfasync="false">
-      // A chat link accepts typing at first paint; Enter only records intent.
-      // app/boot-composer.ts carries this element to the chat pane. Enter, IME
-      // and touch rules mirror lib/ime.ts, lib/browser-platform.ts and the chat
-      // composer's keydown handler.
       (function () {
         var root = document.documentElement;
         var input = document.getElementById("openclaw-boot-composer");
         if (!input || !root.hasAttribute("data-openclaw-boot-chat")) return;
         var nav = navigator;
-        // Touch Return keeps native editing, matching the chat composer.
         var touch =
           /iPad|iPhone|iPod|Android/.test(nav.userAgent) ||
           (nav.platform === "MacIntel" && nav.maxTouchPoints > 1);
@@ -1653,7 +1599,6 @@
           input.setAttribute("data-focused", "");
         });
         input.addEventListener("blur", function () {
-          // Loading frames move this node within a task; a lasting blur is the operator's.
           setTimeout(function () {
             if (input.isConnected && document.activeElement !== input) {
               input.removeAttribute("data-focused");
@@ -1751,7 +1696,7 @@
             <a
               id="openclaw-mount-help"
               class="mount-fallback__help"
-              href="https://docs.openclaw.ai/web/control-ui#blank-control-ui-page"
+              href="https://docs.openclaw.ai/web/control-ui/connect-and-pair#blank-control-ui-page"
               target="_blank"
               rel="noopener noreferrer"
               ><svg
@@ -1800,10 +1745,8 @@
         var documentLoaded = document.readyState === "complete";
         var recoveryController;
 
-        // The recovery page cannot import the app's drag helper when its bundle failed.
         fallback.addEventListener("mousedown", function (event) {
           if (event.button !== 0 || event.defaultPrevented) return;
-          // The decorative shell and empty page drag the window; the message and its actions do not.
           if (!(event.target instanceof Element) || event.target.closest(".mount-fallback__panel"))
             return;
           var drag = window.webkit?.messageHandlers?.openclawWindowDrag;
@@ -1817,7 +1760,6 @@
         try {
           var initialUrl = new URL(window.location.href);
           var recoveryMarker = initialUrl.searchParams.get("openclaw_mount_recovery");
-          // Runtime reloads pass a timestamp cache buster; count it as the first recovery navigation.
           if (recoveryMarker !== null) {
             var count = Number(recoveryMarker);
             recoveryNavigation =
@@ -1893,7 +1835,6 @@
             })
             .catch(function () {
               if (recoveryController !== controller) return;
-              // Network failure says nothing about worker health. Keep offline recovery.
               finishRecoveryAttempt();
             })
             .finally(function () {
@@ -1927,8 +1868,6 @@
 
         armFallbackTimer();
 
-        // The nonblocking entry sheet can outlive DOMContentLoaded. A slow
-        // download is not a failed bootstrap: recovery would cancel it.
         document.addEventListener(
           "DOMContentLoaded",
           function () {
@@ -1961,7 +1900,6 @@
         window.addEventListener("openclaw-control-ui-rendered", retireMountRecovery, {
           once: true,
         });
-        // Admission rejection is terminal even while its fallback assets are still loading.
         window.addEventListener("openclaw-control-ui-unsupported-browser", retireMountRecovery, {
           once: true,
         });

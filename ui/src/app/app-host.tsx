@@ -1,13 +1,14 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { onSettled, Show, untrack } from "solid-js";
 import { formatDocumentTitle, isSettingsTakeover, pageTitleForRoute } from "../app-navigation.ts";
-import { isSessionRouteId } from "../app-route-paths.ts";
+import { isSessionRouteId, navigationUsesSessionRoster } from "../app-route-paths.ts";
 import type { RouteId } from "../app-routes.ts";
 import "../components/app-topbar-solid.tsx";
 import "../components/assistant-panel-solid.tsx";
 import type { AppSidebarElement } from "../components/app-sidebar.tsx";
 import "../components/resizable-divider.ts";
 import type { CommandPaletteTargetDetail } from "../components/command-palette-contract.ts";
+import { activeElement } from "../components/focus-navigation.ts";
 import { askBrandLabel } from "../components/theme-brand-label.ts";
 import { normalizeAgentLabel } from "../lib/agents/display.ts";
 import { createIdleImport } from "../lib/idle-import.ts";
@@ -43,8 +44,10 @@ import type { SolidReadinessShell } from "./control-ui-readiness-solid.ts";
 import type { ControlUiReadiness, ControlUiReadinessOutlet } from "./control-ui-readiness.ts";
 import { createGatewayControlUiReloadOptions } from "./gateway-control-ui-reload.ts";
 import { gatewayPresentationScope } from "./gateway-presentation-scope.ts";
+import { usesBrowserDrawer } from "./mobile-nav-layout.ts";
 import { postNativeNavState, type NativeNavState } from "./native-nav-state.ts";
 import { isNativeEmbedHost } from "./native-web-chrome.ts";
+import { NAVIGATION_AUTO_COLLAPSE_IDLE } from "./navigation-auto-collapse.ts";
 import { resolveOnboardingMode } from "./onboarding-mode.ts";
 import { RouteElements, type RouteElementEvent } from "./route-elements.ts";
 import { changedServerUiPrefs } from "./server-prefs-intent.ts";
@@ -63,8 +66,6 @@ export class ShellOwner
   private readonly cleanups: Array<() => void> = [];
   readonly shellLayout = new ShellLayoutOwner();
   readonly renderedShellElements = new RouteElements();
-  // Gates lazy-action replay on the element being rendered; while the shell is
-  // still splash-gated, replaying would loop through the open handlers forever.
   readonly queryRenderedElement = (tagName: string): Element | null =>
     [...Object.values(this.elements), this.terminalPanel].find(
       (element) => element?.isConnected && element.localName === tagName,
@@ -80,6 +81,13 @@ export class ShellOwner
       .concat(this.routeOutlet?.renderedElements?.(tag) ?? []);
   }
   readonly elements: ShellOwnedElements = {};
+  get browserRestoreWidth() {
+    return this.shellChrome.panels.browserRestoreWidth;
+  }
+  readonly finishBrowserRestore = () => {
+    this.shellChrome.panels.finishBrowserRestore();
+    this.invalidate();
+  };
   commandPaletteTarget: CommandPaletteTargetDetail | undefined;
   navDrawerTrigger: HTMLElement | null = null;
   shellElement?: HTMLElement;
@@ -89,9 +97,6 @@ export class ShellOwner
   navBackdropElement?: HTMLElement;
   contentElement?: HTMLElement;
   toastElement?: HTMLElement;
-  // Desktop and modal navigation are two slots for the same live sidebar.
-  // Moving its element preserves session controllers and the resident pet
-  // instead of resetting their lifecycle at every responsive breakpoint.
   readonly navigationSidebar: ShellChromeHost["navigationSidebar"] &
     Partial<
       Pick<
@@ -100,12 +105,11 @@ export class ShellOwner
         | "connectionFlagAllowed"
         | "navigationVisible"
         | "navigationCollapsed"
+        | "sidebarAlongsidePage"
         | "updateComplete"
         | "findSidebarHovercardRowByKey"
       >
     > = document.createElement("openclaw-app-sidebar");
-  // Where "Back to app" / Escape leaves the settings takeover; falls back to
-  // chat (the app default route) when settings was the entry point.
   lastWorkspaceLocation: ShellNavigationHost["lastWorkspaceLocation"] = null;
   custodianMinimizeRequestId = 0;
   firstUse = false;
@@ -141,7 +145,6 @@ export class ShellOwner
     return routeSearch === undefined ? this.onboarding : resolveOnboardingMode(routeSearch);
   }
 
-  /** A cold connection has no navigation yet, so the compact drawer stays closed. */
   get initialConnectionPending(): boolean {
     const runtime = this.runtime;
     return Boolean(
@@ -156,7 +159,6 @@ export class ShellOwner
 
   get workspaceChromeVisible(): boolean {
     const routeId = this.routeState.routeId;
-    // Hidden workspace chrome must not preload its sidebar and panel graphs.
     return (
       !isSettingsTakeover(
         routeId,
@@ -184,7 +186,6 @@ export class ShellOwner
     outboxScopeHost: StoredOutboxScopeHost,
   ): string {
     const sessionKey = this.activeSessionKey;
-    // An agent's main chat is its identity, so use its roster label when available.
     const parsed = parseAgentSessionKey(sessionKey);
     const mainAgentId = isUiGlobalSessionKey(sessionKey)
       ? resolveUiKnownSelectedGlobalAgentId(outboxScopeHost)
@@ -238,7 +239,6 @@ export class ShellOwner
   connect(): void {
     const context = this.context;
     this.resumePresentation();
-    // Lazy definitions invalidate commit receipts before queued actions can replay.
     const runtime = this.runtime;
     if (context && runtime) {
       const watch = (
@@ -252,7 +252,6 @@ export class ShellOwner
         this.cleanups.push(source.subscribe(publish));
         publish();
       };
-      // This synchronous owner consumes events directly; Solid views project its revision.
       watch(context.gateway, () => {
         this.shellChrome.synchronizeCommandPaletteScope();
         this.shellGateway.synchronizeGateway(context.gateway.snapshot);
@@ -280,14 +279,12 @@ export class ShellOwner
         if (!equalShellRouteState(this.routeState, next)) {
           this.shellNavigation.updateRouteState(next);
         } else if (this.routeState.sessionUrlPending !== next.sessionUrlPending) {
-          // URL eligibility can settle without a route change. Do not replay recovery.
           this.routeState = next;
           this.shellNavigation.synchronizeSessionUrl();
         }
       };
       this.cleanups.push(runtime.router.subscribe(updateRoute));
       this.shellNavigation.updateRouteState(selectShellRouteState(runtime.router.getState()));
-      // Optional owners publish shell properties through the same commit lifecycle.
       for (const source of [context.plugins, context.agentIdentity, context.nativeDeviceSettings]) {
         if (source) {
           this.cleanups.push(source.subscribe(() => this.invalidate()));
@@ -296,7 +293,6 @@ export class ShellOwner
       this.cleanups.push(
         context.gateway.subscribeEvents(this.handleGatewayEvent),
         this.shellGateway.observeSessions(context.sessions, () => this.syncDocumentTitle()),
-        // Recovery can retire the selected session before the next shell commit.
         context.placementStartup.subscribe(() =>
           this.shellNavigation.recoverDeletedActiveSession(),
         ),
@@ -326,8 +322,6 @@ export class ShellOwner
     }
     this.outboxStoreImport.schedule();
     this.shellChrome.connect();
-    // Write-through of synced display prefs to config ui.prefs. Server-applied
-    // deltas are suppressed so a reconcile never echoes back to the gateway.
     setSettingsChangeListener((previous, next) => {
       if (isApplyingServerUiPrefs()) {
         return;
@@ -373,7 +367,6 @@ export class ShellOwner
       return;
     }
     this.outboxStoreUnsubscribe?.();
-    // Outbox receipts publish native session facts and schedule the shell commit.
     this.outboxStoreUnsubscribe = runtime.subscribe(this.refreshStoredOutboxPresentation);
     this.refreshStoredOutboxPresentation();
   }
@@ -392,6 +385,7 @@ export class ShellOwner
     this.outboxStoreRuntime?.invalidate();
     this.navDrawerOpen = false;
     this.desktopNavigationExpanded = false;
+    this.navigationAutoCollapse = NAVIGATION_AUTO_COLLAPSE_IDLE;
     this.navDrawerTrigger = null;
     this.lastWorkspaceLocation = null;
     this.activeSessionKey = "";
@@ -408,7 +402,13 @@ export class ShellOwner
 
   readonly closeNavDrawer = this.shellChrome.closeNavDrawer;
 
-  readonly resizeNavigation = this.shellChrome.resizeNavigation;
+  readonly openAssistantSheet = () => {
+    const trigger = this.navDrawerOpen ? this.navDrawerTrigger : activeElement(this.element);
+    if (this.navDrawerOpen) {
+      this.closeNavDrawer();
+    }
+    return () => this.shellChrome.restoreFocusTo(trigger);
+  };
 
   readonly handleNativeNewSession = this.shellChrome.handleNativeNewSession;
   get pendingDebugOverlayMode() {
@@ -427,9 +427,11 @@ export class ShellOwner
   readonly cancelShellComponentRequest = this.shellChrome.cancelShellComponentRequest;
   readonly retryPendingLazyAction = this.shellChrome.retryPendingLazyAction.bind(this.shellChrome);
   readonly shellComponentMounted = (element: HTMLElement): void => {
-    // Bridge refs precede insertion; replay only after its native listeners settle.
     queueMicrotask(() => {
       if (this.isConnected && element.isConnected) {
+        if (element === this.elements.browserPanel) {
+          this.shellChrome.panels.finishBrowserRestore();
+        }
         this.invalidate();
         this.readiness?.invalidate();
       }
@@ -456,8 +458,8 @@ export class ShellOwner
   readonly handleCommandPaletteSlashCommand = this.shellChrome.handleCommandPaletteSlashCommand;
   readonly restorePendingLazyAction = this.shellChrome.restorePendingLazyAction;
   readonly nativeNavCollapsed = this.shellChrome.nativeNavCollapsed;
-  /** Session publications update the title directly; renders capture route and
-   * locale changes. Preserve the static boot title before the first route. */
+  readonly showNavigation = this.shellChrome.showNavigation;
+  readonly fitNavigationToContent = this.shellChrome.fitNavigationToContent;
   private syncDocumentTitle() {
     const routeId = this.routeState.routeId;
     const context = this.context;
@@ -505,8 +507,6 @@ export class ShellOwner
       this.syncNavigationPresentation(state);
     }
     this.syncDocumentTitle();
-    // Render-gated pending lazy actions replay on the update that first
-    // renders their element, independent of further context updates.
     this.restorePendingLazyAction();
     const context = this.context;
     if (!context) {
@@ -533,7 +533,6 @@ export class ShellOwner
       return;
     }
     this.lastNativeNavState = navState;
-    // Shipped Mac app builds without web chrome still consume this bridge.
     postNativeNavState(navState);
   }
 
@@ -545,6 +544,7 @@ export class ShellOwner
     if (!state.settingsTakeover && !state.nativeEmbed) {
       this.navigationSidebar.navigationVisible = !state.navigationSurfaceHidden;
       this.navigationSidebar.navigationCollapsed = state.navCollapsed;
+      this.navigationSidebar.sidebarAlongsidePage = state.sidebarProperties.sidebarAlongsidePage;
       this.navigationSidebar.newSessionInRail = state.sidebarProperties.newSessionInRail;
       this.navigationSidebar.connectionFlagAllowed = state.navCollapsed && !state.mobileNavLayout;
     }
@@ -553,8 +553,13 @@ export class ShellOwner
   }
 
   private syncNavigationPresentation(state: ShellView): void {
+    if (this.routeState.routeId !== undefined) {
+      this.context?.sessions.setNavigationRosterVisible(
+        navigationUsesSessionRoster(state.activeRoute) &&
+          (!usesBrowserDrawer(state.mobileNavLayout) || !state.navigationSurfaceHidden),
+      );
+    }
     this.mobileGatewayStatus = state.mobileGatewayStatus;
-    // Routes choose the canvas; drawer commits only change its native scrim.
     const shell = this.shellElement?.isConnected === true ? this.shellElement.classList : undefined;
     syncControlUiSystemChrome(false, {
       contentCanvas:
@@ -563,7 +568,6 @@ export class ShellOwner
       navScrim:
         shell?.contains("shell--mobile-nav") === true && shell.contains("shell--nav-drawer-open"),
     });
-    // Chat owns its route island and the drawer input exposed by its custom element.
     const chatPage = this.routeOutlet?.renderedElement?.("openclaw-chat-page");
     if (chatPage) {
       chatPage.navDrawerOpen = state.navDrawerOpen;
@@ -623,7 +627,6 @@ export function OpenClawShell(props: OpenClawShellProps): SolidJSX.Element {
           const unmountPresentation = owner.mountPresentation();
           initialOnShell?.(owner);
           return () => {
-            // A disconnect preserves reload intent; a replacement context retires it first.
             if (props.runtime.context !== runtime.context) {
               owner.replaceRuntime(props.runtime);
             }
@@ -637,7 +640,6 @@ export function OpenClawShell(props: OpenClawShellProps): SolidJSX.Element {
             onOpenclaw-route-element={owner.renderedShellElements.register}
             ref={(host) => {
               owner.element = host;
-              // The optional observer reads committed owner facts without rendering the shell again.
               Object.defineProperties(host, {
                 readiness: {
                   get: () => owner.readiness,

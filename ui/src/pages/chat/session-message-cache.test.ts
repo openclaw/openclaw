@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import { cacheChatBoardSnapshotAfterHydration } from "./chat-board-snapshot.ts";
 import { captureChatDetailsSnapshot, projectDetailsSubagents } from "./chat-details-snapshot.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
+import { MAX_CACHED_CHAT_SNAPSHOT_WEIGHT } from "./session-cache.ts";
 import {
   appendChatMessageToCache,
   cacheChatSessionSnapshot,
@@ -52,7 +54,7 @@ function createCacheContext(
     append: (sessionKey: string, message: unknown, event?: object) =>
       appendChatMessageToCache(cache, host, target(sessionKey), message, event),
     clear: (sessionKey = "home") => clearChatMessagesFromCache(cache, host, target(sessionKey)),
-    layout: () => createChatWidgetLayout()(cache, host, target()),
+    layout: (sessionKey = "home") => createChatWidgetLayout()(cache, host, target(sessionKey)),
   };
 }
 
@@ -63,6 +65,72 @@ const widgetSnapshot = (
 ): ChatSessionSnapshot => ({ messages, pagination: { hasMore: false }, sessionId, ...extras });
 
 describe("session message cache", () => {
+  it("stores the canonical projection of requester-private command messages", () => {
+    const { write, read, append } = createCacheContext();
+    const content = [{ type: "text", text: "[login code redacted]" }];
+    const message = {
+      role: "assistant",
+      content: [{ type: "text", text: "synthetic-requester-code" }],
+      openclawPrivateCommand: { content, text: "[login code redacted]" },
+    };
+    write(widgetSnapshot([message]));
+    expect(read()?.messages).toEqual([
+      { role: "assistant", content, text: "[login code redacted]" },
+    ]);
+    append("home", message);
+    expect(JSON.stringify(read())).not.toContain("synthetic-requester-code");
+    expect(message.content[0]?.text).toBe("synthetic-requester-code");
+  });
+
+  it("reweighs changed reactions without walking retained messages again after append", () => {
+    const { cache, write, read, append } = createCacheContext();
+    write(widgetSnapshot([{ role: "user", content: "first" }]));
+    append("home", { role: "assistant", content: "second", __openclaw: { id: "reply" } });
+    const snapshot = read()!;
+    const iterate = vi.spyOn(snapshot.messages, Symbol.iterator);
+    const publish = vi.fn();
+    observeChatCache(cache, { write: publish, delete: vi.fn() });
+    const messageReactions = { reply: [{ emoji: "👍", count: 1, identities: [{ id: "viewer" }] }] };
+    write({ ...snapshot, messageReactions });
+    write({ ...snapshot, messageReactions });
+    expect(iterate).not.toHaveBeenCalled();
+    expect(read()?.messageReactions).toBe(messageReactions);
+    expect(publish).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      read(),
+      JSON.stringify(read()).length,
+    );
+  });
+
+  it("trims a whole sequence on reaction overflow and reuses the reduced weight", () => {
+    const { cache, write, read } = createCacheContext();
+    const latest = { role: "assistant", content: "latest", __openclaw: { id: "reply", seq: 2 } };
+    const messages = [
+      untimedMessage("assistant", "x".repeat(MAX_CACHED_CHAT_SNAPSHOT_WEIGHT - 4096), {
+        id: "first",
+        seq: 1,
+      }),
+      { role: "assistant", content: "sibling", __openclaw: { id: "sibling", seq: 1 } },
+      latest,
+    ];
+    write(widgetSnapshot(messages));
+    const warm = read()!;
+    expect(warm.messages).toHaveLength(3);
+    const publish = vi.fn((_key: string, value: ChatSessionSnapshot, weight: number) => {
+      expect(weight).toBe(JSON.stringify(value).length);
+    });
+    observeChatCache(cache, { write: publish, delete: vi.fn() });
+    const identities = [{ id: "v".repeat(4096) }];
+    write({ ...warm, messageReactions: { reply: [{ emoji: "👍", count: 1, identities }] } });
+    const trimmed = read()!;
+    expect(trimmed.messages).toEqual([latest]);
+    expect(trimmed.pagination).toMatchObject({ hasMore: true, needsBoundary: true });
+
+    write({ ...trimmed, messageReactions: {} });
+    expect(read()?.messages).toBe(trimmed.messages);
+    expect(publish).toHaveBeenCalledTimes(2);
+  });
+
   it("publishes changed older edges without inventing numeric coverage", () => {
     const { cache, write, read } = createCacheContext();
     const persisted = vi.fn();
@@ -101,15 +169,37 @@ describe("session message cache", () => {
     expect(read()?.sessionState?.chrome).toEqual(chrome);
   });
 
+  it("updates text-only sessions without reading another session's display rows", () => {
+    const { write, read, append } = createCacheContext();
+    const images = { source: { width: 480, height: 240, rendition: 480 as const } };
+    let reads = 0;
+    const row = {
+      get images() {
+        reads++;
+        return images;
+      },
+    };
+    const message = { role: "assistant", content: "Image", __openclaw: { id: "image" } };
+    write(widgetSnapshot([message], "two", { rowDisplay: { image: row } }), "other");
+    expect(read("other")?.rowDisplay?.image?.images).toBe(images);
+    const snapshot = widgetSnapshot(["Text"]);
+    write(snapshot);
+    reads = 0;
+    const board = { snapshot: { widgets: [] }, receivedAtMs: 1 };
+    write({ ...snapshot, board });
+    append("home", "Reply");
+    expect(read()?.board).toEqual(board);
+    expect(read()?.messages).toEqual(["Text", "Reply"]);
+    expect(reads).toBe(0);
+  });
+
   it("publishes each admitted snapshot once with its pruned thumbnail weight", () => {
     const { cache, read, write, append } = createCacheContext();
     const thumbnail = new Blob([new Uint8Array(256 * 1024)], { type: "image/webp" });
     const image = { width: 480, height: 240, rendition: 480 as const, thumbnail };
-    const messages = Array.from({ length: 34 }, (_, index) => ({
-      role: "assistant",
-      content: "Synthetic image",
-      __openclaw: { id: `image-${index}`, seq: index + 1 },
-    }));
+    const messages = Array.from({ length: 34 }, (_, index) =>
+      untimedMessage("assistant", "Synthetic image", { id: `image-${index}`, seq: index + 1 }),
+    );
     const publish = vi.fn((_key: string, value: ChatSessionSnapshot, weight: number) => {
       expect(weight).toBe(JSON.stringify(value).length);
     });
@@ -126,11 +216,7 @@ describe("session message cache", () => {
     expect(
       Object.values(read()?.rowDisplay ?? {}).filter((row) => row.images?.source?.thumbnail),
     ).toHaveLength(32);
-    append("home", {
-      role: "assistant",
-      content: "Following message",
-      __openclaw: { id: "following", seq: 35 },
-    });
+    append("home", untimedMessage("assistant", "Following message", { id: "following", seq: 35 }));
     expect(publish).toHaveBeenCalledTimes(2);
     write(
       widgetSnapshot(
@@ -141,6 +227,7 @@ describe("session message cache", () => {
       "other",
     );
     expect(publish).toHaveBeenCalledTimes(4);
+    expect(read("other")?.rowDisplay?.other?.images?.source?.thumbnail).toBe(thumbnail);
     expect(
       Object.values(read()?.rowDisplay ?? {}).filter((row) => row.images?.source?.thumbnail),
     ).toHaveLength(31);
@@ -268,7 +355,6 @@ describe("session message cache", () => {
     layout.writeRows(heights);
     expect(publish).toHaveBeenCalledTimes(1);
     expect(read()?.widgetHeights).toEqual(heights);
-    // Newly measured rows belong to the next reload, not this admission.
     expect(layout.readRows()).toBeUndefined();
     const reloaded = createLayout();
     expect(reloaded.readRows()).toEqual(heights);
@@ -281,46 +367,35 @@ describe("session message cache", () => {
     expect([read()?.widgetHeights, reloaded.readRows()]).toEqual([undefined, undefined]);
   });
   it("retires admitted row heights when the same session key moves to another account", () => {
-    const cache: ChatMessageCache = new Map();
-    const host = {
-      assistantAgentId: "main",
-      settings: { gatewayUrl: "wss://cache.example" },
-      client: { recoveryScope: "account-a", recoveryScopeReady: true },
-    };
-    const target = { sessionKey: "agent:main:batch" };
+    const { host, read, write, layout: createLayout } = createCacheContext("main");
+    const key = "agent:main:batch";
     const row = 'row:v1:768:appearance:first:"one"';
-    cacheChatSessionSnapshot(
-      cache,
-      host,
-      target,
+    write(
       widgetSnapshot([], "one", { widgetHeights: { [row]: 100 }, headerSharing: "public" }),
+      key,
     );
-    const layout = createChatWidgetLayout()(cache, host, target);
+    const layout = createLayout(key);
     expect(layout.readRows()).toEqual({ [row]: 100 });
     host.client.recoveryScope = "account-b";
-    expect(readChatSessionSnapshot(cache, host, target)).toBeNull();
-    cacheChatSessionSnapshot(
-      cache,
-      host,
-      target,
-      widgetSnapshot([], "one", { widgetHeights: { [row]: 200 } }),
-    );
-    expect(readChatSessionSnapshot(cache, host, target)?.headerSharing).toBeUndefined();
+    expect(read(key)).toBeNull();
+    write(widgetSnapshot([], "one", { widgetHeights: { [row]: 200 } }), key);
+    expect(read(key)?.headerSharing).toBeUndefined();
     expect(layout.readRows()).toBeUndefined();
     expect(layout.read(row)).toBeUndefined();
-    expect(createChatWidgetLayout()(cache, host, target).readRows()).toEqual({ [row]: 200 });
+    expect(createLayout(key).readRows()).toEqual({ [row]: 200 });
   });
+
+  const row = 'row:v1:768:gutter:revision-1:"widget-row"';
+  function admitWidgetRows(widgetHeights: Record<string, number>) {
+    const { write, layout } = createCacheContext();
+    write(widgetSnapshot([], "session-1", { widgetHeights }));
+    return { layout: layout(), reload: layout };
+  }
+
   it("retires only the containing row's footprints when its widget shrinks or a disclosure changes", () => {
-    const context = createCacheContext();
-    const row = 'row:v1:768:gutter:revision-1:"widget-row"';
     const narrow = 'row:v1:400:gutter:revision-1:"widget-row"';
     const neighbor = 'row:v1:768:gutter:revision-1:"neighbor"';
-    context.write(
-      widgetSnapshot([], "session-1", {
-        widgetHeights: { [row]: 700, [narrow]: 700, [neighbor]: 700 },
-      }),
-    );
-    const layout = context.layout();
+    const { layout, reload } = admitWidgetRows({ [row]: 700, [narrow]: 700, [neighbor]: 700 });
     layout.write("canvas:widget", 600);
     layout.write("canvas:widget", 200, "widget-row", true);
     expect([layout.read(row), layout.read(narrow), layout.read(neighbor)]).toEqual([
@@ -330,19 +405,16 @@ describe("session message cache", () => {
     ]);
     layout.write(row, 300);
     layout.write(row, 200);
-    expect(context.layout().read(row)).toBe(200);
+    expect(reload().read(row)).toBe(200);
     layout.invalidateRow("neighbor");
     expect(layout.read(neighbor)).toBeUndefined();
   });
   it("retains an admitted sibling's frame through eviction and uses its settled size on remount", () => {
-    const context = createCacheContext();
-    const row = 'row:v1:768:gutter:revision-1:"widget-row"';
-    context.write(
-      widgetSnapshot([], "session-1", {
-        widgetHeights: { [row]: 1000, "canvas:first": 200, "canvas:pending": 600 },
-      }),
-    );
-    const layout = context.layout();
+    const { layout } = admitWidgetRows({
+      [row]: 1000,
+      "canvas:first": 200,
+      "canvas:pending": 600,
+    });
     expect(layout.read(row)).toBe(1000);
     for (let i = 0; i < 100; i++) {
       layout.write(`canvas:other-${i}`, 48);
@@ -357,10 +429,7 @@ describe("session message cache", () => {
   it.each([false, true])(
     "retires a settled row even when its frame entry was evicted (early=%s)",
     (early) => {
-      const context = createCacheContext();
-      const row = 'row:v1:768:gutter:revision-1:"widget-row"';
-      context.write(widgetSnapshot([], "session-1", { widgetHeights: { [row]: 700 } }));
-      const layout = context.layout();
+      const { layout, reload } = admitWidgetRows({ [row]: 700 });
       if (early) {
         layout.write("canvas:widget", 200, "widget-row");
       }
@@ -368,19 +437,16 @@ describe("session message cache", () => {
       layout.write("canvas:widget", 200, "widget-row", true);
       expect(layout.read(row)).toBeUndefined();
       layout.write(row, 300);
-      expect(context.layout().read(row)).toBe(300);
+      expect(reload().read(row)).toBe(300);
     },
   );
   it("releases a failed widget's reservation and frame height without retiring a neighboring row", () => {
-    const context = createCacheContext();
-    const row = 'row:v1:768:gutter:revision-1:"widget-row"';
     const neighbor = 'row:v1:768:gutter:revision-1:"neighbor"';
-    context.write(
-      widgetSnapshot([], "session-1", {
-        widgetHeights: { [row]: 700, [neighbor]: 300, "canvas:widget": 600 },
-      }),
-    );
-    const layout = context.layout();
+    const { layout, reload } = admitWidgetRows({
+      [row]: 700,
+      [neighbor]: 300,
+      "canvas:widget": 600,
+    });
     layout.write("canvas:widget", null, "widget-row", true);
     expect([layout.read(row), layout.read("canvas:widget"), layout.read(neighbor)]).toEqual([
       undefined,
@@ -388,35 +454,42 @@ describe("session message cache", () => {
       300,
     ]);
     layout.write(row, 80);
-    expect(context.layout().read(row)).toBe(80);
+    expect(reload().read(row)).toBe(80);
   });
 
   it("retains a scoped board through transcript replacement and clears it authoritatively", () => {
-    const cache: ChatMessageCache = new Map();
-    const host = {
-      chatMessagesBySession: cache,
-      assistantAgentId: "ops",
-      settings: { gatewayUrl: "wss://cache.example" },
-      client: { recoveryScope: "account-a" },
-    };
+    const { cache, host, read, write } = createCacheContext();
+    host.client.recoveryScopeReady = false;
     const target = { sessionKey: "dashboard" };
     const board = { sessionKey: "agent:ops:dashboard", revision: 1, tabs: [], widgets: [] };
     cacheChatBoardSnapshotAfterHydration(host, target, board, 100, () => true);
-    expect(readChatSessionSnapshot(cache, host, target)?.board).toEqual({
+    expect(read(target.sessionKey)?.board).toEqual({
       snapshot: board,
       receivedAtMs: 100,
     });
-    cacheChatSessionSnapshot(cache, host, target, widgetSnapshot(["new transcript"], "session-2"));
-    expect(readChatSessionSnapshot(cache, host, target)?.board?.snapshot).toEqual(board);
+    write(widgetSnapshot(["new transcript"], "session-2"), target.sessionKey);
+    expect(read(target.sessionKey)?.board?.snapshot).toEqual(board);
     const foreign = { ...host, client: { recoveryScope: "account-b" } };
     expect(readChatSessionSnapshot(cache, foreign, target)).toBeNull();
     cacheChatBoardSnapshotAfterHydration(host, target, null, 100, () => true);
-    expect(readChatSessionSnapshot(cache, host, target)?.board).toBeNull();
-    cacheChatSessionSnapshot(cache, host, target, widgetSnapshot(["refreshed"], "session-2"));
-    expect(readChatSessionSnapshot(cache, host, target)?.board).toBeNull();
+    expect(read(target.sessionKey)?.board).toBeNull();
+    write(widgetSnapshot(["refreshed"], "session-2"), target.sessionKey);
+    expect(read(target.sessionKey)?.board).toBeNull();
   });
 
   it.each([
+    {
+      name: "Matrix direct-message thread IDs",
+      sessionKey: " Agent:Ops:Matrix:Direct:peer:Thread:$Ab ",
+      canonicalKey: "agent:ops:matrix:direct:peer:thread:$Ab",
+      distinctKey: "agent:ops:matrix:direct:peer:thread:$ab",
+    },
+    {
+      name: "Matrix main-session thread IDs",
+      sessionKey: "Agent:Ops:Main:Thread:$Ab",
+      canonicalKey: "agent:ops:main:thread:$Ab",
+      distinctKey: "agent:ops:main:thread:$ab",
+    },
     {
       name: "Matrix room and thread IDs",
       sessionKey: "Agent:Ops:Matrix:Channel:!Room:Example.Org:Thread:$Event",

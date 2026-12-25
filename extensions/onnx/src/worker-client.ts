@@ -2,6 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import {
   resolveRuntimeWorkerArgv,
+  resolveRuntimeWorkerEnv,
   spawnOomScoreAdjusted as spawn,
 } from "openclaw/plugin-sdk/process-runtime";
 import { Guard } from "typebox/guard";
@@ -37,7 +38,6 @@ function workerEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-/** One warm, OS-killable inference process; native work retains its slot until close. */
 export class InferenceWorkerClient {
   private readonly workerUrl: URL;
   private readonly config: WorkerConfig;
@@ -175,8 +175,6 @@ export class InferenceWorkerClient {
     }
     this.active = task;
     try {
-      // Admission can close while queued. Reject only this task so unrelated
-      // requests keep their warm worker and FIFO position.
       if (task.isAdmissible && !task.isAdmissible()) {
         throw new OnnxWorkerError("runtime");
       }
@@ -197,7 +195,7 @@ export class InferenceWorkerClient {
 
   private start(request: Operation): void {
     const child = spawn(process.execPath, resolveRuntimeWorkerArgv(this.workerUrl), {
-      env: workerEnv(),
+      env: resolveRuntimeWorkerEnv(this.workerUrl, workerEnv()),
       shell: false,
       windowsHide: true,
       stdio: ["ignore", "ignore", "ignore", "ipc"],
@@ -286,7 +284,6 @@ export class InferenceWorkerClient {
     }
     worker.retiring = true;
     worker.failure = failure;
-    // The worker owns no descendants. Native inference cannot service a graceful stop.
     worker.child.kill("SIGKILL");
   }
 }

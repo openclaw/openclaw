@@ -78,10 +78,7 @@ const previousComments = (
   },
 ];
 
-function producerRunMetadata(
-  _platform: "iOS" | "macOS",
-  source: ProducerEvent = sourceEvents.report,
-) {
+function producerRunMetadata(source: ProducerEvent = sourceEvents.report) {
   const github = {
     workflow: producerWorkflow.name,
     event_name: source.eventName,
@@ -97,8 +94,6 @@ function producerRunMetadata(
           }
         : {},
   };
-  // These expressions use only typed booleans, strings, equality, and &&/||,
-  // whose semantics match JavaScript for the explicit event contexts below.
   const display_title = producerWorkflow["run-name"].replace(
     /\$\{\{([\s\S]*?)\}\}/gu,
     (_match, expression: string) =>
@@ -190,7 +185,7 @@ async function runCommenter(
 ) {
   const platform = options.platform ?? "iOS";
   const run: WorkflowRun = {
-    ...producerRunMetadata(platform, options.sourceEvent),
+    ...producerRunMetadata(options.sourceEvent),
     head_sha: "head-sha",
     id: 12345,
     pull_requests: [{ number: 123 }],
@@ -653,9 +648,9 @@ describe("iOS Periphery comment workflow", () => {
 describe("Periphery publication admission", () => {
   const platform = "iOS";
   const name = producerWorkflow.name;
-  const report = producerRunMetadata(platform);
-  const passive = producerRunMetadata(platform, sourceEvents.passive);
-  const draft = producerRunMetadata(platform, sourceEvents.draft);
+  const report = producerRunMetadata();
+  const passive = producerRunMetadata(sourceEvents.passive);
+  const draft = producerRunMetadata(sourceEvents.draft);
   const newerRun = (metadata: Partial<WorkflowRun> = {}): Partial<WorkflowRun> => ({
     id: 54321,
     run_number: 9,
@@ -679,7 +674,7 @@ describe("Periphery publication admission", () => {
       "publishes according to producer intent %s",
       async (intent) => {
         const sourceEvent: ProducerEvent = sourceEvents[intent];
-        const metadata = producerRunMetadata(producerPlatform, sourceEvent);
+        const metadata = producerRunMetadata(sourceEvent);
         expect(metadata.display_title).toBe(`${name} [${intent}]`);
         const result = await publish({
           platform: producerPlatform,
@@ -917,9 +912,6 @@ it.each(["iOS", "macOS"] as const)(
   "reads the original %s artifact after a full-step partial-rerun projection",
   async (platform) => {
     const original = jobFixture(`Build ${platform} Periphery reports`);
-    expect(jobFixture("Build macOS Periphery reports").steps.map((step) => step.number)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 25, 26, 27,
-    ]);
     const projected = {
       ...original,
       id: 999,

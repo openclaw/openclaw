@@ -1,4 +1,3 @@
-// Doctor plugin registry tests cover plugin registry checks and repair diagnostics.
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -11,9 +10,9 @@ import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-
 import { resolveInstalledPluginIndexStorePath } from "../plugins/installed-plugin-index-store.js";
 import { markRetainedManagedNpmInstall } from "../plugins/managed-npm-retention.js";
 import { isTrustedOfficialPluginInstallRecord } from "../plugins/official-external-install-records.js";
-import { cleanupTrackedTempDirs, makeTrackedTempDir } from "../plugins/test-helpers/fs-fixtures.js";
 import * as stateDbReadOnly from "../state/openclaw-state-db-readonly.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import {
   checkPluginRegistryRepairPending,
   detectPluginRegistryHealthIssues,
@@ -43,23 +42,48 @@ vi.mock("../../packages/terminal-core/src/note.js", () => ({
   note: vi.fn(),
 }));
 
-const tempDirs: string[] = [];
+const tempDirs = useStateDatabaseTempDirs();
 
 afterEach(() => {
-  vi.restoreAllMocks();
   vi.mocked(note).mockReset();
-  cleanupTrackedTempDirs(tempDirs);
 });
 
 function makeTempDir() {
-  return makeTrackedTempDir("openclaw-doctor-plugin-registry", tempDirs);
+  return tempDirs.make("openclaw-doctor-plugin-registry-");
+}
+
+function managedFixture(options: Parameters<typeof createManagedNpmPlugin>[0]) {
+  const managed = createManagedNpmPlugin(options);
+  const { stateDir, id: pluginId, packageName, version } = options;
+  return {
+    ...managed,
+    persistIndex: async () => {
+      const index = createCurrentIndexWithNpmRecord({
+        pluginId,
+        packageName,
+        packageDir: managed.packageDir,
+        version,
+      });
+      await writePersistedInstalledPluginIndex(index, { stateDir });
+      return index;
+    },
+  };
+}
+
+function bundledParams(stateDir: string, rootDir: string, id: string, version: string) {
+  return {
+    stateDir,
+    candidates: [createBundledCandidate({ rootDir, id, packageName: `@openclaw/${id}`, version })],
+    env: hermeticEnv(),
+    config: { plugins: { allow: [id], entries: { [id]: { enabled: true, config: {} } } } },
+  };
 }
 
 function createBundledNpmFixture(options: { version?: string; packageLock?: boolean } = {}) {
   const stateDir = makeTempDir();
   const bundledDir = path.join(stateDir, "bundled", "bundled-demo");
   fs.mkdirSync(bundledDir, { recursive: true });
-  const managed = createManagedNpmPlugin({
+  const managed = managedFixture({
     stateDir,
     id: "bundled-demo",
     packageName: "@openclaw/bundled-demo",
@@ -70,24 +94,7 @@ function createBundledNpmFixture(options: { version?: string; packageLock?: bool
     stateDir,
     bundledDir,
     managed,
-    params: {
-      stateDir,
-      candidates: [
-        createBundledCandidate({
-          rootDir: bundledDir,
-          id: "bundled-demo",
-          packageName: "@openclaw/bundled-demo",
-          version: "2026.5.3",
-        }),
-      ],
-      env: hermeticEnv(),
-      config: {
-        plugins: {
-          allow: ["bundled-demo"],
-          entries: { "bundled-demo": { enabled: true, config: {} } },
-        },
-      },
-    },
+    params: bundledParams(stateDir, bundledDir, "bundled-demo", "2026.5.3"),
   };
 }
 
@@ -114,27 +121,13 @@ async function createStaleLocalFixture() {
     stateDir,
     bundledDir,
     staleDir,
-    params: {
-      stateDir,
-      candidates: [
-        createBundledCandidate({
-          rootDir: bundledDir,
-          id: "discord",
-          packageName: "@openclaw/discord",
-          version: "2026.5.20-beta.1",
-        }),
-      ],
-      env: hermeticEnv(),
-      config: {
-        plugins: { allow: ["discord"], entries: { discord: { enabled: true, config: {} } } },
-      },
-    },
+    params: bundledParams(stateDir, bundledDir, "discord", "2026.5.20-beta.1"),
   };
 }
 
 async function createManagedNpmPeerLinkFixture() {
   const stateDir = makeTempDir();
-  const managed = createManagedNpmPlugin({
+  const managed = managedFixture({
     stateDir,
     id: "codex",
     packageName: "codex-plugin",
@@ -143,15 +136,7 @@ async function createManagedNpmPeerLinkFixture() {
       openclaw: ">=2026.5.3",
     },
   });
-  await writePersistedInstalledPluginIndex(
-    createCurrentIndexWithNpmRecord({
-      pluginId: "codex",
-      packageName: "codex-plugin",
-      packageDir: managed.packageDir,
-      version: "2026.5.3",
-    }),
-    { stateDir },
-  );
+  await managed.persistIndex();
   return { stateDir, managed };
 }
 
@@ -314,13 +299,15 @@ describe("maybeRepairPluginRegistryState", () => {
       options: { repair: true, nonInteractive: true },
     });
 
-    const nextConfig = await maybeRepairPluginRegistryState({
-      stateDir,
-      candidates: [candidate],
-      env: hermeticEnv(),
-      config: {},
-      prompter,
-    });
+    const repair = () =>
+      maybeRepairPluginRegistryState({
+        stateDir,
+        candidates: [candidate],
+        env: hermeticEnv(),
+        config: {},
+        prompter,
+      });
+    const nextConfig = await repair();
 
     expect(nextConfig).toStrictEqual({ config: {}, pluginInventoryChanged: true });
     const persisted = await readRequiredPersistedInstalledPluginIndex(stateDir);
@@ -332,22 +319,13 @@ describe("maybeRepairPluginRegistryState", () => {
         origin: "global",
       }),
     ]);
-    await expect(
-      maybeRepairPluginRegistryState({
-        stateDir,
-        candidates: [candidate],
-        env: hermeticEnv(),
-        config: {},
-        prompter,
-      }),
-    ).resolves.toStrictEqual({ config: {} });
+    await expect(repair()).resolves.toStrictEqual({ config: {} });
   });
 
   it("leaves a current registry untouched when discovery carries build metadata the store drops", async () => {
     const stateDir = makeTempDir();
     const pluginDir = path.join(stateDir, "bundled", "demo");
     fs.mkdirSync(pluginDir, { recursive: true });
-    // Bundled packages declare worker entries and assets; the store keeps only bundledDist.
     const build = {
       bundledDist: true,
       workerEntries: ["./worker.ts"],
@@ -374,7 +352,6 @@ describe("maybeRepairPluginRegistryState", () => {
     const params = { stateDir, candidates: [candidate], env: hermeticEnv(), config: {}, prompter };
     await maybeRepairPluginRegistryState(params);
     const databasePath = resolveInstalledPluginIndexStorePath({ stateDir });
-    // The -shm index changes on every read, so only the database and its WAL are compared.
     const store = () =>
       [databasePath, `${databasePath}-wal`].map((file) =>
         fs.existsSync(file)
@@ -433,7 +410,6 @@ describe("maybeRepairPluginRegistryState", () => {
     const installRecordsJson = '{"__proto__":{"source":"bogus"}}';
     runOpenClawStateWriteTransaction(
       ({ db }) => {
-        // Build the JSON text manually so the __proto__ key stays an own property.
         const valueJson =
           '{"revision":123,"index":{"version":1,"hostContractVersion":"test",' +
           '"compatRegistryVersion":"test","migrationVersion":1,"policyHash":"test",' +
@@ -512,7 +488,7 @@ describe("maybeRepairPluginRegistryState", () => {
       const version = "2026.5.2";
       const bundledDir = path.join(stateDir, "source", "extensions", pluginId);
       fs.mkdirSync(bundledDir, { recursive: true });
-      const managed = createManagedNpmPlugin({ stateDir, id: pluginId, packageName, version });
+      const managed = managedFixture({ stateDir, id: pluginId, packageName, version });
       if (!missingEntry) {
         fs.writeFileSync(path.join(managed.packageDir, "index.js"), "export default {};\n");
       }
@@ -520,13 +496,7 @@ describe("maybeRepairPluginRegistryState", () => {
         path.join(managed.packageDir, "package.json"),
         JSON.stringify({ name: packageName, version, openclaw: { extensions: ["./index.js"] } }),
       );
-      const initialIndex = createCurrentIndexWithNpmRecord({
-        pluginId,
-        packageName,
-        packageDir: managed.packageDir,
-        version,
-      });
-      await writePersistedInstalledPluginIndex(initialIndex, { stateDir });
+      const initialIndex = await managed.persistIndex();
       const candidate = createBundledCandidate({
         rootDir: bundledDir,
         id: pluginId,
@@ -621,6 +591,47 @@ describe("maybeRepairPluginRegistryState", () => {
     },
   );
 
+  it("keeps a managed plugin available for rollback until post-core repair", async () => {
+    const { stateDir, bundledDir, managed, params } = createBundledNpmFixture({
+      packageLock: true,
+    });
+    const { installRecords } = await managed.persistIndex();
+    const env = hermeticEnv({
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_BUNDLED_PLUGINS_DIR: path.dirname(bundledDir),
+      OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
+      OPENCLAW_UPDATE_IN_PROGRESS: "1",
+      OPENCLAW_UPDATE_DEFER_CONFIGURED_PLUGIN_INSTALL_REPAIR: "1",
+      OPENCLAW_UPDATE_PARENT_SUPPORTS_DOCTOR_CONFIG_WRITE: "1",
+    });
+    const repair = { ...params, env, prompter: { shouldRepair: true } };
+    const lockPath = path.join(managed.npmRoot, "package-lock.json");
+    const lock = fs.readFileSync(lockPath, "utf8");
+
+    await repairMissingPluginInstallsForIds({
+      cfg: params.config,
+      pluginIds: ["bundled-demo"],
+      env,
+    });
+    expect
+      .soft((await readRequiredPersistedInstalledPluginIndex(stateDir)).installRecords)
+      .toEqual(installRecords);
+    await maybeRepairPluginRegistryState(repair);
+
+    expect.soft(fs.existsSync(path.join(managed.packageDir, "openclaw.plugin.json"))).toBe(true);
+    expect.soft(fs.readFileSync(lockPath, "utf8")).toBe(lock);
+    expect((await readRequiredPersistedInstalledPluginIndex(stateDir)).installRecords).toEqual(
+      installRecords,
+    );
+
+    await maybeRepairPluginRegistryState({
+      ...repair,
+      env: { ...env, OPENCLAW_UPDATE_POST_CORE_CONVERGENCE: "1" },
+    });
+    expect(fs.existsSync(managed.packageDir)).toBe(false);
+    expect((await readRequiredPersistedInstalledPluginIndex(stateDir)).installRecords).toEqual({});
+  });
+
   it("does not remove retained managed npm packages during stale bundled repair", async () => {
     const { stateDir, managed, params } = createBundledNpmFixture();
     await markRetainedManagedNpmInstall({
@@ -628,15 +639,7 @@ describe("maybeRepairPluginRegistryState", () => {
       pluginId: "bundled-demo",
       reason: "test-retained-generation",
     });
-    await writePersistedInstalledPluginIndex(
-      createCurrentIndexWithNpmRecord({
-        pluginId: "bundled-demo",
-        packageName: "@openclaw/bundled-demo",
-        packageDir: managed.packageDir,
-        version: "2026.5.2",
-      }),
-      { stateDir },
-    );
+    await managed.persistIndex();
 
     await maybeRepairPluginRegistryState({
       ...params,
@@ -660,15 +663,7 @@ describe("maybeRepairPluginRegistryState", () => {
     const { stateDir, bundledDir, managed, params } = createBundledNpmFixture({
       version: "2026.5.3",
     });
-    await writePersistedInstalledPluginIndex(
-      createCurrentIndexWithNpmRecord({
-        pluginId: "bundled-demo",
-        packageName: "@openclaw/bundled-demo",
-        packageDir: managed.packageDir,
-        version: "2026.5.3",
-      }),
-      { stateDir },
-    );
+    await managed.persistIndex();
 
     await maybeRepairPluginRegistryState({
       ...params,
@@ -775,22 +770,14 @@ describe("maybeRepairPluginRegistryState", () => {
 
   it("reports an unreadable managed npm package without aborting doctor", async () => {
     const stateDir = makeTempDir();
-    const managed = createManagedNpmPlugin({
+    const managed = managedFixture({
       stateDir,
       id: "broken",
       packageName: "broken-plugin",
       version: "2026.5.3",
     });
     fs.writeFileSync(path.join(managed.packageDir, "package.json"), "{", "utf8");
-    await writePersistedInstalledPluginIndex(
-      createCurrentIndexWithNpmRecord({
-        pluginId: "broken",
-        packageName: "broken-plugin",
-        packageDir: managed.packageDir,
-        version: "2026.5.3",
-      }),
-      { stateDir },
-    );
+    await managed.persistIndex();
 
     await expect(
       maybeRepairPluginRegistryState({
@@ -810,19 +797,13 @@ describe("maybeRepairPluginRegistryState", () => {
     const stateDir = makeTempDir();
     const packageName = "@openclaw/external-demo";
     const version = "2026.5.2";
-    const { packageDir } = createManagedNpmPlugin({
+    const { packageDir, persistIndex } = managedFixture({
       stateDir,
       id: "external-demo",
       packageName,
       version,
     });
-    const initialIndex = createCurrentIndexWithNpmRecord({
-      pluginId: "external-demo",
-      packageName,
-      packageDir,
-      version,
-    });
-    await writePersistedInstalledPluginIndex(initialIndex, { stateDir });
+    const initialIndex = await persistIndex();
 
     const result = maybeRepairStaleManagedNpmBundledPlugins({
       stateDir,

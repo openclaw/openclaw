@@ -187,7 +187,6 @@ it.each(["exec", "plugin"] as const)(
         allowedDecisions: ["allow-once"],
       },
     };
-    // Seed the durable representation directly so the first lookup cannot use the in-memory index.
     await store.register(key, record, { ttlMs: 60_000 });
     const client = new MatrixClient("https://matrix.example.org", "synthetic-client-token", {
       userId: "@ops-bot:example.org",

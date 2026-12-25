@@ -20,14 +20,19 @@ export function canDeleteAgent(context: AgentDeletionContext, id: string): boole
   );
 }
 
-// Every entry point shares confirmation, live admission, and roster reconciliation.
 export async function deleteAgent(
   context: AgentDeletionContext,
   agent: { id: string; name: string },
   isCurrent: () => boolean = () => true,
 ): Promise<void> {
   const client = context.gateway.snapshot.client;
-  if (!client || !isCurrent() || !canDeleteAgent(context, agent.id)) {
+  const { agents } = context;
+  if (
+    !client ||
+    agents.isDeleting(agent.id) ||
+    !isCurrent() ||
+    !canDeleteAgent(context, agent.id)
+  ) {
     return;
   }
   const confirmed = await showConfirmDialog({
@@ -47,11 +52,24 @@ export async function deleteAgent(
   ) {
     return;
   }
+  let reservation: Set<string>;
+  const started = agents.updateDeletions((pending) => {
+    if (pending.has(agent.id)) {
+      return false;
+    }
+    reservation = pending.add(agent.id);
+    return true;
+  });
+  if (!started) {
+    return;
+  }
   try {
     await client.request("agents.delete", { agentId: agent.id, deleteFiles: true });
   } catch (error) {
     showToast({ severity: "error", message: formatUiError(error) });
   } finally {
-    await context.agents.refreshList();
+    await agents.refreshList().finally(() => {
+      agents.updateDeletions((pending) => pending === reservation && pending.delete(agent.id));
+    });
   }
 }

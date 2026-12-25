@@ -16,7 +16,6 @@ function normalizeSqliteCatalogSql(sql: string): string {
     .trim();
 }
 
-/** Detect only the known v15 review index left behind after its column was retired. */
 export function hasDanglingSkillWorkshopCollectionReviewIndex(database: DatabaseSync): boolean {
   return withSqliteWritableSchema(database, () =>
     inspectSkillWorkshopCollectionReviewIndex(database),
@@ -46,7 +45,6 @@ function inspectSkillWorkshopCollectionReviewIndex(database: DatabaseSync): bool
   );
 }
 
-/** The caller's transaction rolls back both catalog edits if native repair fails. */
 export function repairDanglingSkillWorkshopCollectionReviewIndex(database: DatabaseSync): boolean {
   if (!hasDanglingSkillWorkshopCollectionReviewIndex(database)) {
     return false;
@@ -68,11 +66,9 @@ export function repairDanglingSkillWorkshopCollectionReviewIndex(database: Datab
   });
 }
 
-/** Doctor can inspect the exact legacy defect before its repair transaction. */
 export function openDoctorStateSchemaReadAdmission(
   database: EngineConnection,
 ): (() => void) | undefined {
-  // PostgreSQL readers already hold catalog admission; damaged SQLite indexes do not apply.
   if (isPostgresSqlConnection(database)) {
     return undefined;
   }

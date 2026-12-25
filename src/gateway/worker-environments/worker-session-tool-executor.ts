@@ -26,6 +26,7 @@ import { createSessionsSpawnTool } from "../../agents/tools/sessions-spawn-tool.
 import { DEFAULT_SUBAGENT_MAX_SPAWN_DEPTH } from "../../config/agent-limits.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { sha256Base64Url, sha256HexPrefixCore } from "../../infra/crypto-digest.js";
+import { gatewaySubsystems } from "../../infra/gateway-subsystems.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import type { GatewayContextResolver } from "../server-methods/types.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
@@ -85,6 +86,82 @@ type WorkerGatewayToolsDependencies = {
   delegatedToolPolicyActive?: boolean;
   prepareTools?: (adapters: AnyAgentTool[]) => AnyAgentTool[] | Promise<AnyAgentTool[]>;
 };
+
+/**
+ * Places a child session on its parent's exact profile: joins an initial placement already in
+ * flight, otherwise dispatches the child with the parent's provider and profile snapshot. Returns
+ * the check that the child is active on a matching environment.
+ */
+export async function placeChildOnParentProfile(
+  params: Pick<
+    WorkerGatewayToolsDependencies,
+    "placements" | "environments" | "dispatchChild" | "waitForInitialPlacement"
+  >,
+  child: {
+    sessionId: string;
+    sessionKey: string;
+    agentId: string;
+    sourceEnvironment: NonNullable<ReturnType<WorkerEnvironmentService["get"]>>;
+    assertSource: () => void;
+    signal?: AbortSignal;
+  },
+): Promise<() => void> {
+  const { sourceEnvironment } = child;
+  const assertActiveChildPlacement = () => {
+    const placement = params.placements.get(child.sessionId);
+    if (placement?.state !== "active" || placement.sessionKey !== child.sessionKey) {
+      throw new Error("Cloud child placement did not become active");
+    }
+    const environment = params.environments.get(placement.environmentId);
+    if (
+      environment?.state !== "attached" ||
+      environment.ownerEpoch !== placement.activeOwnerEpoch ||
+      environment.attachedSessionIds.length !== 1 ||
+      environment.attachedSessionIds[0] !== child.sessionId ||
+      environment.profileId !== sourceEnvironment.profileId ||
+      environment.providerId !== sourceEnvironment.providerId ||
+      !isDeepStrictEqual(environment.profileSnapshot, sourceEnvironment.profileSnapshot)
+    ) {
+      throw new Error("Cloud child placement does not match its parent profile");
+    }
+  };
+  const childPlacement = await params.placements.getAsync(child.sessionId);
+  child.assertSource();
+  if (childPlacement?.state !== "active") {
+    try {
+      if (
+        childPlacement &&
+        ["requested", "provisioning", "syncing", "starting"].includes(childPlacement.state)
+      ) {
+        await params.waitForInitialPlacement(childPlacement, child.signal);
+      } else {
+        await params.dispatchChild(
+          {
+            sessionId: child.sessionId,
+            sessionKey: child.sessionKey,
+            agentId: child.agentId,
+            profileId: sourceEnvironment.profileId,
+            executionMode: "remote-exec",
+            inheritedProfile: {
+              providerId: sourceEnvironment.providerId,
+              profileSnapshot: sourceEnvironment.profileSnapshot,
+            },
+          },
+          undefined,
+          child.assertSource,
+        );
+      }
+    } catch (error) {
+      try {
+        assertActiveChildPlacement();
+      } catch {
+        throw new WorkerSessionToolOutcomeUnknownError(error);
+      }
+    }
+  }
+  assertActiveChildPlacement();
+  return assertActiveChildPlacement;
+}
 
 export function createWorkerSessionToolExecutor(
   params: WorkerGatewayToolsDependencies,
@@ -161,8 +238,6 @@ export function createWorkerSessionToolExecutor(
       return jsonResult({ status: "forbidden", error: restrictedError });
     }
     const targetAgentId = normalizeAgentId(operation.request.agentId ?? operation.source.agentId);
-    // Workers export their final catalog, not a separated requester-local deny floor.
-    // Apply the same explicit-grant refusal as other unsupported native producers.
     selectDelegatedToolPolicy({
       config: getRuntimeConfig(),
       requesterSessionKey: operation.source.sessionKey,
@@ -185,19 +260,16 @@ export function createWorkerSessionToolExecutor(
     if (!surface || !toolRuntime) {
       throw new Error("Worker tool surface is unavailable");
     }
-    const authorizedTools = surface.tools
-      .map((tool) => tool.definition.name)
-      .filter((name) =>
+    const authorizedTools = [
+      ...toolRuntime.getInheritedToolNames((name) =>
         params.placements.isWorkerTurnToolAuthorized(operation.source.turnClaim, name),
-      );
-    // Workspace-dependent capabilities inherit policy, not the parent's availability.
-    authorizedTools.push(...toolRuntime.getAdditionalInheritedToolNames());
+      ),
+    ];
     const gatewayCall: InProcessGatewayCaller = async <T = Record<string, unknown>>(
       method: string,
       requestParams: Record<string, unknown>,
     ): Promise<T> => {
       if (method !== "sessions.create") {
-        // Cleanup settles the already-created child even after its source closes.
         return await runWithGatewayToolCleanupContext(
           () => callAgentToolGatewayRequest<T>({ method, params: requestParams, timeoutMs: null }),
           params.resolveGatewayContext,
@@ -226,6 +298,10 @@ export function createWorkerSessionToolExecutor(
           key: operation.childSessionKey,
         };
         delete createParams.task;
+        if (source.entry.deviceFolder) {
+          delete createParams.worktree;
+          createParams.deviceFolder = { ...source.entry.deviceFolder };
+        }
         creationAttempted = true;
         try {
           createResponse = await callInProcessGatewayToolWithCreation(
@@ -235,6 +311,7 @@ export function createWorkerSessionToolExecutor(
               via: "spawn",
               actor: { type: "agent", id: source.agentId },
               requesterSessionKey: source.sessionKey,
+              unclaimedLabel: true,
               inheritedToolPolicy: {
                 version: 1,
                 allow: authorizedTools,
@@ -289,64 +366,14 @@ export function createWorkerSessionToolExecutor(
           ...(operation.signal ? { signal: operation.signal } : {}),
           run: async () => {
             await assertChild();
-            const assertActiveChildPlacement = () => {
-              const placement = params.placements.get(childSessionId);
-              if (
-                placement?.state !== "active" ||
-                placement.sessionKey !== operation.childSessionKey
-              ) {
-                throw new Error("Cloud child placement did not become active");
-              }
-              const environment = params.environments.get(placement.environmentId);
-              if (
-                environment?.state !== "attached" ||
-                environment.ownerEpoch !== placement.activeOwnerEpoch ||
-                environment.attachedSessionIds.length !== 1 ||
-                environment.attachedSessionIds[0] !== childSessionId ||
-                environment.profileId !== sourceEnvironment.profileId ||
-                environment.providerId !== sourceEnvironment.providerId ||
-                !isDeepStrictEqual(environment.profileSnapshot, sourceEnvironment.profileSnapshot)
-              ) {
-                throw new Error("Cloud child placement does not match its parent profile");
-              }
-            };
-            const childPlacement = await params.placements.getAsync(childSessionId);
-            assertSource();
-            if (childPlacement?.state !== "active") {
-              try {
-                if (
-                  childPlacement &&
-                  ["requested", "provisioning", "syncing", "starting"].includes(
-                    childPlacement.state,
-                  )
-                ) {
-                  // Session creation may already own setup. Wait for it, then verify inheritance.
-                  await params.waitForInitialPlacement(childPlacement, operation.signal);
-                } else {
-                  await params.dispatchChild(
-                    {
-                      sessionId: childSessionId,
-                      sessionKey: operation.childSessionKey,
-                      agentId: targetAgentId,
-                      profileId: sourceEnvironment.profileId,
-                      executionMode: "worker-turn",
-                      inheritedProfile: {
-                        providerId: sourceEnvironment.providerId,
-                        profileSnapshot: sourceEnvironment.profileSnapshot,
-                      },
-                    },
-                    undefined,
-                    assertSource,
-                  );
-                }
-              } catch (error) {
-                try {
-                  assertActiveChildPlacement();
-                } catch {
-                  throw new WorkerSessionToolOutcomeUnknownError(error);
-                }
-              }
-            }
+            const assertActiveChildPlacement = await placeChildOnParentProfile(params, {
+              sessionId: childSessionId,
+              sessionKey: operation.childSessionKey,
+              agentId: targetAgentId,
+              sourceEnvironment,
+              assertSource,
+              signal: operation.signal,
+            });
             assertActiveChildPlacement();
             assertSource();
             await assertChild();
@@ -506,7 +533,6 @@ export function createWorkerSessionToolExecutor(
       let result: unknown;
       let failed = false;
       try {
-        // Only the elected durable owner runs policy; retries reuse its terminal result.
         result = await runTool(source, request, async (authority, prepared) => {
           if (prepared.toolName !== "sessions_spawn" && prepared.toolName !== "sessions_send") {
             throw new Error("Worker tool policy changed the tool identity");
@@ -652,33 +678,37 @@ export async function createWorkerGatewayTools(
     portal,
   };
   const execute = createWorkerSessionToolExecutor(params, definitions);
-  const adapters = Object.values(definitions).map((tool) => {
-    const bound = authorizeTool(tool, (toolCallId, raw, signal, onUpdate) => {
-      const operation = prepareWorkerSessionToolRequest(
-        { identity: params.identity, signal, onUpdate },
-        tool.name,
-        toolCallId,
-        raw,
-      );
-      if (!operation) {
-        throw new Error(`Invalid ${tool.name} arguments`);
-      }
-      return execute(operation);
-    });
-    bindAgentToolExecutionLocation(bound, {
-      kind: "gateway",
-      ...(tool.name === "portal" && params.portalAvailable === false
-        ? { unavailableReason: "this placement has no portal transport" }
-        : {}),
-      replay: tool.name === "sessions_spawn" || tool.name === "sessions_send",
-      ...(tool.name === "sessions_spawn"
-        ? { timeout: { minimumMs: 900_000 } }
-        : tool.name === "sessions_send"
-          ? { timeout: { argument: "timeoutSeconds", defaultSeconds: 30, paddingMs: 60_000 } }
+  const adapters = Object.values(definitions)
+    .filter(
+      (tool) => tool.name !== "portal" || (gatewaySubsystems.portals && gatewaySubsystems.nodes),
+    )
+    .map((tool) => {
+      const bound = authorizeTool(tool, (toolCallId, raw, signal, onUpdate) => {
+        const operation = prepareWorkerSessionToolRequest(
+          { identity: params.identity, signal, onUpdate },
+          tool.name,
+          toolCallId,
+          raw,
+        );
+        if (!operation) {
+          throw new Error(`Invalid ${tool.name} arguments`);
+        }
+        return execute(operation);
+      });
+      bindAgentToolExecutionLocation(bound, {
+        kind: "gateway",
+        ...(tool.name === "portal" && params.portalAvailable === false
+          ? { unavailableReason: "this placement has no portal transport" }
           : {}),
+        replay: tool.name === "sessions_spawn" || tool.name === "sessions_send",
+        ...(tool.name === "sessions_spawn"
+          ? { timeout: { minimumMs: 900_000 } }
+          : tool.name === "sessions_send"
+            ? { timeout: { argument: "timeoutSeconds", defaultSeconds: 30, paddingMs: 60_000 } }
+            : {}),
+      });
+      return bound;
     });
-    return bound;
-  });
   const adapterNames = new Set(adapters.map((tool) => tool.name));
   const runWithSource = createWorkerSessionToolSourceRunner(params);
   const retainWorkshopCall = createWorkerWorkshopCallRetention();

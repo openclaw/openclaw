@@ -26,11 +26,9 @@ import { emitAgentEvent, type AgentApprovalEventData } from "./agent-events.js";
 
 type AgentItemEventStatus = NonNullable<AgentActivityItem["status"]>;
 
-/** Live producers retain a known status and may attach additional telemetry. */
 export type AgentItemEventData = AgentActivityItem &
   Record<string, unknown> & { status: AgentItemEventStatus };
 
-/** Incremental command output payload associated with an item/tool call. */
 export type AgentCommandOutputEventFields = {
   itemId: string;
   phase: "delta" | "end";
@@ -45,7 +43,6 @@ export type AgentCommandOutputEventFields = {
 };
 export type AgentCommandOutputEventData = Record<string, unknown> & AgentCommandOutputEventFields;
 
-/** Patch summary payload emitted after an agent applies file changes. */
 type AgentPatchSummaryEventData = Record<string, unknown> & {
   itemId: string;
   phase: "end";
@@ -86,7 +83,6 @@ export function projectAgentToolActivity(tool: ToolActivityInput): AgentActivity
 export function projectAgentToolActivity(tool: ToolActivityInput): AgentActivityItem {
   const input = { name: tool.name, args: tool.args };
   const unwrapped = unwrapToolCallForDisplay(input);
-  // History may omit executed args; its presentation name is then a name-only fallback.
   const call =
     unwrapped === input && tool.presentationName
       ? { name: tool.presentationName, args: tool.args }
@@ -148,11 +144,9 @@ export function projectAgentToolActivity(tool: ToolActivityInput): AgentActivity
     },
     { args: tool.args, result: tool.result, nativeOperation: tool.nativeOperation },
   );
-  // Outcome and visibility still belong to the original execution facts.
   return { ...activity, name: call.name };
 }
 
-/** Poll is the only process action that returns an aggregate for one session. */
 function isProcessPollResultDetails(value: unknown): boolean {
   const details = asOptionalRecord(value);
   return Boolean(
@@ -176,13 +170,6 @@ export function projectAgentHistoryActivity(
   const entries = messages.map(({ messageId, message }) => {
     const record = asOptionalRecord(message);
     const metadata = asOptionalRecord(record?.["__openclaw"]);
-    if (
-      record?.role === "user" &&
-      !metadata?.steerTargetRunId &&
-      !(record.excludeFromContext === true && metadata?.contextFreeCommand === true)
-    ) {
-      turn += 1;
-    }
     const nestedActivity = readNestedToolActivity(message);
     const nested = nestedActivity?.details;
     const content = nestedActivity
@@ -196,12 +183,22 @@ export function projectAgentHistoryActivity(
         ? [value]
         : [];
     });
+    const onlyToolResults =
+      blocks.length > 0 &&
+      blocks.length === content.length &&
+      blocks.every((block) => isToolResultContentType(block.type));
+    if (
+      record?.role === "user" &&
+      !onlyToolResults &&
+      !metadata?.steerTargetRunId &&
+      !(record.excludeFromContext === true && metadata?.contextFreeCommand === true)
+    ) {
+      turn += 1;
+    }
     if (
       record &&
       (isToolResultContentType(record.role) || record.role === "tool" || record.role === "function")
     ) {
-      // Result envelopes mirror their payload as a content block. The envelope
-      // owns details and error state; it is one outcome, not two operations.
       blocks.splice(0, blocks.length, record);
     }
     return {
@@ -262,13 +259,10 @@ export function projectAgentHistoryActivity(
   for (const entry of entries) {
     entry.blocks = entry.blocks.filter(({ block, key }) => {
       const group = groups.get(key)!;
-      // Transcript repair placeholders lose compact authority to an actual result.
-      // The raw row remains available, with an explicit empty activity descriptor.
       return !(group.calls <= 1 && group.results === 1 && isSyntheticMissingToolResult(block));
     });
     for (const [index, block] of entry.blocks.entries()) {
       const group = groups.get(block.key)!;
-      // Legacy/imported rows may reuse IDs. Never propagate an ambiguous outcome.
       if (group.calls > 1 || group.results + (group.results === 1 ? 0 : group.synthetic) > 1) {
         block.key = "history:" + entry.messageId + ":" + index;
       }
@@ -288,8 +282,6 @@ export function projectAgentHistoryActivity(
         const name =
           normalizeOptionalString(block.name) ?? normalizeOptionalString(block.toolName) ?? "Tool";
         const args = executedArgs ?? block.arguments ?? block.args ?? block.input;
-        // A transcript call is not live authority. Its result may be absent or
-        // outside this page; only live events can establish running activity.
         facts.set(key, {
           toolCallId,
           callId,
@@ -349,11 +341,8 @@ export function projectAgentHistoryActivity(
         name,
         phase: "result",
         args: executedArgs ?? call?.args,
-        // Repair receipts keep provider pairing valid; they record no execution outcome.
         result: synthetic ? undefined : block,
         isError: synthetic ? undefined : failed ? true : poll ? false : isError,
-        // The existing persistence cap can remove the distinction between a
-        // requested stop and a failed command. Do not invent that outcome.
         ...(!failed && exitReasonLost ? { status: "unknown" as const } : {}),
         ...(poll ? { nativeOperation: "process.poll" } : {}),
       });
@@ -406,7 +395,6 @@ type AgentActivityEventParams = {
   };
 }[keyof AgentActivityEventDataByStream];
 
-/** Emits a typed activity event on the shared agent event bus. */
 export function emitAgentActivityEvent(params: AgentActivityEventParams): void {
   emitAgentEvent({
     runId: params.runId,

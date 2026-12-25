@@ -28,7 +28,7 @@ async function runEmptyDirectReply({
   agentEvents?: Parameters<NonNullable<RunEmbeddedAgentInternalParams["onAgentEvent"]>>[0][];
   config?: OpenClawConfig;
   onBlockReply?: (payload: unknown) => Promise<void> | void;
-  onAgentRunTerminalOutcome?: (outcome: "completed" | "failed") => void;
+  onAgentRunTerminalOutcome?: (outcome: "completed" | "failed" | "aborted") => void;
 }) {
   const sessionEntry = { sessionId: "session", updatedAt: Date.now(), totalTokens: 50_000 };
   runEmbeddedAgentMock.mockImplementationOnce(async (params: RunEmbeddedAgentInternalParams) => {
@@ -85,27 +85,25 @@ it.each<ReplyPayload | undefined>([
 });
 
 it.each([
-  { summaryRefused: undefined, text: "/new or a larger model" },
-  { summaryRefused: true, text: "Context trimmed because the summarizer refused" },
+  { notifyUser: false, notices: [] },
+  {
+    notifyUser: true,
+    notices: ["🧹 Compacting context...", expect.stringContaining("degraded summary")],
+  },
 ])(
-  "returns degraded warnings without a dispatcher (refused=$summaryRefused)",
-  async ({ summaryRefused, text }) => {
+  "returns degraded warnings without a dispatcher according to notifyUser=$notifyUser",
+  async ({ notifyUser, notices }) => {
     const result = await runEmptyDirectReply({
       payloads: [{ text: "continued answer" }],
       agentEvents: [
         { stream: "compaction", data: { phase: "start" } },
-        {
-          stream: "compaction",
-          data: { phase: "end", completed: true, qualityDegraded: true, summaryRefused },
-        },
+        { stream: "compaction", data: { phase: "end", completed: true, qualityDegraded: true } },
       ],
+      config: { agents: { defaults: { compaction: { notifyUser } } } },
     });
-    expect(result).toEqual([
-      expect.objectContaining({
-        text: expect.stringContaining(text),
-        isCompactionNotice: true,
-      }),
-      expect.objectContaining({ text: "continued answer" }),
+    expect([result].flat().map((payload) => payload?.text)).toEqual([
+      ...notices,
+      "continued answer",
     ]);
   },
 );

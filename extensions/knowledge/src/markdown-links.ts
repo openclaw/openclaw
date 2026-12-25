@@ -6,12 +6,10 @@ const escapeHtml = (text: string) =>
     (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!,
   );
 const wikiHref = (target: string) => `#wiki=${encodeURIComponent(target)}`;
-/** One parser for navigation and rendering: code, escapes, HTML and images are not links. */
 export const markdown = new Marked({
   gfm: true,
   async: false,
   renderer: {
-    // Comment tokens are metadata, while other raw HTML remains inert visible text.
     html: ({ text }) => (/^\s*<!--/.test(text) ? "" : escapeHtml(text)),
     image: ({ text }) => escapeHtml(text),
   },
@@ -37,21 +35,11 @@ export const markdown = new Marked({
     },
   ],
 });
-// Scans share parsed metadata across record copies. Retiring that parse must
-// also release its body; a string-keyed cache retains obsolete document versions.
 const extracted = new WeakMap<LinkRecord["metadata"], { body: string; hrefs: string[] }>();
 const extractionOwner = Symbol("knowledge.linkExtractionOwner");
-/** Merged-reference projections keep the source document's link parse. */
 export function carryLinkExtraction(source: LinkRecord, projection: LinkRecord) {
   projection[extractionOwner] = source[extractionOwner] ?? source.metadata;
 }
-// JavaScriptCore (Bun, Safari) caps regexp backtracking memory and reports an
-// over-cap match as no match, without an error. marked's paragraph rule exceeds
-// that cap after about 49,000 lines in one block. marked then lexes the rest line
-// by line and reruns every block rule each time, so a large record takes hours.
-// Breaking long runs of non-blank lines keeps every block under the cap. Only
-// blocks already thousands of lines long are split, and their links stay the
-// same. A multi-line link label that crosses a break is the accepted loss.
 const LEX_RUN_MAX_LINES = 10_000;
 function boundBlockRuns(body: string): string {
   const parts: string[] = [];
@@ -74,7 +62,9 @@ function boundBlockRuns(body: string): string {
 const BACKLINKS_START = /^\s*<!--\s*(?:knowledge:)?backlinks:start\s*-->\s*$/i;
 const BACKLINKS_END = /^\s*<!--\s*(?:knowledge:)?backlinks:end\s*-->\s*$/i;
 function extractLinks(body: string): string[] {
-  // Generated backlinks must not recursively create their own backlinks.
+  if (!body.includes("[")) {
+    return [];
+  }
   const tokens = markdown.lexer(boundBlockRuns(body)).filter(
     (() => {
       let generated = false;
@@ -94,8 +84,6 @@ function extractLinks(body: string): string[] {
   const links = new Set<string>();
   void markdown.walkTokens(tokens, (token) => {
     if (token.type === "image") {
-      // Marked visits children after this callback. Prune only these fresh
-      // extraction tokens to match the inert renderer and linkSpans.
       token.tokens = [];
     }
     if (token.type === "wikilink") {
@@ -111,19 +99,10 @@ export type LinkSpan = {
   href: string;
   raw: string;
   label: string;
-  /** UTF-16 offset in the body. When `verbatim` is false the link's raw text is reshaped by
-   * its container (a quote marker or list indent inside it) and only its first line was found. */
   start: number;
   verbatim: boolean;
-  /** Written `[label](destination)`, not as a reference, shortcut, autolink or wikilink. */
   inline: boolean;
 };
-/**
- * The links extractLinks reads, in document order with their offsets, so a caller can edit
- * exactly a parsed link and no other bytes. marked tokens carry no positions: each leaf
- * token is located after the previous one, so text that only looks like a link (in code,
- * after an escape) is passed over rather than matched.
- */
 export function linkSpans(body: string): LinkSpan[] {
   const spans: LinkSpan[] = [];
   let at = 0;
@@ -197,7 +176,6 @@ type LinkRecord = {
   metadata: { aliases?: string[] };
   [extractionOwner]?: LinkRecord["metadata"];
 };
-// Backslash or any C0 control character.
 const UNSAFE_TARGET_CHARACTER = new RegExp(String.raw`[\\\u0000-\u001f]`);
 const normalize = (s: string) => s.normalize("NFKC").toLowerCase();
 function cleanPath(value: string): string | undefined {
@@ -219,8 +197,6 @@ type LinkIndex = {
   byId: Map<string, Set<LinkRecord>>;
   byName: Map<string, Set<LinkRecord>>;
 };
-// Normalized lookup tables for one candidate list, built once instead of
-// normalizing every candidate for every link.
 const indexes = new WeakMap<LinkRecord[], LinkIndex>();
 function linkIndex(records: LinkRecord[]): LinkIndex {
   let index = indexes.get(records);
@@ -249,7 +225,6 @@ function linkIndex(records: LinkRecord[]): LinkIndex {
   indexes.set(records, index);
   return index;
 }
-/** Where one href leads from a record in directory `parent`; undefined when it is not a record link. */
 function resolveHref(
   href: string,
   parent: string,
@@ -289,7 +264,6 @@ function resolveHref(
       }
     }
   }
-  // Old UUID paths survive renames. IDs remain authoritative, not inferred from filenames.
   if (!matches.size) {
     matches = new Set(index.byId.get(bare.split("/").at(-1)!) ?? []);
   }
@@ -311,9 +285,6 @@ function resolveHref(
     ...(ids.size === 1 ? { id: only } : {}),
   };
 }
-/** Input records must already be authorized and lifecycle-filtered. Never guess ambiguous names.
- * `canonical` maps a merged page among `records` to the page it was merged into; a name matching
- * both counts once, and a link whose final page is not among `records` is missing. */
 export function resolveLinks(
   record: LinkRecord,
   records: LinkRecord[],
@@ -332,7 +303,6 @@ export function resolveLinks(
     (href) => resolveHref(href, parent, index, canonical, hasRetainedClaim) ?? [],
   );
 }
-/** Where one href leads from a record at path `from`, under the same rules as resolveLinks. */
 export const resolveLinkHref = (
   href: string,
   from: string,

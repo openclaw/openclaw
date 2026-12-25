@@ -11,6 +11,7 @@ import {
   prepareSessionForkTranscript,
 } from "../../config/sessions/session-accessor.sqlite-parent-session.js";
 import type { SessionEntryWithForkRequesterInput } from "../../config/sessions/session-entry-lineage.js";
+import { decideParentForkFromTail } from "../../config/sessions/session-parent-fork.js";
 import type { ParentForkEntryPatch } from "../../config/sessions/session-parent-fork.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -34,9 +35,9 @@ type ForkSessionFromParentParams = ParentForkDecisionParams & {
   agentId: string;
   commitGuard?: () => void;
   sessionKey: string;
+  targetSessionId?: string;
   forkFrom?: "last-completed";
 
-  /** Cross-agent forks land the child transcript in the target agent's store. */
   targetStorePath?: string;
 };
 
@@ -62,15 +63,15 @@ export async function resolveParentForkDecision(
   params: ParentForkDecisionParams,
 ): Promise<SessionParentForkDecision> {
   assertModelSelectionUnlocked(params.parentEntry, MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE);
-  return await resolveSessionParentForkDecision({
+  const planned = structuredClone({
     parentEntry: params.parentEntry,
     parentSessionKey: params.parentSessionKey,
     storePath: resolveParentForkStorePath(params),
   });
+  return (await decideParentForkFromTail(planned)) ?? resolveSessionParentForkDecision(planned);
 }
 
 function resolveParentForkParams(params: ForkSessionFromParentParams) {
-  // Keep direct callers fail-closed even if they skipped the normal decision step.
   assertModelSelectionUnlocked(params.parentEntry, MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE);
   return {
     agentId: params.agentId,
@@ -78,6 +79,7 @@ function resolveParentForkParams(params: ForkSessionFromParentParams) {
     parentEntry: params.parentEntry,
     parentSessionKey: params.parentSessionKey,
     sessionKey: params.sessionKey,
+    targetSessionId: params.targetSessionId,
     storePath: resolveParentForkStorePath(params),
     ...(params.forkFrom ? { forkFrom: params.forkFrom } : {}),
     ...(params.targetStorePath ? { targetStorePath: params.targetStorePath } : {}),
@@ -98,8 +100,17 @@ export type SessionForkAdmission =
 export async function prepareSessionForkFromParent(
   params: ForkSessionFromParentParams & SessionForkAdmission,
 ) {
+  const { commitGuard, ...source } = resolveParentForkParams(params);
+  const decision = params.enforceTokenLimit
+    ? await decideParentForkFromTail({ ...source, maxTokens: params.maxTokens })
+    : undefined;
+  commitGuard?.();
+  if (decision?.status === "skip") {
+    return { status: "too-large" as const, decision };
+  }
   return await prepareSessionForkTranscript({
-    ...resolveParentForkParams(params),
+    ...source,
+    commitGuard,
     enforceTokenLimit: params.enforceTokenLimit,
     ...(params.enforceTokenLimit ? { maxTokens: params.maxTokens } : {}),
   });
@@ -120,10 +131,6 @@ function normalizeForkTarget(
   };
 }
 
-/**
- * Forks the parent transcript and persists the child session entry through one
- * storage boundary operation.
- */
 export async function forkSessionEntryFromParent(
   params: ForkSessionEntryFromParentParams,
 ): Promise<ForkSessionEntryFromParentTargetResult> {

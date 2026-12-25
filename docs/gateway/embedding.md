@@ -7,18 +7,14 @@ read_when:
 title: "Embedding OpenClaw"
 ---
 
-An embedding host should supervise the installed `openclaw` executable, use the
-Gateway WebSocket protocol as its control plane, and treat the child process as a
-replaceable runtime. This keeps process ownership, readiness, failure recovery,
-and upgrades explicit without depending on OpenClaw's private state layout.
+Your app should run the installed `openclaw` executable as a child process and talk to it over the Gateway WebSocket.
 
 For client authentication and reconnect state, read
 [Building a Gateway client](/gateway/clients).
 
 ## Start the child with an embedding preset
 
-Use a real `node_modules` installation and spawn the package executable. A useful
-baseline for a host that owns discovery, restart, and channel lifecycle is:
+Install OpenClaw as a normal package and spawn its executable. This example suits an app that handles discovery and restarts itself:
 
 ```ts
 import { spawn } from "node:child_process";
@@ -42,38 +38,24 @@ const gateway = spawn(hostNodeExecutable, [openclawEntry, "gateway", "--allow-un
 });
 ```
 
-Resolve OpenClaw through the installed package as shown; do not assume that a
-project-local `openclaw` binary is on the host process's `PATH`. The example
-inherits output so the child cannot block on full stdout or stderr pipes. If the
-host captures those streams instead, attach consumers immediately after spawning.
+Do not assume that `openclaw` is on the `PATH`. If you capture stdout and stderr instead of inheriting them, read both streams at once, or the child can block.
 
-| Setting                          | Embedding effect                                                                                                                                                                           |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `OPENCLAW_DISABLE_BONJOUR=1`     | Disables Gateway-owned LAN multicast advertising when the host owns discovery.                                                                                                             |
-| `OPENCLAW_NO_RESPAWN=1`          | In an unmanaged embedding child, prevents OpenClaw from handing an update restart to a detached child. Routine restarts remain in process, so the host keeps ownership of the tracked PID. |
-| `OPENCLAW_EXEC_SHELL_SNAPSHOT=0` | Disables login-shell snapshot capture for host exec commands.                                                                                                                              |
-| `OPENCLAW_SKIP_CHANNELS=1`       | Skips channel startup and reload. Set it only when the embedding app wants a control-plane or WebChat-only Gateway.                                                                        |
+| Setting                          | Embedding effect                                                                      |
+| -------------------------------- | ------------------------------------------------------------------------------------- |
+| `OPENCLAW_DISABLE_BONJOUR=1`     | Turns off LAN discovery advertising.                                                  |
+| `OPENCLAW_NO_RESPAWN=1`          | Keeps restarts in the same process, so the PID you track stays valid.                 |
+| `OPENCLAW_EXEC_SHELL_SNAPSHOT=0` | Does not start a login shell to read your shell environment. Required under Electron. |
+| `OPENCLAW_SKIP_CHANNELS=1`       | Does not start channels. Set it only when your app does not need them.                |
 
-`--allow-unconfigured` bypasses only the `gateway.mode=local` startup guard. It
-does not write configuration or repair an invalid file. Omit it when the embedding
-app provisions a normal local configuration through onboarding, the config CLI,
-or Gateway RPC.
+`--allow-unconfigured` lets the Gateway start without `gateway.mode=local`. It does not write or repair config. Leave it out when your app sets up a normal local config.
 
 ### Electron shell snapshot warning
 
-Shell snapshot capture runs `process.execPath -e <script>` from a login shell. In
-a normal Node process, `process.execPath` is the Node executable. Under Electron,
-it is the Electron binary, which can interpret the invocation as an application
-launch and show an "Unable to find Electron app" popup. Set
-`OPENCLAW_EXEC_SHELL_SNAPSHOT=0` in the Gateway child's environment, not only in
-the renderer process. For the same reason, `hostNodeExecutable` must point to a
-real Node runtime rather than Electron's `process.execPath`.
+Under Electron, `process.execPath` is the Electron binary. Reading the shell environment with it can show an "Unable to find Electron app" popup. Set `OPENCLAW_EXEC_SHELL_SNAPSHOT=0` in the environment of the Gateway child, not only in the renderer. For the same reason, `hostNodeExecutable` must be a real Node runtime.
 
 ## Handle invalid config by exit code
 
-Gateway startup uses exit code `78` (`EX_CONFIG`) for configuration-class startup
-failures, including an invalid config. Branch on the exit code instead of scraping
-human-readable stderr:
+The Gateway exits with code `78` (`EX_CONFIG`) when its config stops it from starting. Check the exit code, not the text on stderr:
 
 1. Run `openclaw doctor --fix --yes --non-interactive` against the same config and
    state environment as the Gateway child.
@@ -81,12 +63,7 @@ human-readable stderr:
 3. If the child exits `78` again, stop the repair loop and surface the config
    failure to the user.
 
-Keep stderr for diagnostics, but do not make lifecycle decisions from its wording.
-
-After a successful startup, an invalid live config edit is less destructive. The
-config watcher logs that reload was skipped and continues serving the last accepted
-in-memory config. Repair the file, then let the watcher accept the next valid
-snapshot.
+A running Gateway skips an invalid config edit and keeps the last accepted config. Repair the file and it applies the change.
 
 ## Wait for protocol readiness
 
@@ -98,39 +75,23 @@ Use WebSocket signals instead of a log substring:
 3. Send `connect` with the challenge-bound device signature.
 4. Treat `hello-ok` as application readiness for authenticated RPC.
 
-The challenge is deliberately earlier than full initialization. While authentication
-and request state are still being prepared, `connect` returns a retryable `UNAVAILABLE` error with
-`details.reason: "startup-sidecars"`, a bounded `retryAfterMs`, and then closes
-with code `1013` and reason `gateway starting`. Use
-`resolveGatewayStartupRetryAfterMs` from
-`@openclaw/gateway-protocol/startup-unavailable` or the reference client's built-in
-policy, then reconnect. Background session recovery does not hold authenticated
-connections or reads of available sessions. A successful handshake does not mean
-every agent is ready for writes; honor each RPC's recovery response.
+While the Gateway is still starting, `connect` returns a retryable `UNAVAILABLE` error with `details.reason: "startup-sidecars"` and `retryAfterMs`, then closes with code `1013` and reason `gateway starting`. Wait and reconnect. `resolveGatewayStartupRetryAfterMs` from `@openclaw/gateway-protocol/startup-unavailable` reads the delay for you.
+
+A successful connection does not mean that every agent accepts writes. Follow the recovery response of each RPC.
 
 ## Interpret restart and shutdown
 
-Before an orderly close, the Gateway broadcasts a `shutdown` event with `reason`
-and optional `restartExpectedMs`. A numeric `restartExpectedMs` means an in-process
-or supervised restart is expected; an absent or null value means a terminal shutdown.
+Before it closes, the Gateway sends a `shutdown` event with `reason` and an optional `restartExpectedMs`. A number means that it will restart. Missing or null means that it will stay down.
 
-The subsequent WebSocket close code is `1012` for both cases. The ordinary client
-close reason is also `service restart` in both cases, so neither the close code nor
-the reason distinguishes restart from shutdown. Preserve the preceding `shutdown`
-payload when it arrives, and combine it with the host's own stop intent and the
-child exit status. If the connection disappears without the event, use normal
-bounded reconnect and child-supervision policy.
+The WebSocket then closes with code `1012` and reason `service restart` in both cases. Keep the `shutdown` event to tell them apart, and check the exit status of the child. If the connection drops without the event, reconnect as usual.
 
-An accepted agent response acknowledges the request before its command and cleanup
-finish. Shutdown retains that work through cancellation and final cleanup. If
-shutdown or failed-startup cleanup cannot finish, the child exits unsuccessfully
-instead of starting another Gateway generation in the same process. Wait for the
-child to exit before replacing it.
+When an update causes the restart, clients with `operator.admin` that list `shutdown-update-run-id` in their connect capabilities can receive `updateRunId`. After you reconnect, call `update.runs.get` with it to read the result.
+
+Wait for the child to exit before you start another one.
 
 ## Use RPC instead of state files
 
-Keep the Gateway as the only owner of OpenClaw state. Common embedding operations
-already have RPC methods:
+Do not read or change files or databases under `~/.openclaw`. Their layout is private and can change. Use RPC methods instead:
 
 | Task                          | RPC methods                                          |
 | ----------------------------- | ---------------------------------------------------- |
@@ -140,26 +101,11 @@ already have RPC methods:
 | Model credential status       | `models.authStatus`                                  |
 | Configuration                 | `config.get`, `config.patch`                         |
 
-`config.get` redacts sensitive values and SecretRef identifiers before returning
-the snapshot. Write methods also return redacted config. A client must treat the
-redaction sentinel as opaque and use the documented config write contract; it
-must never expect the Gateway to return plaintext secrets.
-
-Do not read or mutate files, SQLite tables, transcript files, or cache directories
-under `~/.openclaw` to implement app features. Those layouts are private runtime
-implementation details and can move or change without protocol compatibility.
+`config.get` and the config write methods return redacted secrets. Send the redacted value back unchanged. See [Config RPC](/gateway/configuration/config-rpc).
 
 ## Install; do not flatten
 
-The root `openclaw` package is not a single-file vendoring target. Bundled runtime
-files under `dist/extensions` retain bare self-imports such as
-`openclaw/plugin-sdk/*`, while the npm package intentionally excludes
-per-extension `node_modules` trees.
-
-Install OpenClaw through npm, pnpm, or another normal Node package installation so
-Node can resolve the package exports and root dependency tree. Spawn the installed
-`openclaw` executable. Do not copy only `dist`, flatten the package into an app
-bundle, or vendor selected extension files.
+Install OpenClaw with npm, pnpm, or another Node package manager. Do not copy only `dist`, bundle the package into one file, or vendor single extensions. Plugins need the full package and its dependencies to load.
 
 ## Related
 

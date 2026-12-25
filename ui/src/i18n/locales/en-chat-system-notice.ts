@@ -14,7 +14,17 @@ const reason = {
 
 const catalog = {
   chat: {
+    recovery: {
+      claudeFiveHourLimit: "Claude Code’s 5-hour limit reached",
+      claudeRateLimit: "Claude Code rate limit reached",
+      tryAt: "Try again at {time}",
+      tryingAt: "Trying again at {time}",
+      limitResetsAt: "limit resets at {time}",
+    },
     pendingInputs: {
+      stuck: "The last reply is stuck. Start a new session.",
+      steerUnconfirmed:
+        "Couldn’t confirm whether this message joined the reply. Check its position before trying again.",
       reason,
       endCause: {
         ...reason,

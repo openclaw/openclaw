@@ -24,8 +24,6 @@ function richDragData() {
   });
   selectComposerInput(input, 0, 5);
   const transfer = new DataTransfer();
-  // Obtain metadata from the real rich source handler; CDP below drives the
-  // browser's native destination pipeline, not synthetic default insertion.
   host.querySelector("[data-composer-editor]")!.dispatchEvent(
     new DragEvent("dragstart", {
       bubbles: true,
@@ -47,7 +45,6 @@ async function nativeDrop(
   input.style.cssText = "font:16px/24px monospace; padding:0; border:0; width:400px; height:80px";
   input.scrollIntoView();
   input.focus();
-  // A deliberately different selection proves the browser resolves the caret.
   input.setSelectionRange(input.value.length, input.value.length);
   const context = document.createElement("canvas").getContext("2d")!;
   context.font = "16px monospace";
@@ -92,7 +89,6 @@ for (const kind of ["chat", "new-session"] as const) {
       const after = initial
         ? { draft: "hello @Alex World", mentions: [mention("alex-one", 6, 11)] }
         : { draft: "@Alex", mentions: [mention("alex-one")] };
-      // The drop mounts the editor, which then performs the insertion.
       await expect.poll(() => f.value()).toEqual(after);
       f.refresh();
       await expect.poll(() => f.query(".chat-composer-mention")?.textContent).toContain("Alex");

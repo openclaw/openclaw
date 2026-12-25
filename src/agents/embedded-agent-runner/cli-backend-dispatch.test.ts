@@ -16,9 +16,15 @@ import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.
 import { createTestAdmittedRunContext } from "../admitted-run-context.test-support.js";
 import { buildCliMcpGrantContext } from "../cli-runner/mcp-grant-context.js";
 import { loadCliSessionHistoryMessages } from "../cli-runner/session-history.js";
+import { isCliNativeToolCallable } from "../cli-runner/tool-policy.js";
 import type { RunCliAgentParams } from "../cli-runner/types.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { SessionManager } from "../sessions/index.js";
+import {
+  makeAgentAssistantMessage,
+  makeAgentUserMessage,
+} from "../test-helpers/agent-message-fixtures.js";
 import { resolveEmbeddedCliBackendDispatchEligibility } from "./cli-backend-dispatch-eligibility.js";
 import { runEmbeddedAgentViaCliBackendIfEligible } from "./cli-backend-dispatch.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
@@ -31,6 +37,7 @@ const resolveCliRuntimeExecutionProvider = vi.hoisted(() => vi.fn());
 const runCliAgent = vi.hoisted(() => vi.fn());
 const retireSessionMcpRuntime = vi.hoisted(() => vi.fn());
 const readSessionEntryReadOnlyInWorker = vi.hoisted(() => vi.fn());
+const claudeCliSessionTranscriptHasContent = vi.hoisted(() => vi.fn());
 const tempDirs = useSessionStoreTempDirs(afterAll, "cli-dispatch-history-");
 
 // mock-isolation: Dispatch eligibility uses fixture auth modes without host credential discovery.
@@ -52,6 +59,10 @@ vi.mock("../cli-runner.runtime.js", () => ({
 vi.mock("../agent-bundle-mcp-tools.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agent-bundle-mcp-tools.js")>()),
   retireSessionMcpRuntime,
+}));
+vi.mock("../command/attempt-execution.helpers.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../command/attempt-execution.helpers.js")>()),
+  claudeCliSessionTranscriptHasContent,
 }));
 vi.mock("../../config/sessions/session-entry-read-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/sessions/session-entry-read-runtime.js")>()),
@@ -311,6 +322,68 @@ describe("runEmbeddedAgentViaCliBackendIfEligible gate", () => {
 });
 
 describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
+  it.each([
+    { automatic: false, runtime: "embedded" },
+    { automatic: true, runtime: "embedded" },
+    { automatic: false, runtime: "claude-cli" },
+  ])(
+    "passes the original selection to final CLI preparation (%j)",
+    async ({ automatic, runtime }) => {
+      const config = {
+        agents: {
+          defaults: { modelProfile: "openclaw/gpt-5" },
+          entries: { main: { modelProfile: automatic ? "auto" : undefined } },
+        },
+      };
+      const selected = prepareCandidateModelProfile({
+        config,
+        agentId: "main",
+        provider: "anthropic",
+        modelId: "claude-opus-4-8",
+        wireModelId: "claude-opus-4-8",
+        runtime,
+      });
+      resolveCliRuntimeExecutionProvider.mockReturnValue("claude-cli");
+
+      await runDispatch({
+        config,
+        agentId: "main",
+        provider: "anthropic",
+        preparedModelProfile: selected,
+        extraSystemPrompt: "Caller instructions stay.",
+      });
+
+      const dispatched = runCliAgent.mock.calls[0]?.[0];
+      expect(dispatched).toMatchObject({
+        provider: "claude-cli",
+        model: "claude-opus-4-8",
+        extraSystemPrompt: "Caller instructions stay.",
+        preparedModelProfile: {
+          selection: selected.selection,
+          modelProfile: {
+            resolved: {
+              profileId: automatic ? "openclaw/base" : "openclaw/gpt-5",
+              context: {
+                providerId: "anthropic",
+                canonicalModelId: "claude-opus-4-8",
+                wireModelId: "claude-opus-4-8",
+                runtime,
+              },
+            },
+          },
+        },
+      });
+      expect(dispatched.preparedModelProfile).toBe(selected);
+    },
+  );
+
+  it("preserves omitted and explicitly deferred profiles across dispatch", async () => {
+    await runDispatch();
+    expect(runCliAgent.mock.calls[0]?.[0]).not.toHaveProperty("preparedModelProfile");
+    await runDispatch({ preparedModelProfile: undefined });
+    expect(runCliAgent.mock.calls[1]?.[0]).toHaveProperty("preparedModelProfile", undefined);
+  });
+
   it("reads and mirrors the dispatched turn in the selected custom SQLite store", async () => {
     setRuntimeConfigSnapshot({});
     onTestFinished(clearRuntimeConfigSnapshot);
@@ -389,7 +462,6 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
         openClaw: ["memory_search", "memory_get", "notes_retrieve_context"],
       },
     });
-    // Embedded toolsAllow must never reach the CLI runner: it fails closed.
     expect(cliParams).not.toHaveProperty("toolsAllow");
   });
 
@@ -408,8 +480,6 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
     });
   });
 
-  // Fail-closed tool policy: only a named allowlist is expressible on the CLI surface. Every
-  // other embedded tool state keeps the passthrough so no closed state silently widens.
   it.each([
     ["a mixed wildcard allowlist", { toolsAllow: ["memory_search", "*"] }],
     ["no allowlist", { toolsAllow: undefined }],
@@ -422,8 +492,6 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
     expect(runCliAgent).not.toHaveBeenCalled();
   });
 
-  // A session fork lists every session tool for its cache and executes only its own; on a
-  // subscription CLI only those run, under the source session's permission ceiling and requester.
   it("runs a session fork on the subscription CLI under its source session's policy", async () => {
     readSessionEntryReadOnlyInWorker.mockResolvedValue({
       sessionId: "source-session",
@@ -460,6 +528,98 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
       inputProvenance: { kind: "internal_system", sourceTool: "session_fork" },
     });
   });
+
+  it.each([
+    ["ends on a native reply", "native-reply", true, true],
+    ["ends on a reply of another native session", "native-reply", false, true],
+    ["ends on a user message", undefined, false, true],
+    ["ends on a native reply whose session file is gone", "native-reply", true, false],
+  ] as const)(
+    "forks the source's native CLI session when the conversation %s",
+    async (_label, finalReply, sameNativeSession, nativeFileExists) => {
+      claudeCliSessionTranscriptHasContent.mockResolvedValue(nativeFileExists);
+      readSessionEntryReadOnlyInWorker.mockResolvedValue({
+        sessionId: "source-session",
+        updatedAt: 1,
+        spawnedCwd: "/tmp/recall/source-cwd",
+        cliSessionBindings: {
+          "claude-cli": { sessionId: "native-source", resumeCheckpointId: "later-reply" },
+        },
+      });
+      resolveRuntimeCliBackends.mockReturnValue([
+        {
+          id: "claude-cli",
+          modelProvider: "anthropic",
+          subscriptionAuthDispatch: true,
+          config: { command: "claude", forkArg: "--fork-session", resumeAtArg: "--resume-at" },
+        },
+      ]);
+      const sessionManager = SessionManager.inMemory("/tmp/recall/workspace");
+      sessionManager.appendMessage(makeAgentUserMessage({ content: "remember PELICAN" }));
+      if (finalReply) {
+        sessionManager.appendMessage(
+          Object.assign(
+            makeAgentAssistantMessage({
+              provider: "claude-cli",
+              content: [{ type: "text", text: "OK" }],
+            }),
+            {
+              __openclaw: {
+                importedFrom: "claude-cli",
+                cliSessionId: sameNativeSession ? "native-source" : "native-older",
+                externalId: finalReply,
+              },
+            },
+          ),
+        );
+      }
+      await runDispatch({
+        sessionFile: undefined,
+        sessionManager,
+        sessionKey: "agent:main:internal-session-effects:fork",
+        sandboxSessionKey: "agent:main:source",
+        toolsAllow: undefined,
+        toolExecutionAllow: ["read"],
+        requestedRouteResolution: "resolved",
+      });
+      const cliParams = runCliAgent.mock.calls[0]?.[0] as RunCliAgentParams;
+      expect(cliParams.requesterModel).toEqual({ provider: "anthropic", model: "claude-opus-4-8" });
+      if (!sameNativeSession || !nativeFileExists) {
+        expect(cliParams.controlOperation).toBeUndefined();
+        expect(cliParams.cliSessionId).toBeUndefined();
+        expect(cliParams.cliToolAvailability).toEqual({ native: [], openClaw: ["read"] });
+        return;
+      }
+      expect(cliParams).toMatchObject({
+        controlOperation: "fork",
+        cliSessionId: "native-source",
+        forkCliSessionOnResume: true,
+        cliSessionResumeAt: "native-reply",
+        toolExecutionAllow: ["read"],
+        cwd: "/tmp/recall/source-cwd",
+      });
+      expect(cliParams.cliToolAvailability).toBeUndefined();
+      const grant = buildCliMcpGrantContext({
+        run: cliParams,
+        config: {},
+        requireExplicitMessageTarget: false,
+        agentId: "main",
+        modelProvider: "claude-cli",
+        modelId: "claude-opus-4-8",
+      });
+      expect(grant).toMatchObject({
+        toolExecutionAllow: ["read"],
+        runtimePolicySessionKey: "agent:main:source",
+      });
+      expect(
+        isCliNativeToolCallable(
+          { ...cliParams, cliToolAvailability: { native: ["WebSearch"], openClaw: [] } },
+          "WebSearch",
+          {},
+        ),
+      ).toBe(false);
+    },
+  );
 
   it("settles execution-start work before dispatching the CLI run", async () => {
     const executionGate = createEnteredGate();
@@ -554,7 +714,6 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
         isError: false,
         resultContentSource: "network",
       });
-      // Soft tool failures must surface as isError like the native path.
       emitTool(cliParams.runId, {
         phase: "result",
         name: "mcp__openclaw__memory_get",
@@ -572,7 +731,6 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
       { toolName: "memory_get", isError: true },
     ]);
 
-    // The bridge must not outlive the run.
     emitTool(params.runId, {
       phase: "result",
       name: "mcp__openclaw__memory_search",
@@ -588,58 +746,61 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
     expect(retireSessionMcpRuntime).not.toHaveBeenCalled();
   });
 
-  it("mirrors the run into the transcript recorder", async () => {
-    runCliAgent.mockImplementation(async (cliParams: { runId: string }) => {
-      emitAgentEvent({
-        runId: cliParams.runId,
-        stream: "assistant",
-        data: { text: "partial answer" },
+  it.each(["network", "untrusted-memory"] as const)(
+    "mirrors %s results into the transcript recorder",
+    async (resultContentSource) => {
+      runCliAgent.mockImplementation(async (cliParams: { runId: string }) => {
+        emitAgentEvent({
+          runId: cliParams.runId,
+          stream: "assistant",
+          data: { text: "partial answer" },
+        });
+        emitTool(cliParams.runId, {
+          phase: "start",
+          name: "mcp__openclaw__memory_search",
+          toolCallId: "call-1",
+          args: { query: "wings" },
+        });
+        emitTool(cliParams.runId, {
+          phase: "result",
+          name: "mcp__openclaw__memory_search",
+          toolCallId: "call-1",
+          result: { content: [] },
+          isError: false,
+          resultContentSource,
+        });
+        return cliRunResult();
       });
-      emitTool(cliParams.runId, {
-        phase: "start",
-        name: "mcp__openclaw__memory_search",
-        toolCallId: "call-1",
-        args: { query: "wings" },
-      });
-      emitTool(cliParams.runId, {
-        phase: "result",
-        name: "mcp__openclaw__memory_search",
-        toolCallId: "call-1",
-        result: { content: [] },
-        isError: false,
-        resultContentSource: "network",
-      });
-      return cliRunResult();
-    });
 
-    await runDispatch({ toolsAllow: ["memory_search"] });
+      await runDispatch({ toolsAllow: ["memory_search"] });
 
-    expect(createCliDispatchTranscriptRecorder).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionFile: "/tmp/recall/session.jsonl",
-        sessionId: "recall-session",
-        prompt: "recall prompt",
-        provider: "claude-cli",
-      }),
-    );
-    expect(transcriptRecorder.noteAssistantText).toHaveBeenCalledWith("partial answer");
-    expect(transcriptRecorder.noteToolEvent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        phase: "start",
-        toolName: "memory_search",
-        toolCallId: "call-1",
-        args: { query: "wings" },
-      }),
-    );
-    expect(transcriptRecorder.noteToolEvent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        phase: "result",
-        toolName: "memory_search",
-        resultContentSource: "network",
-      }),
-    );
-    expect(transcriptRecorder.finalize).toHaveBeenCalledWith("recall summary");
-  });
+      expect(createCliDispatchTranscriptRecorder).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionFile: "/tmp/recall/session.jsonl",
+          sessionId: "recall-session",
+          prompt: "recall prompt",
+          provider: "claude-cli",
+        }),
+      );
+      expect(transcriptRecorder.noteAssistantText).toHaveBeenCalledWith("partial answer");
+      expect(transcriptRecorder.noteToolEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          phase: "start",
+          toolName: "memory_search",
+          toolCallId: "call-1",
+          args: { query: "wings" },
+        }),
+      );
+      expect(transcriptRecorder.noteToolEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          phase: "result",
+          toolName: "memory_search",
+          resultContentSource,
+        }),
+      );
+      expect(transcriptRecorder.finalize).toHaveBeenCalledWith("recall summary");
+    },
+  );
 
   it("flushes the assistant snapshot the moment the run aborts", async () => {
     const abortController = new AbortController();

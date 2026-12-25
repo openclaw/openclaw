@@ -83,6 +83,7 @@ it.each(["session", "owner", "target", "client", "reconnect"] as const)(
 
     await runPaneHeaderAction(pane, { kind: "continue-in-terminal" }, row);
     paint(row);
+    await vi.dynamicImportSettled();
     const command = await waitForSolid(() => {
       const text =
         container.querySelector(".continue-in-terminal-dialog .login-gate__command code")
@@ -139,7 +140,7 @@ it("disables terminal continuation with query-specific guidance", async () => {
   });
   expect(continuation.disabled).toBe(true);
   expect(continuation.title).toBe(
-    "This Gateway address can’t open a terminal. Use the CLI or a Gateway address without a query string.",
+    "OpenClaw can’t create a terminal command for a Gateway address with a query string. Use the CLI or a Gateway address without one.",
   );
 });
 
@@ -226,7 +227,6 @@ it("keeps Browser reachable through the compact fallback", async () => {
   state.browserPanelAvailable = false;
   paint(session);
   await openPanelMenu(container);
-  expect(container.querySelector(".chat-browser-panel-toggle")).toBeNull();
   expect(panelActionIds()).not.toContain("browser");
 
   state.browserPanelAvailable = true;

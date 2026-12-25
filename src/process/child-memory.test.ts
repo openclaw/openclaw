@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import {
+  type HostExecMemoryUsage,
   getHostExecMemoryBudget,
   readCgroupMemoryUsage,
   watchHostExecMemory,
@@ -14,10 +15,6 @@ const procfs = vi.hoisted(() => ({
   readFile: vi.fn<(path: string) => Promise<string>>(),
   readdir: vi.fn<(path: string) => Promise<string[]>>(),
 }));
-const memoryOwner = vi.hoisted(() => {
-  const state: { current?: { budget?: { memoryBytes: number; swapBytes: number } } } = {};
-  return state;
-});
 vi.mock("../../node-version.mjs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../node-version.mjs")>();
   return {
@@ -26,24 +23,22 @@ vi.mock("../../node-version.mjs", async (importOriginal) => {
       actual.parseNodeReleaseVersion(version === process.versions.node ? "24.22.1" : version),
   };
 });
-vi.mock("../shared/global-singleton.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../shared/global-singleton.js")>();
-  return {
-    ...actual,
-    resolveGlobalSingleton: (...args: Parameters<typeof actual.resolveGlobalSingleton>) => {
-      if (args[0] !== Symbol.for("openclaw.hostExecMemory")) {
-        return actual.resolveGlobalSingleton(...args);
-      }
-      const create = args[1] as () => { budget?: { memoryBytes: number; swapBytes: number } };
-      const owner = create();
-      memoryOwner.current = owner;
-      return owner;
-    },
-  };
-});
 vi.mock("node:fs/promises", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:fs/promises")>()),
   readdir: procfs.readdir,
+  open: async (file: string) => {
+    const text = await procfs.readFile(file);
+    const content = Buffer.from(file.endsWith("/status") ? `Name:\tfixture\n${text}` : text);
+    let position = 0;
+    return {
+      async read(buffer: Buffer, offset: number, length: number) {
+        const bytesRead = content.copy(buffer, offset, position, position + length);
+        position += bytesRead;
+        return { bytesRead };
+      },
+      async close() {},
+    };
+  },
 }));
 vi.mock("node:fs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:fs")>()),
@@ -75,7 +70,7 @@ const stops: Array<() => void> = [];
 beforeEach(() => {
   vi.useFakeTimers();
   mockProcessPlatform("linux");
-  memoryOwner.current!.budget = { memoryBytes: 128 * 1024, swapBytes: 64 * 1024 };
+  mockBudget(128 * 1024, 64 * 1024);
   procfs.readdir.mockResolvedValue([]);
 });
 afterEach(() => {
@@ -83,7 +78,6 @@ afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.restoreAllMocks();
-  memoryOwner.current!.budget = undefined;
   procfs.readFile.mockReset();
   procfs.readdir.mockReset();
 });
@@ -96,9 +90,16 @@ function watch(pid = 100) {
   return { onLimit, onDiagnostic, stop };
 }
 
-function freshBudget() {
-  memoryOwner.current!.budget = undefined;
-  return getHostExecMemoryBudget();
+function mockBudget(memoryBytes: number, swapBytes: number) {
+  vi.spyOn(os, "totalmem").mockReturnValue(4 * memoryBytes);
+  vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
+  vi.spyOn(process.memoryUsage, "rss").mockReturnValue(2 * memoryBytes);
+  vi.spyOn(fs, "readFileSync").mockImplementation((file) => {
+    if (file !== "/proc/meminfo") {
+      throw Object.assign(new Error("controller unavailable"), { code: "ENOENT" });
+    }
+    return `SwapTotal: ${swapBytes / 1024} kB\n`;
+  });
 }
 
 function mockFiles(files: Record<string, string>, onRead = (_file: string) => {}, code = "ENOENT") {
@@ -119,32 +120,45 @@ it("reserves host and Gateway RAM instead of imposing a per-command quarter cap"
   vi.spyOn(os, "totalmem").mockReturnValue(192 * GiB);
   const constrained = vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
   const rss = vi.spyOn(process.memoryUsage, "rss").mockReturnValue(8 * GiB);
-  expect(freshBudget()?.memoryBytes).toBe(144 * GiB);
-  expect(freshBudget()?.swapBytes).toBe(48 * GiB);
+  expect(getHostExecMemoryBudget()?.memoryBytes).toBe(144 * GiB);
+  expect(getHostExecMemoryBudget()?.swapBytes).toBe(48 * GiB);
   constrained.mockReturnValue(64 * GiB);
-  expect(freshBudget()?.memoryBytes).toBe(44 * GiB);
-  expect(freshBudget()?.swapBytes).toBe(16 * GiB);
+  expect(getHostExecMemoryBudget()?.memoryBytes).toBe(44 * GiB);
+  expect(getHostExecMemoryBudget()?.swapBytes).toBe(16 * GiB);
   constrained.mockReturnValue(4 * GiB);
   rss.mockReturnValue(GiB);
-  expect(freshBudget()?.memoryBytes).toBe(2 * GiB);
-  // A loaded Gateway must retain the former single-command allowance.
+  expect(getHostExecMemoryBudget()?.memoryBytes).toBe(2 * GiB);
   rss.mockReturnValue((9 * GiB) / 4);
-  expect(freshBudget()?.memoryBytes).toBe((7 * GiB) / 8);
+  expect(getHostExecMemoryBudget()?.memoryBytes).toBe((7 * GiB) / 8);
   rss.mockReturnValue((9 * GiB) / 4 + 4096);
-  expect(freshBudget()?.memoryBytes).toBe(895 * 1024 ** 2);
+  expect(getHostExecMemoryBudget()?.memoryBytes).toBe(895 * 1024 ** 2);
   rss.mockReturnValue(GiB);
   meminfo.mockImplementation(() => {
     throw new Error("swap facts unavailable");
   });
-  expect(freshBudget()?.swapBytes).toBe(0);
-  // Once resolved, later Gateway allocations do not change the shared budget.
-  memoryOwner.current!.budget = undefined;
-  const budget = getHostExecMemoryBudget();
-  expect(budget?.memoryBytes).toBe(2 * GiB);
-  rss.mockReturnValue(3 * GiB);
-  expect(getHostExecMemoryBudget()).toBe(budget);
+  expect(getHostExecMemoryBudget()?.swapBytes).toBe(0);
   mockProcessPlatform("darwin");
   expect(getHostExecMemoryBudget()).toBeUndefined();
+});
+
+it("sizes the Gateway reserve from its RSS when each command starts, not from an earlier peak", async () => {
+  const GiB = 1024 ** 3;
+  vi.spyOn(os, "totalmem").mockReturnValue(8 * GiB);
+  const rss = vi.spyOn(process.memoryUsage, "rss").mockReturnValue(2 * GiB);
+  const files = {
+    "/proc/100/status": "VmRSS:\t16 kB\n",
+    "/proc/200/status": `VmRSS:\t${5 * 1024 ** 2} kB\n`,
+  };
+  mockFiles(files);
+  watch(100).stop();
+  rss.mockReturnValue(GiB);
+  const settled = watch(200);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(settled.onLimit).not.toHaveBeenCalled();
+  files["/proc/200/status"] = `VmRSS:\t${6 * 1024 ** 2} kB\n`;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(settled.onLimit).toHaveBeenCalledOnce();
+  expect(settled.onDiagnostic).toHaveBeenCalledWith(expect.stringContaining("RAM 6144/5632 MiB"));
 });
 
 it.each([
@@ -181,15 +195,14 @@ it.each([
   vi.spyOn(os, "totalmem").mockReturnValue(32 * GiB);
   vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
   vi.spyOn(process.memoryUsage, "rss").mockReturnValue(128 * 1024 ** 2);
-  expect(freshBudget()).toEqual({
+  expect(getHostExecMemoryBudget()).toEqual({
     memoryBytes: (group === "/" ? 6 : 3) * GiB,
     swapBytes: 0,
   });
-  // An unreadable ancestor must not discard the tighter limits already read.
   delete files[`${root}/memory.max`];
   delete files[`${root}/memory.swap.max`];
   if (group !== "/") {
-    expect(freshBudget()).toEqual({ memoryBytes: 3 * GiB, swapBytes: GiB / 2 });
+    expect(getHostExecMemoryBudget()).toEqual({ memoryBytes: 3 * GiB, swapBytes: GiB / 2 });
   }
 });
 
@@ -214,7 +227,6 @@ it("lets one command borrow unused capacity and cancels one large contributor af
     expect.stringContaining("shared host exec memory budget"),
   );
   expect(small.onLimit).not.toHaveBeenCalled();
-  // Native cleanup owns release; a pending kill must not cascade to peers.
   await vi.advanceTimersByTimeAsync(5000);
   expect(small.onLimit).not.toHaveBeenCalled();
   large.stop();
@@ -256,7 +268,6 @@ it.each(["throw", "reject"])(
     expect(warning).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(1000);
     expect(onLimit).toHaveBeenCalledTimes(2);
-    // An accepted cancellation remains charged until native cleanup unregisters it.
     await vi.advanceTimersByTimeAsync(5000);
     expect(onLimit).toHaveBeenCalledTimes(2);
   },
@@ -279,7 +290,7 @@ it.each(["ENOENT", "ESRCH"])(
       code,
     );
     procfs.readdir.mockImplementation(async (dir) =>
-      dir === "/proc/100/task" ? ["100", "101", "102"] : ["200"],
+      dir === "/proc/100/task" ? ["100", "102", "101"] : ["200"],
     );
     const { onLimit, onDiagnostic } = watch();
     await vi.advanceTimersByTimeAsync(1000);
@@ -301,7 +312,7 @@ it("deduplicates overlapping roots and shares procfs reads without scanning unre
   procfs.readdir.mockImplementation(async (dir) =>
     dir === "/proc" ? ["9999"] : [dir.split("/")[2]!],
   );
-  memoryOwner.current!.budget = { memoryBytes: 64 * 1024, swapBytes: 0 };
+  mockBudget(64 * 1024, 0);
   const parent = watch(100);
   const child = watch(200);
   await vi.advanceTimersByTimeAsync(1000);
@@ -320,7 +331,7 @@ it("deduplicates overlapping roots and shares procfs reads without scanning unre
 
 it("max-merges RAM and swap separately while overlapping roots settle independently", async () => {
   const MiB = 1024 ** 2;
-  memoryOwner.current!.budget = { memoryBytes: 128 * MiB, swapBytes: 64 * MiB };
+  mockBudget(128 * MiB, 64 * MiB);
   const blocked = createDeferred<string>();
   const rollup = (memory: number, swap: number) =>
     `rollup\nPss:\t${memory * 1024} kB\nSwapPss:\t${swap * 1024} kB\n`;
@@ -423,6 +434,48 @@ it.each(["half the budget", "new descendants"])(
   },
 );
 
+it("shares a single timer across a burst of new watches and their quiet samples", async () => {
+  const readUsage = vi.fn(async () => ({ memoryBytes: 1, swapBytes: 0 }));
+  const timer = vi.spyOn(globalThis, "setTimeout");
+  try {
+    for (let i = 0; i < 32; i++) {
+      stops.push(watchHostExecMemory({ readUsage, onDiagnostic: vi.fn(), onLimit: vi.fn() }));
+    }
+    expect(timer).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(1000);
+    await Promise.all(readUsage.mock.results.map(({ value }) => value));
+    expect(readUsage).toHaveBeenCalledTimes(32);
+    expect(timer).toHaveBeenCalledTimes(2);
+    stops.splice(0).forEach((stop) => stop());
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    timer.mockRestore();
+  }
+});
+
+it("advances a quiet timer for a new watch and restores it when that watch stops", async () => {
+  const quiet = vi.fn(async () => ({ memoryBytes: 1, swapBytes: 0 }));
+  const peer = vi.fn(async () => ({ memoryBytes: 1, swapBytes: 0 }));
+  const add = (readUsage: typeof quiet) => {
+    const stop = watchHostExecMemory({ readUsage, onDiagnostic: vi.fn(), onLimit: vi.fn() });
+    stops.push(stop);
+    return stop;
+  };
+  add(quiet);
+  await vi.advanceTimersByTimeAsync(1000);
+  add(peer);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(peer).toHaveBeenCalledOnce();
+  expect(quiet).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(2500);
+  add(peer)();
+  await vi.advanceTimersByTimeAsync(1499);
+  expect(quiet).toHaveBeenCalledOnce();
+  expect(peer).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(quiet).toHaveBeenCalledTimes(2);
+});
+
 it("retries failed samples and cancels pending reads without retaining callbacks", async () => {
   const blocked = createDeferred<string>();
   const denied = Object.assign(new Error("denied"), { code: "EACCES" });
@@ -458,3 +511,59 @@ it("keeps a stalled tree from blocking a peer's aggregate enforcement", async ()
   blocked.resolve("VmRSS:\t16 kB\n");
   await vi.advanceTimersByTimeAsync(0);
 });
+
+it.each(["larger", "smaller", "failed", "stalled", "stopped", "outweighed"] as const)(
+  "ranks a late confirmed peer against a pending tree (%s)",
+  async (outcome) => {
+    const rollup = createDeferred<string>();
+    const peer = createDeferred<HostExecMemoryUsage>();
+    const nextPeer = createDeferred<HostExecMemoryUsage>();
+    procfs.readdir.mockResolvedValue(["1"]);
+    procfs.readFile.mockImplementation(async (file) => {
+      if (file.endsWith("/children")) {
+        return file.startsWith("/proc/100/") ? "101 102" : "";
+      }
+      if (file.endsWith("/status")) {
+        return "VmRSS: 60 kB\n";
+      }
+      return rollup.promise;
+    });
+    const tree = watch();
+    const onLimit = vi.fn();
+    stops.push(
+      watchHostExecMemory({
+        readUsage: vi.fn(() => nextPeer.promise).mockReturnValueOnce(peer.promise),
+        onLimit,
+        onDiagnostic: vi.fn(),
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(procfs.readFile).toHaveBeenCalledWith("/proc/100/smaps_rollup");
+    peer.resolve({ memoryBytes: (outcome === "outweighed" ? 200 : 140) * 1024, swapBytes: 0 });
+    await vi.advanceTimersByTimeAsync(1);
+    if (outcome === "outweighed") {
+      expect(onLimit).toHaveBeenCalledOnce();
+      expect(tree.onLimit).not.toHaveBeenCalled();
+      return;
+    }
+    expect(onLimit).not.toHaveBeenCalled();
+    expect(tree.onLimit).not.toHaveBeenCalled();
+
+    if (outcome === "failed") {
+      procfs.readFile.mockRejectedValue(new Error("unavailable"));
+      rollup.reject(new Error("unavailable"));
+    } else if (outcome === "stopped") {
+      tree.stop();
+    } else if (outcome === "stalled") {
+      await vi.advanceTimersByTimeAsync(1000);
+    } else {
+      rollup.resolve(`Rss: 60 kB\nPss: ${outcome === "larger" ? 60 : 30} kB\n`);
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    expect(
+      procfs.readFile.mock.calls.filter(([path]) => path === "/proc/100/smaps_rollup"),
+    ).toHaveLength(1);
+    expect(tree.onLimit).toHaveBeenCalledTimes(outcome === "larger" ? 1 : 0);
+    expect(onLimit).toHaveBeenCalledTimes(outcome === "larger" ? 0 : 1);
+  },
+);

@@ -173,7 +173,7 @@ function providerConfig(provider: string, overrides: Partial<ModelProviderConfig
     },
   };
 }
-function localRuntimeFacts(failed = false): DoctorMemoryEmbeddingRuntimePayload {
+function localRuntimeFacts(failed: boolean): DoctorMemoryEmbeddingRuntimePayload {
   const endpoint = failed ? "unavailable" : "ready";
   return {
     engine: "llama.cpp",
@@ -340,6 +340,16 @@ it.each([
     }
   },
 );
+
+it("explains private session imports for legacy workspace file sharing without repair", async () => {
+  const config: OpenClawConfig = { agents: { entries: { main: { workspaceFileMode: "0660" } } } };
+  await noteMemorySearchHealth(config, { includeWorkspaceMemoryHealth: false });
+  expect(note).toHaveBeenCalledWith(
+    expect.stringMatching(/workspaceFileMode.*private \(0600\)/u),
+    "Memory file permissions",
+  );
+  expect(config.agents?.entries?.main?.workspaceFileMode).toBe("0660");
+});
 
 it("reports native provider health as an informational doctor note", async () => {
   const close = configureProviderHealth({ status: "ready", message: "connected" });
@@ -746,9 +756,6 @@ it("does not warn for Bedrock aws-sdk provider auth when lint skips profile reso
 });
 
 it("warns for key-optional provider (lmstudio) when gateway probe timed out", async () => {
-  // A gateway timeout sets checked: false but skipped: false/absent. This is a
-  // real diagnostic signal — embeddings may be unavailable — so we should warn.
-  // Regression guard: https://github.com/openclaw/openclaw/issues/74608
   await runMemorySearchHealth("lmstudio", {
     gatewayMemoryProbe: {
       checked: false,

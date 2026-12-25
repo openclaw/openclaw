@@ -2,8 +2,13 @@ import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MediaFact } from "../../media/media-facts.js";
 import { saveMediaBuffer } from "../../media/store.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
+import {
+  buildPersistedUserTurnMessage,
+  createUserTurnTranscriptRecorder,
+} from "../../sessions/user-turn-transcript.js";
 import type { WorkerWorkspaceCommand } from "./tunnel-contract.js";
 import { prepareWorkerTurnAttachments } from "./worker-turn-attachments.js";
 
@@ -45,6 +50,56 @@ describe("cloud attachment transfer confinement", () => {
       tunnel: { runWorkspaceCommand },
       assertCurrent,
     });
+
+  it("keeps native recordings out of current and persisted worker transfers", async () => {
+    const runWorkspaceCommand = vi.fn();
+    const clip: MediaFact = { path: originalPath, contentType: "audio/wav", nativeAudio: true };
+    await expect(prepare(runWorkspaceCommand, [clip])).rejects.toThrow(/recording.*Gateway/i);
+    const message = buildPersistedUserTurnMessage({ text: "Listen", media: [clip] });
+    await expect(
+      prepareWorkerTurnAttachments({
+        turn: {
+          timeoutMs: 5000,
+          userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+            message,
+            target: () => undefined,
+          }),
+        },
+        remoteWorkspaceDir: remote,
+        tunnel: { runWorkspaceCommand },
+        assertCurrent: () => {},
+      }),
+    ).rejects.toThrow(/recording.*Gateway/i);
+    expect(runWorkspaceCommand).not.toHaveBeenCalled();
+  });
+
+  it("stages a recovered WAV upload that was originally queued as native audio", async () => {
+    const wav = Buffer.from(
+      "UklGRigAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQQAAAABAAIA",
+      "base64",
+    );
+    const { id } = await saveMediaBuffer(wav, "audio/wav", "inbound");
+    const file = { url: `media://inbound/${id}`, contentType: "audio/wav", fileName: "clip.wav" };
+    const message = buildPersistedUserTurnMessage({
+      text: "Listen",
+      media: [{ ...file, nativeAudio: true, audioUpload: true }],
+    });
+    await prepareWorkerTurnAttachments({
+      turn: {
+        timeoutMs: 5_000,
+        media: [file],
+        userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+          message,
+          target: () => undefined,
+        }),
+      },
+      remoteWorkspaceDir: remote,
+      tunnel: { runWorkspaceCommand: execute },
+      assertCurrent: () => {},
+    });
+    const [directory] = await fs.readdir(remote);
+    expect(await fs.readFile(path.join(remote, directory!, "1-clip.wav"))).toEqual(wav);
+  });
 
   it("removes incomplete files after a checksum failure without changing other workspace files", async () => {
     await fs.writeFile(path.join(remote, "keep.txt"), "remote edits");
@@ -123,7 +178,6 @@ describe("cloud attachment transfer confinement", () => {
     const [directory] = await fs.readdir(remote);
     expect(note).toContain(directory);
     expect(await fs.readFile(path.join(remote, directory!, "1-original.pdf"))).toEqual(bytes);
-    // Integral budget: the node protocol rejects fractional timeoutMs.
     expect(runWorkspaceCommand.mock.calls.map(([command]) => command.timeoutMs)).toEqual([
       4999, 4999,
     ]);

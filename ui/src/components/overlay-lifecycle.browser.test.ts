@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { cdp, server } from "vitest/browser";
 import {
   createOverlay,
   findOverlayParent,
@@ -617,18 +618,41 @@ describe("native overlay lifecycle", () => {
     await hidden;
     expect(document.activeElement).toBe(outside);
   });
+  it.runIf(server.browser === "chromium")("releases a dismissed overlay", async () => {
+    const outside = mountOverlay().trigger;
+    function dismiss() {
+      const surface = document.createElement("div");
+      surface.popover = "manual";
+      document.body.append(surface);
+      const owner = createOverlay("dismissed");
+      try {
+        owner.bindSurface(surface);
+        expect(owner.request(true)).toBe(true);
+        pointer(outside, "pointerdown", 5);
+        pointer(outside, "pointerup", 5);
+        expect(owner.open).toBe(false);
+        return new WeakRef(owner);
+      } finally {
+        owner.dispose();
+        surface.remove();
+      }
+    }
+    const removed = dismiss();
+    await frame();
+    await frame();
+    await cdp().send("HeapProfiler.collectGarbage");
+    expect(removed.deref()).toBeUndefined();
+  });
   it("keeps a tapped overlay open when focus falls back to an ancestor of the release", async () => {
     const fixture = mountOverlay();
     const ancestor = fixture.surface.parentElement!;
     ancestor.tabIndex = -1;
     await open(fixture);
-    // Touch order: pointerup clears the press before compatibility mousedown moves focus.
     pointer(fixture.item, "pointerdown", 6);
     pointer(fixture.item, "pointerup", 6);
     ancestor.focus();
     await Promise.resolve();
     expect(fixture.owner.open).toBe(true);
-    // The release explains only that focus change; a later one still dismisses.
     const hidden = completion(fixture, "hidden");
     fixture.item.focus();
     ancestor.focus();
