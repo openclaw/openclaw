@@ -33,10 +33,13 @@ import androidx.core.graphics.drawable.IconCompat
 import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
+import org.commonmark.ext.gfm.strikethrough.Strikethrough
+import org.commonmark.ext.gfm.strikethrough.StrikethroughExtension
 import org.commonmark.ext.task.list.items.TaskListItemMarker
 import org.commonmark.node.Code
 import org.commonmark.node.Link
 import org.commonmark.node.Node
+import org.commonmark.node.ThematicBreak
 import org.commonmark.renderer.NodeRenderer
 import org.commonmark.renderer.text.CoreTextContentNodeRenderer
 import org.commonmark.renderer.text.TextContentNodeRendererContext
@@ -366,7 +369,7 @@ private suspend fun boundedConversationReplyStep(
 private val notificationPlainTextRenderer: TextContentRenderer by lazy {
   TextContentRenderer
     .builder()
-    .extensions(chatMarkdownExtensions)
+    .extensions(chatMarkdownExtensions.filterNot { it is StrikethroughExtension })
     .nodeRendererFactory { context: TextContentNodeRendererContext ->
       object : CoreTextContentNodeRenderer(context) {
         override fun visit(code: Code) {
@@ -375,6 +378,22 @@ private val notificationPlainTextRenderer: TextContentRenderer by lazy {
 
         override fun visit(link: Link) {
           visitChildren(link)
+        }
+
+        override fun visit(thematicBreak: ThematicBreak) {
+          context.writer.block()
+        }
+      }
+    }.nodeRendererFactory { context: TextContentNodeRendererContext ->
+      object : NodeRenderer {
+        override fun getNodeTypes(): Set<Class<out Node>> = setOf(Strikethrough::class.java)
+
+        override fun render(node: Node) {
+          var child = node.firstChild
+          while (child != null) {
+            context.render(child)
+            child = child.next
+          }
         }
       }
     }.nodeRendererFactory { context: TextContentNodeRendererContext ->
