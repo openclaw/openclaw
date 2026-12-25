@@ -7,6 +7,57 @@ import { StorageClient } from "./storage-client.js";
 import { KnowledgeStorage } from "./storage.js";
 import { apiFor } from "./test-support.js";
 
+export function interruptImportPublication(root: string, kind: "history" | "note") {
+  const descriptor: TypedPropertyDescriptor<StorageClient["call"]> | undefined =
+    Object.getOwnPropertyDescriptor(StorageClient.prototype, "call");
+  const original = descriptor?.value;
+  if (!original) {
+    throw new Error("Storage call implementation is unavailable");
+  }
+  return vi.spyOn(StorageClient.prototype, "call").mockImplementation(function (
+    this: StorageClient,
+    op,
+    access,
+    ...args
+  ) {
+    const input = args[0];
+    if (this.config.root === root && input) {
+      const stopped = () =>
+        new KnowledgeStorage(this.config, undefined, (stage) => {
+          if (stage === "after-accept") {
+            throw new Error("interrupted " + kind + " publication");
+          }
+        });
+      if (
+        kind === "history" &&
+        op === "finishConversation" &&
+        "recoverOnly" in input &&
+        input.sourceWindow
+      ) {
+        return stopped().finishConversation(
+          input.input,
+          access,
+          input.listedAt,
+          input.recoverOnly,
+          input.sourceWindow,
+          input.lessonAttributions,
+        );
+      }
+      if (kind === "note" && op === "remember" && "value" in input && "items" in input.value) {
+        return stopped().remember(
+          input.value,
+          access,
+          "agent",
+          "legacyFlushRequestId" in input ? input.legacyFlushRequestId : undefined,
+          "authoredExcerpt" in input ? input.authoredExcerpt : undefined,
+          "workspace" in input ? input.workspace : undefined,
+        );
+      }
+    }
+    return original.call(this, op, access, ...args);
+  });
+}
+
 export async function memoryFixture(
   tempDirs: { make(prefix: string): string },
   overrides = {},
@@ -128,43 +179,7 @@ export async function memoryFixture(
     },
     vaultId,
     root,
-    interruptHistory() {
-      const descriptor: TypedPropertyDescriptor<StorageClient["call"]> | undefined =
-        Object.getOwnPropertyDescriptor(StorageClient.prototype, "call");
-      const original = descriptor?.value;
-      if (!original) {
-        throw new Error("Storage call implementation is unavailable");
-      }
-      return vi.spyOn(StorageClient.prototype, "call").mockImplementation(function (
-        this: StorageClient,
-        op,
-        access,
-        ...args
-      ) {
-        const input = args[0];
-        if (
-          this.config.root === root &&
-          op === "finishConversation" &&
-          input &&
-          "recoverOnly" in input &&
-          input.sourceWindow
-        ) {
-          return new KnowledgeStorage(this.config, undefined, (stage) => {
-            if (stage === "after-accept") {
-              throw new Error("interrupted history publication");
-            }
-          }).finishConversation(
-            input.input,
-            access,
-            input.listedAt,
-            input.recoverOnly,
-            input.sourceWindow,
-            input.lessonAttributions,
-          );
-        }
-        return original.call(this, op, access, ...args);
-      });
-    },
+    interruptHistory: () => interruptImportPublication(root, "history"),
     capability,
     revoke() {
       active = false;

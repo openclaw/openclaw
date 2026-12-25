@@ -3,6 +3,7 @@ import type { OpenClawPluginToolFactory } from "openclaw/plugin-sdk/plugin-entry
 import { expect } from "vitest";
 import { HASH_PREFIX_CHARS } from "./hash-fence.js";
 import plugin from "./index.js";
+import { interruptImportPublication } from "./memory-provider.test-support.js";
 import type { Evidence } from "./model.js";
 import { sessionActions, storeFixture, toolContext, useTestTempDirs } from "./test-support.js";
 
@@ -114,6 +115,7 @@ export function createToolResultsFixture() {
       write,
       correctEvent,
       registeredTools,
+      interruptNote: () => interruptImportPublication(f.root, "note"),
     };
   };
 }

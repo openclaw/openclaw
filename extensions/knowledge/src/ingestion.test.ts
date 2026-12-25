@@ -550,15 +550,17 @@ it.each(acceptedMemoryGroupChanges)(
   async (change) => {
     const f = await batchFixture();
     const history = change === "history" || change === "history-unrelated";
+    const listHistory = vi.fn(async () => []);
+    const openHistory = vi.fn(async () => null);
     if (history) {
       f.owner.tool.sessionKey = "agent:main:memory-import";
       f.owner.tool.workspaceDir = tempDirs.make("knowledge-import-workspace-");
       const reader = vi.spyOn(memoryHistory, "openMemoryHistoryReader").mockResolvedValue({
         assertCurrent() {},
         close() {},
-        listSources: async () => [],
+        listSources: listHistory,
         canResume: async () => true,
-        open: async () => null,
+        open: openHistory,
       });
       onTestFinished(() => reader.mockRestore());
     }
@@ -638,11 +640,18 @@ it.each(acceptedMemoryGroupChanges)(
     };
     if (history) {
       if (unrelated) {
-        await expect(check()).rejects.toThrow(/publication pending/);
+        expect(await check()).toBe(false);
+        for (const operation of ["import_lancedb", "import_history"] as const) {
+          await expect(f.service.memory_import_progress({ operation }, f.owner)).rejects.toThrow(
+            /publication pending/,
+          );
+        }
         expect(interrupted.mutation(f.access(), claims[0]!.requestId).receipt?.state).toBe(
           "accepted",
         );
         expect(read).not.toHaveBeenCalled();
+        expect(listHistory).not.toHaveBeenCalled();
+        expect(openHistory).not.toHaveBeenCalled();
         return;
       }
       await check();

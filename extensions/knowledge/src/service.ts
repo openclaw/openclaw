@@ -530,27 +530,31 @@ export function createKnowledgeService(
               );
             }
             if (history) {
-              await runtime.enqueue(
+              const recoverHistory = await runtime.enqueue(
                 access.assertCurrent,
                 async () => {
-                  if (await runtime.client.call("memoryImportPending", access)) {
+                  const pending = await runtime.client.call("memoryImportPending", access);
+                  const latest = (await runtime.client.call("history", access, { limit: 1 }))
+                    .mutations[0];
+                  const source =
+                    latest &&
+                    (await runtime.client.call("historyPublicationSource", access, {
+                      requestId: latest.requestId,
+                    }));
+                  if (pending) {
                     savedMemories = true;
-                    const latest = (await runtime.client.call("history", access, { limit: 1 }))
-                      .mutations[0];
-                    const source =
-                      latest &&
-                      (await runtime.client.call("historyPublicationSource", access, {
-                        requestId: latest.requestId,
-                      }));
-                    if (latest && !source) {
+                    if (!source) {
                       await runtime.client.call("resumeMemoryImport", access);
                     }
                   }
+                  return Boolean(source);
                 },
                 { signal: access.signal },
               );
-              const { importMemoryHistorySource } = await import("./memory-history-import.js");
-              await importMemoryHistorySource({ api, tool, runtime, access, recoverOnly: true });
+              if (recoverHistory) {
+                const { importMemoryHistorySource } = await import("./memory-history-import.js");
+                await importMemoryHistorySource({ api, tool, runtime, access, recoverOnly: true });
+              }
             }
             let workspaceCursor: string | undefined;
             if (check && requestedFiles === undefined) {

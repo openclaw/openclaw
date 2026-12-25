@@ -510,7 +510,7 @@ it("refuses unadmitted, session-only and typed operator claims before global his
     const f = await historyImport(audience);
     try {
       await expect(
-        f.service.memory_import_progress({ operation: "check" }, f.tool),
+        f.service.memory_import_progress({ operation: "import_history" }, f.tool),
       ).rejects.toThrow(
         /gateway request scope|instance binding|operator authority|authenticated operator/u,
       );

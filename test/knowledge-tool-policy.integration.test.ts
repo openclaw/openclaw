@@ -234,6 +234,54 @@ async function openImport(text: string, sources: readonly MemoryScribeSource[] =
   return { f, workspace, work, file, checkpoints, key, selectSavedMemories, runSelected };
 }
 
+it.each([false, true])("retries an accepted note publication with history=%s", async (history) => {
+  const note = "The rescue depot is Willow Quay.";
+  const sources: MemoryScribeSource[] = history ? ["memory-md", "sessions"] : ["memory-md"];
+  const { f, runSelected, checkpoints, key, file } = await openImport(note, sources);
+  const complete = vi
+    .spyOn(await import("../src/agents/isolated-completion.js"), "runIsolatedCompletion")
+    .mockResolvedValue({
+      text: JSON.stringify({ items: [{ kind: "fact", excerpt: note }] }),
+      provider: "test",
+      model: "scribe",
+      owner: { kind: "harness", id: "openclaw" },
+    });
+  onTestFinished(() => complete.mockRestore());
+  const reported = vi.fn<(complete: boolean, reason?: string) => void>();
+  {
+    using interrupted = f.interruptNote();
+    await memoryImportResult.run(reported, runSelected).catch(() => undefined);
+    expect(interrupted).toHaveBeenCalled();
+  }
+  const pending = expectDefined(
+    (await f.ui("history", {})).mutations.find(
+      (row: { state: string }) => row.state === "accepted",
+    ),
+    "accepted note publication",
+  );
+  expect(await checkpoints.lookup(key)).toBeUndefined();
+  expect(reported.mock.calls.some(([done]) => done)).toBe(false);
+  reported.mockClear();
+  expect((await memoryImportResult.run(reported, runSelected)).text).toContain(
+    "Scribe status: done",
+  );
+  expect(reported).toHaveBeenLastCalledWith(true, undefined);
+  expect(await checkpoints.lookup(key)).toBe(file.sha256);
+  expect((await f.ui("mutation", { requestId: pending.requestId })).receipt).toMatchObject({
+    requestId: pending.requestId,
+    state: "published",
+  });
+  const claims = (await f.ui("grep", { query: "Willow Quay", kind: "claim", mode: "phrase" })).hits;
+  expect(claims).toHaveLength(1);
+  expect(claims[0].record.title).toBe(note);
+  complete.mockClear();
+  expect((await runSelected()).text).toContain("Scribe status: done");
+  expect(complete).not.toHaveBeenCalled();
+  expect(
+    (await f.ui("grep", { query: "Willow Quay", kind: "claim", mode: "phrase" })).hits,
+  ).toHaveLength(1);
+});
+
 type HistoryPrompt = { source: { id: string }; fragments: { text: string; line: number }[] };
 
 function historyReply(fragments: HistoryPrompt["fragments"], misquote = false) {
