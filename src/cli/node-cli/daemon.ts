@@ -1,4 +1,5 @@
 import { colorize } from "../../../packages/terminal-core/src/theme.js";
+import { resolveRetainedNodeExtraCaCerts } from "../../bootstrap/node-startup-env.js";
 import {
   resolveDaemonInstallPlanInputs,
   resolveDaemonRuntimeBinDir,
@@ -32,6 +33,7 @@ import {
 } from "../../daemon/runtime-pin-state.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { buildNodeServiceEnvironment } from "../../daemon/service-env.js";
+import { omitProcessLocalServiceEnv } from "../../daemon/service-managed-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
 import {
@@ -337,7 +339,13 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     title: "Node daemon runtime",
   });
   const environment = buildNodeServiceEnvironment({
-    env: installEnv,
+    env: {
+      ...installEnv,
+      NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(
+        omitProcessLocalServiceEnv(process.env),
+        omitProcessLocalServiceEnv(existingManagedCommand?.environment ?? {}),
+      ),
+    },
     execPath: restoreServiceCli?.executable,
     runtime,
     // Match the Gateway install path so supervised services keep the chosen
@@ -368,6 +376,8 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       delete environment.OPENCLAW_GATEWAY_PASSWORD;
     }
   }
+  const installedCaSource =
+    existingManagedCommand?.environmentValueSources?.NODE_EXTRA_CA_CERTS ?? "inline";
   const updateSelectors =
     process.platform === "win32" ? [] : formatNodeStateSelectors(environment, shellState);
   const updateCommand = formatCliCommand("openclaw node install --force", installEnv).replace(
@@ -419,6 +429,11 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
             workingDirectory,
             environment,
             environmentValueSources: {
+              ...(installedCaSource !== "inline" &&
+              environment.NODE_EXTRA_CA_CERTS ===
+                existingManagedCommand?.environment?.NODE_EXTRA_CA_CERTS
+                ? { NODE_EXTRA_CA_CERTS: installedCaSource }
+                : {}),
               OPENCLAW_GATEWAY_TOKEN: "file",
               OPENCLAW_GATEWAY_PASSWORD: "file", // pragma: allowlist secret
               CF_ACCESS_CLIENT_ID: "file",

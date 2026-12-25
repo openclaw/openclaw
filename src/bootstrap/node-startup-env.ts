@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
+import { isTruthyEnvValue } from "../infra/env.js";
+import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { matchesVersionManagerPath } from "../shared/version-manager-path.js";
 
 export const LINUX_CA_BUNDLE_PATHS = [
@@ -7,6 +9,8 @@ export const LINUX_CA_BUNDLE_PATHS = [
   "/etc/pki/tls/certs/ca-bundle.crt",
   "/etc/ssl/ca-bundle.pem",
 ] as const;
+
+export const OPENCLAW_NODE_EXTRA_CA_CERTS_READY = "OPENCLAW_NODE_EXTRA_CA_CERTS_READY";
 
 // Earlier releases wrote this into macOS services. Apple no longer updates it, so it
 // still carries roots the macOS trust store distrusts; NODE_USE_SYSTEM_CA replaces it.
@@ -20,6 +24,19 @@ type NodeStartupTlsEnvironment = {
   NODE_EXTRA_CA_CERTS?: string;
   NODE_USE_SYSTEM_CA?: string;
 };
+
+export function resolveRetainedNodeExtraCaCerts(
+  current: EnvMap,
+  installed: EnvMap,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  const currentCa = resolveEnvironmentValue(current, "NODE_EXTRA_CA_CERTS", platform);
+  const installedCa = resolveEnvironmentValue(installed, "NODE_EXTRA_CA_CERTS", platform);
+  const addedByCli =
+    isTruthyEnvValue(current[OPENCLAW_NODE_EXTRA_CA_CERTS_READY]) &&
+    LINUX_CA_BUNDLE_PATHS.some((bundle) => bundle === currentCa);
+  return addedByCli ? (installedCa ?? currentCa) : (currentCa ?? installedCa);
+}
 
 /** Resolves NODE_* TLS env values without overwriting user-provided settings. */
 export function resolveNodeStartupTlsEnvironment(
