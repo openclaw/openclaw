@@ -13,6 +13,7 @@ import type {
 import { afterEach, expect, it, vi } from "vitest";
 import { createRuntimeSpies } from "../test-support/runtime-spies.js";
 import plugin from "./index.js";
+import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 const PROXY_URL = "https://litellm.example/v1";
 const DEFAULT_MODEL: ModelDefinitionConfig = {
@@ -221,4 +222,10 @@ it.each([
       "models" in cfg ? "replace" : "merge",
     ).models,
   );
+});
+
+it("lets the model config decide streaming usage for LiteLLM routes", () => {
+  expect(manifest.providerRequest?.providers?.litellm).toEqual({
+    openAICompletions: { honorConfiguredStreamingUsage: true },
+  });
 });

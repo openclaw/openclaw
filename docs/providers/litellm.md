@@ -109,6 +109,10 @@ openclaw models set litellm/your-model-id
 
 `--refresh` rereads the proxy's model list, including context and output limits.
 
+To record token usage for streamed replies, set `compat: { supportsUsageInStreaming: true }` on each
+model row. OpenClaw then sends `stream_options.include_usage`. The setting keeps applying after the
+model list is refreshed, and `false` turns the request off.
+
 Chat model choices include `claude-opus-4-6` and the models the proxy lists with `mode: "chat"`.
 Models with another mode are left out. Models without a mode follow the
 [shared listing rule](/plugins/sdk-provider-plugins/model-catalogs#live-model-discovery). To classify

@@ -193,10 +193,16 @@ Provider fields:
 
 `openAICompletions` flags:
 
-| Field                           | Type      | What it means                                                                                                                                                                                                                                                                                                                                              |
-| ------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `supportsStreamingUsage`        | `boolean` | The provider accepts `stream_options.include_usage`, so streaming requests ask for usage by default.                                                                                                                                                                                                                                                       |
-| `honorConfiguredStreamingUsage` | `boolean` | The provider delegates `supportsUsageInStreaming` to the operator. A model's configured `compat.supportsUsageInStreaming` wins over the catalog row's value after live discovery. Without a configured value, the catalog value applies. No other compat field is affected. Use it for proxies whose model list does not describe what the proxy supports. |
+| Field                           | Type      | What it means                                                                                        |
+| ------------------------------- | --------- | ---------------------------------------------------------------------------------------------------- |
+| `supportsStreamingUsage`        | `boolean` | The provider accepts `stream_options.include_usage`, so streaming requests ask for usage by default. |
+| `honorConfiguredStreamingUsage` | `boolean` | The model config, not the catalog, decides streaming usage for this provider. See below.             |
+
+`honorConfiguredStreamingUsage` is for proxies whose model list does not describe what the proxy
+supports. When a model row sets `compat.supportsUsageInStreaming`, that value wins over the catalog
+row's value on routes the catalog owns, including rows from live discovery. Rows added with
+`openclaw models add` and rows that leave the field unset keep the catalog value. No other `compat`
+field is affected.
 
 `modelParamsSchema` validates `params` in `agents.defaults.models["provider/model"]`
 and `agents.entries.<agentId>.models["provider/model"]`. It does not cover global or
