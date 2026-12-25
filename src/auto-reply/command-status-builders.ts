@@ -145,7 +145,7 @@ export function buildSkillsMessagePaginated(
     "",
     ...items.map(({ text }) => {
       const short = truncateCodePoints(text, SKILL_DESCRIPTION_LIMIT);
-      return `• ${short}${short === text ? "" : "…"}`;
+      return `• ${short === text ? text : `${short.trimEnd()}…`}`;
     }),
     "",
     items.length > 0
