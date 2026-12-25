@@ -1373,3 +1373,93 @@ it.each([390, 1280])(
     ).toEqual([first, "Sure.", second]);
   },
 );
+it.each([
+  [390, false],
+  [390, true],
+  [1280, false],
+  [1280, true],
+] as const)(
+  "does not scroll backwards as a Talk preamble folds at %i px (batched %s)",
+  async (width, batched) => {
+    await page.viewport(width, 844);
+    fixture = createComposerContainer();
+    fixture.style.cssText = "display:block;height:844px;width:100%";
+    document.body.append(fixture);
+    const runId = "talk-realtime-consult-42";
+    const transcript = createChatTranscript(() => "fold", { canFollowEnd: () => true });
+    const messages = Array.from({ length: 20 }, (_, i) => ({
+      role: i % 2 ? "assistant" : "user",
+      content: "Earlier message " + i,
+      __openclaw: { id: "past-" + i },
+    }));
+    const preamble = "I’ll check the latest reports and their original sources. ".repeat(3);
+    const props = createChatProps({
+      transcript,
+      paneId: "fold",
+      sessionKey: "fold",
+      stream: null,
+      streamStartedAt: Date.now(),
+      messages,
+    });
+    renderChatPropsInto(fixture, props);
+    await document.fonts.ready;
+    await expect.poll(() => transcript.isPositionSettled).toBe(true);
+    const frame = () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => resolve());
+      });
+    for (let i = 0; i < 6; i++) {
+      await frame();
+    }
+    Object.assign(props, {
+      realtimeTalkActive: true,
+      runActive: true,
+      runId,
+      realtimeTalkConsultRunId: runId,
+      stream: preamble,
+    });
+    renderChatPropsInto(fixture, props);
+    await expect.poll(() => fixture!.textContent).toContain("I’ll check the latest");
+    for (let i = 0; i < 6; i++) {
+      await frame();
+    }
+    transcript.scrollToEnd();
+    const thread = fixture.querySelector(".chat-thread")!;
+    await expect
+      .poll(
+        () =>
+          thread.scrollTop > 0 && thread.scrollHeight - thread.clientHeight - thread.scrollTop <= 1,
+      )
+      .toBe(true);
+    const before = thread.scrollTop;
+    props.stream = null;
+    props.messages = [
+      ...messages,
+      {
+        role: "assistant",
+        content: preamble,
+        stopReason: "stop",
+        openclawStreamFallback: {
+          source: "segment",
+          itemId: "preamble",
+          replacementText: preamble,
+        },
+        __openclaw: { id: "step", runId },
+      },
+    ];
+    if (!batched) {
+      renderChatPropsInto(fixture, props);
+      await frame();
+      expect(thread.scrollTop).toBeGreaterThanOrEqual(before - 1);
+    }
+    props.messages = [
+      ...props.messages,
+      toolResult("news", "web_search", "Latest headlines.", Date.now(), { runId }),
+    ];
+    renderChatPropsInto(fixture, props);
+    for (let i = 0; i < 6; i++) {
+      await frame();
+      expect(thread.scrollTop).toBeGreaterThanOrEqual(before - 1);
+    }
+  },
+);

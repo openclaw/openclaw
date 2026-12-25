@@ -2,6 +2,7 @@ import type { Virtualizer } from "@tanstack/virtual-core";
 import { fnv1aUtf16 } from "../../../../../src/shared/fnv1a.js";
 import { CONTROL_UI_BUILD_INFO } from "../../../build-info.ts";
 import { i18n } from "../../../i18n/index.ts";
+import { transcriptRunId } from "../chat-thread-run-identity.ts";
 import { getExpandedToolCards, getExpandedUserMessages } from "../chat-thread.ts";
 import type { ChatWidgetLayout } from "../session-message-cache.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
@@ -43,6 +44,7 @@ export class TranscriptLayoutOwner {
   private restoring = false;
   rowShift = 0;
   talkConsultActive = false;
+  private showingTalkProgress = false;
   private rowGeometry: readonly TranscriptRowGeometry[] = [];
   rowLayout?: ChatWidgetLayout;
   private rowPresentation = "";
@@ -70,6 +72,12 @@ export class TranscriptLayoutOwner {
   configureRows(props: ChatThreadProps, avatarPlacement: string, transient: boolean): void {
     this.ready = !props.loading;
     this.talkConsultActive = Boolean(props.realtimeTalkConsultRunId);
+    // A progress segment and its tool result can arrive together or separately.
+    // Only the active consult's own tail should retain its height.
+    this.showingTalkProgress =
+      this.talkConsultActive &&
+      !transient &&
+      transcriptRunId(props.messages.at(-1)) === props.realtimeTalkConsultRunId;
     this.initialSubmission = props.initialSubmission === true;
     this.restoring = props.restoring === true;
     this.rowLayout = transient ? undefined : props.widgetLayout;
@@ -392,6 +400,18 @@ export class TranscriptLayoutOwner {
     const before = shrinking ? this.viewport?.scrollTop : undefined;
     const staysInRange =
       before !== undefined && before >= 0 && height - this.viewport!.clientHeight > before + 1;
+    // Folding a streamed tool preamble into Progress must not pull the entire
+    // conversation backwards. Let the next update fill this small gap. Larger
+    // changes (navigation or history replacement) still release the old range.
+    if (
+      this.showingTalkProgress &&
+      before &&
+      !staysInRange &&
+      previous !== undefined &&
+      previous - height <= this.viewport!.clientHeight / 2
+    ) {
+      return false;
+    }
     this.rangeHeights.set(element, height);
     element.style.height = `${height}px`;
     if (before !== undefined && !staysInRange) {

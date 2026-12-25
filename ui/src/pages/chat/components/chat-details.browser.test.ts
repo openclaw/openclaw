@@ -499,6 +499,45 @@ describe("chat Details presentation", () => {
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("keeps newly arriving Details from moving the conversation during Talk", async () => {
+    await page.viewport(1700, 900);
+    const { updateChat, conversation, trigger, open } = await fixture(
+      props({ progressCard: undefined, realtimeTalkActive: true }),
+      1320,
+      false,
+      "desktop",
+    );
+    const width = conversation.getBoundingClientRect().width;
+    updateChat({
+      progressCard: card,
+      selectedSession: { key: card.sessionKey, kind: "direct", sessionId: "first-save" },
+    });
+    flush();
+    await expect.poll(() => trigger.hidden).toBe(false);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(conversation.getBoundingClientRect().width).toBe(width);
+    updateChat({ realtimeTalkActive: false });
+    flush();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(conversation.getBoundingClientRect().width).toBe(width);
+    open(trigger);
+    await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("keeps an already visible panel when Talk starts", async () => {
+    await page.viewport(1700, 900);
+    const { updateChat, trigger } = await fixture(
+      props({ realtimeTalkActive: false }),
+      1320,
+      false,
+      "desktop",
+    );
+    await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("true");
+    updateChat({ realtimeTalkActive: true });
+    flush();
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  });
+
   it("automatically docks within the available pane, preserves intent, and releases its column", async () => {
     await page.viewport(1700, 900);
     const { update, updateChat, frame, conversation, footer, trigger, panel } = await fixture(

@@ -170,15 +170,34 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   const observeDesktop = () =>
     desktop() && !props.deferDiscovery && isPresented() && (wantsPanel() || !knownContent());
   const visible = createDocumentVisibility();
-  const opened = () =>
-    available() &&
-    isPresented() &&
-    (props.mobileHost
-      ? (props.mobileHost.open || props.mobileHost.exiting) &&
-        !props.mobileHost.suspended &&
-        props.mobileHost.destination.area === "details" &&
-        (!props.mobileHost.destination.page || Boolean(props.mobileHost.destination.page.details))
-      : wantsPanel());
+  // A session ID can arrive in the same update as the first tool results.
+  // Decide before rendering so that even this first frame keeps the same width.
+  const [opened] = createSignal<boolean>(
+    (wasOpen) =>
+      available() &&
+      isPresented() &&
+      (props.mobileHost
+        ? (props.mobileHost.open || props.mobileHost.exiting) &&
+          !props.mobileHost.suspended &&
+          props.mobileHost.destination.area === "details" &&
+          (!props.mobileHost.destination.page || Boolean(props.mobileHost.destination.page.details))
+        : wantsPanel() &&
+          (intent() === "open" || !props.chat?.realtimeTalkActive || wasOpen === true)),
+  );
+  // Keep a deferred panel closed when the call ends, until explicitly opened.
+  createEffect(
+    () =>
+      props.chat?.realtimeTalkActive &&
+      !props.mobileHost &&
+      isPresented() &&
+      intent() === "auto" &&
+      !opened(),
+    (hold) => {
+      if (hold) {
+        setIntent("closed");
+      }
+    },
+  );
   const cachedReady = () =>
     props.chat?.cachedDetails?.subagents !== undefined &&
     props.chat.cachedDetails.automations !== undefined;
