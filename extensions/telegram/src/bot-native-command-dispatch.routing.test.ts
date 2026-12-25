@@ -464,7 +464,7 @@ describe("registered native command routing through the message pipeline", () =>
     ]);
     expect(await nativeTurns(bound.bot, 15591, "/alpha_skill run")).toEqual([]);
     expect(await nativeTurns(fallback.bot, 15592, "/alpha_skill run")).toEqual([
-      expect.objectContaining({ SessionKey: "agent:alpha:main" }),
+      expect.objectContaining({ SessionKey: `agent:alpha:telegram:bot-b:direct:${from.id}` }),
     ]);
     expect(await nativeTurns(fallback.bot, 15593, "/beta_skill run")).toEqual([]);
     const pressure = await publishMenu(
