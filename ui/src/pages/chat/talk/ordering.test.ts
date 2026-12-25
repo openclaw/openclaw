@@ -14,7 +14,7 @@ import {
 } from "./conversation.ts";
 import { useRealtimeTalkMicrophoneFixture } from "./input.test-support.ts";
 import { RealtimeTalkSession } from "./session.ts";
-import type { RealtimeTalkTranscript } from "./shared.ts";
+import type { RealtimeTalkConsultDelivery, RealtimeTalkTranscript } from "./shared.ts";
 import {
   dispatchCompletedToolCall,
   dispatchRealtimeEvent as emit,
@@ -283,7 +283,7 @@ describe("browser Talk provider item ordering", () => {
     const sideband = (
       type: string,
       text: string,
-      consultDelivery?: { runId: string; messageId: string },
+      consultDelivery?: RealtimeTalkConsultDelivery,
     ) => {
       const done = type.endsWith(".done");
       call.dispatch({
@@ -315,7 +315,7 @@ describe("browser Talk provider item ordering", () => {
       }
     }
     const itemId = "item_hours";
-    const binding = { runId: "consult-run", messageId: "consult-reply" };
+    const binding = { runId: "consult-run", messageId: "consult-reply", spokenResponseOrder: 2 };
     call.dispatch({
       event: "talk.event",
       payload: {
@@ -343,6 +343,7 @@ describe("browser Talk provider item ordering", () => {
         emit(call.peer, { type: "session.output_transcript.delta", delta: "Open" });
       }
       sideband("output.text.delta", "Open", binding);
+      expect(call.transcripts.at(-1)?.consultDelivery).toEqual(binding);
       const readback = call.entryStates()[2];
       expect(readback?.findConsultReply?.([], binding.runId)).toBeDefined();
       emit(call.peer, { type: "session.output_transcript.delta", delta: " on Sundays" });
@@ -429,18 +430,21 @@ describe("browser Talk provider item ordering", () => {
     { created: true, text: "Other question." },
     { created: true, text: "" },
     { created: false, text: "Other question." },
+    { created: false, text: "Open until five." },
+    { created: false, text: "Open" },
     { created: false, text: "" },
     { created: false, text: "  " },
   ])(
     "keeps another turn's final ($text) out of a readback with turn.created=$created",
     async ({ created, text }) => {
-      const { call, itemId } = await startHoursReadback();
+      const { call, itemId, binding } = await startHoursReadback();
       const turn = { id: "hours", role: "assistant" };
       if (created) {
         emit(call.peer, { type: "turn.created", turn });
       }
       emit(call.peer, { type: "output_transcript.added", item: { text: "Open" } });
       const active = call.entryStates()[0]!;
+      expect(call.transcripts.at(-1)?.consultDelivery).toEqual(binding);
       expect(active.findConsultReply).toBeDefined();
       emit(call.peer, { type: "turn.done", turn: { ...turn, id: "other", transcript: text } });
       expect(call.entryStates()[0]).toMatchObject({
@@ -450,6 +454,9 @@ describe("browser Talk provider item ordering", () => {
       });
       emit(call.peer, { type: "output_transcript.added", item: { text: " on Sundays" } });
       expect(call.entryStates()[0]?.text).toBe("Open on Sundays");
+      if (!created) {
+        emit(call.peer, { type: "turn.created", turn });
+      }
       const reply = "Open on Sundays.";
       emit(call.peer, { type: "turn.done", turn: { ...turn, transcript: reply } });
       const expected = text.trim() ? [text, reply] : [reply];
@@ -494,30 +501,46 @@ describe("browser Talk provider item ordering", () => {
   );
 
   it.each([
-    { created: true, transcript: "" },
-    { created: false, transcript: "" },
-    { created: false, transcript: "Corrected words." },
+    { created: true, transcript: "", boundary: "user" },
+    { created: false, transcript: "", boundary: "user" },
+    { created: false, transcript: "Corrected words.", boundary: "user" },
+    { created: false, transcript: "Open until five.", boundary: "user" },
+    { created: false, transcript: "Open until five.", boundary: "delegation" },
+    { created: true, transcript: "Open until five.", boundary: "assistant" },
   ])(
-    "retires a readback on interruption after '$transcript' with turn.created=$created",
-    async ({ created, transcript }) => {
+    "retires an interrupted readback at the next $boundary after '$transcript' (turn.created=$created)",
+    async ({ created, transcript, boundary }) => {
       const call = await start(undefined, "gpt-live-test");
-      emit(call.peer, { type: "delegation.context.appended", delegation_item_id: "item_old" });
+      const append = (id: string) =>
+        emit(call.peer, { type: "delegation.context.appended", delegation_item_id: id });
+      append("item_old");
       emit(call.peer, { type: "output_transcript.added", item: { text: "Open" } });
-      const previous = { id: "old", role: "assistant" };
       if (created) {
-        emit(call.peer, { type: "turn.created", turn: previous });
+        emit(call.peer, { type: "turn.created", turn: { id: "old", role: "assistant" } });
       }
-      emit(call.peer, { type: "turn.done", turn: { ...previous, transcript } });
-      expect(call.entryStates()[0]?.isStreaming).toBe(!created);
-      emit(call.peer, { type: "turn.created", turn: { id: "user", role: "user" } });
-      expect(call.entryStates()[0]?.isStreaming).toBe(false);
+      const id = boundary === "assistant" ? "other" : "old";
+      emit(call.peer, { type: "turn.done", turn: { id, role: "assistant", transcript } });
+      expect(call.entryStates()[0]?.isStreaming).toBe(!created || id === "other");
+      if (boundary === "delegation") {
+        append("item_old");
+        expect(call.entryStates()[0]?.isStreaming).toBe(true);
+        append("item_next");
+      } else if (boundary === "user") {
+        emit(call.peer, { type: "turn.created", turn: { id: "user", role: "user" } });
+      }
+      if (boundary !== "assistant") {
+        expect(call.entryStates()[0]?.isStreaming).toBe(false);
+      }
       const turn = { id: "new", role: "assistant" };
       emit(call.peer, { type: "turn.created", turn });
+      expect(call.entryStates()[0]?.isStreaming).toBe(false);
       emit(call.peer, { type: "output_transcript.added", item: { text: "New reply." } });
       expect(call.entryStates().at(-1)?.text).toBe("New reply.");
       emit(call.peer, { type: "turn.done", turn: { ...turn, transcript: "New reply." } });
       await waitForFast(() => expect(call.saved().at(-1)).toBe("New reply."));
-      expect(call.writes().at(-1)?.params.delegationItemId).toBeUndefined();
+      expect(call.writes().at(-1)?.params.delegationItemId).toBe(
+        boundary === "delegation" ? "item_next" : undefined,
+      );
     },
   );
 
@@ -579,7 +602,7 @@ describe("browser Talk provider item ordering", () => {
     { name: "is still speaking", ackDoneBeforeAppend: false },
     { name: "starts with a delta alone", ackDoneBeforeAppend: false, deltaAck: true },
     {
-      name: "finishes and the readback skips turn.created",
+      name: "finishes and the readback has no turn ID",
       ackDoneBeforeAppend: true,
       snapshotOnly: true,
     },
@@ -591,7 +614,7 @@ describe("browser Talk provider item ordering", () => {
       const binding = { runId, messageId: "consult-reply" };
       const turn = (
         phase: "created" | "done",
-        id: string,
+        id: string | undefined,
         role: "user" | "assistant",
         transcript: string,
       ) => emit(call.peer, { type: `turn.${phase}`, turn: { id, role, transcript } });
@@ -698,7 +721,7 @@ describe("browser Talk provider item ordering", () => {
         name: "openclaw_agent_consult",
         runId,
       });
-      turn("done", "turn_delivery", "assistant", ` ${delivery}`);
+      turn("done", snapshotOnly ? undefined : "turn_delivery", "assistant", ` ${delivery}`);
       expect(call.transcripts.at(-1)?.consultDelivery).toEqual(binding);
       turn("created", "turn_extra", "assistant", " More");
       turn("done", "turn_extra", "assistant", " More details?");

@@ -7,7 +7,11 @@ import {
   markOwnedTranscriptPayload,
 } from "./transcript-payload-ownership.js";
 
-export const MODEL_CONTEXT_PRIVATE_METADATA_KEYS = ["upstreamUserText", "spokenResponse"] as const;
+export const MODEL_CONTEXT_PRIVATE_METADATA_KEYS = [
+  "upstreamUserText",
+  "spokenResponse",
+  "spokenResponseOrder",
+] as const;
 
 const stripDetails = memoizeFrozenPlainDataProjection((record: Record<string, unknown>) => {
   const details = asOptionalRecord(record.details);

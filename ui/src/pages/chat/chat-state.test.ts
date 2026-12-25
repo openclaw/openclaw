@@ -813,37 +813,55 @@ describe("canonical session message recovery", () => {
     }
   });
 
-  it("keeps the complete readback when an earlier partial refresh arrives last", async () => {
-    const answer = { ...textMessage("Linked answer"), __openclaw: { id: "reply", seq: 1 } };
-    const result = (spokenResponse: string) => ({
-      ok: true,
-      message: { ...answer, __openclaw: { ...answer["__openclaw"], spokenResponse } },
-    });
-    const { state, request } = createSessionEventState({
-      connected: true,
-      chatMessages: [answer],
-      chatHistoryPagination: { hasMore: false },
-    });
-    const partial = createDeferred<ReturnType<typeof result>>();
-    const complete = result("Sunny until noon.");
-    request.mockReturnValueOnce(partial.promise).mockResolvedValueOnce(complete);
-    const refresh = () =>
-      emitGatewayEvent(state, "sessions.changed", {
-        sessionKey: state.sessionKey,
-        agentId: "main",
-        phase: "message",
-        reason: "message.refresh",
-        messageId: "reply",
+  it.each([
+    { reason: "same delivery", previous: "Sunny", current: "Sunny until noon.", order: undefined },
+    {
+      reason: "shorter retry",
+      previous: "The library opens on Sunday",
+      current: "Doors open at noon.",
+      order: 2,
+    },
+  ])(
+    "keeps the latest readback when an older refresh arrives last ($reason)",
+    async ({ previous, current, order }) => {
+      const answer = { ...textMessage("Linked answer"), __openclaw: { id: "reply", seq: 1 } };
+      const result = (spokenResponse: string, spokenResponseOrder?: number) => ({
+        ok: true,
+        message: {
+          ...answer,
+          __openclaw: {
+            ...answer["__openclaw"],
+            spokenResponse,
+            ...(spokenResponseOrder ? { spokenResponseOrder } : {}),
+          },
+        },
       });
-    refresh();
-    refresh();
-    await vi.waitFor(() => expect(state.chatMessages[0]).toEqual(complete.message));
-    partial.resolve(result("Sunny"));
-    await new Promise<void>((resolve) => {
-      setImmediate(resolve);
-    });
-    expect(state.chatMessages[0]).toEqual(complete.message);
-  });
+      const { state, request } = createSessionEventState({
+        connected: true,
+        chatMessages: [order ? result(previous).message : answer],
+        chatHistoryPagination: { hasMore: false },
+      });
+      const earlier = createDeferred<ReturnType<typeof result>>();
+      const complete = result(current, order);
+      request.mockReturnValueOnce(earlier.promise).mockResolvedValueOnce(complete);
+      const refresh = () =>
+        emitGatewayEvent(state, "sessions.changed", {
+          sessionKey: state.sessionKey,
+          agentId: "main",
+          phase: "message",
+          reason: "message.refresh",
+          messageId: "reply",
+        });
+      refresh();
+      refresh();
+      await vi.waitFor(() => expect(state.chatMessages[0]).toEqual(complete.message));
+      earlier.resolve(result(previous));
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(state.chatMessages[0]).toEqual(complete.message);
+    },
+  );
 
   it("keeps a spoken response when an older full history request finishes last", async () => {
     const answer = { ...textMessage("Linked answer"), __openclaw: { id: "reply", seq: 1 } };

@@ -316,6 +316,53 @@ it("keeps speech below its own answer when history arrives mid-sentence", async 
   expect(fixture!.textContent).toMatch(/Two headlines\..*Wait, focus on Europe\./s);
 });
 
+it.each([390, 1280])("shows a retry over the earlier saved readback at %i px", async (width) => {
+  await page.viewport(width, 820);
+  fixture = createComposerContainer();
+  fixture.style.cssText = "display:block;height:820px;width:100%";
+  document.body.append(fixture);
+  const consultDelivery = { runId: "consult", messageId: "reply", spokenResponseOrder: 2 };
+  const answer = (spokenResponse: string, spokenResponseOrder: number) => ({
+    role: "assistant",
+    content: "[Library](https://example.org/library) opens at noon on Sunday.",
+    __openclaw: { id: "reply", runId: "consult", spokenResponse, spokenResponseOrder },
+  });
+  const previous = "The library opens on Sunday";
+  const retry = "Doors open at noon.";
+  const [entries, setEntries] = createSignal(createRealtimeTalkConversationState().entries);
+  const props = createChatProps({
+    messages: [answer(previous, 1)],
+    chatBubbleMode: true,
+    realtimeTalkActive: true,
+    readRealtimeTalkConversation: entries,
+  });
+  const spoken = () => fixture!.querySelector(".chat-spoken-response")?.textContent;
+  renderChatPropsInto(fixture, props);
+  await expect.poll(spoken).toContain(previous);
+  const delivery = { role: "assistant", itemId: "retry", consultDelivery } as const;
+  const live = updateRealtimeTalkConversation(createRealtimeTalkConversationState(), {
+    ...delivery,
+    text: "Doors open",
+    final: false,
+  });
+  setEntries(live.entries);
+  flush();
+  await expect.poll(spoken).toContain("Doors open");
+  expect(spoken()).not.toContain(previous);
+  setEntries(
+    updateRealtimeTalkConversation(live, { ...delivery, text: retry, final: true }).entries,
+  );
+  await expect.poll(spoken).toContain(retry);
+  const announcement = () => fixture!.querySelector(".chat-spoken-announcement")?.textContent;
+  expect(announcement()).toBe(retry);
+  props.messages = [answer(retry, 2)];
+  renderChatPropsInto(fixture, props);
+  await expect.poll(announcement).toBe("");
+  expect(spoken()).toContain(retry);
+  expect(fixture.querySelectorAll(".chat-spoken-response")).toHaveLength(1);
+  expect(fixture.querySelectorAll(".chat-text a")).toHaveLength(1);
+});
+
 it.each([320, 390, 1280])("keeps a spoken response stable at %i px", async (width) => {
   await page.viewport(width, 820);
   fixture = createComposerContainer();

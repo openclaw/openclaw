@@ -865,7 +865,7 @@ it("restores bounded relay history after the original voice provider finishes cl
   }
 });
 
-const readbackOrders = ["browser first", "sideband first", "sideband only"];
+const readbackOrders = ["browser first", "sideband first", "sideband only", "new delivery"];
 it.each(readbackOrders)("stores one public readback (%s)", async (order) => {
   const voiceSessionId = expectDefined(
     (
@@ -899,21 +899,18 @@ it.each(readbackOrders)("stores one public readback (%s)", async (order) => {
       now: 5,
     },
   );
-  const delegationItemId = "weather";
   const text = "It is sunny this afternoon.";
   const partial = "It is sunny";
-  expectDefined(
-    browserRequest?.onDelegationConsultDelivery,
-    "delivery callback",
-  )({ delegationItemId, runId, messageId });
-  const browserFinal = async () => {
+  const deliver = expectDefined(browserRequest?.onDelegationConsultDelivery, "delivery callback");
+  deliver({ delegationItemId: "weather", runId, messageId });
+  const browserFinal = async (entryId: string, delegationItemId: string, words: string) => {
     expectOk(
       await dispatch("talk.client.transcript", {
         sessionKey: "main",
         voiceSessionId,
         role: "assistant",
-        entryId: "1",
-        text,
+        entryId,
+        text: words,
         delegationItemId,
       }),
     );
@@ -923,16 +920,22 @@ it.each(readbackOrders)("stores one public readback (%s)", async (order) => {
     "provider transcript",
   );
   if (order === "browser first") {
-    await browserFinal();
+    await browserFinal("1", "weather", text);
   }
   sideband("assistant", partial, true);
   sideband("user", "What about tomorrow?", true);
   sideband("assistant", "Let me check.", true);
+  let spokenResponse = order === "sideband only" ? partial : text;
   if (order === "sideband first") {
-    await browserFinal();
+    await browserFinal("1", "weather", text);
+  } else if (order === "new delivery") {
+    spokenResponse = "Sunny.";
+    deliver({ delegationItemId: "retry", runId, messageId });
+    await browserFinal("2", "retry", spokenResponse);
+    // Even a complete browser copy of the first attempt must not replace the retry.
+    await browserFinal("1", "weather", text);
   }
   expectOk(await dispatch("talk.client.close", { sessionKey: "main", voiceSessionId }));
-  const spokenResponse = order === "sideband only" ? partial : text;
   expect(readSessionTranscriptMessageEvents({ ...scope, sessionId })).toMatchObject([
     { event: { message: { content, __openclaw: { runId, spokenResponse } } } },
     {

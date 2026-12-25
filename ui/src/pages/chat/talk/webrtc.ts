@@ -1,3 +1,4 @@
+import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { REALTIME_VOICE_DESCRIBE_VIEW_TOOL_NAME } from "../../../../../src/talk/describe-view-tool.js";
@@ -41,6 +42,17 @@ const MAX_DELEGATION_DELIVERIES = 1_024;
 const utf8Encoder = new TextEncoder();
 
 type DelegationDelivery = RealtimeTalkConsultDelivery | "awaiting" | null;
+
+function readConsultDelivery(
+  delivery: Record<string, unknown> | undefined,
+): RealtimeTalkConsultDelivery | undefined {
+  const { runId, messageId } = delivery ?? {};
+  if (typeof runId !== "string" || !runId || typeof messageId !== "string" || !messageId) {
+    return undefined;
+  }
+  const spokenResponseOrder = asPositiveSafeInteger(delivery?.spokenResponseOrder);
+  return { runId, messageId, ...(spokenResponseOrder ? { spokenResponseOrder } : {}) };
+}
 
 export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private peer: RTCPeerConnection | null = null;
@@ -353,34 +365,21 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         }
         const previous = this.delegationDeliveries.get(id);
         if (previous !== null && previous !== "awaiting") {
-          this.discardPendingDelegationDelivery(id);
-          this.pendingDelegationDeliveryId = id;
+          this.replacePendingDelegationDelivery(id);
         }
         return;
       }
       case "turn.created":
         if (event.turn?.role === "assistant" && event.turn.id) {
           if (this.assistantTurn?.id && this.assistantTurn.id !== event.turn.id) {
-            if (this.assistantTurn.delegationId) {
-              this.setDelegationDelivery(this.assistantTurn.delegationId, null);
+            this.retireAssistantTurn();
+            if (this.closed) {
+              return;
             }
-            this.assistantTurn = undefined;
           }
           this.observeAssistantTurn(event.turn.id);
         } else if (event.turn?.role === "user") {
-          this.discardPendingDelegationDelivery();
-          const active = this.assistantTurn;
-          if (active?.delegationId && !active.id) {
-            // No turn ID remains to distinguish later speech after a barge-in.
-            this.setDelegationDelivery(active.delegationId, null);
-            this.assistantTurn = undefined;
-            this.ctx.callbacks.onTranscript?.({
-              role: "assistant",
-              text: "",
-              final: true,
-              textMode: "snapshot",
-            });
-          }
+          this.replacePendingDelegationDelivery();
         }
         return;
       case "turn.done": {
@@ -402,16 +401,9 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
           ) {
             return;
           }
-          // Before turn.created, a named final needs matching speech to claim
-          // the readback. An empty final settles it only once the ID is known.
-          const unrelated = active?.id
-            ? turnId !== active.id
-            : active?.streamed !== undefined &&
-              turnId &&
-              (typeof text !== "string" ||
-                !text.trim() ||
-                !text.trimStart().startsWith(active.streamed.trimStart().slice(0, 256).trimEnd()));
-          if (unrelated) {
+          // Only turn.created can name an ongoing readback. A shared
+          // transcript prefix is not evidence that a named final belongs to it.
+          if (active && (active.id || active.delegationId) && turnId !== active.id) {
             // A late final belongs to its own history entry. It must not end
             // the current readback or switch the call back to listening.
             if (typeof text === "string" && text.trim()) {
@@ -625,20 +617,16 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       if (final && !transcriptId) {
         return;
       }
-      const { runId, messageId } = asOptionalRecord(data.consultDelivery) ?? {};
+      const consultDelivery = output
+        ? readConsultDelivery(asOptionalRecord(data.consultDelivery))
+        : undefined;
       this.ctx.callbacks.onTranscript?.({
         role: output ? "assistant" : "user",
         text: data.text,
         final,
         textMode: final ? "snapshot" : "verbatim",
         ...(final ? { transcriptId } : {}),
-        ...(output &&
-        typeof runId === "string" &&
-        runId &&
-        typeof messageId === "string" &&
-        messageId
-          ? { consultDelivery: { runId, messageId } }
-          : {}),
+        ...(consultDelivery ? { consultDelivery } : {}),
       });
       return;
     }
@@ -650,7 +638,8 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       this.ctx.callbacks.onTalkEvent?.({ type: "tool.call", name: tool.name, runId: tool.runId });
       return;
     }
-    const { runId, messageId } = asOptionalRecord(tool.result) ?? {};
+    const result = asOptionalRecord(tool.result);
+    const { runId, messageId } = result ?? {};
     if (
       event.type !== "tool.result" ||
       event.final !== true ||
@@ -659,18 +648,14 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     ) {
       return;
     }
-    if (
-      typeof event.itemId === "string" &&
-      event.itemId &&
-      typeof messageId === "string" &&
-      messageId
-    ) {
+    const delivery = readConsultDelivery(result);
+    if (typeof event.itemId === "string" && event.itemId && delivery) {
       const previous = this.delegationDeliveries.get(event.itemId);
       if (previous === "awaiting") {
         this.setDelegationDelivery(event.itemId, null);
-        this.ctx.callbacks.onTranscriptDelivery?.(event.itemId, { runId, messageId });
+        this.ctx.callbacks.onTranscriptDelivery?.(event.itemId, delivery);
       } else if (previous === undefined) {
-        this.setDelegationDelivery(event.itemId, { runId, messageId });
+        this.setDelegationDelivery(event.itemId, delivery);
       }
       // An interrupted item still ends placement for its admitted run.
     } else if (event.turnId !== runId || event.itemId !== undefined || messageId !== undefined) {
@@ -690,11 +675,32 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     this.pendingDelegationDeliveryId = undefined;
   }
 
-  private discardPendingDelegationDelivery(nextId?: string): void {
+  private retireAssistantTurn(): void {
+    const active = this.assistantTurn;
+    this.assistantTurn = undefined;
+    if (active?.delegationId) {
+      this.setDelegationDelivery(active.delegationId, null);
+      if (active.streamed !== undefined) {
+        this.ctx.callbacks.onTranscript?.({
+          role: "assistant",
+          text: "",
+          final: true,
+          textMode: "snapshot",
+        });
+      }
+    }
+  }
+
+  private replacePendingDelegationDelivery(nextId?: string): void {
     const pending = this.pendingDelegationDeliveryId;
     if (pending && pending !== nextId) {
       this.setDelegationDelivery(pending, null);
-      this.pendingDelegationDeliveryId = undefined;
+    }
+    this.pendingDelegationDeliveryId = nextId;
+    // A user interruption or a new delegation ends an unnamed readback.
+    // Otherwise a delayed turn.created can still identify the current speech.
+    if (this.assistantTurn?.delegationId && !this.assistantTurn.id) {
+      this.retireAssistantTurn();
     }
   }
 

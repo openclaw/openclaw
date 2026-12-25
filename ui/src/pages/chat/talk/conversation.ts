@@ -2,7 +2,10 @@ import { readAssistantStreamSegmentIdentity } from "@openclaw/gateway-client/bro
 import { commonPrefixLength } from "@openclaw/normalization-core/string-normalization";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { readSessionTranscriptRunId } from "../../../../../src/sessions/transcript-events.js";
-import { readAssistantSpokenResponse } from "../../../../../src/shared/assistant-display-content.ts";
+import {
+  readAssistantSpokenResponse,
+  readAssistantSpokenResponseOrder,
+} from "../../../../../src/shared/assistant-display-content.ts";
 import { extractTextCached } from "../../../lib/chat/message-extract.ts";
 import { resolveMessageRole } from "../../../lib/chat/message-normalizer.ts";
 import { isVisibleChatHistoryMessage } from "../../../lib/chat/message-visibility.ts";
@@ -19,7 +22,7 @@ import type {
   RealtimeTalkTranscriptOrder,
 } from "./shared.ts";
 
-type SavedReply = { runId: string; hasSpeech: boolean };
+type SavedReply = { runId: string; speechOrder: number };
 const savedConsultReplies = createTranscriptMemo<Map<string, SavedReply>>();
 
 // Keep consult matching in the lazy Talk runtime, off the chat startup path.
@@ -41,14 +44,23 @@ function findConsultReply(
       }
       const id = persistedMessageEntryId(message);
       if (id && isVisibleChatHistoryMessage(message) && extractTextCached(message)?.trim()) {
-        byId.set(id, { runId, hasSpeech: Boolean(readAssistantSpokenResponse(message)) });
+        byId.set(id, {
+          runId,
+          speechOrder: readAssistantSpokenResponse(message)
+            ? (readAssistantSpokenResponseOrder(message) ?? 1)
+            : 0,
+        });
       }
     }
     return byId;
   });
   const saved = replies.get(delivery.messageId);
   if (saved?.runId === delivery.runId) {
-    return { id: delivery.messageId, hasSpeech: saved.hasSpeech };
+    // A retry belongs to the same reply, but its earlier readback cannot replace it.
+    return {
+      id: delivery.messageId,
+      hasSpeech: saved.speechOrder >= (delivery.spokenResponseOrder ?? 1),
+    };
   }
   // The active text stream is at the tail and has no persisted row yet.
   return liveAnswerRunId === delivery.runId ? { id: undefined, hasSpeech: false } : undefined;

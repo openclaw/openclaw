@@ -147,7 +147,7 @@ describe("spoken copy of a consult reply", () => {
     line: {
       role: "user" | "assistant";
       text: string;
-      consultDelivery?: { runId?: string; messageId?: string };
+      consultDelivery?: { runId?: string; messageId?: string; spokenResponseOrder?: number };
     },
     agentStore = false,
     consultReply: ConsultReply | null = reply,
@@ -287,7 +287,7 @@ describe("spoken copy of a consult reply", () => {
 
   it.each([
     ["a delegation delivery in a separate", { runId }, false],
-    ["a delegation delivery in the agent", { runId }, true],
+    ["a delegation delivery in the agent", { runId, spokenResponseOrder: 2 }, true],
   ] as const)(
     "keeps the consult reply once for %s store and reports the spoken copy as a duplicate",
     async (label, consultDelivery, agentStore) => {
@@ -326,6 +326,7 @@ describe("spoken copy of a consult reply", () => {
         message: { content: [{ type: "text", text: reply }] },
       });
       expect(answer).not.toHaveProperty("message.__openclaw.spokenResponse");
+      expect(answer).not.toHaveProperty("message.__openclaw.spokenResponseOrder");
       for (const query of ["all Markdown files", "AGENTS.md"]) {
         const { hits } = await searchSessionTranscripts({
           ...scope,
@@ -433,7 +434,7 @@ describe("spoken copy of a consult reply", () => {
   it.each([false, true])("preserves the next user turn (partial %s)", async (partial) => {
     const { scope, nextTurn, result, replyId } = await speakAfterConsultReply(
       "voice-consult-overlap",
-      { role: "assistant", text: spoken, consultDelivery: { runId } },
+      { role: "assistant", text: spoken, consultDelivery: { runId, spokenResponseOrder: 2 } },
       true,
       reply,
       findTalkConsultReply,
