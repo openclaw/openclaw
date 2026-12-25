@@ -208,7 +208,7 @@ it("pins the index per physical store, so a binding moved to a fresh store rende
   const stub = {
     hasCurrentRegistry: () => true,
     grantFor: () => undefined,
-    recallRead: async () => ({ text: `index of ${vaultId}` }),
+    recallRead: async () => ({ text: `index of ${vaultId}`, withdrawalCount: 0 }),
     async open(_principal: unknown, _options: { provision: boolean }): Promise<unknown> {
       return {
         kind: "ready",
@@ -353,7 +353,8 @@ it("omits the index for conversation, missing and sandboxed audiences and revoke
   expect(await hook(event, hookContext(f, { memoryAudience: conversation }))).toBeUndefined();
   expect(await hook(event, hookContext(f, { memoryAudience: undefined }))).toBeUndefined();
   expect(await hook(event, hookContext(f, { sandboxed: true }))).toBeUndefined();
-  const epochEvent = { ...event, promptCacheEpoch: "opaque-key" };
+  const epochEvent = { ...event, messages: [{ timestamp: 1 }], promptCacheEpoch: "opaque-key" };
+  expect(await hook(epochEvent, hookContext(f, { sessionId: undefined }))).toBeUndefined();
   const ctx = hookContext(f);
   expect((await hook(epochEvent, ctx)).appendSystemContext).toContain("Private page title");
   f.revoke();

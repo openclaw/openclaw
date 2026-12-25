@@ -110,7 +110,7 @@ it("keeps the Claude CLI system prompt byte-identical as its history window slid
     };
   };
 
-  const oldest = Date.now();
+  const oldest = Date.now() - 120_000;
   const later = oldest + 60_000;
   const append = (timestamp: number) =>
     sessionManager.appendMessageAsync({ role: "user", content: "Prior turn", timestamp });
@@ -189,6 +189,12 @@ it("keeps the Claude CLI system prompt byte-identical as its history window slid
     await busySave;
   }
 
+  const withdrawNote = async (id: string) =>
+    f.service.withdraw({ ...f.fence(await f.current(id)), reason: "No longer valid" }, f.tool);
+  const temporary = await f.save("Temporary garden note");
+  expect((await withdrawNote(temporary.id)).state).toBe("published");
+  expect((await prepare(trimmedEntry)).systemPrompt).toBe(trimmed.systemPrompt);
+
   const target = f.fence(await f.current(saved.items[0]!.id));
   const otherChat = {
     ...f.tool,
@@ -207,17 +213,25 @@ it("keeps the Claude CLI system prompt byte-identical as its history window slid
   const refreshed = await prepare(trimmedEntry);
   expect(refreshed.promptCacheEpoch).toBe(trimmed.promptCacheEpoch);
   expect(refreshed.systemPrompt).not.toContain(claim);
+  expect(refreshed.systemPrompt).toBe(first.systemPrompt);
   expect((await prepare()).systemPrompt).not.toContain(claim);
 });
 
 it("returns and pins a cold index with an unrelated save queued behind the render", async () => {
   const f = await memoryIndexFixture(tempDirs);
+  await f.put("old_withdrawal", { lifecycle: "withdrawn" });
   await f.put("budget_note", { title: "Budget note" });
+  const onFirstUse = vi.fn();
+  f.stores.onFirstUse = onFirstUse;
   const rendered = Promise.withResolvers<void>();
   const releaseSave = Promise.withResolvers<void>();
   const call = f.runtime.client.call.bind(f.runtime.client);
+  let reads = 0;
   let queuedSave: Promise<void> | undefined;
   const spy = vi.spyOn(f.runtime.client, "call").mockImplementation(async (...args) => {
+    if (args[0] === "memoryIndex") {
+      ++reads;
+    }
     const result = await call(...args);
     if (args[0] === "memoryIndex" && !queuedSave) {
       queuedSave = f.runtime.enqueue(f.access.assertCurrent, async () => {
@@ -274,4 +288,6 @@ it("returns and pins a cold index with an unrelated save queued behind the rende
     releaseSave.resolve();
     await queuedSave;
   }
+  expect(reads).toBe(1);
+  expect(onFirstUse).toHaveBeenCalledOnce();
 });

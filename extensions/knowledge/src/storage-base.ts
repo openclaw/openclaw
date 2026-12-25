@@ -48,7 +48,6 @@ export class StorageBase {
   protected readonly real: RealVault;
   private readonly observedHashes = new Map<string, { stamp: string; hash: string }>();
   private readonly git: GitHistory;
-  private readonly withdrawalCounts = new Map<string, number>();
   constructor(
     readonly config: StoreConfig,
     protected readonly store = new SqliteIdentityStore(config.statePath),
@@ -70,9 +69,8 @@ export class StorageBase {
     return this.real.run(access, operation, true);
   }
   protected reportWithdrawalCount(binding: string, count: number): void {
-    if (this.onWithdrawalCount && count > (this.withdrawalCounts.get(binding) ?? 0)) {
-      this.withdrawalCounts.set(binding, count);
-      this.onWithdrawalCount(binding, count);
+    if (count > 0) {
+      this.onWithdrawalCount?.(binding, count);
     }
   }
   protected retrievalBinding(access: VaultAccess) {

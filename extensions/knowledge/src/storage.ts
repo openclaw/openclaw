@@ -243,11 +243,12 @@ export class KnowledgeStorage extends StorageConversations {
     }
     return this.run(access, async (vault) => {
       const data = await vault.scan();
-      const records = this.store.withDatabase((db) =>
-        eligible(data, withdrawnIds(db, this.retrievalBinding(access)), false),
+      const withdrawn = this.store.withDatabase((db) =>
+        withdrawnIds(db, this.retrievalBinding(access)),
       );
+      const records = eligible(data, withdrawn, false);
       access.assertCurrent();
-      return { text: buildMemoryIndex(records, input.asOf) };
+      return { text: buildMemoryIndex(records, input.asOf), withdrawalCount: withdrawn.size };
     });
   }
   async gateIndex(access: VaultAccess) {

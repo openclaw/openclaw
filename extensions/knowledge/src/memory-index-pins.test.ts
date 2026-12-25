@@ -39,16 +39,21 @@ it("keeps pins on repeat scans and worker restart, then notices a separate publi
   const title = "Independent withdrawal target";
   const id = "external_target";
   await f.put(id, { title });
-  const read = () => readMemoryIndex(f.stores, ctx, Date.now());
+  const read = (asOf = Date.UTC(2026, 0, 4)) => readMemoryIndex(f.stores, ctx, asOf);
+  const cacheOnly = { ...ctx, hookInvocation: { cacheOnly: true, assertActive() {} } };
   const scan = () => f.runtime.client.call("catalog", f.access);
-  const original = await read();
+  const original = await read(Date.UTC(2026, 0, 2));
   expect(original).toContain(title);
-  await f.put("unrelated_edit", { title: "Unrelated edit" });
+  await f.put("unrelated_edit", {
+    title: "Unrelated edit",
+    recorded_at: "2026-01-03T00:00:00Z",
+    updated_at: "2026-01-03T00:00:00Z",
+  });
   await scan();
-  expect(await read()).toBe(original);
+  expect(await readMemoryIndex(f.stores, cacheOnly, Date.UTC(2026, 0, 4))).toBe(original);
   await f.runtime.client.close();
   await scan();
-  expect(await read()).toBe(original);
+  expect(await readMemoryIndex(f.stores, cacheOnly, Date.UTC(2026, 0, 4))).toBe(original);
 
   await f.runtime.client.close();
   const store = new SqliteIdentityStore(f.runtime.config.statePath);
@@ -74,5 +79,5 @@ it("keeps pins on repeat scans and worker restart, then notices a separate publi
   await scan();
   const next = await read();
   expect(next).not.toContain(title);
-  expect(next).toContain("Unrelated edit");
+  expect(next).not.toContain("Unrelated edit");
 });

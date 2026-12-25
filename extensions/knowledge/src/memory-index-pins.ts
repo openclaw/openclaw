@@ -1,5 +1,5 @@
 const MAX_PINNED_INDEXES = 512;
-type PinnedIndex = { binding: string; text: string };
+type PinnedIndex = { binding: string; asOf: number; text?: string };
 export const pinnedIndexes = new Map<string, PinnedIndex>();
 const withdrawals = new Map<string, number>();
 
@@ -12,9 +12,9 @@ export function observeIndexWithdrawals(binding: string, count: number): void {
     return;
   }
   withdrawals.set(binding, count);
-  for (const [key, index] of pinnedIndexes) {
+  for (const index of pinnedIndexes.values()) {
     if (index.binding === binding) {
-      pinnedIndexes.delete(key);
+      index.text = undefined;
     }
   }
 }

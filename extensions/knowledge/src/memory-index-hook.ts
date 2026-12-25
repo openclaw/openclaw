@@ -113,7 +113,7 @@ export async function readMemoryIndex(
   const cacheOnly = ctx.hookInvocation?.cacheOnly;
   for (;;) {
     const pinned = pinnedIndexes.get(key);
-    if (pinned) {
+    if (pinned?.text !== undefined) {
       access.assertCurrent();
       if (epoch) {
         pinnedIndexes.delete(key);
@@ -125,10 +125,17 @@ export async function readMemoryIndex(
       throw new IndexNotPinnedError("project memory budget exhausted; no pinned Knowledge index");
     }
     const withdrawalCount = indexWithdrawalCount(partition);
-    const { text } = await stores.recallRead(runtime.vaultId, "memoryIndex", access, { asOf });
+    const cutoff = pinned?.asOf ?? asOf;
+    const { text, withdrawalCount: rendered } = await stores.recallRead(
+      runtime.vaultId,
+      "memoryIndex",
+      access,
+      { asOf: cutoff },
+    );
     access.assertCurrent();
-    if (withdrawalCount === indexWithdrawalCount(partition)) {
-      pinIndex(key, { binding: partition, text });
+    const current = indexWithdrawalCount(partition);
+    if (current === withdrawalCount || current === rendered) {
+      pinIndex(key, { binding: partition, asOf: cutoff, text });
       return text;
     }
   }
