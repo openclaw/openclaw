@@ -400,11 +400,15 @@ describe("root memory repair", () => {
     },
   );
 
-  const writeMemoryPlugin = async (dir: string, kind = "memory") => {
+  const writeMemoryPlugin = async (dir: string, kind: string | null = "memory") => {
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(
       path.join(dir, "openclaw.plugin.json"),
-      JSON.stringify({ id: "Basic-Memory", kind, configSchema: { type: "object" } }),
+      JSON.stringify({
+        id: "Basic-Memory",
+        ...(kind ? { kind } : {}),
+        configSchema: { type: "object" },
+      }),
     );
     await fs.writeFile(path.join(dir, "index.js"), "module.exports = { register() {} };\n");
   };
@@ -459,9 +463,12 @@ describe("root memory repair", () => {
     expect(await suggestsMemorySystem(cfg)).toBe(true);
   });
 
-  it("keeps the suggestion when the memory slot names another kind of plugin", async () => {
+  it.each([
+    ["another kind", "context-engine"],
+    ["no kind", null],
+  ])("keeps the suggestion when the slot plugin declares %s", async (_label, kind) => {
     const pluginDir = path.join(tmpDir, "installed", "basic-memory");
-    await writeMemoryPlugin(pluginDir, "context-engine");
+    await writeMemoryPlugin(pluginDir, kind);
     const cfg = {
       plugins: { load: { paths: [pluginDir] }, slots: { memory: "Basic-Memory" } },
     } as OpenClawConfig;

@@ -10,11 +10,10 @@ export async function* collectWorkspaceSuggestionNotes(
   if (backupTip) {
     yield backupTip;
   }
-  const { usesWorkspaceMemorySystem } = await import("./doctor-memory-search.js");
-  if (
-    usesWorkspaceMemorySystem(scope.cfg, scope.agentId) &&
-    (await shouldSuggestMemorySystem(workspaceDir))
-  ) {
-    yield MEMORY_SYSTEM_PROMPT;
+  if (await shouldSuggestMemorySystem(workspaceDir)) {
+    const { usesWorkspaceMemorySystem } = await import("./doctor-memory-search.js");
+    if (usesWorkspaceMemorySystem(scope.cfg, scope.agentId)) {
+      yield MEMORY_SYSTEM_PROMPT;
+    }
   }
 }

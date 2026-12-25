@@ -139,7 +139,7 @@ export function usesWorkspaceMemorySystem(cfg: OpenClawConfig, agentId: string):
     workspaceDir: resolveAgentWorkspaceDir(cfg, agentId),
     includeDisabled: true,
   }).plugins.find((entry) => entry.id === memorySlot);
-  if (!plugin || (plugin.kind && !hasKind(plugin.kind, "memory"))) {
+  if (!plugin || !hasKind(plugin.kind, "memory")) {
     return true;
   }
   return !isActivatedManifestOwner({ plugin, normalizedConfig: plugins, rootConfig: cfg });
