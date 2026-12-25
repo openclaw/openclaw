@@ -209,6 +209,38 @@ OPENCLAW_WRAPPER= openclaw gateway install --force
 openclaw gateway restart
 ```
 
+#### Set the macOS LaunchAgent umask
+
+The macOS LaunchAgent sets `Umask` to `077` (`63` in the plist), and the Gateway
+and its child processes inherit it. Files they create in a shared directory can
+then be inaccessible to another account. OpenClaw can replace manual plist edits
+when it reinstalls or repairs the service.
+
+To widen it, add `umask 007` before the final `exec` in your wrapper and restart
+the Gateway. Without a wrapper, create a dedicated one from the account that owns
+the Gateway:
+
+```bash
+node_dir=$(dirname "$(command -v node)")
+cli_path=$(command -v openclaw)
+mkdir -p "$HOME/.local/bin"
+cat > "$HOME/.local/bin/openclaw-shared" <<EOF
+#!/bin/sh
+umask 007
+PATH="$node_dir:\$PATH"
+export PATH
+exec "$cli_path" "\$@"
+EOF
+chmod +x "$HOME/.local/bin/openclaw-shared"
+openclaw gateway install --wrapper "$HOME/.local/bin/openclaw-shared" --force
+openclaw gateway restart
+```
+
+The owning account and its group can then access new files, subject to each
+program's file mode and directory permissions. The wider umask also applies to
+new Gateway state files, so keep `077` on a single-user host. To restore it,
+remove the `umask` line, or remove a dedicated wrapper as shown above.
+
 ### Inside distrobox or Toolbx
 
 A service installed inside a distrobox or Toolbx container would run on the host.
