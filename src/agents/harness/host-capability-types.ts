@@ -92,7 +92,8 @@ export type AgentHarnessHostCapabilities = Readonly<{
   resolveInputAttachmentMedia?: () => Promise<
     readonly Readonly<import("../../media/media-facts.js").MediaFact>[]
   >;
-  prepareInputAudio?: () => Promise<readonly { mimeType: string; data: string }[]>;
+  /** `turnOnly` marks channel recordings that later turns must not reuse. */
+  prepareInputAudio?: () => Promise<readonly { mimeType: string; data: string; turnOnly?: true }[]>;
   prepareInputAttachments?: (request: {
     placement: "local-host";
     maxChars: number;

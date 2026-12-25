@@ -93,6 +93,7 @@ export async function buildTurnStartParams(
     taskSuggestionTools?: Pick<CodexDynamicToolBridge, "specs" | "callableTools">;
     requireExplicitMessageTarget?: boolean;
     historyProvenancePrefix?: string;
+    onTurnOnlyAudio?: () => void;
   },
 ): Promise<CodexTurnStartParams> {
   const modelSelection = options.preserveNativeTurnSettings
@@ -160,6 +161,9 @@ export async function buildTurnStartParams(
     };
   }
   const audio = await params.hostCapabilities.prepareInputAudio?.();
+  if (audio?.some((clip) => clip.turnOnly)) {
+    options.onTurnOnlyAudio?.();
+  }
   const prompt = options.promptText ?? params.prompt;
   const cyberAccessProgram = resolveCodexCyberAccessProgram(params);
   return {

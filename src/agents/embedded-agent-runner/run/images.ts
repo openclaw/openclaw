@@ -694,7 +694,7 @@ export async function materializeCurrentInputAudio(
   options: Omit<PromptMediaOptions, "model" | "provider" | "supportsNativeAudio">,
 ) {
   const budget = { remaining: MAX_AUDIO_BYTES };
-  const clips: { mimeType: string; data: string }[] = [];
+  const clips: { mimeType: string; data: string; turnOnly?: true }[] = [];
   for (const fact of media) {
     if (!fact.nativeAudio) {
       continue;
@@ -707,7 +707,11 @@ export async function materializeCurrentInputAudio(
       true,
     );
     if (block.type === "audio") {
-      clips.push({ mimeType: block.mimeType, data: block.data });
+      clips.push({
+        mimeType: block.mimeType,
+        data: block.data,
+        ...(fact.audioTurnOnly ? { turnOnly: true as const } : {}),
+      });
     }
   }
   if (!clips.length) {

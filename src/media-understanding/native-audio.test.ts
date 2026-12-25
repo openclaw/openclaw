@@ -29,6 +29,7 @@ async function run(
   scope?: "allow" | "deny",
   directReply = true,
   signal?: AbortSignal,
+  provider = "telegram",
 ) {
   return await withTestDir({ prefix: "openclaw-native-audio-" }, async (dir) =>
     withEnvAsync({ OPENCLAW_STATE_DIR: dir }, async () => {
@@ -39,7 +40,7 @@ async function run(
       await Promise.all([fs.writeFile(own, ogg), fs.writeFile(quoted, ogg)]);
       const ctx: MsgContext = {
         Body: "",
-        Provider: "telegram",
+        Provider: provider,
         media: [
           { path: own, contentType: "audio/ogg", kind: "audio", transcribed: true },
           {
@@ -99,6 +100,12 @@ describe("attachNativeAudio", () => {
     const media = await run("all");
     expect(media.some((fact) => fact.nativeAudio)).toBe(false);
     expect(media[0]).toMatchObject({ contentType: "audio/ogg", transcribed: true });
+  });
+
+  it("leaves app recordings to the Gateway", async () => {
+    const media = await run("all", undefined, undefined, undefined, "webchat");
+    expect(media.some((fact) => fact.nativeAudio)).toBe(false);
+    expect(transcode).not.toHaveBeenCalled();
   });
 
   it("ignores recordings further up the reply chain", async () => {

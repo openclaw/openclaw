@@ -212,7 +212,11 @@ export async function prepareCodexAttemptTurnRequest(
     if (!inferenceRoute) {
       assertCodexNativeContextFallbackAllowed(turnClient, threadId, turnContext);
     }
+    let hasChannelAudio = false;
     const turnStartParams = await buildTurnStartParams(runtimeParams, {
+      onTurnOnlyAudio: () => {
+        hasChannelAudio = true;
+      },
       threadId: resourceState.thread.threadId,
       cwd: resourceState.codexExecutionCwd,
       appServer: turnAppServer,
@@ -569,7 +573,7 @@ export async function prepareCodexAttemptTurnRequest(
         }
       };
       assertRecordingDestination();
-      if (hasAudio) {
+      if (hasChannelAudio) {
         const nativeAudioPolicyFingerprint = fingerprintNativeAudioPolicy(params.config);
         await connection.bindingStore.mutate(
           connection.bindingIdentity,

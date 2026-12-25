@@ -10,6 +10,7 @@ import { logWarn } from "../logger.js";
 import { transcodeAudioBufferForModel } from "../media/audio-transcode.js";
 import { normalizeMediaFacts, resolveMediaFactKind } from "../media/media-facts.js";
 import { saveMediaBuffer } from "../media/store.js";
+import { isInternalMessageChannel } from "../utils/message-channel.js";
 import { resolveScopeDecision } from "./resolve.js";
 import {
   createScopedMediaAttachmentCache,
@@ -25,6 +26,10 @@ export async function attachNativeAudio(params: {
   signal?: AbortSignal;
 }): Promise<void> {
   const { ctx, cfg, signal } = params;
+  // The Gateway already decided about app recordings, for the whole message.
+  if (isInternalMessageChannel(ctx.Provider)) {
+    return;
+  }
   const audio = cfg.tools?.media?.audio;
   const mode = audio?.native;
   if (!mode || mode === "off" || resolveScopeDecision({ scope: audio.scope, ctx }) === "deny") {
