@@ -272,6 +272,11 @@ it("drops a large page once a scan met its copy", async () => {
   const index = await newChat(f);
   expect(index).toContain("Healthy page");
   expect(index).not.toContain("Large page");
+  await rm(path.join(notes, "large-copy.md"));
+  await search(f);
+  const recovered = await newChat(f);
+  expect(recovered).toContain(RECENT);
+  expect(recovered).toContain("Large page");
 });
 
 it("drops a claim once a scan met another kind of record in place of its page", async () => {

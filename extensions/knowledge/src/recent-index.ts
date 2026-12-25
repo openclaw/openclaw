@@ -1,7 +1,11 @@
 import { lstatSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { tableExists } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import {
+  executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
+  getNodeSqliteKysely,
+} from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { annotationEvidence, annotationProblems } from "./annotations.js";
 import { EvidenceInspector } from "./evidence-files.js";
 import { EXTERNAL_OBSERVATION, type GitBatch } from "./git-history.js";
@@ -12,6 +16,7 @@ import type { PublicationFiles } from "./publication-files.js";
 import { parseRecord } from "./record-parse.js";
 import { digest } from "./scan-primitives.js";
 import { readSourceDescriptor } from "./source-records.js";
+import type { StorageTables } from "./storage-tables.js";
 import { scopeKey } from "./storage-types.js";
 import { activeNow } from "./temporal.js";
 
@@ -21,7 +26,7 @@ const MAX_CLAIMS = 12;
 const MAX_CHECKED_RECORDS = 160;
 const MAX_LOADED_RECORDS = 400;
 const MAX_EVIDENCE_BYTES = 16 * 1024 * 1024;
-const MAX_JOB_BYTES = 1024 * 1024;
+const MAX_JOB_BYTES = 16 * 1024 * 1024;
 const MAX_JOBS = 200;
 
 class ScanRequired extends Error {}
@@ -34,12 +39,10 @@ class RecentRecords {
   private readonly sizes = new Map<string, number>();
   private readonly evidence: EvidenceInspector;
   private readonly scopedRoot: string;
-  private readonly observed;
   private readonly admitted;
-  private readonly published;
   private evidenceBytes = 0;
   constructor(
-    db: DatabaseSync,
+    private readonly db: DatabaseSync,
     private readonly files: PublicationFiles,
     private readonly scope: Scope,
     private readonly binding: string,
@@ -49,18 +52,12 @@ class RecentRecords {
   ) {
     this.scopedRoot = path.join(files.root, scopeKey(scope));
     this.evidence = new EvidenceInspector(this.scopedRoot);
-    this.observed = db.prepare(
-      "SELECT path,raw FROM observations WHERE scope=? AND id=? AND hash!=''",
-    );
     this.admitted = db.prepare(
       `SELECT EXISTS (SELECT 1 FROM keyword_rows_v2_${digest(binding)} k WHERE k.id=o.id AND k.hash=o.hash)
          OR (SELECT h.at FROM history h WHERE h.scope=o.scope AND h.id=o.id ORDER BY h.sequence DESC LIMIT 1)>? AS proven
        FROM observations o WHERE scope=? AND id=?
        AND NOT EXISTS (SELECT 1 FROM keyword_withdrawals_v1 w WHERE w.binding=? AND w.id=o.id)
        AND NOT EXISTS (SELECT 1 FROM lifecycle_guards_v1 g WHERE g.binding=? AND g.id=o.id)`,
-    );
-    this.published = db.prepare(
-      "SELECT path,raw FROM history WHERE scope=? AND id=? AND sequence<=? AND at<=? ORDER BY sequence DESC LIMIT 1",
     );
   }
   get full() {
@@ -117,11 +114,19 @@ class RecentRecords {
       throw new ScanRequired();
     }
     const scope = scopeKey(this.scope);
-    const row = this.observed.get(scope, id);
-    if (row && !this.isUnchanged(`${scope}/${String(row.path)}`, String(row.raw))) {
+    const row = executeSqliteQueryTakeFirstSync(
+      this.db,
+      getNodeSqliteKysely<StorageTables>(this.db)
+        .selectFrom("observations")
+        .select(["path", "raw"])
+        .where("scope", "=", scope)
+        .where("id", "=", id)
+        .where("hash", "!=", ""),
+    );
+    if (row && !this.isUnchanged(`${scope}/${row.path}`, row.raw)) {
       throw new ScanRequired();
     }
-    const record = row && this.parse(String(row.path), String(row.raw));
+    const record = row && this.parse(row.path, row.raw);
     this.present.set(id, record);
     return record;
   }
@@ -190,11 +195,22 @@ class RecentRecords {
     ) {
       return undefined;
     }
-    const row = this.published.get(scopeKey(this.scope), id, this.upper, this.at);
+    const row = executeSqliteQueryTakeFirstSync(
+      this.db,
+      getNodeSqliteKysely<StorageTables>(this.db)
+        .selectFrom("history")
+        .select(["path", "raw"])
+        .where("scope", "=", scopeKey(this.scope))
+        .where("id", "=", id)
+        .where("sequence", "<=", this.upper)
+        .where("at", "<=", this.at)
+        .orderBy("sequence", "desc")
+        .limit(1),
+    );
     if (!row || row.raw === record.raw) {
       return row && { record, label: record };
     }
-    const label = this.parse(String(row.path), String(row.raw));
+    const label = this.parse(row.path, row.raw);
     return label &&
       label.kind === record.kind &&
       listable(label) &&
@@ -215,21 +231,37 @@ const listable = (record: LoadedRecord) =>
 // Only a scan can judge how an outside edit or a new ontology affects other records.
 // The next search that updates its tables stores that verdict.
 function hasUnsearchedChanges(db: DatabaseSync, scope: string, indexedAt: string): boolean {
-  const jobs = db
-    .prepare(
-      `SELECT CASE WHEN octet_length(batch)<=? THEN batch END AS batch
-       FROM git_jobs WHERE scope=? ORDER BY sequence DESC LIMIT ?`,
-    )
-    .iterate(MAX_JOB_BYTES, scope, MAX_JOBS);
-  let checked = 0;
-  for (const { batch } of jobs) {
-    const job: GitBatch | null = JSON.parse(String(batch));
+  let before = Number.MAX_SAFE_INTEGER;
+  for (let checked = 0; checked < MAX_JOBS; checked++) {
+    const row = executeSqliteQueryTakeFirstSync(
+      db,
+      getNodeSqliteKysely<StorageTables>(db)
+        .selectFrom("git_jobs")
+        .select("sequence")
+        .select((eb) =>
+          eb
+            .case()
+            .when(eb.fn<number>("octet_length", ["batch"]), "<=", MAX_JOB_BYTES)
+            .then(eb.ref("batch"))
+            .else(null)
+            .end()
+            .as("batch"),
+        )
+        .where("scope", "=", scope)
+        .where("sequence", "<", before)
+        .orderBy("sequence", "desc")
+        .limit(1),
+    );
+    if (!row) {
+      return false;
+    }
+    before = row.sequence;
+    const job: GitBatch | null = JSON.parse(row.batch ?? "null");
     if (job && job.at < indexedAt) {
       return false;
     }
     if (
       !job ||
-      ++checked === MAX_JOBS ||
       job.actor === EXTERNAL_OBSERVATION ||
       job.changes.some(
         ({ path: file }) =>
@@ -239,7 +271,7 @@ function hasUnsearchedChanges(db: DatabaseSync, scope: string, indexedAt: string
       return true;
     }
   }
-  return false;
+  return true;
 }
 
 export function readRecentIndex(
@@ -251,29 +283,38 @@ export function readRecentIndex(
 ): string {
   const key = scopeKey(scope),
     at = new Date(asOf).toISOString();
-  const state = db.prepare("SELECT indexed_at FROM keyword_state_v1 WHERE binding=?").get(binding);
-  if (!state || !tableExists(db, `keyword_rows_v2_${digest(binding)}`)) {
+  const kysely = getNodeSqliteKysely<StorageTables>(db);
+  const state = executeSqliteQueryTakeFirstSync(
+    db,
+    kysely.selectFrom("keyword_state_v1").select("indexed_at").where("binding", "=", binding),
+  );
+  if (!state || hasUnsearchedChanges(db, key, state.indexed_at)) {
     throw new ScanRequired();
   }
-  const indexedAt = String(state.indexed_at);
-  if (hasUnsearchedChanges(db, key, indexedAt)) {
-    throw new ScanRequired();
-  }
-  const newest = db
-    .prepare("SELECT sequence,id,at FROM history WHERE scope=? ORDER BY sequence DESC LIMIT ?")
-    .all(key, HISTORY_ROWS)
-    .map(({ sequence, id, at: savedAt }) => ({
-      sequence: Number(sequence),
-      id: String(id),
-      at: String(savedAt),
-    }));
+  const newest = executeSqliteQuerySync(
+    db,
+    kysely
+      .selectFrom("history")
+      .select(["sequence", "id", "at"])
+      .where("scope", "=", key)
+      .orderBy("sequence", "desc")
+      .limit(HISTORY_ROWS),
+  ).rows;
   const rows = newest.slice(newest.findLastIndex((row) => row.at > at) + 1);
   if (!rows.length) {
     throw new ScanRequired();
   }
   const pages = new Map<string, LoadedRecord>(),
     claims = new Map<string, LoadedRecord>();
-  const records = new RecentRecords(db, files, scope, binding, indexedAt, rows[0]!.sequence, at);
+  const records = new RecentRecords(
+    db,
+    files,
+    scope,
+    binding,
+    state.indexed_at,
+    rows[0]!.sequence,
+    at,
+  );
   const add = (id: string) => {
     const found = pages.has(id) || claims.has(id) ? undefined : records.entry(id);
     const [list, max] = found?.record.kind === "claim" ? [claims, MAX_CLAIMS] : [pages, MAX_PAGES];
