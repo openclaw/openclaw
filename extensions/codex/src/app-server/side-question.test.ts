@@ -513,6 +513,8 @@ describe("runCodexAppServerSideQuestion", () => {
     const turnStartCall = client.request.mock.calls.find(([method]) => method === "turn/start");
     expect(turnStartCall?.[1]).toMatchObject({
       threadId: "side-thread",
+      approvalPolicy: "never",
+      approvalsReviewer: "user",
       input: [
         { type: "text", text: "Describe this image.", text_elements: [] },
         { type: "image", url: `data:image/png;base64,${data}` },
@@ -537,7 +539,6 @@ describe("runCodexAppServerSideQuestion", () => {
       },
     });
     const turnStartParams = turnStartCall?.[1] as Record<string, unknown> | undefined;
-    expect(turnStartParams).not.toHaveProperty("approvalPolicy");
     expect(turnStartParams).not.toHaveProperty("sandboxPolicy");
     expect(client.request.mock.calls.at(-1)).toEqual([
       "thread/unsubscribe",

@@ -76,5 +76,9 @@ describe("Codex side-question app consent", () => {
     expect(fork).toMatchObject({
       approvalPolicy: testCase.expectedApprovalPolicy,
     });
+    const turn = client.request.mock.calls.find(([method]) => method === "turn/start")?.[1];
+    expect(turn).toMatchObject({
+      approvalPolicy: testCase.expectedApprovalPolicy,
+    });
   });
 });

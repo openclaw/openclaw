@@ -992,6 +992,8 @@ export async function runCodexAppServerSideQuestion(
               : {
                   threadId: sideThreadId,
                   input: buildCodexUserInput(params.question.trim(), params.images),
+                  approvalPolicy,
+                  approvalsReviewer: appServer.approvalsReviewer,
                   additionalContext: buildCodexTemporalAdditionalContext(sideRunParams, {
                     sessionStatusAvailable: toolBridge.callableTools.some(
                       (tool) => tool.name === "session_status",
