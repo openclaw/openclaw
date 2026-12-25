@@ -144,7 +144,6 @@ const AGY_BACKEND_ERROR = /^([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
 const AGY_VERIFICATION_REQUIRED = "Verification Required";
 const AGY_RETRY_BACKOFF_MS = 2_000;
 const AGY_RETRY_PROMPT = "continue";
-// Native tool kinds that cannot change state; any other or missing kind may have.
 const ACP_READ_ONLY_TOOL_KINDS = new Set(["read", "search", "think", "fetch", "switch_mode"]);
 
 const PART_SEPARATOR = "\n\n";
@@ -1149,7 +1148,6 @@ export async function runAcpHarnessAttempt(params: {
     }
     const previousIndex = entries.findIndex((entry) => entry.id === previousEntry?.id);
     const requestAnchor = admission?.entryId ?? findLastInput() ?? input.runId;
-    // The context above can predate this turn's user message.
     const admittedInput = entries.some((entry) => entry.id === admission?.entryId)
       ? undefined
       : recorder?.getPersistedMessage?.();
@@ -1893,7 +1891,6 @@ export async function runAcpHarnessAttempt(params: {
             if (segmentMayBeSilent) {
               segmentMayBeSilent = mayBecomeAcpSilentText(segmentText);
             }
-            // A reviewed answer is delivered only after the hook accepts it.
             if (!segmentMayBeSilent && !finalizeHookRunner) {
               await publishText(visibleText());
             }
@@ -1904,7 +1901,6 @@ export async function runAcpHarnessAttempt(params: {
             toolBoundaryPending = true;
           }
           const commentary = (!segmentText || !segmentMayBeSilent ? visibleText() : text).trim();
-          // A reviewed answer's pre-tool text is delivered only after the hook accepts it.
           if (
             commentary &&
             !finalizeHookRunner &&
@@ -2056,7 +2052,6 @@ export async function runAcpHarnessAttempt(params: {
       const message = `${params.label} could not complete this turn because permission was not granted.`;
       throw new AgentHarnessPreflightError(message, { userMessage: message });
     }
-    // Only the agent's own answer is reviewed, never the failed-tool notice below.
     const answer = text;
     if (
       (emptyReply ||
@@ -2254,7 +2249,6 @@ export async function runAcpHarnessAttempt(params: {
       for (const { message, entryId } of confirmedSteerInputs) {
         addSettledInput(message, entryId);
       }
-      // The hook runner takes no signal, so a Stop ends the wait here and drops the late verdict.
       const finalizeOutcome = await racePromiseWithAbortSignal(
         () =>
           runAgentHarnessBeforeAgentFinalizeHook({
@@ -2277,7 +2271,6 @@ export async function runAcpHarnessAttempt(params: {
         signal,
       );
       assertActive();
-      // A call that may write is the host's own only if the host ran that tool with those arguments.
       const hostRuns = [...(toolFacts?.executedToolCalls ?? [])];
       const ranOutsideHost = [...toolKinds].some(([id, kind]) => {
         if (ACP_READ_ONLY_TOOL_KINDS.has(kind ?? "")) {
@@ -2296,7 +2289,6 @@ export async function runAcpHarnessAttempt(params: {
       if (finalizeOutcome.action !== "revise") {
         finalPresentation = finalizeOutcome.finalPresentation;
       } else if (
-        // A new pass could repeat a committed effect, so keep this reply instead.
         !toolFacts?.didSendViaMessagingTool &&
         !toolFacts?.acceptedSessionSpawns.length &&
         !toolFacts?.successfulCronAdds &&

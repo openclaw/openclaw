@@ -1029,7 +1029,6 @@ describe("agent event handler", () => {
       text: "DRAFTMARK 1.",
       delta: "DRAFTMARK 1.",
     });
-    // before_agent_finalize asked for a revision; the ACP harness retracts its draft.
     await h.emit(
       runId,
       "assistant",
@@ -1059,7 +1058,6 @@ describe("agent event handler", () => {
     expect(final.state).toBe("final");
     const accepted = [{ type: "text", text: "FINALMARK 2." }];
     expect(final.message.content).toEqual(accepted);
-    // A saved answer leaves the live tail empty; an unsaved one is the tail.
     expect(final.message.openclawDisplayContent ?? accepted).toEqual(saved ? [] : accepted);
     expect(JSON.stringify(final.message)).not.toContain("DRAFTMARK");
     h.nowSpy?.mockRestore();

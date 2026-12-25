@@ -628,7 +628,6 @@ async function completeEmbeddedRun(
     input.settledTurnFinalizationOutcome === "not-attempted"
       ? input.attempt.agentTerminal
       : undefined;
-  // An accepted revise rejected this draft; a non-ok terminal must not hand it back as the reply.
   const revisedDraftRejected =
     Boolean(input.attempt.beforeAgentFinalizeRevisionReason) &&
     (terminalAborted || terminalTimedOut || Boolean(promptError));
