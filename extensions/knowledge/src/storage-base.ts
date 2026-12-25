@@ -27,7 +27,7 @@ import type { LoadedRecord } from "./model.js";
 import type { Receipt } from "./mutation-contract.js";
 import { PublicationFiles } from "./publication-files.js";
 import { RealVault, type StoreConfig } from "./real-vault.js";
-import { observeWithdrawals, withdrawnIds } from "./retrieval.js";
+import { observeWithdrawals } from "./retrieval.js";
 import type { ScanDirectories } from "./scan-primitives.js";
 import { readSourceDescriptor, recordSourceDependencies } from "./source-records.js";
 import type { StorageTables } from "./storage-tables.js";
@@ -65,22 +65,16 @@ export class StorageBase {
   }
   async run<T>(access: VaultAccess, operation: (vault: SampleVault) => Promise<T>): Promise<T> {
     access.assertCurrent();
-    this.store.withDatabase((db) => {
-      this.assertPublishedReadable(db);
-      if (this.onWithdrawal) {
-        for (const id of withdrawnIds(db, this.retrievalBinding(access))) {
-          this.announceWithdrawal(id);
-        }
-      }
-    });
+    this.store.withDatabase((db) => this.assertPublishedReadable(db));
     return this.real.run(access, operation, true);
   }
-  protected announceWithdrawal(id: string) {
-    if (!this.onWithdrawal || this.announcedWithdrawals.has(id)) {
+  protected announceWithdrawal(access: VaultAccess, id: string) {
+    const key = `${this.retrievalBinding(access)}:${id}`;
+    if (!this.onWithdrawal || this.announcedWithdrawals.has(key)) {
       return;
     }
     this.onWithdrawal(id);
-    this.announcedWithdrawals.add(id);
+    this.announcedWithdrawals.add(key);
   }
   protected retrievalBinding(access: VaultAccess) {
     return `${this.config.vaultId}:${scopeKey(access.scope)}`;
@@ -803,7 +797,7 @@ export class StorageBase {
       applyLifecycleGuards(db, records, this.retrievalBinding(access)),
     );
     for (const id of withdrawn) {
-      this.announceWithdrawal(id);
+      this.announceWithdrawal(access, id);
     }
     if (!pending) {
       this.flushGit(access);

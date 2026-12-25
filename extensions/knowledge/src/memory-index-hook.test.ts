@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { utimes, writeFile } from "node:fs/promises";
+import { readFile, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
@@ -49,6 +49,33 @@ it("appends a byte-stable index for owner-private sessions until the cutoff move
     hookContext(f),
   );
   expect(refreshed.appendSystemContext).toContain("Saved during the session");
+});
+
+it("drops a private pin when the same ID was already withdrawn in a conversation", async () => {
+  const f = await memoryFixture(tempDirs);
+  const title = "Private plan";
+  const privateCopy = await f.save(title);
+  const owner = f.context.authority.audience;
+  f.setAudience(f.conversation);
+  const conversationCopy = await f.save("Conversation plan");
+  const file = path.join(f.root, "conversations", f.sessionId, conversationCopy.path);
+  await writeFile(
+    file,
+    (await readFile(file, "utf8")).replace(conversationCopy.id, privateCopy.id),
+  );
+  const withdraw = async (id: string) =>
+    f.service.withdraw({ ...f.fence(await f.current(id)), reason: "No longer valid" }, f.tool);
+
+  expect((await withdraw(privateCopy.id)).state).toBe("published");
+  f.setAudience(owner);
+  const hook = f.hooks.before_prompt_build;
+  const event = { prompt: "Review plan", messages: [], promptCacheEpoch: "partition-withdrawal" };
+  const ctx = hookContext(f);
+  expect((await hook(event, ctx))?.appendSystemContext).toContain(title);
+
+  expect((await withdraw(privateCopy.id)).state).toBe("published");
+  const cacheOnly = { ...ctx, hookInvocation: { cacheOnly: true, assertActive() {} } };
+  expect(await hook(event, cacheOnly)).toBeUndefined();
 });
 
 it("offers permitted claim reads without trusting a namesake workspace reader", async () => {

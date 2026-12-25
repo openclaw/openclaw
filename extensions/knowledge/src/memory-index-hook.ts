@@ -68,10 +68,11 @@ export async function openPrivatePartition(
     return undefined;
   }
   const registryCurrent = stores.hasCurrentRegistry();
-  if (!registryCurrent) {
-    if (ctx.hookInvocation?.cacheOnly) {
+  if (ctx.hookInvocation?.cacheOnly) {
+    if (!registryCurrent) {
       return undefined;
     }
+  } else if (!registryCurrent || stores.onFirstUse) {
     await stores.ensure(signal);
   }
   const principal = memoryPrincipal(context, ctx.agentId, false, "default", stores.grantFor);
