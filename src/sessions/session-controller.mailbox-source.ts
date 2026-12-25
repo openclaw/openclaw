@@ -52,15 +52,17 @@ export function isSessionControllerSourceQueued(input: SessionControllerInput): 
   return input.phase === "preparing" || input.phase === "waiting" || input.phase === "injecting";
 }
 
-export function hasEarlierWaitingInput(input: SessionControllerInput): boolean {
+export function hasEarlierWaitingInput(input: SessionControllerInput, fromPerson = false): boolean {
   return input.mailbox.entries.some(
     (earlier) =>
       earlier.sequence < input.sequence &&
       isSessionControllerSourceQueued(earlier) &&
       !earlier.claim &&
+      !earlier.injection?.submitted &&
       !earlier.injection?.accepted &&
       !earlier.retirementRequested &&
-      !earlier.abortSignal.aborted,
+      !earlier.abortSignal.aborted &&
+      (!fromPerson || (earlier.fromPerson ?? earlier.phase !== "waiting")),
   );
 }
 
@@ -288,6 +290,7 @@ export function beginSessionControllerSourceInjection(
     },
     submitted() {
       if (started && !finished && input.injection === pending) {
+        pending.submitted = true;
         input.injectionOrder.submit();
       }
     },

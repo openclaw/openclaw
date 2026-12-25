@@ -57,6 +57,7 @@ This happens when:
 - the run is a Codex review or a manual compaction
 - the message has images and the runtime does not accept them, or a `before_agent_run` hook must inspect them
 - the message needs different permissions, a different workspace, or an explicitly selected account
+- in the Control UI and the native apps, an earlier message from a person is still waiting for its turn. Background results and waiting `/followup` messages do not hold yours back
 - the turn has finished or handed off
 
 If the model request fails while a steer is waiting, OpenClaw retries the original
