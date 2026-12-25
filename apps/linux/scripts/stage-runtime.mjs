@@ -45,7 +45,6 @@ export async function stageWindowsRuntime(work, target, pin) {
     const options = { signal: AbortSignal.timeout(300_000) };
     let response = await fetch(url, options);
     if (response.status === 618) {
-      // GitHub can serve a cached redirect whose release-asset JWT has expired.
       await response.body?.cancel();
       console.warn(`Bun ${name} download returned HTTP 618, requesting a fresh release redirect`);
       response = await fetch(`${url}?t=${Date.now()}`, options);
@@ -174,7 +173,6 @@ export async function stageRuntime(triple, { runtimeOnly = false, flavor = runti
     } else {
       fs.writeFileSync(path.join(work, "manifest.json"), "{}\n");
     }
-    // Native CI supplies its synthetic CLI next; real Tauri builds need the full package.
     if (flavor === "jit" && !runtimeOnly && target && JSON.parse(fs.readFileSync(path.join(work, "manifest.json"), "utf8")).files) {
       stagePackage(root, work, target);
     }
