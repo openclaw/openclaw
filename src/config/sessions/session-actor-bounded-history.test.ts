@@ -367,3 +367,41 @@ it.each([
     expect(snapshot.firstKeptRanges.get("summary")?.truncated).toBe(truncated);
   },
 );
+
+it.each([
+  { maxEvents: 4, truncated: undefined },
+  { maxEvents: 2, truncated: true },
+])(
+  "compares chat order when $maxEvents events load a reply stored before its question",
+  ({ maxEvents, truncated }) => {
+    const events = [
+      message("old", null),
+      { ...message("answer", "question"), appendMode: "side" },
+      { ...message("question", "old"), appendMode: "side" },
+      {
+        type: "leaf",
+        id: "selected",
+        parentId: "answer",
+        targetId: "answer",
+        appendParentId: "answer",
+        timestamp,
+      },
+      {
+        type: "compaction",
+        id: "summary",
+        parentId: "answer",
+        firstKeptEntryId: "question",
+        summary: "Earlier work.",
+        tokensBefore: 100,
+        timestamp,
+      },
+      message("next", "summary"),
+    ].map((event, rawSeq) => ({ rawSeq, event, serializedBytes: 100 }));
+    const { snapshot } = readSessionActorBoundedHistory(
+      { hot: hotState(5), events },
+      { maxBytes: 4096, maxEvents },
+    );
+    expect(snapshot.truncated).toBe(true);
+    expect(snapshot.firstKeptRanges.get("summary")?.truncated).toBe(truncated);
+  },
+);

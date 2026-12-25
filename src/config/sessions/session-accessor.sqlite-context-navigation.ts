@@ -8,6 +8,7 @@ import type {
 } from "./session-accessor.sqlite-contract.js";
 import { iterateUnindexedActiveTranscriptNavigation } from "./session-accessor.sqlite-history-navigation.js";
 import {
+  getActiveTranscriptKysely,
   selectActiveTranscriptIdentityRows,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
@@ -24,7 +25,7 @@ export function readBoundedRetentionRanges(
   rows: Array<{ event: TranscriptEvent; seq: number }>,
   headerOffset: number,
   detachedSequences?: ReadonlySet<number>,
-  omittedSeq = -Infinity,
+  omittedPosition = -1,
 ): SessionTranscriptBoundedActiveContext["firstKeptRanges"] {
   const sequences = new Map<string, number>();
   const cuts = rows.flatMap(({ event, seq }, endIndex) => {
@@ -77,6 +78,20 @@ export function readBoundedRetentionRanges(
       }
     }
   }
+  const firstKeptSequences = cuts.flatMap((cut) => sequences.get(cut.firstKeptEntryId) ?? []);
+  const truncatedSequences = new Set(
+    omittedPosition < 0 || firstKeptSequences.length === 0
+      ? []
+      : executeSqliteQuerySync(
+          projection.database.db,
+          getActiveTranscriptKysely(projection.database)
+            .selectFrom("session_transcript_active_events")
+            .select("event_seq")
+            .where("session_id", "=", projection.resolved.sessionId)
+            .where("event_seq", "in", transcriptPositionSet(projection, firstKeptSequences))
+            .where("active_position", "<=", omittedPosition),
+        ).rows.map((row) => row.event_seq),
+  );
   const ranges: SessionTranscriptBoundedActiveContext["firstKeptRanges"] = new Map();
   for (const cut of cuts) {
     const firstSeq = sequences.get(cut.firstKeptEntryId);
@@ -99,7 +114,7 @@ export function readBoundedRetentionRanges(
     ranges.set(cut.id, {
       startIndex: start + headerOffset,
       endIndex: cut.endIndex + headerOffset,
-      ...(omittedSeq >= firstSeq ? { truncated: true as const } : {}),
+      ...(truncatedSequences.has(firstSeq) ? { truncated: true as const } : {}),
     });
   }
   return ranges;

@@ -37,6 +37,7 @@ import {
   withRecentActiveTranscriptEvents as visitRecentEvents,
 } from "./session-accessor.sqlite-history.test-support.js";
 import { seedUnindexedTranscriptForTest } from "./session-accessor.sqlite-import.test-support.js";
+import { withTranscriptWriteSequence } from "./session-accessor.sqlite-transcript-write.js";
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { waitForSessionTranscriptProjection as waitProjection } from "./session-transcript-reconcile.js";
@@ -714,6 +715,50 @@ it("keeps the latest compaction ahead of superseded checkpoints and newer rows",
   expect(tight.truncated).toBe(true);
   expect(context.firstKeptRanges.get("summary")).not.toHaveProperty("truncated");
   expect(tight.firstKeptRanges.get("summary")).toHaveProperty("truncated", true);
+});
+
+it("reports lost kept history by chat order when replies are stored before questions", async ({
+  scope,
+}) => {
+  const chat = [
+    storedMessage("old", null, "user", "old"),
+    storedMessage("old-reply", "old", "assistant", "old reply"),
+    storedMessage("kept", "old-reply", "user", "kept"),
+    storedMessage("kept-reply", "kept", "assistant", "kept reply"),
+    storedMessage("kept-2", "kept-reply", "user", "kept 2"),
+    storedMessage("kept-reply-2", "kept-2", "assistant", "kept reply 2"),
+    compaction("summary", "kept-reply-2", "kept-2", "earlier work"),
+    storedMessage("next", "summary", "user", "next"),
+    storedMessage("next-reply", "next", "assistant", "next reply"),
+  ].map((event) =>
+    Object.assign(event, { timestamp: "2026-08-30T00:00:00.000Z", appendMode: "side" }),
+  );
+  const stored = [1, 0, 3, 2, 5, 4, 6, 8, 7].map((index) => chat[index]!);
+  await withTranscriptWriteSequence(scope, (writer) =>
+    writer.replaceEvents([
+      { type: "session", version: CURRENT_SESSION_VERSION, id: scope.sessionId },
+      ...stored,
+      {
+        type: "leaf",
+        id: "selected",
+        parentId: "next-reply",
+        targetId: "next-reply",
+        appendParentId: "next-reply",
+        timestamp: "2026-08-30T00:00:00.000Z",
+      },
+    ]),
+  );
+  await waitProjection(scope);
+
+  for (let maxEvents = 1; maxEvents <= 8; maxEvents++) {
+    const limits = { maxBytes: 65_536, maxEvents };
+    const manager = await SessionManager.openBoundedAsync(scope, limits);
+    const loaded = new Set(manager.getBranch().map((entry) => entry.id));
+    expect({
+      maxEvents,
+      historyDropped: manager.getHistoryGuardPressure(limits).historyDropped,
+    }).toEqual({ maxEvents, historyDropped: !loaded.has("kept-2") || !loaded.has("kept-reply-2") });
+  }
 });
 
 it("keeps reset history closed across compaction with a warm history cache", async ({ scope }) => {
