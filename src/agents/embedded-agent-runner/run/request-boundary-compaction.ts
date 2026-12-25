@@ -529,10 +529,11 @@ export function createRequestBoundaryCompaction(params: {
       }
       return undefined;
     };
-    if (failed && !historyGuard.shouldCompact) {
+    const canCompact = overWindow || params.isToolBoundarySafe?.() === true;
+    if (failed && !(historyGuard.shouldCompact && canCompact)) {
       return continueWithoutCompaction();
     }
-    if (!overWindow && params.isToolBoundarySafe?.() !== true) {
+    if (!canCompact) {
       return undefined;
     }
     // The warm request may differ only outside the cached prefix. Where the protocol keeps

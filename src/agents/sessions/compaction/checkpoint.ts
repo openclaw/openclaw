@@ -710,6 +710,7 @@ export function createColdCheckpointRequest(params: {
   options: SimpleStreamOptions;
   getDeferredToolNames?: () => ReadonlySet<string> | undefined;
   promptTokens: number;
+  largerReply?: { maxTokens: number; promptTokens: number };
   onResponse?: (response: AssistantMessage) => void;
   rejectedRequests?: ReadonlyMap<string, Error>;
 }): CheckpointRequest {
@@ -722,6 +723,7 @@ export function createColdCheckpointRequest(params: {
     },
   );
   let retryHistoryLimit = Number.POSITIVE_INFINITY;
+  let useLargerReply: boolean | undefined;
   return async (instruction, signal, onProgress) => {
     const request: AgentMessage = {
       role: "user",
@@ -734,9 +736,24 @@ export function createColdCheckpointRequest(params: {
       params.getDeferredToolNames?.();
     const isNative = nativeToolNames(params.model, params.tools, deferred);
     const paired = isNative ? dropSupersededPlaceholders(history, isNative) : history;
+    const requestTokens = estimateMessageTokenPressure(request);
+    const { largerReply } = params;
+    if (useLargerReply === undefined) {
+      const historyTokens = paired.reduce(
+        (sum, { message }) => sum + estimateMessageTokenPressure(message),
+        0,
+      );
+      const largerRoom = (largerReply?.promptTokens ?? 0) - requestTokens;
+      useLargerReply =
+        largerReply !== undefined &&
+        (historyTokens <= largerRoom ||
+          (historyTokens > params.promptTokens - requestTokens &&
+            fitColdHistory(paired, largerRoom).messages.length > 0));
+    }
+    const larger = useLargerReply ? largerReply : undefined;
     const { messages: fitted, dropped } = fitColdHistory(
       paired,
-      Math.min(retryHistoryLimit, params.promptTokens - estimateMessageTokenPressure(request)),
+      Math.min(retryHistoryLimit, (larger?.promptTokens ?? params.promptTokens) - requestTokens),
     );
     const messages = isNative ? pairNativeToolResults(fitted, isNative) : fitted;
     if (messages.length === 0 && paired.length > 0) {
@@ -746,6 +763,7 @@ export function createColdCheckpointRequest(params: {
     }
     const options = {
       ...params.options,
+      ...(larger ? { maxTokens: larger.maxTokens } : {}),
       signal,
       toolChoice: "none" as const,
       ...(deferred ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferred } : {}),

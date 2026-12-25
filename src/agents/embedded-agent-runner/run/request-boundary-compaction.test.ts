@@ -367,6 +367,7 @@ async function fixture(
     initialHistoryGuard?: boolean;
     sessionKey?: string;
     toolSafe?: boolean;
+    isToolBoundarySafe?: () => boolean;
     engineRequest?: Parameters<typeof createRequestBoundaryCompaction>[0]["engineRequest"];
     compactBeforeRequest?: (
       session: AgentSession,
@@ -468,7 +469,7 @@ async function fixture(
             (await outputResolver(activeModel, options.outputProvider)),
           contextTokenBudget,
           reserveTokens: settingsManager.getCompactionReserveTokens(),
-          isToolBoundarySafe: () => options.toolSafe ?? true,
+          isToolBoundarySafe: options.isToolBoundarySafe ?? (() => options.toolSafe ?? true),
           projectedHistory: options.projectedHistory,
           runId: "warm-run",
           timeoutMs: options.timeoutMs ?? 30_000,
@@ -591,10 +592,11 @@ describe("history guard compaction at the request boundary", () => {
     scope: Awaited<ReturnType<typeof stored>>["scope"],
     limits = { maxBytes: 65_536, maxEvents: 40 },
   ) => SessionManager.openBoundedAsync(scope, limits);
-  const run = (history: SessionManager, sessionKey?: string) =>
+  const run = (history: SessionManager, sessionKey?: string, isToolBoundarySafe?: () => boolean) =>
     fixture({
       history,
       sessionKey,
+      isToolBoundarySafe,
       initialHistoryGuard: true,
       model: guardModel,
       contextTokenBudget: 128_000,
@@ -1034,24 +1036,37 @@ describe("history guard compaction at the request boundary", () => {
     },
   );
 
-  it("summarizes for the history limit after an optional summary was cut off in the same run", async () => {
-    const { scope, writer } = await stored();
-    for (let i = 0; i < 14; i++) {
-      await appendTurn(writer, i);
-    }
-    const manager = await open(scope);
-    const f = await run(manager);
-    replies = ["length", "length"];
-    await expect(f.prepareRequest(120_000)).resolves.toBeUndefined();
-    expect(requests).toHaveLength(2);
-    for (let i = 14; i < 18; i++) {
-      await appendTurn(manager, i);
-    }
-    replies = ["summary"];
-    await expect(f.prepareRequest(100)).rejects.toBeInstanceOf(RequestBoundaryCompactedSignal);
-    expect(requests.map(isSummaryRequest)).toEqual([true, true, true]);
-    expect(completedCompactions(f.events)).toMatchObject([{ reason: "history_guard" }]);
-  });
+  it.each([
+    { boundary: "safe", safe: true },
+    { boundary: "unsafe", safe: false },
+  ])(
+    "never passes the history limit after a cut-off summary ($boundary boundary)",
+    async ({ safe }) => {
+      const { scope, writer } = await stored();
+      for (let i = 0; i < 14; i++) {
+        await appendTurn(writer, i);
+      }
+      const manager = await open(scope);
+      let boundarySafe = true;
+      const f = await run(manager, undefined, () => boundarySafe);
+      replies = ["length", "length"];
+      await expect(f.prepareRequest(120_000)).resolves.toBeUndefined();
+      expect(requests).toHaveLength(2);
+      for (let i = 14; i < 18; i++) {
+        await appendTurn(manager, i);
+      }
+      boundarySafe = safe;
+      replies = ["summary"];
+      if (!safe) {
+        await expect(f.prepareRequest(100)).rejects.toThrow(HISTORY_SUMMARY_FAILED_MESSAGE);
+        expect(requests).toHaveLength(2);
+        return;
+      }
+      await expect(f.prepareRequest(100)).rejects.toBeInstanceOf(RequestBoundaryCompactedSignal);
+      expect(requests.map(isSummaryRequest)).toEqual([true, true, true]);
+      expect(completedCompactions(f.events)).toMatchObject([{ reason: "history_guard" }]);
+    },
+  );
 
   it("does not send a normal request when guard summarization fails", async () => {
     const { scope, writer } = await stored();
