@@ -70,6 +70,9 @@ const BROWSER_WEBSOCKET_CLOSE_CODE = 1006;
 const INBOUND_SILENCE_CHECK_INTERVAL_MS = 1_000;
 const UNANSWERED_REQUEST_SILENCE_MS = 5_000;
 const INBOUND_SILENCE_PROBE_TIMEOUT_MS = 10_000;
+const WAKE_REPLY_GRACE_MS = 500;
+const WAKE_DIAL_TIMEOUT_MS = 1_500;
+const SLEEP_LOSES_REQUESTS_MS = 15_000;
 const STALE_OPENING_MS = 8_000;
 
 function watchTime() {
@@ -101,6 +104,7 @@ export class GatewayBrowserClient {
   #pendingFeatures?: GatewayHelloOk["features"];
   #connectionHello: GatewayHelloOk | null = null;
   #lastInboundActivityAt = watchTime();
+  #silenceCheckedAt = watchTime();
   #silentSendAt: WatchTime | null = null;
   readonly #awaitingReply = new Map<string, WatchTime>();
   #firstReplyTimer?: ReturnType<typeof setTimeout>;
@@ -541,10 +545,13 @@ export class GatewayBrowserClient {
   #initializeInboundActivity(tickIntervalMs: number | undefined): void {
     this.#maxInboundSilenceMs = resolveMaxInboundSilenceMs(tickIntervalMs);
     this.#lastInboundActivityAt = watchTime();
-    this.#inboundSilenceTimer = setInterval(
-      () => this.checkInboundSilence(),
-      INBOUND_SILENCE_CHECK_INTERVAL_MS,
-    );
+    this.#silenceCheckedAt = watchTime();
+    this.#inboundSilenceTimer = setInterval(() => {
+      this.checkInboundSilence(
+        elapsedMs(this.#silenceCheckedAt) > 3 * INBOUND_SILENCE_CHECK_INTERVAL_MS,
+      );
+      this.#silenceCheckedAt = watchTime();
+    }, INBOUND_SILENCE_CHECK_INTERVAL_MS);
   }
 
   #armFirstReplyTimer(): void {
@@ -616,6 +623,15 @@ export class GatewayBrowserClient {
         abort: new AbortController(),
       };
       this.#inboundSilenceProbe = probe;
+      const oldestRequest = this.#awaitingReply.values().next().value;
+      if (
+        wake &&
+        (!oldestRequest ||
+          elapsedMs(oldestRequest, now) < INBOUND_SILENCE_CHECK_INTERVAL_MS ||
+          elapsedMs(this.#silenceCheckedAt, now) >= SLEEP_LOSES_REQUESTS_MS)
+      ) {
+        void this.#replaceSilentSocket(probe);
+      }
     }
     void this.#client
       .request(
@@ -632,6 +648,57 @@ export class GatewayBrowserClient {
           this.checkInboundSilence();
         }
       });
+  }
+
+  async #replaceSilentSocket(probe: SilenceProbe): Promise<void> {
+    const pause = (ms: number) =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, ms);
+      });
+    await pause(Math.max(WAKE_REPLY_GRACE_MS, 2 * this.#lastProbeRoundTripMs));
+    while (this.#inboundSilenceProbe === probe) {
+      const started = watchTime();
+      const reachable = await this.#opensFreshSocket(probe.abort.signal);
+      const waiting = watchTime();
+      const graceMs = reachable
+        ? Math.max(
+            WAKE_REPLY_GRACE_MS,
+            2 * elapsedMs(started, waiting),
+            3 * this.#lastProbeRoundTripMs,
+          )
+        : WAKE_REPLY_GRACE_MS;
+      await pause(graceMs);
+      if (
+        reachable &&
+        this.#inboundSilenceProbe === probe &&
+        elapsedMs(waiting) < graceMs + INBOUND_SILENCE_CHECK_INTERVAL_MS
+      ) {
+        this.forceReconnect("inbound silence probe timeout");
+      }
+    }
+  }
+
+  async #opensFreshSocket(signal: AbortSignal): Promise<boolean> {
+    const opened = Promise.withResolvers<boolean>();
+    const fail = () => opened.resolve(false);
+    const timeout = setTimeout(fail, WAKE_DIAL_TIMEOUT_MS);
+    signal.addEventListener("abort", fail, { once: true });
+    let socket: ReturnType<typeof createBrowserGatewaySocket> | undefined;
+    try {
+      socket = createBrowserGatewaySocket(this.gatewayUrl, {
+        open: () => opened.resolve(true),
+        message: () => {},
+        error: fail,
+        close: fail,
+      });
+      return await opened.promise;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timeout);
+      signal.removeEventListener("abort", fail);
+      socket?.close(1000, "wake check");
+    }
   }
 
   #clearInboundSilenceProbe(responseId?: string): void {

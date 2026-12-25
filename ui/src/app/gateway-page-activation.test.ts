@@ -226,9 +226,66 @@ it.each(["visibility", "focus"])(
     await vi.advanceTimersByTimeAsync(9_500);
     expect(socket.lastClose).toEqual({ code: 4000, reason: "inbound silence probe timeout" });
     await vi.advanceTimersByTimeAsync(0);
-    expect(wsInstances).toHaveLength(2);
+    expect(wsInstances.at(-1)).not.toBe(socket);
+    expect(wsInstances.at(-1)!.lastClose).toBeNull();
   },
 );
+
+async function sleepWithoutPageEvent() {
+  vi.setSystemTime(Date.now() + 40_000);
+  await vi.advanceTimersByTimeAsync(1_000);
+}
+
+it.each(["late timer", "focus"])(
+  "replaces a socket that died in sleep with a send pending once a fresh one opens (%s)",
+  async (trigger) => {
+    const { socket, snapshot } = await connectRecovery();
+    void snapshot.client.request("chat.send", {}).catch(() => {});
+    await vi.advanceTimersByTimeAsync(2_000);
+    vi.setSystemTime(Date.now() + 40_000);
+    if (trigger === "focus") {
+      window.dispatchEvent(new FocusEvent("focus"));
+    }
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(healthProbes(socket)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(3_600);
+    expect(socket.lastClose).toBeNull();
+    const check = wsInstances.at(-1)!;
+    check.emitOpen();
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(check.lastClose?.code).toBe(1000);
+    expect(socket.lastClose).toEqual({ code: 4000, reason: "inbound silence probe timeout" });
+    expect(wsInstances.at(-1)!.lastClose).toBeNull();
+  },
+);
+
+it("keeps a slow socket after sleep when its reply trails the fresh one", async () => {
+  const { socket } = await connectRecovery();
+  await sleepWithoutPageEvent();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(wsInstances).toHaveLength(2);
+  wsInstances[1]!.emitOpen();
+  await vi.advanceTimersByTimeAsync(400);
+  socket.emitMessage({ type: "res", id: healthProbes(socket)[0].id, ok: true, payload: {} });
+  await sleepWithoutPageEvent();
+  await vi.advanceTimersByTimeAsync(600);
+  socket.emitMessage({ type: "res", id: healthProbes(socket)[1].id, ok: true, payload: {} });
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(socket.lastClose).toBeNull();
+  expect(wsInstances).toHaveLength(2);
+});
+
+it("keeps the full deadline when a stalled page still has a request uploading", async () => {
+  const { socket, snapshot } = await connectRecovery();
+  void snapshot.client.request("chat.send", {}).catch(() => {});
+  await vi.advanceTimersByTimeAsync(1_000);
+  vi.setSystemTime(Date.now() + 5_000);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(healthProbes(socket)).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(14_000);
+  expect(socket.lastClose).toBeNull();
+  expect(wsInstances).toHaveLength(1);
+});
 
 it("keeps a healthy socket when its wake probe answers", async () => {
   const { socket, visibility, connect } = await connectRecovery();
