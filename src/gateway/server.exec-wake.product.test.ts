@@ -1,17 +1,37 @@
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as quiet } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { isCompletionCheckRequest } from "../../test/helpers/openai-responses-sse.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { compareSessionProviderReview } from "../config/sessions/provider-review-store.js";
+import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
+import { recordSessionProviderReview } from "../sessions/provider-review.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
 type Reply = "answer" | "fail" | "hold";
+
+const beforeTurnStart = vi.hoisted(() => ({ run: undefined as (() => Promise<void>) | undefined }));
+vi.mock("../auto-reply/reply/session-event-target.js", async (load) => {
+  const actual = await load<typeof import("../auto-reply/reply/session-event-target.js")>();
+  return {
+    ...actual,
+    prepareSessionEventTargetForHost: async (
+      ...args: Parameters<typeof actual.prepareSessionEventTargetForHost>
+    ) => {
+      const hook = beforeTurnStart.run;
+      beforeTurnStart.run = undefined;
+      await hook?.();
+      return actual.prepareSessionEventTargetForHost(...args);
+    },
+  };
+});
 
 /** A real Gateway, real background commands and a provider that can be failed or held. */
 async function withBackgroundCommands(
@@ -29,6 +49,11 @@ async function withBackgroundCommands(
     stop: () => Promise<unknown>;
     restart: () => Promise<void>;
     waiting: () => Promise<number>;
+    results: () => Promise<Array<{ state: string; endCause?: string }>>;
+    blockTurns: (blocked: boolean) => void;
+    startOver: () => Promise<unknown>;
+    shown: () => Promise<unknown[]>;
+    pause: () => Promise<() => Promise<unknown>>;
   }) => Promise<void>,
 ) {
   await withOpenClawTestState(kernelGatewayTestStateOptions(name), async (state) => {
@@ -40,13 +65,30 @@ async function withBackgroundCommands(
     const requests: string[] = [];
     let reply: Reply = "answer";
     let started = false;
+    let workspace = "";
+    let blocked = false;
+    const blockTurns = (next: boolean) => {
+      if (next !== blocked) {
+        if (next) {
+          renameSync(workspace, `${workspace}.kept`);
+          writeFileSync(workspace, "");
+        } else {
+          rmSync(workspace);
+          renameSync(`${workspace}.kept`, workspace);
+        }
+        blocked = next;
+      }
+    };
     const fixture = createChatFixture(name, {
-      configure: (config) => ({
-        ...config,
-        agents: { defaults: { ...config.agents?.defaults, utilityModel: "" } },
-        plugins: { slots: { memory: "none" } },
-        tools: { profile: "coding", toolSearch: false, exec: { host: "gateway", mode: "full" } },
-      }),
+      configure: (config) => {
+        workspace = config.agents?.defaults?.workspace ?? "";
+        return {
+          ...config,
+          agents: { defaults: { ...config.agents?.defaults, utilityModel: "" } },
+          plugins: { slots: { memory: "none" } },
+          tools: { profile: "coding", toolSearch: false, exec: { host: "gateway", mode: "full" } },
+        };
+      },
       respond: async (body, _sessionId, response) => {
         if (body.includes("conversationLabelSource")) {
           return "Command test";
@@ -100,6 +142,15 @@ async function withBackgroundCommands(
           );
           return requests.findLast((body) => body.includes(message)) ?? "";
         };
+        const scope = {
+          agentId: "main",
+          sessionKey,
+          storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+        };
+        const results = async () =>
+          (await listSessionPendingInputs({ ...scope, sessionId })).items.map(
+            ({ state: kept, endCause }) => ({ state: kept, endCause }),
+          );
         await ask(prompt);
         expect(started).toBe(true);
         await run({
@@ -112,13 +163,47 @@ async function withBackgroundCommands(
           ask,
           stop: () => fixture.client.request("chat.abort", { sessionKey }),
           restart: () => fixture.restart(),
-          waiting: async () =>
+          results,
+          waiting: async () => (await results()).filter((row) => row.state === "queued").length,
+          blockTurns,
+          startOver: () =>
+            fixture.client.request("sessions.reset", { key: sessionKey, reason: "new" }),
+          shown: async () =>
             (
-              await listSessionPendingInputs({ agentId: "main", sessionKey, sessionId })
-            ).items.filter((row) => row.state === "queued").length,
+              await fixture.client.request<{ messages: Array<{ role: string; content: unknown }> }>(
+                "chat.history",
+                { sessionKey },
+              )
+            ).messages.map(({ role, content }) => ({ role, content })),
+          pause: async () => {
+            const target = {
+              ...scope,
+              sessionId,
+              lifecycleRevision: loadSessionEntry(scope)?.lifecycleRevision,
+            };
+            const assertCurrent = () => {};
+            const expectedReview = await recordSessionProviderReview({
+              target,
+              refusal: {
+                runId: "paused",
+                provider: "openai",
+                model: "paused",
+                runtimeId: "openclaw",
+              },
+              assertCurrent,
+            });
+            return () =>
+              compareSessionProviderReview(target, {
+                expectedReview,
+                nextReview: undefined,
+                assertCurrent,
+              });
+          },
         });
       },
       () => {
+        beforeTurnStart.run = undefined;
+        blockTurns(false);
         commands.forEach((command) => writeFileSync(release(command), ""));
         return fixture.close();
       },
@@ -195,5 +280,67 @@ it.skipIf(process.platform === "win32")(
       expect(await chat.waiting()).toBe(0);
       // One request started both commands, so Stop covers the result that was still waiting too.
       expect(chat.seen(await chat.ask("Did the commands finish?"))).toEqual([1, 0]);
+    }),
+);
+
+it.skipIf(process.platform === "win32").each([
+  { name: "while it waits", restart: false },
+  { name: "right after a restart", restart: true },
+])(
+  "keeps a waiting result out of the conversation a person starts $name",
+  { timeout: 300_000 },
+  ({ restart }) =>
+    withBackgroundCommands(`exec-wake-new-${restart}`, 1, async (chat) => {
+      chat.blockTurns(true);
+      chat.finish(1);
+      await eventually(async () => expect(await chat.waiting()).toBe(1), 20_000);
+      if (restart) {
+        await chat.restart();
+      }
+      await chat.startOver();
+      expect(await chat.results()).toEqual([{ state: "cancelled", endCause: "reset" }]);
+      chat.blockTurns(false);
+      await chat.restart();
+      expect(chat.seen(await chat.ask("Something new."))).toEqual([0]);
+      await quiet(3_000);
+      expect(chat.wakes()).toEqual([]);
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "does not hand a result to a conversation that a person starts at that moment",
+  { timeout: 300_000 },
+  () =>
+    withBackgroundCommands("exec-wake-race", 1, async (chat) => {
+      const reset = Promise.withResolvers<unknown[]>();
+      beforeTurnStart.run = async () => {
+        await chat.startOver();
+        reset.resolve(await chat.shown());
+      };
+      chat.finish(1);
+      const shownAfterReset = await reset.promise;
+      expect(await chat.results()).toEqual([{ state: "cancelled", endCause: "reset" }]);
+      await quiet(5_000);
+      expect(await chat.shown()).toEqual(shownAfterReset);
+      expect(chat.seen(await chat.ask("Something new."))).toEqual([0]);
+      await quiet(5_000);
+      expect(chat.wakes()).toEqual([]);
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "keeps a result while the chat is paused for a provider review",
+  { timeout: 300_000 },
+  () =>
+    withBackgroundCommands("exec-wake-review", 1, async (chat) => {
+      const lift = await chat.pause();
+      chat.finish(1);
+      await eventually(async () => expect(await chat.waiting()).toBe(1), 20_000);
+      await quiet(3_000);
+      expect(await chat.waiting()).toBe(1);
+      expect(chat.wakes()).toEqual([]);
+      await lift();
+      await eventually(() => expect(chat.wakes()).toHaveLength(1), 40_000);
+      expect(chat.seen(await chat.ask("Did the command finish?"))).toEqual([1]);
     }),
 );
