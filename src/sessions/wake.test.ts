@@ -12,7 +12,10 @@ import {
   withExecRequestOwners,
   type ExecRequestOwner,
 } from "../infra/exec-request-context.js";
-import { SessionAccessRefusedError } from "../infra/operator-authority-error.js";
+import {
+  SessionAccessRefusedError,
+  WorkTurnedOffError,
+} from "../infra/operator-authority-error.js";
 import { SystemEventQueueFullError } from "../infra/system-events.js";
 import * as gatewayWork from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -106,6 +109,7 @@ function owed(
     admit?: () => Promise<{ target: SessionEventTarget }>;
     requester?: string;
     request?: ExecRequestOwner;
+    standInOwner?: ExecRequestOwner;
     sourceRunId?: string;
   } = {},
 ) {
@@ -121,6 +125,7 @@ function owed(
     requester: options.requester ?? "owner",
     options: options.request && withExecRequestOwners({}, [options.request]),
     admit: options.admit ?? (async () => ({ target })),
+    standInOwner: options.standInOwner,
   });
 }
 
@@ -198,6 +203,26 @@ test("Stop finds a waiting result whose process record is gone", async () => {
   ]);
   await expect(second.settled).resolves.toBe(false);
   expect(captureExecRequestCancellation({ agentId: "main", sessionKey }).owners).toEqual([]);
+});
+
+test("Stop reaches a turn that already read a recovered result", async () => {
+  const running = createDeferredCore<SessionEventOutcome>();
+  mocks.enqueue.mockImplementation((_text: string, options: SessionEventOptions) => {
+    rows.delete(options.sourceTurnId!);
+    options.abortSignal?.addEventListener("abort", () =>
+      running.resolve({ status: "cancelled", executionStarted: true, delivered: false }),
+    );
+    return { ...turn({ status: "completed" }), settled: running.promise };
+  });
+  const run = { runId: "before-restart", agentId: "main", sessionKey };
+  const result = owed("a", { standInOwner: createExecRequestOwner(run) });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(turns()).toEqual(["a"]);
+
+  const stop = captureExecRequestCancellation(run);
+  expect(stop.cancel()).toBe(true);
+  await stop.settle();
+  await expect(result.settled).resolves.toBe(false);
 });
 
 test("a restart right after Stop does not bring the result back", async () => {
@@ -309,9 +334,10 @@ test("one requester who cannot start does not hold up another", async () => {
 });
 
 test.each([
-  new OperatorRefusalError("access-ended"),
-  new SessionAccessRefusedError("Your operator role requires a sandboxed session."),
-])("a refused requester has the result withheld with that cause: $name", async (refusal) => {
+  { refusal: new OperatorRefusalError("access-ended"), cause: "revoked" },
+  { refusal: new SessionAccessRefusedError("The session needs a sandbox."), cause: "revoked" },
+  { refusal: new WorkTurnedOffError("Notifications are disabled"), cause: "policy-refused" },
+])("a result that can never start is withheld: $refusal.message", async ({ refusal, cause }) => {
   const result = owed("a", {
     admit: async () => {
       throw refusal;
@@ -319,7 +345,7 @@ test.each([
   });
   await vi.advanceTimersByTimeAsync(1_000);
   expect(turns()).toEqual([]);
-  expect(withheld).toEqual([["a", "revoked"]]);
+  expect(withheld).toEqual([["a", cause]]);
   await expect(result.settled).resolves.toBe(false);
 });
 

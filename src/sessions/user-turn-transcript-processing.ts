@@ -13,6 +13,7 @@ import {
   isOperatorAuthorityUnavailable,
   readOperatorAuthorityFailure,
   SessionAccessRefusedError,
+  WorkTurnedOffError,
 } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
@@ -56,6 +57,9 @@ export function resolvePendingInputEndCause(
     readOperatorAuthorityFailure(failure)
   ) {
     return "revoked";
+  }
+  if (failure instanceof WorkTurnedOffError) {
+    return "policy-refused";
   }
   if (reason === "superseded" || isAgentRunResetAbortReason(abort)) {
     return "reset";

@@ -62,6 +62,9 @@ export function isPendingChatRecovery(error: unknown): boolean {
  */
 export class SessionAccessRefusedError extends Error {}
 
+/** A setting turned this work off. Trying again later cannot help. */
+export class WorkTurnedOffError extends Error {}
+
 type OperatorAuthorityFailure = {
   operatorAuthorityReason:
     | "source-invalidated"

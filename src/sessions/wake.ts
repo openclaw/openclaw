@@ -59,7 +59,7 @@ export type OwedWake = {
   options?: Pick<SessionEventOptions, "deliveryContext">;
   /**
    * After a restart the run that started the command is gone. This lets Stop find its result.
-   * The turn must not get it: a turn without owners knows that its result was recovered.
+   * The turn only gets its stop signal: a turn without owners knows its result was recovered.
    */
   standInOwner?: ExecRequestOwner;
 };
@@ -311,6 +311,7 @@ async function runTurn(item: Waiting, target: SessionEventTarget): Promise<Sessi
             contextKey: owed.id,
             sourceTurnId: owed.id,
             expectedTarget: target,
+            abortSignal: item.standInOwner?.signal,
           },
           readExecRequestOwners(item.options ?? {}),
         ),
