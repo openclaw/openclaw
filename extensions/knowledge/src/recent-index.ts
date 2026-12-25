@@ -243,7 +243,7 @@ const listable = (record: LoadedRecord) =>
     (record.kind === "page" && Boolean(record.type) && !EXCLUDED_PAGE_TYPES.has(record.type)));
 
 // Only a scan can judge how an outside edit or a new ontology affects other records.
-// The next search stores that verdict in its tables.
+// The next search that updates its tables stores that verdict.
 function hasUnsearchedChanges(db: DatabaseSync, scope: string, indexedAt: string): boolean {
   const jobs = db
     .prepare(

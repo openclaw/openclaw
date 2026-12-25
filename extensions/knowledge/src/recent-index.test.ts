@@ -212,6 +212,26 @@ it("drops a page once a scan met its copy in the file of another saved page", as
   expect(index).not.toContain("Replaced page");
 });
 
+it("keeps a sample record out of a private vault", async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("Healthy page");
+  await writeFile(
+    path.join(f.root, "private", "notes", "sample.md"),
+    record({
+      id: randomUUID(),
+      title: "Sample page",
+      type: "note",
+      scope: { visibility: "sample" },
+    }),
+  );
+  await search(f);
+  const index = await newChat(f);
+  expect(index).toContain(RECENT);
+  expect(index).toContain("Healthy page");
+  expect(index).not.toContain("Sample page");
+  expect((await f.service.lookup({ query: "Sample page" }, f.tool)).outcome).toBe("missing");
+});
+
 it("drops a large page once a scan met its copy", async () => {
   const f = await memoryFixture(tempDirs);
   const healthy = await f.save("Healthy page");
