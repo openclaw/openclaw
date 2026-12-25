@@ -37,10 +37,11 @@ export function memoryIndexCutoff(messages: readonly unknown[], now: number): nu
 class IndexNotPinnedError extends Error {}
 
 const MAX_PINNED_INDEXES = 512;
-const pinnedIndexes = new Map<string, string>();
+type PinnedIndex = { text: string; ids: string[] };
+const pinnedIndexes = new Map<string, PinnedIndex>();
 
-function pinIndex(key: string, text: string): void {
-  pinnedIndexes.set(key, text);
+function pinIndex(key: string, index: PinnedIndex): void {
+  pinnedIndexes.set(key, index);
   if (pinnedIndexes.size > MAX_PINNED_INDEXES) {
     pinnedIndexes.delete(pinnedIndexes.keys().next().value!);
   }
@@ -117,22 +118,37 @@ export async function readMemoryIndex(
     runtime.vaultId,
     epoch || asOf,
   ]);
-  const pinned = pinnedIndexes.get(key);
-  if (pinned !== undefined) {
-    access.assertCurrent();
-    if (epoch) {
+  const hasWithdrawal = (index: PinnedIndex) =>
+    index.ids.length > 0 &&
+    stores.recallRead(runtime.vaultId, "memoryIndexHasWithdrawal", access, index.ids);
+  for (;;) {
+    const pinned = pinnedIndexes.get(key);
+    if (pinned) {
+      const withdrawn = await hasWithdrawal(pinned);
+      access.assertCurrent();
+      if (pinnedIndexes.get(key) !== pinned) {
+        continue;
+      }
+      if (!withdrawn) {
+        if (epoch) {
+          pinnedIndexes.delete(key);
+          pinIndex(key, pinned);
+        }
+        return pinned.text;
+      }
       pinnedIndexes.delete(key);
-      pinIndex(key, pinned);
     }
-    return pinned;
+    if (ctx.hookInvocation?.cacheOnly) {
+      throw new IndexNotPinnedError("project memory budget exhausted; no pinned Knowledge index");
+    }
+    const result = await stores.recallRead(runtime.vaultId, "memoryIndex", access, { asOf });
+    const withdrawn = await hasWithdrawal(result);
+    access.assertCurrent();
+    if (!withdrawn) {
+      pinIndex(key, result);
+      return result.text;
+    }
   }
-  if (ctx.hookInvocation?.cacheOnly) {
-    throw new IndexNotPinnedError("project memory budget exhausted; no pinned Knowledge index");
-  }
-  const result = await stores.recallRead(runtime.vaultId, "memoryIndex", access, { asOf });
-  access.assertCurrent();
-  pinIndex(key, result.text);
-  return result.text;
 }
 
 export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores): void {

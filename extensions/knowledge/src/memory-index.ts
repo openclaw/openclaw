@@ -184,6 +184,7 @@ export function buildMemoryIndex(
   records: readonly LoadedRecord[],
   asOf: number,
   maxChars = MEMORY_INDEX_MAX_CHARS,
+  listedIds?: Set<string>,
 ): string {
   const { pages, unfiled, claims, relationships } = collect(records, asOf);
   if (pages.length === 0 && unfiled.length === 0) {
@@ -297,6 +298,9 @@ export function buildMemoryIndex(
     const group = [record, ...(headlines.get(record.id) ?? [])];
     for (const [i, line] of block.split("\n").entries()) {
       const item = group[i];
+      if (item) {
+        listedIds?.add(item.id);
+      }
       const source = promptLabel(item?.metadata.attribution, HANDLE_MAX);
       let prefix = source ? `[Attribution: ${source}] ` : "";
       if (prefix.length > spare) {

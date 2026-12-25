@@ -56,6 +56,7 @@ const NO_GRANTS: ConversationGrants = Object.freeze({});
 type RecallOperation =
   | "memoryCandidates"
   | "memoryIndex"
+  | "memoryIndexHasWithdrawal"
   | "gateIndex"
   | "gateCandidates"
   | "search";

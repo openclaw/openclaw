@@ -25,6 +25,7 @@ import {
   verifyKeywordIndex,
   exactLookup,
   withdrawnIds,
+  hasWithdrawnId,
   eligible,
 } from "./retrieval.js";
 import { ScribeCheckpointInput } from "./scribe-checkpoint-contract.js";
@@ -247,8 +248,14 @@ export class KnowledgeStorage extends StorageConversations {
         eligible(data, withdrawnIds(db, this.retrievalBinding(access)), false),
       );
       access.assertCurrent();
-      return { text: buildMemoryIndex(records, input.asOf) };
+      const ids = new Set<string>();
+      const text = buildMemoryIndex(records, input.asOf, undefined, ids);
+      return { text, ids: [...ids] };
     });
+  }
+  memoryIndexHasWithdrawal(ids: string[], access: VaultAccess) {
+    access.assertCurrent();
+    return this.store.withDatabase((db) => hasWithdrawnId(db, this.retrievalBinding(access), ids));
   }
   async gateIndex(access: VaultAccess) {
     return this.run(access, async (vault) => {

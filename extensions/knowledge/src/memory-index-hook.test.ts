@@ -164,7 +164,7 @@ it("pins the index per physical store, so a binding moved to a fresh store rende
   const stub = {
     async ensure() {},
     grantFor: () => undefined,
-    recallRead: async () => ({ text: `index of ${vaultId}` }),
+    recallRead: async () => ({ text: `index of ${vaultId}`, ids: [] }),
     async open(_principal: unknown, _options: { provision: boolean }): Promise<unknown> {
       return {
         kind: "ready",
@@ -187,6 +187,42 @@ it("pins the index per physical store, so a binding moved to a fresh store rende
   expect(await readMemoryIndex(stores, ctx, 1)).toBe("index of vault-shared");
   vaultId = "vault-own";
   expect(await readMemoryIndex(stores, ctx, 1)).toBe("index of vault-own");
+});
+
+it("does not pin an index if a withdrawal commits while its read is in flight", async () => {
+  const f = await memoryFixture(tempDirs);
+  const title = "Private release procedure";
+  const saved = await f.save(title);
+  const target = f.fence(await f.current(saved.id));
+  const stores = new Stores(f.api, parsePolicy(f.api.pluginConfig), () => {});
+  afterTest(() => stores.stop());
+  const read = stores.recallRead.bind(stores);
+  const rendered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let builds = 0;
+  stores.recallRead = async (...args) => {
+    const result = await read(...args);
+    if (args[1] === "memoryIndex") {
+      builds++;
+      rendered.resolve();
+      await resume.promise;
+    }
+    return result;
+  };
+  const ctx = hookContext(f, { promptCacheEpoch: "racing-turn" });
+  const asOf = Date.now();
+  const inFlight = readMemoryIndex(stores, ctx, asOf);
+  try {
+    await Promise.race([rendered.promise, inFlight]);
+    expect((await f.service.withdraw({ ...target, reason: "No longer valid" }, f.tool)).state).toBe(
+      "published",
+    );
+  } finally {
+    resume.resolve();
+  }
+  expect(await inFlight).not.toContain(title);
+  expect(await readMemoryIndex(stores, ctx, asOf + 1)).not.toContain(title);
+  expect(builds).toBe(2);
 });
 
 it("shares a cold registry load without keeping expired prompts or sharing private context", async () => {
@@ -273,15 +309,18 @@ it("omits the index for conversation, missing and sandboxed audiences and revoke
 
 it("skips an unpinned index at debug once the prompt budget is spent, and still fails on real errors", async () => {
   const f = await memoryFixture(tempDirs);
-  await f.save("Private page title");
+  const saved = await f.save("Private page title");
   const debug = vi.fn();
   f.api.logger = { debug, info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const hook = f.hooks.before_prompt_build;
   const pinned = { prompt: "hi", messages: [{ timestamp: Date.now() }] };
   expect((await hook(pinned, hookContext(f))).appendSystemContext).toContain("Private page title");
   const cacheOnly = { hookInvocation: { cacheOnly: true, assertActive() {} } };
-  const unpinned = { prompt: "hi", messages: [{ timestamp: 5 }] };
-  await expect(hook(unpinned, hookContext(f, cacheOnly))).resolves.toBeUndefined();
+  await f.service.withdraw(
+    { ...f.fence(await f.current(saved.id)), reason: "No longer valid" },
+    f.tool,
+  );
+  await expect(hook(pinned, hookContext(f, cacheOnly))).resolves.toBeUndefined();
   expect(debug).toHaveBeenCalledWith(
     "knowledge index omitted: Error: project memory budget exhausted; no pinned Knowledge index",
   );

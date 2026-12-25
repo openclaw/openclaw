@@ -136,8 +136,27 @@ it("keeps the Claude CLI system prompt byte-identical as its history window slid
     "system prompt bytes should remain identical",
   ).toBe(true);
 
-  const trimmed = await prepare(projectManuallyCompactedSessionEntry(entry));
+  const trimmedEntry = projectManuallyCompactedSessionEntry(entry);
+  const trimmed = await prepare(trimmedEntry);
   expect(trimmed.promptCacheEpoch).not.toBe(first.promptCacheEpoch);
   expect(trimmed.systemPrompt).not.toBe(first.systemPrompt);
   expect(trimmed.systemPrompt).toContain(claim);
+
+  const target = f.fence(await f.current(saved.items[0]!.id));
+  const otherChat = {
+    ...f.tool,
+    tool: { ...f.tool.tool, sessionKey: "agent:main:other-chat" },
+  };
+  const withdraw = (fence: typeof target) =>
+    f.service.withdraw({ ...fence, reason: "Meeting cancelled" }, otherChat);
+  await expect(
+    withdraw({ ...target, expectedRevision: target.expectedRevision + 1 }),
+  ).rejects.toThrow();
+  expect((await prepare(trimmedEntry)).systemPrompt).toBe(trimmed.systemPrompt);
+
+  expect((await withdraw(target)).state).toBe("published");
+  const refreshed = await prepare(trimmedEntry);
+  expect(refreshed.promptCacheEpoch).toBe(trimmed.promptCacheEpoch);
+  expect(refreshed.systemPrompt).not.toContain(claim);
+  expect((await prepare()).systemPrompt).toBe(first.systemPrompt);
 });
