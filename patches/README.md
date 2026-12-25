@@ -1,5 +1,7 @@
 # Temporary dependency patches
 
+Dependabot skips version updates for patched packages, because each patch fits one exact version. When adding or removing a patch, update the npm `ignore` list in `.github/dependabot.yml`. Upgrade a patched package by hand together with its patch, and any package that pins it (`playwright` with `playwright-core`, `@vitest/*` with `vitest`).
+
 Keep existing insertion anchors when extending these patches: pnpm 12 can apply a zero-context, zero-length insertion one line early. After regeneration and installation, verify installed files against the patch's target blob hashes before testing.
 
 `@discord/embedded-app-sdk@2.5.0` has an approved patch for its vendored Zod 3
