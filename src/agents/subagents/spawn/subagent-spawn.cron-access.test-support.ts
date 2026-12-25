@@ -114,7 +114,7 @@ export async function runCronAccessLifecycle({
       delivery: { mode: "none" },
       cyberAccessProgram: program,
     },
-    { saver: { profileId: profile.id, limited: false } },
+    { saver: { profileId: profile.id } },
   );
   context.cron = cron;
   if (adapter === "cron-session") {

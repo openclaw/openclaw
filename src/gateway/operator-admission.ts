@@ -69,7 +69,10 @@ import { isInternalMessageChannel } from "../utils/message-channel.js";
 import { resolveGatewayAuthPolicyGrant } from "./auth-policy.js";
 import { resolveGatewayAuthForConfig } from "./auth-resolve.js";
 import { gatewayPersonPrincipalAuthError, type ResolvedGatewayAuth } from "./auth.js";
-import { prepareChannelOperatorAuthority } from "./channel-operator-authority.js";
+import {
+  prepareChannelOperatorAuthority,
+  resolveLoginOperatorScopes,
+} from "./channel-operator-authority.js";
 import type { CronAuthenticatedChannelRequester } from "./cron-creator-authority-grant.types.js";
 import {
   isOpenClawIdBrowserDevice,
@@ -95,7 +98,7 @@ import { GatewaySecretChangedRefusal, OperatorRefusalError } from "./operator-re
 import { isOperatorRoleEnforcedFor, operatorRoleSubject } from "./operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "./operator-role-policy.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
-import { isOperatorScope, type OperatorScope } from "./operator-scopes.js";
+import { isOperatorScope } from "./operator-scopes.js";
 import { getGatewayControlUiIngressHost } from "./remote-control-ui-ingress-host.js";
 import { restoreIngressPrincipalRecovery } from "./remote-ingress-principal-recovery.js";
 import type { ScheduledRequesterCeiling } from "./scheduled-requester-ceiling.types.js";

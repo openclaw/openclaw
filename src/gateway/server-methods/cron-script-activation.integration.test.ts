@@ -167,7 +167,10 @@ it("runs a script with its owner’s rights across another administrator’s cha
         id,
         patch: { name: "Renamed", schedule: { kind: "every", everyMs: 90_000 } },
       });
-      expect(await read()).toMatchObject({ ownerProfileId: clonerId, scopeLimit: ["operator.write"] });
+      expect(await read()).toMatchObject({
+        ownerProfileId: clonerId,
+        scopeLimit: ["operator.write"],
+      });
       expect(await run()).toBe(false);
       await rpc(cloner, "cron.update", { id, patch: { description: "Saved with full rights" } });
       expect((await read()).scopeLimit).toBeUndefined();

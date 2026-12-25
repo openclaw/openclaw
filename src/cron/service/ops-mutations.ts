@@ -3,12 +3,12 @@ import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { AgentDeletionCommitUncertainError } from "../../agents/agent-lifecycle-registry.js";
 import { sameScheduleLineage } from "../../gateway/openclaw-id/schedule-lineage.js";
+import { scheduleLineageSchema } from "../../gateway/openclaw-id/tunnel-principal-schema.js";
+import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import {
   listResidentOpenClawIdProfileIds,
   prepareUserProfileCatalog,
 } from "../../state/user-profile-list.js";
-import { scheduleLineageSchema } from "../../gateway/openclaw-id/tunnel-principal-schema.js";
-import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import {
   type CronActiveJobMarker,
   noteActiveCronJobRemoval,

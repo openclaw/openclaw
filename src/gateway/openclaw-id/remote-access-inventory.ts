@@ -2,9 +2,7 @@ import type { AuthorityState } from "../../../packages/openclaw-id-protocol/src/
 import type { ScheduledWorkImpact } from "../../cron/service/openclaw-id-impact.js";
 import type { AuthorityRefusal } from "./authority-result.js";
 import type { StoredClaw } from "./claw-store.js";
-import {
-  type ClientRecoveryTrustSource,
-} from "./client-recovery-operations.js";
+import type { ClientRecoveryTrustSource } from "./client-recovery-operations.js";
 import { matchesRecoveryRegistration } from "./client-recovery.js";
 import type { ClientTrust, ResetScheduler } from "./client-trust.js";
 import { listOwnerAttention } from "./owner-attention.js";
@@ -99,7 +97,6 @@ export function resetImpact(
     pendingApprovals: listOwnerAttention(record, now).filter(
       ({ kind }) => kind === "member-join" || kind === "node-join" || kind === "browser-request",
     ).length,
-    scheduledWork:
-      scheduledWorkImpact?.() ?? null,
+    scheduledWork: scheduledWorkImpact?.() ?? null,
   };
 }

@@ -1169,7 +1169,11 @@ test.each([
         return await admitScheduledRequesterGrant(config, "main", requester);
       };
       expect((await admit(identityScopes))?.grant.owner).toBe(true);
-      for (const scopes of [{ [email]: READ_WRITE }, { "other@example.test": READ_WRITE }]) {
+      const withoutAdmin: Record<string, OperatorScope[]>[] = [
+        { [email]: READ_WRITE },
+        { "other@example.test": READ_WRITE },
+      ];
+      for (const scopes of withoutAdmin) {
         const admitted = await admit(scopes);
         expect(admitted?.grant.owner).toBe(keepsAdmin);
         if (!keepsAdmin) {

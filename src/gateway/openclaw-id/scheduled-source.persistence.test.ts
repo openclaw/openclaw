@@ -715,7 +715,7 @@ it.each(["reset", "unlink"])("stops a forced run on %s and keeps history", async
       const saved = await cron.readJob(job.id);
       expect(saved?.enabled).toBe(false);
       if (action === "unlink") {
-        expect(await cron.stopOpenClawIdRuns(lineage)).toEqual({ stopRequested: 0 });
+        expect(await cron.stopOpenClawIdRuns()).toEqual({ stopRequested: 0 });
         expect(saved?.openClawIdSuspension).toBeUndefined();
       } else {
         expect(saved?.openClawIdSuspension).toMatchObject({ wasEnabled: false });

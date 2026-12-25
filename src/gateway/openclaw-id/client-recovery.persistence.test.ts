@@ -1389,7 +1389,7 @@ it("suspends only the OpenClaw ID owner's scheduled work after a signed reset", 
     const telegram = await cron.add(timer, {
       saver: { profileId: profile.id },
       toolsAllowProvenance: {
-        channelRequester: { channel: "telegram", accountId: "default", senderId: "1001" },
+        channelRequester: { version: 1, channel: "telegram", accountId: "default", senderId: "1001" },
       },
     });
     const reset = await armSignedReset(context, discovery);
@@ -1775,7 +1775,6 @@ it("keeps a signed reset closed through interrupted suspension and lost publicat
       });
     await recovery.publish(signal);
     const initial = authority.current()!.client_trust!;
-    const lineage = scheduleLineageOfBinding(initial.binding);
     const local = await cron.add(timer);
     const retired = await addRemote(cron);
     await cron.start();
@@ -1872,7 +1871,7 @@ it("keeps a signed reset closed through interrupted suspension and lost publicat
     recovery.cancelReset(canceled.approval.request.operationId);
     expect(await canceled.commit()).toBe(false);
     const attempt = await prepare();
-    expect(attempt.approval.impact.affected.map((job) => job.id)).toEqual([retired.id]);
+    expect(attempt.approval.impact.affected?.map((job) => job.id)).toEqual([retired.id]);
     await expect(attempt.commit()).rejects.toThrow(/approval/);
     expect(await attempt.commit()).toBe(false);
     async function consent() {
