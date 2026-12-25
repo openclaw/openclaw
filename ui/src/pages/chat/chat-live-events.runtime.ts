@@ -214,6 +214,7 @@ function applyPageGatewayEvent(
       (incoming.state === "final" || incoming.state === "aborted" || incoming.state === "error")
         ? incoming
         : undefined;
+    const injected = readInjectedChatMessageId(terminalPayload);
     const apply = (resumeOutbox = true) =>
       chatRunPresentation(state).batch(
         () => {
@@ -225,7 +226,10 @@ function applyPageGatewayEvent(
             incoming?.state === "final" && sessionMatches
               ? separateBoundedNotice(state, incoming)
               : incoming;
-          if (terminalPayload && sessionMatches) {
+          if (terminalPayload && sessionMatches && !injected) {
+            if (payload && finalAssistantReplyHasPullRequestLink(state, payload)) {
+              refreshPullRequestsForFinalReply(state, payload.runId, payload.message);
+            }
             if (isPresented()) {
               refreshSessionWorkspace(
                 state,
@@ -264,7 +268,6 @@ function applyPageGatewayEvent(
           ) {
             refreshPullRequestsForStreamedLinks(state, payload.runId, payload.deltaText);
           }
-          const shouldRefreshPullRequests = finalAssistantReplyHasPullRequestLink(state, payload);
           if (handleChatGatewayEvent(state, payload, event.seq) === "injected") {
             chatRunPresentation(state).publish();
             return;
@@ -272,9 +275,6 @@ function applyPageGatewayEvent(
           if (terminalPayload && sessionMatches) {
             clearPendingQueueItemsForRun(state, terminalPayload.runId);
             void refreshChatModelAuthStatus(state, terminalPayload.runId);
-          }
-          if (shouldRefreshPullRequests && payload) {
-            refreshPullRequestsForFinalReply(state, payload.runId, payload.message);
           }
           let shouldRecoverMissingTerminal = false;
           if (recoveryRunId && recoveryScope) {
@@ -321,7 +321,7 @@ function applyPageGatewayEvent(
         },
         incoming?.state === "delta" ? "animation-frame" : "immediate",
       );
-    if (readInjectedChatMessageId(terminalPayload)) {
+    if (injected) {
       apply(false);
       return;
     }
