@@ -323,7 +323,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     return true;
   };
 
+  let segmentNativeIds: string[] = [];
   const resetReplySegment = () => {
+    segmentNativeIds = [];
     nativeReplies.start(undefined);
     segmentStart = assistantText.length;
     currentMessageStart = segmentStart;
@@ -389,6 +391,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         preToolText || output?.preToolText ? rawLines : undefined,
       );
       if (nativeSource) {
+        if (nativeId) {
+          segmentNativeIds.push(nativeId);
+        }
         pendingNativeText = "";
       }
       params.onAssistantMessage?.(assistant);
@@ -530,15 +535,15 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         }
         if (textParts.length > 1 || output?.textParts || interim) {
           settled.textParts = textParts;
-          const answers = output?.answerTextParts ?? [];
+          const answers = output?.answerNativeIds;
           if (
             completedInterim &&
             prepareAgentRunTerminalReply({ rawText: finalMessageText }).terminalReply
               .disposition === "visible"
           ) {
-            settled.answerTextParts = [...answers, partIndex];
-          } else if (answers.length) {
-            settled.answerTextParts = answers;
+            settled.answerNativeIds = { ...answers, [partIndex]: segmentNativeIds };
+          } else if (answers) {
+            settled.answerNativeIds = answers;
           }
         }
         if (

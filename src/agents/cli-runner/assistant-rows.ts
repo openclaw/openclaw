@@ -65,23 +65,48 @@ export type CliTranscriptRow =
   | CliPreToolText
   | { interimIndex: number; text: string };
 
-function mergeInterimAnswers(replies: CliNativeReply[], parts: string[]) {
+function mergeInterimAnswers(
+  replies: CliNativeReply[],
+  parts: string[],
+  idsByPart: NonNullable<CliOutput["answerNativeIds"]>,
+) {
   const rows: (CliNativeReply | { interimIndex: number; text: string })[] = [];
+  const positions = new Map(replies.map((reply, index) => [reply.externalId, index]));
   let next = 0;
-  for (const [interimIndex, text] of parts.entries()) {
+  let extraIndex = parts.length;
+  for (const [index, text] of parts.entries()) {
     if (!text) {
       continue;
     }
-    const match = replies.findIndex(
-      (reply, index) =>
-        index >= next && reply.phase !== "commentary" && reply.text.trim() === text.trim(),
-    );
-    if (match === -1) {
-      rows.push({ interimIndex, text });
-    } else {
-      rows.push(...replies.slice(next, match + 1));
-      next = match + 1;
+    let offset = 0;
+    let interimIndex = index;
+    const addGap = (gap: string) => {
+      if (gap.trim()) {
+        rows.push({ interimIndex, text: gap.trim() });
+        interimIndex = extraIndex++;
+      }
+    };
+    for (const id of idsByPart[index] ?? []) {
+      const position = positions.get(id);
+      if (position === undefined || position < next) {
+        continue;
+      }
+      const reply = replies[position];
+      const fragment = reply?.text.trim();
+      if (!reply || !fragment || reply.phase === "commentary") {
+        continue;
+      }
+      const start = text.indexOf(fragment, offset);
+      if (start < 0) {
+        continue;
+      }
+      rows.push(...replies.slice(next, position));
+      addGap(text.slice(offset, start));
+      rows.push(reply);
+      next = position + 1;
+      offset = start + fragment.length;
     }
+    addGap(text.slice(offset));
   }
   rows.push(...replies.slice(next));
   return rows;
@@ -106,7 +131,12 @@ export function resolveCliAssistantRows(params: {
   let replies = output.yielded ? [] : [...params.nativeReplies];
   if (replies.length && output.messagingToolSourceReplyPayloads?.length) {
     const mirrored = new Set(output.messagingToolSourceReplyPayloads.map((p) => p.text?.trim()));
-    replies = replies.filter((reply) => !mirrored.has(reply.text.trim()));
+    const independent = new Set(Object.values(output.answerNativeIds ?? {}).flat());
+    replies = replies.filter(
+      (reply) =>
+        (output.pendingUserReply && independent.has(reply.externalId)) ||
+        !mirrored.has(reply.text.trim()),
+    );
   }
   if (
     params.nativeFallbackParts &&
@@ -114,7 +144,11 @@ export function resolveCliAssistantRows(params: {
     !output.terminalInterruption &&
     !output.yielded
   ) {
-    const rows = mergeInterimAnswers(replies, params.nativeFallbackParts);
+    const rows = mergeInterimAnswers(
+      replies,
+      params.nativeFallbackParts,
+      output.answerNativeIds ?? {},
+    );
     const last = rows.at(-1);
     if (last && "interimIndex" in last) {
       return { text: last.text, nativeReplies: rows.slice(0, -1) };

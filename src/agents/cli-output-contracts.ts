@@ -56,7 +56,7 @@ export type CliOutput = {
   preToolText?: CliPreToolText[];
   textParts?: string[];
   streamedTextParts?: string[];
-  answerTextParts?: number[];
+  answerNativeIds?: Partial<Record<number, string[]>>;
   pendingNativeText?: string;
   coveredNativeReplies?: [externalId: string, sourceText: string][];
   rawText?: string;

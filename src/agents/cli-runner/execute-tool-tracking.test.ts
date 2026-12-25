@@ -402,7 +402,7 @@ describe("CLI message send evidence", () => {
       const output = tracking.withExecutionEvidence({
         text: ["Original answer", closing].join("\n"),
         textParts: ["Original answer", closing],
-        answerTextParts: [0],
+        answerNativeIds: { 0: ["original"] },
         rawFinalText: closing,
         resumeCheckpointId: "closing",
       });
@@ -452,7 +452,7 @@ describe("CLI message send evidence", () => {
       const output = tracking.withExecutionEvidence({
         text: "Original answer\nNO_REPLY",
         textParts: ["Original answer", "NO_REPLY"],
-        answerTextParts: [0],
+        answerNativeIds: { 0: hasOriginal ? ["original"] : [] },
         rawFinalText: "NO_REPLY",
         resumeCheckpointId: "closing",
       });
@@ -501,7 +501,7 @@ describe("CLI message send evidence", () => {
       const output = tracking.withExecutionEvidence({
         text: textParts.join("\n"),
         textParts,
-        answerTextParts: [0, 1],
+        answerNativeIds: { 0: first ? ["one"] : [], 1: second ? ["two"] : [] },
         rawFinalText: "NO_REPLY",
         resumeCheckpointId: "closing",
       });
@@ -532,6 +532,92 @@ describe("CLI message send evidence", () => {
       expect(rows.text).toBe("NO_REPLY");
     },
   );
+
+  it.each([
+    { answer: "Summary.\n\nDetails.", native: ["Details."], expected: ["Summary.", "Details."] },
+    {
+      answer: "Summary.\n\nDetails.",
+      native: ["Summary.", "Details."],
+      expected: ["Summary.", "Details."],
+    },
+    {
+      answer: "First.\n\nMiddle.\n\nLast.",
+      native: ["Middle."],
+      expected: ["First.", "Middle.", "Last."],
+    },
+    { answer: "Done.", native: ["Done."], expected: ["Done."] },
+    { answer: "Done.", native: [], expected: ["Done."] },
+  ])(
+    "retains an independent answer $answer with native records $native",
+    ({ answer, native, expected }) => {
+      const { context, tracking, send } = startSteeredTurn();
+      tracking.onInputSubmitted(createSteerRecorder());
+      send("Done.", true);
+      const textParts = [answer, "NO_REPLY"];
+      const ids = native.map((_, i) => String(i));
+      const output = tracking.withExecutionEvidence({
+        text: textParts.join("\n"),
+        textParts,
+        answerNativeIds: { 0: ids },
+        rawFinalText: "NO_REPLY",
+        resumeCheckpointId: "closing",
+      });
+      const preparedReply = prepareCliRunTerminalReply(context, output);
+      const result = buildCliRunResult({
+        context,
+        output,
+        preparedReply,
+        usedHistoryPrompt: false,
+        userTurnHandled: true,
+        sessionBindingDisabled: false,
+        preparedContextAgentMeta: {},
+      });
+      expect(result.payloads?.map((p) => p.text)).toEqual(["Done.", answer]);
+      const closing = {
+        cliSessionId: "session",
+        externalId: "closing",
+        text: "NO_REPLY",
+        timestamp: 2,
+      };
+      const records = native.map((text, i) => ({
+        ...closing,
+        text,
+        externalId: String(i),
+        timestamp: 1,
+      }));
+      const rows = resolveCliAssistantRows({
+        output,
+        cliSessionId: "session",
+        nativeReplies: [...records, closing],
+        nativeFallbackParts: preparedReply.nativeFallbackParts,
+        sourceReplyWasDelivered: preparedReply.sourceReplyMirror.delivered,
+      });
+      expect(rows.nativeReplies.map((r) => r.text)).toEqual([...expected, "NO_REPLY"]);
+      expect(rows.nativeReplies.filter((r) => "externalId" in r)).toEqual([...records, closing]);
+      expect(rows.nativeIdentity?.externalId).toBe("closing");
+      const keys = rows.nativeReplies.flatMap((r) => ("interimIndex" in r ? [r.interimIndex] : []));
+      expect(new Set(keys).size).toBe(keys.length);
+    },
+  );
+
+  it("does not borrow a later native record for the same words before a textless checkpoint", () => {
+    const textParts = ["First. Details.", "Details.", "NO_REPLY"];
+    const later = { cliSessionId: "session", externalId: "later", text: "Details.", timestamp: 1 };
+    const rows = resolveCliAssistantRows({
+      output: {
+        text: textParts.join("\n"),
+        textParts,
+        answerNativeIds: { 0: [], 1: ["later"] },
+        resumeCheckpointId: "thinking",
+      },
+      cliSessionId: "session",
+      nativeReplies: [later],
+      nativeFallbackParts: ["First. Details.", "Details.", ""],
+      sourceReplyWasDelivered: false,
+    });
+    expect(rows.nativeReplies).toEqual([{ interimIndex: 0, text: "First. Details." }, later]);
+    expect(rows.nativeIdentity?.externalId).toBe("later");
+  });
 
   it("keeps a final send that repeats an earlier progress send", () => {
     const tracking = createCliToolTracking(buildPreparedCliRunContext());

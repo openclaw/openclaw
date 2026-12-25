@@ -64,12 +64,10 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
     : undefined;
   const echoesMirror = mirroredTexts?.has(prepared.text.trim());
   const earlierParts =
-    (prepared.terminalReply.disposition === "silent" || echoesMirror) && output.answerTextParts
+    (prepared.terminalReply.disposition === "silent" || echoesMirror) && output.answerNativeIds
       ? (output.textParts ?? []).map((part, index) => {
           const earlier = prepareAgentRunTerminalReply({ rawText: part });
-          return output.answerTextParts?.includes(index) &&
-            earlier.terminalReply.disposition === "visible" &&
-            !mirroredTexts?.has(earlier.text.trim())
+          return output.answerNativeIds?.[index] && earlier.terminalReply.disposition === "visible"
             ? earlier.text
             : "";
         })
