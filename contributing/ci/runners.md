@@ -402,7 +402,9 @@ Npm preflight validates the caller, phase, and release ref on `ubuntu-24.04`
 before any compute job can run. Its build and test jobs are prepared to use
 `boat-xlarge` (16 vCPU, 32 GiB) when `OPENCLAW_CI_RUNNER_BACKEND=boat`, while
 retaining the explicit `use_github_hosted_runners` option exposed by Full Release
-Validation as `npm_preflight_use_github_hosted_runners`. The final npm
+Validation as `npm_preflight_use_github_hosted_runners`. Scheduled main
+validation on Boat sets that option for the nine npm build and check jobs.
+Manual dispatch keeps the existing default. The final npm
 qualification job uses `ubuntu-24.04`, honoring `OPENCLAW_RELEASE_RUNNER_GROUP`.
 It validates and seals the existing artifacts without rerunning builds or tests.
 

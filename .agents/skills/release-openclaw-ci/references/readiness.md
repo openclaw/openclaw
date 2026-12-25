@@ -26,7 +26,7 @@ Optional diagnosis, **not** a prerequisite, checklist, or release gate:
 
 ## Continuous release readiness
 
-- Scheduled main validation: every **3 hours at :07 UTC**; seals a direct-root manifest and per-child receipts for exact main SHA.
+- Scheduled main validation runs at **06:07 and 18:07 UTC on Boat** and every **3 hours at :07 UTC** on other backends. It seals a direct-root manifest and per-child receipts for the exact main SHA.
 - Same-day cut: land version/changelog train on main before the scheduled run; cut `release/YYYY.M.PATCH` at its SHA so Code SHA = validated SHA.
 - Child adoption matches exact target, role, and dispatch inputs except `dispatch_id`. Context-free `productPerformance` inputs match and are adopted.
 - Stable `--target-ref release/YYYY.M.PATCH` selects `coveragePolicy=npm-stable-v1`, `ci_release_scope=npm-stable`; main uses `full`. `normalCi`, plugin prerelease, and release checks redispatch: `target_context_ref` inputs differ, plugin/release checks add `allow_frozen_target_scenario_omissions=true`, and scope differs.
