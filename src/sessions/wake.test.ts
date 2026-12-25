@@ -93,10 +93,24 @@ function readsRow(_text: string, options: SessionEventOptions) {
   return turn({ status: "completed" });
 }
 
-function owed(id: string, options: { admit?: () => Promise<{ target: SessionEventTarget }> } = {}) {
+function owed(
+  id: string,
+  options: {
+    admit?: () => Promise<{ target: SessionEventTarget }>;
+    requester?: string;
+    sourceRunId?: string;
+  } = {},
+) {
   rows.set(id, id);
   return wakeForOwed({
-    owed: { id, to: chatRef({ agentId: "main", sessionKey, storePath }), kind: "exec", text: id },
+    owed: {
+      id,
+      to: chatRef({ agentId: "main", sessionKey, storePath }),
+      kind: "exec",
+      text: id,
+      originFacts: { sourceRunId: options.sourceRunId },
+    },
+    requester: options.requester ?? "owner",
     admit: options.admit ?? (async () => ({ target })),
   });
 }
@@ -203,8 +217,19 @@ test("results stay separate and owed when combining them fails", async () => {
   expect(withheld).toEqual([]);
 });
 
+test("one requester's results keep their order when a wake fails", async () => {
+  mocks.enqueue.mockImplementationOnce(() =>
+    turn({ status: "failed", executionStarted: false, error: "provider unavailable" }),
+  );
+  owed("a", { sourceRunId: "first" });
+  owed("b", { sourceRunId: "second" });
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(turns()).toEqual(["a", "a", "b"]);
+});
+
 test("one requester who cannot start does not hold up another", async () => {
   const blocked = owed("blocked", {
+    requester: "guest",
     admit: async () => {
       throw new Error("access is temporarily unavailable");
     },
@@ -254,13 +279,17 @@ test("results for different session windows get their own turns", async () => {
   expect(turns()).toEqual(["a", "b"]);
 });
 
-test("a restart leaves the result for the next start", async () => {
+test("a restart leaves every result for the next start", async () => {
   using draining = vi.spyOn(gatewayWork, "isGatewayRestartDraining").mockReturnValue(true);
-  const result = owed("a");
+  const results = ["a", "b", "c"].map((id) => owed(id));
   await vi.advanceTimersByTimeAsync(1_000);
   expect(draining).toHaveBeenCalled();
   expect(turns()).toEqual([]);
-  expect(rows.get("a")).toBe("a");
+  expect([...rows.keys()]).toEqual(["a", "b", "c"]);
   expect(withheld).toEqual([]);
-  await expect(result.settled).resolves.toBe(false);
+  await expect(Promise.all(results.map((result) => result.settled))).resolves.toEqual([
+    false,
+    false,
+    false,
+  ]);
 });

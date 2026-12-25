@@ -41,6 +41,8 @@ type Admission = { target: SessionEventTarget; release?: () => void };
 
 export type OwedWake = {
   owed: Owed;
+  /** Whose permission the turn needs. One requester's results always keep their order. */
+  requester: string;
   /**
    * Checks permission and returns where the turn may run. Called again for every attempt.
    * Results that pass the same function share one check.
@@ -113,14 +115,16 @@ async function wakeUntilEmpty(key: string, waiting: Waiting[]) {
           `result ${head.owed.id} is still waiting (${formatErrorMessage(error)}); trying again in ${delayMs / 1_000}s`,
         );
       }
-      // Another requester's result must not wait behind one that cannot start.
+      // Another requester's results must not wait behind one that cannot start.
       if (waiting[0] === head) {
-        waiting.push(waiting.shift()!);
+        const blocked = waiting.filter((item) => item.requester === head.requester);
+        const others = waiting.filter((item) => item.requester !== head.requester);
+        waiting.splice(0, waiting.length, ...others, ...blocked);
       }
     }
   }
   chats.delete(key);
-  for (const item of waiting) {
+  for (const item of waiting.splice(0)) {
     finish(waiting, item, false);
   }
 }
@@ -230,17 +234,22 @@ async function gather(waiting: Waiting[], head: Waiting, admissions: Admission[]
   return target;
 }
 
+/** Results of one run, of one kind and for one destination. */
+const turnKey = ({ owed, options }: Waiting) =>
+  JSON.stringify([
+    owed.kind,
+    owed.originFacts?.sourceRunId,
+    owed.originFacts?.mcpTask,
+    channelRouteDedupeKey(options?.deliveryContext),
+  ]);
+
 function sharesTurn(first: Waiting, next: Waiting): boolean {
   const owners = new Set(readExecRequestOwners(first.options ?? {}));
   const nextOwners = new Set(readExecRequestOwners(next.options ?? {}));
   return (
-    first.owed.kind === next.owed.kind &&
-    first.owed.originFacts?.sourceRunId === next.owed.originFacts?.sourceRunId &&
-    first.owed.originFacts?.mcpTask === next.owed.originFacts?.mcpTask &&
+    turnKey(first) === turnKey(next) &&
     owners.size === nextOwners.size &&
-    [...nextOwners].every((owner) => owners.has(owner)) &&
-    channelRouteDedupeKey(first.options?.deliveryContext) ===
-      channelRouteDedupeKey(next.options?.deliveryContext)
+    [...nextOwners].every((owner) => owners.has(owner))
   );
 }
 

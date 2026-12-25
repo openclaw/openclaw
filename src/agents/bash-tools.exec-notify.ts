@@ -1,5 +1,8 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
+import type {
+  SessionEventReceipt,
+  SessionEventTarget,
+} from "../auto-reply/reply/session-event-contract.js";
 import {
   captureSessionEventTargetForHost as captureSessionEventTarget,
   enqueueSessionEventForHost as enqueueSessionEvent,
@@ -410,18 +413,24 @@ export async function captureOwedRequesterTarget(
  */
 async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) {
   const { target, release } = await admit();
-  const receipt = enqueueSessionEvent(owed.text, {
-    ...options,
-    agentId: owed.to.agentId,
-    sessionKey: owed.to.sessionKey,
-    source: "exec",
-    sourceRunId: owed.originFacts?.sourceRunId,
-    mcpTask: owed.originFacts?.mcpTask,
-    execResultStored: stored,
-    contextKey: owed.id,
-    sourceTurnId: owed.id,
-    expectedTarget: target,
-  });
+  let receipt: SessionEventReceipt;
+  try {
+    receipt = enqueueSessionEvent(owed.text, {
+      ...options,
+      agentId: owed.to.agentId,
+      sessionKey: owed.to.sessionKey,
+      source: "exec",
+      sourceRunId: owed.originFacts?.sourceRunId,
+      mcpTask: owed.originFacts?.mcpTask,
+      execResultStored: stored,
+      contextKey: owed.id,
+      sourceTurnId: owed.id,
+      expectedTarget: target,
+    });
+  } catch (error) {
+    release?.();
+    throw error;
+  }
   const settled = receipt.settled
     .then(async (outcome) => {
       if (outcome.status === "failed") {
@@ -518,6 +527,7 @@ async function notifyOnExit(
           const context = savedSource && resolveGatewayContext();
           const wake: OwedWake = {
             owed,
+            requester: JSON.stringify(operatorSource),
             admit: savedSource
               ? () =>
                   captureOwedRequesterTarget(owed.to, savedSource, context, () =>

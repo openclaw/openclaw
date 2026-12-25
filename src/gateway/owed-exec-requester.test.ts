@@ -473,8 +473,8 @@ describe("configured channel owner's saved work after a restart", () => {
       });
       expect(admit).toHaveBeenCalledTimes(2);
       expect(wakes.map((wake) => woken(wake.target))).toEqual([expectedOwner]);
-      expect(wakes[0]?.text.split("\n").toSorted()).toEqual(
-        ["exec:first", "exec:last", "exec:retry"].map(text),
+      expect(wakes[0]?.text.split("\n")).toEqual(
+        ["exec:first", "exec:retry", "exec:last"].map(text),
       );
     }));
 

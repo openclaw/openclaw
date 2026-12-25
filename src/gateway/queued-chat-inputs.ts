@@ -407,6 +407,7 @@ export async function continueSessionQueuedInputs(
               mcpTask: originFacts?.mcpTask === true || undefined,
             },
           },
+          requester,
           admit: admitRequester,
         });
         return undefined;
