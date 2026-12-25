@@ -19,11 +19,12 @@ final class ChatBlockReader {
         var row: ChatAssistantListCell.ID?
         var run: String?
         var isLatest = false
+        var previous: ChatAssistantListCell.ID?
 
         func matches(_ other: Self) -> Bool {
             if let run = self.run, let otherRun = other.run { return run == otherRun }
             if self.row == other.row { return true }
-            return self.isLatest && other.isLatest && (self.row == .live || other.row == .live)
+            return other.row == .live && self.isLatest && self.row != other.previous
         }
     }
 
@@ -61,7 +62,7 @@ final class ChatBlockReader {
             guard !item.block.isComplete, block.code.hasPrefix(shown) else { return }
             self.item?.block = block
         }
-        if source.reply.row != item.source.reply.row { self.item?.source = source }
+        if source.reply != item.source.reply { self.item?.source = source }
         guard item.svg == nil else { return }
         if let svg = svg() { self.item?.svg = svg }
         if failure != item.failure { self.item?.failure = failure }

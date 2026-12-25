@@ -1417,7 +1417,13 @@ struct ChatMarkdownBlockSegmenterTests {
         #expect(last == "{\n  \"a\": 1\n}")
     }
 
-    @Test(arguments: ["```sh\nls\n~~", "```sh\nls\n``\n", "```sh\nls\n    ``", "```sh\nls\n`` "])
+    @Test(arguments: [
+        "```sh\nls\n~~",
+        "```sh\nls\n``\n",
+        "```sh\nls\n    ``",
+        "  ```sh\n  ls\n    ``",
+        "```sh\nls\n`` "
+    ])
     func `a last line that cannot become the closing fence stays`(markdown: String) {
         let blocks = ChatMarkdownBlockSegmenter.segments(markdown: markdown, isComplete: false)
         guard case let .code(block)? = blocks.first else {

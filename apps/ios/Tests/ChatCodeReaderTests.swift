@@ -54,7 +54,7 @@ struct ChatBlockReaderTests {
         reader.follow(other, from: .init(reply: .init(row: .row(UUID())), path: [3]))
         #expect(reader.item?.block.isComplete == false)
         let finished = self.block("{\n  \"a\": 2\n}", isComplete: true)
-        reader.follow(finished, from: .init(reply: .init(isLatest: true), path: [3]))
+        reader.follow(finished, from: .init(reply: .init(row: .row(UUID()), run: "run", isLatest: true), path: [3]))
         #expect(reader.item?.block == finished)
     }
 
@@ -82,6 +82,19 @@ struct ChatBlockReaderTests {
         #expect(reader.item?.svg == nil)
         reader.follow(block, from: source, failure: "Check its syntax.")
         #expect(reader.item?.failure == "Check its syntax.")
+    }
+
+    @Test func `an earlier reply never takes over when the live one ends without a row`() {
+        let reader = ChatBlockReader()
+        let earlier = ChatAssistantListCell.ID.row(UUID())
+        reader.open(
+            self.block("{", isComplete: false),
+            from: .init(reply: .init(row: .live, isLatest: true, previous: earlier), path: [1]),
+            isShort: false)
+        reader.follow(
+            self.block("{}", isComplete: true),
+            from: .init(reply: .init(row: earlier, isLatest: true), path: [1]))
+        #expect(reader.item?.block.code == "{")
     }
 
     @Test func `an indented closing fence still completes the open sheet`() {

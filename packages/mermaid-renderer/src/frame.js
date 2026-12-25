@@ -10,6 +10,7 @@
         : maxLength;
     return value.slice(0, boundary);
   };
+  const limitError = (message) => Object.assign(new Error(message), { code: "limit" });
   const offlineCsp = document.createElement("meta");
   offlineCsp.httpEquiv = "Content-Security-Policy";
   offlineCsp.content =
@@ -49,7 +50,7 @@
           images: false,
         });
         if (svg.length > maxSvgLength) {
-          throw new Error("Mermaid diagram output is too large.");
+          throw limitError("Mermaid diagram output is too large.");
         }
         container.innerHTML = svg;
         const root = container.querySelector("svg");
@@ -71,7 +72,7 @@
         }
         const elements = [root, ...root.querySelectorAll("*")];
         if (elements.length > maxSvgElements) {
-          throw new Error("Mermaid diagram contains too many elements.");
+          throw limitError("Mermaid diagram contains too many elements.");
         }
         const styles = elements.map((element) => {
           const computed = getComputedStyle(element);
@@ -88,13 +89,14 @@
         root.querySelectorAll("style").forEach((style) => style.remove());
         const result = new XMLSerializer().serializeToString(root);
         if (result.length > maxSvgLength) {
-          throw new Error("Mermaid diagram output is too large.");
+          throw limitError("Mermaid diagram output is too large.");
         }
         port.postMessage({ id, svg: result });
       } catch (error) {
         port.postMessage({
           id,
           error: truncateUtf16Safe(String(error instanceof Error ? error.message : error), 1_000),
+          tooLarge: error?.code === "limit",
         });
       } finally {
         document.body.replaceChildren();

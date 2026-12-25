@@ -911,6 +911,7 @@ extension OpenClawChatView {
             cell.id == .live && cell.group.runID == nil ? cell : nil
         }
         let latestReply = cells.last { $0.part?.boundaryID == nil }?.id
+        let previousReply = cells.last { $0.id != .live && $0.part?.boundaryID == nil }?.id
         ForEach(cells.dropLast(ungroupedLiveCell == nil ? 0 : 1)) { cell in
             ChatDeferredContent {
                 VStack(alignment: .leading, spacing: 0) {
@@ -921,7 +922,8 @@ extension OpenClawChatView {
                             .init(
                                 row: cell.id,
                                 run: ChatReadingRowKey(cell).answerRun,
-                                isLatest: cell.id == latestReply))
+                                isLatest: cell.id == latestReply,
+                                previous: cell.id == .live ? previousReply : nil))
                     if let answers = questions[cell.position] {
                         OpenClawQuestionCards(viewModel: self.viewModel, cards: answers)
                             .padding(.vertical, Layout.messageSpacing / 2)
@@ -931,7 +933,7 @@ extension OpenClawChatView {
         }
         if let ungroupedLiveCell {
             self.transcriptListCell(ungroupedLiveCell, spacing: spacing, transcript: transcript, inputs: inputs)
-                .environment(\.openClawChatBlockReply, .init(row: .live, isLatest: true))
+                .environment(\.openClawChatBlockReply, .init(row: .live, isLatest: true, previous: previousReply))
         }
         let trailing = questions[nil] ?? []
         #else
