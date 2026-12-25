@@ -639,7 +639,7 @@ it.each([
   const summary = renderUpdateRunSummary(updated!);
   if (failed) {
     expect(updated?.steps.find(({ step }) => step === "plugins")?.detail).toContain(
-      "Plugins not loaded: my-plugin",
+      "Plugins not loaded: my-plugin.",
     );
     expect(summary).toContain(`⚠️ OpenClaw updated to ${VERSION}.`);
     expect(summary).toContain(

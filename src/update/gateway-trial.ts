@@ -128,7 +128,7 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
         if (completed && failed.length > 0) {
           action = "load";
           pluginIds = failed;
-          throw new Error(`Plugins not loaded: ${pluginIds.join(", ")}`);
+          throw new Error(`Plugins not loaded: ${pluginIds.join(", ")}.`);
         }
         step.endedAtMs = Date.now();
       } catch (error) {
