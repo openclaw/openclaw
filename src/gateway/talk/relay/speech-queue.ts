@@ -1,4 +1,3 @@
-import { formatErrorMessage } from "../../../infra/errors.js";
 import {
   REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
   realtimeVoiceAudioDurationMs,
@@ -19,7 +18,7 @@ export type RelaySpeechHost = {
   epoch: () => number | undefined;
   isConnected: () => boolean;
   isContinuous: () => boolean;
-  warn: (message: string) => void;
+  onFailure: (error: unknown) => void;
 };
 
 /** Submits spoken results one after another, each once the previous one has been heard. */
@@ -97,9 +96,7 @@ export class RelaySpeechQueue {
       const submitted = async () => {
         await Promise.all(entry.run().map((result) => Promise.resolve(result)));
       };
-      void submitted().catch((error: unknown) =>
-        this.host.warn(`failed to submit realtime relay speech: ${formatErrorMessage(error)}`),
-      );
+      void submitted().catch(this.host.onFailure);
     }
     if (this.entries.length > 0) {
       this.timer = setTimeout(() => this.pump(), POLL_MS);

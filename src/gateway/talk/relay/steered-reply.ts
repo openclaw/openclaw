@@ -24,9 +24,6 @@ import {
   type SteeredReplies,
 } from "./state.js";
 
-const MAX_WAITING_REPLIES = 3;
-const MORE_REPLIES_NOTICE = "There are more messages in the chat.";
-
 type SubmitToolResult = (params: {
   callId: string;
   result: unknown;
@@ -37,15 +34,16 @@ type SubmitToolResult = (params: {
 export class SteeredReplyFollower implements SteeredReplies {
   private readonly epoch: number;
   private readonly callIds: string[] = [];
+  private unanswered: string[] = [];
   private readonly closingSpokenByCaller: boolean;
   private readonly unsubscribe: () => void;
   private itemId: string | undefined;
   private seenText: string | undefined;
   private segmentStart = 0;
   private completedText: string | undefined;
+  private startedBeforeSteer = false;
   private lastReply: string | undefined;
-  private waitingReplies = 0;
-  private overflowed = false;
+  private waitingTexts: string[] | undefined;
 
   constructor(
     private readonly session: RelaySession,
@@ -69,6 +67,7 @@ export class SteeredReplyFollower implements SteeredReplies {
 
   add(callId: string): void {
     this.callIds.push(callId);
+    this.unanswered.push(callId);
   }
 
   holds(callId: string): boolean {
@@ -102,7 +101,9 @@ export class SteeredReplyFollower implements SteeredReplies {
   private observeText(data: AgentEventPayload["data"]): void {
     if (typeof data.completedText === "string") {
       this.speakCompleted();
-      this.completedText = data.completedText;
+      const isNew = this.seenText !== undefined && !this.startedBeforeSteer;
+      this.completedText = isNew ? data.completedText : undefined;
+      this.startedBeforeSteer = false;
       this.segmentStart = this.seenText?.length ?? 0;
       return;
     }
@@ -110,12 +111,15 @@ export class SteeredReplyFollower implements SteeredReplies {
     const itemId = typeof data.itemId === "string" ? data.itemId : undefined;
     if (this.seenText !== undefined && this.itemId !== itemId) {
       this.flush();
-      this.seenText = undefined;
+      this.seenText = "";
+      this.segmentStart = 0;
     }
     const text = typeof data.text === "string" ? data.text : (this.seenText ?? "") + delta;
     if (this.seenText === undefined) {
-      const paragraph = text.lastIndexOf("\n\n", text.length - delta.length);
-      this.segmentStart = delta && paragraph > 0 ? paragraph : 0;
+      const earlier = delta ? text.slice(0, -delta.length) : "";
+      this.segmentStart = earlier.length;
+      this.startedBeforeSteer =
+        earlier.trim() !== "" && !earlier.endsWith("\n\n") && !delta.startsWith("\n\n");
     } else if (!text.startsWith(this.seenText.slice(0, this.segmentStart))) {
       this.segmentStart = 0;
     }
@@ -128,7 +132,8 @@ export class SteeredReplyFollower implements SteeredReplies {
 
   private flush(): void {
     this.speakCompleted();
-    const text = this.seenText?.slice(this.segmentStart) ?? "";
+    const text = this.startedBeforeSteer ? "" : (this.seenText?.slice(this.segmentStart) ?? "");
+    this.startedBeforeSteer = false;
     this.segmentStart = this.seenText?.length ?? 0;
     this.speak(text);
   }
@@ -145,43 +150,48 @@ export class SteeredReplyFollower implements SteeredReplies {
       return;
     }
     this.lastReply = text;
-    if (this.waitingReplies < MAX_WAITING_REPLIES) {
-      this.enqueueReply(text);
-    } else if (!this.overflowed) {
-      this.overflowed = true;
-      this.session.context.logGateway.warn(
-        "realtime relay is behind on spoken replies; further ones stay in the chat",
-      );
-      this.enqueueReply(MORE_REPLIES_NOTICE);
+    const callIds = this.unanswered;
+    this.unanswered = [];
+    const joined = [...(this.waitingTexts ?? []), text].join("\n\n");
+    if (
+      this.waitingTexts &&
+      callIds.length === 0 &&
+      joined.length <= FORCED_CONSULT_RESULT_MAX_CHARS
+    ) {
+      this.waitingTexts.push(text);
+      return;
     }
-  }
-
-  private enqueueReply(text: string): void {
-    this.waitingReplies += 1;
+    const texts = [text];
+    this.waitingTexts = texts;
     this.session.speech.enqueue({
       owner: this,
       run: () => {
-        this.session.speech.noteResponseExpected();
-        this.waitingReplies -= 1;
-        this.overflowed &&= this.waitingReplies > 0;
-        const open = this.openCallIds();
-        const newest = open.pop();
-        const superseded = open.map((callId) =>
-          this.settle(callId, buildAlreadyDeliveredToolResult(), true),
-        );
-        if (newest) {
-          return [...superseded, this.settle(newest, { result: text })];
+        if (this.waitingTexts === texts) {
+          this.waitingTexts = undefined;
         }
-        this.session.bridge.sendUserMessage(buildLaterReplySpeechPrompt(text));
-        return superseded;
+        return this.deliver(texts.join("\n\n"), callIds);
       },
       onHeard: () => {
         if (this.closingSpokenByCaller && text.length <= FORCED_CONSULT_RESULT_MAX_CHARS) {
           const heard = this.session.heardReplies.get(this.runId) ?? [];
-          this.session.heardReplies.set(this.runId, [...heard, text]);
+          this.session.heardReplies.set(this.runId, [...heard, ...texts]);
         }
       },
     });
+  }
+
+  private deliver(text: string, callIds: string[]): Array<void | Promise<void>> {
+    this.session.speech.noteResponseExpected();
+    const open = this.stillOpen(callIds);
+    const newest = open.pop();
+    const superseded = open.map((callId) =>
+      this.settle(callId, buildAlreadyDeliveredToolResult(), true),
+    );
+    if (newest) {
+      return [...superseded, this.settle(newest, { result: text })];
+    }
+    this.session.bridge.sendUserMessage(buildLaterReplySpeechPrompt(text));
+    return superseded;
   }
 
   private finish(job: Awaited<ReturnType<typeof waitForAgentJob>>): void {
@@ -206,12 +216,14 @@ export class SteeredReplyFollower implements SteeredReplies {
       result = silent
         ? buildAlreadyDeliveredToolResult()
         : { result: "OpenClaw finished with no text." };
+    } else if (!silent && this.stillOpen(this.callIds).length > 0) {
+      this.session.speech.drop(this);
     }
     this.session.speech.enqueue({
       owner: this,
       run: () => {
         this.stop();
-        const open = this.openCallIds();
+        const open = this.stillOpen(this.callIds);
         if (open.length > 0 && !silent) {
           this.session.speech.noteResponseExpected();
         }
@@ -222,9 +234,9 @@ export class SteeredReplyFollower implements SteeredReplies {
     });
   }
 
-  private openCallIds(): string[] {
+  private stillOpen(callIds: string[]): string[] {
     const { toolCalls, pendingFinalToolResults } = this.session;
-    return this.callIds.filter(
+    return callIds.filter(
       (callId) =>
         !toolCalls.isAgentCompleted(callId) &&
         !toolCalls.hasCancelled(callId) &&

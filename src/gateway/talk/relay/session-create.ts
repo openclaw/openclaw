@@ -137,7 +137,13 @@ export function createTalkRealtimeRelaySession(
     epoch: () => getActiveRelay()?.toolResultEpoch,
     isConnected: () => bridgeRef.current?.bridge.isConnected() === true,
     isContinuous: () => bridgeRef.current?.bridge.outputAudioMode === "continuous",
-    warn: (message) => params.context.logGateway.warn(message),
+    onFailure: (error) => {
+      const { message } = publicError(error);
+      params.context.logGateway.warn(`failed to submit realtime relay speech: ${message}`);
+      if (getActiveRelay()) {
+        emitError(realtimeRelayIssue(message, "stream"));
+      }
+    },
   });
   const clearPlayback = (reason?: RelayClearReason) => {
     speech.noteOutputCleared();

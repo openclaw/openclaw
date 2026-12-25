@@ -48,7 +48,6 @@ describe("steered realtime relay consults", () => {
       return bridge;
     });
     ({ relay } = await createRelay({ provider }));
-    ensureActiveRelayTurnId(relay.id);
     voiceBound(true);
   });
 
@@ -63,6 +62,7 @@ describe("steered realtime relay consults", () => {
   }
 
   function startConsult(callId: string, consultRunId = `run-${callId}`) {
+    ensureActiveRelayTurnId(relay.id);
     request.onToolCall?.({
       itemId: `item-${callId}`,
       callId,
@@ -123,6 +123,10 @@ describe("steered realtime relay consults", () => {
       expect(text).toContain(LATER_PREFIX);
       return text.split("\n").at(-1);
     });
+  const relayErrors = () =>
+    relay.harness.talk.recentEvents
+      .filter(({ type }) => type === "session.error")
+      .map(({ payload }) => (payload as { message: string }).message);
   const delivered = expect.objectContaining({ status: "already_delivered" });
   const silent = { suppressResponse: true };
 
@@ -162,11 +166,40 @@ describe("steered realtime relay consults", () => {
     ]);
   });
 
-  it("starts at the paragraph that was open when the consult was steered", () => {
+  it("starts at the paragraph that begins after the steer", () => {
     steer("second");
+    emit("assistant", { text: "Before.\n\nThe", delta: "\n\nThe" });
     emit("assistant", { text: "Before.\n\nThe answer", delta: " answer" });
     emit("tool", { phase: "start", name: "exec" });
     expect(results()).toEqual([["second", { result: "The answer" }]]);
+  });
+
+  it.each([
+    [{ text: "Checking the disk", delta: " disk" }],
+    [{ text: "Checking the disk", delta: " disk" }, { completedText: "Checking the disk" }],
+    [{ completedText: "Checking the disk" }],
+  ])("leaves out a reply that had begun before the steer (%j)", (...events) => {
+    steer("second");
+    for (const event of events) {
+      emit("assistant", event);
+    }
+    emit("tool", { phase: "start", name: "exec" });
+    expect(results()).toEqual([]);
+    reply("The answer");
+    expect(results()).toEqual([["second", { result: "The answer" }]]);
+  });
+
+  it("keeps a waiting answer with the consult it was written for", async () => {
+    steer("second");
+    request.onAudio(Buffer.alloc(48 * PLAYBACK_MS));
+    request.onResponseDone?.({ status: "completed" });
+    reply("The answer");
+    steer("third");
+    await vi.advanceTimersByTimeAsync(PLAYBACK_MS + 250);
+    expect(results()).toEqual([["second", { result: "The answer" }]]);
+    reply("The other answer");
+    await playResponse();
+    expect(results().slice(1)).toEqual([["third", { result: "The other answer" }]]);
   });
 
   it("speaks completed CLI replies and preambles once", async () => {
@@ -198,6 +231,29 @@ describe("steered realtime relay consults", () => {
     expect(results()).toEqual([["second", { error: RUN_FAILURE_FALLBACK_SUMMARY }]]);
   });
 
+  it("reports a failed run instead of an answer that was still waiting", async () => {
+    voiceBound(false);
+    steer("second");
+    request.onAudio(Buffer.alloc(48 * PLAYBACK_MS));
+    request.onResponseDone?.({ status: "completed" });
+    reply("The answer");
+    await end({ phase: "error", error: "boom", executionSettled: true });
+    await vi.advanceTimersByTimeAsync(PLAYBACK_MS + 250);
+    expect(results()).toEqual([["second", { error: RUN_FAILURE_FALLBACK_SUMMARY }]]);
+  });
+
+  it("tells the client when a waiting closing message can't be submitted", async () => {
+    startConsult("first");
+    steer("second");
+    reply("The answer");
+    submit("first", { result: "All done" });
+    bridge.submitToolResult.mockImplementation(() => {
+      throw new Error("provider rejected");
+    });
+    await playResponse();
+    expect(relayErrors()).toEqual(["Realtime provider error."]);
+  });
+
   it("drops waiting replies when the run is aborted", async () => {
     steer("second");
     reply("The answer");
@@ -224,16 +280,20 @@ describe("steered realtime relay consults", () => {
     expect(relay.steeredReplies.size).toBe(0);
   });
 
-  it("points to the chat when replies arrive faster than they can be spoken", async () => {
+  it("joins replies that arrive faster than they can be spoken", async () => {
     steer("second");
-    for (const text of ["one", "two", "three", "four", "five", "six"]) {
+    const long = "word ".repeat(359).trim();
+    for (const text of ["one", "two", "three", "four", long]) {
       reply(text);
     }
-    for (let turn = 0; turn < 6; turn++) {
-      await playResponse();
-    }
+    await playResponse();
+    await playResponse();
     expect(results()).toEqual([["second", { result: "one" }]]);
-    expect(laterTexts()).toEqual(["two", "three", "four", "There are more messages in the chat."]);
+    const texts = bridge.sendUserMessage.mock.calls.map(([text]) => text);
+    expect(texts).toEqual([
+      expect.stringContaining("two\n\nthree\n\nfour"),
+      expect.stringContaining(long),
+    ]);
   });
 
   describe("closing message", () => {
