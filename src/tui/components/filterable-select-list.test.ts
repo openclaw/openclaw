@@ -13,7 +13,7 @@ const testItems: FilterableSelectItem[] = [
 
 describe("FilterableSelectList", () => {
   const createList = (items = testItems, maxVisible = 5, screenReader = false) => {
-    const list = new FilterableSelectList(maxVisible, theme, screenReader);
+    const list = new FilterableSelectList(maxVisible, theme, screenReader ? () => 24 : undefined);
     list.setItems(items);
     return list;
   };

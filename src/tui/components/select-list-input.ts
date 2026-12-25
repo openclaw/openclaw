@@ -19,6 +19,21 @@ export function renderScreenReaderOption(
 export class SelectListInput {
   protected readonly input = new Input();
 
+  constructor(public screenReaderRows?: () => number) {}
+
+  protected get screenReader() {
+    return this.screenReaderRows !== undefined;
+  }
+
+  protected fitOptionWindow(header: string[], limit: number) {
+    if (!this.screenReaderRows) {
+      return limit;
+    }
+    const height = Math.max(1, this.screenReaderRows());
+    header.length = Math.min(header.length, height - 1);
+    return Math.min(limit, height - header.length);
+  }
+
   get focused(): boolean {
     return this.input.focused;
   }

@@ -108,7 +108,12 @@ export function createBtwPresenter(deps: {
       handle = deps.openOverlay(
         new BtwOverlay(params, {
           close: clear,
-          copy: async (text) => (await import("../infra/clipboard.js")).copyToClipboard(text),
+          copy: async (text) => {
+            if (process.env.SSH_CONNECTION || process.env.SSH_CLIENT || process.env.SSH_TTY) {
+              return false;
+            }
+            return (await import("../infra/clipboard.js")).copyToClipboard(text);
+          },
           requestRender: () => deps.tui.requestRender(),
         }),
       );

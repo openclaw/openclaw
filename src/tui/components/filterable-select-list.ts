@@ -33,9 +33,9 @@ export class FilterableSelectList extends SelectListInput implements Component, 
   constructor(
     private readonly maxVisible: number,
     private readonly theme: FilterableSelectListTheme,
-    private readonly screenReader = false,
+    screenReaderRows?: () => number,
   ) {
-    super();
+    super(screenReaderRows);
     this.input.onEscape = () => {
       if (this.input.getValue()) {
         this.input.setValue("");
@@ -78,6 +78,11 @@ export class FilterableSelectList extends SelectListInput implements Component, 
 
   render(width: number): string[] {
     const safeWidth = Math.max(0, width);
+    const header = [
+      this.renderInput(safeWidth, this.theme.filterLabel("Filter: ")),
+      ...(this.screenReader ? [] : [chalk.dim("─".repeat(safeWidth))]),
+    ];
+    const size = this.fitOptionWindow(header, this.maxVisible);
     const selected = this.screenReader && this.selectList?.getSelectedItem();
     let rows: string[];
     if (selected) {
@@ -86,22 +91,18 @@ export class FilterableSelectList extends SelectListInput implements Component, 
         this.windowStart,
         selectedIndex,
         this.visibleItems.length,
-        this.maxVisible,
+        size,
       );
       this.windowStart = start;
       rows = this.visibleItems
-        .slice(start, start + this.maxVisible)
+        .slice(start, start + size)
         .map((item) =>
           renderScreenReaderOption(safeWidth, item === selected, item.label, item.description),
         );
     } else {
       rows = this.selectList?.render(safeWidth) ?? [this.theme.noMatch("Loading sessions...")];
     }
-    return [
-      this.renderInput(safeWidth, this.theme.filterLabel("Filter: ")),
-      ...(this.screenReader ? [] : [chalk.dim("─".repeat(safeWidth))]),
-      ...rows.map((line) => truncateToWidth(line, safeWidth, "")),
-    ];
+    return [...header, ...rows.map((line) => truncateToWidth(line, safeWidth, ""))];
   }
 
   handleInput(keyData: string): void {

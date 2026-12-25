@@ -253,7 +253,7 @@ Start with `openclaw tui --screen-reader` or `openclaw chat --screen-reader`. To
 
 The TUI announces that the mode is on. Messages have speaker labels, tools report their state in words, and static status text replaces the spinner. Streaming replies appear one completed terminal row at a time. Short replies appear when they finish. The cursor follows the active option in pickers and questions.
 
-When you send a side question with `/btw`, the TUI announces it. A wait notice after one minute does not mean the question failed. The answer opens in an overlay. Use the arrow or Page Up/Page Down keys to read it, `c` to copy it, or Esc or Enter to close it. Closing an overlay or resizing the terminal can redraw earlier messages.
+When you send a side question with `/btw`, the TUI announces it. A wait notice after one minute does not mean the question failed. The answer opens in an overlay. Use the arrow or Page Up/Page Down keys to read it, `c` to copy it to the local clipboard, or Esc or Enter to close it. Over SSH, copy with your terminal’s text selection instead; `c` does not write to the remote host’s clipboard. Closing an overlay or resizing the terminal can redraw earlier messages.
 
 ## Options
 

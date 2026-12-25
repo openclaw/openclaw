@@ -4,7 +4,9 @@ import { QuestionPrompt } from "./components/question-prompt.js";
 import { SearchableSelectList } from "./components/searchable-select-list.js";
 import { SelectionCursor } from "./components/selection-cursor.js";
 
-type OverlayHost = Pick<TUI, "showOverlay" | "hasOverlay" | "setFocus" | "setShowHardwareCursor">;
+type OverlayHost = Pick<TUI, "showOverlay" | "hasOverlay" | "setFocus" | "setShowHardwareCursor"> & {
+  terminal?: Pick<TUI["terminal"], "rows">;
+};
 
 export function createOverlayHandlers(
   host: OverlayHost,
@@ -27,7 +29,7 @@ export function createOverlayHandlers(
     }
     screenReaderBell();
     if (component instanceof SearchableSelectList) {
-      component.screenReader = true;
+      component.screenReaderRows = () => host.terminal?.rows ?? (process.stdout.rows || 24);
     }
     const parked =
       component instanceof BtwOverlay || component instanceof QuestionPrompt

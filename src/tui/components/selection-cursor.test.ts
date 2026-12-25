@@ -48,7 +48,7 @@ describe("SelectionCursor", () => {
 
   it("shows the session picker without its divider or position counter", () => {
     const sessions = Array.from({ length: 12 }, (_, index) => ({ key: `agent:main:s${index}` }));
-    const picker = new FilterableSelectList(9, filterableSelectListTheme, true);
+    const picker = new FilterableSelectList(9, filterableSelectListTheme, () => 24);
     picker.setItems(buildSessionChoices(sessions));
     const wrapper = new SelectionCursor(picker);
     wrapper.focused = true;
@@ -63,7 +63,7 @@ describe("SelectionCursor", () => {
       { value: "default", label: "my-default", description: "default" },
       { value: "plain", label: "Build  staging" },
     ]);
-    picker.screenReader = true;
+    picker.screenReaderRows = () => 24;
     const wrapper = new SelectionCursor(picker);
     wrapper.focused = true;
     expect(strip(wrapper.render(80)).slice(2)).toEqual([
@@ -91,7 +91,7 @@ describe("SelectionCursor", () => {
       { key: "agent:main:deploy", derivedTitle: "→ Build  東京" },
       { key: "agent:main:other", derivedTitle: "two  spaces", lastMessagePreview: "2d" },
     ]);
-    const picker = new FilterableSelectList(9, filterableSelectListTheme, true);
+    const picker = new FilterableSelectList(9, filterableSelectListTheme, () => 24);
     picker.setItems(items);
     const wrapper = new SelectionCursor(picker);
     wrapper.focused = true;
@@ -111,6 +111,30 @@ describe("SelectionCursor", () => {
     const normalRows = normal.render(80).join("\n");
     expect(normalRows).toContain("→ Build 東京 (deploy)");
     expect(normalRows).not.toContain("main, just now");
+  });
+
+  it.each(["session", "model"])("keeps the selected %s visible as the terminal shrinks", (kind) => {
+    let height = 4;
+    const items = Array.from({ length: 12 }, (_, i) => ({ value: String(i), label: `item ${i}` }));
+    const picker =
+      kind === "session"
+        ? new FilterableSelectList(9, filterableSelectListTheme, () => height)
+        : createSearchableSelectList(items, 9);
+    picker.screenReaderRows = () => height;
+    picker.setItems(items);
+    const wrapper = new SelectionCursor(picker);
+    wrapper.focused = true;
+    for (let i = 0; i < 10; i++) {
+      if (i === 5) {
+        height = 1;
+      }
+      const rows = wrapper.render(40);
+      expect(rows.length).toBeLessThanOrEqual(height);
+      expect(rows.find((row) => row.includes(CURSOR_MARKER))).toBe(`  ${CURSOR_MARKER}item ${i}`);
+      wrapper.handleInput("\x1b[B");
+    }
+    height = 8;
+    expect(wrapper.render(40)).toContain(`  ${CURSOR_MARKER}item 10`);
   });
 
   it("tracks focus itself when the wrapped list has no focused field", () => {

@@ -41,7 +41,6 @@ export class SearchableSelectList extends SelectListInput implements Component, 
   private filteredItems: SearchableSelectItem[];
   private selectedIndex = 0;
   private windowStart?: number;
-  screenReader = false;
   private retainedSelection?: string;
   private highlightPatterns?: RegExp[];
   private emptyMessage = "No matches";
@@ -180,6 +179,7 @@ export class SearchableSelectList extends SelectListInput implements Component, 
       ),
     );
     lines.push("");
+    const size = this.fitOptionWindow(lines, this.maxVisible);
 
     const query = this.input.getValue().trim();
 
@@ -203,7 +203,7 @@ export class SearchableSelectList extends SelectListInput implements Component, 
           this.windowStart,
           this.selectedIndex,
           this.filteredItems.length,
-          this.maxVisible,
+          size,
         )
       : Math.max(
           0,
@@ -213,7 +213,7 @@ export class SearchableSelectList extends SelectListInput implements Component, 
           ),
         );
     this.windowStart = startIndex;
-    const endIndex = Math.min(startIndex + this.maxVisible, this.filteredItems.length);
+    const endIndex = Math.min(startIndex + size, this.filteredItems.length);
 
     for (let i = startIndex; i < endIndex; i++) {
       const item = this.filteredItems[i];

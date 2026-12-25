@@ -1,10 +1,15 @@
+import { CURSOR_MARKER, type Component } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { copyToClipboard } from "../infra/clipboard.js";
+import { BtwOverlay } from "./components/btw-overlay.js";
 import { createBtwPresenter } from "./tui-btw-overlay.js";
 import { createTuiCommandHandlersHarness } from "./tui-command-handlers-test-support.js";
 import { createOverlayHandle } from "./tui-overlay-handle.test-support.js";
 
+vi.mock("../infra/clipboard.js", () => ({ copyToClipboard: vi.fn(async () => true) }));
+
 function setup(screenReader = true) {
-  const openOverlay = vi.fn(createOverlayHandle);
+  const openOverlay = vi.fn((_component: Component) => createOverlayHandle());
   const closeOverlay = vi.fn();
   const chatLog = { showBtw: vi.fn(), dismissBtw: vi.fn(), addSystem: vi.fn() };
   const presenter = createBtwPresenter({
@@ -33,6 +38,24 @@ describe("side question presentation", () => {
     presenter.clear();
     expect(openOverlay).toHaveBeenCalledTimes(2);
     expect(closeOverlay.mock.calls).toEqual(openOverlay.mock.results.map(({ value }) => [value]));
+  });
+
+  it("does not copy a side answer to the SSH host clipboard", async () => {
+    vi.stubEnv("SSH_TTY", "/dev/pts/0");
+    try {
+      const { presenter, openOverlay } = setup();
+      presenter.showResult(answer);
+      const overlay = openOverlay.mock.calls[0]?.[0];
+      if (!(overlay instanceof BtwOverlay)) {
+        throw new Error("expected side-answer overlay");
+      }
+      overlay.focused = true;
+      overlay.handleInput("c");
+      await vi.waitFor(() => expect(overlay.render(80)).toContain(`${CURSOR_MARKER}Copy failed.`));
+      expect(copyToClipboard).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("keeps the inline card and silent sends outside screen reader mode", () => {
