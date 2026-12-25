@@ -261,7 +261,7 @@ function enhanceBrowserFetchError(
   const kind = unavailableKind ?? classifyBrowserFetchFailure(err);
   let message: string;
   if (kind === "timeout") {
-    message = `Can't reach the OpenClaw browser control service (timed out after ${timeoutMs}ms). ${operatorHint} ${BROWSER_TOOL_TRANSIENT_MODEL_HINT}`;
+    message = `Browser control request timed out after ${timeoutMs}ms. Check the page state; the operation may still be running. If this action accepts timeoutMs, increase it to allow more time. Retry the browser tool once. If the same error persists, use an alternative approach or report that the operation timed out.`;
   } else if (kind === "aborted") {
     message = `Browser control request was cancelled. ${operatorHint}`;
   } else if (kind === "transient-network") {
