@@ -1,10 +1,13 @@
 import fs from "node:fs";
-import { beforeEach, vi } from "vitest";
+import { afterAll, beforeEach, vi } from "vitest";
 import { isPostgresSqlConnection } from "../src/infra/sql-connection.js";
 import type { StateDatabaseLifecycle } from "../src/state/openclaw-state-db-cache.types.js";
+import type { TestEnvHandle } from "./test-env.js";
 
 const AGENT_LIFECYCLE = Symbol.for("openclaw.agentDatabaseLifecycle");
 const STATE_LIFECYCLE = Symbol.for("openclaw.stateDatabaseLifecycle");
+const SQLITE_WORKER_BROKER = Symbol.for("openclaw.sqliteWorkerBroker");
+const RUNNER_DRAINS_DATABASES = Symbol.for("openclaw.testRunnerDrainsDatabases");
 
 type DatabaseCache = ReadonlyMap<unknown, { db: object; path: string }>;
 type StateLifecycle = Pick<StateDatabaseLifecycle, "asyncResources"> & {
@@ -92,5 +95,48 @@ export function useRemovedDatabaseCleanup(): void {
         await closeRemovedTestDatabases();
       }
     });
+  });
+}
+
+export function markTestRunnerDrainsDatabases(): void {
+  Reflect.set(globalThis, RUNNER_DRAINS_DATABASES, true);
+}
+
+export async function drainTestDatabases(
+  event: "close" | "shared-state",
+  onDrained?: () => void,
+): Promise<void> {
+  const { drainAgentDatabaseResources } = await vi.importActual<
+    typeof import("../src/state/openclaw-agent-db-resources.js")
+  >("../src/state/openclaw-agent-db-resources.js");
+  await drainAgentDatabaseResources({}, async () => {
+    const { closeOpenClawAgentDatabasesAsync } = await vi.importActual<
+      typeof import("../src/state/openclaw-agent-db-lifecycle.js")
+    >("../src/state/openclaw-agent-db-lifecycle.js");
+    await closeOpenClawAgentDatabasesAsync();
+    const { drainGlobalSingletonLifecycleState } = await vi.importActual<
+      typeof import("../src/shared/global-singleton.js")
+    >("../src/shared/global-singleton.js");
+    await drainGlobalSingletonLifecycleState(event);
+    onDrained?.();
+  });
+}
+
+export function useTestDatabaseDrain(testEnv: Pick<TestEnvHandle, "cleanup">): void {
+  afterAll(async () => {
+    const databaseOwners = [AGENT_LIFECYCLE, STATE_LIFECYCLE, SQLITE_WORKER_BROKER];
+    if (
+      Object.hasOwn(globalThis, RUNNER_DRAINS_DATABASES) ||
+      !databaseOwners.some((key) => Object.hasOwn(globalThis, key))
+    ) {
+      return;
+    }
+    vi.useRealTimers();
+    try {
+      await drainTestDatabases("shared-state");
+    } catch (error) {
+      testEnv.cleanup({ preserveHome: true });
+      throw error;
+    }
   });
 }
