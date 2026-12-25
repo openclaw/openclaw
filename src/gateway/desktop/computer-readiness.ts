@@ -171,12 +171,27 @@ export async function checkGatewayComputerReadiness(options: {
     step = "capture";
     const target = await observe("");
     step = "click";
-    if (x11) {
-      await racePromiseWithAbortSignal(fixture.armClick(), signal);
+    const nativeClick = process.platform === "darwin" || process.platform === "win32";
+    if (x11 || nativeClick) {
+      const armed = await racePromiseWithAbortSignal(
+        Promise.race([fixture.focused.then(() => false), fixture.armClick().then(() => true)]),
+        signal,
+      );
+      if (!armed) {
+        throw new Error("Test field focused before click");
+      }
     }
-    await act({ action: "left_click", ...target, deliveryMode: x11 ? "foreground" : "background" });
+    const click = await act({
+      action: "left_click",
+      ...target,
+      deliveryMode: x11 ? "foreground" : "background",
+    });
     step = "focus";
-    await racePromiseWithAbortSignal(fixture.focused, signal);
+    const clicked = await racePromiseWithAbortSignal(fixture.focused, signal);
+    if (nativeClick && !clicked && click.effect !== "confirmed") {
+      step = "click";
+      throw new Error("Test field click not verified");
+    }
     let value = "";
     for (const keys of "ok") {
       const current = await observe(value);

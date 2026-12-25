@@ -84,11 +84,28 @@ $form.ActiveControl = $cancel
 $form.Add_Shown({if ($cancel.Focused) { [Console]::WriteLine('ready') }})
 $form.Add_Deactivate({$form.Close()})
 $field.Add_Leave({$form.Close()})
-$field.Add_Enter({ [Console]::WriteLine('focused')})
+$byte = New-Object byte[] 1
+$inputStream = [Console]::OpenStandardInput()
+$arm = $inputStream.ReadAsync($byte, 0, 1)
+$field.Add_Enter({if (-not $field.Tag) { $form.Close() }})
+$field.Add_MouseDown({
+  if ($field.Tag -eq 'armed' -and $_.Button -eq [Windows.Forms.MouseButtons]::Left) { $field.Tag = 'pressed' }
+})
 $field.Add_TextChanged({if ($field.Focused -and $field.Text -ceq 'ok') { [Console]::WriteLine('verified') }})
 $timer = New-Object Windows.Forms.Timer
-$timer.Interval = 65000
-$timer.Add_Tick({$form.Close()})
+$end = [DateTime]::UtcNow.AddSeconds(65)
+$timer.Interval = 20
+$timer.Add_Tick({
+  if ([DateTime]::UtcNow -ge $end) { $form.Close(); return }
+  if (-not $field.Tag -and $arm.IsCompleted) {
+    if ($arm.IsFaulted -or $arm.IsCanceled -or $arm.Result -ne 1 -or $byte[0] -ne 49 -or -not $cancel.Focused) { $form.Close(); return }
+    $field.Tag = 'armed'
+    [Console]::WriteLine('armed')
+  } elseif ($field.Focused -and $field.Tag -ne 'focused') {
+    if ($field.Tag -eq 'pressed') { [Console]::WriteLine('clicked') } else { [Console]::WriteLine('focused') }
+    $field.Tag = 'focused'
+  }
+})
 $timer.Start()
 [Windows.Forms.Application]::Run($form)
 `;
@@ -112,14 +129,30 @@ function run(args) {
   w.makeKeyAndOrderFront(null)
   function send(line) { $.NSFileHandle.fileHandleWithStandardOutput.writeData($(line + '\n').dataUsingEncoding($.NSUTF8StringEncoding)) }
   const end = Date.now() + 65000
+  const input = $.NSFileHandle.fileHandleWithStandardInput
+  let requested = false, armed = false, pressed = false
+  const observer = $.NSNotificationCenter.defaultCenter.addObserverForNameObjectQueueUsingBlock(
+    $.NSFileHandleDataAvailableNotification, input, null, () => { requested = true })
+  input.waitForDataInBackgroundAndNotify
   let state = 0
   while (w.isVisible && Date.now() < end) {
     const event = app.nextEventMatchingMaskUntilDateInModeDequeue($.NSEventMaskAny, $.NSDate.dateWithTimeIntervalSinceNow(0.02), $.NSDefaultRunLoopMode, true)
-    if (event && !event.isNil()) app.sendEvent(event)
+    if (event && !event.isNil()) {
+      if (armed && event.type === $.NSEventTypeLeftMouseDown && event.windowNumber === w.windowNumber) {
+        pressed = field.mouseInRect(field.convertPointFromView(event.locationInWindow, null), field.bounds)
+      }
+      app.sendEvent(event)
+    }
     if (state && !w.isKeyWindow) return
     const editing = Boolean(field.currentEditor && !field.currentEditor.isNil())
     if (!state && w.isKeyWindow && !editing) { send('ready'); state = 1 }
-    else if (state === 1 && editing) { send('focused'); state = 2 }
+    else if (state === 1 && editing) {
+      if (!armed) return
+      send(pressed ? 'clicked' : 'focused'); state = 2
+    } else if (state === 1 && requested && !armed) {
+      if (ObjC.unwrap($.NSString.alloc.initWithDataEncoding(input.availableData, $.NSUTF8StringEncoding)) !== '1') return
+      armed = true; send('armed')
+    }
     else if (state >= 2 && !editing) return
     else if (state === 2 && ObjC.unwrap(field.currentEditor.string) === 'ok') { send('verified'); state = 3 }
   }
@@ -173,7 +206,7 @@ export function openReadinessWindow({
   const lost = new AbortController();
   const ready = createDeferredCore();
   const armed = createDeferredCore();
-  const focused = createDeferredCore();
+  const focused = createDeferredCore<boolean>();
   const verified = createDeferredCore();
   const closed = createDeferredCore();
   child.on("error", () => lost.abort());
@@ -192,8 +225,8 @@ export function openReadinessWindow({
       ready.resolve();
     } else if (line === "armed") {
       armed.resolve();
-    } else if (line === "focused") {
-      focused.resolve();
+    } else if (line === "focused" || line === "clicked") {
+      focused.resolve(line === "clicked");
     } else if (line === "verified") {
       verified.resolve();
     }

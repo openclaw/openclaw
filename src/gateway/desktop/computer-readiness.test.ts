@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { openReadinessWindow } from "./computer-readiness-window.js";
 import { checkGatewayComputerReadiness } from "./computer-readiness.js";
 import type { GatewayComputerService } from "./computer-service.js";
@@ -34,7 +35,7 @@ function setup(fault?: string, env: NodeJS.ProcessEnv = {}) {
   caps.deliveryModes = fault === "foreground" ? ["foreground"] : ["background", "foreground"];
   const lost = new AbortController();
   const stop = new AbortController();
-  const focused = createDeferredCore();
+  const focused = createDeferredCore<boolean>();
   const verified = createDeferredCore();
   let current = true;
   const close = vi.fn(async () => {
@@ -47,6 +48,9 @@ function setup(fault?: string, env: NodeJS.ProcessEnv = {}) {
   vi.mocked(openReadinessWindow).mockImplementation((params) => {
     title = params.title;
     field = params.field;
+    if (fault === "prefocused") {
+      focused.resolve(false);
+    }
     return {
       ready: Promise.resolve(),
       async armClick() {
@@ -100,6 +104,10 @@ function setup(fault?: string, env: NodeJS.ProcessEnv = {}) {
         };
       }
       case "left_click":
+        if (fault === "prefocused" || fault === "focus-only") {
+          focused.resolve(false);
+          return { ok: true, effect: "unverifiable" };
+        }
         if (fault === "refusal") {
           throw new Error("COMPUTER_REFUSED_background_unavailable: private details");
         }
@@ -110,9 +118,9 @@ function setup(fault?: string, env: NodeJS.ProcessEnv = {}) {
           stop.abort();
         }
         if (fault !== "timeout") {
-          focused.resolve();
+          focused.resolve(fault !== "confirmed");
         }
-        return { ok: true };
+        return { ok: true, effect: fault === "confirmed" ? "confirmed" : "unverifiable" };
       case "set_value":
       case "key":
         if (fault === "blur-success") {
@@ -153,6 +161,26 @@ function setup(fault?: string, env: NodeJS.ProcessEnv = {}) {
     });
   return { run, close, requests: () => invoke.mock.calls.map(([request]) => request) };
 }
+
+it.each(["darwin", "win32"] as const)("requires a new click on %s", async (platform) => {
+  mockProcessPlatform(platform);
+  const control = setup();
+  expect(await control.run()).toEqual({ ready: true });
+  expect(await setup("confirmed").run()).toEqual({ ready: true });
+  const early = setup("prefocused");
+  expect(await early.run()).toEqual({ ready: false, step: "click" });
+  expect(early.requests().some(({ params }) => params.action === "key")).toBe(false);
+  expect(early.close).toHaveBeenCalledOnce();
+  expect(early.requests().some(({ params }) => params.action === "left_click")).toBe(false);
+  const noop = setup("focus-only");
+  expect(await noop.run()).toEqual({ ready: false, step: "click" });
+  expect(noop.requests().map(({ params }) => params.action)).toEqual([
+    "list_windows",
+    "get_window_state",
+    "left_click",
+    "__close_execution",
+  ]);
+});
 
 it("requires a fresh targeted observation per click and key and reads back both characters", async () => {
   const f = setup();
