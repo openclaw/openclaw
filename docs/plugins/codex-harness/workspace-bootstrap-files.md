@@ -17,6 +17,7 @@ OpenClaw replaces Codex's default model prompt with its own instructions. If you
 | File or content                                     | How it reaches Codex                                                                                                                                 | Codex subagents see it |
 | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
 | `AGENTS.md`, with local tool notes in `## Tools`    | Codex loads it. On [restricted turns](/plugins/codex-harness/restricted-turns), OpenClaw sends a copy                                                | Yes                    |
+| `AGENTS.md` from `sharedAgentsDir`                  | Thread instructions, because Codex loads only its own workspace file                                                                                 | Can inherit            |
 | `SOUL.md`, `IDENTITY.md`, workspace-root `USER.md`  | Thread instructions                                                                                                                                  | Can inherit            |
 | Skills list and memory plugin guidance              | Thread instructions. Lightweight cron turns omit skills                                                                                              | Can inherit            |
 | `users/<profile-id>/USER.md` for the current person | Added to each request on [managed connections](#managed-connections)                                                                                 | No                     |
@@ -31,7 +32,6 @@ Copies in the turn are sent when a thread starts, resumes after a restart, or co
 Edits apply on the next turn. OpenClaw reloads an idle thread with the new instructions and keeps its history. While a background command or subagent uses the thread, and in incognito conversations, OpenClaw adds the new text as a message instead.
 
 - Older persona text and instructions stay in the history.
-- Right after automatic compaction, one request can still use the older text on connections without a relay.
 - A new subagent without inherited history can get the older text.
 - Incognito conversations can't accept other policy changes. Start a new one.
 

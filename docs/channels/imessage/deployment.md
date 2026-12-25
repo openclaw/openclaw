@@ -29,14 +29,7 @@ Topologies for running `imsg` next to a signed-in Messages account, and the conf
   </Accordion>
 
   <Accordion title="Remote Mac over Tailscale (example)">
-    Common topology:
-
-    - gateway runs on Linux/VM
-    - iMessage + `imsg` runs on a Mac in your tailnet
-    - `cliPath` wrapper uses SSH to run `imsg`
-    - `remoteHost` enables inbound fetches and owner-only outbound staging over SSH/SCP
-
-    Example:
+    The Gateway runs on Linux or a VM, and `imsg` runs on a Mac in your tailnet. `cliPath` is a wrapper that runs `imsg` over SSH. `remoteHost` lets OpenClaw copy attachments.
 
     ```json5
     {
@@ -72,9 +65,7 @@ Topologies for running `imsg` next to a signed-in Messages account, and the conf
   </Accordion>
 
   <Accordion title="Direct-message history">
-    Set `channels.imessage.dmHistoryLimit` to seed new direct-message sessions with recent decoded `imsg` history for that conversation. Use `channels.imessage.dms["<sender>"].historyLimit` for per-sender overrides, including `0` to disable history for a sender.
-
-    iMessage DM history is fetched on demand from `imsg`. Leaving `dmHistoryLimit` unset disables global DM history seeding, but a positive per-sender `channels.imessage.dms["<sender>"].historyLimit` still enables seeding for that sender.
+    Set `channels.imessage.dmHistoryLimit` to start new direct-message sessions with recent messages from that conversation. It is off when unset. `channels.imessage.dms["<sender>"].historyLimit` overrides it for one sender; `0` turns history off for that sender.
 
   </Accordion>
 </AccordionGroup>

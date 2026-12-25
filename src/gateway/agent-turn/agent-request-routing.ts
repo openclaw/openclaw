@@ -1,5 +1,9 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import {
+  ErrorCodes,
+  errorShape,
+  type ErrorShape,
+} from "../../../packages/gateway-protocol/src/index.js";
 import { isExecApprovalFollowupSessionRebound } from "../../agents/bash-tools.exec-approval-followup-state.js";
 import {
   resolveExistingSessionKeyForRequest,
@@ -10,7 +14,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { emitDiagnosticEvent } from "../../infra/diagnostic-events.js";
 import { resolveAgentExplicitRecipientSession } from "../../infra/outbound/agent-delivery.js";
 import { classifySessionKeyShape } from "../../routing/session-key.js";
-import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
+import {
+  waitForAgentDatabaseWriteAdmission,
+  waitForAgentInputAdmission,
+} from "../../state/agent-database-preparation-context.js";
 import {
   isDeliverableMessageChannel,
   normalizeMessageChannel,
@@ -52,6 +59,9 @@ export async function prepareAgentRequestRouting(params: {
     sessionId?: string;
   }) => void;
   clearDedupe: () => void;
+  authorizeSession: (
+    loaded: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>,
+  ) => Promise<ErrorShape | null | undefined>;
   assertCurrent?: () => void;
 }) {
   const rejectInvalidRequest = (message: string): undefined => {
@@ -162,22 +172,40 @@ export async function prepareAgentRequestRouting(params: {
   if (requestedSessionKey) {
     params.reserveDedupe(requestedSessionKey, agentId);
     try {
-      if (agentId) {
-        await waitForAgentInputAdmission(agentId, {
-          cfg: params.cfg,
-          sessionKey: requestedSessionKey,
+      const owner = params.context.resolveGatewayContext?.()?.agentDatabaseStartup;
+      if (agentId && owner?.hasPendingAgents) {
+        await waitForAgentDatabaseWriteAdmission(agentId, {
+          owner,
           signal: params.admissionSignal,
-          owner: params.context.resolveGatewayContext?.()?.agentDatabaseStartup,
         });
       }
-      loaded = await loadGatewaySessionEntryReadOnlyInWorker({
+      const lookup = {
         cfg: params.cfg,
         key: requestedSessionKey,
         agentId,
-        projection: "list",
+        projection: "list" as const,
         excludeInternalEffects: true,
         assertActive: params.assertCurrent,
-      });
+      };
+      if (owner?.hasPendingAgents) {
+        const target = await loadGatewaySessionEntryReadOnlyInWorker(lookup);
+        const refusal = await params.authorizeSession(target);
+        if (refusal) {
+          params.clearDedupe();
+          params.respond(false, undefined, refusal);
+          return undefined;
+        }
+        params.assertCurrent?.();
+        await waitForAgentInputAdmission(target.agentId, {
+          cfg: params.cfg,
+          sessionKey: target.canonicalKey,
+          signal: params.admissionSignal,
+          owner,
+          rejectWhileAccessUnavailable: true,
+        });
+        params.assertCurrent?.();
+      }
+      loaded = await loadGatewaySessionEntryReadOnlyInWorker(lookup);
       const unavailable = respondUnavailableAgentSession({
         loaded,
         requestedSessionId,

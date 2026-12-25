@@ -37,6 +37,7 @@ export function createSqliteDatabaseAdmissionReader(owner: {
     openedIdentities: WeakMap<DatabaseSync, string>;
     localSchemaRevisions: Map<string, number>;
     localWriteRevisions: WeakMap<DatabaseSync, number>;
+    dataWriters: WeakMap<DatabaseSync, Admission | undefined>;
   };
   admission: (database: DatabaseSync, create?: boolean) => Admission | undefined;
   pathAdmission: (location: string) => Admission | undefined;
@@ -55,7 +56,7 @@ export function createSqliteDatabaseAdmissionReader(owner: {
 
   function readSqliteDatabaseWriteRevision(
     connection: EngineConnection,
-    options?: { requireSettled?: boolean },
+    options?: { requireSettled?: boolean | "siblings" },
   ): number | undefined {
     const database = sqlPublicationAnchor(connection);
     if (!database.isOpen || state.suspended.has(database)) {
@@ -63,6 +64,9 @@ export function createSqliteDatabaseAdmissionReader(owner: {
     }
     const record = admission(database);
     if (!record) {
+      if (options?.requireSettled === "siblings") {
+        return undefined;
+      }
       const location = database.location();
       return !location || location === ":memory:"
         ? (state.localWriteRevisions.get(database) ?? 0)
@@ -71,8 +75,11 @@ export function createSqliteDatabaseAdmissionReader(owner: {
     const revision = readSqliteDatabaseGeneration(record, "writeRevision");
     if (options?.requireSettled) {
       // Writers publish scoped receipts before advancing the database revision.
-      for (const references of record.references.values()) {
-        if (Atomics.load(new Int32Array(references), 1) > 0) {
+      const ownWrite =
+        options.requireSettled === "siblings" && state.dataWriters.get(database) === record;
+      for (const [worker, references] of record.references) {
+        const pending = Atomics.load(new Int32Array(references), 1);
+        if (pending > (ownWrite && worker === threadId ? 1 : 0)) {
           return undefined;
         }
       }
@@ -87,7 +94,10 @@ export function createSqliteDatabaseAdmissionReader(owner: {
     connection: EngineConnection,
   ): number | undefined {
     const database = sqlPublicationAnchor(connection);
-    const revision = readSqliteDatabaseWriteRevision(database);
+    const revision = readSqliteDatabaseWriteRevision(
+      database,
+      isPostgresSqlConnection(connection) ? { requireSettled: "siblings" } : undefined,
+    );
     return revision === undefined
       ? undefined
       : (revision - (state.localWriteRevisions.get(database) ?? 0)) | 0;

@@ -5,6 +5,7 @@ import { sidebarVisibleRowsInOrder } from "./app-sidebar-personal-navigation.ts"
 import { markSidebarRoute, NO_SIDEBAR_ROUTE_SELECTION } from "./app-sidebar-route-selection.ts";
 import { SidebarSessionProjection } from "./app-sidebar-session-projection.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
+import { snapshotSections } from "./sidebar-snapshot-model.ts";
 
 type ProjectionInput = Parameters<SidebarSessionProjection["project"]>[0];
 
@@ -82,8 +83,6 @@ const parentRow = (...childSessionKeys: string[]) => sessionRow("parent", { chil
 const subtitleEnvironment = (sidebarLiveActivity = true): ProjectionInput["subtitle"] => ({
   sidebarLiveActivity,
   showPreview: true,
-  narrationLines: new Map(),
-  observerDigests: new Map(),
 });
 
 function sessionRow(
@@ -146,7 +145,10 @@ it("uses the displayed project-group order without counting a collapsed slice as
 
 const narrate = (session: SidebarRecentSession, line: string) =>
   project([session], {
-    subtitle: { ...subtitleEnvironment(), narrationLines: new Map([[session.key, line]]) },
+    subtitle: {
+      ...subtitleEnvironment(),
+      activity: { lines: new Map([[session.key, line]]), observerDigests: new Map() },
+    },
   });
 
 function subtitle(
@@ -255,6 +257,50 @@ it("continues native Other on scroll only with grouping set to none", () => {
     ["ungrouped", false],
   ]);
 });
+
+it("retains off-page public chats when an Incognito checkout is on page one", () => {
+  const publicRows = Array.from({ length: 30 }, (_, i) => sessionRow(`agent:main:public-${i}`));
+  const privateRow = sessionRow("agent:main:private", { incognito: true, workSession: true });
+  const saved = snapshotSections(project([privateRow, ...publicRows]).sections, new Set());
+  expect(saved.sections[0]?.rows).toHaveLength(14);
+  expect(saved.sections[0]?.totalRowCount).toBe(30);
+  expect(JSON.stringify(saved)).not.toContain("private");
+});
+
+it("counts only public chats in a saved page with an off-page Incognito checkout", () => {
+  const rows = Array.from({ length: 15 }, (_, i) => sessionRow(`agent:main:public-${i}`));
+  const hidden = sessionRow("agent:main:private", { incognito: true, workSession: true });
+  const { sections } = project([...rows, hidden]);
+  expect(sections[0]?.totalRowCount).toBe(16);
+  const saved = snapshotSections(sections, new Set());
+  expect(saved.sections[0]?.totalRowCount).toBe(15);
+  expect(JSON.stringify(saved)).not.toContain("private");
+  expect(JSON.stringify(saved)).not.toContain("hiddenIncognitoCount");
+});
+
+it.each([false, true])(
+  "keeps the page order when a hidden chat starts running (peer: %s)",
+  (peer) => {
+    const rows = [
+      ...Array.from({ length: 15 }, (_, i) => sessionRow(`chat-${i}`)),
+      sessionRow("running"),
+      sessionRow("selected"),
+    ];
+    if (peer) {
+      rows.push(sessionRow("peer", { category: "Team" }));
+    }
+    const route = markSidebarRoute("selected", "selected");
+    const other = () =>
+      project(rows, { route }).sections.find((section) => section.id === "ungrouped");
+    const before = other();
+    expect(before?.renderHeader).toBe(peer);
+    expect(before?.rows.map((r) => r.key)).not.toContain("running");
+    rows[15] = runningRow({ workSession: true });
+    const after = other();
+    expect(after?.rows.map((r) => r.key)).toEqual(before?.rows.map((r) => r.key));
+    expect(after?.rows.at(-1)?.key).toBe("selected");
+  },
+);
 
 it("retains unloaded group destinations until the session list establishes their contents", () => {
   const input = { knownGroups: ["Awaiting sessions"], statusFilter: "active" as const };
@@ -382,6 +428,64 @@ it.each([
     }
   },
 );
+
+it("keeps independent deadlines for unmounted runs and retires removed lines", () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(0);
+  const first = runningRow();
+  const second = runningRow({ key: "second" });
+  project([first, second]);
+  const update = (a: string, b?: string) => {
+    const lines = new Map([[first.key, a]]);
+    if (b) {
+      lines.set(second.key, b);
+    }
+    projection.refreshSubtitles({ lines, observerDigests: new Map() });
+  };
+  update("First");
+  clock.mockReturnValue(500);
+  update("Next", "Other");
+  clock.mockReturnValue(900);
+  update("Latest", "Updated");
+  expect(projection.subtitleDeadline).toBe(2000);
+  expect(subtitle(first).subtitle).toBe("First");
+  clock.mockReturnValue(2000);
+  update("Latest", "Updated");
+  expect(subtitle(first).subtitle).toBe("Latest");
+  expect(subtitle(second).subtitle).toBe("Other");
+  expect(projection.subtitleDeadline).toBe(2500);
+  project([first]);
+  expect(projection.subtitleDeadline).toBe(Infinity);
+  expect(subtitle(second).subtitle).toBeUndefined();
+});
+
+it("keeps the subtitle deadline when a running chat moves to another group", () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(0);
+  const activity = (line: string) => ({
+    lines: new Map([["running", line]]),
+    observerDigests: new Map(),
+  });
+  const alpha = runningRow({ key: "running", category: "Alpha" });
+  project([alpha]);
+  projection.refreshSubtitles(activity("First"));
+  clock.mockReturnValue(500);
+  projection.refreshSubtitles(activity("Next"));
+  clock.mockReturnValue(900);
+  const beta = runningRow({ key: "running", category: "Beta" });
+  const { sections } = project([beta], {
+    subtitle: { ...subtitleEnvironment(true), activity: activity("Next") },
+  });
+  expect(
+    sections.filter(({ rows }) => rows.some(({ key }) => key === "running")).map(({ id }) => id),
+  ).toEqual(["category:Beta"]);
+  expect(subtitle(beta).subtitle).toBe("First");
+  expect(projection.subtitleDeadline).toBe(2000);
+  clock.mockReturnValue(1999);
+  projection.refreshSubtitles(activity("Next"));
+  expect(subtitle(beta).subtitle).toBe("First");
+  clock.mockReturnValue(2000);
+  projection.refreshSubtitles(activity("Next"));
+  expect(subtitle(beta).subtitle).toBe("Next");
+});
 
 it("clears held narration when the user disables live activity", () => {
   const running = runningRow();

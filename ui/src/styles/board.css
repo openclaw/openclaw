@@ -7,9 +7,7 @@ openclaw-board-view {
 
 .board-document__content > openclaw-board-view,
 .board-session-surface__board > openclaw-board-view {
-  display: block;
   flex: 1 1 0;
-  min-width: 0;
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
@@ -98,8 +96,7 @@ openclaw-board-view {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent);
 }
 
-.board-tabs__overflow,
-.board-widget__menu {
+.board-tabs__overflow {
   margin-left: auto;
   position: relative;
 }
@@ -239,8 +236,6 @@ openclaw-board-widget-cell {
 
 .board-widget__drag-handle,
 .board-widget__resize-handle {
-  background: transparent;
-  border: 0;
   color: var(--muted);
 }
 
@@ -252,7 +247,6 @@ openclaw-board-widget-cell {
   font-size: 17px;
   height: 27px;
   justify-content: center;
-  padding: 0;
   touch-action: none;
   width: 25px;
 }
@@ -266,6 +260,7 @@ openclaw-board-widget-cell {
   color: var(--text);
   font-size: 12.5px;
   font-weight: 590;
+  margin-inline-end: auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -279,12 +274,11 @@ openclaw-board-widget-cell {
   font-size: 8px;
   letter-spacing: 0.08em;
   line-height: 15px;
-  margin-left: auto;
   padding: 0 5px;
 }
 
 .board-widget__menu {
-  margin-left: 0;
+  position: relative;
 }
 
 .board-widget__menu-trigger {
@@ -668,7 +662,8 @@ openclaw-board-widget-cell {
     .sidebar-region [data-region="main"],
     .board-document__content
   )
-  openclaw-board-view:has(> .board-view--single-full-width) {
+  openclaw-board-view:has(> .board-view--single-full-width),
+.board-session-surface__board > openclaw-board-view:has(> .board-view--plugin-page) {
   padding: 0;
 
   > .board-view {
@@ -876,7 +871,6 @@ openclaw-board-widget-cell {
   .board-widget__bar,
   .board-widget__resize-handle,
   .board-tabs__tab {
-    animation: none;
     transition: none;
   }
 }

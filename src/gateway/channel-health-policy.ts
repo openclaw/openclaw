@@ -68,6 +68,13 @@ export type ChannelHealthPolicy = {
   channelConnectGraceMs: number;
 };
 
+export function isChannelAccountStopped(snapshot: ChannelHealthSnapshot | undefined): boolean {
+  return (
+    snapshot?.lifecycle === "stopped" ||
+    (snapshot?.lifecycle === "blocked" && snapshot.running === false)
+  );
+}
+
 export function resolveChannelHealthState(
   snapshot: ChannelHealthSnapshot,
   policy: ChannelHealthPolicy,

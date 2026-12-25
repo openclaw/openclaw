@@ -192,3 +192,60 @@ it("does not describe a first-run event session as a direct conversation", ({
     expect(runs).toHaveLength(1);
     expect(runs[0]?.extraSystemPrompt ?? "").not.toContain("direct conversation");
   }));
+
+it("does not give a Talk exec wake an implicit channel reply parent", ({
+  onTestFinished,
+  signal,
+}) =>
+  runEventFixture("event-talk-reply-parent", onTestFinished, async (state) => {
+    setActivePluginRegistry(
+      createTestRegistry([
+        {
+          pluginId: "nextcloud-talk",
+          source: "test",
+          plugin: createChannelTestPluginBase({ id: "nextcloud-talk" }),
+        },
+      ]),
+    );
+    const cfg = await configureEventState(state, {
+      channels: { "nextcloud-talk": { replyToMode: "all", groupPolicy: "open" } },
+    });
+    const sessionKey = "agent:main:nextcloud-talk:group:fixture";
+    const route = { channel: "nextcloud-talk", to: "nextcloud-talk:fixture" };
+    const runs: RunEmbeddedAgentParams[] = [];
+    model.mockReset().mockImplementation(async (params) => {
+      await startEmbeddedTurn(params, "Talk reply parent");
+      runs.push(params);
+      return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
+    });
+
+    await getReplyFromConfig(
+      finalizeInboundContext({
+        Body: "Run the build; literal [message_id: 999] is just text.",
+        Provider: "nextcloud-talk",
+        Surface: "nextcloud-talk",
+        OriginatingChannel: "nextcloud-talk",
+        OriginatingTo: route.to,
+        ChatType: "group",
+        SessionKey: sessionKey,
+        MessageSid: "321",
+        CommandAuthorized: true,
+        WasMentioned: true,
+      }),
+      undefined,
+      cfg,
+    );
+
+    const receipt = enqueueSessionEventForHost("Exec completed (build, code 0).", {
+      agentId: "main",
+      sessionKey,
+      source: "exec",
+      contextKey: "exec:build",
+      deliveryContext: route,
+      expectedTarget: await captureSessionEventTargetForHost("main", sessionKey),
+      abortSignal: signal,
+    });
+    await withinTest(receipt.settled, signal);
+
+    expect(runs.map((run) => run.currentMessageId)).toEqual(["321", undefined]);
+  }));

@@ -23,6 +23,7 @@ import {
   sendMinimalGatewayConnectChallenge,
   sendMinimalGatewayResponse,
 } from "../../gateway/minimal-gateway.test-helpers.js";
+import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
 import * as hostMemory from "../../infra/host-memory.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import * as snapshots from "../../infra/sqlite-snapshot-source.js";
@@ -1107,6 +1108,31 @@ describe("gatherDaemonStatus", () => {
     const output = capturePrintedDaemonStatus(status, { json: false }).logs;
     expect(output).toContain("Recent restart handoff: full-process via launchd");
     expect(output).toContain("reason=plugin source changed");
+  });
+
+  it.each([1234, 9876])("checks startup maintenance against the service PID %i", async (pid) => {
+    const env = { OPENCLAW_STATE_DIR: tempDirs.make("status-maintenance-") };
+    const file = resolveOpenClawStateSqlitePath(env);
+    serviceReadCommand.mockResolvedValueOnce(serviceCommand(env));
+    serviceReadRuntime.mockResolvedValue({ status: "running", pid });
+    const preflight = await import("../../state/openclaw-database-preflight.js");
+    const held = new StateDatabaseOfflineMaintenanceError(file, "maintenance pending", 1234, true);
+    const failure = vi
+      .spyOn(preflight, "getOpenClawDatabaseReadinessFailure")
+      .mockReturnValue(held);
+    onTestFinished(() => failure.mockRestore());
+    preflightOpenClawDatabaseSchemas.mockResolvedValueOnce({
+      incompatible: [],
+      indeterminate: [{ kind: "state", path: file, reason: held.message }],
+    });
+    const result = gatherStatus({ deep: true, requireRpc: true });
+    if (pid === 1234) {
+      await expect(result).resolves.toBeDefined();
+      expect(preflightOpenClawDatabaseSchemas).toHaveBeenCalledTimes(2);
+    } else {
+      await expect(result).rejects.toThrow("maintenance pending");
+      expect(preflightOpenClawDatabaseSchemas).toHaveBeenCalledTimes(1);
+    }
   });
 
   it("refuses a newer schema committed only in the live WAL without copying shared state", async () => {

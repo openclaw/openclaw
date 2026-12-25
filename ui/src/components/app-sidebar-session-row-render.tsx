@@ -524,7 +524,6 @@ export function renderSessionTree(params: {
       renameScope?.editing,
     ),
   );
-  const hiddenChildCount = createMemo(() => session().children.length - visibleChildren().length);
   // Involvement failures surface on the nearest rendered row; a visible child owns its own.
   const branchLoadKeys = createMemo(() => {
     const rendered = new Set<string>();
@@ -592,15 +591,12 @@ export function renderSessionTree(params: {
               </For>
             </div>
           ) : undefined}
-          {hiddenChildCount() > 0 ? (
+          {visibleChildren().length < session().children.length ? (
             <button
               class="sidebar-session-tree__show-more"
               type="button"
               data-show-more-children={session().key}
               aria-label={t("chat.selectors.loadMoreSessions")}
-              aria-description={t("sessionsView.showMoreChildren", {
-                count: String(hiddenChildCount()),
-              })}
               onClick={() => host().showMoreChildren(session().key)}
             >
               {t("chat.selectors.loadMoreSessions")}

@@ -1,13 +1,7 @@
 import type { EnvironmentSummary } from "@openclaw/gateway-protocol";
 import { describe, expect, it } from "vitest";
 import type { SystemsInventoryRow } from "./systems-data.ts";
-import {
-  busyPercent,
-  lastSeenAt,
-  machineSessions,
-  systemAbilities,
-  workerHostId,
-} from "./systems-fleet.ts";
+import { busyPercent, lastSeenAt, systemAbilities, workerHostId } from "./systems-fleet.ts";
 import {
   fleetSeries,
   latestValue,
@@ -39,7 +33,6 @@ function row(
       status: "available",
       ...fields,
     },
-    sessions: [],
     ...extra,
   };
 }
@@ -177,40 +170,20 @@ describe("fleet helpers", () => {
     ]);
   });
 
-  it("places device-folder workspaces and their sessions on the host machine", () => {
-    const session = (key: string) =>
-      ({ key }) as SystemsInventoryRow["sessions"][number]["session"];
-    const host = row(
-      "node:mac",
-      {},
-      { sessions: [{ kind: "exec-binding", session: session("a") }] },
-    );
-    const folder = row(
-      "worker:folder",
-      {
-        worker: {
-          providerId: "device",
-          profileId: "device:mac",
-          state: "attached",
-          ageMs: 1,
-          attachedSessionIds: [],
-          tunnelStatus: "stopped",
-        },
+  it("places device-folder workspaces on the host machine", () => {
+    const host = row("node:mac");
+    const folder = row("worker:folder", {
+      worker: {
+        providerId: "device",
+        profileId: "device:mac",
+        state: "attached",
+        ageMs: 1,
+        attachedSessionIds: [],
+        tunnelStatus: "stopped",
       },
-      {
-        sessions: [
-          { kind: "placement", session: session("b") },
-          { kind: "retained-placement", session: session("c") },
-          { kind: "runner", session: session("a") },
-        ],
-      },
-    );
+    });
     expect(workerHostId(folder)).toBe("node:mac");
     expect(workerHostId(host)).toBeUndefined();
-    expect(machineSessions(host, [host, folder]).map((relation) => relation.session.key)).toEqual([
-      "a",
-      "b",
-    ]);
   });
 
   it("reports busy as a share of every core", () => {

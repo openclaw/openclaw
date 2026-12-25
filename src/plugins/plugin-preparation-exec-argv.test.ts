@@ -43,7 +43,7 @@ it("publishes and loads the selected closure with the caller's real worker condi
     process.execPath,
     [
       "--conditions=snapshot-custom",
-      "--no-addons",
+      ...(process.platform === "darwin" ? [] : ["--no-addons"]),
       ...resolveRuntimeWorkerArgv(support),
       "--snapshot-worker-options",
       home,

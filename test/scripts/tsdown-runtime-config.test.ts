@@ -213,9 +213,12 @@ describe("tsdown config", () => {
         [
           "config/sessions/session-transcript.worker",
           "infra/shared-worker-host.worker",
-          "infra/sqlite-readonly-location.worker",
           "state/openclaw-state-read.worker",
         ],
+      ],
+      [
+        "infra/sqlite-readonly-location.worker-[name]-[hash].mjs",
+        ["infra/sqlite-readonly-location.worker"],
       ],
       [
         "standalone-files/[name]-[hash].mjs",

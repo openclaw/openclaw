@@ -1,8 +1,29 @@
 import { describe, expect, it } from "vitest";
+import { projectProviderError } from "../../packages/ai/src/utils/provider-error.js";
+import { captureApiRejection } from "../shared/assistant-error-format.js";
 import { snapshotAssistantMessage } from "./embedded-agent-subscribe.assistant-snapshot.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
 
 describe("assistant snapshot ownership", () => {
+  it("preserves the selected failure across a spread and clone, outside transcript JSON", () => {
+    const message = "Proxy failed";
+    const error = {
+      message,
+      attempts: [
+        { status: 400, details: { message: "x".repeat(700) } },
+        { status: 503, details: { message: "Retry later" } },
+      ],
+    };
+    const projection = projectProviderError({ status: 400, message, error });
+    const source = { ...makeAssistantMessageFixture(), ...projection };
+    const { snapshot } = snapshotAssistantMessage(source);
+    expect(captureApiRejection(snapshot.errorMessage, snapshot).rejection).toEqual({
+      message: "Retry later",
+      upstreamStatus: 503,
+    });
+    expect(JSON.stringify(snapshot)).toBe(JSON.stringify(source));
+    expect(JSON.stringify(snapshot)).not.toContain("Retry later");
+  });
   it("preserves native getter, subtype, alias and clone-failure behavior", () => {
     const source = makeAssistantMessageFixture({ content: [{ type: "text", text: "original" }] });
     let reads = 0;

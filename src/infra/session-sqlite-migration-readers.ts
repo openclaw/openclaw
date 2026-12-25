@@ -628,7 +628,7 @@ export function listExistingAgentDatabaseTargets(
   );
 }
 
-function* iterateJsonlLinesSync(filePath: string): Generator<string> {
+export function* iterateJsonlLinesSync(filePath: string): Generator<string> {
   const fd = fs.openSync(filePath, "r");
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const buffer = Buffer.allocUnsafe(JSONL_READ_CHUNK_BYTES);

@@ -1,4 +1,8 @@
 import {
+  hasDefaultedInput,
+  readLiveModelAudioInputDecision,
+} from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import {
   resolveDefaultModelMaxTokens,
   type ModelDefinitionConfig,
   type ModelProviderConfig,
@@ -35,6 +39,13 @@ type LlamaServerModelWire = Record<string, unknown> & {
   architecture?: {
     input_modalities?: unknown;
   };
+  input_modalities?: unknown;
+  inputModalities?: unknown;
+  capabilities?: {
+    audio?: unknown;
+    audio_input?: unknown;
+    audioInput?: unknown;
+  };
 };
 
 type LlamaServerPropsWire = Record<string, unknown> & {
@@ -53,7 +64,7 @@ type LlamaServerPropsWire = Record<string, unknown> & {
 };
 
 export type LlamaServerDiscoveredModel = {
-  config: ModelDefinitionConfig & { input: Array<"text" | "image"> };
+  config: ModelDefinitionConfig;
   status: LlamaServerModelStatus;
   failed: boolean;
 };
@@ -77,15 +88,37 @@ function resolveMaxTokens(props: LlamaServerPropsWire | undefined, contextWindow
   return Math.min(advertised ?? resolveDefaultModelMaxTokens(contextWindow), contextWindow);
 }
 
+function resolveAudioDecision(
+  row: LlamaServerModelWire,
+  props: LlamaServerPropsWire | undefined,
+): boolean | undefined {
+  const audioDecision = readLiveModelAudioInputDecision(row);
+  const runtimeAudio = props?.modalities?.audio;
+  if (audioDecision === false || runtimeAudio === false) {
+    return false;
+  }
+  return audioDecision ?? (runtimeAudio === true ? true : undefined);
+}
+
 function resolveInput(
   row: LlamaServerModelWire,
   props: LlamaServerPropsWire | undefined,
-): Array<"text" | "image"> {
-  const advertised = row.architecture?.input_modalities;
-  const supportsImage =
-    (Array.isArray(advertised) && advertised.includes("image")) ||
-    props?.modalities?.vision === true;
-  return supportsImage ? ["text", "image"] : ["text"];
+): ModelDefinitionConfig["input"] {
+  const advertised = new Set(
+    [row.input_modalities, row.inputModalities, row.architecture?.input_modalities]
+      .filter(Array.isArray)
+      .flat(),
+  );
+  const supportsImage = advertised.has("image") || props?.modalities?.vision === true;
+  const supportsAudio = resolveAudioDecision(row, props) === true;
+  const input: ModelDefinitionConfig["input"] = ["text"];
+  if (supportsImage) {
+    input.push("image");
+  }
+  if (supportsAudio) {
+    input.push("audio");
+  }
+  return input;
 }
 
 function buildCompat(
@@ -275,6 +308,7 @@ export function mapLlamaServerModel(
     compat.defaultThinkingLevel = "off";
     compat.thinkingFormat = "qwen-chat-template";
   }
+  const audioDecision = resolveAudioDecision(row, props);
   return {
     config: {
       id,
@@ -282,6 +316,7 @@ export function mapLlamaServerModel(
       ...(parameterCount !== undefined ? { parameterCount } : {}),
       reasoning: compat.supportsReasoningEffort === true || binaryThinking,
       input: resolveInput(row, props),
+      ...(audioDecision === false ? { inference: { chat: true, audioInput: false } } : {}),
       cost: { ...SELF_HOSTED_DEFAULT_COST },
       contextWindow,
       contextTokens,
@@ -312,13 +347,47 @@ export function buildLlamaServerProviderConfig(params: {
     const matchesRoute =
       (!configured.api || configured.api === "openai-completions") &&
       matchesLlamaServerModelEndpoint(configured.baseUrl, baseUrl);
-    return discovered && matchesRoute
-      ? Object.assign({}, discovered, configured, {
-          contextWindow: configured.contextWindow ?? discovered.contextWindow,
-          contextTokens: configured.contextTokens ?? discovered.contextTokens,
-          compat: { ...discovered.compat, ...configured.compat },
-        })
-      : configured;
+    if (!discovered || !matchesRoute) {
+      return configured;
+    }
+    const deniedAudio =
+      discovered.inference?.chat === false || discovered.inference?.audioInput === false;
+    const baseInput = hasDefaultedInput(configured)
+      ? discovered.input
+      : (configured.input ?? discovered.input);
+    const filteredInput = baseInput.filter((modality) => modality !== "audio");
+    const mergedInput: ModelDefinitionConfig["input"] = deniedAudio
+      ? filteredInput.length > 0
+        ? filteredInput
+        : ["text"]
+      : baseInput;
+    const mergedInference: ModelDefinitionConfig["inference"] = deniedAudio
+      ? {
+          ...configured.inference,
+          ...discovered.inference,
+          chat: discovered.inference?.chat !== false && configured.inference?.chat !== false,
+          ...(discovered.inference?.chat === false ? {} : { audioInput: false }),
+        }
+      : discovered.input.includes("audio") && configured.inference?.audioInput === false
+        ? (() => {
+            const { audioInput: _staleAudioInput, ...rest } = configured.inference;
+            return rest.chat && rest.chatEvidence === undefined && rest.decision === undefined
+              ? undefined
+              : rest;
+          })()
+        : (configured.inference ?? discovered.inference);
+    const merged = Object.assign({}, discovered, configured, {
+      input: mergedInput,
+      contextWindow: configured.contextWindow ?? discovered.contextWindow,
+      contextTokens: configured.contextTokens ?? discovered.contextTokens,
+      compat: { ...discovered.compat, ...configured.compat },
+    });
+    if (mergedInference) {
+      merged.inference = mergedInference;
+    } else {
+      delete merged.inference;
+    }
+    return merged;
   });
   models.push(...discoveredById.values());
   return normalizeLlamaServerProviderConfig(

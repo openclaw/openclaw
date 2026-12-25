@@ -65,6 +65,42 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     },
   );
 
+  it.each([0, 60_000, 65_000])(
+    "keeps the probe schedule when wall time moves back at %i ms",
+    async (at) => {
+      const client = createClient();
+      const ws = await connect(client);
+      await vi.advanceTimersByTimeAsync(at);
+      vi.setSystemTime(Date.now() - 3_600_000);
+      await vi.advanceTimersByTimeAsync(65_000 - at);
+      expect(probes(ws)).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(ws.lastClose).toBeNull();
+      expect(client.needsWakeReconnect).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ws.lastClose?.code).toBe(4000);
+    },
+  );
+
+  it("keeps wake recovery when only wall time advances", async () => {
+    const client = createClient();
+    const ws = await connect(client);
+    vi.setSystemTime(Date.now() + 3_600_000);
+    expect(client.needsWakeReconnect).toBe(true);
+    client.checkInboundSilence();
+    expect(probes(ws)).toHaveLength(1);
+  });
+
+  it("recognizes a stale opening after a backward clock step", async () => {
+    const client = createClient();
+    client.start();
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await vi.advanceTimersByTimeAsync(7_999);
+    expect(client.needsReachabilityReconnect).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(client.needsReachabilityReconnect).toBe(true);
+  });
+
   it("retires a silent connection and schedules reconnect without a native close event", async () => {
     const onClose = vi.fn();
     const onReconnectScheduled = vi.fn();
@@ -249,24 +285,28 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     },
   );
 
-  it("retains the next request's original deadline when an older reply clears the probe", async () => {
-    const client = createClient();
-    const ws = await connect(client);
-    const older = client.request("sessions.list", {});
-    const olderId = JSON.parse(ws.sent.at(-1)!).id;
-    await vi.advanceTimersByTimeAsync(5_250);
-    expect(probes(ws)).toHaveLength(1);
-    const newer = client.request("chat.send", {}, { timeoutMs: null }).catch(() => undefined);
-    await vi.advanceTimersByTimeAsync(3_000);
-    ws.emitMessage({ type: "res", id: olderId, ok: true, payload: {} });
-    await older;
-    await vi.advanceTimersByTimeAsync(56_999);
-    expect(probes(ws)).toHaveLength(1);
-    expect(ws.lastClose).toBeNull();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(ws.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });
-    await newer;
-  });
+  it.each([0, -3_600_000])(
+    "retains the next request's original deadline when an older reply clears the probe (shift %i)",
+    async (shift) => {
+      const client = createClient();
+      const ws = await connect(client);
+      const older = client.request("sessions.list", {});
+      const olderId = JSON.parse(ws.sent.at(-1)!).id;
+      await vi.advanceTimersByTimeAsync(5_250);
+      expect(probes(ws)).toHaveLength(1);
+      const newer = client.request("chat.send", {}, { timeoutMs: null }).catch(() => undefined);
+      vi.setSystemTime(Date.now() + shift);
+      await vi.advanceTimersByTimeAsync(3_000);
+      ws.emitMessage({ type: "res", id: olderId, ok: true, payload: {} });
+      await older;
+      await vi.advanceTimersByTimeAsync(56_999);
+      expect(probes(ws)).toHaveLength(1);
+      expect(ws.lastClose).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ws.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });
+      await newer;
+    },
+  );
 
   it.each(["accepted", "error", "late response"] as const)(
     "counts a matching %s as the first reply even when no final result is pending locally",

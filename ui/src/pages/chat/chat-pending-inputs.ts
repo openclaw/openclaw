@@ -27,6 +27,7 @@ import {
   readChatSessionProjectionScope,
   reconcileChatInputCustody,
 } from "./history-merge.ts";
+import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 
 export type { PendingSteer } from "./chat-pending-input-display.ts";
 export { buildPendingInputQueueItems } from "./chat-pending-input-presentation.ts";
@@ -36,11 +37,12 @@ export function isPendingInputDismissHidden(view: ChatPendingInputView, id: stri
 }
 
 export function reconcileQueuedInputs(
-  queued: ChatPendingInputsPage["items"],
+  state: ChatState,
+  queued: ChatPendingInputView["queuedInputs"],
   page: ChatPendingInputsPage,
   receipts?: ChatInputReceipts,
   queriedRunIds: readonly string[] = [],
-): ChatPendingInputsPage["items"] {
+): ChatPendingInputView["queuedInputs"] {
   if (page.queuedCount === 0) {
     return [];
   }
@@ -55,12 +57,30 @@ export function reconcileQueuedInputs(
       current.delete(input.id);
     }
   }
-  return [...current.values()].filter((input) => {
+  const retained: ChatPendingInputView["queuedInputs"] = [];
+  for (const input of current.values()) {
     const receipt = input.runId ? observed.get(input.runId) : undefined;
-    return receipt
-      ? receipt.state === "pending" && receipt.queued
-      : !input.runId || !queried.has(input.runId);
-  });
+    if (
+      receipt
+        ? receipt.state !== "pending" || !receipt.queued
+        : input.runId && queried.has(input.runId)
+    ) {
+      continue;
+    }
+    retained.push(
+      input.waitingFor === page.waitingFor ? input : { ...input, waitingFor: page.waitingFor },
+    );
+  }
+  const localRunId = state.chatRunId;
+  if (
+    localRunId &&
+    !state.chatStream &&
+    page.waitingFor &&
+    retained.some((input) => input.runId === localRunId)
+  ) {
+    reconcileChatRunLifecycle(state, { runId: localRunId, clearLocalRun: true });
+  }
+  return retained;
 }
 
 export function getChatPendingInputs(state: ChatState): ChatPendingInputView | undefined {
@@ -181,6 +201,7 @@ export function applyChatPendingInputs(
     view.before = undefined;
   }
   const queuedInputs = reconcileQueuedInputs(
+    state,
     view?.queuedInputs ?? [],
     displayPage,
     options.receipts,

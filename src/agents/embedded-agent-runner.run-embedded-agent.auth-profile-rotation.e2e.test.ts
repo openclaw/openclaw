@@ -17,10 +17,12 @@ import { model as modelDefinition } from "./model-catalog-fixtures.test-support.
 import {
   buildEmbeddedRunnerAssistant as buildAssistant,
   makeEmbeddedRunnerAttempt as makeAttempt,
+  reasoningRetryCapabilities,
 } from "./test-helpers/embedded-agent-runner-e2e-fixtures.js";
 
 const runEmbeddedAttemptMock = vi.fn<(params: unknown) => Promise<EmbeddedRunAttemptResult>>();
 const resolveCopilotApiTokenMock = vi.fn();
+const quotePricesMock = vi.fn();
 const { computeBackoffMock, sleepWithAbortMock } = vi.hoisted(() => ({
   computeBackoffMock: vi.fn(
     (
@@ -41,7 +43,7 @@ const installRunEmbeddedMocks = () => {
     },
     prepareProviderRuntimeAuth: async (params) => {
       if (params.provider !== "github-copilot") {
-        return undefined;
+        return quotePricesMock(params.context);
       }
       const token = await resolveCopilotApiTokenMock(params.context.apiKey);
       return { apiKey: token.token, baseUrl: token.baseUrl, expiresAt: token.expiresAt };
@@ -128,6 +130,7 @@ beforeEach(async () => {
   runEmbeddedAttemptMock.mockImplementation(async () => {
     throw new Error("unexpected extra runEmbeddedAttempt call");
   });
+  quotePricesMock.mockReset();
   resolveCopilotApiTokenMock.mockReset();
   resolveCopilotApiTokenMock.mockImplementation(async () => {
     throw new Error("unexpected extra Copilot token refresh");
@@ -153,10 +156,15 @@ afterEach(async () => {
   }
 });
 
+const copilotModelId = "mock-reasoning";
 const makeModel = (id: string, name: string) =>
-  modelDefinition(id, name, { contextWindow: 16_000, maxTokens: 2048 });
+  modelDefinition(id, name, {
+    contextWindow: 16_000,
+    maxTokens: 2048,
+    // Both the configured and resolved model must allow the settings retry.
+    ...(id === copilotModelId && reasoningRetryCapabilities("low")),
+  });
 
-const copilotModelId = "gpt-4o";
 const makeConfig = (opts?: {
   fallbacks?: string[];
   apiKey?: string;
@@ -176,7 +184,7 @@ const makeConfig = (opts?: {
           baseUrl: opts?.copilot ? "https://api.copilot.example" : "https://example.com",
           models: [
             opts?.copilot
-              ? makeModel(copilotModelId, "Copilot GPT-4o")
+              ? makeModel(copilotModelId, "Copilot reasoning fixture")
               : makeModel("mock-1", "Mock 1"),
           ],
         },
@@ -371,6 +379,30 @@ describe("runEmbeddedAgent auth profile rotation", () => {
     expect({ lastGood: after.lastGood, usageStats: after.usageStats }).toEqual(expectedBookkeeping);
   });
 
+  it("keeps the configured bearer header when a provider only quotes prices", async () => {
+    const config = makeConfig();
+    config.models!.providers!.openai!.authHeader = true;
+    quotePricesMock.mockReturnValue({
+      apiKey: "sk-test",
+      exchanged: false,
+      fallbackPricing: {
+        provider: "openai",
+        modelId: "mock-1",
+        baseUrl: "https://example.com",
+        rates: { input: 1 },
+      },
+    });
+    mockSingleSuccessfulAttempt();
+    await runTurn({ runId: "run:price-quote", config });
+
+    expect(quotePricesMock).toHaveBeenCalledOnce();
+    expect(runEmbeddedAttemptMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        model: expect.objectContaining({ headers: { Authorization: "Bearer sk-test" } }),
+      }),
+    );
+  });
+
   it("exhausts reactive auth refresh for the same account after a settings retry", async () => {
     await writeCopilotAuthStore(agentDir);
     const expiresAt = Date.now() + 10 * 60_000;
@@ -412,11 +444,16 @@ describe("runEmbeddedAgent auth profile rotation", () => {
         config: makeConfig({ copilot: true }),
         provider: "github-copilot",
         model: copilotModelId,
+        thinkLevel: "high",
         runId: "run:copilot-auth-exhausted",
       }),
       { reason: "auth", status: 401 },
     );
-    expect(runEmbeddedAttemptMock).toHaveBeenCalledTimes(3);
+    expect(
+      runEmbeddedAttemptMock.mock.calls.map(
+        ([attempt]) => requireRecord(attempt, "embedded attempt params").thinkLevel,
+      ),
+    ).toEqual(["high", "high", "low"]);
     expect(resolveCopilotApiTokenMock).toHaveBeenCalledTimes(2);
   });
 

@@ -272,7 +272,11 @@ describe("ReefMessageFlow inbound", () => {
 
     const pending = await stores.reviews.list();
     expect(pending).toHaveLength(1);
-    await stores.reviews.decide(pending[0]!.approvalDigest, true);
+    const digest = pending[0]!.approvalDigest;
+    await expect(flow.reviewMessage(digest)).resolves.toBe("needs an owner decision");
+    await stores.reviews.decide(digest, true);
+    await expect(flow.decideReview(digest, false, undefined, true)).resolves.toBeUndefined();
+    await expect(flow.reviewMessage(digest)).resolves.toBeUndefined();
     await flow.processEntries([{ ...entry, seq: 3 }]);
     expect(onIngress).toHaveBeenCalledOnce();
     expect(relay.acknowledge).toHaveBeenCalledOnce();
@@ -364,7 +368,7 @@ describe("ReefMessageFlow outbound", () => {
     expect(opened.body).toEqual({ text: "hello", thread: "01JZ0000000000000000000199" });
   });
 
-  it("persists a proposal-bound owner review request and does not send or auto-approve", async () => {
+  it("resumes only the identical reviewed message once on a normal retry", async () => {
     const review: Verdict = {
       ...allow,
       decision: "review",
@@ -374,6 +378,7 @@ describe("ReefMessageFlow outbound", () => {
     const {
       relay,
       flow,
+      trusted,
       stores: { reviews },
     } = await createFlow({
       handle: "alice",
@@ -408,7 +413,23 @@ describe("ReefMessageFlow outbound", () => {
         }),
       ),
     );
-    await expect(reviews.request(request)).resolves.toBeUndefined();
+    await reviews.decide(request.approvalDigest, true);
+    await expect(flow.send("bob", "needs review", { replyTo: request.id })).rejects.toMatchObject({
+      reviewOutcome: "pending",
+    });
+    await expect(flow.send("bob", "needs review")).resolves.toBe(request.id);
+    await expect(flow.send("bob", "needs review")).rejects.toMatchObject({
+      reviewOutcome: "pending",
+    });
+    await trusted.set("bob", peerTrust(reefKeys()));
+    const replacement = (await reviews.list()).find(
+      (entry) => entry.bodyHash === request.bodyHash,
+    )!;
+    await reviews.decide(replacement.approvalDigest, true);
+    await expect(flow.send("bob", "needs review")).rejects.toMatchObject({
+      reviewOutcome: "pending",
+    });
+    expect(relay.sendEnvelope).toHaveBeenCalledOnce();
   });
 });
 

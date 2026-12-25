@@ -56,6 +56,7 @@ public struct OpenClawChatTalkControl {
     public var selectInputDevice: (@MainActor (_ deviceID: String?) -> Void)?
     public var cameraFacing: OpenClawCameraFacingSelection?
     public var flipCamera: (@MainActor () -> Void)?
+    public var endAccessibilityLabel: String?
     /// Opens the app's page in Settings, offered when an access issue stops Talk.
     public var openSettings: (@MainActor () -> Void)?
     /// Returns to an app-owned call screen while keeping the conversation active.

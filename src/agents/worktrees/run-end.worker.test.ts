@@ -134,7 +134,7 @@ it("joins schema-wrapped work and keeps sibling and successor Gateway lifetimes 
   await expect(clear()).rejects.toThrow("run-end admission is closed");
 });
 
-async function fixture() {
+async function fixture({ missingCheckout = false } = {}) {
   const root = dirs.make("worktree-run-end-worker-");
   const env = { ...process.env, OPENCLAW_STATE_DIR: root };
   const database = openOpenClawStateDatabase({ env });
@@ -142,6 +142,7 @@ async function fixture() {
     env,
     makeWorktreeRecord(root, "synthetic", {
       ownerId: "agent:main:synthetic",
+      ...(missingCheckout ? { path: path.join(root, "missing-checkout") } : {}),
     }),
   );
   const claim = {
@@ -628,7 +629,7 @@ it("preserves committed bytes after reply loss, rolls back refused commits, and 
 });
 
 it("preserves retirement commits when combined facts or the recovery result exceed the receipt budget", async () => {
-  const { env, database } = await fixture();
+  const { env, database } = await fixture({ missingCheckout: true });
   const observed = getRegistryWorktree(env, "synthetic")!;
   const publications: string[] = [];
   const unsubscribe = worktreeRegistryPublication.subscribeFacts((change) => {
