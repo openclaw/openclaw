@@ -318,6 +318,14 @@ it.each([
   { retry: true, next: "text", cron: true, code: "SYSTEM_RUN_DENIED", denied: true },
   { retry: false, next: "read", cron: true, code: "INVALID_REQUEST", denied: true },
   { retry: false, next: "exec", cron: true, code: "SYSTEM_RUN_DENIED", denied: false },
+  {
+    retry: true,
+    next: "approval-unavailable",
+    cron: true,
+    code: "SYSTEM_RUN_DENIED",
+    denied: true,
+  },
+  { retry: true, next: "approval-pending", cron: true, code: "SYSTEM_RUN_DENIED", denied: true },
   { retry: true, next: "text", cron: false, code: "SYSTEM_RUN_DENIED", denied: false },
   { retry: true, next: "text", cron: true, code: "OTHER", denied: false },
 ])(
@@ -347,7 +355,12 @@ it.each([
     runEmbeddedAttemptMock.mockImplementation(
       async ({ provider, modelId, observeToolTerminal }) => {
         if (next !== "text") {
-          observeToolTerminal?.({ toolName: next, outcome: "success" });
+          observeToolTerminal?.({
+            toolName: next === "read" ? next : "exec",
+            outcome: "success",
+            executionStarted: true,
+            result: { details: { status: next.startsWith("approval-") ? next : "completed" } },
+          });
         }
         return makeEmbeddedRunnerAttempt({
           assistantTexts: ["done"],

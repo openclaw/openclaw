@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { RunModelWorkState } from "../../agents/embedded-agent-runner/run/retry-budget.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import {
   runFallbackModelAttempt,
@@ -66,6 +67,41 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
     expect(result.error).toContain("authority captured for the codex runtime");
     expect(harness.runEmbeddedAgentMock).not.toHaveBeenCalled();
     expect(harness.runCliAgentMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps an embedded command denial when a CLI fallback returns only text", async () => {
+    harness.isCliProviderMock.mockImplementation((provider: string) => provider === "claude-cli");
+    harness.runEmbeddedAgentMock.mockImplementationOnce(
+      async ({ modelWorkState }: { modelWorkState: RunModelWorkState }) => {
+        modelWorkState.pendingCronExecDenial = {
+          kind: "execution_denied",
+          source: "tool",
+          toolName: "exec",
+          code: "SYSTEM_RUN_DENIED",
+          message: "allowlist miss",
+          fatalForCron: true,
+        };
+        throw new Error("primary failed");
+      },
+    );
+    harness.runCliAgentMock.mockResolvedValueOnce({
+      payloads: [{ text: "done" }],
+      meta: { agentMeta: {} },
+    });
+    harness.runWithModelFallbackMock.mockImplementation(
+      async (params: TestModelFallbackRunnerParams) => {
+        await expect(runInitialModelFallbackAttempt(params)).rejects.toThrow("primary failed");
+        return {
+          result: await runFallbackModelAttempt(params, "claude-cli", "fallback-model", "unknown"),
+          provider: "claude-cli",
+          model: "fallback-model",
+          attempts: [],
+        };
+      },
+    );
+    const result = await runJob({});
+    expect(harness.runCliAgentMock).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ status: "error", error: "allowlist miss" });
   });
 
   it("does not persist an authority-incompatible fallback on the run continuation", async () => {

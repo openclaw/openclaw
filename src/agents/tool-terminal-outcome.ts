@@ -119,6 +119,8 @@ export function createToolTerminalObserver(
     if (!preservesFailure && observation.outcome === "success" && executionStarted) {
       if (
         cronWork?.pendingCronExecDenial &&
+        details?.status !== "approval-pending" &&
+        details?.status !== "approval-unavailable" &&
         normalizeLowercaseStringOrEmpty(cronWork.pendingCronExecDenial.toolName) ===
           normalizeLowercaseStringOrEmpty(observation.toolName)
       ) {
