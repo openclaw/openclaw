@@ -1620,6 +1620,8 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     ["identified", [prefix, "S", suffix], ["S", "Answer"]],
     ["anonymous", [chunk("An"), "S", chunk("swer")], ["S", "Answer"]],
     ["late confirmation", [prior, start, "late"], ["First", "S", ...pair, "Answer"]],
+    ["after prompt", [prior, tool, "pending", answer], ["First", ...pair, "Answer"]],
+    ["delivery deadline", [prior, tool, "deadline", answer], ["First", ...pair, "Answer"]],
     ["last answer", [answer, "S"], ["S", "Answer"]],
     ["fallback", [prior, tool, "S"], ["First", ...pair, "S", "First"]],
     ["known tool", [start, prefix, start, "S", suffix, tool], ["S", ...pair, "Answer"]],
@@ -1653,6 +1655,7 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     const stop = new AbortController();
     const saving = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
+    let pending: Promise<unknown> | undefined;
     const handoffs: string[] = [];
     const signatures: string[] = [];
     let failures = name === "retry" ? 1 : name === "failed twice" ? 2 : 0;
@@ -1742,13 +1745,40 @@ describe("runAcpHarnessAttempt assistant segments", () => {
                 vi.setSystemTime(Date.now() + 1200);
               });
             }
+            const deadline = event === "deadline" ? new AbortController() : undefined;
+            if (deadline) {
+              vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+            }
+            if (event === "pending" || deadline) {
+              runtime.steerTurn.mockImplementationOnce(async (request) => {
+                request.assertActive?.();
+                saving.resolve();
+                await resume.promise;
+              });
+            }
             const sent = run.messageInjectionV2!.queueMessage(
               text,
-              { userTurnTranscriptRecorder: { ...recorder, persistApproved } },
+              {
+                userTurnTranscriptRecorder: { ...recorder, persistApproved },
+                ...(deadline && { deliveryTimeoutMs: 1000 }),
+              },
               () => {},
               "run",
             );
-            if (event === "reject") {
+            if (deadline) {
+              await saving.promise;
+              deadline.abort();
+              await expect(sent).resolves.toMatchObject({
+                transcriptCommit: "unconfirmed",
+                errorMessage: expect.stringContaining(
+                  "did not confirm steered input before its delivery deadline",
+                ),
+              });
+              resume.resolve();
+            } else if (event === "pending") {
+              pending = sent;
+              await saving.promise;
+            } else if (event === "reject") {
               await expect(sent).rejects.toThrow("declined");
             } else if (event === "saving") {
               void sent;
@@ -1779,6 +1809,11 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     const result = await attempt;
     expect(result.terminal.kind).toBe(stop.signal.aborted ? "aborted" : "ok");
     expect(rows).toEqual(expected);
+    if (pending) {
+      resume.resolve();
+      await pending;
+      expect(rows).toEqual([...expected, "S"]);
+    }
     expect(failures).toBe(0);
     expect(failResult).toBe(false);
     expect(result.assistantTexts).toEqual([

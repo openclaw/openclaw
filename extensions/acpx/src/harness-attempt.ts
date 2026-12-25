@@ -758,6 +758,9 @@ export async function runAcpHarnessAttempt(params: {
           if (!canSteer()) {
             throw new Error(`${params.label} is not accepting input for this turn`);
           }
+          if (options?.userTurnTranscriptRecorder) {
+            hasSteer = true;
+          }
           snapshot = snapshotProgress();
         },
       });
@@ -791,7 +794,6 @@ export async function runAcpHarnessAttempt(params: {
       const steered = options?.userTurnTranscriptRecorder;
       if (steered) {
         steered.markSentToProvider?.();
-        hasSteer = true;
         const save = steerGate === "ready" ? snapshot : undefined;
         saving = saving.then(async () => {
           await save?.();
