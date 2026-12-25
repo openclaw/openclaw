@@ -476,6 +476,15 @@ it.each(["queued", "uncertain", "partial"] as const)(
     }
     vi.mocked(resolvePluginBatchReload).mockResolvedValueOnce(reload);
 
+    if (outcome === "queued") {
+      const registry = createEmptyPluginRegistry();
+      registry.plugins.push(
+        createPluginRecord({ id: "example", status: "error", activated: true, enabled: true }),
+      );
+      setActivePluginRegistry(registry, "queued", "default");
+      onTestFinished(resetPluginRuntimeStateForTest);
+    }
+
     await bootReady();
     await Promise.all(backgroundWork);
 
@@ -640,6 +649,27 @@ it.each([
     expect(selectUpdateOwedSteps([updated!])).toHaveLength(1);
 
     registry.plugins[0]!.status = "loaded";
+    vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
+      stdout: JSON.stringify(
+        createPostCorePluginUpdateResult({
+          status: "warning",
+          warnings: [
+            { reason: "plugin-config-conflict", message: "Config changed.", guidance: [] },
+          ],
+        }),
+      ),
+      stderr: "",
+      code: 0,
+      signal: null,
+      killed: false,
+      termination: "exit",
+    });
+    await bootReady();
+    await Promise.all(backgroundWork);
+    expect(renderUpdateRunSummary((await getUpdateRunAsync(run.runId))!)).toContain(
+      "Run `openclaw plugins doctor` to see why.",
+    );
+
     await bootReady();
     await Promise.all(backgroundWork);
 

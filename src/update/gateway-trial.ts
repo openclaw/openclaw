@@ -114,20 +114,18 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
               application.warnings?.join("\n") || "Gateway restart required to load edited code.",
             );
           }
-          step.settlePluginConvergence &&= pluginIds.every((id) =>
-            application.pluginIds.includes(id),
+          pluginIds = pluginIds.filter((id) => !application.pluginIds.includes(id));
+          step.settlePluginConvergence &&= pluginIds.length === 0;
+          step.detail = redactSensitiveText(
+            [step.detail, ...(application.warnings ?? [])].filter(Boolean).join("\n"),
+            { mode: "tools" },
           );
-          if (application.warnings?.length) {
-            step.detail = redactSensitiveText(
-              [step.detail, ...application.warnings].filter(Boolean).join("\n"),
-              { mode: "tools" },
-            );
-          }
         }
         getAsyncWorkSignal()?.throwIfAborted();
-        pluginIds = step.status === "completed" ? listFailedPluginIds() : [];
-        if (pluginIds.length > 0) {
+        const failed = listFailedPluginIds().filter((id) => !pluginIds.includes(id));
+        if (step.status === "completed" && failed.length > 0) {
           action = "load";
+          pluginIds = failed;
           throw new Error(`Plugins not loaded: ${pluginIds.join(", ")}`);
         }
         step.endedAtMs = Date.now();
@@ -153,7 +151,9 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
         lastRun?.after?.version === VERSION &&
         (!pluginStep ||
           ["pending", "in_progress"].includes(pluginStep.status) ||
-          (pluginStep.status === "failed" && step.status === "completed")) &&
+          (pluginStep.status === "failed" &&
+            step.status === "completed" &&
+            step.settlePluginConvergence)) &&
         (!lastRun.after.buildId || lastRun.after.buildId === resolveRuntimeServiceBuildId())
       ) {
         await recordUpdateRunStepAsync(lastRun.runId, { failureFacts: [], detail: "", ...step });
