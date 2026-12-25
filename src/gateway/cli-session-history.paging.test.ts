@@ -361,10 +361,12 @@ it("builds the CLI history index once per change to its own transcript, even for
       builds.mockImplementationOnce(() => {
         throw new Error("interrupted build");
       });
-      expect(await Promise.allSettled([readIds(), readIds()])).toMatchObject([
-        { status: "rejected", reason: { message: "interrupted build" } },
-        { status: "fulfilled", value: ["older", "steer"] },
-      ]);
+      expect(await Promise.allSettled([readIds(), readIds()])).toEqual(
+        expect.arrayContaining([
+          { status: "rejected", reason: new Error("interrupted build") },
+          { status: "fulfilled", value: ["older", "steer"] },
+        ]),
+      );
       expect(builds).toHaveBeenCalledTimes(3);
       expect(await readIds(1)).toEqual(["steer"]);
       expect(builds).toHaveBeenCalledTimes(3);

@@ -218,20 +218,17 @@ export async function prepareCliSessionHistoryReader(
     JSON.stringify([value.generation, value.updatedAt, value.indexedSeq, value.leafEventId]);
   const localRevision = revision ? revisionKey(revision) : undefined;
   const key = JSON.stringify([localRevision, source[1], params.entry?.sessionStartedAt]);
-  const findCached = () => {
-    const current = revision?.database ? indexes.get(identity) : undefined;
-    if (current && (current.database !== revision?.database || current.key !== key)) {
-      retire(identity);
-      return undefined;
-    }
-    return current;
-  };
+  let cached = revision?.database ? indexes.get(identity) : undefined;
+  if (cached && (cached.database !== revision?.database || cached.key !== key)) {
+    retire(identity);
+    cached = undefined;
+  }
   const buildKey = revision?.database ? JSON.stringify([identity, key]) : undefined;
-  let cached = findCached();
   const findPending = () => (buildKey ? pendingBuilds.get(buildKey) : undefined);
   for (let pending = findPending(); !cached && pending; pending = findPending()) {
     await pending;
-    cached = findCached();
+    const built = indexes.get(identity);
+    cached = built?.database === revision?.database && built?.key === key ? built : undefined;
   }
   const assertCurrent = async () => {
     if (!revision || !readRevision) {
