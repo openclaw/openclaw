@@ -577,9 +577,8 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         this.ctx.callbacks.onTranscriptDelivery?.(event.itemId, { runId, messageId });
       } else if (previous === undefined) {
         this.setDelegationDelivery(event.itemId, { runId, messageId });
-      } else {
-        return;
       }
+      // An interrupted item still ends placement for its admitted run.
     } else if (event.turnId !== runId || event.itemId !== undefined || messageId !== undefined) {
       return;
     }
