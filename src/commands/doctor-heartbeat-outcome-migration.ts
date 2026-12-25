@@ -27,7 +27,7 @@ import {
   type ExistingAgentDatabaseTarget,
 } from "../infra/session-sqlite-migration-readers.js";
 import { prepareArtifactPreservingSqliteRead } from "../infra/sqlite-snapshot-source.js";
-import { parseAgentSessionKey } from "../routing/session-key.js";
+import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
@@ -112,9 +112,12 @@ async function importHeartbeatOutcomes(cfg: OpenClawConfig, env: NodeJS.ProcessE
         );
       }
       const keyAgentId = parseAgentSessionKey(row.session_key)?.agentId;
-      if (formerPaths.has(target.sqlitePath) && keyAgentId && keyAgentId !== target.agentId) {
+      if (
+        formerPaths.has(target.sqlitePath) &&
+        ((keyAgentId && keyAgentId !== target.agentId) || isIncognitoSessionKey(row.session_key))
+      ) {
         note(
-          `Kept the pending heartbeat outcome for ${row.session_key} in ${target.sqlitePath}; that session belongs to agent "${keyAgentId}" and was not migrated. Keep the file.`,
+          `Kept the pending heartbeat outcome for ${row.session_key} in ${target.sqlitePath}; its session cannot be changed in a former database. Keep the file.`,
           "Doctor warnings",
         );
         continue;

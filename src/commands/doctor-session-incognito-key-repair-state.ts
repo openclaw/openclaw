@@ -176,6 +176,31 @@ export function rewriteSharedStateSessionKeys(
   }
 }
 
+export function restoreStoreSharedSessionKeys(
+  database: EngineConnection,
+  storePaths: readonly string[],
+  renames: readonly ReservedKeyRename[],
+): void {
+  const db = getNodeSqliteKysely<DynamicSharedStateDatabase>(database);
+  const references = [
+    ["session_watch_cursors", "watcher_session_key", "watcher_store_path"],
+    ["subagent_runs", "controller_session_key", "controller_store_path"],
+    ["subagent_runs", "requester_session_key", "requester_store_path"],
+  ] as const;
+  for (const [table, column, pathColumn] of references) {
+    for (const { from, to } of renames) {
+      executeSqliteQuerySync(
+        database,
+        db
+          .updateTable(sql`${schemaIdentifier(table)}`.as("session_key_table"))
+          .set(schemaIdentifier(column), from)
+          .where(schemaIdentifier(column), "=", to)
+          .where(schemaIdentifier(pathColumn), "in", [...storePaths]),
+      );
+    }
+  }
+}
+
 function collectJsonStringValues(value: unknown, values: Set<string>): void {
   if (typeof value === "string") {
     values.add(value);
