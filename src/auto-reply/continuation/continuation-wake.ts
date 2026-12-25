@@ -190,7 +190,7 @@ async function handOffContinuationWake(wake: PendingWake): Promise<void> {
           // Legacy equal-epoch fast path stays OFF until real-entry f9fcd3a5 tests prove it:
           // when the session has an owner and a bound entry lacks historical recoveryPrincipalId,
           // hold it without adopting or acknowledging (never borrow current owner_actor_id).
-          const sessionHasOwner = Boolean(entry?.owner?.actor.id || entry?.createdActor?.id);
+          const sessionHasOwner = Boolean(entry?.owner?.actor.id);
           if (
             event.recipientAuthority &&
             !event.recipientAuthority.recoveryPrincipalId &&

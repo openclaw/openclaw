@@ -1681,6 +1681,51 @@ it("C13_item1_ownerless_session_with_creator_C_does_not_confer_recoveryPrincipal
   });
 });
 
+it.each([
+  { change: "stays ownerless", revision: "original", gainsOwner: false },
+  { change: "stays ownerless without a revision", revision: undefined, gainsOwner: false },
+  { change: "gains an owner before the wake", revision: "original", gainsOwner: true },
+])(
+  "a delegate return to a session with only a creator, which $change",
+  async ({ revision, gainsOwner }) => {
+    await withWakeFixture("creator-only-return", async ({ sessionKey, prompts }) => {
+      answerTurns(prompts, "Handled the return.");
+      const scope = { agentId: AGENT_ID, sessionKey };
+      await replaceSessionEntry(scope, {
+        sessionId: "creator-only",
+        ...(revision ? { lifecycleRevision: revision } : {}),
+        createdActor: { type: "human", source: "channel", id: "creator" },
+        permissionMode: "full",
+        delivery: normalizeSessionDeliveryState({ context: ROUTE }),
+        continuationChainId: "chain-before-wake",
+        updatedAt: Date.now(),
+      });
+      const recipientAuthority = await captureSessionRecipientAuthority(scope);
+      expect(recipientAuthority.recoveryPrincipalId).toBeUndefined();
+
+      const row = await produceReturn(sessionKey, "creator-only return", {
+        recipientAuthorities: new Map([[sessionKey, recipientAuthority]]),
+      });
+      if (gainsOwner) {
+        assignSessionOwner(scope, {
+          owner: { type: "human", id: "next-owner" },
+          assignedBy: { type: "human", id: "next-owner" },
+        });
+      }
+      await settleContinuationWakesForTest();
+
+      const adoption = openOpenClawAgentDatabase({ agentId: AGENT_ID, env: process.env })
+        .db.prepare(`SELECT recovery_principal_id FROM agent_delivery_adoptions WHERE entry_id = ?`)
+        .get(row);
+      expect(prompts.filter((prompt) => prompt.includes("creator-only return"))).toHaveLength(
+        gainsOwner ? 0 : 1,
+      );
+      expect(ackedRows.has(row)).toBe(!gainsOwner);
+      expect(adoption).toEqual(gainsOwner ? undefined : { recovery_principal_id: null });
+    });
+  },
+);
+
 it("C13_item1_admin_scoped_recovery_succeeds_and_never_rewrites_recorded_recovery_principal", async () => {
   await withWakeFixture("c13-item1-admin-recovery", async ({ sessionKey }) => {
     const { recordInterruptedObligationWithDimensions } =
