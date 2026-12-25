@@ -57,6 +57,7 @@ export type NotificationIntent = {
   sessionKeys: readonly string[];
   requiredScopes: readonly string[];
   visibilityScopes?: readonly string[];
+  visibilityFromDevice?: true;
   recipient?: NotificationRecipient;
   questionPending?: () => boolean;
   sessionScoped?: true;
@@ -150,8 +151,9 @@ export function resolveEventNotificationIntent(
   }
   const agentId = normalizeOptionalString(opts?.agentId ?? value.agentId);
   const sessionKey = normalizeOptionalString(value.sessionKey);
-  const sessionKeys =
-    opts?.sessionKeys ?? (opts?.ordinaryQuestionNotice && sessionKey ? [sessionKey] : []);
+  const questionKeys =
+    !opts?.sessionKeys && opts?.ordinaryQuestionNotice && sessionKey ? [sessionKey] : undefined;
+  const sessionKeys = opts?.sessionKeys ?? questionKeys ?? [];
   const routing = {
     ...(agentId ? { agentId } : {}),
     sessionKeys,
@@ -174,6 +176,7 @@ export function resolveEventNotificationIntent(
       tag: `openclaw-question-${id}`,
       ...(questionId ? { path: `ask/${encodeURIComponent(questionId)}` } : {}),
       requiredScopes: [READ_SCOPE, QUESTIONS_SCOPE],
+      ...(questionKeys ? { visibilityScopes: [ADMIN_SCOPE], visibilityFromDevice: true } : {}),
       urgency: "normal",
       sessionScoped: true,
       ...routing,

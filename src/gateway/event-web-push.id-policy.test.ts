@@ -211,6 +211,55 @@ describe("Web Push ID canonical profile policy", () => {
   );
 });
 
+it("sends an incognito question only to a browser currently approved as admin", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg: OpenClawConfig = {};
+    setRuntimeConfigSnapshot(cfg);
+    const admin = ensureProfileForEmail("push-admin@example.test");
+    const member = ensureProfileForEmail("push-member@example.test");
+    const sessionKey = "agent:main:incognito-question";
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey },
+      {
+        sessionId: "incognito-question",
+        updatedAt: 1,
+        incognito: true,
+        createdActor: { type: "human", source: "profile", id: admin.id },
+      },
+    );
+    const preferences = {
+      enabled: true,
+      label: "",
+      sessionScope: "all" as const,
+      categories: { agentQuestion: true },
+    };
+    const adminBrowser = makeSubscription("admin-browser", admin.id, preferences);
+    mocks.subscriptions.mockReturnValue([
+      adminBrowser,
+      makeSubscription("unapproved-browser", admin.id, preferences),
+      makeSubscription("member-browser", member.id, preferences),
+    ]);
+    const memberScopes = ["operator.read", "operator.questions"];
+    const adminScopes = ["operator.admin", ...memberScopes];
+    mocks.paired.mockReturnValue([
+      pairedOperator("admin-browser", adminScopes),
+      { ...pairedOperator("unapproved-browser", adminScopes), approvedScopes: memberScopes },
+      pairedOperator("member-browser", memberScopes),
+    ]);
+
+    createNotificationDelivery([createWebPushNotificationDestination(() => cfg)]).handleEvent(
+      "question.requested",
+      { id: "incognito", agentId: "main", sessionKey, questions: [{ question: "Which one?" }] },
+      { ordinaryQuestionNotice: true },
+    );
+    await authorityCompleted.promise;
+
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ subscriptions: [adminBrowser] }),
+    );
+  });
+});
+
 describe("Web Push OpenClaw ID owner alerts", () => {
   it.each([
     ["keys_missing", "Remote access is off: a key file is missing."],
