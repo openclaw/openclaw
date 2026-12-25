@@ -15,7 +15,6 @@ import { getSessionKysely, type ResolvedTranscriptScope } from "./session-access
 import { readTranscriptAppendIdentities } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
-import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import {
   TRANSCRIPT_INSERT_BATCH_SIZE,
   transcriptEventJsonSql,
@@ -142,7 +141,7 @@ function readTranscriptMessageByIdentity(
   const eventRow = executeSqliteQueryTakeFirstSync(
     database.db,
     db
-      .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
+      .selectFrom("transcript_events")
       .select(transcriptEventJsonSql(database.db).as("event_json"))
       .where("session_id", "=", scope.sessionId)
       .where("seq", "=", identity.seq),

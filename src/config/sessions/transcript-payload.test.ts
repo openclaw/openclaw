@@ -24,7 +24,6 @@ import {
   projectModelContextNavigationSql,
   projectResetBoundaryNavigationSql,
 } from "./session-model-context-projection.js";
-import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import {
   createTranscriptEventInserter,
   createTranscriptPayloadUpdater,
@@ -46,6 +45,7 @@ import {
   deriveTranscriptPredicateFields,
   type TranscriptPredicateFields,
 } from "./transcript-predicate-fields.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 type PayloadDatabase = { transcript_events: TranscriptPayloadRecord & { seq: number } };
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -125,10 +125,11 @@ function compressedRecord(bytes: Uint8Array, rawBytes = bytes.byteLength): Paylo
 
 describe("transcript payload storage boundary", () => {
   it.each(["transcript_events", "event", "te", "parent"] as const)(
-    "composes the %s payload relation without executing or probing storage",
+    "leaves queries on the %s alias unchanged when the database has no V2 storage",
     (alias) => {
       using database = openNodeSqliteDatabase(":memory:");
       createTable(database);
+      admitSqliteSchema(database);
       const db = getNodeSqliteKysely<PayloadDatabase>(database);
       const expected = db
         .selectFrom(`transcript_events as ${alias}` as const)
@@ -137,8 +138,8 @@ describe("transcript payload storage boundary", () => {
         .compile();
       using prepare = vi.spyOn(database, "prepare");
       using exec = vi.spyOn(database, "exec");
-      const actual = db
-        .selectFrom(transcriptPayloadRelation(database, alias))
+      const actual = getTranscriptKysely<PayloadDatabase>(database)
+        .selectFrom(`transcript_events as ${alias}` as const)
         .selectAll()
         .where(`${alias}.seq` as const, "=", 1)
         .compile();

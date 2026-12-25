@@ -27,7 +27,6 @@ import {
   resolveSqliteSessionTranscriptReadFence,
   runWithSessionTranscriptReadFence,
 } from "./session-transcript-read-fence.js";
-import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import { transcriptEventJsonSql, transcriptEventResetNavigationSql } from "./transcript-payload.js";
 import { assertTranscriptV2Coverage } from "./transcript-v2-read.js";
 
@@ -175,7 +174,7 @@ export function readTranscriptExportSnapshotsFromDatabase(
       const rows = iterateSqliteQuerySync(
         database.db,
         getSessionKysely(database.db)
-          .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
+          .selectFrom("transcript_events")
           .select([
             "session_id",
             "seq",

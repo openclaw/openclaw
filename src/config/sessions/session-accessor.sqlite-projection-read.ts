@@ -43,7 +43,6 @@ import type {
   SessionTranscriptProjectionFacts,
 } from "./session-transcript-projection-facts.types.js";
 import { transcriptEventHeaderReadBytesSql } from "./session-transcript-read-bytes.js";
-import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import {
   readTranscriptPayload,
   transcriptEventDependencyNavigationSql,
@@ -230,11 +229,7 @@ export function selectActiveTranscriptEventRows(
 ) {
   return getActiveTranscriptKysely(database)
     .selectFrom("session_transcript_active_events as active")
-    .crossJoin(
-      source === "metadata"
-        ? "transcript_events as event"
-        : transcriptPayloadRelation(database.db, "event"),
-    )
+    .crossJoin(source === "metadata" ? "transcript_events as event" : "transcript_events as event")
     .whereRef("event.session_id", "=", "active.session_id")
     .whereRef("event.seq", "=", "active.event_seq");
 }
@@ -315,11 +310,7 @@ export function readSnapshotEventRows(
 ) {
   const sessionId = projection.resolved.sessionId;
   const query = getActiveTranscriptKysely(projection.database)
-    .selectFrom(
-      identitiesOnly
-        ? "transcript_events as event"
-        : transcriptPayloadRelation(projection.database.db, "event"),
-    )
+    .selectFrom(identitiesOnly ? "transcript_events as event" : "transcript_events as event")
     .$if(identitiesOnly, (identities) =>
       identities
         .leftJoin("transcript_event_identities as identity", (join) =>

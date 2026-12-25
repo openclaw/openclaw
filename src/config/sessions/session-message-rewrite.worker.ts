@@ -94,7 +94,6 @@ import type {
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import { sameExactTranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
-import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
 
 export type SessionMessageRewriteOperations = {
@@ -595,7 +594,7 @@ function prepareMessageRewrite(
   const row = executeSqliteQueryTakeFirstSync(
     database.db,
     getSessionKysely(database.db)
-      .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
+      .selectFrom("transcript_events")
       .select(transcriptEventJsonSql(database.db).as("event_json"))
       .where("session_id", "=", scope.sessionId)
       .where("seq", "=", seq),

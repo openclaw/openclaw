@@ -25,7 +25,6 @@ import {
   type SessionTranscriptReplayGroup,
   type SessionTranscriptReplaySelection,
 } from "./session-transcript-replay.types.js";
-import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import {
   readTranscriptPayload,
   transcriptEventModelNavigationSql,
@@ -58,9 +57,7 @@ export function readSessionTranscriptReplayGroupsCore(
           db
             .selectFrom("session_transcript_active_events as active")
             .innerJoin(
-              source === "navigation"
-                ? "transcript_events as event"
-                : transcriptPayloadRelation(database.db, "event"),
+              source === "navigation" ? "transcript_events as event" : "transcript_events as event",
               (join) =>
                 join
                   .onRef("event.session_id", "=", "active.session_id")

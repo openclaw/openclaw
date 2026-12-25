@@ -31,7 +31,6 @@ import {
   resolveSqliteSessionTranscriptReadFence,
   SessionTranscriptReadFenceError,
 } from "./session-transcript-read-fence.js";
-import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 /** @public Pinned-source benchmarks import this from older history-query modules. */
@@ -212,7 +211,7 @@ export function readRawDeltaInTransaction(
           iterateSqliteQuerySync(
             database,
             db
-              .selectFrom(transcriptPayloadRelation(database, "transcript_events"))
+              .selectFrom("transcript_events")
               .where("session_id", "=", scope.sessionId)
               .select(["event_json", "event_zstd", "event_utf8_bytes", "seq"])
               .where("seq", ">", cursor.lastSeq)

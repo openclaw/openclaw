@@ -43,7 +43,6 @@ import {
   iterateTranscriptPayloadRows,
   transcriptEventReadBytesSql,
 } from "./session-transcript-read-bytes.js";
-import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import {
   transcriptEventDependencyNavigationSql,
   transcriptEventJsonSql,
@@ -202,7 +201,7 @@ function readProjectionSource(
     ...projectionFactsColumns(db),
   ] as const;
   const query = kysely
-    .selectFrom(transcriptPayloadRelation(db, "transcript_events"))
+    .selectFrom("transcript_events")
     .select("seq")
     .select(payload)
     .where("session_id", "=", sessionId);
@@ -630,7 +629,7 @@ function prepareProjectionTailCatchUp(
   const rows = executeSqliteQuerySync(
     db,
     getProjectionKysely(db)
-      .selectFrom(transcriptPayloadRelation(db, "transcript_events"))
+      .selectFrom("transcript_events")
       .select([transcriptEventJsonSql(db).as("event_json"), "seq", "created_at"])
       .select(projectionFactsColumns(db))
       .where("session_id", "=", plan.sessionId)

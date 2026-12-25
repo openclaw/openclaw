@@ -8,13 +8,37 @@ read_when:
 
 # Copy-on-write session forks
 
-**Draft, 2026-12-22.** An unmerged implementation is approved for isolated evaluation. The final schema, release compatibility, merge and rollout are not approved. Update the evidence and decision log when a result changes the design.
+**Implemented behind an experimental setting, 2026-12-24.** V1 stays the default and existing chats are never converted. [As built](#as-built) describes the current design. Later sections keep the research and earlier prototypes that led to it, so their table names and measurements can differ from the code.
 
 ## What a fork promises
 
 A fork is an independent conversation. The original keeps its identity, permissions, participants, draft and running work. Later messages stay private to each branch. Closing Side Chat preserves the session.
 
 Side Chat inherits completed history. Forking at a user message excludes it and returns it to the editor. Preserve branch order and effective model context even after the original rewinds or disappears.
+
+## As built
+
+**Storage.** A V2 chat stores its messages in the same tables as a V1 chat. A fork stores only its header and its own messages. For everything it inherits, it records which chat holds the rows.
+
+| Table                  | Meaning                                                                                                                  |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `transcript_v2_heads`  | Marks a chat as V2                                                                                                       |
+| `transcript_v2_ranges` | Maps a stretch of a fork's history to the chat that stores it. Always points at the storing chat, never at another range |
+| `transcript_v2_gaps`   | Positions a fork skips because the original rewound past them                                                            |
+
+**Reads.** `getTranscriptKysely` rewrites queries on the four transcript tables so that each one sees a chat's full history. The query lint rejects readers that bypass it. A coverage check fails a read rather than returning a shorter history.
+
+**Writes.** A new message goes straight to the chat's own rows. Editing, rewinding, archiving or restoring first gives that chat its own copy of the affected rows. Deleting a chat hands the rows that others still use to one of those forks.
+
+**Forks.** Whole-chat, message, thread, rewound and labelled forks share history when the original is V2 and in the same database. The planner checks that the shared version matches a full copy. Otherwise the fork is copied: V1 originals, archived originals, other databases, side appends and history whose stored links need repair.
+
+**Format choice.** `session.transcriptStorage` is the only input. It applies when a chat's first row is written. Imports and incognito chats stay on V1. The tables are created when a database opens with V2 selected, so that adding them cannot interrupt a running read.
+
+**Search.** A shared message is indexed once. A result names one chat and lists the other forks the viewer may open.
+
+**PostgreSQL.** Same tables and rules, installed as a first-use schema fragment. Databases with shared forks can move between SQLite and PostgreSQL in either direction.
+
+**Open: older versions.** An older OpenClaw version opens a V2 database but shows a fork without its inherited messages. The [creation policy](#creation-policy-and-mixed-stores) calls for a reader floor before that can happen. Raising it needs a schema version bump, which is waiting for an owner decision.
 
 ## Evidence and alternatives
 
@@ -131,7 +155,7 @@ At `faaa73590928`, a direct `transcript_events` search finds 105 TypeScript file
 
 **No transcript migration in this project.** V1 is the current layout. V2 owns payload blocks independently from the first append. Only V2 can freeze and share a prefix in place. No upgrade scan, backfill, conversion command or first-use conversion. Additive schema work still requires [storage review](../reference/database-schemas/storage-changes.md#review-checkpoint-for-material-changes).
 
-One configuration value selects the format of **new durable transcripts**, including new fork targets. Proposed values: `v1` (default when absent) and `v2` (explicit opt-in). Validate unknown values rather than guessing. The key and scope need review. This is not a shipped setting.
+One configuration value selects the format of **new durable transcripts**, including new fork targets. Values: `v1` (default when absent) and `v2` (explicit opt-in). Unknown values fail validation.
 
 - Resolve the destination policy at creation and commit the format with the new history. Retries recover the committed choice. Read and mutate each existing transcript by its durable format, never by the current config. An existing V1 window stays V1 on append, compaction, reset in place and fork. Restoring a backup preserves formats. Reject unknown formats or missing V2 data rather than returning a partial transcript.
 - With V1 selected, a new fork is an independent V1 copy, even from a V2 parent. With V2 selected, a V1 parent supplies a logical copy to a new V2 child. The source stays untouched and this fork still pays the copy cost. Eligible same-store V2 forks share spans. Cross-store and unsupported cuts materialize independent snapshots in the destination format. Never reference V1 rows from V2.
@@ -327,3 +351,7 @@ Before a material change, obtain [storage design acceptance](../reference/databa
 - **2026-12-22, scoped maintainer decision:** build one vertical path on an unmerged integration branch. Use `session.transcriptStorage` to select new V1 or V2 histories for evaluation. Keep existing data in place. Test through real production entry points with disposable state. Extract reusable boundaries and split the change for landing only after the path works. Require broader review before shipping; this decision does not authorize migration, a version bump, changed retention or deployment.
 - **2026-12-22, agreed:** select the fast Gateway fork's snapshot atomically during child creation. Use the existing writer transaction so parent progress does not invalidate the fork. Keep the existing `forkFrom` rules without a long-lived snapshot pin or a new handshake.
 - **2026-12-22, agreed for evaluation:** assess fork-neutral relevance as a separate product change. Test counting inherited messages once for ranking while retaining per-session results and permissions. Changed search results require separate acceptance.
+- **2026-12-24, agreed:** a complete V2 supports PostgreSQL as well as SQLite. Existing chats are not converted; a separate format for new chats is the point of V2.
+- **2026-12-24, implemented:** the setting is the only way to select a format. Per-call format options were removed after one route ignored the setting and another rejected it.
+- **2026-12-24, review:** restoring a fork before archive cleanup finished duplicated its shared rows. Trailing-entry cleanup misread positions in forks that skip history. Search hid active forks while their archived original waited for cleanup. Each now has a regression test.
+- **2026-12-24, open:** whether to raise the agent schema version so older builds refuse a database that contains V2 chats.

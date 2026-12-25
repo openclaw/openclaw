@@ -43,7 +43,7 @@ import {
   selectSessionColdBatch,
 } from "./session-cold-storage-selection.js";
 import { selectSessionTranscriptFtsRows } from "./session-transcript-fts.js";
-import { transcriptEventJsonSql, transcriptPayloadRelation } from "./transcript-payload-read.js";
+import { transcriptEventJsonSql } from "./transcript-payload-read.js";
 import { selectInheritedSearchRows } from "./transcript-v2-ranges.js";
 import { assertTranscriptV2Coverage, hasTranscriptV2Storage } from "./transcript-v2-read.js";
 import { getTranscriptKysely } from "./transcript-v2-reads.js";
@@ -353,7 +353,7 @@ function prepareSessionColdArchiveInWorker(
               for (const row of iterateSqliteQuerySync(
                 database.db,
                 db
-                  .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
+                  .selectFrom("transcript_events")
                   .select([
                     "seq",
                     "created_at",

@@ -58,7 +58,6 @@ import {
   captureSessionTranscriptQuestionAnswers,
   resolveSqliteSessionTranscriptReadFence,
 } from "./session-transcript-read-fence.js";
-import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import {
   readTranscriptPayload,
   transcriptEventJsonSql,
@@ -202,7 +201,7 @@ export function prepareTranscriptEventReadQuery(
 ) {
   assertTranscriptEventReadBudget(database, sessionId, options);
   return getSessionKysely(database.db)
-    .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
+    .selectFrom("transcript_events")
     .where("session_id", "=", sessionId)
     .$if(options.afterEventSeq !== undefined, (query) =>
       query.where("seq", ">", options.afterEventSeq!),
@@ -288,7 +287,7 @@ function visitTranscriptEventRows(
   readHotSessionTranscriptSnapshot(database, sessionId, "raw rows", () => {
     assertTranscriptV2Coverage(database.db, sessionId);
     let query = getSessionKysely(database.db)
-      .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
+      .selectFrom("transcript_events")
       .select(["event_json", "event_zstd", "event_utf8_bytes", "seq"])
       .where("session_id", "=", sessionId)
       .orderBy("seq", "asc");
@@ -393,7 +392,7 @@ export function readTranscriptStorageRowsDigest(
     let count = 0;
     let lastSeq: number | null = null;
     const query = getSessionKysely(database.db)
-      .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
+      .selectFrom("transcript_events")
       .select(["created_at", "event_json", "event_zstd", "event_utf8_bytes", "seq"])
       .where("session_id", "=", sessionId)
       .orderBy("seq", "asc");
@@ -420,7 +419,7 @@ export function readTranscriptStorageRows(
     const rows = executeSqliteQuerySync(
       database.db,
       getSessionKysely(database.db)
-        .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
+        .selectFrom("transcript_events")
         .select(["created_at", "event_json", "event_zstd", "event_utf8_bytes", "seq"])
         .where("session_id", "=", sessionId)
         .orderBy("seq", "asc"),
@@ -464,7 +463,7 @@ export function findTranscriptEventInDatabase(
 ): { event: TranscriptEvent } | undefined {
   return readHotSessionTranscriptSnapshot(database, sessionId, "match", () => {
     const events = getSessionKysely(database.db)
-      .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
+      .selectFrom("transcript_events")
       .where("session_id", "=", sessionId);
     const selection = navigationMatch
       ? transcriptEventNavigationSql(database.db)

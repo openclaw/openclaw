@@ -36,7 +36,6 @@ import {
 import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
-import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import {
   MAX_COMPRESSED_EVENT_BYTES,
   prepareColdTranscriptPayload,
@@ -461,7 +460,7 @@ function selectSessionColdCleanupSessions(
     rows: number | Expression<number>,
   ) =>
     db
-      .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
+      .selectFrom("transcript_events")
       .where("session_id", "=", sessionId)
       .where("seq", ">", afterSeq)
       .orderBy("seq")

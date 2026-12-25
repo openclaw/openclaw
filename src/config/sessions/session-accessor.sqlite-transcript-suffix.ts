@@ -48,7 +48,6 @@ import {
 } from "./session-transcript-suffix-projection.js";
 import { canonicalizeTranscriptEventMedia } from "./transcript-event-media.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
-import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import { transcriptEventJsonSql, transcriptEventNavigationSql } from "./transcript-payload.js";
 import {
   isSessionTranscriptLeafControl,
@@ -89,7 +88,7 @@ function readTranscriptSuffixStorageRows(
   return executeSqliteQuerySync(
     database.db,
     getSessionKysely(database.db)
-      .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
+      .selectFrom("transcript_events")
       .select([
         "created_at",
         projectTranscriptRetainedDataSql(

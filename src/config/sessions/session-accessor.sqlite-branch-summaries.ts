@@ -8,7 +8,6 @@ import {
   projectSessionBranchEntry,
   type SessionBranchTranscriptEntry,
 } from "./session-message-cut-content.js";
-import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import { transcriptEventJsonSql, transcriptEventNavigationSql } from "./transcript-payload.js";
 import {
   isCanonicalSessionTranscriptEntry,
@@ -86,7 +85,7 @@ export function readSessionBranchSummaries(
     database.db,
     (parameter) =>
       db
-        .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
+        .selectFrom("transcript_events")
         .select(transcriptEventJsonSql(database.db).as("event_json"))
         .where("session_id", "=", sessionId)
         .where(

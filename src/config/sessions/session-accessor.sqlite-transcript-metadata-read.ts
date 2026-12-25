@@ -25,7 +25,6 @@ import {
 } from "./session-cold-storage-state.js";
 import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { projectAssistantTranscriptText } from "./transcript-assistant-delivery-read.js";
-import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import {
   readTranscriptPayload,
   transcriptEventJsonSql,
@@ -41,7 +40,7 @@ export function readTranscriptEventAtSeqInTransaction(
   const row = executeSqliteQueryTakeFirstSync(
     database.db,
     getSessionKysely(database.db)
-      .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
+      .selectFrom("transcript_events")
       .select(["event_json", "event_zstd", "event_utf8_bytes", "seq"])
       .where("session_id", "=", sessionId)
       .where("seq", "=", seq),
@@ -176,7 +175,7 @@ export function readTranscriptHeaderFromDatabase(
     const row = executeSqliteQueryTakeFirstSync(
       database.db,
       db
-        .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
+        .selectFrom("transcript_events")
         .select(transcriptEventJsonSql(database.db).as("event_json"))
         .where("session_id", "=", sessionId)
         .orderBy("seq", "asc")
@@ -202,7 +201,7 @@ export function readLatestAssistantTextFromDatabase(
       const rows = iterateSqliteQuerySync(
         database.db,
         db
-          .selectFrom(transcriptPayloadRelation(database.db, "te"))
+          .selectFrom("transcript_events as te")
           .innerJoin("transcript_event_identities as ti", (join) =>
             join.onRef("ti.session_id", "=", "te.session_id").onRef("ti.seq", "=", "te.seq"),
           )

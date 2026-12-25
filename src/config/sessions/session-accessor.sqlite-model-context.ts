@@ -78,7 +78,6 @@ import {
   SessionTranscriptReadFenceError,
 } from "./session-transcript-read-fence.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
-import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import {
   transcriptEventJsonSql,
   transcriptEventModelBytesSql,
@@ -576,7 +575,7 @@ function withTranscriptContextSnapshot<T>(
             assertSessionTranscriptContextAnchorInDatabase(database, resolved, through);
           }
           const transcriptRows = db
-            .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
+            .selectFrom("transcript_events")
             .where("session_id", "=", resolved.sessionId)
             .$if(fence !== undefined, (query) => query.where("seq", "<", fence!.beforeRawSeq))
             .$if(through !== undefined, (query) => query.where("seq", "<=", through!.rawSeq));
