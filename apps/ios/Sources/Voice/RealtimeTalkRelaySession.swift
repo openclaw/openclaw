@@ -32,9 +32,13 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
     private var tappedInputNode: AVAudioInputNode?
     private var voiceProcessingActive = false
     private var configurationObserver: NSObjectProtocol?
+    private var interruptionObserver: NSObjectProtocol?
+    private(set) var isInterrupted = false
     private var onFailure: (@MainActor (String) -> Void)?
     /// Restarting the engine stops attached nodes; the owner of the reply player resumes it.
     var onEngineRestarted: (@MainActor () -> Void)?
+    var activateAudioSession: (@MainActor () throws -> Void)?
+    var onInterruptionChanged: (@MainActor () -> Void)?
 
     init(voiceProcessing: Bool) {
         self.voiceProcessing = voiceProcessing
@@ -97,6 +101,16 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
                 MainActor.assumeIsolated { self?.restartAfterConfigurationChange() }
             }
         }
+        self.interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main)
+        { [weak self] notification in
+            guard let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: rawType)
+            else { return }
+            MainActor.assumeIsolated { self?.handleInterruption(type) }
+        }
         self.audioEngine.prepare()
         try self.audioEngine.start()
     }
@@ -106,6 +120,11 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
             NotificationCenter.default.removeObserver(configurationObserver)
             self.configurationObserver = nil
         }
+        if let interruptionObserver {
+            NotificationCenter.default.removeObserver(interruptionObserver)
+            self.interruptionObserver = nil
+        }
+        self.isInterrupted = false
         self.onFailure = nil
         // Reading inputNode creates RemoteIO even when capture never started.
         // Cold relay cancellation must only tear down an already installed tap.
@@ -115,15 +134,34 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
     }
 
     private func restartAfterConfigurationChange() {
-        guard self.tappedInputNode != nil, !self.audioEngine.isRunning else { return }
+        guard !self.isInterrupted else { return }
         do {
-            self.audioEngine.prepare()
-            try self.audioEngine.start()
-            self.onEngineRestarted?()
+            try self.restartStoppedEngine()
         } catch {
             // The relay presents this inside its localized "Realtime audio failed" issue.
             self.onFailure?(error.localizedDescription)
         }
+    }
+
+    private func handleInterruption(_ type: AVAudioSession.InterruptionType) {
+        guard self.tappedInputNode != nil else { return }
+        self.isInterrupted = type == .began
+        do {
+            if type == .ended {
+                try self.activateAudioSession?()
+                try self.restartStoppedEngine()
+            }
+            self.onInterruptionChanged?()
+        } catch {
+            self.onFailure?(error.localizedDescription)
+        }
+    }
+
+    private func restartStoppedEngine() throws {
+        guard self.tappedInputNode != nil, !self.audioEngine.isRunning else { return }
+        self.audioEngine.prepare()
+        try self.audioEngine.start()
+        self.onEngineRestarted?()
     }
 }
 

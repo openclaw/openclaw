@@ -15,4 +15,57 @@ final class RealtimeTalkAudioCaptureTests: XCTestCase {
 
         XCTAssertTrue(capture.audioEngine.attachedNodes.contains { $0 is AVAudioMixerNode })
     }
+
+    func testEndedInterruptionRestartsCaptureUntilItIsStopped() throws {
+        let capture = try self.startCaptureWithoutHardware()
+        defer { capture.stop() }
+
+        for _ in 0..<2 {
+            self.postInterruption(.began)
+            capture.audioEngine.pause()
+            self.postInterruption(.ended)
+            XCTAssertTrue(capture.audioEngine.isRunning)
+        }
+
+        self.postInterruption(.began)
+        capture.stop()
+        self.postInterruption(.ended)
+        XCTAssertFalse(capture.audioEngine.isRunning)
+    }
+
+    func testCaptureThatCannotRestartAfterAnInterruptionReportsFailure() throws {
+        var failures = 0
+        let capture = try self.startCaptureWithoutHardware { _ in failures += 1 }
+        defer { capture.stop() }
+
+        self.postInterruption(.began)
+        capture.audioEngine.stop()
+        let unusable = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1))
+        XCTAssertTrue(capture.audioEngine.inputNode.setManualRenderingInputPCMFormat(unusable) { _ in nil })
+        XCTAssertEqual(failures, 0)
+        self.postInterruption(.ended)
+
+        XCTAssertFalse(capture.audioEngine.isRunning)
+        XCTAssertEqual(failures, 1)
+    }
+
+    private func startCaptureWithoutHardware(
+        onFailure: @escaping @MainActor (String) -> Void = { _ in }) throws -> IOSRealtimeTalkAudioCapture
+    {
+        let capture = IOSRealtimeTalkAudioCapture(voiceProcessing: false)
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2))
+        try capture.audioEngine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 4096)
+        let input = capture.audioEngine.inputNode
+        XCTAssertTrue(input.setManualRenderingInputPCMFormat(input.outputFormat(forBus: 0)) { _ in nil })
+        try capture.start(targetSampleRate: 24000, onAudio: { _ in }, onFailure: onFailure)
+        XCTAssertTrue(capture.audioEngine.isRunning)
+        return capture
+    }
+
+    private func postInterruption(_ type: AVAudioSession.InterruptionType) {
+        NotificationCenter.default.post(
+            name: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            userInfo: [AVAudioSessionInterruptionTypeKey: type.rawValue])
+    }
 }

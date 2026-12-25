@@ -3465,6 +3465,7 @@
     {"path":"apps/ios/Sources/Gateway/DeepLinkAgentPromptAlert.swift","kind":"ui-localized-call-multiline","surface":"apple","id":"native.apple.b89529ccffe62e45","source":"Message:\n%1$@\n\nURL:\n%2$@"},
     {"path":"apps/ios/Sources/Voice/TalkModeManager.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.9c581c70331a03b1","source":"Aborted"},
     {"path":"apps/ios/Sources/Voice/TalkModeManager.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.19464c6d29546e0f","source":"Chat error"},
+    {"path":"apps/ios/Sources/Voice/TalkModeManager.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.7354d71941597e7b","source":"Reconnecting"},
     {"path":"apps/ios/Sources/Voice/TalkModeManager.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.9c581c70331a03b1","source":"Aborted"},
     {"path":"apps/ios/Sources/Voice/TalkModeManager.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.7ce3d011e8d4c74a","source":"Approval requested"},
     {"path":"apps/ios/Sources/Voice/TalkModeManager.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.38253d83f3fa7498","source":"Asking OpenClaw"},

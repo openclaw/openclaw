@@ -409,6 +409,7 @@ final class TalkModeManager {
     private var realtimeRelaySession: RealtimeTalkRelaySession?
     private var realtimeRelayStartGeneration: UInt64?
     private var realtimeRelayGeneration: UInt64 = 0
+    private var realtimeRelayStatus = ""
     private var prefetchedRealtimeSession: TalkRealtimeClientSession?
     private var realtimePrefetchTask: Task<Void, Never>?
     private var realtimeSessionIdentity: TalkModeGatewayConfigState.RealtimeSessionIdentity?
@@ -2793,6 +2794,12 @@ final class TalkModeManager {
             AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType))
         GatewayDiagnostics.log("talk realtime audio: voiceProcessing=\(voiceProcessing)")
         let audioCapture = IOSRealtimeTalkAudioCapture(voiceProcessing: voiceProcessing)
+        audioCapture.activateAudioSession = { [weak self] in try self?.configureOwnedRealtimeAudioSession() }
+        let showRelayStatus: @MainActor () -> Void = { [weak self, weak audioCapture] in
+            guard let self, let audioCapture, self.realtimeRelayGeneration == relayGeneration else { return }
+            self.handleRealtimeRelayStatus(audioCapture.isInterrupted ? "Reconnecting" : self.realtimeRelayStatus)
+        }
+        audioCapture.onInterruptionChanged = showRelayStatus
         let pcmPlayer: RealtimePCMStreamingAudioPlayer
         if voiceProcessing {
             pcmPlayer = RealtimePCMStreamingAudioPlayer(sharedEngine: audioCapture.audioEngine)
@@ -2813,7 +2820,8 @@ final class TalkModeManager {
             pcmPlayer: pcmPlayer,
             onStatus: { [weak self] status in
                 guard let self, self.realtimeRelayGeneration == relayGeneration else { return }
-                self.handleRealtimeRelayStatus(status)
+                self.realtimeRelayStatus = status
+                showRelayStatus()
             },
             onIssue: { [weak self] relayIssue in
                 guard let self, self.realtimeRelayGeneration == relayGeneration else { return }
