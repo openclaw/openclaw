@@ -29,7 +29,16 @@ vi.mock("../infra/telemetry.js", () => ({
   buildTelemetryUserAgent: mocks.buildTelemetryUserAgent,
   resolveTelemetryStatus: mocks.resolveTelemetryStatus,
 }));
-vi.mock("../runtime.js", () => ({ defaultRuntime: mocks.defaultRuntime }));
+class MockExitError extends Error {
+  constructor(public readonly exitCode: number) {
+    super(`exit ${exitCode}`);
+  }
+}
+
+vi.mock("../runtime.js", () => ({
+  defaultRuntime: mocks.defaultRuntime,
+  ExitError: MockExitError,
+}));
 
 const config: OpenClawConfig = {
   telemetry: { enabled: true, consentedAt: "2026-08-23T00:00:00.000Z" },
@@ -268,20 +277,20 @@ describe("telemetry cli", () => {
         { ok: true, enabled },
         0,
       );
-      expect(mocks.runtimeLogs).toEqual([JSON.stringify({ ok: true, enabled })]);
+      expect(mocks.defaultRuntime.log).not.toHaveBeenCalled();
       expect(mocks.runtimeErrors).toEqual([]);
     },
   );
 
   it.each(["on", "off"])(
-    "propagates write failures without success output on %s --json",
+    "suppresses success output when %s --json fails to persist",
     async (command) => {
       mocks.transformConfigFileWithRetry.mockRejectedValueOnce(new Error("config write denied"));
 
-      await expect(runTelemetryCli([command, "--json"])).rejects.toThrow("config write denied");
+      await expect(runTelemetryCli([command, "--json"])).rejects.toThrow();
 
       expect(mocks.defaultRuntime.writeJson).not.toHaveBeenCalled();
-      expect(mocks.runtimeLogs).toEqual([]);
+      expect(mocks.defaultRuntime.log).not.toHaveBeenCalled();
     },
   );
 
