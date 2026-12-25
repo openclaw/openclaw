@@ -43,20 +43,20 @@ openclaw acp --session agent:main:main --reset-session
 
 ## Options
 
-| Flag                                     | Description                                                              |
-| ---------------------------------------- | ------------------------------------------------------------------------ |
+| Flag                                     | Description                                                                                                        |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `--url <url>`                            | Gateway WebSocket URL. Defaults to the configured Gateway connection; `gateway.remote.url` applies in remote mode. |
-| `--token <token>`                        | Gateway auth token.                                                      |
-| `--token-file <path>`                    | Read the token from a file.                                              |
-| `--password <password>`                  | Gateway auth password.                                                   |
-| `--password-file <path>`                 | Read the password from a file.                                           |
-| `--session <key>`                        | Default session key.                                                     |
-| `--session-label <label>`                | Default session label. The label must exist.                             |
-| `--require-existing`                     | Fail if the session key or label does not exist.                         |
-| `--reset-session`                        | Reset the session key before first use.                                  |
-| `--no-prefix-cwd`                        | Do not prefix prompts with the working directory.                        |
-| `--provenance <off\|meta\|meta+receipt>` | Include ACP provenance metadata or receipts.                             |
-| `--verbose`, `-v`                        | Verbose logging to stderr.                                               |
+| `--token <token>`                        | Gateway auth token.                                                                                                |
+| `--token-file <path>`                    | Read the token from a file.                                                                                        |
+| `--password <password>`                  | Gateway auth password.                                                                                             |
+| `--password-file <path>`                 | Read the password from a file.                                                                                     |
+| `--session <key>`                        | Default session key.                                                                                               |
+| `--session-label <label>`                | Default session label. The label must exist.                                                                       |
+| `--require-existing`                     | Fail if the session key or label does not exist.                                                                   |
+| `--reset-session`                        | Reset the session key before first use.                                                                            |
+| `--no-prefix-cwd`                        | Do not prefix prompts with the working directory.                                                                  |
+| `--provenance <off\|meta\|meta+receipt>` | Include ACP provenance metadata or receipts.                                                                       |
+| `--verbose`, `-v`                        | Verbose logging to stderr.                                                                                         |
 
 ### Authentication
 

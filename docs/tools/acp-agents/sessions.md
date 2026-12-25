@@ -91,12 +91,13 @@ read_when:
 </ParamField>
 
 <ParamField path="runTimeoutSeconds" type="integer">
-  Per-run time limit in seconds, 0 or greater. Omit it to use `agents.defaults.subagents.runTimeoutSeconds`
-  (default `0`). Positive limits for ACP turns are capped at 24 hours. With `0`, the normal
+  Time limit for each ACP turn in seconds, 0 or greater. Omit it to use `agents.defaults.subagents.runTimeoutSeconds`
+  (default `0`). A positive limit is capped at 24 hours and also applies to later turns in a
+  persistent session until you change it. With `0`, the normal
   `agents.defaults.timeoutSeconds` limit still applies to ACP turns.
 </ParamField>
 
-The tool rejects `timeoutSeconds`; use `runTimeoutSeconds` for a per-run limit.
+Use `runTimeoutSeconds`. The tool rejects `timeoutSeconds`.
 
 <ParamField path="model" type="string">
   Model for this session. Codex ACP accepts `openai/gpt-5.4`, or `openai/gpt-5.4/high` to
