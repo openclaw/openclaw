@@ -11,7 +11,6 @@ import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawScaffold
 import ai.openclaw.app.ui.design.ClawTheme
 import android.content.Context
-import android.content.Intent
 import android.text.format.Formatter
 import android.util.Base64
 import android.widget.Toast
@@ -60,7 +59,6 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.FileProvider
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.DateFormat
@@ -440,14 +438,7 @@ private fun shareWorkspaceFile(
     // cannot steer the temp write outside the export directory.
     val target = File(directory, file.name.substringAfterLast('/').ifEmpty { "file" })
     target.writeBytes(if (file.isBase64) Base64.decode(file.content, Base64.DEFAULT) else file.content.toByteArray())
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
-    val send =
-      Intent(Intent.ACTION_SEND).apply {
-        type = file.mimeType.ifEmpty { "application/octet-stream" }
-        putExtra(Intent.EXTRA_STREAM, uri)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-      }
-    context.startActivity(Intent.createChooser(send, file.name))
+    context.shareExportedFiles(listOf(ExportedFile(target, file.mimeType.ifEmpty { "application/octet-stream" })), file.name)
   } catch (_: Exception) {
     // Only this unpublished attempt is disposable; older URI grants still own their files.
     runCatching { directory.deleteRecursively() }

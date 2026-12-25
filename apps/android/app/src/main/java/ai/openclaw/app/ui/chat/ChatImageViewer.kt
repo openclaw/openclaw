@@ -57,6 +57,7 @@ import kotlin.math.roundToInt
 internal fun ChatImageViewer(
   image: ImageBitmap,
   onDismiss: () -> Unit,
+  attachment: ChatAttachmentDescriptor? = null,
 ) {
   var viewport by remember { mutableStateOf(Size.Zero) }
   // A new image or viewport (including rotation) starts fitted, never with stale pixel offsets.
@@ -147,6 +148,7 @@ internal fun ChatImageViewer(
             Icon(Icons.Default.Close, nativeString("Close image preview"), Modifier.size(18.dp))
           }
         }
+        attachment?.let { ChatImageViewerActions(it, Modifier.align(Alignment.TopStart).padding(12.dp)) }
         Row(
           Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
           horizontalArrangement = Arrangement.spacedBy(4.dp),

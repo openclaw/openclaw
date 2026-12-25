@@ -16,6 +16,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ProviderInfo
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Looper
@@ -27,18 +28,27 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.core.content.FileProvider
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
@@ -78,9 +88,11 @@ private const val FILE_CHAT = "agent:main:file-proof"
 private const val PDF_NAME = "release-report.pdf"
 private const val CSV_NAME = "release-metrics.csv"
 private const val FILE_READY_TIMEOUT_MS = 15_000L
-private const val DOWNLOAD_FAILURE = "Could not download. Try again or reconnect. If the file was removed or expired, ask for it to be sent again."
+private const val DOWNLOAD_FAILURE = "Download failed. Check your connection and try again."
 private const val VIEWER_FAILURE = "No app can open this file. Use Share to send it to another app."
+private const val CLIP_NAME = "release-clip.mp4"
 private val CSV_BYTES = "check,status\nbuild,passed\ntests,passed\n".toByteArray()
+private val CLIP_BYTES = ByteArray(4096) { (it % 241).toByte() }
 
 /** Real ChatScreen actions and runtime/RPC parsing; Android launches are observed, not simulated UI. */
 @RunWith(RobolectricTestRunner::class)
@@ -110,6 +122,7 @@ class ChatFileAttachmentLayoutTest {
   private var originalExports = emptySet<File>()
   private var exportRootExisted = false
   private var missingViewer = false
+  private lateinit var downloads: FakeDownloadsProvider
 
   @Before
   fun setUp() {
@@ -125,6 +138,9 @@ class ChatFileAttachmentLayoutTest {
         originalExports = it.listFiles().orEmpty().toSet()
       }
     assertTrue(ShadowContentResolver.getProvider(Uri.parse("content://${app.packageName}.fileprovider")) is FileProvider)
+    downloads = FakeDownloadsProvider(File(app.cacheDir, "fake-downloads").also { it.mkdirs() })
+    downloads.attachInfo(app, ProviderInfo().apply { authority = "media" })
+    ShadowContentResolver.registerProviderInternal("media", downloads)
     gateway = FileAttachmentGateway()
     val prefs = SecurePrefs(app, app.getSharedPreferences("file-proof-${UUID.randomUUID()}", Context.MODE_PRIVATE))
     prefs.setManualTls(false)
@@ -233,6 +249,90 @@ class ChatFileAttachmentLayoutTest {
     capture("recovered")
   }
 
+  @Test
+  fun savingADocumentWritesTheOriginalBytesToDownloadsAndOffersToOpenIt() {
+    gateway.holdNext.set(true)
+    composeRule.onNodeWithContentDescription("Save $PDF_NAME to device").assertIsDisplayed().performClick()
+    composeRule.waitUntil(FILE_READY_TIMEOUT_MS) { gateway.hasHeldDownload() }
+    composeRule.onNodeWithText("Saving…").assertIsDisplayed()
+    composeRule.onNodeWithContentDescription("Cancel download of $PDF_NAME").assertIsDisplayed()
+    composeRule.onNodeWithContentDescription("Save $PDF_NAME to device").assertIsNotEnabled()
+    gateway.releaseDownload()
+    awaitText("Saved to Downloads · $PDF_NAME")
+
+    val item = downloads.items.values.single()
+    assertEquals(PDF_NAME, item.name)
+    assertEquals("application/pdf", item.mimeType)
+    assertEquals("Download/", item.relativePath)
+    assertTrue(!item.pending)
+    assertArrayEquals(gateway.pdfBytes, item.file.readBytes())
+    composeRule.onNodeWithContentDescription("Open $PDF_NAME").performClick()
+    val opened = awaitLaunch()
+    assertEquals(Intent.ACTION_VIEW, opened.action)
+    assertEquals("application/pdf", opened.type)
+    assertTrue(opened.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+
+    composeRule.onNodeWithContentDescription("Save $CSV_NAME to device").performClick()
+    awaitText("Saved to Downloads · $CSV_NAME")
+    assertEquals(
+      setOf(PDF_NAME, CSV_NAME),
+      downloads.items.values
+        .map { it.name }
+        .toSet(),
+    )
+  }
+
+  @Test
+  fun cancellingASaveLeavesNothingInDownloads() {
+    gateway.holdNext.set(true)
+    composeRule.onNodeWithContentDescription("Save $CSV_NAME to device").performClick()
+    composeRule.waitUntil(FILE_READY_TIMEOUT_MS) { gateway.hasHeldDownload() }
+    composeRule.onNodeWithContentDescription("Cancel download of $CSV_NAME").performClick()
+    composeRule.waitUntil(FILE_READY_TIMEOUT_MS) {
+      composeRule
+        .onAllNodesWithContentDescription("Save $CSV_NAME to device")
+        .fetchSemanticsNodes()
+        .any { it.config.getOrNull(SemanticsProperties.Disabled) == null }
+    }
+    gateway.releaseDownload()
+    assertTrue(downloads.items.isEmpty())
+  }
+
+  @Test
+  fun aMediaOnlyMessageSavesItsVideoFromTheLongPressMenuAndFromItsOwnRow() {
+    composeRule.onNodeWithContentDescription("Save $CLIP_NAME to device").assertIsDisplayed()
+    composeRule.onNodeWithContentDescription("Share $CLIP_NAME").assertIsDisplayed()
+    openVideoMessageMenu()
+    composeRule.onNodeWithText("Share attachment").assertIsDisplayed()
+    composeRule.onNode(hasText("Save to device") and hasAnyAncestor(isPopup())).assertIsDisplayed().performClick()
+    awaitText("Saved to Downloads · $CLIP_NAME")
+
+    val item = downloads.items.values.single()
+    assertEquals("video/mp4", item.mimeType)
+    assertArrayEquals(CLIP_BYTES, item.file.readBytes())
+    assertEquals("Saving a video does not fetch the documents", listOf("clip"), gateway.downloadIds())
+  }
+
+  @Test
+  fun sharingFromTheMenuOfAMediaOnlyMessageOpensTheSharesheetWithTheVideo() {
+    openVideoMessageMenu()
+    composeRule.onNodeWithText("Share attachment").performClick()
+    val shared = shareIntent(awaitLaunch())
+    checkExport(shared, stream(shared), "video/mp4", CLIP_BYTES)
+  }
+
+  /** The video-only message is the topmost assistant bubble; long-press its padding, not the player. */
+  private fun openVideoMessageMenu() {
+    val bubbles = composeRule.onAllNodesWithContentDescription("OpenClaw")
+    val topmost =
+      bubbles
+        .fetchSemanticsNodes()
+        .withIndex()
+        .minBy { it.value.boundsInRoot.top }
+        .index
+    bubbles[topmost].performTouchInput { longClick(Offset(4f, 2f)) }
+  }
+
   private fun awaitText(text: String) {
     composeRule.waitUntil(FILE_READY_TIMEOUT_MS) {
       composeRule
@@ -303,6 +403,7 @@ class ChatFileAttachmentLayoutTest {
             if (::gateway.isInitialized) gateway.close()
           } finally {
             restoreAnimatorScale?.invoke()
+            if (::app.isInitialized) File(app.cacheDir, "fake-downloads").deleteRecursively()
             exportRoot?.let { root ->
               root
                 .listFiles()
@@ -352,17 +453,42 @@ private class FileAttachmentGateway : AutoCloseable {
           respond(null)
         } else {
           val pdf = artifact == "report"
+          val clip = artifact == "clip"
           respond(
             buildJsonObject {
               put(
                 "artifact",
                 buildJsonObject {
                   put("id", JsonPrimitive(artifact))
-                  put("type", JsonPrimitive("file"))
-                  put("mimeType", JsonPrimitive(if (pdf) "application/pdf" else "text/csv"))
+                  put("type", JsonPrimitive(if (clip) "video" else "file"))
+                  put(
+                    "mimeType",
+                    JsonPrimitive(
+                      if (pdf) {
+                        "application/pdf"
+                      } else if (clip) {
+                        "video/mp4"
+                      } else {
+                        "text/csv"
+                      },
+                    ),
+                  )
                 },
               )
-              put("data", JsonPrimitive(Base64.getEncoder().encodeToString(if (pdf) pdfBytes else CSV_BYTES)))
+              put(
+                "data",
+                JsonPrimitive(
+                  Base64.getEncoder().encodeToString(
+                    if (pdf) {
+                      pdfBytes
+                    } else if (clip) {
+                      CLIP_BYTES
+                    } else {
+                      CSV_BYTES
+                    },
+                  ),
+                ),
+              )
             },
           )
         }
@@ -393,6 +519,10 @@ private class FileAttachmentGateway : AutoCloseable {
               Json.parseToJsonElement(
                 """[
         {"role":"user","content":"Please prepare the release report and metrics.","__openclaw":{"id":"file-question"}},
+        {"role":"assistant","content":[
+          {"type":"video","artifactId":"clip","fileName":"$CLIP_NAME","mimeType":"video/mp4"}
+        ],"__openclaw":{"id":"clip-answer"}},
+        {"role":"user","content":"Now the documents, please.","__openclaw":{"id":"documents-question"}},
         {"role":"assistant","content":[
           {"type":"text","text":"Here are the release files."},
           {"type":"file","artifactId":"report","fileName":"$PDF_NAME","mimeType":"application/pdf"},

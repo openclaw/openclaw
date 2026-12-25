@@ -31,7 +31,9 @@ import ai.openclaw.app.chat.resolveChatComposerOwner
 import ai.openclaw.app.chat.runCatchingCancellable
 import ai.openclaw.app.gateway.BrowserProfilesUnavailableException
 import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.GatewayMediaDownload
 import ai.openclaw.app.gateway.GatewayMediaKind
+import ai.openclaw.app.gateway.GatewayMediaSink
 import ai.openclaw.app.gateway.GatewayProxyCredentials
 import ai.openclaw.app.gateway.GatewayProxyPrincipal
 import ai.openclaw.app.gateway.GatewayProxySaveResult
@@ -39,6 +41,8 @@ import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewayUpdateAvailableSummary
 import ai.openclaw.app.gateway.browserOrigin
+import ai.openclaw.app.gateway.copyBytesTo
+import ai.openclaw.app.gateway.copyTo
 import ai.openclaw.app.gateway.gatewayProxyDestination
 import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeString
@@ -48,6 +52,10 @@ import ai.openclaw.app.ui.GatewayProxyAuthAction
 import ai.openclaw.app.ui.GatewaySavedAuthAction
 import ai.openclaw.app.ui.LaunchBrowserSignIn
 import ai.openclaw.app.ui.SettingsRoute
+import ai.openclaw.app.ui.chat.ChatAttachmentDescriptor
+import ai.openclaw.app.ui.chat.ChatAttachmentExporter
+import ai.openclaw.app.ui.chat.ChatAttachmentSource
+import ai.openclaw.app.ui.chat.ChatAttachmentUnavailable
 import ai.openclaw.app.ui.chat.ChatComposerSendStartResult
 import ai.openclaw.app.ui.chat.ChatComposerStateStore
 import ai.openclaw.app.ui.chat.PendingAttachment
@@ -64,6 +72,7 @@ import ai.openclaw.app.voice.VoiceWakePreferences
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.util.Base64
 import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.LifecycleOwner
@@ -1645,6 +1654,37 @@ class MainViewModel internal constructor(
     kind: GatewayMediaKind,
     playbackRendition: Boolean,
   ) = ensureRuntime().chat.loadMediaArtifact(artifactId, kind, playbackRendition)
+
+  /** Saves and shares run here so they outlive the message row that started them. */
+  internal val chatAttachmentExporter: ChatAttachmentExporter by lazy {
+    ChatAttachmentExporter(getApplication(), viewModelScope, ::fetchChatAttachment) { ensureRuntime().chat.attachmentOwner() }
+  }
+
+  private suspend fun fetchChatAttachment(
+    descriptor: ChatAttachmentDescriptor,
+    openSink: GatewayMediaSink,
+    onProgress: (written: Long, total: Long?) -> Unit,
+  ): GatewayMediaDownload {
+    val runtime = ensureRuntime()
+
+    fun unavailable() = ChatAttachmentUnavailable(connected = runtime.gatewayConnectionDisplay.value.isConnected)
+    return when (val source = descriptor.source) {
+      is ChatAttachmentSource.Artifact -> {
+        val loaded = runtime.chat.loadMediaArtifact(source.artifactId, source.kind, playbackRendition = false, download = true) ?: throw unavailable()
+        loaded.copyTo(openSink, GatewayMediaKind.MAXIMUM_DOWNLOAD_BYTES, onProgress)
+      }
+
+      is ChatAttachmentSource.Image -> {
+        val image = runtime.chat.loadImageArtifact(source.loadKey) ?: throw unavailable()
+        copyBytesTo(image.bytes, image.mimeType, openSink, GatewayMediaKind.Image.maximumBufferedBytes, onProgress)
+      }
+
+      is ChatAttachmentSource.Inline -> {
+        val bytes = Base64.decode(source.base64, Base64.DEFAULT)
+        copyBytesTo(bytes, descriptor.mimeType, openSink, GatewayMediaKind.Image.maximumBufferedBytes, onProgress)
+      }
+    }
+  }
 
   fun refreshModelCatalog(): Unit = ensureRuntime().refreshModelCatalog()
 
