@@ -1121,12 +1121,12 @@ for line in sys.stdin:
     await fs.writeFile(path.join(proof, "measure"), "");
     await start("after", "overlap-after");
     const first = await measured("overlap-first", key(0), original);
-    const assertRetained = (rows) => {
+    const assertRetained = (registrations) => {
       const retired = inspect(fixture.id);
       assert.equal(retired.State.Running, false);
       assert.equal(retired.HostConfig.RestartPolicy.Name, "no");
       assert.notEqual(retired.Name, overlapping.Name);
-      assert(!rows.some((row) => row.containerName === fixture.created.containerName));
+      assert(!registrations.some((row) => row.containerName === fixture.created.containerName));
     };
     assertRetained(await list());
     assert(
