@@ -91,6 +91,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { isRecord } from "../utils.js";
 import { diffConfigPaths, diffGatewayReloadPaths } from "./config-diff.js";
 import {
@@ -1624,7 +1625,7 @@ describe("gateway hot reload model state", () => {
 
   it("keeps a supervised on-exit child alive exactly once across lazy cron reload", ({ signal }) =>
     fixtureLifetime.run(async () => {
-      const fixtureDir = autoCleanupTempDirs.make("openclaw-cron-exit-reload-");
+      const fixtureDir = fixtureLifetime.createTempDir("openclaw-cron-exit-reload-");
       const { markerPath, releasePath, command, childStarted, spawning, spawn } =
         await createSupervisedExitWatcherFixture(fixtureDir);
       const config = {
@@ -1724,10 +1725,14 @@ describe("gateway hot reload model state", () => {
         await fixtureLifetime.verifyCleanup(async () => {
           hoisted.buildGatewayCronService.mockImplementation(previousCronFactory);
           await writeFile(releasePath, "release").catch(() => {});
-          await state?.cronState.cron.stopAndDrain?.();
-          await scheduler.stop();
-          spawn.mockRestore();
-          vi.unstubAllEnvs();
+          try {
+            await state?.cronState.cron.stopAndDrain?.();
+            await scheduler.stop();
+            await cleanupSessionStateForTest({ stateDir: fixtureDir });
+          } finally {
+            spawn.mockRestore();
+            vi.unstubAllEnvs();
+          }
         });
       }
     }));
@@ -4588,6 +4593,59 @@ describe("deferred channel reload lifecycle cancellation", () => {
       await stopping;
       await request;
       watcher.restore();
+    }
+  });
+
+  it("emits recovery restart when plugin runtime restoration fails", async () => {
+    const { PluginInstance } = await import("../plugins/plugin-instance.js");
+    const instance = new PluginInstance("firecrawl");
+    const failure = new PluginRuntimeApplicationError(
+      "Plugin operation failed during drain: rollback failed",
+      {
+        ...makePluginReloadResult().runtime,
+        phase: "drain",
+        committed: false,
+        runtimeRestorationFailed: true,
+      },
+    );
+    const channels = makeChannels();
+    const logReload = createInfoWarnErrorLogger();
+    const { requestRecoveryRestart, restartEmitted } = createRecoveryRestartMock();
+    const handlers = createTestHandlers(createInfoWarnErrorLogger(), channels, {
+      logReload,
+      requestRecoveryRestart,
+      reloadPlugins: async () => {
+        hoisted.activeAgentRunCount.value = 1;
+        throw failure;
+      },
+    });
+
+    try {
+      await instance.run(async () => {
+        await withChannelReloadsEnabled(async () => {
+          await expect(
+            handlers.applyHotReload(
+              createPluginReloadPlan(),
+              {},
+              {
+                ...createHotReloadPublication(),
+                prepareRestartRuntimeConfig: async () => ({}) as OpenClawConfig,
+              },
+            ),
+          ).rejects.toBe(failure);
+        });
+      });
+      expect(requestRecoveryRestart).not.toHaveBeenCalled();
+      hoisted.activeAgentRunCount.value = 0;
+      await restartEmitted;
+      expect(requestRecoveryRestart).toHaveBeenCalledOnce();
+      expect(logReload.warn).not.toHaveBeenCalledWith(
+        "gateway restart preparation failed; reapply the config or restart the Gateway manually",
+      );
+    } finally {
+      hoisted.activeAgentRunCount.value = 0;
+      handlers.stopRestartRetries();
+      await instance.dispose();
     }
   });
 

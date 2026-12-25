@@ -26,6 +26,8 @@ export const AGENT_MODEL_FIELD_LABELS: Record<string, string> = {
   "agents.entries.*.utilityModel": "Agent Utility Model",
   "agents.entries.*.utilityModel.primary": "Agent Primary Utility Model",
   "agents.entries.*.utilityModel.fallbacks": "Agent Utility Model Fallbacks",
+  "agents.defaults.activityRecapTimeoutSeconds": "Activity Recap Timeout (seconds)",
+  "agents.entries.*.activityRecapTimeoutSeconds": "Agent Activity Recap Timeout (seconds)",
   "agents.defaults.decisionModel": "Decision Model",
   "agents.defaults.experimental.decisionAssistance": "Decision Assistance (Experimental)",
   "agents.defaults.experimental.usageRankedToolIndex": "Usage-ranked Tool Index (Experimental)",

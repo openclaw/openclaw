@@ -325,7 +325,8 @@ extension OpenClawChatViewModel {
                 self.updateSwarmProjection()
             }
             let rosterRead = self.sidebarData?.beginRead()
-            let result = try await routeLease.listChildSessions(session.key)
+            let parentKey = self.currentModelPatchTarget().canonicalSessionKey
+            let result = try await routeLease.listChildSessions(parentKey)
             guard isCurrent() else { return }
             // iOS and macOS Swarm keep showing partial rows; only sidebar hydration uses completeness for retry UI.
             let rows = result.rows

@@ -121,7 +121,7 @@ Third-party plugins can add their own credential variables. See the plugin's doc
 | `OPENCLAW_DISABLE_BONJOUR`              | Force Bonjour advertising on (`0`) or off (`1`).                                                         |
 | `OPENCLAW_NO_AUTO_UPDATE`               | Disable automatic update checks, applies, and Gateway update telemetry with `1`.                         |
 | `OPENCLAW_ALLOW_INSECURE_PRIVATE_WS`    | Allow trusted private-DNS `ws://` connections as a break-glass override.                                 |
-| `OPENCLAW_ALLOW_MULTI_GATEWAY`          | Allow multiple Gateway processes. Each still needs its own state directory.                              |
+| `OPENCLAW_ALLOW_MULTI_GATEWAY`          | Ignored. Each Gateway needs its own state directory, config file and port.                               |
 | `OPENCLAW_SKIP_CHANNELS`                | Start the Gateway without channel transports for troubleshooting.                                        |
 | `OPENCLAW_THEME`                        | Force the TUI palette to `light` or `dark`. Otherwise the TUI uses `COLORFGBG` if your terminal sets it. |
 
@@ -173,6 +173,11 @@ Put them in any of the other [sources](#precedence-highest-to-lowest) instead. A
 Set `AZURE_OPENAI_RESOURCE_NAME` to a single DNS label, such as `my-resource`. For a custom endpoint, use `AZURE_OPENAI_BASE_URL` or model configuration.
 
 See [Workspace `.env` files](/gateway/security/secrets-and-storage#workspace-env-files) for the security rationale.
+
+Set `DOCKER_CONFIG` in the Gateway launcher environment, the global `.env`, or
+`env.vars` to choose a Docker client configuration directory. OpenClaw keeps
+existing service settings across reinstalls. Workspace `.env` files and
+per-command host exec overrides cannot set `DOCKER_CONFIG`.
 
 ## Config `env` block
 

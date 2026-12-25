@@ -226,6 +226,9 @@ function parseSnapshotLine(line: string) {
     }
   }
   const attributes = suffix.match(/^(?:\s+\[[^\][]*\])*/)?.[0];
+  const attributesStart =
+    line.length -
+    (quoted ? quoted[2]!.length + 1 + suffix.replaceAll("'", "''").length : suffix.length);
   suffix += quoted?.[2] ?? "";
   const ref = attributes?.match(/\[ref=([^\][]+)\]/)?.[1];
   return {
@@ -236,6 +239,7 @@ function parseSnapshotLine(line: string) {
     ref,
     suffix,
     tail: suffix.slice(attributes?.length ?? 0),
+    attributesStart,
   };
 }
 
@@ -301,6 +305,19 @@ export function parseRoleRef(raw: string): string | null {
 
 function parseAiSnapshotRef(ref: string | undefined): string | null {
   return ref && /^(?:f\d+)?e\d+$|^\d{1,9}$/i.test(ref) ? ref : null;
+}
+
+export function prefixMainFrameAiRefs(snapshot: string): string {
+  return snapshot
+    .split("\n")
+    .map((line) => {
+      const parsed = line.includes("[ref=e") ? parseSnapshotLine(line) : null;
+      return parsed?.ref && /^e\d+$/.test(parsed.ref)
+        ? line.slice(0, parsed.attributesStart) +
+            line.slice(parsed.attributesStart).replace("[ref=e", "[ref=f0e")
+        : line;
+    })
+    .join("\n");
 }
 
 export function findAiSnapshotFrameRefs(raw: string): string[] {
