@@ -1,4 +1,3 @@
-// Parallels Phase Runner tests cover bounded in-memory phase log tails.
 import { afterEach, expect, it, vi } from "vitest";
 import { PhaseRunner } from "../../scripts/e2e/parallels/phase-runner.ts";
 import { createTempDirTracker } from "../helpers/temp-dir.js";
@@ -26,8 +25,6 @@ async function captureFailedPhaseTail(runner: PhaseRunner, text: string): Promis
 }
 
 it("keeps the truncated phase tail UTF-8 safe when the byte cut splits a character", async () => {
-  // 134 bytes total; the retained window starts one byte into the 4-byte
-  // emoji, so a byte-naive decode would emit replacement characters.
   const tail = await captureFailedPhaseTail(
     new PhaseRunner(tempRoots.make("openclaw-parallels-phase-runner-"), 128),
     `${"x".repeat(50)}😀${"y".repeat(79)}`,

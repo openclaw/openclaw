@@ -180,7 +180,6 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
     );
     if (mode === "waiter") {
       await expect.poll(() => ensurePageState(controlled).downloadWaiterDepth).toBe(1);
-      // Policy denial can settle the capture before the native click returns.
       await Promise.race([page.getByRole("link", { name: trigger }).click(), captureSettled]);
     }
     return { outputPath, pending, payload, downloadRequestCount: () => downloadRequestCount };
@@ -190,8 +189,6 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
     const started = Promise.withResolvers<void>();
     const settled = Promise.withResolvers<void>();
     const observedFrames = new WeakSet<Frame>();
-    // Discovery of another target can replace the cached connection. Observe the
-    // exact Page returned to the action, not a Frame retained during fixture setup.
     actionObservers.set(targetId, (page) => {
       const frame = page.mainFrame();
       if (observedFrames.has(frame)) {
@@ -242,6 +239,131 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
       }),
     ]);
   }
+
+  it("recovers a saved download after its click returns without repeating the export", async () => {
+    const rootDir = tempDirs.make("openclaw-delayed-download-");
+    const initial = Buffer.from("partially downloaded bytes");
+    const payload = Buffer.concat([initial, Buffer.from("\ndelayed export contents\n")]);
+    const preparation = Promise.withResolvers<ServerResponse>();
+    const attachment = Promise.withResolvers<ServerResponse>();
+    let exports = 0;
+    const server = createServer((request, response) => {
+      if (request.url === "/prepare") {
+        preparation.resolve(response);
+      } else if (request.url === "/export.txt") {
+        exports += 1;
+        if (exports === 1) {
+          response.writeHead(200, {
+            "content-disposition": 'attachment; filename="export.txt"',
+            "content-type": "application/octet-stream",
+          });
+          response.write(initial);
+          attachment.resolve(response);
+        } else {
+          sendDownload(response, payload, "export.txt");
+        }
+      } else {
+        response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        response.end(
+          `<button onclick="fetch('/prepare').then(() => location.href = '/export.txt')">Export</button>` +
+            '<a href="/export.txt" download>Download again</a>',
+        );
+      }
+    });
+    const port = await listen(server);
+    cleanup.push(async () => {
+      server.closeAllConnections();
+      await closeServer(server);
+    });
+    const { page, cdpUrl, targetId } = await createDownloadPage(
+      rootDir,
+      `http://localhost:${port}/`,
+    );
+    const target = {
+      cdpUrl,
+      targetId,
+      cdpPolicy: {},
+      ssrfPolicy: { dangerouslyAllowPrivateNetwork: false, allowedHostnames: ["localhost"] },
+    };
+    const controlled = await getPageForTargetId(target);
+    const snapshot = await snapshotRoleViaPlaywright(target);
+    const ref = Object.entries(snapshot.refs).find(([, entry]) => entry.name === "Export")?.[0];
+    if (!ref) {
+      throw new Error("Missing export button ref");
+    }
+    const click = await executeActViaPlaywright({
+      ...target,
+      action: { kind: "click", ref },
+    });
+    expect(click).not.toHaveProperty("downloads");
+    const started = controlled.waitForEvent("download");
+    (await preparation.promise).end("ready");
+    const saved = (await started).path();
+    void saved.catch(() => {});
+    const controller = new AbortController();
+    const recovering = waitForDownloadViaPlaywright({ ...target, signal: controller.signal });
+    const cancelled = expect(recovering).rejects.toThrow("Recovery wait cancelled");
+    await expect
+      .poll(() => ensurePageState(controlled).unreportedDownloads?.[0]?.claimed === true)
+      .toBe(true);
+    controller.abort(new Error("Recovery wait cancelled"));
+    await cancelled;
+    (await attachment.promise).end(payload.subarray(initial.length));
+    const savedPath = await saved;
+    if (!savedPath) {
+      throw new Error("Expected the passive download to be saved");
+    }
+    cleanup.push(async () => await fs.rm(savedPath, { force: true }));
+    await expect(fs.readFile(savedPath)).resolves.toEqual(payload);
+
+    const recovered = await waitForDownloadViaPlaywright({ ...target, timeoutMs: 1_000 });
+    expect(recovered).toMatchObject({ path: savedPath, suggestedFilename: "export.txt" });
+    expect(exports).toBe(1);
+
+    const nextPath = path.join(rootDir, "next.txt");
+    const next = waitForDownloadViaPlaywright({ ...target, path: nextPath, timeoutMs: 5_000 });
+    await expect.poll(() => ensurePageState(controlled).downloadWaiterDepth).toBe(1);
+    await page.getByRole("link", { name: "Download again" }).click();
+    await expect(next).resolves.toMatchObject({ path: nextPath });
+    await expect(fs.readFile(nextPath)).resolves.toEqual(payload);
+    expect(exports).toBe(2);
+  });
+
+  it("saves a guarded ref download within a short timeout while browser-level interception never starts", async () => {
+    const rootDir = tempDirs.make("openclaw-download-hung-start-");
+    const payload = Buffer.from("hung start download proof\n");
+    const server = createServer((request, response) => {
+      if (request.url === "/proof.txt") {
+        sendDownload(response, payload, "proof.txt");
+        return;
+      }
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.end('<a href="/proof.txt" download>Download proof</a>');
+    });
+    const port = await listen(server);
+    cleanup.push(async () => await closeServer(server));
+    const { cdpUrl, targetId } = await createDownloadPage(rootDir, `http://localhost:${port}/`);
+    const controlled = await getPageForTargetId({ cdpUrl, targetId, cdpPolicy: {} });
+    const browser = controlled.context().browser();
+    if (!browser) {
+      throw new Error("expected a browser connection");
+    }
+    Object.assign(browser, { newBrowserCDPSession: () => new Promise<never>(() => {}) });
+    const snapshot = await snapshotRoleViaPlaywright({ cdpUrl, targetId, cdpPolicy: {} });
+    const ref = Object.entries(snapshot.refs).find(([, entry]) => entry.name === "Download proof");
+    if (!ref) {
+      throw new Error("Missing download ref");
+    }
+    const outputPath = path.join(rootDir, "hung-start.txt");
+    await downloadViaPlaywright({
+      ...captureOptions({ cdpUrl, targetId }, rootDir, outputPath),
+      timeoutMs: 500,
+      path: outputPath,
+      ref: ref[0],
+      ssrfPolicy: { dangerouslyAllowPrivateNetwork: false, allowedHostnames: ["localhost"] },
+    });
+    await expect(fs.readFile(outputPath)).resolves.toEqual(payload);
+  });
 
   it("cancels one page's click while another page's pending click completes", async () => {
     const html = "<button onclick=\"this.textContent='Clicked'\">Target</button>";
@@ -467,7 +589,6 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
         await Promise.race([saveStarted.promise, capture]);
         controller.abort(reason);
         await expect(outcome).resolves.toBe(reason);
-        // Cancellation settles before the real output writer removes its staging files.
         await withinTest(writeSettled.promise, signal);
         expect(await fs.readdir(outputRoot)).toEqual([]);
         await expect(fs.access(outputPath)).rejects.toMatchObject({ code: "ENOENT" });

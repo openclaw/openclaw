@@ -15,10 +15,13 @@ import {
 } from "../../../infra/session-delivery-queue.records.js";
 import type { EngineConnection } from "../../../infra/sql-connection.js";
 import {
+  deferCapturedSqliteWorkerCommitReceipt,
   deferSqliteWorkerCommitReceipt,
   requestSqliteWorkerOperationAdmission,
 } from "../../../infra/sqlite-worker-operation-admission.js";
+import { captureSqliteWorkerCommitReceipt } from "../../../infra/sqlite-worker-operation-settlement.js";
 import { getSqliteWorkerStateContext } from "../../../infra/sqlite-worker-state-context.js";
+import { createSqliteWorkerTransferOwner } from "../../../infra/sqlite-worker-transfer.js";
 import type { DB } from "../../../state/openclaw-state-db.generated.js";
 import {
   runOpenClawStateWriteTransaction,
@@ -51,19 +54,58 @@ import type {
 
 const query = (db: EngineConnection) => getNodeSqliteKysely<Pick<DB, "subagent_runs">>(db);
 
-function commitCompletionWrite<T extends object>(
+function transferRequesterReceipt(
+  database: OpenClawStateDatabase,
+  writeId: string,
+  serialized: Uint8Array,
+): undefined {
+  const transfer = createSqliteWorkerTransferOwner();
+  const kind = "requester-completion";
+  const handle = transfer.start([{ kind, serialized }].values(), { kinds: [kind] });
+  try {
+    for (;;) {
+      const frame = transfer.next(handle.id);
+      if (frame.done) {
+        deferSqliteWorkerCommitReceipt(database.db, { kind, writeId, transferId: handle.id });
+      }
+      requestSqliteWorkerOperationAdmission(
+        {
+          stage: frame.done ? "commit" : "transaction",
+          facts: { kind, writeId, transfer: { handle, frames: [frame] } },
+        },
+        !frame.done && frame.bytes.buffer instanceof ArrayBuffer ? [frame.bytes.buffer] : [],
+      );
+      if (frame.done) {
+        return;
+      }
+    }
+  } finally {
+    transfer.cancel();
+  }
+}
+
+function commitCompletionWrite<T extends object, Transferred = never>(
   input: { writeId: string },
   database: OpenClawStateDatabase,
   operationLabel: string,
   mutate: () => T,
-): T & { writeId: string } {
+  transfer?: (serialized: Uint8Array) => Transferred,
+): (T & { writeId: string }) | Transferred {
   const { writeId } = input;
   return runOpenClawStateWriteTransaction(
     () => {
       requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: writeId });
       const receipt = { writeId, ...mutate() };
+      const captured = transfer && captureSqliteWorkerCommitReceipt(receipt);
+      if (transfer && captured?.kind === "oversized") {
+        return transfer(captured.serialized);
+      }
       requestSqliteWorkerOperationAdmission({ stage: "commit", facts: writeId });
-      deferSqliteWorkerCommitReceipt(database.db, receipt);
+      if (captured?.kind === "inline") {
+        deferCapturedSqliteWorkerCommitReceipt(database.db, captured);
+      } else {
+        deferSqliteWorkerCommitReceipt(database.db, receipt);
+      }
       return receipt;
     },
     { database, path: database.path, env: getSqliteWorkerStateContext().environment },
@@ -71,7 +113,6 @@ function commitCompletionWrite<T extends object>(
   );
 }
 
-/** The shared-state worker owns queue insertion and its exact native completion owner. */
 function admitSubagentCompletionInWorker(
   input: {
     writeId: string;
@@ -151,7 +192,6 @@ function admitSubagentCompletionInWorker(
     if (claimed) {
       writeSubagentRunValuesInDatabase(database, [boundSubagent], []);
     } else {
-      // The namespace owns this payload; a duplicate may acknowledge only its original generation.
       const existing = loadDeliveryQueueEntryInDatabase(
         database,
         SESSION_DELIVERY_QUEUE_NAME,
@@ -192,9 +232,15 @@ function mutateSubagentCompletionInWorker(
     mutation: SubagentCompletionMutation;
   },
   database: OpenClawStateDatabase,
-): SubagentCompletionMutationResult & { writeId: string } {
-  return commitCompletionWrite(input, database, "subagent completion " + input.mutation.kind, () =>
-    mutateSubagentCompletionInDatabase(database, input.mutation),
+): (SubagentCompletionMutationResult & { writeId: string }) | undefined {
+  return commitCompletionWrite(
+    input,
+    database,
+    "subagent completion " + input.mutation.kind,
+    () => mutateSubagentCompletionInDatabase(database, input.mutation),
+    input.mutation.kind === "requesterBatch" || input.mutation.kind === "requesterWake"
+      ? (serialized) => transferRequesterReceipt(database, input.writeId, serialized)
+      : undefined,
   );
 }
 

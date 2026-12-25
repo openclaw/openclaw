@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
@@ -48,7 +48,6 @@ test("delegated browsers retain profile identity and enforce scopes and current 
   await configureBrowserAuth(
     {
       mode: "trusted-proxy",
-      // A conflicting broad static grant must not widen a delegated operator.
       identityScopes: { [`oce:v1:${"a".repeat(64)}`]: ["operator.admin"] },
       trustedProxy: {
         userHeader: "x-occ-identity",
@@ -56,6 +55,11 @@ test("delegated browsers retain profile identity and enforce scopes and current 
         allowUsers: ["external@example.test"],
         deviceAutoApprove: { enabled: true, scopes: ["operator.admin"] },
         delegation: { credentialFile },
+        gitCoauthor: {
+          nameHeader: "x-occ-git-coauthor-name",
+          emailHeader: "x-occ-git-coauthor-email",
+          emailVerifiedHeader: "x-occ-git-coauthor-email-verified",
+        },
       },
     },
     {
@@ -116,8 +120,12 @@ test("delegated browsers retain profile identity and enforce scopes and current 
         scope: string,
         credential = key,
         paired?: { identityPath: string; token: string },
+        assertion?: string,
       ) => {
-        const ws = await openWs(port, headers(subject, scope, credential));
+        const ws = await openWs(port, {
+          ...headers(subject, scope, credential),
+          ...(assertion ? { "x-occ-git-coauthor-assertion": assertion } : {}),
+        });
         sockets.push(ws);
         const { device } = await createSignedDevice({
           token: paired?.token ?? null,
@@ -160,7 +168,6 @@ test("delegated browsers retain profile identity and enforce scopes and current 
         expect(adminSelf.payload!.profile.id).not.toBe(profileId);
         expect((await rpcReq(admin.ws, "exec.approvals.get", {})).ok).toBe(true);
         expect(await listDevicePairing()).toEqual(before);
-        // The first request for this person is HTTP, so profile creation cannot rely on WS connect.
         const png =
           "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
         expect(
@@ -242,11 +249,102 @@ test("delegated browsers retain profile identity and enforce scopes and current 
         );
         expect(delegatedBootstrap).toMatchObject({ status: 200, cookies: [] });
         expect(JSON.parse(delegatedBootstrap.body).pluginFrameGrants).toEqual([]);
-        const reconnect = await connect("a", "operator.sessions.write");
+        const policy = "oce-git-coauthor:v1";
+        const connectWithAccount = (subject: string, name: string | null, email: string) => {
+          const scope = "operator.sessions.write";
+          const payload = Buffer.from(JSON.stringify([name, email])).toString("base64url");
+          const signature = createHmac("sha256", Buffer.from(key, "hex"))
+            .update(JSON.stringify([policy, headers(subject, scope)["x-occ-identity"], payload]))
+            .digest("hex");
+          return connect(subject, scope, key, undefined, `v1.${payload}.${signature}`);
+        };
+        const readSelfProfile = async (ws: WebSocket) => {
+          const result = await rpcReq<UsersSelfResult>(ws, "users.self", {});
+          expect(result.ok, JSON.stringify(result.error)).toBe(true);
+          return result.payload!.profile;
+        };
+        const reconnect = await connectWithAccount("a", "José 山田", "jose@example.test");
+        expect(await readSelfProfile(reconnect.ws)).toMatchObject({
+          id: profileId,
+          displayName: "José 山田",
+          ssoEmail: "jose@example.test",
+          emails: [],
+        });
         expect(
-          (await rpcReq<UsersSelfResult>(reconnect.ws, "users.self", {})).payload?.profile.id,
-        ).toBe(profileId);
-        // A previously approved admin device must neither widen nor replace delegation.
+          await rpcReq(reconnect.ws, "users.prefs.get", { keys: ["git.coauthor.organization"] }),
+        ).toMatchObject({
+          ok: true,
+          payload: {
+            entries: {
+              "git.coauthor.organization": {
+                name: "José 山田",
+                email: "jose@example.test",
+                policy,
+              },
+            },
+          },
+        });
+        const rosterAfterImport = await rpcReq<UsersListResult>(admin.ws, "users.list", {});
+        expect(rosterAfterImport.ok).toBe(true);
+        expect(
+          rosterAfterImport.payload?.profiles.find(({ id }) => id === profileId),
+        ).toMatchObject({
+          displayName: "José 山田",
+          emails: [],
+        });
+        expect(JSON.stringify(rosterAfterImport.payload)).not.toContain("jose@example.test");
+        expect(
+          await rpcReq(admin.ws, "users.setDisplayName", {
+            profileId,
+            displayName: "Preferred name",
+          }),
+        ).toMatchObject({ ok: true });
+        const changed = await connectWithAccount("a", "José Changed", "jose@new.example.test");
+        expect(await readSelfProfile(changed.ws)).toMatchObject({
+          id: profileId,
+          displayName: "Preferred name",
+          ssoEmail: "jose@new.example.test",
+        });
+        const unverified = await connect("a", "operator.sessions.write");
+        const unverifiedProfile = await readSelfProfile(unverified.ws);
+        expect(unverifiedProfile).toMatchObject({ id: profileId, displayName: "Preferred name" });
+        expect(unverifiedProfile).not.toHaveProperty("ssoEmail");
+        const emailOnly = await connectWithAccount("e", null, "new@example.test");
+        const emailOnlyProfile = await readSelfProfile(emailOnly.ws);
+        expect(emailOnlyProfile).toMatchObject({
+          displayName: expect.stringMatching(/^OCE user /u),
+          ssoEmail: "new@example.test",
+          emails: [],
+          gitCoauthorAvailable: false,
+        });
+        const emailAsName = await connectWithAccount("e", "NEW@example.test", "new@example.test");
+        expect(await readSelfProfile(emailAsName.ws)).toMatchObject({
+          id: emailOnlyProfile.id,
+          displayName: emailOnlyProfile.displayName,
+          ssoEmail: "new@example.test",
+          gitCoauthorAvailable: false,
+        });
+        const emailOnlyPrefs = await rpcReq<{ entries: Record<string, unknown> }>(
+          emailAsName.ws,
+          "users.prefs.get",
+          { keys: ["git.coauthor.organization"] },
+        );
+        expect(emailOnlyPrefs.ok).toBe(true);
+        expect(emailOnlyPrefs.payload?.entries).toEqual({});
+        const newUser = await connectWithAccount("e", "New Person", "new@example.test");
+        expect(await readSelfProfile(newUser.ws)).toMatchObject({
+          id: emailOnlyProfile.id,
+          displayName: "New Person",
+          ssoEmail: "new@example.test",
+          emails: [],
+        });
+        const newPrefs = await rpcReq<{ entries: Record<string, unknown> }>(
+          newUser.ws,
+          "users.prefs.get",
+          { keys: ["git.coauthor.enabled"] },
+        );
+        expect(newPrefs.ok).toBe(true);
+        expect(newPrefs.payload?.entries).toEqual({});
         const seeded = await seedApprovedOperatorReadPairing({
           identityPrefix: "delegation-admin-device",
           clientId: CONTROL_UI_CLIENT.id,
@@ -259,8 +357,6 @@ test("delegated browsers retain profile identity and enforce scopes and current 
         const savedToken = savedDevice?.tokens?.operator?.token;
         expect(savedToken).toBeTruthy();
         const paired = { identityPath: seeded.identityPath, token: savedToken! };
-        // A real competing writer makes first-use profile persistence fail. Even a valid
-        // admin device must not bypass that failure. Keep the production SQLite timeout.
         const blockingWriter = openNodeSqliteDatabase(resolveOpenClawStateSqlitePath());
         blockingWriter.exec("BEGIN IMMEDIATE");
         try {
@@ -292,7 +388,6 @@ test("delegated browsers retain profile identity and enforce scopes and current 
         expect(bounded.auth?.deviceToken).toBeUndefined();
         const spoof = await connect("a", "operator.admin", randomBytes(32).toString("hex"), paired);
         expect(spoof.connected.ok).toBe(false);
-        // A native administrator can narrow a person's role, which closes existing connections.
         expect((await rpcReq(admin.ws, "users.setRole", { profileId, role: "reader" })).ok).toBe(
           true,
         );
@@ -303,7 +398,6 @@ test("delegated browsers retain profile identity and enforce scopes and current 
         expect(
           (await rpcReq<UsersSelfResult>(narrowed.ws, "users.self", {})).payload?.profile.id,
         ).toBe(profileId);
-        // Establish a real subscription and positive event before revoking its credential.
         const created = await rpcReq<{ key: string }>(admin.ws, "sessions.create", {
           agentId: "main",
         });
@@ -321,7 +415,6 @@ test("delegated browsers retain profile identity and enforce scopes and current 
         await eventBefore;
         const nextKey = randomBytes(32).toString("hex");
         writeFileSync(credentialFile, nextKey);
-        // Real watcher publication is the synchronization point, not a fixed delay.
         await vi.waitFor(
           async () =>
             expect((await readHttp("/v1/models", "b", "operator.admin", nextKey)).status).toBe(200),

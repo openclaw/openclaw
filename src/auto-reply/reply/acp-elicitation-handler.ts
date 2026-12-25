@@ -25,7 +25,6 @@ type ParsedAcpElicitationRequest = {
     | { requestId: string | number | null };
 };
 
-/** Adapts ACP wire scope and codex-acp metadata into the shared structured-input compiler. */
 function parseAcpElicitationRequest(request: AcpElicitationRequest): ParsedAcpElicitationRequest {
   const snapshot = snapshotStructuredInput(request);
   if (!isStructuredInputRecord(snapshot)) {
@@ -174,7 +173,6 @@ function isContextRequestIdValid(value: AcpJsonRpcId): boolean {
   );
 }
 
-/** Creates the turn-owned ACP form/URL bridge used by channel delivery. */
 export function createAcpElicitationHandler(
   params: AcpElicitationHandlerParams,
 ): AcpElicitationHandler {

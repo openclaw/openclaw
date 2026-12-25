@@ -6,6 +6,10 @@ import type { ReplyToolAuthorityInput } from "../../auto-reply/reply/reply-tool-
 import { prepareSteeringDelivery } from "../../auto-reply/reply/steering-delivery-preparation.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  captureReplyExecutionSelection,
+  isSameReplyExecutionSelection,
+} from "../../sessions/session-controller.execution-selection.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { captureReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import * as joinObservation from "../../sessions/session-controller.message-join-observation.js";
@@ -31,6 +35,106 @@ function observeReads<T extends object>(target: T, reads: AuthorityRead[]): T {
       const value: unknown = Reflect.get(object, key, receiver);
       reads.push({ key, present: Object.hasOwn(object, key), value });
       return value;
+    },
+  });
+}
+
+function telegramTopicFixture(sessionId: string) {
+  const sessionKey = "agent:main:telegram:group:-100123456:topic:42";
+  const config: OpenClawConfig = {
+    channels: {
+      telegram: {
+        groups: {
+          "-100123456": {
+            tools: { allow: ["read", "exec"] },
+            topics: {
+              "42": {},
+              "99": {},
+            },
+          },
+        },
+      },
+    },
+  };
+  const requesterOrigin = captureRequesterOrigin({
+    sessionKey,
+    messageProvider: "telegram",
+    agentAccountId: "default",
+    chatType: "group",
+    conversationId: "-100123456",
+    messageThreadId: 42,
+    groupId: "-100123456",
+    senderId: "777001",
+  });
+  function buildContext(opts: Parameters<typeof buildCommandAttemptToolContext>[0]["opts"]) {
+    return buildCommandAttemptToolContext({
+      cfg: config,
+      messageChannel: "telegram",
+      opts,
+      runContext: {
+        messageChannel: "telegram",
+        accountId: "default",
+        groupId: "-100123456",
+        chatId: "-100123456",
+      },
+      sessionEntry: {
+        sessionId,
+        updatedAt: 1,
+        chatType: "group",
+      },
+      spawnedBy: undefined,
+    });
+  }
+  return { config, sessionKey, requesterOrigin, buildContext };
+}
+
+type TopicContinuation = Parameters<typeof prepareReplyMessageContinuation>[0];
+
+function prepareTopicJoin(
+  context: {
+    target: TopicContinuation["target"];
+    delivery: TopicContinuation["delivery"];
+    sessionKey: string;
+    sessionEntry: SessionEntry | undefined;
+    config: OpenClawConfig;
+    executionSelection: joinObservation.ReplyMessageJoinObservation["executionSelection"];
+  },
+  sender: { id: string; isOwner: boolean; threadId: number },
+) {
+  const overlay = resolveInboundReplyToolAuthorityOverlay({
+    ctx: {
+      SessionKey: context.sessionKey,
+      Provider: "telegram",
+      Surface: "telegram",
+      OriginatingChannel: "telegram",
+      AccountId: "default",
+      ChatType: "group",
+      ChatId: "-100123456",
+      MessageThreadId: sender.threadId,
+      SenderId: sender.id,
+    },
+    sessionEntry: context.sessionEntry,
+    senderIsOwner: sender.isOwner,
+    disableTools: false,
+  });
+  const {
+    traceAuthorized: _trace,
+    allowCollaborativeSteering: _collaboration,
+    ...caller
+  } = overlay;
+  return prepareReplyMessageContinuation({
+    target: context.target,
+    delivery: context.delivery,
+    assertCurrent() {},
+    input: {
+      kind: "continuation",
+      caller: {
+        ...caller,
+        senderIsOwner: overlay.senderIsOwner,
+        disableTools: overlay.disableTools,
+      },
+      config: context.config,
+      executionSelection: context.executionSelection,
     },
   });
 }
@@ -90,18 +194,24 @@ describe("CLI question creator binding", () => {
       },
       authProfileId: "selected-profile",
     };
-    const workspace = { agentId: "main", workspaceDir: "/workspace", cwd: "/workspace/subdir" };
-    // These are the only reply-owner reads absent from RunCliAgentParams.
+    const workspace = {
+      agentId: "main",
+      workspaceDir: "/workspace",
+      cwd: "/workspace/subdir",
+      agentDir: "/agent",
+    };
     const absentKeys = [
       "authProfileIdSource",
-      "elevatedLevel",
-      "memberRoleIds",
-      "runtimePluginToolGrant",
-      "traceAuthorized",
-    ] as const satisfies readonly Exclude<
-      keyof ReplyToolAuthorityInput["run"],
-      keyof RunCliAgentParams
-    >[];
+      ...([
+        "elevatedLevel",
+        "memberRoleIds",
+        "runtimePluginToolGrant",
+        "traceAuthorized",
+      ] as const satisfies readonly Exclude<
+        keyof ReplyToolAuthorityInput["run"],
+        keyof RunCliAgentParams
+      >[]),
+    ];
     const prepare = replyAuthority.prepareReplyToolAuthority;
     const capture = joinObservation.captureReplyMessageJoinObservation;
     const observationSpy = vi
@@ -111,13 +221,19 @@ describe("CLI question creator binding", () => {
         const projectedReads: AuthorityRead[] = [];
         const legacy = capture({
           ...input,
-          run: observeReads({ ...params, ...workspace }, legacyReads),
+          run: observeReads(
+            {
+              ...params,
+              ...workspace,
+              cwd: params.cwd,
+              authProfileIdSource: params.authProfileIdSource,
+            },
+            legacyReads,
+          ),
         });
         const projected = capture({ ...input, run: observeReads(input.run, projectedReads) });
         expect(projectedReads).toEqual(legacyReads);
-        expect([
-          ...new Set(projectedReads.filter((read) => !read.present).map((read) => read.key)),
-        ]).toEqual(["authProfileIdSource"]);
+        expect(projectedReads.filter((read) => !read.present)).toEqual([]);
         expect(projected).toEqual(legacy);
         return projected;
       });
@@ -170,7 +286,6 @@ describe("CLI question creator binding", () => {
     using authority = captureCliRunToolAuthority(params, workspace);
     expect(observationSpy).toHaveBeenCalledOnce();
     expect(authoritySpy).toHaveBeenCalledOnce();
-    // The two legacy reconstructions above read the getter once apiece; production must not.
     expect(promptReads).toBe(2);
     expect(authority.finalizeSessionEventSourcePolicy(params).settings?.toolOverrides).toEqual({
       webSearch: false,
@@ -191,6 +306,7 @@ describe("CLI question creator binding", () => {
       agentId: "main",
       workspaceDir: "/workspace",
       cwd: "/workspace",
+      agentDir: "/agent",
     });
     const hookCap = ["group:fs", "group:runtime", "message", "session_status", "WebSearch"];
     const openClaw = [
@@ -246,7 +362,7 @@ describe("CLI question creator binding", () => {
         timeoutMs: 1_000,
         runId: "question-creator",
       },
-      { agentId: "main", workspaceDir: "/workspace", cwd: "/workspace" },
+      { agentId: "main", workspaceDir: "/workspace", cwd: "/workspace", agentDir: "/agent" },
     );
     const bound = await authority.bindQuestions(
       { provider: "fixture", model: "fixture" },
@@ -258,60 +374,19 @@ describe("CLI question creator binding", () => {
   });
 
   it("allows the same Telegram topic owner to steer an active CLI requester-settle run", async () => {
-    const sessionKey = "agent:main:telegram:group:-100123456:topic:42";
     const sessionId = "settle-topic-session";
-    const config: OpenClawConfig = {
-      channels: {
-        telegram: {
-          groups: {
-            "-100123456": {
-              tools: { allow: ["read", "exec"] },
-              topics: {
-                "42": {},
-                "99": {},
-              },
-            },
-          },
-        },
+    const { config, sessionKey, requesterOrigin, buildContext } = telegramTopicFixture(sessionId);
+    const commandContext = buildContext({
+      message: "child settled",
+      threadId: "42",
+      requesterOrigin,
+      senderIsOwner: true,
+      inputProvenance: {
+        kind: "inter_session",
+        sourceSessionKey: "agent:main:subagent:child-1",
+        sourceChannel: "internal",
+        sourceTool: "subagent_settle",
       },
-    };
-    const requesterOrigin = captureRequesterOrigin({
-      sessionKey,
-      messageProvider: "telegram",
-      agentAccountId: "default",
-      chatType: "group",
-      conversationId: "-100123456",
-      messageThreadId: 42,
-      groupId: "-100123456",
-      senderId: "777001",
-    });
-    const commandContext = buildCommandAttemptToolContext({
-      cfg: config,
-      messageChannel: "telegram",
-      opts: {
-        message: "child settled",
-        threadId: "42",
-        requesterOrigin,
-        senderIsOwner: true,
-        inputProvenance: {
-          kind: "inter_session",
-          sourceSessionKey: "agent:main:subagent:child-1",
-          sourceChannel: "internal",
-          sourceTool: "subagent_settle",
-        },
-      },
-      runContext: {
-        messageChannel: "telegram",
-        accountId: "default",
-        groupId: "-100123456",
-        chatId: "-100123456",
-      },
-      sessionEntry: {
-        sessionId,
-        updatedAt: 1,
-        chatType: "group",
-      },
-      spawnedBy: undefined,
     });
     const operation = createReplyOperation({
       sessionKey,
@@ -319,7 +394,12 @@ describe("CLI question creator binding", () => {
       resetTriggered: false,
       turnKind: "direct",
     });
-    const workspace = { agentId: "main", workspaceDir: "/workspace", cwd: "/workspace" };
+    const workspace = {
+      agentId: "main",
+      workspaceDir: "/workspace",
+      cwd: "/workspace",
+      agentDir: "/agent",
+    };
     const params: RunCliAgentParams = {
       ...commandContext,
       sessionId,
@@ -380,135 +460,41 @@ describe("CLI question creator binding", () => {
         sessionEntry: params.sessionEntry,
       }).executionSelection;
 
-      const ownerOverlay = resolveInboundReplyToolAuthorityOverlay({
-        ctx: {
-          SessionKey: sessionKey,
-          Provider: "telegram",
-          Surface: "telegram",
-          OriginatingChannel: "telegram",
-          AccountId: "default",
-          ChatType: "group",
-          ChatId: "-100123456",
-          MessageThreadId: 42,
-          SenderId: "777001",
-        },
-        sessionEntry: params.sessionEntry,
-        senderIsOwner: true,
-        disableTools: false,
-      });
-      const {
-        traceAuthorized: _t1,
-        allowCollaborativeSteering: _c1,
-        ...ownerCaller
-      } = ownerOverlay;
-      const sameOwnerJoin = await prepareReplyMessageContinuation({
+      const joinContext = {
         target,
         delivery,
-        assertCurrent() {},
-        input: {
-          kind: "continuation",
-          caller: {
-            ...ownerCaller,
-            senderIsOwner: ownerOverlay.senderIsOwner,
-            disableTools: ownerOverlay.disableTools,
-          },
-          config,
-          executionSelection,
-          selectedRoute: { provider: "claude-cli", model: "claude-sonnet-4-6" },
-          fallbackAvailability: { kind: "none_configured", source: "inherited" },
-        },
+        sessionKey,
+        sessionEntry: params.sessionEntry,
+        config,
+        executionSelection,
+      };
+      const sameOwnerJoin = await prepareTopicJoin(joinContext, {
+        id: "777001",
+        isOwner: true,
+        threadId: 42,
       });
       expect(sameOwnerJoin.kind).toBe("prepared");
       if (sameOwnerJoin.kind === "prepared") {
         sameOwnerJoin.release();
       }
 
-      // Security negative case 1: different sender in the same topic cannot steer.
-      const otherOverlay = resolveInboundReplyToolAuthorityOverlay({
-        ctx: {
-          SessionKey: sessionKey,
-          Provider: "telegram",
-          Surface: "telegram",
-          OriginatingChannel: "telegram",
-          AccountId: "default",
-          ChatType: "group",
-          ChatId: "-100123456",
-          MessageThreadId: 42,
-          SenderId: "888002",
-        },
-        sessionEntry: params.sessionEntry,
-        senderIsOwner: false,
-        disableTools: false,
-      });
-      const {
-        traceAuthorized: _t2,
-        allowCollaborativeSteering: _c2,
-        ...otherCaller
-      } = otherOverlay;
-      const otherSenderJoin = await prepareReplyMessageContinuation({
-        target,
-        delivery,
-        assertCurrent() {},
-        input: {
-          kind: "continuation",
-          caller: {
-            ...otherCaller,
-            senderIsOwner: otherOverlay.senderIsOwner,
-            disableTools: otherOverlay.disableTools,
-          },
-          config,
-          executionSelection,
-          selectedRoute: { provider: "claude-cli", model: "claude-sonnet-4-6" },
-          fallbackAvailability: { kind: "none_configured", source: "inherited" },
-        },
+      const otherSenderJoin = await prepareTopicJoin(joinContext, {
+        id: "888002",
+        isOwner: false,
+        threadId: 42,
       });
       expect(otherSenderJoin).toEqual({ kind: "unsupported" });
 
-      // Security negative case 2: same owner from a different topic with narrower policy gets tool_authority_mismatch.
-      const otherTopicOverlay = resolveInboundReplyToolAuthorityOverlay({
-        ctx: {
-          SessionKey: sessionKey,
-          Provider: "telegram",
-          Surface: "telegram",
-          OriginatingChannel: "telegram",
-          AccountId: "default",
-          ChatType: "group",
-          ChatId: "-100123456",
-          MessageThreadId: 99,
-          SenderId: "777001",
-        },
-        sessionEntry: params.sessionEntry,
-        senderIsOwner: true,
-        disableTools: false,
-      });
-      const {
-        traceAuthorized: _t3,
-        allowCollaborativeSteering: _c3,
-        ...otherTopicCaller
-      } = otherTopicOverlay;
-      const otherTopicJoin = await prepareReplyMessageContinuation({
-        target,
-        delivery,
-        assertCurrent() {},
-        input: {
-          kind: "continuation",
-          caller: {
-            ...otherTopicCaller,
-            senderIsOwner: otherTopicOverlay.senderIsOwner,
-            disableTools: otherTopicOverlay.disableTools,
-          },
-          config,
-          executionSelection,
-          selectedRoute: { provider: "claude-cli", model: "claude-sonnet-4-6" },
-          fallbackAvailability: { kind: "none_configured", source: "inherited" },
-        },
+      const otherTopicJoin = await prepareTopicJoin(joinContext, {
+        id: "777001",
+        isOwner: true,
+        threadId: 99,
       });
       expect(otherTopicJoin).toMatchObject({
         kind: "deferred",
         reason: "tool_authority_mismatch",
       });
 
-      // Auto-reply CLI dispatch state preserves messageThreadId so spawned subagents keep it in requesterOrigin.
       expect(
         buildReplyRunStateParams({
           sessionFile: params.sessionFile,
@@ -524,56 +510,20 @@ describe("CLI question creator binding", () => {
   });
 
   it("preserves requesterOrigin messageThreadId for embedded requester-settle steering even without opts.threadId", async () => {
-    const sessionKey = "agent:main:telegram:group:-100123456:topic:42";
     const sessionId = "settle-embedded-topic-session";
-    const config: OpenClawConfig = {
-      channels: {
-        telegram: {
-          groups: {
-            "-100123456": {
-              tools: { allow: ["read", "exec"] },
-              topics: {
-                "42": {},
-                "99": {},
-              },
-            },
-          },
-        },
-      },
-    };
-    const requesterOrigin = captureRequesterOrigin({
-      sessionKey,
-      messageProvider: "telegram",
-      agentAccountId: "default",
-      chatType: "group",
-      conversationId: "-100123456",
-      messageThreadId: 42,
-      groupId: "-100123456",
-      senderId: "777001",
-    });
-    const commandContext = buildCommandAttemptToolContext({
-      cfg: config,
-      messageChannel: "telegram",
-      opts: {
-        message: "child settled",
-        requesterOrigin,
-        senderIsOwner: true,
-      },
-      runContext: {
-        messageChannel: "telegram",
-        accountId: "default",
-        groupId: "-100123456",
-        chatId: "-100123456",
-      },
-      sessionEntry: {
-        sessionId,
-        updatedAt: 1,
-        chatType: "group",
-      },
-      spawnedBy: undefined,
+    const { config, sessionKey, requesterOrigin, buildContext } = telegramTopicFixture(sessionId);
+    const commandContext = buildContext({
+      message: "child settled",
+      requesterOrigin,
+      senderIsOwner: true,
     });
     expect(commandContext.messageThreadId).toBe(42);
-    const workspace = { agentId: "main", workspaceDir: "/workspace", cwd: "/workspace" };
+    const workspace = {
+      agentId: "main",
+      workspaceDir: "/workspace",
+      cwd: "/workspace",
+      agentDir: "/agent",
+    };
     const sessionEntry: SessionEntry = { sessionId, updatedAt: 1, chatType: "group" };
     const observedJoin = joinObservation.captureReplyMessageJoinObservation({
       run: { ...workspace, config, sessionFile: "/workspace/session.jsonl" },
@@ -632,44 +582,17 @@ describe("CLI question creator binding", () => {
             if (!target) {
               throw new Error("Expected embedded requester-settle operation to be injectable");
             }
-            const ownerOverlay = resolveInboundReplyToolAuthorityOverlay({
-              ctx: {
-                SessionKey: sessionKey,
-                Provider: "telegram",
-                Surface: "telegram",
-                OriginatingChannel: "telegram",
-                AccountId: "default",
-                ChatType: "group",
-                ChatId: "-100123456",
-                MessageThreadId: 42,
-                SenderId: "777001",
-              },
-              sessionEntry,
-              senderIsOwner: true,
-              disableTools: false,
-            });
-            const {
-              traceAuthorized: _t,
-              allowCollaborativeSteering: _c,
-              ...ownerCaller
-            } = ownerOverlay;
-            const joined = await prepareReplyMessageContinuation({
-              target,
-              delivery,
-              assertCurrent() {},
-              input: {
-                kind: "continuation",
-                caller: {
-                  ...ownerCaller,
-                  senderIsOwner: ownerOverlay.senderIsOwner,
-                  disableTools: ownerOverlay.disableTools,
-                },
+            const joined = await prepareTopicJoin(
+              {
+                target,
+                delivery,
+                sessionKey,
+                sessionEntry,
                 config,
                 executionSelection: observedJoin.executionSelection,
-                selectedRoute: { provider: "anthropic", model: "claude-sonnet-4-6" },
-                fallbackAvailability: { kind: "none_configured", source: "inherited" },
               },
-            });
+              { id: "777001", isOwner: true, threadId: 42 },
+            );
             expect(joined.kind).toBe("prepared");
             if (joined.kind === "prepared") {
               joined.release();
@@ -681,5 +604,74 @@ describe("CLI question creator binding", () => {
         operation.complete();
       }
     });
+  });
+});
+
+describe("CLI steering join observation", () => {
+  const config: OpenClawConfig = {};
+  const workspace = {
+    agentId: "main",
+    workspaceDir: "/workspace",
+    cwd: "/workspace",
+    agentDir: "/agent",
+  };
+  const record = (sessionEntry: SessionEntry, source: "auto" | "user") => {
+    const observe = vi.spyOn(joinObservation, "captureReplyMessageJoinObservation");
+    using _ = captureCliRunToolAuthority(
+      {
+        sessionId: "agent:main:main",
+        sessionFile: "/workspace/session.jsonl",
+        workspaceDir: "/workspace",
+        agentDir: "/agent",
+        config,
+        sessionEntry,
+        authProfileId: "anthropic:manual",
+        authProfileIdSource: source,
+        provider: "claude-cli",
+        prompt: "helper result",
+        timeoutMs: 1_000,
+        runId: "helper-result",
+      },
+      workspace,
+    );
+    return observe.mock.results[0]?.value.executionSelection;
+  };
+  const incoming = (
+    sessionEntry: SessionEntry,
+    run: { authProfileId?: string; authProfileIdSource: "auto" | "user"; cwd?: string },
+  ) =>
+    captureReplyExecutionSelection({
+      run: {
+        config,
+        agentId: "main",
+        agentDir: "/agent",
+        sessionFile: "/workspace/session.jsonl",
+        workspaceDir: "/workspace",
+        cwd: undefined,
+        authProfileId: "anthropic:manual",
+        ...run,
+      },
+      sessionEntry,
+    });
+
+  it.each(["auto", "user"] as const)("matches the owner's message for a %s account", (source) => {
+    const entry = {
+      sessionId: "agent:main:main",
+      updatedAt: 1,
+      authProfileOverride: "anthropic:manual",
+      authProfileOverrideSource: source,
+    } satisfies SessionEntry;
+    const active = record(entry, source);
+    const same = incoming(entry, { authProfileIdSource: source });
+    expect(isSameReplyExecutionSelection(active, same)).toBe(true);
+  });
+
+  it("still refuses a real change", () => {
+    const entry = { sessionId: "agent:main:main", updatedAt: 1 } satisfies SessionEntry;
+    const active = record(entry, "user");
+    const pin = incoming(entry, { authProfileId: "anthropic:other", authProfileIdSource: "user" });
+    expect(isSameReplyExecutionSelection(active, pin)).toBe(false);
+    const cwd = incoming(entry, { authProfileIdSource: "user", cwd: "/elsewhere" });
+    expect(isSameReplyExecutionSelection(active, cwd)).toBe(false);
   });
 });

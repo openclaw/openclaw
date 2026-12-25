@@ -57,7 +57,7 @@ export function expectDisabled(
 
 export function expectContent(
   element: Pick<Node, "textContent"> | null | undefined,
-  includes: string[] = [],
+  includes: string[],
   excludes: string[] = [],
 ) {
   for (const text of includes) {

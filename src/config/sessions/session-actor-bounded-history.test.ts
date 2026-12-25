@@ -21,7 +21,7 @@ function hotState(lastSeq: number): SessionActorHotState {
     hasBoard: false,
     participants: [],
     members: [],
-    pendingInputs: [],
+    hasUnconsumedInputs: false,
     completionKeys: [],
     transcript: {
       watermark: { generation: "generation", maxSeq: lastSeq },
@@ -33,6 +33,60 @@ function hotState(lastSeq: number): SessionActorHotState {
     },
   };
 }
+
+it.each([1, 40])("retains settings outside the payload window with %s events", (maxEvents) => {
+  const header = { type: "session", id: "session", version: 3 };
+  const oldModel = {
+    type: "model_change",
+    id: "old-model",
+    parentId: null,
+    timestamp,
+    provider: "test",
+    modelId: "old",
+  };
+  const oldThinking = {
+    type: "thinking_level_change",
+    id: "old-thinking",
+    parentId: "old-model",
+    timestamp,
+    thinkingLevel: "off",
+  };
+  const model = { ...oldModel, id: "model", parentId: "old-thinking", modelId: "selected" };
+  const thinking = {
+    ...oldThinking,
+    id: "thinking",
+    parentId: "model",
+    thinkingLevel: "high",
+  };
+  const artifact = { ...model, id: "artifact", parentId: "thinking", provider: "openclaw" };
+  const oversized = message("oversized", "artifact", "large".repeat(1000));
+  const boundary = {
+    type: "compaction",
+    id: "boundary",
+    parentId: "oversized",
+    firstKeptEntryId: "thinking",
+    summary: "Earlier work.",
+    tokensBefore: 100,
+    timestamp,
+  };
+  const events = [header, oldModel, oldThinking, model, thinking, artifact, oversized, boundary];
+  const bytes = (event: unknown) => Buffer.byteLength(JSON.stringify(event)) + 1;
+  const maxBytes = 2048;
+  const { snapshot } = readSessionActorBoundedHistory(
+    {
+      hot: hotState(events.length - 1),
+      events: events.map((event, rawSeq) => ({ event, rawSeq, serializedBytes: bytes(event) })),
+    },
+    { maxEvents, maxBytes },
+  );
+  expect(snapshot.events).toEqual([header, model, thinking, boundary]);
+  expect(snapshot.serializedBytes).toBe(
+    snapshot.events.reduce<number>((sum, event) => sum + bytes(event), 0),
+  );
+  expect(snapshot.serializedBytes).toBeLessThanOrEqual(maxBytes);
+  expect(snapshot.firstKeptRanges.get("boundary")).toEqual({ startIndex: 3, endIndex: 3 });
+  expect(snapshot.truncated).toBe(true);
+});
 
 it.each(["compaction", "reset"] as const)(
   "hydrates the complete current window after %s without copying obsolete history",
@@ -180,11 +234,8 @@ it.each(["none", "fits", "crowds"] as const)(
     const newest = message("newest", "middle", "newest".repeat(400));
     const reply = message("reply", "newest");
     const latest = checkpoint("latest", "reply");
-    // Without reservation, newer rows leave less room than the boundary needs.
     const maxBytes =
       bytes(header) + bytes(boundary) + bytes(newest) + bytes(reply) + bytes(latest) - 1;
-    // A required background payload is charged first. Sized just over `newest`, it still
-    // leaves room for the boundary; sized to crowd it out, the boundary yields to the payload.
     const pending = {
       type: "message",
       id: "pending",
@@ -232,3 +283,43 @@ it.each(["none", "fits", "crowds"] as const)(
     expect(snapshot.truncated).toBe(true);
   },
 );
+
+it.each([
+  {
+    cut: "nothing",
+    limits: { maxBytes: 4096, maxEvents: 5 },
+    complete: true,
+  },
+  {
+    cut: "events",
+    limits: { maxBytes: 4096, maxEvents: 4 },
+    complete: undefined,
+  },
+  {
+    cut: "bytes",
+    limits: { maxBytes: 350, maxEvents: 5 },
+    complete: undefined,
+  },
+])("counts only skipped prompt entries as intentional when the limits cut $cut", (test) => {
+  const prompt = (id: string, parentId: string) => ({
+    type: "custom",
+    customType: "openclaw.system-prompt",
+    id,
+    parentId,
+    timestamp,
+    data: { restart: false, prefix: "prompt text" },
+  });
+  const events = [
+    message("first", null),
+    message("second", "first"),
+    prompt("prompt-1", "second"),
+    message("third", "prompt-1"),
+    prompt("prompt-2", "third"),
+  ].map((event, rawSeq) => ({ rawSeq, event, serializedBytes: 100 }));
+  const { snapshot } = readSessionActorBoundedHistory({ hot: hotState(4), events }, test.limits);
+  expect(snapshot.completeActivePath).toBe(test.complete);
+  expect(snapshot.truncated).toBe(!test.complete);
+  // Navigation only: this snapshot is cloned out of memory storage, so a payload would be copied on every read.
+  const navigation = { ...prompt("prompt-1", "second"), data: { restart: false } };
+  expect(snapshot.skippedPromptCheckpoints).toEqual([{ rawSeq: 2, event: navigation }]);
+});

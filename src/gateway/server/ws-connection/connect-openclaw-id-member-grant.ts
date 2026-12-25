@@ -1,4 +1,3 @@
-// An OpenClaw ID member's browser asks for, and is paired with, exactly its current profile role.
 import { resolveMemberOperatorGrantChange } from "../../../infra/device-pairing-identity.js";
 import {
   DevicePairingAuthorityRefusedError,
@@ -20,16 +19,6 @@ import type {
   GatewayConnectPhaseContext,
 } from "./message-handler-types.js";
 
-/**
- * Prepares an OpenClaw ID member's Control UI connect before pairing. The browser may still send
- * the scopes it saved under an earlier role, so the connect asks for exactly the member's current
- * profile role (the ceiling connect-session also applies), and an already-approved device on this
- * key has its stored operator grant set to that role first. Promotion then needs no device
- * approval, demotion narrows the grant, and the grant never exceeds the role.
- * Returns `null` for other connects. Returns `undefined` after refusing the connect: a role that
- * grants nothing (before any pairing write), an unavailable profile, or a role that changed while
- * the grant was being stored (the client reconnects under the current role).
- */
 export async function prepareOpenClawIdMemberConnect(
   context: GatewayConnectPhaseContext,
   state: AuthenticatedGatewayConnect,
@@ -41,7 +30,11 @@ export async function prepareOpenClawIdMemberConnect(
     role !== "operator" ||
     authMethod !== "trusted-proxy" ||
     principal?.kind !== "member" ||
-    !(state.isBrowserOperatorUi || state.isWebchat)
+    !(
+      state.isBrowserOperatorUi ||
+      state.isWebchat ||
+      (state.isNativeAppUi && principal.authority && "v" in principal.authority)
+    )
   ) {
     return null;
   }
@@ -67,12 +60,17 @@ export async function prepareOpenClawIdMemberConnect(
       );
       return undefined;
     }
-    // A connection scope header caps this connect only; it never narrows the stored grant.
     const scopes = applyConnectionScopeCap({
       role,
       scopes: [...roleScopes],
       upgradeReq: context.handler.upgradeReq,
     });
+    if (principal.authority && "v" in principal.authority) {
+      if (!isConnectAuthorizationCurrent() || authority?.isCurrent() === false) {
+        throw new DevicePairingAuthorityRefusedError("OpenClaw ID member role changed");
+      }
+      return scopes;
+    }
     const paired = device && devicePublicKey ? await getPairedDevice(device.id) : null;
     const change =
       device && devicePublicKey

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkerProvider } from "../../plugins/types.js";
 import * as profileReader from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import { prepareUserProfileCatalogForTest } from "../../test-utils/user-profile-catalog.js";
 import { invalidateGatewayDeviceRevocation } from "../device-revocation.js";
 import type { QueuedOperatorRecoverySource } from "../operator-run-recovery-source.codec.js";
@@ -161,9 +162,7 @@ describe("worker creation source recovery", () => {
       destroyRequestedAtMs: null,
       lastError: expect.stringContaining("recovery is pending"),
     });
-    expect(provision).not.toHaveBeenCalled();
-    expect(resolveAllocation).not.toHaveBeenCalled();
-    expect(destroy).not.toHaveBeenCalled();
+    expectNoCalls(provision, resolveAllocation, destroy);
 
     contextAvailable = true;
     await service.reconcileOnce();
@@ -199,9 +198,7 @@ describe("worker creation source recovery", () => {
       destroyRequestedAtMs: null,
       lastError: expect.stringContaining("recovery is pending"),
     });
-    expect(provision).not.toHaveBeenCalled();
-    expect(resolveAllocation).not.toHaveBeenCalled();
-    expect(destroy).not.toHaveBeenCalled();
+    expectNoCalls(provision, resolveAllocation, destroy);
 
     identityRead.mockRestore();
     await service.reconcileOnce();
@@ -255,8 +252,7 @@ describe("worker creation source recovery", () => {
           destroyRequestedAtMs: null,
           lastError: expect.stringContaining("recovery is pending"),
         });
-        expect(resolveAllocation).not.toHaveBeenCalled();
-        expect(destroy).not.toHaveBeenCalled();
+        expectNoCalls(resolveAllocation, destroy);
         available = true;
         await service.reconcileOnce();
       }
@@ -375,8 +371,7 @@ describe("worker creation source recovery", () => {
     for (const [lease] of destroy.mock.calls) {
       expect(lease).toMatchObject({ leaseId: "lease-bootstrap", profile: { region: "test" } });
     }
-    expect(provision).not.toHaveBeenCalled();
-    expect(resolveAllocation).not.toHaveBeenCalled();
+    expectNoCalls(provision, resolveAllocation);
     expect(support.testState.bootstrapWorker).not.toHaveBeenCalled();
     expect(service.get(intent.environmentId)?.state).toBe("failed");
   });
@@ -422,11 +417,9 @@ describe("worker creation source recovery", () => {
     }
 
     expect(provision).toHaveBeenCalledOnce();
-    expect(resolveAllocation).not.toHaveBeenCalled();
-    expect(destroy).not.toHaveBeenCalled();
+    expectNoCalls(resolveAllocation, destroy);
     expect(support.testState.bootstrapWorker).toHaveBeenCalledOnce();
     const environment = expectDefined(support.testState.store.list()[0], "admitted allocation");
-    // Explicit release remains authoritative after the original person grant is gone.
     await service.destroy(environment.environmentId);
     expect(destroy).toHaveBeenCalledOnce();
     expect(destroy.mock.calls[0]?.[0]).toMatchObject({ leaseId: "lease-live-revoked" });
@@ -470,7 +463,6 @@ describe("worker creation source recovery", () => {
 
     expect(service.get(intent.environmentId)?.state).toBe("ready");
     expect(support.testState.bootstrapWorker).toHaveBeenCalledOnce();
-    expect(provision).not.toHaveBeenCalled();
-    expect(destroy).not.toHaveBeenCalled();
+    expectNoCalls(provision, destroy);
   });
 });

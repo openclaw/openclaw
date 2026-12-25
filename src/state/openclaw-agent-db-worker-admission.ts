@@ -25,7 +25,6 @@ import type {
 } from "./openclaw-agent-execution-admission-contract.js";
 import { runOpenClawAgentWorkerWrite } from "./openclaw-agent-write-admission.js";
 
-/** The existing executor owns cold admission; the native callback retains the SDK handle contract. */
 export async function withWorkerAdmission<T>(
   options: OpenClawAgentDatabaseOptions,
   assertCurrent: (() => void) | undefined,
@@ -84,7 +83,6 @@ export async function withWorkerAdmission<T>(
         : undefined;
     const owner = await import("./openclaw-agent-execution.js");
     assertAdmission();
-    // Doctor/maintenance and deletion cleanup retain their local durable owner.
     if (!owner.supportsOpenClawAgentDatabaseExecution(options)) {
       return await run("native");
     }

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   compareStableReleases,
   evaluatePluginSdkShippedSurface,
+  matchesWorkspaceCutover,
   parsePluginSdkShippedSurface,
   typedPluginSdkSubpaths,
   type PluginSdkShippedSurface,
@@ -26,7 +27,6 @@ const record: PluginCompatRecord = {
   diagnostics: [],
 };
 
-// Protect the public compatibility window independently of compiler setup and budget accounting.
 describe("shipped Plugin SDK removal authorization", () => {
   it("reports both missing entrypoints and missing named exports", () => {
     expect(evaluatePluginSdkShippedSurface(inventory, new Map(), [], now)).toEqual([
@@ -65,7 +65,25 @@ describe("shipped Plugin SDK removal authorization", () => {
     },
   );
 
-  it.each(["deprecated", "removal-pending", "removed"] as const)(
+  it.each([surface, `${surface}.send`, `${surface} send`])(
+    "keeps shipped names protected during a pending review of %s",
+    (pending) => {
+      const review = {
+        ...record,
+        status: "removal-pending" as const,
+        surfaces: [pending],
+        removeAfter: "2026-10-01",
+      };
+      expect(evaluatePluginSdkShippedSurface(inventory, missingName, [review], now)).toEqual([
+        { subpath: "messaging", missingSubpath: false, names: ["send"] },
+      ]);
+      expect(evaluatePluginSdkShippedSurface(inventory, new Map(), [review], now)).toEqual([
+        { subpath: "messaging", missingSubpath: true, names: ["receive", "send"] },
+      ]);
+    },
+  );
+
+  it.each(["deprecated", "removed"] as const)(
     "honors a reached subpath window for %s records",
     (status) => {
       expect(
@@ -89,6 +107,50 @@ describe("shipped Plugin SDK removal authorization", () => {
       ]);
     },
   );
+});
+
+const commit19 = "52db31dfe20cd9f0021df2f2d87cd6956f94a407";
+const commit20 = "23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd";
+it.each([
+  ["v2026.12.19", commit19, commit20],
+  ["v2026.12.20", commit20, commit19],
+])("checks the exact %s cutover", (release, commit, otherCommit) => {
+  const subpath = "agent-workspace-runtime";
+  const names = [
+    "AgentWorkspaceMemoryCopyV1",
+    "admitAgentWorkspaceMemoryResource",
+    "listAgentWorkspaceMemoryResourceIds",
+    "normalizeMemoryArtifactRelativePath",
+    "withAgentWorkspaceMemoryCopy",
+  ];
+  const shipped = {
+    ...inventory,
+    release,
+    commit,
+    entrypoints: { [subpath]: [...names, "getAgentWorkspaceAccess"] },
+  };
+  const diff = evaluatePluginSdkShippedSurface(
+    shipped,
+    new Map([[subpath, ["getAgentWorkspaceAccess"]]]),
+    [],
+    now,
+  );
+  const finding = { subpath, missingSubpath: false, names };
+  expect(diff).toEqual([finding]);
+  expect(matchesWorkspaceCutover(shipped, finding)).toBe(true);
+  expect(matchesWorkspaceCutover({ ...shipped, release: "v2026.12.21" }, finding)).toBe(false);
+  expect(matchesWorkspaceCutover({ ...shipped, commit: otherCommit }, finding)).toBe(false);
+  expect(matchesWorkspaceCutover({ ...shipped, commit: inventory.commit }, finding)).toBe(false);
+  for (const change of [
+    { subpath: "other" },
+    { missingSubpath: true },
+    { names: names.slice(1) },
+    { names: [...names.slice(1), "admitAgentWorkspaceMemoryResource"] },
+    { names: [...names, "getAgentWorkspaceAccess"] },
+    { names: [...names.slice(1), "getAgentWorkspaceAccess"] },
+  ]) {
+    expect(matchesWorkspaceCutover(shipped, { ...finding, ...change })).toBe(false);
+  }
 });
 
 describe("shipped inventory inputs", () => {

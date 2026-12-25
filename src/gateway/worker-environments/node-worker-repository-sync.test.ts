@@ -179,7 +179,6 @@ it.for([
         const publication =
           request.authorization.route.baseManifestRef === NODE_WORKSPACE_EMPTY_MANIFEST_REF;
         (publication ? publicationReceiving : checkpointReceiving).resolve();
-        // Real node transfers must both reach HTTP before either response can finish.
         await withinTest(
           Promise.all([checkpointReceiving.promise, publicationReceiving.promise]),
           signal,
@@ -341,9 +340,7 @@ it.for([
         expect(checkpoint).toBeUndefined();
         return;
       }
-      // Startup must accept setup output even when GitHub normalization is unavailable.
       const initialCaptures = await capture();
-      // Preparation's persisted memo already covers the unchanged startup tree.
       expect(initialCaptures[0]!.metrics.memoHitCount).toBeGreaterThan(0);
       expect(revision).toBe(1);
       expect(checkpoint).toBeDefined();
@@ -366,7 +363,6 @@ it.for([
       );
       await fs.writeFile(path.join(first.remoteWorkspaceDir, "first.txt"), "turn one\n");
       const changedCaptures = await capture();
-      // An edit must change the manifest; an earlier pass may already have hashed it.
       expect(changedCaptures[0]!.manifestRef).not.toBe(initialCaptures[0]!.manifestRef);
       expect(changedCaptures[0]!.metrics.memoHitCount).toBeGreaterThan(0);
       await fs.writeFile(path.join(first.remoteWorkspaceDir, "second.txt"), "turn two\n");
@@ -423,7 +419,6 @@ it.for([
       expect(await gitAt(restored.remoteWorkspaceDir, "diff", "--cached", "--name-only")).toBe(
         filters ? "" : "retained-removal.ignored\ntracked.txt",
       );
-      // A node process restart loses in-memory transfer refs; the Gateway owns the accepted ref.
       runtime = new NodeWorkerWorkspaceRuntime({
         root: path.join(home, "node-host"),
         env: { PATH: process.env.PATH, HOME: home },

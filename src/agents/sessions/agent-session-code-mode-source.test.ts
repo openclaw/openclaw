@@ -350,7 +350,6 @@ it("preserves mixed tool arguments through a reentrant direct SQLite append", as
     { toolCallId: "mixed_code", details: { value: 42 } },
     { toolCallId: "mixed_other", details: { receivedOriginal: true } },
   ]);
-  // The answered unavailable call stays in history, as the live provider context sent it.
   expect(reentrant).toMatchObject({
     content: [
       { id: "mixed_rejected", name: "unavailable" },

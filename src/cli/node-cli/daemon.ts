@@ -8,12 +8,14 @@ import {
   resolveGatewayDaemonRuntime,
   isGatewayDaemonRuntime,
 } from "../../commands/daemon-runtime.js";
+import { warnIfSystemdUserLingerDisabled } from "../../commands/systemd-linger.js";
 import {
   resolveNodeLaunchAgentLabel,
   resolveNodeSystemdServiceName,
   resolveNodeWindowsTaskName,
   resolveNodeServiceIdentityEnvironment,
 } from "../../daemon/constants.js";
+import { resolveContainerHostServiceBlock } from "../../daemon/container-host.js";
 import { installDurableServiceCli } from "../../daemon/durable-service-entrypoint.js";
 import { resolveNodeService } from "../../daemon/node-service.js";
 import { resolveNodeProgramArguments } from "../../daemon/program-args.js";
@@ -32,15 +34,11 @@ import {
 import { buildNodeServiceEnvironment } from "../../daemon/service-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
-import {
-  isSystemdUserServiceAvailable,
-  readSystemdUserLingerStatus,
-  resolveSystemdUserServiceAccount,
-} from "../../daemon/systemd.js";
 import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-async.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { loadNodeHostConfig } from "../../node-host/config.js";
 import { canReuseNodeHostDeviceToken } from "../../node-host/gateway-auth.js";
+import { retainNodeHostCloudflareAccessEnv } from "../../node-host/gateway-cloudflare-access.js";
 import { defaultRuntime } from "../../runtime.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
@@ -65,7 +63,7 @@ import {
 } from "../daemon-cli/shared.js";
 import { inspectServiceRuntimeIntent } from "../daemon-cli/status.runtime-intent.js";
 import { formatInvalidConfigPort, formatInvalidPortOption } from "../error-format.js";
-import { quoteCliArg } from "../quote-cli-arg.js";
+import { formatServiceCommand, quoteCliArg } from "../quote-cli-arg.js";
 import { resolveNodeGatewayOptions } from "./gateway-options.js";
 
 type NodeDaemonInstallOptions = Parameters<typeof resolveNodeGatewayOptions>[0] & {
@@ -95,30 +93,6 @@ function renderNodeServiceStartHints(): string[] {
     systemdServiceName: resolveNodeSystemdServiceName(process.env.OPENCLAW_PROFILE),
     windowsTaskName: resolveNodeWindowsTaskName(process.env.OPENCLAW_PROFILE),
   });
-}
-
-/**
- * User-level node services stop with the last SSH session unless lingering is enabled.
- * Diagnose this without changing the operator's login policy.
- */
-async function warnIfSystemdUserLingerDisabled(warn: (message: string) => void): Promise<void> {
-  if (process.platform !== "linux") {
-    return;
-  }
-  if (!(await isSystemdUserServiceAvailable())) {
-    return;
-  }
-  const user = resolveSystemdUserServiceAccount(process.env);
-  if (!user) {
-    return;
-  }
-  const status = await readSystemdUserLingerStatus({ env: process.env, user });
-  if (!status || status.linger === "yes") {
-    return;
-  }
-  warn(
-    `Systemd lingering is disabled for ${status.user}. The node service will stop when you log out. Run: sudo loginctl enable-linger ${status.user}`,
-  );
 }
 
 export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
@@ -171,6 +145,16 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     OPENCLAW_WRAPPER:
       process.env.OPENCLAW_WRAPPER ?? existingManagedCommand?.environment?.OPENCLAW_WRAPPER,
   };
+  const containerBlock = existingManagedCommand
+    ? undefined
+    : await resolveContainerHostServiceBlock({
+        service: "node",
+        wrapperPath: installEnv.OPENCLAW_WRAPPER,
+      });
+  if (containerBlock) {
+    fail(containerBlock.message, containerBlock.hints, "container-shares-host-manager");
+    return;
+  }
   let pinSnapshot;
   try {
     pinSnapshot = await withDaemonRuntimePinMigration(
@@ -232,7 +216,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     return;
   }
   if (loaded && !opts.force) {
-    await warnIfSystemdUserLingerDisabled(warn);
+    await warnIfSystemdUserLingerDisabled("node", warn);
     emitMessage({
       ok: true,
       result: "already-installed",
@@ -253,7 +237,6 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const retainedRuntime = recordedRuntime?.status === "supported" ? recordedRuntime : undefined;
 
   const wrapperPath = installEnv.OPENCLAW_WRAPPER;
-  // Planning validates the runtime and wrapper; the durable copy is checked and placed during install.
   const { devMode, runtime, runtimePath, cliEntrypoint, durableCliReplacement } =
     await resolveDaemonInstallPlanInputs({
       service: "node",
@@ -303,12 +286,9 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     env: installEnv,
     execPath: restoreServiceCli?.executable,
     runtime,
-    // Match the Gateway install path so supervised services keep the chosen
-    // runtime toolchain on PATH for sibling binaries when needed.
     extraPathDirs: resolveDaemonRuntimeBinDir(runtimePath),
   });
   if (gatewayTarget?.kind === "openclaw-id") {
-    // This service resumes an enrolled key, not the installing shell's WebSocket credentials.
     delete environment.OPENCLAW_GATEWAY_TOKEN;
     delete environment.OPENCLAW_GATEWAY_PASSWORD;
     delete environment.CF_ACCESS_CLIENT_ID;
@@ -330,6 +310,14 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       delete environment.OPENCLAW_GATEWAY_TOKEN;
       delete environment.OPENCLAW_GATEWAY_PASSWORD;
     }
+  }
+  if (cloudflareAccess && existingManagedCommand) {
+    retainNodeHostCloudflareAccessEnv({
+      value: cloudflareAccess,
+      gateway: { host, port },
+      environment,
+      installed: existingManagedCommand,
+    });
   }
   const installationMessage = [
     `OpenClaw ${VERSION}`,
@@ -386,8 +374,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
               : {}),
           }),
       }),
-    // Failed installation must not carry a misleading linger warning.
-    onVerified: () => warnIfSystemdUserLingerDisabled(warn),
+    onVerified: () => warnIfSystemdUserLingerDisabled("node", warn),
   });
 }
 
@@ -469,7 +456,9 @@ export async function runNodeDaemonStatus(opts: NodeDaemonOutputOptions = {}) {
   defaultRuntime.log(`${label("Service:")} ${accent(service.label)} (${serviceStatus})`);
 
   if (command?.programArguments?.length) {
-    defaultRuntime.log(`${label("Command:")} ${infoText(command.programArguments.join(" "))}`);
+    defaultRuntime.log(
+      `${label("Command:")} ${infoText(formatServiceCommand(command.programArguments))}`,
+    );
   }
   if (command?.sourcePath) {
     defaultRuntime.log(`${label("Service file:")} ${infoText(command.sourcePath)}`);

@@ -1,8 +1,3 @@
-/**
- * Channel inbound event context builder.
- *
- * Converts route, sender, command, media, and supplemental facts into finalized message context.
- */
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import {
   commandTurnKindToSource,
@@ -39,9 +34,11 @@ import type {
   SenderFacts,
   SupplementalContextFacts,
 } from "../turn/types.js";
+import type { BuiltChannelInboundEventContext } from "./context.types.js";
 import { createHostChannelInboundEventContextBuilder } from "./host-context-builder.js";
-import type { InboundEventKind } from "./kind.js";
 import { buildChannelInboundMediaPayload } from "./media.js";
+
+export type { BuiltChannelInboundEventContext };
 
 type MaybePromise<T> = T | Promise<T>;
 type ChannelInboundSupplementalMediaResolver = () => MaybePromise<
@@ -56,7 +53,7 @@ type ChannelInboundSupplementalFacts = Omit<SupplementalContextFacts, "quote"> &
 };
 /**
  * @deprecated Prefer passing `resolveSupplementalMedia: true` directly to
- * `buildChannelInboundEventContext` without naming this compatibility type.
+ * `runtime.channel.inbound.buildContext` without naming this compatibility type.
  */
 export type ChannelInboundSupplementalResolutionOptions = {
   resolveSupplementalMedia: true;
@@ -106,7 +103,6 @@ export type BuildChannelInboundEventContextParams = {
   finalize?: FinalizeInboundContextFn;
   finalizeOptions?: FinalizeInboundContextOptions;
   extra?: Record<string, unknown>;
-  /** Exact host-resolved ingress result, or an explicit unsupported adapter marker. */
   channelIngress?:
     | ResolvedChannelMessageIngress
     | readonly ResolvedChannelMessageIngress[]
@@ -120,19 +116,6 @@ export type BuildChannelInboundEventContextAsyncParams = BuildChannelInboundEven
   ChannelInboundSupplementalResolutionOptions;
 
 type ChannelStructuredContextEntries = NonNullable<FinalizedMsgContext["ChannelStructuredContext"]>;
-export type BuiltChannelInboundEventContext = FinalizedMsgContext & {
-  Body: string;
-  BodyForAgent: string;
-  BodyForCommands: string;
-  ChatType: ConversationFacts["kind"];
-  CommandAuthorized: boolean;
-  CommandBody: string;
-  From: string;
-  RawBody: string;
-  SessionKey: string;
-  To: string;
-  InboundEventKind: InboundEventKind;
-};
 type FinalizeInboundContextFn = (
   ctx: Record<string, unknown>,
   opts?: FinalizeInboundContextOptions,
@@ -140,7 +123,7 @@ type FinalizeInboundContextFn = (
 
 /**
  * @deprecated Used by deprecated `finalizeChannelInboundContext`; new channel
- * code should pass facts to `buildChannelInboundEventContext`.
+ * code should pass facts to `runtime.channel.inbound.buildContext`.
  */
 export type FinalizeChannelInboundContextParams<T extends Record<string, unknown>> = {
   context: T;
@@ -211,7 +194,6 @@ export function filterChannelInboundSupplementalContext(params: {
   };
 }
 
-/** Resolves whether a supplemental-context sender passes the active group policy. */
 export function resolveInboundSupplementalSenderAllowed<TAllowFrom>(params: {
   isGroup: boolean;
   groupPolicy: string;
@@ -233,7 +215,7 @@ export function filterChannelInboundQuoteContext(
 
 /**
  * @deprecated Public compatibility for callers that already prepared legacy
- * prompt fields. New channel code should use `buildChannelInboundEventContext`.
+ * prompt fields. New channel code should use `runtime.channel.inbound.buildContext`.
  */
 export function finalizeChannelInboundContext<T extends Record<string, unknown>>(
   params: FinalizeChannelInboundContextAsyncParams<T>,
@@ -329,8 +311,6 @@ export function finalizeChannelInboundContext<T extends Record<string, unknown>>
       entries.push(...supplementalEntries);
     }
 
-    // User-controlled group prompt metadata must stay out of GroupSystemPrompt.
-    // Keeping it with untrusted context preserves its user-role boundary.
     const groupPrompt = normalizeUntrustedGroupPrompt(supplemental?.untrustedGroupSystemPrompt);
     if (groupPrompt) {
       entries.push({
@@ -416,7 +396,6 @@ const buildHostChannelInboundEventContextValue = createHostChannelInboundEventCo
   buildChannelInboundEventContextValue,
 );
 
-/** Core-only ownerless boundary for explicit unsupported or unknown evidence. */
 export function buildHostChannelInboundEventContext(
   params: BuildChannelInboundEventContextAsyncParams,
 ): Promise<BuiltChannelInboundEventContext>;
@@ -470,6 +449,7 @@ function buildChannelInboundEventContextValue(
     GroupSpace: params.conversation.spaceId,
     SenderName: params.sender.name ?? params.sender.displayLabel,
     SenderId: params.sender.id,
+    SenderAliases: params.sender.aliases,
     SenderUsername: params.sender.username,
     SenderTag: params.sender.tag,
     SenderIsBot: params.sender.isBot,
@@ -496,8 +476,6 @@ function buildChannelInboundEventContextValue(
     OriginatingTo: params.reply.originatingTo ?? params.reply.to,
     ...(params.reply.deliveryTarget ? { ReplyDeliveryTo: params.reply.deliveryTarget } : {}),
     ThreadParentId: params.reply.threadParentId ?? params.conversation.parentId,
-    // This builder is the post-admission boundary for channel events. Preserve
-    // that fact so interceptors cannot bypass sender, route, or pairing gates.
     InboundAccessAuthorized: true,
     ConversationRouteContextObserved: params.conversation.routePeer ? true : undefined,
     ...params.extra,

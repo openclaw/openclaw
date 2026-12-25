@@ -17,7 +17,7 @@ registerEnglishCatalog(registerModelControlsEnglish);
 
 const EFFORT_GAUGE_PATH = "M3.34 17a10 10 0 1 1 17.32 0";
 
-const ChatEffortPickerPanel = lazy(() => import("./chat-effort-picker-panel.tsx"), {
+export const ChatEffortPickerPanel = lazy(() => import("./chat-effort-picker-panel.tsx"), {
   export: "ChatEffortPickerPanel",
 });
 
@@ -56,9 +56,10 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
     const sliderUnanchored = selection.kind === "unanchored";
     const defaultLevelLabel = formatEffortLabel(props.thinking.inherited.displayLabel);
     const reasoningValueText = formatEffortLabel(selection.displayLabel);
-    const reasoningValueLabel = hasThinkingOverride
-      ? reasoningValueText
-      : t("chat.modelControls.defaultWithLevel", { level: defaultLevelLabel });
+    const reasoningValueLabel =
+      hasThinkingOverride || !props.thinking.inherited.named
+        ? reasoningValueText
+        : t("chat.modelControls.defaultWithLevel", { level: defaultLevelLabel });
     const ultrafast = props.fastMode.currentOverride === "ultrafast";
     const speedLabel = ultrafast
       ? t("chat.modelControls.ultrafast")
@@ -80,7 +81,6 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
         .filter(Boolean)
         .join(" · ");
     const triggerTitle = describeTrigger(triggerLabel);
-    // The trigger shows the effective level; its accessible name keeps "Default (...)".
     const triggerAriaLabel = showReasoning
       ? `${t("chat.selectors.thinkingLevel")}: ${describeTrigger(reasoningValueLabel)}`
       : triggerTitle;

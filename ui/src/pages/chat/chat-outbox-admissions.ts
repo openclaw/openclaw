@@ -3,13 +3,15 @@ import {
   storedChatOutboxScopeKey,
 } from "../../lib/chat/outbox-store-scope.ts";
 import type { ChatComposerScope as Composer } from "../../lib/chat/outbox-store.ts";
+import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 
-/** Owned by one Gateway outbox; volatile transfers block every pane until admitted or discarded. */
+type RequestScope = ReturnType<typeof resolveUiConversationIdentity>;
+
 export class ChatOutboxAdmissions {
   private readonly requests = new Set<{
     host: Composer;
     client: Composer["client"];
-    scopeKey: string;
+    scope: RequestScope;
     runId: string;
     controller: AbortController;
   }>();
@@ -23,11 +25,12 @@ export class ChatOutboxAdmissions {
     return this.requests.size > 0;
   }
 
-  beginRequest(host: Composer, scope: StoredChatOutboxScope, runId: string) {
+  beginRequest(host: Composer, scope: RequestScope, runId: string) {
     const request = {
       host,
       client: host.client,
-      scopeKey: storedChatOutboxScopeKey(scope),
+      // Durable buckets fold opaque IDs; cancellation must retain the live destination.
+      scope: resolveUiConversationIdentity(host, scope.sessionKey, scope.agentId),
       runId,
       controller: new AbortController(),
     };
@@ -40,11 +43,15 @@ export class ChatOutboxAdmissions {
       },
     };
   }
-  cancelRequests(host: Composer, scope?: StoredChatOutboxScope, runId?: string): void {
-    const scopeKey = scope ? storedChatOutboxScopeKey(scope) : undefined;
+  cancelRequests(host: Composer, scope?: RequestScope, runId?: string): void {
+    const target = scope
+      ? resolveUiConversationIdentity(host, scope.sessionKey, scope.agentId)
+      : undefined;
     for (const request of this.requests) {
-      const matches = scope
-        ? request.client === host.client && request.scopeKey === scopeKey
+      const matches = target
+        ? request.client === host.client &&
+          request.scope.sessionKey === target.sessionKey &&
+          request.scope.agentId === target.agentId
         : request.host === host;
       if (matches && (!runId || request.runId === runId)) {
         request.controller.abort();

@@ -1,8 +1,11 @@
-/** Builds agent tools registered by plugins, preserving plugin scope around callbacks and descriptors. */
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { isKnownCoreToolId } from "../agents/core-tool-facts.js";
 import { compileGlobPatterns, matchesAnyGlobPattern } from "../agents/glob-pattern.js";
-import { boundToolOperations, toolPolicyNames } from "../agents/tool-operation-identity.js";
+import {
+  boundToolOperations,
+  clearToolOperationResolver,
+  toolPolicyNames,
+} from "../agents/tool-operation-identity.js";
 import { restrictToolOperations } from "../agents/tool-operation-policy.js";
 import { normalizeToolPolicyName } from "../agents/tool-policy.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
@@ -22,7 +25,11 @@ import {
 import { applyTestPluginDefaults, normalizePluginsConfig } from "./config-state.js";
 import type { PluginMetadataSnapshotScopeRunner } from "./current-plugin-metadata-snapshot.js";
 import { createInstalledPluginEnabledPredicate } from "./installed-plugin-index.js";
-import { acquirePluginRegistryForInspection, loadPluginRegistryHandle } from "./loader.js";
+import {
+  acquirePluginRegistryForInspection,
+  loadOpenClawPluginsAsync,
+  loadPluginRegistryHandle,
+} from "./loader.js";
 import {
   isManifestPluginAvailableForControlPlane,
   loadManifestContractSnapshot,
@@ -96,8 +103,6 @@ function resolvePluginToolLoadState(params: {
   const env = params.env ?? process.env;
   const baseConfig = applyTestPluginDefaults(params.context.config ?? {}, env);
   const preparedLoadContext = params.preparedRuntime?.loadContext;
-  // The prepared runtime already owns one immutable Gateway plugin generation. Per-turn config
-  // and workspace projections cannot invalidate that executable graph or reopen discovery.
   const usePreparedRuntime =
     preparedLoadContext && resolveEnvironmentKey(params.env) === preparedLoadContext.environmentKey;
   const context = usePreparedRuntime
@@ -185,21 +190,8 @@ function resolvePluginToolLoadState(params: {
   };
 }
 
-export function ensureStandalonePluginToolRegistryLoaded(params: {
-  context: OpenClawPluginToolContext;
-  toolAllowlist?: string[];
-  allowGatewaySubagentBinding?: boolean;
-}): PluginRegistry | undefined {
-  const loadState = resolvePluginToolLoadState(params);
-  if (!loadState) {
-    return undefined;
-  }
-  return loadPluginRegistryHandle(loadState.loadOptions);
-}
-
 type PluginToolResolutionParams = {
   context: OpenClawPluginToolContext;
-  /** Host-owned turn fence for factories and retained tool callbacks. */
   assertInvocationCurrent?: () => void;
   bindExecutionCapabilities?: Parameters<
     typeof createPluginToolFactoryContext
@@ -238,8 +230,6 @@ const registryToolFacts = new WeakMap<
 function preparePluginToolRegistry(registry: PluginRegistry, snapshot: PluginMetadataManifestView) {
   const version = getPluginRegistryVersion(registry);
   const loaderIdentity = getPluginRuntimeLoadContextState(registry)?.loaderCacheIdentity;
-  // Registration is mutable until publication or loader completion. Metadata views can
-  // differ within a generation; neither their source precedence nor turn authority is shared.
   const cacheable =
     !getPluginRegistryState()?.registrationContext &&
     (version !== undefined || loaderIdentity !== undefined);
@@ -251,7 +241,6 @@ function preparePluginToolRegistry(registry: PluginRegistry, snapshot: PluginMet
     generation = { version, loaderIdentity, snapshots: new WeakMap() };
     registryToolFacts.set(registry, generation);
   }
-  // Contract readers can project a fresh view around the same immutable metadata.
   let snapshots = generation?.snapshots.get(snapshot.plugins);
   if (generation && !snapshots) {
     snapshots = new WeakMap();
@@ -314,7 +303,6 @@ export type PluginToolInspectionScope = Omit<
   "preparedRuntime"
 >;
 
-/** One inspection owns registration; each selected agent still invokes its own tool factories. */
 export async function acquirePluginToolInspectionRegistry(params: {
   loadContext: PluginRuntimeLoadContext;
   scopes: readonly PluginToolInspectionScope[];
@@ -376,7 +364,6 @@ export type PluginToolRegistryAcquisition = {
   release: () => Promise<void>;
 };
 
-/** The serving owner retains this view before invoking factories or applying tool policy. */
 export async function acquireStandalonePluginToolRegistry(
   params: Omit<PluginToolResolutionParams, "runtimeRegistry">,
 ): Promise<PluginToolRegistryAcquisition> {
@@ -394,7 +381,6 @@ export async function acquireStandalonePluginToolRegistry(
       if (!hasAuthority?.()) {
         throw new Error("Plugin tool registry has been released");
       }
-      // A standalone server has no requesting client, so client-capability tools stay out.
       return resolvePluginToolsSynchronously(
         resolvePluginToolsFromRegistry(
           {
@@ -406,17 +392,38 @@ export async function acquireStandalonePluginToolRegistry(
             },
           },
           loadState,
+          "sync",
         ),
       ).filter((tool) => !tool.requiredClientCaps?.length);
     },
   };
 }
 
-export function resolvePluginTools(params: PluginToolResolutionParams): AnyAgentTool[] {
-  return resolvePluginToolsSynchronously(resolvePluginToolsSteps(params));
+export function resolvePluginTools(
+  params: PluginToolResolutionParams,
+  mode: "async",
+): Promise<AnyAgentTool[]>;
+export function resolvePluginTools(params: PluginToolResolutionParams): AnyAgentTool[];
+export function resolvePluginTools(
+  params: PluginToolResolutionParams,
+  mode: "sync" | "async" = "sync",
+) {
+  const steps = resolvePluginToolsSteps(params, mode);
+  return mode === "async" ? resolvePluginToolsAsync(steps) : resolvePluginToolsSynchronously(steps);
 }
 
-function resolvePluginToolsSynchronously(steps: Generator<Promise<void>, AnyAgentTool[], void>) {
+type ResolutionSteps = Generator<Promise<void>, AnyAgentTool[], void>;
+
+async function resolvePluginToolsAsync(steps: ResolutionSteps) {
+  let step = steps.next();
+  while (!step.done) {
+    await step.value;
+    step = steps.next();
+  }
+  return step.value;
+}
+
+function resolvePluginToolsSynchronously(steps: ResolutionSteps) {
   const step = steps.next();
   if (!step.done) {
     void step.value.catch(() => {});
@@ -425,27 +432,26 @@ function resolvePluginToolsSynchronously(steps: Generator<Promise<void>, AnyAgen
   return step.value;
 }
 
-export function* resolvePluginToolsSteps(
+function* resolvePluginToolsSteps(
   params: PluginToolResolutionParams,
-): Generator<Promise<void>, AnyAgentTool[], void> {
+  mode: "sync" | "async",
+): ResolutionSteps {
   const loadState = resolvePluginToolLoadState(params);
   return loadState && loadState.onlyPluginIds.length > 0
-    ? yield* resolvePluginToolsFromRegistry(params, loadState)
+    ? yield* resolvePluginToolsFromRegistry(params, loadState, mode)
     : [];
 }
 
 function* resolvePluginToolsFromRegistry(
   params: PluginToolResolutionParams,
   loadState: PluginToolLoadState,
-): Generator<Promise<void>, AnyAgentTool[], void> {
+  mode: "sync" | "async",
+): ResolutionSteps {
   const { context, env, onlyPluginIds, allowlist, snapshot } = loadState;
   const workspace = captureAgentWorkspaceReadiness(params.context.sessionKey);
   const tools: AnyAgentTool[] = [];
   const existing = params.existingToolNames ?? new Set<string>();
   const existingNormalized = new Set(Array.from(existing, (tool) => normalizeToolPolicyName(tool)));
-  // Tracks which plugin registered each tool name so the plugin-id conflict
-  // guard below cannot fire against the plugin's own tools (a plugin may
-  // register several tools, one of which shares the plugin id, e.g. canvas).
   const pluginToolOwnersByName = new Map<string, string>();
   const denylist = normalizeDenylist(params.toolDenylist);
   const preparedRegistry =
@@ -455,8 +461,6 @@ function* resolvePluginToolsFromRegistry(
     getLoadedRuntimePluginRegistry({ workspaceDir: context.workspaceDir });
   const inspection = runtimeRegistry && inspectionToolOwners.get(runtimeRegistry);
   inspection?.assertCurrent();
-  // A supplied generation keeps its covered owners even when another plugin must
-  // load. Registry caching owns reuse; every assembly calls current-context factories.
   const owners = new Map<string, { registry: PluginRegistry; tools: PluginToolRegistration[] }>();
   const runtimeFacts = runtimeRegistry
     ? preparePluginToolRegistry(runtimeRegistry, snapshot)
@@ -475,10 +479,7 @@ function* resolvePluginToolsFromRegistry(
       });
     }
   }
-  // A prepared generation already decided disabled and failed owners; reloading them would only
-  // repeat that outcome synchronously on the caller's thread.
   const settledPreparedOutcomes = preparedRegistry ? runtimeFacts?.settledOutcomes : undefined;
-  // Failed registrations are settled facts of this inspection, not new cold-load requests.
   const missingPluginIds = onlyPluginIds.filter(
     (pluginId) =>
       !owners.has(pluginId) &&
@@ -486,10 +487,23 @@ function* resolvePluginToolsFromRegistry(
       !samePluginToolSource(inspection?.manifests.get(pluginId), snapshot.byPluginId.get(pluginId)),
   );
   if (missingPluginIds.length > 0) {
-    const registry = loadPluginRegistryHandle({
-      ...loadState.loadOptions,
-      onlyPluginIds: missingPluginIds,
-    });
+    const options = { ...loadState.loadOptions, onlyPluginIds: missingPluginIds };
+    // A cold tool owner may copy a full dependency tree. Async callers can
+    // prepare it off-thread even when there is no workspace wait.
+    const load = () =>
+      mode === "async" ? loadOpenClawPluginsAsync(options) : loadPluginRegistryHandle(options);
+    const loaded = inspection ? inspection.withSupplementalCache(load) : load();
+    let registry!: PluginRegistry;
+    if (loaded instanceof Promise) {
+      yield loaded.then((value) => {
+        registry = value;
+      });
+      // Release can run between promise settlement and the generator resuming.
+      inspection?.assertCurrent();
+      params.assertInvocationCurrent?.();
+    } else {
+      registry = loaded;
+    }
     const registrations = preparePluginToolRegistry(registry, snapshot).registrations;
     for (const pluginId of missingPluginIds) {
       owners.set(pluginId, { registry, tools: registrations.get(pluginId) ?? [] });
@@ -498,7 +512,6 @@ function* resolvePluginToolsFromRegistry(
   const blockedPlugins = new Set<string>();
   const factories = createPluginToolFactoryResolver((message) => context.logger.error(message));
 
-  // Loader manifest order owns duplicate precedence, independent of retained instances.
   const orderedManifests = loadState.loadOptions.manifestRegistry?.plugins ?? snapshot.plugins;
   for (const { id: pluginId } of orderedManifests) {
     const owner = owners.get(pluginId);
@@ -533,9 +546,6 @@ function* resolvePluginToolsFromRegistry(
         continue;
       }
       const pluginIdKey = normalizeToolPolicyName(entry.pluginId);
-      // A name owned by this same plugin (e.g. the canvas plugin's own `canvas`
-      // tool registered by an earlier entry) is not a conflict; only core names
-      // and other plugins' tools shadow the plugin id.
       if (
         existingNormalized.has(pluginIdKey) &&
         pluginToolOwnersByName.get(pluginIdKey) !== entry.pluginId
@@ -600,7 +610,6 @@ function* resolvePluginToolsFromRegistry(
         assertInvocationCurrent: params.assertInvocationCurrent,
         bindExecutionCapabilities: params.bindExecutionCapabilities,
       });
-      // Catalog discovery may construct tools without an admitted run; their V2 execution stays fenced.
       params.assertInvocationCurrent?.();
       if (
         workspace &&
@@ -610,6 +619,7 @@ function* resolvePluginToolsFromRegistry(
       ) {
         workspace.assertCurrent();
         yield workspace.waitUntilReady();
+        inspection?.assertCurrent();
         workspace.assertCurrent();
         factoryContext.assertInvocationCurrent?.();
       }
@@ -677,7 +687,6 @@ function* resolvePluginToolsFromRegistry(
         if (
           operationNames.every((id) => denylistBlocksName(id, denylist)) ||
           (entry.optional && !operationNames.some(operationAllowed)) ||
-          // Factories may return other declared tools, so check the actual name as well.
           (restrictConversationRead &&
             isHostRestrictedConversationReadTool({ pluginId: entry.pluginId, toolName }))
         ) {
@@ -761,6 +770,9 @@ function* resolvePluginToolsFromRegistry(
         for (const id of operationNames.map(normalizeToolPolicyName)) {
           existingNormalized.add(id);
           pluginToolOwnersByName.set(id, entry.pluginId);
+        }
+        if (manifestPlugin?.origin !== "bundled") {
+          clearToolOperationResolver(tool);
         }
         const metadata = manifestPlugin?.toolMetadata?.[name];
         setPluginToolMeta(tool, {

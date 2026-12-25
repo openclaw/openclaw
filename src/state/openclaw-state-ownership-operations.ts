@@ -12,13 +12,15 @@ import {
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
-import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import {
   OpenClawStateOwnershipMetadataError,
   runWithSqliteCleanup,
 } from "../infra/sqlite-lifecycle-errors.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
-import { configureSqliteWalMaintenance, type SqliteWalMaintenance } from "../infra/sqlite-wal.js";
+import {
+  configureStateSqliteWalMaintenance,
+  type SqliteWalMaintenance,
+} from "../infra/sqlite-wal.js";
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
 import { assertOpenClawStateDatabaseForMaintenance } from "./openclaw-state-db-maintenance.js";
@@ -115,11 +117,10 @@ function repairMalformedOwnershipClaim(
   let walMaintenance: SqliteWalMaintenance | undefined;
   try {
     database.exec(`PRAGMA busy_timeout = ${OPENCLAW_SQLITE_BUSY_TIMEOUT_MS};`);
-    assertSqliteIntegrity(database, databasePath);
     assertOpenClawStateDatabaseForMaintenance(database, { pathname: databasePath });
     walMaintenance =
       existing?.walMaintenance ??
-      configureSqliteWalMaintenance(database, {
+      configureStateSqliteWalMaintenance(database, {
         busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
         checkpointIntervalMs: 0,
         checkpointMode: "TRUNCATE",
@@ -149,7 +150,6 @@ function repairMalformedOwnershipClaim(
   }
 }
 
-/** Claim durable shared-state write ownership for the active external supervisor. */
 export function claimOpenClawStateOwnership(
   managerId: string,
   options: OpenClawStateOwnershipOptions = {},
@@ -161,7 +161,6 @@ export function claimOpenClawStateOwnership(
     );
   }
   const normalizedManagerId = normalizeOpenClawStateManagerId(managerId);
-  // Changing cached write authority needs exclusive custody through commit and checkpoint.
   const lease = acquireStateDatabaseSchemaLease(resolveDatabasePath(options), {
     busyTimeoutMs: 0,
   });

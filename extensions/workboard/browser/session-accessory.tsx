@@ -79,6 +79,7 @@ export function createWorkboardSessionAccessory(): ControlUiAccessory["mount"] {
           cardsRevision = normalizeWorkboardChange({
             epoch: receipt.epoch,
             revision: receipt.revision,
+            references: receipt.references,
           });
           retry.reset();
           publish();

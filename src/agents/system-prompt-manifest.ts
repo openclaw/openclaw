@@ -1,26 +1,14 @@
-/**
- * The system prompt's section manifest. `buildAgentSystemPrompt` renders exactly these
- * sections, in this order; nothing else contributes core prompt text.
- *
- * - `region`: `stable` sections form the cached prefix shared across sessions (above
- *   `SYSTEM_PROMPT_CACHE_BOUNDARY`); `dynamic` sections are session facts below it, frozen
- *   per prompt series by the session prompt owner; `runtime` closes the prompt and may be
- *   relocated behind tools by providers.
- * - `includedWhen`: the capability or session fact that admits the section. Never a
- *   provider or model name.
- * - `budgetBytes`: the most UTF-8 bytes the section may render for the measured install shapes
- *   (system-prompt.inventory-snapshot.test.ts); content-bound sections carry their own caps.
- */
 export type SystemPromptSectionRegion = "stable" | "dynamic" | "runtime";
 
 export type SystemPromptSectionSpec = {
   readonly id: string;
-  /** File that owns the section text. */
   readonly owner: string;
   readonly region: SystemPromptSectionRegion;
   readonly includedWhen: string;
   readonly budgetBytes: number;
 };
+
+export const PROVIDER_DYNAMIC_SUFFIX_BUDGET_BYTES = 8_192;
 
 export const SYSTEM_PROMPT_SECTIONS = [
   {
@@ -29,6 +17,13 @@ export const SYSTEM_PROMPT_SECTIONS = [
     region: "stable",
     includedWhen: "always",
     budgetBytes: 64,
+  },
+  {
+    id: "communication_guidance",
+    owner: "system-prompt-policy-sections.ts",
+    region: "stable",
+    includedWhen: "full prompt",
+    budgetBytes: 160,
   },
   {
     id: "interaction_style",
@@ -42,7 +37,7 @@ export const SYSTEM_PROMPT_SECTIONS = [
     owner: "system-prompt-policy-sections.ts",
     region: "stable",
     includedWhen: "full prompt, or a provider override",
-    budgetBytes: 650,
+    budgetBytes: 704,
   },
   {
     id: "promised_work",
@@ -133,7 +128,7 @@ export const SYSTEM_PROMPT_SECTIONS = [
     id: "openclaw_control",
     owner: "system-prompt-control.ts",
     region: "dynamic",
-    includedWhen: "openclaw, gateway, or exec tool",
+    includedWhen: "openclaw or gateway tool, a setup issue, or an interactive channel",
     budgetBytes: 1_408,
   },
   {
@@ -161,7 +156,7 @@ export const SYSTEM_PROMPT_SECTIONS = [
     id: "memory",
     owner: "memory plugin prompt (plugins/memory-state.ts)",
     region: "dynamic",
-    includedWhen: "full prompt with memory tools",
+    includedWhen: "selected plugin workspace guidance and full recall when enabled",
     budgetBytes: 256,
   },
   {
@@ -288,7 +283,7 @@ export const SYSTEM_PROMPT_SECTIONS = [
     owner: "provider contribution (dynamicSuffix)",
     region: "dynamic",
     includedWhen: "the provider contributes it",
-    budgetBytes: 8_192,
+    budgetBytes: PROVIDER_DYNAMIC_SUFFIX_BUDGET_BYTES,
   },
   {
     id: "watched_sessions",
@@ -317,10 +312,8 @@ export type SystemPromptSectionId = (typeof SYSTEM_PROMPT_SECTIONS)[number]["id"
  */
 export const PROMPT_BUDGET_BYTES = {
   freshInstallSystemPrompt: 10_496,
-  /** attempt-prompt-budget.test.ts: fresh Gateway WebChat turn. */
   gatewayWebChatSystemPrompt: 13_056,
   gatewayWebChatTools: 18_944,
-  /** attempt-prompt-budget.test.ts: configured Telegram agent with workspace files. */
   configuredAgentSystemPrompt: 13_056,
   configuredAgentTools: 22_272,
 } as const;

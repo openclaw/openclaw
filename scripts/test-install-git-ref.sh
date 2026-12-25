@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# Run each installer in a fresh environment, without the developer's Git/npm config.
+
 if [[ "${1:-}" != --case ]]; then
   root="$(cd "$(dirname "$0")/.." && pwd)"
   default_installer="$root/scripts/install-cli.sh"
@@ -119,6 +119,7 @@ if [[ "$scenario" == branch || "$scenario" == main ]]; then
   [[ "$(command git -C "$repo" rev-parse HEAD)" == "$expected" ]] || exit 1
   if [[ "$scenario" == main ]]; then
     [[ "$(command git -C "$repo" symbolic-ref --short HEAD)" == main ]] || exit 1
+    [[ "$(command git -C "$repo" rev-parse --abbrev-ref '@{upstream}')" == origin/main ]] || exit 1
   elif [[ "$(command git -C "$repo" rev-parse refs/heads/release-test)" != "$local_head" ]]; then
     echo 'FAIL: reinstall moved the local release-test branch' >&2
     exit 1
@@ -134,7 +135,7 @@ else
 fi
 printf '0\n' > "$work/probes"
 
-# Keep retry tests fast without replacing any Git behavior.
+
 sleep() { :; }
 export GIT_UPDATE=0
 if [[ "$scenario" == full ]]; then

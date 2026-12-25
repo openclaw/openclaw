@@ -1,4 +1,3 @@
-// Session store writer tests cover serialized session writes and cleanup.
 import { afterEach, describe, expect, it } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { clearSessionStoreCacheForTest } from "./store-writer-state.js";

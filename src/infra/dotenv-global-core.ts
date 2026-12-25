@@ -1,4 +1,3 @@
-// Reads and applies global dotenv files without loading config or logging.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -10,7 +9,6 @@ import { clearFsSafeEnvFallback, normalizeFsSafeNativeEnv } from "./fs-safe-env.
 import { resolveRequiredHomeDir } from "./home-dir.js";
 import { normalizeEnvVarKey } from "./host-env-security.js";
 
-/** Maximum bytes to read from any dotenv file. */
 const MAX_DOTENV_FILE_BYTES = 1024 * 1024;
 
 type DotEnvWarning = (message: string, meta?: Record<string, unknown>) => void;
@@ -29,7 +27,6 @@ export type GlobalRuntimeDotEnvOptions = {
   env?: NodeJS.ProcessEnv;
   additionalEnvPaths?: string[];
   entryFilter?: (key: string, value: string) => boolean;
-  /** Keys whose service-managed inherited values may be replaced by trusted dotenv files. */
   overrideKeys?: Iterable<string>;
   stateEnvPath?: string;
   onWarning?: DotEnvWarning;
@@ -54,8 +51,6 @@ function parseDotEnvFile(params: ReadDotEnvFileOptions, content: Buffer): Loaded
 export function readDotEnvFileCore(params: ReadDotEnvFileOptions): LoadedDotEnvFile | null {
   let content: Buffer;
   try {
-    // Resolve symlinks so a symlinked .env file works while the bounded
-    // read still rejects oversized targets.
     const resolved = fs.realpathSync(params.filePath);
     const { buffer } = readRegularFileSync({
       filePath: resolved,
@@ -86,7 +81,7 @@ export async function readDotEnvFileAsyncCore(
   return parseDotEnvFile(params, content);
 }
 
-function loadParsedDotEnvFiles(
+export function loadParsedDotEnvFiles(
   files: LoadedDotEnvFile[],
   env: NodeJS.ProcessEnv,
   overrideKeys?: Iterable<string>,
@@ -117,8 +112,6 @@ function loadParsedDotEnvFiles(
       const previous = firstSeen.get(precedenceKey);
       if (previous) {
         if (previous.value !== value) {
-          // First file wins for deterministic startup; conflicts are logged once
-          // after parsing so sensitive values are not printed.
           const conflictKey = `${previous.filePath}\u0000${file.filePath}`;
           const existing = conflicts.get(conflictKey);
           if (existing) {
@@ -136,8 +129,6 @@ function loadParsedDotEnvFiles(
       firstSeen.set(precedenceKey, { value, filePath: file.filePath });
       if (env[key] === undefined || mayOverride) {
         if (mayOverride) {
-          // Service ownership is case-insensitive. Refresh every inherited alias so Linux cannot
-          // retain a stale uppercase value beside a newly parsed lowercase dotenv key.
           for (const inheritedKey of preExistingKeys) {
             if (canonicalizeKey(inheritedKey) === canonicalKey) {
               env[inheritedKey] = value;
@@ -202,7 +193,6 @@ function applyGlobalDotEnvFiles(
   };
 }
 
-/** Load global runtime dotenv files with first-wins precedence, defaulting to `process.env`. */
 export function loadGlobalRuntimeDotEnvFilesCore(opts: GlobalRuntimeDotEnvOptions = {}) {
   const env = opts.env ?? process.env;
   const { globalFiles, gatewayFile } = resolveGlobalDotEnvFiles(opts, env);
@@ -211,7 +201,6 @@ export function loadGlobalRuntimeDotEnvFilesCore(opts: GlobalRuntimeDotEnvOption
   return applyGlobalDotEnvFiles(globalEnvs, gatewayEnv, env, opts.overrideKeys, opts.onWarning);
 }
 
-/** Read global runtime dotenv files asynchronously into a caller-owned environment. */
 export async function loadGlobalRuntimeDotEnvFilesAsyncCore(
   opts: GlobalRuntimeDotEnvOptions & { env: NodeJS.ProcessEnv },
 ) {

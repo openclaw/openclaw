@@ -9,14 +9,11 @@ export async function prepareDoctorCliStartup(
   options: { json: boolean },
 ): Promise<DoctorCliStartup> {
   if (process.env.OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH?.trim() === "-") {
-    // The native transport parent must not admit writers before its child owns Doctor.
     const { tryRunDoctorResultBridge } = await import("./run-main-doctor-result.js");
     if (await tryRunDoctorResultBridge(argv)) {
       return { handled: true };
     }
   }
-  // Debug capture can migrate shared state before Commander reaches Doctor.
-  // Resolve the update guard after selectors settle, before any bootstrap writer.
   const { preflightUpdateDoctorCli } = await import("../commands/doctor-update-schema-guard.js");
   return {
     handled: false,

@@ -17,6 +17,11 @@ import {
   clearAgentRunContext,
   getAgentRunLifecycleGeneration,
 } from "../../infra/agent-run-registry.js";
+import {
+  createMainThreadStallMonitor,
+  getMainThreadTaskName,
+  runWithMainThreadTask,
+} from "../../infra/main-thread-stall.js";
 import { PluginRuntimeCloseCompletedError } from "../../plugins/runtime-close-error.js";
 import {
   getCurrentSessionControllerOwner,
@@ -106,6 +111,22 @@ describe("startAgentRunExecution Gateway ownership", () => {
     });
   });
 
+  it("names the run's main-thread work instead of inheriting the label of its starter", async () => {
+    const monitor = createMainThreadStallMonitor();
+    const execution = createExecution();
+    let label: string | undefined;
+    dispatchAgentRunFromGateway.mockImplementationOnce(async (dispatch) => {
+      label = getMainThreadTaskName();
+      await dispatch.cleanupAbortController();
+    });
+    try {
+      await runWithMainThreadTask("starter", () => startAgentRunExecution(execution.params));
+      expect(label).toBe("agent.run");
+    } finally {
+      monitor.stop();
+    }
+  });
+
   beforeEach(() => {
     dispatchAgentRunFromGateway.mockReset();
     agentCommand.mockReset();
@@ -167,8 +188,6 @@ describe("startAgentRunExecution Gateway ownership", () => {
     const completedCleanupFails =
       outcome === "completed cleanup failure" ||
       outcome === "publication and completed cleanup failure";
-    // Native close-once and callback errors belong to registry-inspection-resources.test.ts.
-    // This owner must distinguish its completed receipt from unfinished cleanup.
     execution.runtimeRelease.mockImplementation(async () => {
       await disposal.wait();
       if (cleanupFails) {
@@ -548,8 +567,6 @@ describe("startAgentRunExecution Gateway ownership", () => {
     },
   );
 
-  // Cancelled sources retain their captured identity through disposal. Every
-  // successor is a separately reserved source in the same physical store.
   it.each([
     { ending: "aborted", registration: "current" },
     { ending: "failed", registration: "current" },

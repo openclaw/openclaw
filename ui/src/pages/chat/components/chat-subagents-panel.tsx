@@ -44,10 +44,8 @@ type Props = SessionPanelProps & {
   paneId: string;
   presentationId: string;
   inputRegion: ChatInputRegion;
-  /** Resolved by the native chrome owner, never inferred from the panel width. */
   mobile?: boolean;
   onScrollPortRef?: (element: HTMLElement) => void | (() => void);
-  /** Optional persisted UI preference supplied by the session layout owner. */
   doneExpanded?: boolean;
   onDoneExpandedChange?: (expanded: boolean) => void;
   showRequest?: () => string | null | undefined;
@@ -165,7 +163,6 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
         </Show>
       </Show>
     );
-    // An applied request must not reopen detail after the user returns to the list.
     let appliedRequest: Props["showRequest"];
     const selected = () => data().selection.target;
     const setSelected = (target: { key: string; agentId: string } | null) =>
@@ -299,7 +296,6 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                   confirmLabel: t("chat.subagentsPanel.stopConfirmAction"),
                   cancelLabel: t("common.cancel"),
                 },
-                // Capture this row/run and owner before the asynchronous confirmation.
                 onConfirm: () => owner.stop(row),
               }
             : undefined,

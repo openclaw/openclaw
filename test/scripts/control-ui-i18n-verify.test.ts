@@ -10,7 +10,6 @@ import type {
 } from "../../scripts/lib/control-ui-i18n-sync-plan.ts";
 
 const fixture = vi.hoisted(() => {
-  // Tooling shares a serial module cache; load this owner with this file's input mocks.
   vi.resetModules();
   const writes: { path: string; data: string }[] = [];
   return {

@@ -5,7 +5,17 @@ import {
 } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayActiveWorkSnapshot } from "../infra/gateway-active-work.js";
+import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
+import { beginGatewayUpdatePreparation } from "../infra/restart-pending.js";
 import * as restartModule from "../infra/restart.js";
+import { pluginInstanceInvocation } from "../plugins/plugin-instance-invocation.js";
+import { PluginInstance } from "../plugins/plugin-instance.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import {
+  getPluginRegistryForContext,
+  withPluginRuntimeGatewayRequestScope,
+} from "../plugins/runtime/gateway-request-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
 import {
   resetGatewayWorkAdmission,
   runWithGatewayIndependentRootWorkAdmission,
@@ -72,7 +82,13 @@ function createCoordinator(
     logReload,
     requestRecoveryRestart,
     request: (prepareRuntimeConfig?: GatewayRestartRequestOptions["prepareRuntimeConfig"]) =>
-      coordinator.requestGatewayRestart(restartPlan, {}, { prepareRuntimeConfig }),
+      coordinator.requestGatewayRestart(
+        restartPlan,
+        {},
+        {
+          prepareRuntimeConfig,
+        },
+      ),
   };
 }
 
@@ -177,8 +193,6 @@ describe("gateway restart readiness preflight", () => {
   );
 
   it("prepares outside the restart-signal fence so lease holders can finish", async () => {
-    // A config reload holds the plugin lifecycle lease and needs root admission
-    // before it can release it; restart preparation waits for that lease.
     const holderGate = Promise.withResolvers<void>();
     const lease = Promise.withResolvers<void>();
     void holderGate.promise.then(() =>
@@ -233,6 +247,51 @@ describe("gateway restart readiness preflight", () => {
 
     expect(cancel).toHaveBeenCalled();
   });
+  it("reports a coalesced restart after preparation without claiming a new restart", async () => {
+    const { request, logReload } = createCoordinator({
+      requestRecoveryRestart: () => ({ status: "coalesced" }),
+    });
+    expect(request(async () => ({})).status).toBe("accepted");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(logReload.info).toHaveBeenCalledExactlyOnceWith(
+      "gateway restart already scheduled; skipping duplicate signal",
+    );
+  });
+
+  it("names every source of reload deferral without listing work holders", () => {
+    const tracker = createGatewayActiveWorkTracker({
+      params: { logReload: { info: vi.fn(), warn: vi.fn() } },
+      reloadSignal: beginGatewayReloadLifecycle(),
+    });
+    for (const key of Object.keys(zeroActiveCounts)) {
+      if (key !== "totalActive") {
+        const counts = { ...zeroActiveCounts, [key]: 1, totalActive: 1 };
+        expect(tracker.formatActiveDetails(counts), key).toEqual([expect.stringMatching(/^1 .+/)]);
+      }
+    }
+    const release = beginLifecycleWriteCustody("backup");
+    try {
+      expect(tracker.formatDeferredWorkStatus("still active")).toBe(
+        "1 backup or migration write(s) still active",
+      );
+    } finally {
+      release();
+    }
+    expect(tracker.formatDeferredWorkStatus("active")).toBe("no active work");
+  });
+
+  it("leaves recovery armed when an update ends without scheduling a restart", async () => {
+    const coordinator = createCoordinator();
+    {
+      using _ = beginGatewayUpdatePreparation();
+      coordinator.request();
+      await vi.advanceTimersByTimeAsync(301_000);
+      expect(coordinator.requestRecoveryRestart).not.toHaveBeenCalled();
+    }
+    await vi.advanceTimersByTimeAsync(500);
+    expect(coordinator.requestRecoveryRestart).toHaveBeenCalledOnce();
+  });
+
   it("forces the restart at the deadline when production timeout diagnostics cannot inspect work", async () => {
     const queueSize = getTotalQueueSize.mockReturnValue(1);
     const requestRecoveryRestart = vi.fn(() => ({ status: "emitted" as const }));
@@ -257,6 +316,9 @@ describe("gateway restart readiness preflight", () => {
       waitMs: 300_000,
       reason: "config reload forced restart",
     });
+    expect(logReload.info).not.toHaveBeenCalledWith(
+      "all operations and replies completed; restarting gateway now",
+    );
     expect(logReload.warn).toHaveBeenCalledWith(
       expect.stringContaining(
         "pending work unknown (Error: pending-work store unavailable); forcing restart",
@@ -301,4 +363,86 @@ describe("gateway restart readiness preflight", () => {
       expect(requestRecoveryRestart).toHaveBeenCalledTimes(emissions);
     },
   );
+
+  it("prepares recovery config outside retiring plugin runtime scopes", async () => {
+    const instance = new PluginInstance("firecrawl");
+    const coordinator = createCoordinator();
+    const { requestRecoveryRestart } = coordinator;
+    const prepareRuntimeConfig = vi.fn(async () => {
+      expect(pluginInstanceInvocation.getStore()).toBeUndefined();
+      expect(getPluginRuntimeGenerationRegistry()).toBeUndefined();
+      return {} as OpenClawConfig;
+    });
+
+    try {
+      await instance.run(async () => {
+        expect(pluginInstanceInvocation.getStore()).toBeDefined();
+        expect(coordinator.request(prepareRuntimeConfig).status).toBe("accepted");
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(prepareRuntimeConfig).toHaveBeenCalledOnce();
+      expect(requestRecoveryRestart).toHaveBeenCalledOnce();
+    } finally {
+      await instance.dispose();
+    }
+  });
+
+  it("restarts when the request still holds the registry of a retired plugin", async () => {
+    const retiredRegistry = createEmptyPluginRegistry();
+    const retired = new PluginInstance("firecrawl");
+    const replacement = new PluginInstance("firecrawl");
+    const coordinator = createCoordinator();
+    const { logReload, requestRecoveryRestart } = coordinator;
+    // Like the web provider secret check: call the plugin from the registry in scope.
+    const prepareRuntimeConfig = async () => {
+      const plugin = getPluginRegistryForContext() === retiredRegistry ? retired : replacement;
+      return plugin.run((): OpenClawConfig => ({}));
+    };
+
+    try {
+      await retired.dispose();
+      await withPluginRuntimeGatewayRequestScope(
+        { pluginRegistry: retiredRegistry, isWebchatConnect: () => false },
+        async () => {
+          await expect(prepareRuntimeConfig()).rejects.toThrow("Plugin firecrawl was reloaded");
+          expect(coordinator.request(prepareRuntimeConfig).status).toBe("accepted");
+        },
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(requestRecoveryRestart).toHaveBeenCalledOnce();
+      expect(logReload.warn).not.toHaveBeenCalledWith(
+        expect.stringContaining("gateway restart preflight failed"),
+      );
+    } finally {
+      await replacement.dispose();
+    }
+  });
+
+  it("still refuses recovery restart on database readiness or non-plugin preflight failures", async () => {
+    const assertRestartReady = vi
+      .fn<() => Promise<void> | void>()
+      .mockRejectedValueOnce(new Error("state schema is noncanonical"))
+      .mockResolvedValue(undefined);
+    const coordinator = createCoordinator({ assertRestartReady });
+    const { logReload, requestRecoveryRestart } = coordinator;
+
+    const brokenSecretPrepare = vi.fn(async () => {
+      throw new Error("missing required secret RESTART_TOKEN");
+    });
+    expect(coordinator.request(brokenSecretPrepare).status).toBe("accepted");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requestRecoveryRestart).not.toHaveBeenCalled();
+    expect(brokenSecretPrepare).not.toHaveBeenCalled();
+    expect(logReload.warn).toHaveBeenCalledWith(
+      "gateway restart preflight failed: Error: state schema is noncanonical",
+    );
+
+    expect(coordinator.request(brokenSecretPrepare).status).toBe("accepted");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(brokenSecretPrepare).toHaveBeenCalledOnce();
+    expect(requestRecoveryRestart).not.toHaveBeenCalled();
+    expect(logReload.warn).toHaveBeenCalledWith(
+      "gateway restart preflight failed: Error: missing required secret RESTART_TOKEN",
+    );
+  });
 });

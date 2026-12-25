@@ -31,6 +31,7 @@ import { formatLine } from "./output.js";
 import { execSchtasks } from "./schtasks-exec.js";
 import { assertTaskInspectionDeadline } from "./schtasks-inspection-deadline.js";
 import {
+  hasOrphanedGatewayStartupEntry,
   readScheduledTaskCommand,
   readStartupEntryCommand,
   resolveStartupEntryPaths,
@@ -82,7 +83,6 @@ import { WINDOWS_TASK_SUPERVISOR_FLAG } from "./windows-task-supervisor-contract
 export const SCHEDULED_TASK_FALLBACK_POLL_MS = 250;
 export const SCHEDULED_TASK_FALLBACK_TIMEOUT_MS = 15_000;
 
-/** Read policy independently of runtime state; unavailable policy is not disabled. */
 export async function isScheduledTaskEnabled(args: GatewayServiceEnvArgs): Promise<boolean> {
   const observed = probeScheduledTaskState(
     resolveTaskName(args.env ?? process.env),
@@ -161,7 +161,6 @@ export async function removeStartupEntries(
 
 function createStartupEntryRemovalError(error: unknown): Error {
   const code = (error as NodeJS.ErrnoException).code;
-  // Native filesystem errors include the private Startup-folder path in their messages.
   return new Error(
     `Windows login item removal failed${code ? ` (${code})` : ""}. Check permissions and retry.`,
     { cause: code ? { code } : undefined },
@@ -181,7 +180,6 @@ export async function waitForScheduledTaskRunningEvidence(
     if (performance.now() >= deadline) {
       return false;
     }
-    // Only Scheduler supervision, not an old Startup process, proves takeover.
     if (probe.status === "found" && probe.state === 4) {
       return true;
     }
@@ -189,7 +187,6 @@ export async function waitForScheduledTaskRunningEvidence(
   }
 }
 
-// Ordinary install/control routing retains its best-effort Startup fallback.
 export async function isRegisteredScheduledTask(env: GatewayServiceEnv): Promise<boolean> {
   try {
     const res = await execSchtasks(["/Query", "/TN", resolveTaskName(env)]);
@@ -224,7 +221,6 @@ export async function launchFallbackTaskScript(
   let argv: string[];
   let options: SpawnOptions;
   if (command?.programArguments.length) {
-    // Task inspection hides the wrapper flag; direct launches still need its process-tree owner.
     argv =
       command.environment?.OPENCLAW_SERVICE_KIND === "gateway"
         ? [...command.programArguments, WINDOWS_TASK_SUPERVISOR_FLAG]
@@ -245,9 +241,7 @@ export async function launchFallbackTaskScript(
       options = { ...options, shell: false, windowsVerbatimArguments: true };
     }
   } else {
-    // Preserve native missing-script errors before testing the actual cmd.exe access contract.
     await (await fs.open(scriptPath, "r")).close();
-    // libuv uses backup semantics, so privileged Node opens can bypass the DACL that cmd enforces.
     const scriptProbe = spawnSync(
       getWindowsPowerShellExePath(),
       [
@@ -273,7 +267,6 @@ export async function launchFallbackTaskScript(
         code: "EACCES",
       });
     }
-    // Node's verbatim /s shell contract preserves inner quotes; percent expansion is nonrecursive.
     argv = [getWindowsCmdExePath(), "/d", "/s", "/v:off", "/c", '""%OPENCLAW_TASK_SCRIPT%""'];
     options = {
       env: { ...launcherParentEnv(), OPENCLAW_TASK_SCRIPT: scriptPath },
@@ -289,7 +282,6 @@ export async function launchFallbackTaskScript(
   child.unref();
 }
 
-/** Inspect an exact login item without borrowing a same-name Scheduled Task's state. */
 export async function readStartupEntryState(
   startupEntryPath: string,
   args: ReadGatewayServiceStateArgs,
@@ -360,7 +352,6 @@ export async function resolveFallbackRuntime(
           detail: `Matching installed process detected for gateway port ${observed.port}.`,
         };
       }
-      // Node hosts connect to the Gateway; its listening port is not their liveness.
       if (!shouldManageGatewayListenerPort(env)) {
         return {
           status: "stopped",
@@ -383,6 +374,22 @@ export async function resolveFallbackRuntime(
     installedCommand === undefined
       ? await readScheduledTaskCommand(env).catch(ignoreNonCleanupCommandError)
       : installedCommand;
+  if (
+    !command &&
+    mode !== "observe" &&
+    shouldManageGatewayListenerPort(env) &&
+    !isUpdateOwnedGatewayServiceCommand() &&
+    (await hasOrphanedGatewayStartupEntry(env))
+  ) {
+    const owner = await readActiveGatewayLockIdentity({
+      env,
+      includeEmbedded: true,
+      requireInspection: true,
+    });
+    return owner
+      ? unknownRuntime("The previous Gateway owner has not been verified stopped.")
+      : { status: "stopped" };
+  }
   const port = resolveScheduledTaskCommandPort(env, command);
   if (!port) {
     return unknownRuntime(
@@ -407,7 +414,6 @@ export async function resolveFallbackRuntime(
 
   const shouldInspectProcess = process.platform === "win32" && Boolean(installedArguments?.length);
   const snapshot = shouldInspectProcess ? readWindowsProcessSnapshot() : null;
-  // Stop the restart owner and its tree; status must still identify the serving child.
   const supervisorPid =
     mode === "terminate" && snapshot && installedArguments
       ? findInstalledProcessPid(
@@ -439,7 +445,6 @@ export async function resolveFallbackRuntime(
   if (snapshot && installedArguments && hasInstalledGatewayLauncher(snapshot, installedArguments)) {
     return unknownRuntime("OpenClaw may still be starting. Wait a moment and try again.");
   }
-  // Control must match persisted argv; a same-port gateway may belong to another checkout.
   const requireCommandOwnership = mode !== "observe" && process.platform === "win32";
   if (requireCommandOwnership) {
     if (!installedArguments?.length) {
@@ -494,7 +499,6 @@ export function isScheduledTaskDefinitelyNotRunning(taskName: string): boolean {
   if (probe.status !== "found") {
     return false;
   }
-  // TASK_STATE_DISABLED and TASK_STATE_READY both prove no instance is queued or running.
   return probe.state === 1 || probe.state === 3;
 }
 
@@ -638,7 +642,6 @@ async function resolveListenerBackedScheduledTaskRuntime(
   deadlineMs?: number,
   installedCommand?: GatewayServiceCommandConfig | null,
 ): Promise<Pick<GatewayServiceRuntime, "status" | "pid" | "detail"> | null> {
-  // Only matching process evidence attests the installed command.
   const inspectionDeadlineMs =
     deadlineMs ?? performance.now() + WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS;
   const observed = await readBoundedScheduledTaskProcess(
@@ -671,8 +674,6 @@ async function resolveListenerBackedScheduledTaskRuntime(
   if (performance.now() >= inspectionDeadlineMs) {
     throw new Error("Scheduled Task inspection deadline expired.");
   }
-  // Older Gateways see maintenance's sidecar as an embedded agent. It is not a
-  // serving process when the inspector holds that exact offline maintenance owner.
   if (
     owner?.pid === process.pid &&
     owner.port === undefined &&
@@ -684,8 +685,6 @@ async function resolveListenerBackedScheduledTaskRuntime(
       return null;
     }
   }
-  // Live file custody prevents a stopped claim, but does not attest Scheduler ownership.
-  // Embedded/startup owners may not have published their listener port yet.
   return owner && (owner.port === undefined || owner.port === observed.port)
     ? {
         status: "unknown",
@@ -724,11 +723,8 @@ export async function readScheduledTaskRuntime(
       missingUnit: false,
     };
   }
-  // State owns current activity; LastTaskResult is history and can describe an older run.
   const status =
     probe.state === 4 ? "running" : probe.state === 1 || probe.state === 3 ? "stopped" : "unknown";
-  // A detached/lingering process may outlive its task. Retain exact persisted-argv ownership
-  // evidence (including PID) without treating it as proof of Scheduler supervision.
   const readCommand = () =>
     readScheduledTaskCommand(env, {
       ...opts,

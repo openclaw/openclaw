@@ -276,6 +276,16 @@ describe("runDaemonRestart health checks", () => {
     vi.restoreAllMocks();
   });
 
+  it("refuses an explicit legacy profile name before uninstalling a Gateway", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    process.env.OPENCLAW_PROFILE = "work";
+    process.env.OPENCLAW_SYSTEMD_UNIT = "openclaw-work.service";
+    await expect(runDaemonUninstall({ json: true })).rejects.toMatchObject({
+      humanOutput: expect.stringContaining("cannot override OPENCLAW_SYSTEMD_UNIT"),
+    });
+    expect(runServiceUninstall).not.toHaveBeenCalled();
+  });
+
   it("re-bootstraps an installed LaunchAgent when start finds it not loaded", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
     recoverInstalledLaunchAgent.mockResolvedValue({
@@ -526,7 +536,6 @@ describe("runDaemonRestart health checks", () => {
     gatewayProcessChecks.listeners(18789, process.env);
     gatewayProcessChecks.signal(4300, "SIGTERM", 18789, process.env);
     gatewayProcessChecks.signal(4400, "SIGTERM", 18789, process.env);
-    // Verified listeners win over the lock owner (pid 4200) when lsof can see them.
     gatewayProcessChecks.noSignal(4200, "SIGTERM", 18789, process.env);
     expect(appendGatewayLifecycleAuditLog).toHaveBeenCalledWith(expect.anything(), {
       interactive: false,
@@ -567,16 +576,6 @@ describe("runDaemonRestart health checks", () => {
       stopWhenNotLoaded: true,
     });
     expectNoCalls(service.readCommand, loadConfig, resolveGatewayPort);
-  });
-
-  it("stops a running disabled systemd unit through the service manager", async () => {
-    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
-    service.readRuntime.mockResolvedValue({ status: "running" });
-
-    await runDaemonStop({ json: true });
-
-    expectPartialCall(service.stop, { env: process.env, stdout: process.stdout });
-    expect(findVerifiedGatewayListenerPidsOnPortSync).not.toHaveBeenCalled();
   });
 
   it("stops the active lock port when the configured port has drifted", async () => {
@@ -1000,29 +999,15 @@ describe("runDaemonRestart health checks", () => {
       service.readCommand.mockResolvedValue(null);
       readActiveGatewayLockIdentity.mockResolvedValue(undefined);
     });
-    it.each(["restart command", "stop command", "stop runtime"])(
-      "does not fall back after uncertain %s cleanup",
-      async (inspection) => {
-        if (inspection === "stop runtime") {
-          vi.spyOn(process, "platform", "get").mockReturnValue("linux");
-        }
+    it.each(["restart", "stop"])(
+      "does not fall back after uncertain %s command cleanup",
+      async (action) => {
         const cleanupError = new CommandProcessCleanupError();
-        if (inspection === "stop runtime") {
-          service.readRuntime.mockRejectedValueOnce(cleanupError);
-        } else {
-          service.readCommand.mockRejectedValueOnce(cleanupError);
-        }
+        service.readCommand.mockRejectedValueOnce(cleanupError);
         await expect(
-          (inspection === "restart command" ? runDaemonRestart : runDaemonStop)({ json: true }),
+          (action === "restart" ? runDaemonRestart : runDaemonStop)({ json: true }),
         ).rejects.toBe(cleanupError);
         expectNoCalls(runServiceRestart, signalVerifiedGatewayPidSync);
-        if (inspection === "stop runtime") {
-          expectNoCalls(
-            readActiveGatewayLockIdentity,
-            service.readCommand,
-            findVerifiedGatewayListenerPidsOnPortSync,
-          );
-        }
       },
     );
 

@@ -1,4 +1,3 @@
-/** Real scheduler/actor contention on a synthetic active-facts fixture; see transcript-facts-backfill.md. */
 import assert from "node:assert/strict";
 import { channel } from "node:diagnostics_channel";
 import fs from "node:fs";
@@ -119,7 +118,6 @@ await withOpenClawTestState(
       for (let i = 0; i < 20; i++) {
         await append(i);
       }
-      // Warm reader/writer transport separately from the measured restart pass.
       await backfill.runBatch();
       await backfill.runBatch();
       await backfill.close();

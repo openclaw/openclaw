@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { tempWorkspace, type TempWorkspace } from "@openclaw/fs-safe/temp";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
@@ -19,6 +20,8 @@ import {
   requireGitCommand as requireGit,
   requireGitCommandOutput,
 } from "../infra/git-exec.js";
+import { appendGitConfig } from "../infra/git-maintenance-env.js";
+import { withGitObjectStoreTransport } from "../infra/git-object-store-transport.js";
 import { lstatIfExists } from "../infra/path-existence.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { assertNotUpdateCapturePath } from "../infra/update-capture-paths.js";
@@ -57,7 +60,6 @@ const GIT_BACKUP_NON_BACKUP_HISTORY_WARNING =
   "repository history contains non-backup commits; use a dedicated backup repository";
 
 function gitBackupContentTimeout(bytes: number): number {
-  // Allow 1 MiB/s for local content work, bounded to stop wedged Git processes.
   return Math.min(
     24 * 60 * 60 * 1000,
     Math.max(GIT_TIMEOUT_MS, Math.ceil(bytes / 1024 ** 2) * 1000),
@@ -170,7 +172,6 @@ async function assertGitRepository(repositoryPath: string): Promise<void> {
   }
 }
 
-/** Initialize or adopt an operator-owned Git backup repository. */
 export async function initializeGitBackupRepository(params: {
   repositoryPath: string;
   stateDir: string;
@@ -190,19 +191,29 @@ export async function initializeGitBackupRepository(params: {
       `Git backup repository must be outside the OpenClaw state directory: ${stateDir}`,
     );
   }
+  let admissionError: unknown;
   try {
-    await ensurePrivateSnapshotRepositoryRoot(repositoryPath);
+    await ensurePrivateSnapshotRepositoryRoot(repositoryPath, async () => {
+      try {
+        const probe = await runGit(repositoryPath, ["rev-parse", "--show-toplevel"]);
+        if (probe.code !== 0) {
+          await requireGit(repositoryPath, ["init"]);
+        }
+        await assertGitRepository(repositoryPath);
+      } catch (error) {
+        admissionError = error;
+        throw error;
+      }
+    });
   } catch (error) {
+    if (error === admissionError) {
+      throw error;
+    }
     throw new Error(
       `Git backup repository must be owned by the current user and not writable by other users: ${repositoryPath}. ${gitBackupRepositoryPrivacyRemediation(repositoryPath, error)}`,
       { cause: error },
     );
   }
-  const probe = await runGit(repositoryPath, ["rev-parse", "--show-toplevel"]);
-  if (probe.code !== 0) {
-    await requireGit(repositoryPath, ["init"]);
-  }
-  await assertGitRepository(repositoryPath);
   const remote = params.remote?.trim();
   if (remote) {
     const existing = await runGit(repositoryPath, ["remote", "get-url", "origin"]);
@@ -218,44 +229,162 @@ export async function initializeGitBackupRepository(params: {
   return { repositoryPath };
 }
 
+async function backupPathTimeout(root: string, paths: string[]) {
+  let bytes = 0;
+  for (const file of paths) {
+    bytes += (await lstatIfExists(path.join(root, file)))?.size ?? 0;
+  }
+  return gitBackupContentTimeout(bytes);
+}
+
+function refuseLfsBackup(file: string): never {
+  throw new Error(
+    `Git LFS tracks ${file}. OpenClaw cannot restore backups from LFS pointers. Edit or override the rule in the working tree, commit the deletion of the attributes file, or use a separate backup repository.`,
+  );
+}
+
+async function stageLfsBackupFiles(
+  repositoryPath: string,
+  stagingRoot: string,
+  files: string[],
+  env: NodeJS.ProcessEnv,
+) {
+  const attributes = await requireGit(repositoryPath, ["check-attr", "-z", "--stdin", "filter"], {
+    env,
+    input: files.join("\0") + "\0",
+  });
+  const fields = attributes.split("\0");
+  const matches = fields.filter((_, i) => i % 3 === 0 && fields[i + 2] === "lfs");
+  const firstMatch = matches[0];
+  if (firstMatch === undefined) {
+    return [];
+  }
+  const required = await requireGit(
+    repositoryPath,
+    ["config", "--bool", "--default=false", "--get", "filter.lfs.required"],
+    { env },
+  );
+  const drivers: [string, string][] = [];
+  for (const key of ["filter.lfs.process", "filter.lfs.clean"]) {
+    const command = await requireGit(repositoryPath, ["config", "--default=", "--get", key], {
+      env,
+    });
+    if (command) {
+      drivers.push([key, command]);
+    }
+  }
+  if (!drivers.length) {
+    if (required === "true") {
+      refuseLfsBackup(firstMatch);
+    }
+    return [];
+  }
+  drivers.push(["filter.lfs.required", required]);
+  const timeoutMs = await backupPathTimeout(stagingRoot, matches);
+  await withGitObjectStoreTransport(repositoryPath, requireGit, async (gitDir, objects) => {
+    await fs.mkdir(path.join(gitDir, "info"), { recursive: true });
+    await fs.writeFile(
+      path.join(gitDir, "info", "attributes"),
+      "* filter=lfs -text -ident !working-tree-encoding\n",
+    );
+    const args = [`--git-dir=${gitDir}`, `--work-tree=${stagingRoot}`];
+    await requireGit(stagingRoot, [...args, "update-index", "--add", "-z", "--stdin"], {
+      env: appendGitConfig(
+        {
+          ...env,
+          GIT_OBJECT_DIRECTORY: objects,
+          GIT_CONFIG_GLOBAL: os.devNull,
+          GIT_CONFIG_NOSYSTEM: "1",
+        },
+        drivers,
+      ),
+      input: matches.join("\0") + "\0",
+      timeoutMs,
+    });
+    const expected = await requireGit(
+      stagingRoot,
+      [...args, "hash-object", "--no-filters", "--stdin-paths"],
+      {
+        input: matches.join("\n") + "\n",
+        timeoutMs,
+      },
+    );
+    const staged = await requireGit(repositoryPath, ["cat-file", "--batch-check=%(objectname)"], {
+      env,
+      input: matches.map((file) => `:${file}\n`).join(""),
+    });
+    const hashes = expected.split("\n");
+    const blobs = staged.split("\n");
+    for (const [i, file] of matches.entries()) {
+      if (!hashes[i] || hashes[i] !== blobs[i]) {
+        refuseLfsBackup(file);
+      }
+    }
+  });
+  return matches;
+}
+
 async function commitGitBackup(params: {
   repositoryPath: string;
   head?: string;
-  paths: string[];
+  stagingRoot: string;
+  updates: GitBackupScopeUpdate[];
 }): Promise<string | undefined> {
-  let bytes = 0;
-  for (const file of params.paths) {
-    bytes += (await lstatIfExists(path.join(params.repositoryPath, file)))?.size ?? 0;
-  }
   const indexWorkspace = await tempWorkspace({
     rootDir: resolvePreferredOpenClawTmpDir(),
     prefix: "openclaw-git-backup-index-",
   });
   try {
-    // Overlay only owned artifacts on HEAD. Never read unrelated operator staging
-    // into a backup commit, including extras nested inside a selected scope.
     const env = { ...process.env, GIT_INDEX_FILE: indexWorkspace.path("index") };
-    const head = await runGit(params.repositoryPath, ["rev-parse", "--verify", "--quiet", "HEAD"], {
-      env,
-    });
-    if (head.code !== 0 && head.code !== 1) {
-      requireGitCommandOutput("git rev-parse HEAD", head);
-    }
-    if ((head.code === 0 ? head.stdout.trim() : undefined) !== params.head) {
-      throw new Error("Git backup repository HEAD changed during the snapshot; retry the backup.");
-    }
+    const assertHeadUnchanged = async () => {
+      const head = await runGit(
+        params.repositoryPath,
+        ["rev-parse", "--verify", "--quiet", "HEAD"],
+        {
+          env,
+        },
+      );
+      if (head.code !== 0 && head.code !== 1) {
+        requireGitCommandOutput("git rev-parse HEAD", head);
+      }
+      if ((head.code === 0 ? head.stdout.trim() : undefined) !== params.head) {
+        throw new Error(
+          "Git backup repository HEAD changed during the snapshot; retry the backup.",
+        );
+      }
+    };
+    await assertHeadUnchanged();
     await requireGit(params.repositoryPath, ["read-tree", params.head ?? "--empty"], {
       env,
     });
-    await requireGit(
-      params.repositoryPath,
-      ["update-index", "--add", "--remove", "-z", "--stdin"],
-      {
-        env,
-        input: params.paths.join("\0") + "\0",
-        timeoutMs: gitBackupContentTimeout(bytes),
-      },
+    const pathsFor = (key: "files" | "previousFiles") =>
+      params.updates.flatMap((update) =>
+        update[key].map((file) => path.join(update.relative, file).split(path.sep).join("/")),
+      );
+    const files = pathsFor("files");
+    const paths = [...new Set([...files, ...pathsFor("previousFiles")])];
+    const staged = new Set(
+      await stageLfsBackupFiles(params.repositoryPath, params.stagingRoot, files, env),
     );
+    if (staged.size) {
+      await assertHeadUnchanged();
+    }
+    const remaining = paths.filter((file) => !staged.has(file));
+    for (const update of params.updates) {
+      await applyScopeUpdate(params.stagingRoot, params.repositoryPath, update);
+    }
+    if (remaining.length) {
+      await requireGit(
+        params.repositoryPath,
+        ["update-index", "--add", "--remove", "-z", "--stdin"],
+        {
+          env,
+          input: remaining.join("\0") + "\0",
+          timeoutMs: await backupPathTimeout(params.repositoryPath, remaining),
+        },
+      );
+    }
+    await assertHeadUnchanged();
     const changed = await runGit(params.repositoryPath, ["diff", "--cached", "--quiet"], { env });
     if (changed.code === 0) {
       return undefined;
@@ -275,7 +404,6 @@ async function commitGitBackup(params: {
       { env },
     );
     const commit = await requireGit(params.repositoryPath, ["rev-parse", "HEAD"]);
-    // Hooks inherit the private index and can change the snapshot during commit.
     const committedTree = await requireGit(params.repositoryPath, [
       "rev-parse",
       `${commit}^{tree}`,
@@ -285,12 +413,13 @@ async function commitGitBackup(params: {
         `Git backup commit ${commit} does not match the prepared snapshot. Check repository hooks and retry the backup.`,
       );
     }
-    // Converge only the managed entries in the ordinary index; preserved extras
-    // retain their exact staged blobs and modes across the private-index commit.
     await requireGit(
       params.repositoryPath,
       ["reset", "--quiet", commit, "--pathspec-from-file=-", "--pathspec-file-nul"],
-      { input: params.paths.map((file) => `:(literal)${file}\0`).join("") },
+      {
+        input: paths.map((file) => `:(literal)${file}\0`).join(""),
+        timeoutMs: await backupPathTimeout(params.repositoryPath, paths),
+      },
     );
     return commit;
   } finally {
@@ -298,7 +427,6 @@ async function commitGitBackup(params: {
   }
 }
 
-/** Snapshot selected databases, update the deterministic tree, and commit one Git revision. */
 export async function createGitBackup(params: {
   repositoryPath: string;
   stateDir: string;
@@ -335,8 +463,6 @@ export async function createGitBackup(params: {
           discovery.resources.filter(
             (entry) => entry.family === family && entry.path.endsWith(".sqlite"),
           ).length === 1;
-        // Resource-relative identity survives moving the state directory, including
-        // multiple Matrix account/token roots backed by the shared-state family.
         const resourcePath = path.relative(params.stateDir, file).split(path.sep).join("/");
         const resourceId = resource?.pluginId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64);
         const id = primary
@@ -367,8 +493,9 @@ export async function createGitBackup(params: {
   });
   const manifests: GitBackupManifest[] = [];
   const warnings: string[] = [];
-  const updates: GitBackupScopeUpdate[] = [];
+  let commit: string | undefined;
   try {
+    const updates: GitBackupScopeUpdate[] = [];
     for (const [index, database] of databases.entries()) {
       const outputPath = path.join(staging.dir, gitBackupScopePath(database.identity));
       await fs.mkdir(path.dirname(outputPath), { recursive: true, mode: 0o700 });
@@ -416,33 +543,20 @@ export async function createGitBackup(params: {
       }
     }
     if (params.all) {
-      // Retain every selected store, including configured agents whose snapshot failed.
       updates.push(...(await prepareStaleScopeUpdates(repositoryPath, scopes, repositoryState)));
     }
-    for (const update of updates) {
-      await applyScopeUpdate(staging.dir, repositoryPath, update);
-    }
+    commit = await commitGitBackup({
+      repositoryPath,
+      head: repositoryState.head,
+      stagingRoot: staging.dir,
+      updates,
+    });
   } finally {
     await cleanupGitBackupWorkspace(staging);
   }
-  const commit = await commitGitBackup({
-    repositoryPath,
-    head: repositoryState.head,
-    paths: [
-      ...new Set(
-        updates.flatMap(({ relative, previousFiles, files }) =>
-          [...previousFiles, ...files].map((file) =>
-            path.join(relative, file).split(path.sep).join("/"),
-          ),
-        ),
-      ),
-    ],
-  });
   let pushed = false;
   let pushWarning: string | undefined;
   if (params.push) {
-    // Staging is path-scoped, but push ships HEAD's full ancestry. A dedicated
-    // repository is the supported remote shape.
     const nonBackupCommitCount = await requireGit(repositoryPath, [
       "rev-list",
       "HEAD",
@@ -472,7 +586,6 @@ export async function createGitBackup(params: {
   };
 }
 
-/** Materialize one database scope from a Git ref into a private temporary directory. */
 async function materializeGitBackupRef(params: {
   repositoryPath: string;
   identity: GitBackupIdentity;
@@ -518,15 +631,11 @@ async function materializeGitBackupRef(params: {
   });
   const outputPath = path.join(workspace.dir, scope);
   try {
-    // A ref may contain unrelated documents or filesystem metadata. Only the
-    // manifest's artifacts enter restore staging and database verification.
     for (const { file, timeout } of artifacts) {
       const relative = file.slice(scope.length + 1);
       const destination = path.join(outputPath, relative);
       await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
       await fs.writeFile(destination, "", { flag: "wx", mode: 0o600 });
-      // Git owns decoding the blob; pipe its bytes into private staging rather
-      // than collecting another complete table in the parent process.
       await spawnCommand(["git", "-C", repositoryPath, "show", `${commit}:${file}`], {
         stdin: "ignore",
         stdout: { file: destination },
@@ -547,7 +656,6 @@ async function materializeGitBackupRef(params: {
   }
 }
 
-/** Restore one database from a Git ref to a caller-selected fresh path. */
 export async function restoreGitBackupRef(params: {
   repositoryPath: string;
   identity: GitBackupIdentity;
@@ -565,7 +673,6 @@ export async function restoreGitBackupRef(params: {
   };
 }
 
-/** Verify PostgreSQL's matched artifacts or SQLite's private round-trip table digests. */
 export async function verifyGitBackupRef(params: {
   repositoryPath: string;
   identity: GitBackupIdentity;
@@ -609,7 +716,6 @@ export async function verifyGitBackupRef(params: {
   }
 }
 
-/** Return bounded Git backup log entries for CLI rendering. */
 export async function readGitBackupLog(params: {
   repositoryPath: string;
   limit: number;

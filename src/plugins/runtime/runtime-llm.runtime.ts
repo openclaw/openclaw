@@ -13,13 +13,13 @@ import { modelKey } from "../../shared/model-key.js";
 import {
   createLlmCompleteError as completionError,
   isLlmOperatorAuthorizationError,
-  withLlmRuntimeLifecycleErrors,
 } from "./runtime-llm-error.js";
 import {
   assertSupportedExecutionMode,
   isIsolatedAgentRuntimeRequest,
   runIsolatedAgentRuntimeCompletion,
 } from "./runtime-llm-isolated.js";
+import { withLlmRuntimeLifecycleErrors } from "./runtime-llm-lifecycle-error.js";
 import { bindLlmOperatorAuthority } from "./runtime-llm-operator-authority.js";
 import type { LlmCompleteParams, LlmCompleteResult } from "./runtime-llm.types.js";
 import { writeRuntimeLog } from "./runtime-logging.js";
@@ -37,7 +37,7 @@ import {
   type RuntimeLlmAuthority,
 } from "./runtime-model-policy.js";
 import { finalizePluginModelUsage } from "./runtime-model-usage.js";
-import type { PluginRuntimeCore, RuntimeLogger } from "./types-core.js";
+import type { RuntimeLogger } from "./types-core.js";
 
 export type { RuntimeLlmAuthority } from "./runtime-model-policy.js";
 
@@ -156,10 +156,10 @@ export async function finalizePluginLlmCompletion(params: {
   return { ...params.result, usage };
 }
 
-export function createRuntimeLlm(
-  options: CreateRuntimeLlmOptions = {},
-): Pick<PluginRuntimeCore["llm"], "complete"> {
-  const llm: Pick<PluginRuntimeCore["llm"], "complete"> = {
+export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
+  complete: ReturnType<typeof bindLlmOperatorAuthority>;
+} {
+  const llm = {
     complete: bindLlmOperatorAuthority(options.authority?.caller, async (params, source) => {
       const authority = resolveInvocationAuthority(options.authority, source.agentBinding);
       const caller = resolveTrustedCaller(authority);
@@ -226,7 +226,6 @@ export function createRuntimeLlm(
         assertCurrent();
         source.assertModelAllowed(normalizedSelection);
         const resolvedModelRef = modelKey(normalizedSelection.provider, normalizedSelection.model);
-        // Host and operator restrictions intersect, with completion policy checked first.
         assertAllowedCompletionModel({
           resolvedModelRef,
           pluginPolicyId,
@@ -271,8 +270,6 @@ export function createRuntimeLlm(
             "Isolated completion received conflicting auth profiles in model and execution.authProfileId.",
           );
         }
-        // Direct completions preserve the shipped model@profile contract under model
-        // override authority. Isolated credential routing requires separate authority.
         assertAllowedAuthProfileOverride({
           authProfileId: executionProfile ?? requestedModelProfile,
           authorityPolicy,
@@ -284,8 +281,8 @@ export function createRuntimeLlm(
           agentId,
           provider: selection.provider,
           model: selection.modelId,
-          // Request-authorized profiles win, then the host/session binding. Only
-          // an unbound call may fall back to the agent's configured selection.
+          assertFallbackAllowed:
+            requestedModel || useUtilityModel ? undefined : assertCompletionModelAllowed,
           authProfileId:
             executionProfile ??
             requestedModelProfile ??
@@ -325,7 +322,6 @@ export function createRuntimeLlm(
         }
       };
       const trackOwner = captureAsyncWorkTracker();
-      // Admit drainage with the parent before acquisition; the caller only waits for its result.
       void trackOwner(async () => {
         assertCurrent();
         let preparedLogicalModel: ModelRef | undefined;
@@ -425,6 +421,7 @@ export function createRuntimeLlm(
                     model: current.model,
                     auth: current.auth,
                     cfg,
+                    agentId,
                     context,
                     options: {
                       maxTokens: asFiniteNumber(params.maxTokens),
@@ -450,7 +447,6 @@ export function createRuntimeLlm(
                 cfg,
                 assertCurrent: assertPreparedCurrent,
                 hostPluginId: pluginPolicyId,
-                // Provider failures resolve as messages; only visible successful output owns usage.
                 suppressUsage:
                   !text.trim() || !["stop", "length", "toolUse"].includes(result.stopReason),
                 rawUsage: result.usage,

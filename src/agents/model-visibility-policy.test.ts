@@ -1,4 +1,3 @@
-// Explicit model policy tests keep catalog metadata separate from override restrictions.
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.js";
 import { createWarnLogCapture } from "../logging/test-helpers/warn-log-capture.js";
@@ -78,7 +77,6 @@ describe("explicit model visibility policy", () => {
     ];
     const configuredKeys = configuredRefs.map((ref) => JSON.stringify(["demo", ref.slice(5)]));
     expect(configuredKeys.filter((key) => !policy.configuredKeys.has(key))).toEqual([]);
-    // Aliases and per-model params are metadata; they do not pin a model in the picker.
     expect(policy.configuredKeys.has(JSON.stringify(["demo", "default-alias"]))).toBe(false);
     expect(policy.configuredKeys.has(JSON.stringify(["demo", "agent-alias"]))).toBe(false);
   });
@@ -297,7 +295,6 @@ describe("explicit model visibility policy", () => {
       const prefix = segments.length ? `${segments.join("/")}/` : "";
       const wildcardParts = ["fixture", ...segments, "*"];
       const wildcard = padded ? ` ${wildcardParts.join(" / ")} ` : wildcardParts.join("/");
-      // Membership is declared by fixture role, independently of the production matcher.
       const candidates = [
         { provider: "fixture", id: `${prefix}Reader`, wildcard: true, allowed: true },
         { provider: "fixture", id: `${prefix}nested/Reader`, wildcard: true, allowed: true },

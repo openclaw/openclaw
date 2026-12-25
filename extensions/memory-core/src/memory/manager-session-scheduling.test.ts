@@ -158,7 +158,6 @@ describe("session index scheduling", () => {
     );
     harness["syncArchiveFiles"] = index;
     harness["activateFallbackProvider"] = vi.fn(async () => true);
-    // Earlier rebuild failures have reached the existing thirty-minute cap.
     for (let attempt = 0; attempt < 7; attempt++) {
       harness["recordFullReindexFailure"](false);
     }

@@ -135,6 +135,41 @@ describe("exec foreground failures", () => {
     expect(shellCallResultKey(result, "run", "foreground")).toBeUndefined();
   });
 
+  it.each([0, 1])("identifies a local run with saved SSH machines on exit %i", async (exitCode) => {
+    const machines = { Lab: { host: "lab.example", user: "operator", port: 22 } };
+    const tool = fullExec({ config: { gateway: { nodes: { ssh: machines } } } });
+    mockSpawn({ exitCode });
+    const result = await tool.execute("local", { command: "hostname" });
+    expect(requireTextContent(result)).toMatch(/^Execution host: local/);
+    expect(result.details).toMatchObject({ host: "gateway", exitCode });
+    expect(result.details).not.toHaveProperty("nodeId");
+  });
+
+  it("tells the model how long a slow foreground command took", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    for (const elapsedMs of [74_000, 2_000]) {
+      supervisorMock.spawn.mockImplementationOnce(async (input: SpawnInput) => ({
+        activity: { resultSettled: true, lastOutputAtMs: Date.now() },
+        runId: input.runId ?? "call",
+        pid: 1234,
+        startedAtMs: Date.now(),
+        wait: vi.fn(async () => {
+          vi.setSystemTime(Date.now() + elapsedMs);
+          return createRunExit();
+        }),
+        cancel: vi.fn(),
+      }));
+    }
+    const tool = fullExec();
+
+    expect(requireTextContent(await tool.execute("slow", { command: "make" }))).toMatch(
+      /\(took 1m14s\)$/,
+    );
+    expect(requireTextContent(await tool.execute("fast", { command: "make" }))).not.toContain(
+      "took",
+    );
+  });
+
   it("returns a failed text result when the default timeout is exceeded", async () => {
     const tool = fullExec({ timeoutSec: 1, backgroundMs: 10 });
     mockSpawn({

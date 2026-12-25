@@ -30,11 +30,9 @@ import {
   setOpenClawAgentDatabaseValidation,
 } from "./openclaw-agent-db-validation-cache.js";
 
-/** Re-admit the retained connection without replacing its native generation or lease. */
 export function refreshOpenClawAgentDatabaseSchema(
   database: OpenClawAgentDatabase,
   assertCurrent: () => void,
-  runtimeAdmission = true,
 ) {
   const { db, agentId, path: pathname } = database;
   assertCurrent();
@@ -55,15 +53,15 @@ export function refreshOpenClawAgentDatabaseSchema(
       const validation = getOpenClawAgentDatabaseValidation(database);
       return validation && adoptOpenClawAgentDatabaseSchema(database) ? validation : undefined;
     });
-    const verification = readSqliteDatabaseIntegrityVerification(db);
-    if (reused && (runtimeAdmission || verification)) {
+    if (reused) {
       return reused;
     }
+    const verification = readSqliteDatabaseIntegrityVerification(db);
     const validation = getOpenClawAgentDatabaseValidation(database);
     invalidateOpenClawAgentDatabaseSchema(database);
     const convergence = runSqliteIntegrityOperationSync(
       agentDatabaseIntegrityBeforeMutationSteps(db, agentId, pathname, {
-        runtimeAdmission,
+        runtimeAdmission: true,
         verification,
         reuseRuntimeIntegrity: Boolean(validation),
       }),
@@ -73,14 +71,12 @@ export function refreshOpenClawAgentDatabaseSchema(
     if (convergence) {
       ensureOpenClawAgentSchema(db, agentId, pathname);
     }
-    // Integrity admission or same-version repair already checked the runtime schema.
     const checkedSchema = runSqliteSchemaReadSnapshotSync(db, () => {
       admitSqliteSchema(db);
       assertCanonicalSessionValidationSchema(db);
       assertCurrent();
       return getAdmittedSqliteSchemaFacts(db);
     });
-    // Release the pin before host publication, retaining only the catalog we checked.
     if (!checkedSchema || !adoptSqliteSchemaFacts(db, checkedSchema)) {
       throw new AgentDatabaseSchemaAdmissionChangedError();
     }

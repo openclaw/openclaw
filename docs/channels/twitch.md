@@ -6,28 +6,15 @@ title: "Twitch"
 sidebarTitle: "Twitch"
 ---
 
-Twitch chat support over Twitch's chat (IRC) interface via the Twurple client. OpenClaw signs in as a Twitch bot account, joins one channel per configured account, and replies in that channel.
+OpenClaw signs in to Twitch chat as a bot account, joins one channel per configured account, and replies in that channel.
 
 ## Install
 
-Twitch ships as an official plugin; it is not part of the core install.
+```bash
+openclaw plugins install @openclaw/twitch
+```
 
-<Tabs>
-  <Tab title="npm registry">
-    ```bash
-    openclaw plugins install @openclaw/twitch
-    ```
-  </Tab>
-  <Tab title="Local checkout">
-    ```bash
-    openclaw plugins install ./path/to/local/twitch-plugin
-    ```
-  </Tab>
-</Tabs>
-
-`plugins install` registers and enables the plugin. Picking Twitch during `openclaw onboard` or `openclaw channels add` installs it on demand. Use the bare package name to follow the current release; pin an exact version only for reproducible installs. Requires OpenClaw 2026.4.10 or newer.
-
-Details: [Plugins](/tools/plugin)
+`openclaw onboard` and `openclaw channels add` also install it when you pick Twitch. See [Plugins](/tools/plugin) for other install options.
 
 ## Quick setup
 
@@ -53,7 +40,7 @@ Details: [Plugins](/tools/plugin)
     - Env: `OPENCLAW_TWITCH_ACCESS_TOKEN=...` (default account only)
     - Or config: `channels.twitch.accessToken`
 
-    If both are set, config takes precedence (the env var is only a fallback for the default account).
+    If both are set, config wins.
 
   </Step>
   <Step title="Start the gateway">
@@ -84,19 +71,13 @@ Minimal config:
 }
 ```
 
-## What it is
+<a id="what-it-is" />
+<a id="inbound-durability" />
 
-- A Twitch channel owned by the Gateway.
-- Replies always go back to the Twitch channel the message came from.
-- Each joined channel maps to an isolated group session key `agent:<agentId>:twitch:group:<channel>`.
-- `username` is the bot's account (who authenticates), `channel` is which chat room to join. One account entry joins exactly one channel.
-- Tokens work with or without the `oauth:` prefix; OpenClaw normalizes both ways (the setup wizard expects the `oauth:` form).
-
-## Inbound durability
-
-OpenClaw durably queues each accepted Twitch chat message before normal dispatch. Pending or retryable messages survive a Gateway restart, stay serialized for the configured channel, and use Twitch's message ID to suppress duplicate queue entries while the active or retained completion record exists.
-
-Twitch chat does not replay a `PRIVMSG` after the client has accepted it. This protects the local accept-to-dispatch crash window, but it cannot recover messages missed before durable admission. If the queue append itself fails, OpenClaw logs the failure; reconnecting does not ask Twitch to resend that message.
+- `username` is the bot's account. `channel` is the chat room to join.
+- Each joined channel has its own session: `agent:<agentId>:twitch:group:<channel>`.
+- Tokens work with or without the `oauth:` prefix, but the setup wizard expects it.
+- Received messages survive a Gateway restart. Messages sent while the bot is disconnected are lost.
 
 ## Token refresh (optional)
 
@@ -119,11 +100,11 @@ For automatic refresh, create your own app at the [Twitch Developer Console](htt
 }
 ```
 
-With both set, the plugin uses a refreshing auth provider that renews tokens before expiration and logs each refresh. Without `refreshToken` it logs `token refresh disabled (no refresh token)`; without `clientSecret` it falls back to a static (non-refreshing) token.
+OpenClaw then renews the token before it expires and logs each refresh. Both fields are required.
 
 ## Multi-account support
 
-Use `channels.twitch.accounts` with per-account credentials. See [Configuration](/gateway/configuration) for the shared pattern.
+Use `channels.twitch.accounts` with per-account credentials. See the [shared account schema](/gateway/config-channels/shared-policies#multi-account-all-channels).
 
 Example (one bot account in two channels):
 
@@ -162,7 +143,7 @@ In the setup wizard, **Disabled** blocks all chat by writing an empty `allowFrom
 
 Choosing **Open** or **Disabled** discards any previous user IDs. Switching back to **Allowlist** does not restore them; configure `allowFrom` again to restrict access to specific IDs.
 
-Existing configurations with no `allowFrom` and empty or absent `allowedRoles` remain open. There is no automatic migration because those values do not record whether Disabled was intended. Reselect **Disabled** in setup or configure `allowFrom: []` to block chat.
+With no `allowFrom` and no `allowedRoles`, everyone in chat can trigger the bot. Set `allowFrom: []` to block chat.
 
 **Available roles:** `"moderator"`, `"owner"`, `"vip"`, `"subscriber"`, `"all"`.
 
@@ -234,18 +215,8 @@ Find yours with the [username to ID converter](https://www.streamweasels.com/too
 
 ## Troubleshooting
 
-### Execution identity audit
-
-With [execution identity collection](/gateway/audit#run-identity-inspection) enabled,
-a trusted native Twitch plugin attributes the run to the native Twitch sender,
-scoped to the configured account. The audit stores an opaque identity, not the raw
-Twitch user ID. Roles such as moderator authorize access; they do not replace
-the sender's identity. Missing native user IDs remain unknown even when a role or
-open policy allows a reply. External plugin installations do not gain trusted
-participant evidence through this path. Audit collection never changes these
-access decisions.
-
-### Connection and replies
+<a id="execution-identity-audit" />
+<a id="connection-and-replies" />
 
 First, run diagnostic commands:
 
@@ -279,8 +250,7 @@ openclaw channels status --probe
 
     If you see `token refresh disabled (no refresh token)`:
 
-    - Provide `clientSecret`
-    - Provide `refreshToken`
+    - Set both `clientSecret` and `refreshToken`
 
   </Accordion>
 </AccordionGroup>
@@ -337,40 +307,6 @@ openclaw channels status --probe
 - `channels.twitch.defaultAccount` - Which account name is the default
 - `channels.twitch.markdown.tables` - Markdown table rendering mode (`off` | `bullets` | `code` | `block`)
 
-Full example:
-
-```json5
-{
-  channels: {
-    twitch: {
-      enabled: true,
-      defaultAccount: "default",
-      accounts: {
-        default: {
-          username: "openclaw",
-          accessToken: "oauth:abc123...",
-          clientId: "xyz789...",
-          channel: "yourchannel",
-          clientSecret: "secret123...",
-          refreshToken: "refresh456...",
-          allowFrom: ["123456789"],
-        },
-        second: {
-          username: "mybot",
-          accessToken: "oauth:def456...",
-          clientId: "uvw012...",
-          channel: "your_channel",
-          enabled: true,
-          expiresIn: 14400,
-          obtainmentTimestamp: 1706092800000,
-          allowedRoles: ["moderator"],
-        },
-      },
-    },
-  },
-}
-```
-
 ## Tool actions
 
 The agent can send Twitch messages through the message tool `send` action:
@@ -388,19 +324,14 @@ When replying in a Twitch conversation, omit `to` to use the current conversatio
 
 ## Safety and ops
 
-- **Treat tokens like passwords** - never commit tokens to git.
-- **Use automatic token refresh** for long-running bots.
-- **Use user ID allowlists** instead of usernames for access control.
-- **Monitor logs** for token refresh events and connection status.
-- **Scope tokens minimally** - only request `chat:read` and `chat:write`.
-- **If stuck**: restart the gateway after confirming no other process owns the session.
+- Never commit tokens to git. Request only `chat:read` and `chat:write`.
+- Use automatic token refresh for long-running bots.
+- Use user IDs, not usernames, for access control.
 
 ## Limits
 
 - **500 characters** per message; longer replies are chunked at word boundaries.
 - Markdown is stripped before sending (Twitch chat is plain text; newlines become spaces).
-- Text that becomes empty after Markdown stripping, such as `---`, is recorded as intentionally not sent and does not count as a delivered message.
-- OpenClaw adds no rate limiting of its own; the Twurple chat client handles Twitch rate limits.
 
 ## Related
 

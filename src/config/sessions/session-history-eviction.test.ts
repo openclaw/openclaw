@@ -1,11 +1,15 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { Worker } from "node:worker_threads";
 import { describe, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
+import {
+  explainQueryPlan,
+  observeQueries,
+} from "../../test-utils/sqlite-query-plan.test-support.js";
 
 const evictionWarnSpy = vi.hoisted(() => vi.fn());
 vi.mock("../../logging/subsystem.js", async () => {
@@ -22,8 +26,17 @@ vi.mock("../../logging/subsystem.js", async () => {
     },
   };
 });
+import { createCronSessionRowWriter } from "../../cron/isolated-agent/run-prepare-runtime.js";
+import {
+  createCronRunContinuationSession,
+  createPersistCronSessionEntry,
+} from "../../cron/isolated-agent/run-session-state.js";
+import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key.js";
+import { prepareCronSession } from "../../cron/isolated-agent/session.js";
+import { sweepCronRunSessions } from "../../cron/session-reaper.js";
 import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import * as sqliteQueries from "../../infra/kysely-sync.js";
+import { fileLogTransport } from "../../logging/logger-file-transport.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { closeCachedOpenClawAgentDatabase } from "../../state/openclaw-agent-db-lifecycle.js";
@@ -31,7 +44,12 @@ import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agen
 import { createOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-state-db-async-lifecycle.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { appendSqliteTrajectoryRuntimeEvents } from "../../trajectory/runtime-store.test-support.js";
+import { appendTrajectoryLog } from "../../trajectory/runtime-log-store.js";
+import {
+  appendSqliteTrajectoryRuntimeEvents,
+  createTrajectoryEvent,
+} from "../../trajectory/runtime-store.test-support.js";
+import type { OpenClawConfig } from "../types.js";
 import * as diskBudgetModule from "./disk-budget.js";
 import { measureSessionPhysicalDiskUsage } from "./disk-budget.js";
 import {
@@ -44,6 +62,14 @@ import {
 } from "./session-accessor.js";
 import { loadSessionEntryReadOnly } from "./session-accessor.sqlite-entry.js";
 import * as sessionReferences from "./session-accessor.sqlite-references.js";
+import {
+  restoreSessionColdTranscript,
+  runSessionColdStorageMaintenance,
+} from "./session-cold-storage.js";
+import {
+  maintenanceConfig as coldStorageMaintenanceConfig,
+  setTranscriptActivity,
+} from "./session-cold-storage.test-support.js";
 import * as archivePruning from "./session-history-archive-pruning.js";
 import { installHistoryBudgetState } from "./session-history-budget-state.test-support.js";
 import { createSessionHistoryBudgetFixture } from "./session-history-budget.test-support.js";
@@ -53,6 +79,7 @@ import {
   kickSessionHistoryDiskBudgetMaintenance,
 } from "./session-history-eviction.js";
 import { deriveSessionPredicateColumns } from "./session-predicate-columns.js";
+import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import * as workerReaders from "./session-transcript-worker-readers.js";
 import { resolveMaintenanceConfigFromInput } from "./store-maintenance.js";
 import type { SessionEntry } from "./types.js";
@@ -154,6 +181,103 @@ describe("SQLite historical session disk budget", () => {
   };
   const defaultMaintenance = () =>
     resolveMaintenanceConfigFromInput({ mode: "enforce", ...budget().maintenance });
+
+  it("reclaims persisted cron rollover history without deleting current or shared generations", async () => {
+    const cfg: OpenClawConfig = { session: { store: storePath } };
+    const keys = resolveCronRunSessionKeys({
+      job: {
+        id: "budget-rollover",
+        name: "budget rollover",
+        enabled: true,
+        createdAtMs: 1,
+        updatedAtMs: 1,
+        schedule: { kind: "every", everyMs: 60_000 },
+        sessionTarget: "isolated",
+        wakeMode: "now",
+        payload: { kind: "agentTurn", message: "synthetic budget proof" },
+        state: {},
+      },
+      agentId: "main",
+      cfg,
+    });
+    const sessionKey = keys.agentSessionKey;
+    expect(keys.usesDetachedRunSession).toBe(true);
+    const generations: string[] = [];
+    for (let index = 0; index < 4; index++) {
+      const cron = await prepareCronSession({
+        cfg,
+        sessionKey,
+        agentId: "main",
+        nowMs: Date.now() + index,
+        forceNew: keys.usesDetachedRunSession,
+        exactRunSession: keys.usesDetachedRunSession || keys.baseSessionKey.startsWith("cron:"),
+      });
+      await createPersistCronSessionEntry({
+        cronSession: cron,
+        agentSessionKey: sessionKey,
+        workspaceDir: tempDir,
+        persistSessionEntry: createCronSessionRowWriter({
+          agentId: "main",
+          agentSessionKey: sessionKey,
+        }),
+      })();
+      const runSessionKey = `${sessionKey}:run:${cron.sessionEntry.sessionId}`;
+      const continuation = createCronRunContinuationSession({ cronSession: cron, runSessionKey });
+      await continuation.initialize();
+      await append(runSessionKey, cron.sessionEntry.sessionId, "x".repeat(256 * 1024));
+      await continuation.seal({ basePersisted: true });
+      generations.push(cron.sessionEntry.sessionId);
+    }
+    const reaped = await sweepCronRunSessions({
+      agentId: "main",
+      sessionStorePath: storePath,
+      nowMs: Date.now() + 25 * 60 * 60 * 1000,
+      log: { debug() {}, info() {}, warn() {}, error() {} },
+    });
+    expect(reaped.pruned).toBe(4);
+    const [oldest, shared, previous, current] = generations as [string, string, string, string];
+    expect(loadSessionEntryReadOnly({ storePath, sessionKey })?.usageFamilySessionIds).toEqual(
+      generations,
+    );
+    await entry("agent:main:shared-cron-generation", { sessionId: shared, updatedAt: Date.now() });
+    setTranscriptActivity({ agentId: "main", path: database().path }, oldest, 1);
+    await expect(
+      runSessionColdStorageMaintenance({ config: coldStorageMaintenanceConfig(storePath) }),
+    ).resolves.toMatchObject({ archivedTranscripts: 1 });
+    await expect(inspectSqliteSessionHistoryDiskBudget(budget())).resolves.toMatchObject({
+      wouldMutate: false,
+    });
+    await restoreSessionColdTranscript({ storePath, sessionKey, sessionId: oldest });
+    expect(sessionReferences.readReferencedSessionIds(database(), undefined, generations)).toEqual(
+      new Set(generations),
+    );
+    for (const assertCurrent of [undefined, () => {}]) {
+      expect(
+        sessionReferences.readReferencedSessionIds(
+          database(),
+          undefined,
+          generations,
+          {},
+          assertCurrent,
+        ),
+      ).toEqual(new Set([shared, previous, current]));
+    }
+    settlePhysicalUsage();
+    const before = await measureSessionPhysicalDiskUsage(storePath);
+    const highWaterBytes = before.totalBytes - 64 * 1024;
+    const result = await enforceSqliteSessionHistoryDiskBudget({
+      storePath,
+      mode: "enforce",
+      maintenance: resolveMaintenanceConfigFromInput({
+        maxDiskBytes: before.totalBytes - 1,
+        highWaterBytes,
+      }),
+    });
+    expectSessions({ [shared]: true, [previous]: true, [current]: true });
+    expect(result?.removedEntries).toBe(1);
+    expect(sessionExists(oldest)).toBe(false);
+    expect(result?.totalBytesAfter).toBeLessThanOrEqual(highWaterBytes);
+  });
 
   it.each([
     [64 * 1024, 1, false, "worker"],
@@ -288,8 +412,6 @@ describe("SQLite historical session disk budget", () => {
         loadSessionEntryReadOnly({ sessionKey: `agent:main:bulk-${index}`, storePath }),
       ).toMatchObject({ sessionId: `bulk-${index}-live` });
     }
-    // Planner estimates can remain stale after history-only deletion; its entry
-    // count did not change and transcript readers use session-scoped indexes.
     expect(windowStatistics()).toEqual({ stat: expect.stringMatching(/^130\b/u) });
   });
 
@@ -351,6 +473,59 @@ describe("SQLite historical session disk budget", () => {
     });
     expect(readArchiveNames("cap-archived")).toHaveLength(0);
   });
+
+  it.each(["single store", "shared budget", "full disk"])(
+    "reclaims expired trace rows before pruning a reset archive (%s)",
+    async (scenario) => {
+      const sessionId = "rolling";
+      const agentId = scenario === "shared budget" ? "work" : "main";
+      if (agentId === "work") {
+        tempDir = testState.path("custom");
+        fs.mkdirSync(tempDir, { recursive: true });
+        storePath = path.join(tempDir, "sessions.json");
+        await entry("agent:main:active", { sessionId: "active", updatedAt: Date.now() });
+      }
+      await replaceSessionEntry(
+        { agentId, storePath, sessionKey: `agent:${agentId}:rolling` },
+        { sessionId, updatedAt: Date.now() },
+      );
+      const archive = path.join(tempDir, "prior.jsonl.reset.2026-01-01T00-00-00.000Z");
+      fs.writeFileSync(archive, "prior history");
+      const target = resolveSqliteTargetFromSessionStorePath(storePath, { agentId });
+      const options = { agentId, path: target.path };
+      const rows = Array.from({ length: 33 }, (_, seq) => {
+        const row = createTrajectoryEvent({ sessionId, seq: seq + 10, type: "tool.result" });
+        return { ...row, line: JSON.stringify(row) };
+      });
+      const maxRuntimeBytes = 32 * (Buffer.byteLength(rows[0]!.line) + 1);
+      const input = { sessionId, maxRuntimeBytes, events: rows.slice(0, 32) };
+      const policy = () => ({ trajectoryArchiveGuard: true });
+      const windowFacts = await appendTrajectoryLog(options, input, policy, () => {});
+      settlePhysicalUsage();
+      const { totalBytes } = await measureSessionPhysicalDiskUsage(storePath);
+      await appendTrajectoryLog(
+        options,
+        { ...input, events: rows.slice(32), windowFacts },
+        policy,
+        () => {},
+      );
+
+      if (scenario === "full disk") {
+        vi.spyOn(fileLogTransport, "writeBatch").mockRejectedValue(
+          new Error("ENOSPC: no space left on device, write"),
+        );
+      }
+      const result = await enforce(totalBytes + 128, 1);
+      expect(fs.readFileSync(archive, "utf8")).toBe("prior history");
+      const actual = await measureSessionPhysicalDiskUsage(storePath);
+      expect(result?.totalBytesAfter).toBe(actual.totalBytes);
+      if (scenario !== "full disk") {
+        expect(result?.totalBytesAfter).toBeLessThanOrEqual(totalBytes + 128);
+      }
+      await enforce(1);
+      expect(fs.existsSync(archive)).toBe(false);
+    },
+  );
 
   it("remeasures incompressible archive publication before declaring high water", async () => {
     await seed("incompressible", randomBytes(192 * 1024).toString("base64"));
@@ -480,8 +655,6 @@ describe("SQLite historical session disk budget", () => {
 
       expect(result?.removedEntries).toBe(1);
       expect(sessionExists("trajectory-history")).toBe(false);
-      // Trajectory-only sessions carry no transcript; eviction reclaims their
-      // diagnostic telemetry without writing an empty archive artifact.
       expect(readArchiveNames("trajectory-history")).toHaveLength(0);
       expectSessions({ "admitted-history": true, "route-history": true, "live-history": true });
     } finally {
@@ -548,7 +721,6 @@ describe("SQLite historical session disk budget", () => {
       const historyRequests: string[] = [];
       let protectionChanged = false;
       vi.spyOn(reclamation, "runSqliteSessionReclamation").mockImplementation(async (params) => {
-        // Automatic entry planning shares this transport; inject only at the history attempt.
         if (params.plan.kind === "history-eviction") {
           historyRequests.push(params.plan.sessionId);
           if (params.plan.sessionId === "race-old") {
@@ -579,7 +751,6 @@ describe("SQLite historical session disk budget", () => {
       expect(historyRequests).toEqual(["race-old"]);
       expect(protectionChanged).toBe(true);
       expectRetainedHistory("race-old", sessionKey);
-      // An explicit operator delete still owns every generation, even when pinned or archived.
       expect(await remove(sessionKey)).toMatchObject({ deleted: true });
       expect(sessionExists("race-old")).toBe(false);
     },
@@ -591,9 +762,15 @@ describe("SQLite historical session disk budget", () => {
   ] as const)(
     "rechecks cross-owner references written through a $writerKind after $after",
     async ({ writerKind, after }) => {
-      const sessionKey = "agent:main:reference";
-      const referringKey = "agent:main:reference-survivor";
-      await seed("reference", "retain cross-owner history", Date.now());
+      const sessionKey = "agent:main:cron:reference";
+      const referringKey = "agent:main:cron:reference-survivor";
+      await history(
+        "reference-old",
+        "reference-live",
+        sessionKey,
+        "retain cross-owner history",
+        Date.now(),
+      );
       const archive = await import("./session-accessor.sqlite-archive.js");
       const materialize = archive.materializeSessionHistoryEvictionPlan;
       const addReference = () => {
@@ -619,7 +796,6 @@ describe("SQLite historical session disk budget", () => {
               columns.session_started_at,
               columns.has_optional_references,
             );
-          // Complete the canonical writer's validity settlement for this healthy fixture row.
           writer
             .prepare("UPDATE session_nodes SET entry_valid = 1 WHERE session_key = ?")
             .run(referringKey);
@@ -644,7 +820,6 @@ describe("SQLite historical session disk budget", () => {
       expect(await enforce()).toMatchObject({ removedEntries: 0 });
       expect(materialization).toHaveBeenCalledOnce();
       expectRetainedHistory("reference-old", sessionKey);
-      // Excluding the deliberately deleted owner must not exclude a surviving reference.
       expect(await remove(sessionKey)).toMatchObject({ deleted: true });
       expect(sessionExists("reference-old")).toBe(true);
       expect(readTranscript("reference-old", referringKey)).not.toEqual([]);
@@ -721,8 +896,6 @@ describe("SQLite historical session disk budget", () => {
   });
 
   it("finishes a budget sweep kicked inside a turn after that turn is stopped", async () => {
-    // Entry writes kick the store-wide sweep from inside turns; stopping the turn must not
-    // cancel the sweep's eviction mutation through the turn's controller context.
     await createHistoricalTranscript({
       content: "kicked " + "x".repeat(64 * 1024),
       nextSessionId: "kicked-live",
@@ -800,5 +973,69 @@ describe("SQLite historical session disk budget", () => {
     expect(result).toMatchObject({ overBudget: true, removedEntries: 0, removedFiles: 0 });
     expect(sessionExists("warn-old")).toBe(true);
     expect(readArchiveNames("warn-old")).toHaveLength(0);
+  });
+
+  it("narrows session_nodes reference lookups through covering indexes without full table scan", async () => {
+    await seed("refs");
+    const owner = database();
+    const nativeDb = requireNativeSqliteDatabase(owner.db);
+    const insertNode = (sessionKey: string, currentSessionId: string, nodeEntry: object) => {
+      const entryJson = JSON.stringify(nodeEntry);
+      const columns = deriveSessionPredicateColumns(entryJson);
+      nativeDb
+        .prepare(
+          `INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at,
+            session_started_at, has_optional_references, entry_valid) VALUES (?, ?, ?, 1, ?, ?, 1)`,
+        )
+        .run(
+          sessionKey,
+          currentSessionId,
+          entryJson,
+          columns.session_started_at,
+          columns.has_optional_references,
+        );
+    };
+    insertNode("agent:main:untrimmed", "  trimmed-target  ", {
+      sessionId: "  trimmed-target  ",
+      updatedAt: 1,
+    });
+    insertNode("agent:main:optional-ref", "other-current", {
+      sessionId: "other-current",
+      updatedAt: 1,
+      usageFamilySessionIds: ["optional-target"],
+    });
+    insertNode("agent:main:excluded", "excluded-target", {
+      sessionId: "excluded-target",
+      updatedAt: 1,
+    });
+
+    const captured: Array<{ sql: string; params: SQLInputValue[] }> = [];
+    {
+      using _ = observeQueries(/projected_nodes/, (sql, params) => {
+        captured.push({ sql, params });
+      });
+      const referenced = sessionReferences.readReferencedSessionIds(
+        owner,
+        new Set(["agent:main:excluded"]),
+        ["trimmed-target", "optional-target", "excluded-target", "absent-target"],
+      );
+      expect([...referenced].toSorted()).toEqual(["optional-target", "trimmed-target"]);
+    }
+
+    expect(captured).toHaveLength(1);
+    const planDetails = explainQueryPlan(owner.db, captured[0]!.sql, captured[0]!.params).split(
+      "\n",
+    );
+    expect(
+      planDetails.some((detail) =>
+        detail.includes("USING COVERING INDEX idx_agent_session_nodes_current_session_id"),
+      ),
+    ).toBe(true);
+    expect(
+      planDetails.some((detail) =>
+        detail.includes("USING COVERING INDEX idx_agent_session_nodes_optional_references"),
+      ),
+    ).toBe(true);
+    expect(planDetails.some((detail) => detail === "SCAN session_nodes")).toBe(false);
   });
 });

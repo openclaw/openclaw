@@ -29,8 +29,6 @@ export function maintainCronRunHistoryInWorker(
   database: OpenClawStateDatabase,
   input: { snapshot: CronRuntimeMutationContracts["cron.maintainHistory"]["snapshot"] },
 ): CronRuntimeWorkerOperations["cron.maintainHistory"]["output"] {
-  // Planning facts decide this sweep; retained payloads load below only for runs it reconciles,
-  // so a large history is never materialized whole in the heap-limited worker.
   const records = readCronRunRecordsInDatabase(database.db, undefined, undefined, {
     planningOnly: true,
   });
@@ -69,11 +67,6 @@ export function maintainCronRunHistoryInWorker(
   );
 }
 
-/**
- * Reconciliation copies the reconciled row's own payload, or that of its recovery candidate, which
- * shares the row's exact job and run identity. Load full payloads for exactly those rows, by task
- * id, and replan on them; every other row keeps its planning projection.
- */
 function planWithReconciliationPayloads(
   db: EngineConnection,
   records: readonly CronRunRecord[],
@@ -185,9 +178,26 @@ export function recordCronFailureAlertOutcomeInWorker(
           jobIds: repairJobIds,
         });
       }
+      if ("rejectedRepairId" in input.outcome) {
+        const { rejectedRepairId } = input.outcome;
+        const rejected = job?.state.checkFailures?.filter(
+          (check) => check.repairId === rejectedRepairId,
+        );
+        if (!job || !rejected?.length) {
+          return { outcome: {} };
+        }
+        for (const check of rejected) {
+          delete check.repairId;
+        }
+        updateCronRuntimeRow(db, input.storeKey, job);
+        return { outcome: { job } };
+      }
       const ownsCycle =
         job !== undefined &&
-        job.state.lastRunAtMs === input.runAtMs &&
+        (job.state.lastRunAtMs === input.runAtMs ||
+          (job.state.lastRunStatus === "skipped" &&
+            input.notificationId !== undefined &&
+            input.alertAtMs !== undefined)) &&
         job.state.lastFailureAlertAtMs === input.alertAtMs &&
         job.state.lastFailureNotificationId === input.notificationId &&
         job.state.lastFailureNotificationDeliveryStatus === "unknown";

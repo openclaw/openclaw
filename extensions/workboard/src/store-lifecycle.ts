@@ -7,7 +7,7 @@ export function registerWorkboardStoreLifecycle(
   stopServices?: () => void | Promise<void>,
 ): void {
   const dispose = async () => {
-    // Stop producers before the store drains admitted work and closes its connection.
+    store.cancelPendingAdmission?.();
     await stopServices?.();
     await store.close();
   };
@@ -15,7 +15,6 @@ export function registerWorkboardStoreLifecycle(
     id: "workboard-sqlite-store",
     dispose,
     cleanup: ({ reason, sessionKey, runId }) => {
-      // Session cleanup shares this hook, but only registry retirement owns the whole store.
       if (
         sessionKey === undefined &&
         runId === undefined &&

@@ -32,7 +32,6 @@ export function isEngineIdleControl(scenario: EngineScenario): scenario is Engin
   return "idleControl" in scenario && scenario.idleControl === true;
 }
 
-/** Same native visibility and CPU window as app idle, without an app or Gateway. */
 export function createEngineIdleControls(durationMs = 30_000): readonly EngineIdleControl[] {
   return ["blank", "static"].map((kind): EngineIdleControl => ({
     id: `idle-control-${kind}-hidden`,
@@ -62,7 +61,6 @@ export function createEngineIdleControls(durationMs = 30_000): readonly EngineId
   }));
 }
 
-/** Endpoint reads only: no sampling timer or observer adds work during idle. */
 export async function readEngineIdleState(page: Page) {
   const resources = await readControlUiResourceCounts(page);
   const state = await page.evaluate(() => {
@@ -131,7 +129,6 @@ export async function readEngineIdleState(page: Page) {
   return { resources, document: state };
 }
 
-/** Correctness probe after CPU/paint collection, including a previously offscreen row. */
 export async function verifyEngineIdleClocks(page: Page, gateway: MockGatewayControls) {
   const clocks = page.locator(".sidebar-recent-session openclaw-elapsed-time");
   const checked = [];
@@ -151,7 +148,6 @@ export async function verifyEngineIdleClocks(page: Page, gateway: MockGatewayCon
       throw new Error("Clock fixture has no start time");
     }
     await clock.scrollIntoViewIfNeeded();
-    // Compare at the formatter's precision: hour-long runs omit seconds.
     const deadline = Date.now() + 3_000;
     for (;;) {
       const { label, now } = await clock.evaluate((element) => ({
@@ -243,7 +239,6 @@ export function createEngineIdleScenarios(durationMs = 30_000): readonly EngineS
     settings: { ...source.settings, locale: "en" },
     visibility: hidden ? "hidden" : undefined,
     expected: `A connected production page retains its route and native visibility for ${durationMs} ms without input.`,
-    // The wait belongs to Node; a browser timeout would create measured page work.
     run: async () => {
       await new Promise<void>((resolve) => {
         setTimeout(resolve, durationMs);
@@ -271,7 +266,6 @@ export function createEngineIdleScenarios(durationMs = 30_000): readonly EngineS
           await page.mouse.wheel(0, distance / 4);
           await page.waitForFunction(
             (minimum) => document.querySelector(".sidebar-shell__body")!.scrollTop >= minimum,
-            // WebKit rounds each wheel delta to CSS pixels.
             (distance * step) / 4 - step,
           );
           await frames(page);
@@ -326,6 +320,7 @@ export function createEngineIdleScenarios(durationMs = 30_000): readonly EngineS
         {
           ...clocks,
           fixtureOverrides: (_sandbox, base) => ({
+            assistantAvatar: "",
             sessions: base.sessions.map((row, index) =>
               index > count && index <= 200
                 ? { ...row, hasActiveRun: false, activeRunIds: [], status: "done" }
@@ -344,8 +339,9 @@ export function createEngineIdleScenarios(durationMs = 30_000): readonly EngineS
             }
             await page.waitForFunction(
               (expected) =>
-                document.querySelectorAll(".sidebar-recent-session openclaw-elapsed-time")
-                  .length === expected,
+                document.querySelectorAll(
+                  ".sidebar-recent-session :is(.session-glyph__ring, .session-glyph__trace)",
+                ).length === expected,
               count,
             );
             const viewport = page.viewportSize()!;
@@ -364,10 +360,10 @@ export function createEngineIdleScenarios(durationMs = 30_000): readonly EngineS
         desktop,
         {
           ...desktop,
-          id: "idle-sidebar-clock-mobile-open-1",
+          id: "idle-sidebar-running-mobile-open-1",
           viewports: ["mobile"],
           expected:
-            "A touch-capable mobile page retains one visible running-session clock in its open navigation drawer without input.",
+            "A touch-capable mobile page retains one visible running-session ring in its open navigation drawer without input.",
           prepare: async (page, gateway) => {
             await desktop.prepare(page, gateway);
             const viewport = page.viewportSize()!;
@@ -375,38 +371,24 @@ export function createEngineIdleScenarios(durationMs = 30_000): readonly EngineS
               const drawer = document.querySelector<HTMLElement>(
                 ".shell--mobile-nav.shell--nav-drawer-open > .shell-nav",
               );
-              const runningClocks = drawer?.querySelectorAll<HTMLElement>(
-                ".sidebar-recent-session openclaw-elapsed-time",
+              const rings = drawer?.querySelectorAll(
+                ".sidebar-recent-session :is(.session-glyph__ring, .session-glyph__trace)",
               );
-              const clock = runningClocks?.[0];
-              const row = clock?.closest(".sidebar-recent-session");
-              const clockStyle = clock ? getComputedStyle(clock) : undefined;
-              // ElapsedTime uses display: contents; measure its rendered text.
-              const range = document.createRange();
-              if (clock) {
-                range.selectNodeContents(clock);
-              }
-              const bounds = range.getBoundingClientRect();
-              const port = clock?.closest(".sidebar-shell__body")?.getBoundingClientRect();
+              const ring = rings?.[0];
+              const bounds = ring?.getBoundingClientRect() ?? new DOMRect();
+              const port = ring?.closest(".sidebar-shell__body")?.getBoundingClientRect();
               return {
                 viewport: innerWidth === width && innerHeight === height,
-                // WebKit/Firefox can emulate touch while reporting zero maxTouchPoints.
                 coarsePointer: matchMedia("(pointer: coarse)").matches,
                 visibleDocument: document.visibilityState === "visible",
                 modalDrawer:
                   drawer?.getAttribute("aria-modal") === "true" &&
                   drawer.getAttribute("aria-hidden") !== "true" &&
                   !drawer.inert,
-                oneClock: runningClocks?.length === 1,
-                visibleRow:
-                  row?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) === true,
-                labeledClock: Boolean(clock?.textContent?.trim()),
-                running: Boolean(
-                  row?.querySelector(".session-glyph__ring, .session-glyph__trace-run"),
-                ),
-                visibleText:
-                  clockStyle?.visibility === "visible" &&
-                  clockStyle.opacity !== "0" &&
+                oneRing: rings?.length === 1,
+                visibleRing:
+                  ring?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ===
+                    true &&
                   bounds.width > 0 &&
                   bounds.height > 0 &&
                   bounds.right > 0 &&
@@ -417,7 +399,7 @@ export function createEngineIdleScenarios(durationMs = 30_000): readonly EngineS
             }, viewport);
             if (Object.values(ready).some((condition) => !condition)) {
               throw new Error(
-                `Mobile idle requires the selected touch viewport, an open modal drawer, and one visible running-session clock: ${JSON.stringify(ready)}`,
+                `Mobile idle requires the selected touch viewport, an open modal drawer, and one visible running-session ring: ${JSON.stringify(ready)}`,
               );
             }
           },

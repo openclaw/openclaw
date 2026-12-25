@@ -8,6 +8,8 @@ import { resolveGatewayTaskScriptPath } from "../daemon/paths.js";
 import type { GatewayService, GatewayServiceInstallArgs } from "../daemon/service-types.js";
 import type { PackageUpdateTransaction } from "../infra/package-update-swap-contract.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
+import { distroboxTestEnv, setHostUserRuntime } from "../test-utils/container-host-fs.js";
+import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { buildGatewayInstallPlan } from "./daemon-install-helpers.js";
 import { prepareGatewayServiceInstall } from "./gateway-service-setup.js";
 
@@ -16,8 +18,17 @@ const mocks = vi.hoisted(() => ({
   runGlobalPackageUpdateSteps: vi.fn(),
 }));
 
-// The fake keeps the updater's activation hooks and transaction, so install ordering, restore
-// and retirement stay observable.
+vi.mock("node:fs", async (importOriginal) =>
+  (await import("../test-utils/container-host-fs.js")).withHostUserRuntime(
+    await importOriginal<typeof import("node:fs")>(),
+  ),
+);
+vi.mock("../daemon/systemd-user-transport.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/systemd-user-transport.js")>()),
+  resolveSystemdUserTransport: (await import("../test-utils/container-host-fs.js"))
+    .selectTestTransport,
+}));
+
 // mock-isolation: npm staging is the package updater's own contract and must not run here.
 vi.mock("../infra/package-update-steps.js", () => ({
   runGlobalPackageUpdateSteps: mocks.runGlobalPackageUpdateSteps,
@@ -73,7 +84,6 @@ describe("Gateway service planned from a disposable npx CLI", () => {
     process.argv = ["node", path.join(npxPackage, "openclaw.mjs"), "gateway", "install"];
     events.length = 0;
     stagedFiles = undefined;
-    // Stage and validate first, wait at the activation gate, then register the swap transaction.
     mocks.runGlobalPackageUpdateSteps.mockImplementation(
       async (params: {
         validateCandidate?: (root: string) => Promise<Array<{ exitCode: number | null }>>;
@@ -130,7 +140,6 @@ describe("Gateway service planned from a disposable npx CLI", () => {
   const durableLayout = () =>
     resolveNpmGlobalPrefixLayoutFromPrefix(path.join(root, "state", "npm"));
   const durableEntrypoint = () => path.join(durableLayout().globalRoot, "openclaw", "openclaw.mjs");
-  // The real argument builder picks the package's dist entry; the durable copy gets the same one.
   const durableRuntimeEntry = () =>
     path.join(durableLayout().globalRoot, "openclaw", "dist", "index.js");
   const installedArguments = (gateway: GatewayService) =>
@@ -154,7 +163,6 @@ describe("Gateway service planned from a disposable npx CLI", () => {
         await args.beforeMutation?.();
         events.push("definition-written");
         if (failure === "recovered") {
-          // Native recovery stopped the replacement and is about to restart the previous one.
           await args.beforeRecovery?.();
           throw new Error("service write failed");
         }
@@ -164,7 +172,14 @@ describe("Gateway service planned from a disposable npx CLI", () => {
       }),
       isLoaded: vi.fn(async () => failure !== "not-loaded"),
     }) as unknown as GatewayService;
-  const prepare = (gateway: GatewayService, runtime: "node" | "bun" = "node") =>
+  const prepare = (
+    gateway: GatewayService,
+    runtime: "node" | "bun" = "node",
+    options: {
+      env?: Record<string, string>;
+      existingCommand?: Parameters<typeof prepareGatewayServiceInstall>[0]["existingCommand"];
+    } = {},
+  ) =>
     prepareGatewayServiceInstall({
       service: gateway,
       selection: {
@@ -173,13 +188,50 @@ describe("Gateway service planned from a disposable npx CLI", () => {
         runtimePath: undefined,
         pinnedRuntimePath: undefined,
         runtimePinUpdate: { expected: { revision: "empty", stored: false }, pin: undefined },
-        env: { ...env(), OPENCLAW_WRAPPER: undefined },
+        env: { ...env(options.env), OPENCLAW_WRAPPER: undefined },
       },
-      existingCommand: null,
+      existingCommand: options.existingCommand ?? null,
       config: {},
       port: 3000,
       warn: vi.fn(),
     });
+
+  describe("inside a distrobox container", () => {
+    let platform: ReturnType<typeof mockProcessPlatform>;
+    beforeEach(() => {
+      platform = mockProcessPlatform("linux");
+      setHostUserRuntime("shared");
+    });
+    afterEach(() => {
+      platform.mockRestore();
+      setHostUserRuntime("absent");
+    });
+
+    it("refuses a new service through install, before staging the copy or calling the service", async () => {
+      const gateway = service();
+      const installation = await prepare(gateway, "node", { env: distroboxTestEnv });
+
+      await expect(installation.install()).rejects.toThrow(
+        'Gateway install blocked: OpenClaw is running inside the distrobox container "dev-box"',
+      );
+      expect(events).toEqual([]);
+      expect(gateway.install).not.toHaveBeenCalled();
+    });
+
+    it("reinstalls a service that already exists", async () => {
+      const gateway = service();
+      const installation = await prepare(gateway, "node", {
+        env: distroboxTestEnv,
+        existingCommand: {
+          programArguments: ["/opt/node/bin/node", "/old/openclaw.mjs", "gateway"],
+        },
+      });
+
+      await installation.install();
+
+      expect(gateway.install).toHaveBeenCalledOnce();
+    });
+  });
 
   it("selects the runtime before staging a replacement for the copy a service runs", async () => {
     olderCopy();
@@ -209,10 +261,8 @@ describe("Gateway service planned from a disposable npx CLI", () => {
 
       expect(plan.programArguments).toContain(durableRuntimeEntry());
       expect(plan.environment.OPENCLAW_WRAPPER).toBeUndefined();
-      // Planning only decides; the replacement waits for the service install.
       expect(plan.durableCliReplacement).toMatchObject({ version: "1.2.3" });
       expect(mocks.runGlobalPackageUpdateSteps).not.toHaveBeenCalled();
-      // A LaunchAgent gets the launcher folder on PATH before the copy exists; tasks set none.
       if (platform === "darwin") {
         expect(plan.environment.PATH?.split(":")).toContain(durableLayout().binDir);
       }

@@ -1,4 +1,9 @@
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  PROVIDER_MODEL_INPUT,
+  resolveProviderContext,
+  type ProviderModel,
+} from "../provider-types.js";
 import { createAssistantOutput } from "../transports/assistant-output.js";
 import type { Model, SimpleStreamOptions, StreamFunction } from "../types.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
@@ -24,14 +29,28 @@ export function createGoogleGenerateContentStreams<
   let toolCallCounter = 0;
   const stream: StreamFunction<T, GoogleProviderOptions> = (model, context, options) => {
     const events = new AssistantMessageEventStream();
+    const input = options?.[PROVIDER_MODEL_INPUT] ?? model.input;
+    const historicalAudio = input.includes("audio") ? new WeakSet<object>() : undefined;
     void runGoogleGenerateContentLifecycle({
       stream: events,
       model,
       tools: context.tools,
       output: createAssistantOutput(model, api),
       options,
+      historicalAudio,
       createClient: () => createClient(model, options),
-      buildParams: () => buildGoogleGenerateContentParams(model, context, options),
+      buildParams: async () => {
+        const requestModel: ProviderModel<T> = input === model.input ? model : { ...model, input };
+        const requestContext = input.includes("audio")
+          ? await resolveProviderContext(context, options)
+          : context;
+        return buildGoogleGenerateContentParams(
+          requestModel,
+          requestContext,
+          options,
+          historicalAudio,
+        );
+      },
       nextToolCallId: (name) => `${name}_${Date.now()}_${++toolCallCounter}`,
     });
     return events;
@@ -39,7 +58,6 @@ export function createGoogleGenerateContentStreams<
   return {
     stream,
     streamSimple: (model, context, options) => {
-      // Sampling controls are Google call options, not part of the shared base projection.
       const { topP, seed } = asRecord(options);
       return stream(model, context, {
         ...buildBaseOptions(model, options, resolveSimpleApiKey?.(model, options)),

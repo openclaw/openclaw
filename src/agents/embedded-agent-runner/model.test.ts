@@ -1,4 +1,3 @@
-// Broad coverage for embedded runner model resolution behavior.
 import fs from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
@@ -203,7 +202,6 @@ beforeEach(() => {
 });
 
 function createRuntimeHooks() {
-  // Keep model-resolution tests independent of provider execution runtimes.
   return createProviderRuntimeTestMock({
     handledDynamicProviders: ["openrouter", "github-copilot", "openai", "anthropic", "zai"],
   });
@@ -215,7 +213,6 @@ async function resolveModelForTest(
   cfg?: OpenClawConfig,
   options?: Parameters<typeof resolveModelAsync>[4],
 ) {
-  // Fixed stores isolate resolution from auth discovery.
   const agentDir = state.agentDir();
   return await resolveModelAsync(provider, modelId, agentDir, cfg, {
     authStorage: { mocked: true } as never,
@@ -518,7 +515,6 @@ describe("resolveModel", () => {
     using preparePricing = vi.spyOn(pricing, "prepareModelPricingContext");
     expect(await resolve(bundled)).toMatchObject(bundled);
     expect(preparePricing).not.toHaveBeenCalled();
-    // The transport bills each call from this cost: hosted beats bundled, a placeholder never bills $0.
     expect(await resolve(undefined)).toMatchObject(hosted);
     expect(await resolve(bundled, free)).toMatchObject(bundled);
     expect(await resolve(free, free)).toMatchObject(free);
@@ -621,7 +617,6 @@ describe("resolveModel", () => {
   ] as const)(
     "leaves unknown output caps unset for %s (regression: #98295)",
     async (provider, baseUrl, modelId, api) => {
-      // Strict providers reject synthesized caps above their own completion-token ceiling.
       resolveBundledStaticCatalogModelMock.mockReturnValueOnce(undefined);
       const cfg = makeProviderConfig(provider, {
         baseUrl,
@@ -765,6 +760,25 @@ describe("resolveModel", () => {
     const result = await resolveModelForTest("openai", "gpt-5.5", cfg);
 
     expect(expectResolvedModel(result)).toHaveProperty("requestTimeoutMs", MAX_TIMER_TIMEOUT_MS);
+  });
+
+  it("resolves request defaults for a declared sibling with a literal prefix", async () => {
+    mockMinimalModelDiscovery("custom", "custom/model");
+    const cfg = {
+      ...agentModelConfig({
+        "custom/model": { params: { temperature: 0.2 } },
+        "custom/custom/model": { params: { temperature: 0.8 } },
+      }),
+      ...makeProviderConfig("custom", {
+        baseUrl: "https://custom.example/v1",
+        api: "openai-completions",
+        models: [makeModel("model"), makeModel("custom/model")],
+      }),
+    };
+    const result = await resolveModelForTest("custom", "custom/model", cfg, {
+      modelIdSource: "selected",
+    });
+    expect(expectResolvedModel(result)).toHaveProperty("params.temperature", 0.8);
   });
 
   it("applies agent default model params without explicit provider config", async () => {

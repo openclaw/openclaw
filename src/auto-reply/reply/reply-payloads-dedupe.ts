@@ -1,3 +1,4 @@
+import path from "node:path";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -15,6 +16,7 @@ import { normalizeAnyChannelId } from "../../channels/registry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
+import { findRewrittenSentMedia } from "../../media/sent-media-digests.js";
 import {
   channelRouteTargetsMatchExact,
   stringifyRouteThreadId,
@@ -25,6 +27,8 @@ import {
   formatBtwTextForExternalDelivery,
   getReplyPayloadMetadata,
   hasExplicitReplyTarget,
+  hasReplyPayloadSpeechContent,
+  isRenderablePayload,
   isReplyPayloadTerminalContent,
   type ReplyDeliveryContext,
 } from "../reply-payload.js";
@@ -45,6 +49,23 @@ type MessagingToolDedupeRouteParams = {
   accountId?: string;
 };
 
+export async function omitRewrittenSentMedia(sent: {
+  messagingToolSentTargets?: MessagingToolSend[];
+  messagingToolSentMediaUrls?: string[];
+}) {
+  const fileName = (url: string) => path.basename(normalizeMediaReferenceForComparison(url));
+  const stale = new Set<string>();
+  const messagingToolSentTargets: MessagingToolSend[] = [];
+  for (const target of sent.messagingToolSentTargets ?? []) {
+    const rewritten = await findRewrittenSentMedia(target);
+    rewritten.forEach((name) => stale.add(name));
+    const mediaUrls = target.mediaUrls?.filter((url) => !rewritten.includes(fileName(url)));
+    messagingToolSentTargets.push({ ...target, mediaUrls });
+  }
+  const sentMediaUrls = sent.messagingToolSentMediaUrls?.filter((url) => !stale.has(fileName(url)));
+  return { messagingToolSentTargets, sentMediaUrls };
+}
+
 export function filterMessagingToolMediaDuplicates(params: {
   payloads: ReplyPayload[];
   sentMediaUrls: string[];
@@ -60,8 +81,6 @@ export function filterMessagingToolMediaDuplicates(params: {
 
   let nextPayloads: ReplyPayload[] | undefined;
   for (const [index, payload] of payloads.entries()) {
-    // Delivery operations apply to the message created by this payload. Keep
-    // its content intact so dedupe cannot silently skip the operation.
     if (hasEnabledDeliveryOperation(payload)) {
       nextPayloads?.push(payload);
       continue;
@@ -125,7 +144,6 @@ function resolveOriginThreadIdForPayload(
   if (!params.config || !resolveReplyTransport) {
     return originThreadId;
   }
-  // Implicit replies can leave the inbound thread; dedupe must use the same transport as delivery.
   const transport = resolveReplyTransport({
     cfg: params.config,
     accountId: params.accountId,
@@ -138,8 +156,6 @@ function resolveOriginThreadIdForPayload(
   if (transport?.threadId != null) {
     return stringifyRouteThreadId(transport.threadId) ?? originThreadId;
   }
-  // An explicit null means the provider transports its conversation thread
-  // through replyToId. Undefined reply ids remain native message references.
   if (transport?.threadId === null) {
     return stringifyRouteThreadId(transport.replyToId);
   }
@@ -165,6 +181,9 @@ export function getMatchingMessagingToolReplyTargets(
     accountId: originAccount,
   });
   return sentTargets.filter((target) => {
+    if (target.partialDelivery) {
+      return false;
+    }
     const targetProvider = normalizeProviderForComparison(target.provider);
     if (targetProvider && targetProvider !== "message" && targetProvider !== provider) {
       return false;
@@ -218,14 +237,11 @@ export function getMatchingMessagingToolReplyTargets(
     const sameConversation = deliveryRoutesShareConversation({
       channel: provider,
       left: originRoute,
-      // The origin is inbound; the message-tool send goes where its explicit thread says.
       right: { ...targetRoute, transport: target.threadId != null },
     });
     if (sameConversation !== undefined) {
       return sameConversation;
     }
-    // Without a channel resolver, a structured thread id on either side means
-    // distinct conversations; channel-only matching would suppress a real reply.
     if (originRoute.threadId != null || targetRoute.threadId != null) {
       return false;
     }
@@ -253,6 +269,9 @@ export function resolveMessagingToolPayloadDedupe(
     matchingRoute,
     routeSentTexts,
     routeSentMediaUrls,
+    allMediaDelivered: matchingTargets.every(
+      (target) => !target.mediaUrls?.length || target.allMediaDelivered,
+    ),
     useGlobalSentTextEvidenceFallback:
       allTargetsMatchRoute && routeSentTexts.length === 0 && !matchingTargets.some(getProgressPost),
     useGlobalSentMediaUrlEvidenceFallback: allTargetsMatchRoute && routeSentMediaUrls.length === 0,
@@ -268,7 +287,6 @@ function isMessagingToolReplyDuplicate(
     const text = payload.text?.trim();
     return Boolean(matchingRoute && text && sentTexts.some((sent) => sent.trim() === text));
   }
-  // A repeated answer alone cannot prove that a different side question was delivered.
   const rendered = normalizeTextForComparison(formatBtwTextForExternalDelivery(payload) ?? "");
   return (
     Boolean(rendered) && sentTexts.some((text) => normalizeTextForComparison(text) === rendered)
@@ -285,7 +303,6 @@ type FilterMessagingToolReplyPayloadParams = Omit<
   onDeliveredTerminalDuplicate?: () => void;
 };
 
-/** Applies route-scoped media and text dedupe in the same order for every reply owner. */
 export function filterMessagingToolReplyPayload(
   params: FilterMessagingToolReplyPayloadParams & {
     normalizeSentMediaUrls: (sentMediaUrls: string[]) => Promise<string[]>;
@@ -300,13 +317,14 @@ export function filterMessagingToolReplyPayload(
   },
 ): ReplyPayload[] | Promise<ReplyPayload[]> {
   const metadata = getReplyPayloadMetadata(params.payload);
-  const decision = resolveMessagingToolPayloadDedupe({
+  const route = {
     ...params,
     replyToId: params.payload.replyToId,
     replyToIsExplicit: hasExplicitReplyTarget(params.payload),
     replyToCurrent: params.payload.replyToCurrent,
     replyDelivery: metadata?.replyDelivery,
-  });
+  };
+  const decision = resolveMessagingToolPayloadDedupe(route);
   if (!decision.shouldDedupePayloads) {
     const payloads = [params.payload];
     return params.normalizeSentMediaUrls ? Promise.resolve(payloads) : payloads;
@@ -323,7 +341,13 @@ export function filterMessagingToolReplyPayload(
     const payloads = filterMessagingToolMediaDuplicates({
       payloads: [params.payload],
       sentMediaUrls: normalizedSentMediaUrls,
-    });
+    }).filter(
+      (next) =>
+        next === params.payload ||
+        !decision.allMediaDelivered ||
+        isRenderablePayload(next) ||
+        next.isError,
+    );
     const remaining =
       sentTexts.length === 0
         ? payloads
@@ -339,6 +363,8 @@ export function filterMessagingToolReplyPayload(
       params.onDeliveredTerminalDuplicate &&
       decision.matchingRoute &&
       remaining.length === 0 &&
+      !metadata?.precedingInputAnswer &&
+      !hasReplyPayloadSpeechContent(params.payload) &&
       isReplyPayloadTerminalContent(params.payload) &&
       normalizeReplyPayload(params.payload, { applyChannelTransforms: false }) !== null
     ) {

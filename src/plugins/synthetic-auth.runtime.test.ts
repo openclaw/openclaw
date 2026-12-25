@@ -36,7 +36,7 @@ function authProvider(id: string) {
   };
 }
 
-function setSnapshot(source: Snapshot["source"], plugins: Snapshot["snapshot"]["plugins"] = []) {
+function setSnapshot(source: Snapshot["source"], plugins: Snapshot["snapshot"]["plugins"]) {
   loadSnapshot.mockReturnValue({ source, snapshot: { plugins }, diagnostics: [] });
 }
 

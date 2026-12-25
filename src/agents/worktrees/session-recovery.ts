@@ -26,7 +26,6 @@ export type SessionWorktreeRecoveryTarget = {
 type RecoveryPlan = { kind: "live" | "fresh"; record: ManagedWorktreeRecord };
 type InspectOptions = { configuredRoot?: string; signal?: AbortSignal; beforeRun: () => void };
 
-/** A session binding is evidence for its own managed branch, never for a foreign checkout. */
 async function inspectBinding(
   target: SessionWorktreeRecoveryTarget,
   env: NodeJS.ProcessEnv,
@@ -103,8 +102,6 @@ async function inspectBinding(
     }
   }
   if (kind === "fresh") {
-    // Ignored provisioned files live only in the lost database ledger. A Git ref alone
-    // cannot promise a full snapshot restore. Never replace that recovery point with HEAD.
     const saved = await requireGit(
       repository.repoRoot,
       [
@@ -153,7 +150,6 @@ async function inspectBinding(
   };
 }
 
-/** Called under the same mutation lease as ordinary restore; only it materializes a checkout. */
 export async function recoverSessionWorktreeRecord(
   target: SessionWorktreeRecoveryTarget,
   env: NodeJS.ProcessEnv,
@@ -183,12 +179,18 @@ export async function recoverSessionWorktreeRecord(
     return undefined;
   }
   await insertRegistryWorktree(env, plan.record, {
-    // Existing ignored files may have been provisioned. Do not invent an empty ledger:
-    // cleanup must preserve that checkout when it cannot account for its local files.
     ...(plan.kind === "fresh" ? { provisionedPaths: [] } : {}),
     workerAuthority: guard.workerAuthority,
   });
   return plan.record;
+}
+
+export async function assertSessionWorktreeRecoverable(
+  target: SessionWorktreeRecoveryTarget,
+  env: NodeJS.ProcessEnv,
+  assertCurrent: () => void,
+): Promise<void> {
+  await inspectBinding(target, env, { beforeRun: assertCurrent });
 }
 
 export async function observeMissingSessionWorktree(

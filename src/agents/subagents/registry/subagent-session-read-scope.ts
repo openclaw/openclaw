@@ -1,5 +1,12 @@
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { ExecRequestOwner } from "../../../infra/exec-request-context.js";
-import { freezeTrustedJsonSnapshot } from "../../../shared/immutable-data.js";
+import { normalizeSessionKeyPreservingOpaquePeerIds } from "../../../sessions/session-key-utils.js";
+import {
+  createSubagentReadRequesterResolver,
+  resolveRecordedRequester,
+  resolveSubagentChildAgentId,
+  resolveSubagentSessionAddress,
+} from "./subagent-child-owner-match.js";
 import { resolveControllerSessionKey } from "./subagent-registry-read-topology.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -9,6 +16,8 @@ type LookupIdentity = RunIdentity &
   Pick<
     SubagentRunReadRecord,
     | "runId"
+    | "childAgentId"
+    | "requesterAgentId"
     | "swarmRunId"
     | "schedulerSlotId"
     | "controllerSessionKey"
@@ -17,7 +26,9 @@ type LookupIdentity = RunIdentity &
   > &
   Pick<SubagentRunRecord, "requesterTurnRunId">;
 
-function buildChildren(runGroups: readonly Iterable<RunIdentity>[]) {
+export function buildSubagentSessionChildren(
+  ...runGroups: Iterable<RunIdentity>[]
+): Map<string, Set<string>> {
   const children = new Map<string, Set<string>>();
   for (const runs of runGroups) {
     for (const run of runs) {
@@ -38,7 +49,6 @@ function collectKeys(
   ...childrenForRequester: Array<(requester: string) => Iterable<string>>
 ): Set<string> {
   const selected = new Set(sessionKeys.map((key) => key.trim()).filter(Boolean));
-  // Include superseded edges; the read index owns the global latest-child veto.
   for (const requester of selected) {
     for (const children of childrenForRequester) {
       for (const child of children(requester)) {
@@ -49,12 +59,11 @@ function collectKeys(
   return selected;
 }
 
-/** Select a complete requester closure; the read index still owns generation and liveness policy. */
 export function collectSubagentSessionReadKeys(
   sessionKeys: readonly string[],
   ...runGroups: Iterable<RunIdentity>[]
 ): Set<string> {
-  const children = buildChildren(runGroups);
+  const children = buildSubagentSessionChildren(...runGroups);
   return collectKeys(sessionKeys, (requester) => children.get(requester) ?? []);
 }
 
@@ -71,22 +80,35 @@ type LookupMembership = {
   swarmRequester: string;
   order: number;
   execOwners?: readonly ExecRequestOwner[];
+  canonical?: { requester: string | undefined; child: string };
+  legacyRequester?: string;
 };
-type SessionBuckets = {
+type ChildBuckets = {
   children: Map<string, Map<string, number>>;
   byChild: Map<string, Set<LookupMembership>>;
+};
+type SessionBuckets = ChildBuckets & {
   byOwner: Map<string, Set<LookupMembership>>;
 };
 
-/** Derived membership only; the cache's snapshot Map remains the record owner. */
+export type SubagentSessionReadContext = {
+  cfg?: OpenClawConfig | null;
+  requesterAgentId?: string;
+};
+
 export class SubagentSessionReadLookup {
   #memberships = new Map<string, LookupMembership>();
   #byAlias = new Map<string, Set<LookupMembership>>();
   #byRequesterTurn = new Map<string, Set<LookupMembership>>();
   #byControllerOrSwarmRequester = new Map<string, Set<LookupMembership>>();
   #byExecRequest = new Map<ExecRequestOwner | string, Set<LookupMembership>>();
-  #sessions?: SessionBuckets;
-  #topology?: readonly Readonly<RunIdentity>[];
+  #sessions: SessionBuckets = {
+    children: new Map(),
+    byChild: new Map(),
+    byOwner: new Map(),
+  };
+  #canonicalSessions: ChildBuckets = { children: new Map(), byChild: new Map() };
+  #byLegacyRequester = new Map<string, Set<LookupMembership>>();
   #nextOrder = 0;
 
   constructor(entries: Iterable<readonly [string, LookupIdentity]> = []) {
@@ -101,12 +123,6 @@ export class SubagentSessionReadLookup {
     execOwners?: readonly ExecRequestOwner[],
   ): void {
     const previous = this.#memberships.get(cacheKey);
-    if (
-      previous?.entry.childSessionKey !== entry?.childSessionKey ||
-      previous?.entry.requesterSessionKey !== entry?.requesterSessionKey
-    ) {
-      this.#topology = undefined;
-    }
     if (!entry) {
       if (previous) {
         this.#index(previous, false);
@@ -126,6 +142,8 @@ export class SubagentSessionReadLookup {
       previous.requesterTurnRunId === entry.requesterTurnRunId &&
       previous.child === child &&
       previous.requester === requester &&
+      previous.entry.childAgentId === entry.childAgentId &&
+      previous.entry.requesterAgentId === entry.requesterAgentId &&
       previous.controller === controller &&
       previous.swarmRequester === swarmRequester &&
       previous.execOwners === execOwners
@@ -136,6 +154,19 @@ export class SubagentSessionReadLookup {
     if (previous) {
       this.#index(previous, false);
     }
+    const normalizedRequester = normalizeSessionKeyPreservingOpaquePeerIds(requester);
+    const qualifiedRequester = normalizedRequester.startsWith("agent:");
+    const legacyRequester =
+      entry.requesterAgentId === undefined && !qualifiedRequester ? normalizedRequester : undefined;
+    const canonicalRequester = legacyRequester
+      ? undefined
+      : qualifiedRequester
+        ? normalizedRequester
+        : resolveSubagentSessionAddress(requester, resolveRecordedRequester(entry));
+    const normalizedChild = normalizeSessionKeyPreservingOpaquePeerIds(child);
+    const canonicalChild = normalizedChild.startsWith("agent:")
+      ? normalizedChild
+      : resolveSubagentSessionAddress(child, resolveSubagentChildAgentId(entry));
     const membership: LookupMembership = {
       cacheKey,
       entry,
@@ -149,59 +180,54 @@ export class SubagentSessionReadLookup {
       swarmRequester,
       order: previous?.order ?? this.#nextOrder++,
       execOwners,
+      canonical:
+        canonicalChild !== child || canonicalRequester !== requester
+          ? { child: canonicalChild, requester: canonicalRequester }
+          : undefined,
+      legacyRequester,
     };
     this.#memberships.set(cacheKey, membership);
     this.#index(membership);
   }
 
-  /** Broad publications invalidate relationships without rebuilding the eager run-ID index. */
-  invalidateSessions(): void {
-    this.#sessions = undefined;
-    this.#topology = undefined;
-  }
-
-  /** Durable comparison bases share immutable links until their row owner changes. */
-  captureTopology(): readonly Readonly<RunIdentity>[] {
-    return (this.#topology ??= freezeTrustedJsonSnapshot(
-      [...this.#memberships.values()]
-        .map(({ entry: { childSessionKey, requesterSessionKey } }) => ({
-          childSessionKey,
-          requesterSessionKey,
-        }))
-        .toSorted(
-          (left, right) =>
-            left.childSessionKey.localeCompare(right.childSessionKey) ||
-            left.requesterSessionKey.localeCompare(right.requesterSessionKey),
-        ),
-    ));
-  }
-
-  #sessionBuckets(): SessionBuckets {
-    if (!this.#sessions) {
-      this.#sessions = {
-        children: new Map(),
-        byChild: new Map(),
-        byOwner: new Map(),
-      };
-      for (const membership of this.#memberships.values()) {
-        membership.child = membership.entry.childSessionKey.trim();
-        membership.requester = membership.entry.requesterSessionKey;
-        this.#indexSession(membership);
+  captureTopology(roots: Iterable<string>) {
+    const sessionKeys = new Set(roots);
+    const links: RunIdentity[] = [];
+    for (const requester of sessionKeys) {
+      for (const key of this.selectRequester(requester)) {
+        const { childSessionKey, requesterSessionKey } = this.#memberships.get(key)!.entry;
+        const child = childSessionKey.trim();
+        if (child) {
+          links.push({ childSessionKey, requesterSessionKey });
+          sessionKeys.add(child);
+        }
       }
     }
-    return this.#sessions;
+    links.sort(
+      (left, right) =>
+        left.childSessionKey.localeCompare(right.childSessionKey) ||
+        left.requesterSessionKey.localeCompare(right.requesterSessionKey),
+    );
+    return { links, sessionKeys };
   }
 
-  #indexSession(membership: LookupMembership, add = true): void {
-    const buckets = this.#sessions;
-    if (!buckets) {
-      return;
+  #indexSession(
+    membership: LookupMembership,
+    add: boolean,
+    buckets: SessionBuckets | ChildBuckets,
+    keys: { requester: string | undefined; child: string },
+  ): void {
+    const { requester, child } = keys;
+    const raw = "byOwner" in buckets;
+    if (raw) {
+      const requesterKey = membership.requester.trim();
+      const controllerKey = membership.controller.trim();
+      this.#updateBucket(buckets.byOwner, requesterKey, membership, add);
+      if (controllerKey !== requesterKey) {
+        this.#updateBucket(buckets.byOwner, controllerKey, membership, add);
+      }
     }
-    const { requester, controller, child } = membership;
-    for (const owner of new Set([requester.trim(), controller.trim()])) {
-      this.#updateBucket(buckets.byOwner, owner, membership, add);
-    }
-    if (child) {
+    if (child && requester !== undefined) {
       const children = buckets.children.get(requester) ?? new Map<string, number>();
       const count = (children.get(child) ?? 0) + (add ? 1 : -1);
       if (count > 0) {
@@ -214,8 +240,33 @@ export class SubagentSessionReadLookup {
       } else {
         buckets.children.delete(requester);
       }
+    }
+    if (child && (raw || child !== membership.child)) {
       this.#updateBucket(buckets.byChild, child, membership, add);
     }
+  }
+
+  *#canonicalChildrenForRequester(
+    requester: string,
+    resolveRequester: typeof resolveRecordedRequester,
+  ): Iterable<string> {
+    yield* this.#canonicalSessions.children.get(requester)?.keys() ?? [];
+    const bare = requester.startsWith("agent:")
+      ? requester.slice(requester.indexOf(":", 6) + 1)
+      : requester;
+    for (const { entry, canonical } of this.#byLegacyRequester.get(bare) ?? []) {
+      if (
+        canonical?.child &&
+        resolveSubagentSessionAddress(entry.requesterSessionKey, resolveRequester(entry)) ===
+          requester
+      ) {
+        yield canonical.child;
+      }
+    }
+  }
+
+  compareRunOrder(left: string, right: string): number {
+    return (this.#memberships.get(left)?.order ?? 0) - (this.#memberships.get(right)?.order ?? 0);
   }
 
   selectRunIds(ids: ReadonlySet<string>, additionalCacheKeys: readonly string[] = []): string[] {
@@ -227,29 +278,66 @@ export class SubagentSessionReadLookup {
     return this.#select(this.#byRequesterTurn, new Set([requesterTurnRunId]));
   }
 
-  selectSessions(sessionKeys: readonly string[], live: SubagentSessionReadLookup) {
-    const buckets = this.#sessionBuckets();
-    const liveBuckets = live.#sessionBuckets();
+  selectSessions(
+    sessionKeys: readonly string[],
+    live: SubagentSessionReadLookup,
+    context?: SubagentSessionReadContext,
+  ) {
+    const buckets = this.#canonicalSessions;
+    const liveBuckets = live.#canonicalSessions;
+    const raw = this.#sessions;
+    const liveRaw = live.#sessions;
+    const resolveRequester = context?.cfg
+      ? createSubagentReadRequesterResolver(context.cfg)
+      : resolveRecordedRequester;
+    const roots = sessionKeys.flatMap((key) => [
+      normalizeSessionKeyPreservingOpaquePeerIds(key),
+      resolveSubagentSessionAddress(
+        key,
+        context?.requesterAgentId ?? resolveRequester({ requesterSessionKey: key }),
+      ),
+    ]);
     const selected = collectKeys(
-      sessionKeys,
-      (requester) => buckets.children.get(requester)?.keys() ?? [],
-      (requester) => liveBuckets.children.get(requester)?.keys() ?? [],
+      roots,
+      (requester) => this.#canonicalChildrenForRequester(requester, resolveRequester),
+      (requester) => live.#canonicalChildrenForRequester(requester, resolveRequester),
+      (requester) => raw.children.get(requester)?.keys() ?? [],
+      (requester) => liveRaw.children.get(requester)?.keys() ?? [],
     );
-    return { sessionKeys: selected, cacheKeys: this.#select(buckets.byChild, selected) };
+    // Raw and canonical buckets share memberships. Merge them before restoring insertion order.
+    return {
+      sessionKeys: selected,
+      cacheKeys: this.#select(buckets.byChild, selected, undefined, raw.byChild),
+      liveCacheKeys: live.#select(liveBuckets.byChild, selected, undefined, liveRaw.byChild),
+    };
   }
 
   selectChildren(
     childKeys: ReadonlySet<string>,
     additionalCacheKeys: readonly string[] = [],
   ): string[] {
-    return this.#select(this.#sessionBuckets().byChild, childKeys, additionalCacheKeys);
+    return this.#select(this.#sessions.byChild, childKeys, additionalCacheKeys);
   }
 
-  selectControllers(controllerKeys: ReadonlySet<string>, includeSwarmRequesters = false): string[] {
-    const selected = this.#select(this.#byControllerOrSwarmRequester, controllerKeys);
+  selectControllers(
+    controllerKeys: ReadonlySet<string>,
+    includeSwarmRequesters = false,
+    additionalCacheKeys: readonly string[] = [],
+  ): string[] {
+    const selected = this.#select(
+      this.#byControllerOrSwarmRequester,
+      controllerKeys,
+      additionalCacheKeys,
+    );
     return includeSwarmRequesters
       ? selected
       : selected.filter((key) => controllerKeys.has(this.#memberships.get(key)!.controller));
+  }
+
+  selectRequester(requester: string): string[] {
+    return this.#select(this.#sessions.byOwner, [requester.trim()]).filter(
+      (key) => this.#memberships.get(key)!.requester === requester,
+    );
   }
 
   selectExecRequests(owners: readonly ExecRequestOwner[], originKey?: string): string[] {
@@ -257,10 +345,9 @@ export class SubagentSessionReadLookup {
   }
 
   childrenForRequester(requester: string): Iterable<string> {
-    return this.#sessionBuckets().children.get(requester)?.keys() ?? [];
+    return this.#sessions.children.get(requester)?.keys() ?? [];
   }
 
-  /** Include every generation of selected children, even after an ownership move. */
   selectReadScope(
     sessionKeys: readonly string[],
     other: SubagentSessionReadLookup,
@@ -269,8 +356,8 @@ export class SubagentSessionReadLookup {
   ): string[] {
     const owners = new Set(sessionKeys.map((key) => key.trim()).filter(Boolean));
     const children = new Set(descendants ? owners : []);
-    const buckets = this.#sessionBuckets();
-    const otherBuckets = other.#sessionBuckets();
+    const buckets = this.#sessions;
+    const otherBuckets = other.#sessions;
     for (const owner of owners) {
       for (const lookup of [buckets, otherBuckets]) {
         for (const row of lookup.byOwner.get(owner) ?? []) {
@@ -297,11 +384,18 @@ export class SubagentSessionReadLookup {
     buckets: Map<K, Set<LookupMembership>>,
     keys: Iterable<K>,
     additionalCacheKeys: readonly string[] = [],
+    rawBuckets?: Map<K, Set<LookupMembership>>,
   ): string[] {
     const selected = new Set<LookupMembership>();
     for (const key of keys) {
       for (const membership of buckets.get(key) ?? []) {
         selected.add(membership);
+      }
+      const raw = rawBuckets?.get(key);
+      if (raw) {
+        for (const membership of raw) {
+          selected.add(membership);
+        }
       }
     }
     for (const key of additionalCacheKeys) {
@@ -313,7 +407,6 @@ export class SubagentSessionReadLookup {
     if (selected.size === this.#memberships.size) {
       return [...this.#memberships.keys()];
     }
-    // Bucket traversal can change after a move; snapshot iteration order cannot.
     return [...selected]
       .toSorted((left, right) => left.order - right.order)
       .map((row) => row.cacheKey);
@@ -360,6 +453,12 @@ export class SubagentSessionReadLookup {
         this.#updateBucket(this.#byExecRequest, owner.identity.sessionKey, membership, add);
       }
     }
-    this.#indexSession(membership, add);
+    this.#indexSession(membership, add, this.#sessions, membership);
+    if (membership.canonical) {
+      this.#indexSession(membership, add, this.#canonicalSessions, membership.canonical);
+    }
+    if (membership.legacyRequester) {
+      this.#updateBucket(this.#byLegacyRequester, membership.legacyRequester, membership, add);
+    }
   }
 }

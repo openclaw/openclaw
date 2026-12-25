@@ -1,22 +1,12 @@
-/**
- * Auth profile API-key/OAuth runtime resolver.
- * Converts selected auth profiles into provider API keys, refreshes OAuth
- * credentials, resolves SecretRefs, and maintains runtime store snapshots.
- */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isDeepStrictEqual } from "node:util";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { getRuntimeConfig, getRuntimeConfigSourceSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { parseSecretRef } from "../../config/types.secrets.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
-import { secretRefKey } from "../../secrets/ref-contract.js";
 import { resolveAuthProfileSecretOwnerId } from "../../secrets/runtime-auth-profile-owner.js";
-import {
-  findActiveDegradedSecretOwner,
-  SecretSurfaceUnavailableError,
-} from "../../secrets/runtime-degraded-state.js";
+import { SecretSurfaceUnavailableError } from "../../secrets/runtime-degraded-state.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { normalizeOptionalSecretInput } from "../../utils/normalize-secret-input.js";
 import { resolveRegisteredAgentIdForDir } from "../agent-dir-registry.js";
@@ -39,12 +29,13 @@ import {
 import { withPersonalAuthProfileStore, type PersonalAuthProfileStore } from "./personal-store.js";
 import { assertNoOAuthSecretRefPolicyViolations } from "./policy.js";
 import { clearLastGoodProfileWithLock } from "./profiles.js";
+import { resolvePublishedProfileCredential } from "./published-credential.js";
 import { suggestOAuthProfileIdForLegacyDefault } from "./repair.js";
 import {
   getRuntimeAuthProfileStoreSnapshotCore,
   updateRuntimeAuthProfileStoreSnapshot,
 } from "./runtime-snapshots.js";
-import { getSetupCredentialRuntimeProfile, isSetupCredentialAccessible } from "./setup-access.js";
+import { isSetupCredentialAccessible } from "./setup-access.js";
 import { assertAuthProfileStoreAgentOwner } from "./sqlite.js";
 import {
   findPersistedAuthProfileCredentialAsync,
@@ -66,7 +57,6 @@ function isProfileConfigCompatible(params: {
     !profileConfig ||
     (profileConfig.provider === params.provider &&
       (profileConfig.mode === params.mode ||
-        // OAuth and manually supplied bearer tokens share a transport contract.
         ((profileConfig.mode === "oauth" || profileConfig.mode === "token") &&
           (params.mode === "oauth" || params.mode === "token"))))
   );
@@ -79,7 +69,6 @@ type ResolveApiKeyForProfileResult = {
   profileId: string;
   profileType: AuthProfileCredential["type"];
   credential?: AuthProfileCredential;
-  /** Retained credential authority; null denotes a runtime-only credential. */
   readCurrentCredential: (() => AuthProfileCredential | undefined) | null;
 };
 
@@ -101,7 +90,6 @@ function buildApiKeyProfileResult(
   return result as ResolveApiKeyForProfileResult;
 }
 
-/** Detect provider errors caused by single-use OAuth refresh token races. */
 function isRefreshTokenReusedError(error: unknown): boolean {
   const message = normalizeLowercaseStringOrEmpty(formatErrorMessage(error));
   return (
@@ -119,17 +107,12 @@ type ResolveApiKeyForProfileParams = {
   forceRefresh?: boolean;
   allowProfileFallback?: boolean;
   signal?: AbortSignal;
-  /** Reject an OAuth credential before the resolver persists, adopts, or returns it. */
   validateOAuthCredential?: (credential: OAuthCredential) => void;
-  /** Admission only: an already claimed refresh retains independent settlement. */
   assertRefreshAdmission?: () => void;
 };
 
-type SecretDefaults = NonNullable<OpenClawConfig["secrets"]>["defaults"];
-
 const offlineEmbeddingAgent = new AsyncLocalStorage<{ agentDir?: string }>();
 
-/** Scope a single embedding auth lookup, not a replacement runtime or setup grant. */
 export async function withEmbeddingAccountLookup<T>(
   agentDir: string | undefined,
   lookup: () => Promise<T>,
@@ -159,7 +142,6 @@ export async function withEmbeddingAccountLookup<T>(
   }
 }
 
-/** Refresh one OAuth credential and merge provider-returned token fields. */
 export async function refreshOAuthCredentialForRuntime(params: {
   credential: OAuthCredential;
   cfg?: OpenClawConfig;
@@ -241,24 +223,9 @@ async function tryResolveOAuthProfile(
   return resolved;
 }
 
-function authProfileSecretRefKey(
-  profile: AuthProfileCredential,
-  defaults: SecretDefaults | undefined,
-): string | undefined {
-  const ref =
-    profile.type === "api_key"
-      ? (parseSecretRef(profile.keyRef, defaults) ?? parseSecretRef(profile.key, defaults))
-      : profile.type === "token"
-        ? (parseSecretRef(profile.tokenRef, defaults) ?? parseSecretRef(profile.token, defaults))
-        : null;
-  return ref ? secretRefKey(ref) : undefined;
-}
-
-/** Resolve a selected auth profile into the provider API key string. */
 export async function resolveApiKeyForProfile(
   params: ResolveApiKeyForProfileParams,
 ): Promise<ResolveApiKeyForProfileResult | null> {
-  // Credential and degraded-owner lookups must share the store read's bounded auth scope.
   const scopedParams = { ...params, agentDir: resolveRuntimeAuthProfileAgentDir(params.agentDir) };
   params.signal?.throwIfAborted();
   const resolved = isUserModelAuthProfileId(params.profileId)
@@ -290,43 +257,14 @@ async function resolveApiKeyForProfileOwned(
   ) {
     return null;
   }
-  // Claude owns this native login slot. Legacy persisted copies must never
-  // resolve, refresh, or leave OpenClaw as bearer tokens.
   if (profileId === CLAUDE_CLI_PROFILE_ID) {
     return null;
   }
   const configForRefResolution = cfg ?? getRuntimeConfig();
   const refDefaults = configForRefResolution.secrets?.defaults;
   const agentDir = params.agentDir;
-  const setupProfile = getSetupCredentialRuntimeProfile({
-    agentDir,
-    profileId,
-    profile: storedProfile,
-  });
-  const runtimeProfile =
-    setupProfile === undefined
-      ? getRuntimeAuthProfileStoreSnapshotCore(agentDir)?.profiles[profileId]
-      : setupProfile;
-  const inputRefKey = authProfileSecretRefKey(storedProfile, refDefaults);
-  const runtimeRefKey = runtimeProfile
-    ? authProfileSecretRefKey(runtimeProfile, refDefaults)
-    : undefined;
-  const published = Boolean(
-    runtimeProfile &&
-    (isDeepStrictEqual(runtimeProfile, storedProfile) ||
-      (inputRefKey &&
-        runtimeRefKey === inputRefKey &&
-        runtimeProfile.type === storedProfile.type &&
-        runtimeProfile.provider === storedProfile.provider)),
-  );
-  let cred = storedProfile;
-  if (published && runtimeProfile?.type === "api_key" && storedProfile.type === "api_key") {
-    const value = runtimeProfile.key;
-    cred = { ...storedProfile, key: value };
-  } else if (published && runtimeProfile?.type === "token" && storedProfile.type === "token") {
-    const value = runtimeProfile.token;
-    cred = { ...storedProfile, token: value };
-  }
+  const { cred, runtimeProfile, setupProfile, published, refKey, degraded } =
+    resolvePublishedProfileCredential(storedProfile, profileId, agentDir, refDefaults);
   if (
     !isProfileConfigCompatible({
       cfg,
@@ -356,13 +294,10 @@ async function resolveApiKeyForProfileOwned(
       }
     }
     const ownerId = resolveAuthProfileSecretOwnerId(params);
-    const degraded = findActiveDegradedSecretOwner("account", ownerId);
-    // Another store may reuse this profile id; only the matching published credential is blocked.
-    if (degraded && published) {
+    if (degraded) {
       throw new SecretSurfaceUnavailableError(degraded);
     }
     const inlineValue = cred.type === "api_key" ? cred.key : cred.token;
-    const refKey = authProfileSecretRefKey(cred, refDefaults);
     let apiKey = !refKey || published ? normalizeOptionalSecretInput(inlineValue) : undefined;
     if (
       refKey &&
@@ -374,7 +309,6 @@ async function resolveApiKeyForProfileOwned(
       setupProfile === undefined &&
       (!runtimeProfile || isDeepStrictEqual(runtimeProfile, storedProfile))
     ) {
-      // A saved ref, even beside a stale literal, belongs to the secrets resolver.
       apiKey = undefined;
       try {
         const { prepareSecretsRuntimeSnapshot } = await import("../../secrets/runtime.js");
@@ -395,7 +329,6 @@ async function resolveApiKeyForProfileOwned(
         apiKey =
           profile?.type === "api_key" ? normalizeOptionalSecretInput(profile.key) : undefined;
       } catch {
-        // Keep the selected account's failure terminal; never retry a different credential.
         params.signal?.throwIfAborted();
       }
     }
@@ -459,7 +392,6 @@ async function resolveApiKeyForProfileOwned(
         clearedLastGood = true;
       } catch (cleanupError) {
         settlementComplete = false;
-        // The refresh failure owns the operator diagnosis; stale last-good cleanup is secondary.
         authProfilesLog.warn("failed to clear stale OAuth last-good state after refresh failure", {
           error: formatErrorMessage(cleanupError),
         });
@@ -515,7 +447,6 @@ async function resolveApiKeyForProfileOwned(
         }
       } catch {
         params.signal?.throwIfAborted();
-        // keep original error
       }
     }
 

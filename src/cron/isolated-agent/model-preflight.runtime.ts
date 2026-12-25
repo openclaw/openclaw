@@ -1,4 +1,3 @@
-/** Preflights local model-provider endpoints before scheduled cron runner startup. */
 import { once } from "node:events";
 import net from "node:net";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
@@ -28,7 +27,6 @@ const providerRuntimeLoader = createLazyImportLoader(
 
 type PreflightApi = "ollama" | "openai-completions";
 
-/** Local provider reachability result used to skip cron runs before runner startup. */
 export type CronModelProviderPreflightResult =
   | { status: "available" }
   | {
@@ -104,7 +102,6 @@ function collectPreflightErrorCauseChain(error: unknown): unknown[] {
 }
 
 function isPreflightTimeout(error: unknown): boolean {
-  // The probe-owned deadline also survives inside an AbortError cause.
   return collectPreflightErrorCauseChain(error).some(
     (candidate) => readErrorProperty(candidate, "name") === "TimeoutError",
   );
@@ -164,8 +161,6 @@ async function probeLocalProviderEndpoint(baseUrl: string): Promise<void> {
       socket.once("close", () => resolve());
     });
     try {
-      // Reachability needs no HTTP request or credentials. TLS, auth, and model
-      // errors belong to inference, which has the complete provider context.
       await once(socket, "connect", { signal });
     } finally {
       socket.destroy();
@@ -176,7 +171,6 @@ async function probeLocalProviderEndpoint(baseUrl: string): Promise<void> {
   }
 }
 
-/** Checks local model-provider reachability before a scheduled cron run starts. */
 export async function preflightCronModelProvider(params: {
   cfg: OpenClawConfig;
   provider: string;
@@ -190,15 +184,23 @@ export async function preflightCronModelProvider(params: {
   }
   const baseUrl = normalizeOptionalString(providerConfig.baseUrl)?.replace(/\/+$/, "");
   const api = normalizeProbeApi(providerConfig);
+  const { proxy, tls } = providerConfig.request ?? {};
+  const supportsProviderProxy = api === "openai-completions";
+  const directTls =
+    proxy?.mode !== "env-proxy" &&
+    tls &&
+    Object.values(tls).some((value) =>
+      typeof value === "string" ? value.trim() !== "" : value !== undefined,
+    );
   if (
     !baseUrl ||
     !api ||
     providerConfig.localService ||
     !isLocalProviderBaseUrl(baseUrl) ||
-    (isManagedProxyActive() && shouldUseEnvHttpProxyForUrl(baseUrl))
+    (supportsProviderProxy && proxy?.mode === "explicit-proxy" && proxy.url.trim()) ||
+    ((isManagedProxyActive() || (supportsProviderProxy && !directTls)) &&
+      shouldUseEnvHttpProxyForUrl(baseUrl))
   ) {
-    // Inference owns on-demand service startup and remote/proxy connectivity.
-    // A stopped localService is idle, not unavailable; bypass cached failures too.
     return { status: "available" };
   }
   const providerRuntime = await providerRuntimeLoader.load();
@@ -243,7 +245,6 @@ export async function preflightCronModelProvider(params: {
       });
 }
 
-/** Clears the local-provider preflight cache for deterministic tests. */
 export function resetCronModelProviderPreflightCacheForTest(): void {
   preflightCache.clear();
 }

@@ -8,6 +8,8 @@ import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import {
   compareRatchetCounts,
   parseRatchetArgs,
+  reportRatchetWarnings,
+  reportsMainRatchets,
   reportRatchetFailures,
   resolveRatchetBase,
 } from "./lib/shrink-ratchet.mts";
@@ -94,10 +96,13 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
     for (const match of primitiveOwners) {
       console.log(match);
     }
+    if (failures.length && reportsMainRatchets(args)) {
+      reportRatchetWarnings("scripts/check-database-dialect-ratchet.mts", failures);
+    }
     if (
       reportRatchetFailures(
         failures,
-        "Keep engine-specific SQL at its existing owner: docs/reference/database-schemas/storage-changes.md\n" +
+        "Keep engine-specific SQL at its existing owner: contributing/reference/database-schemas/storage-changes.md\n" +
           "For an intentional increase, document the owning operation, caller evidence, and backend migration contract in the PR; obtain maintainer review of this guard's scoped classification. There is no baseline or bypass to expand.",
       )
     ) {

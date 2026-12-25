@@ -493,10 +493,7 @@ export function signalChildProcessTree(
     try {
       process.kill(-child.pid, signal);
       return;
-    } catch {
-      // Non-detached callers may not own a process group keyed by child.pid; keep
-      // the legacy direct-child kill path as the fallback.
-    }
+    } catch {}
   }
   if (platform === "win32" && typeof child.pid === "number") {
     const args = ["/PID", String(child.pid), "/T"];
@@ -1006,10 +1003,11 @@ function assertSpeechProviderVisible(payload, provider, label) {
 
 async function runWatchdog(options) {
   const readyOffset = findReadyLogOffset(options.logPath);
-  // Read-only install discovery is deferred until ready and can still own a
-  // package-manager root probe. Join it through the status owner before checking
-  // for leaked processes, retaining the original ready offset for install work.
-  await retryRpcCall("update.status", { refreshCheckout: true }, options);
+  // Join local install discovery before checking children, without fetching public npm metadata.
+  const status = await retryRpcCall("update.status", {}, options);
+  if (!isNonEmptyString(status?.effectiveChannel)) {
+    throw new Error(`update.status did not resolve the update channel for ${options.pluginId}`);
+  }
   await delay(WATCHDOG_MS);
   if (hasChildExited(options.child)) {
     throw new Error(

@@ -1,11 +1,3 @@
-// Build qaRuntime first. Synthetic localhost chat.send proof; never operator state.
-// node --import ./scripts/tsx.mjs scripts/perf/transcript-turn-gateway.mts --root <new-dir>
-// Warm census: --entry src/entry.ts --sync-fs --turns 7 --settle-ms 30000 --steady-ms 60000 --windows 5.
-// Directory regression: --exec --sync-fs --directory-census --require-no-sync-directories --turns 4.
-// Warm Chat Completions: --warm-followup --entry src/entry.ts --root <new-dir>. Run this same
-// driver from each built checkout (Node and repo dependencies only). Compare carrier UTF-8 bytes,
-// not tokens or cache hits. The fixture uses a non-UTC timezone; it never strips user timestamps.
-// Run --timings separately: CPU and V8 allocation counters exclude census overhead.
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -173,7 +165,7 @@ if (values.sandbox) {
     mode: "all",
     scope: "session",
     workspaceAccess: "rw",
-    docker: { image: "node:26.12.1-bookworm-slim", network: "none" },
+    docker: { image: "node:26.15.1-bookworm-slim", network: "none" },
   };
 }
 config.plugins = warmFollowup
@@ -182,7 +174,6 @@ config.plugins = warmFollowup
       ...config.plugins,
       entries: {
         ...config.plugins?.entries,
-        "memory-core": { config: { dreaming: { enabled: false } } },
       },
     };
 if (values.engine === "postgres") {
@@ -666,7 +657,6 @@ async function measureWarmFollowups(
     });
     assert(isRecord(sent) && sent.runId === runId && sent.status === "started");
     if (stop) {
-      // Selection means the mock read the whole request; hold prevents any SSE before cancellation.
       const deadline = performance.now() + 30_000;
       while (
         (await (await probeFetch(`http://127.0.0.1:${mockPort}/health`)).json()).requests.selections
@@ -700,7 +690,6 @@ async function measureWarmFollowups(
           settled.terminalReply.text === answer,
         `Unexpected terminal answer for ${phase}`,
       );
-      // agent.wait may settle before the subscriber socket drains the matching delta.
       const deadline = performance.now() + 5_000;
       while (receipt.firstAssistantDeltaMs === undefined) {
         assert(performance.now() < deadline, "Missing visible assistant delta");
@@ -708,7 +697,6 @@ async function measureWarmFollowups(
       }
       firstVisibleMs.push(receipt.firstAssistantDeltaMs);
     }
-    // A terminal agent.wait can precede reply-owner release. A warm follow-up is a new turn, not steering.
     const idleDeadline = performance.now() + 10_000;
     for (;;) {
       const page = await rpc("chat.history", { sessionKey, limit: 1 });

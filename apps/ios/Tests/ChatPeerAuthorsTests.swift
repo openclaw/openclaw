@@ -113,6 +113,39 @@ struct ChatPeerAuthorsTests {
         }
     }
 
+    @MainActor @Test func `history keeps message sides while presence is unavailable`() throws {
+        let app = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        app.apply(.connected(GatewaySessionInfo(profileID: "alpha")), to: .operator, route: nil)
+        app.chatPresentation.sync(appModel: app)
+        let model = try #require(app.chatPresentation.viewModel)
+        defer { model.detachTransport() }
+        let own = try Self.message("a", sender: ("alpha", "Alex"))
+        let peer = try Self.message("b", sender: ("beta", "Blair"))
+        let unknown = try Self.message("c")
+        model.healthOK = true
+        model.sessionPresence.routeID = UUID()
+        model.sessionPresence.viewerProfileID = "alpha"
+        model.applyTransportHealth(false)
+        let history = OpenClawChatHistoryPayload(
+            sessionKey: model.sessionKey, sessionId: "chat", messages: [], thinkingLevel: nil, hasMore: false)
+        #expect(model.applyHistoryPayload(
+            history,
+            for: model.beginHistoryRequest(),
+            preservingOptimisticLocalMessages: false,
+            decodedMessages: [own, peer, unknown]))
+        #expect(model.sessionPresence.routeID == nil)
+        let rows = model.messages.map(ChatTranscriptRow.message)
+        let placements = ChatPeerAuthorship.placements(in: rows, model: model)
+        #expect(placements[own.presentationID] == nil)
+        #expect(placements[peer.presentationID]?.showsAuthor == true)
+        #expect(placements[unknown.presentationID]?.author == .unattributed)
+
+        app.apply(.connected(GatewaySessionInfo(profileID: "beta")), to: .operator, route: nil)
+        let switched = ChatPeerAuthorship.placements(in: rows, model: model)
+        #expect(switched[own.presentationID]?.showsAuthor == true)
+        #expect(switched[peer.presentationID] == nil)
+    }
+
     @Test func `the hue matches the web's identity hue`() {
         // ui/src/lib/identity-avatar.ts on the same IDs (board 02-M1): 3, 288 and 59.
         #expect(OpenClawChatParticipantColors.hue(for: "mock-user-obviyus") == 3)

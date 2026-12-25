@@ -1,4 +1,3 @@
-// Exercise preferred Tlon sends through real HTTP against a loopback Urbit fixture.
 import { once } from "node:events";
 import * as http from "node:http";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -35,6 +34,8 @@ function finishLogin(response: http.ServerResponse) {
 }
 
 type TlonPoke = {
+  id: number;
+  action: string;
   app?: string;
   mark?: string;
   json?: {
@@ -49,7 +50,6 @@ type TlonPoke = {
   };
 };
 
-/** Join the plain-string run of a Tlon story the same way a reader reconstructs text. */
 function extractStoryText(content: unknown): string {
   const verses = Array.isArray(content) ? (content as unknown[]) : [];
   const parts: string[] = [];
@@ -151,9 +151,15 @@ describe("tlon outbound loopback", () => {
     "retains an accepted $name result after authority closes",
     async ({ name, to, threadId }) => {
       const accepted = createDeferred<{ response: http.ServerResponse; payload: unknown }>();
+      let pokeId: number;
       const port = await listenLoopback((req, res) => {
         if (req.url === "/~/login") {
           finishLogin(res);
+          return;
+        }
+        if (req.method === "GET") {
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          res.end(`data: ${JSON.stringify({ id: pokeId, response: "poke", ok: "ok" })}\n\n`);
           return;
         }
         let body = "";
@@ -161,7 +167,15 @@ describe("tlon outbound loopback", () => {
         req.on("data", (chunk: string) => {
           body += chunk;
         });
-        req.on("end", () => accepted.resolve({ response: res, payload: JSON.parse(body) }));
+        req.on("end", () => {
+          const payload = JSON.parse(body) as TlonPoke[];
+          if (payload[0]?.action === "poke") {
+            pokeId = payload[0].id;
+            accepted.resolve({ response: res, payload });
+          } else {
+            res.writeHead(204).end();
+          }
+        });
       });
       const controller = new AbortController();
       const onPlatformSendDispatch = vi.fn(async () => {});
@@ -211,6 +225,7 @@ describe("tlon outbound loopback", () => {
 
   it("delivers each chunked unit as a bounded independent poke the urbit transport accepts", async () => {
     const pokes: TlonPoke[] = [];
+    const acknowledgements = new Map<string, number>();
     const rejectedOversized: Array<{ length: number }> = [];
     let loginCount = 0;
     const port = await listenLoopback((req, res) => {
@@ -232,7 +247,12 @@ describe("tlon outbound loopback", () => {
         });
         req.on("end", () => {
           const received = JSON.parse(body) as TlonPoke[];
+          if (received[0]?.action === "delete") {
+            res.writeHead(204).end();
+            return;
+          }
           pokes.push(...received);
+          acknowledgements.set(url.pathname, received[0]!.id);
           const oversized = received.some(
             (poke) =>
               extractStoryText(poke.json?.diff?.delta?.add?.memo?.content).length > TEXT_LIMIT,
@@ -246,6 +266,17 @@ describe("tlon outbound loopback", () => {
           res.writeHead(200, { "Content-Type": "text/plain" });
           res.end("ok");
         });
+        return;
+      }
+      if (req.method === "GET") {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.end(
+          `data: ${JSON.stringify({
+            id: acknowledgements.get(url.pathname),
+            response: "poke",
+            ok: "ok",
+          })}\n\n`,
+        );
         return;
       }
       res.writeHead(404, { "Content-Type": "text/plain" });
@@ -273,7 +304,6 @@ describe("tlon outbound loopback", () => {
     expect(chunks).toEqual(["x".repeat(TEXT_LIMIT), "x"]);
     expect(pokes).toHaveLength(chunks.length);
     expect(loginCount).toBeGreaterThan(0);
-    // Every unit fits the transport limit, so the urbit transport accepts each poke.
     expect(rejectedOversized).toEqual([]);
     const delivered = pokes.map((poke) =>
       extractStoryText(poke.json?.diff?.delta?.add?.memo?.content),

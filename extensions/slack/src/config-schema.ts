@@ -19,8 +19,6 @@ import { z } from "zod";
 import { slackChannelConfigUiHints } from "./config-ui-hints.js";
 
 const SecretInputSchema = buildSecretInputSchema();
-// Match the default per-file AGENTS.md bootstrap budget so one presence wake
-// cannot inject more operator guidance than a normal workspace instruction file.
 const SLACK_PRESENCE_EVENT_PROMPT_MAX_CHARS = 20_000;
 
 const SlackStreamingProgressSchema = ChannelStreamingProgressSchema.extend({
@@ -29,7 +27,6 @@ const SlackStreamingProgressSchema = ChannelStreamingProgressSchema.extend({
 }).strict();
 const SlackStreamingConfigSchema = ChannelPreviewStreamingConfigSchema.extend({
   nativeTransport: z.boolean().optional(),
-  nativeProgressFinalReply: z.enum(["stream", "separate"]).optional(),
   progress: SlackStreamingProgressSchema.optional(),
 }).strict();
 
@@ -153,8 +150,6 @@ function validateSlackSigningSecretRequirements(
   ctx: z.RefinementCtx,
 ): void {
   const baseMode = value.mode ?? "socket";
-  // Named accounts own their inherited HTTP credentials; only an implicit
-  // default account needs a separate root signing secret.
   const hasImplicitRootAccount = Object.keys(value.accounts ?? {}).length === 0;
   if (
     baseMode === "http" &&

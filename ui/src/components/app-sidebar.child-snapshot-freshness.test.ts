@@ -107,6 +107,36 @@ async function mountParent() {
   return { harness, sidebar, data, publishChildChanged, expand, retry };
 }
 
+it("switches an expanded parent between shared and placement-specific child reads", async () => {
+  const { harness, sidebar, expand } = await mountParent();
+  const moved = {
+    key: "agent:main:moved",
+    kind: "direct" as const,
+    sidebarParentKey: parentKey,
+    label: "Moved child",
+  };
+  harness.list
+    .mockResolvedValueOnce(result([child]))
+    .mockResolvedValueOnce(result([child, moved]))
+    .mockResolvedValue(result([child]));
+  expand();
+  await waitForFast(() => expect(rowElement(sidebar, childKey)).not.toBeNull());
+  harness.publishList({
+    result: result([{ ...parentRow, sidebarMoves: { added: [moved.key], removed: [] } }]),
+  });
+  await waitForFast(() =>
+    expect(rowElement(sidebar, moved.key)?.textContent).toContain(moved.label),
+  );
+  harness.publishList({ result: result([parentRow]) });
+  await waitForFast(() => expect(harness.list).toHaveBeenCalledTimes(3));
+  await waitForFast(() => expect(rowElement(sidebar, moved.key)).toBeNull());
+  expect(harness.list.mock.calls.map(([options]) => options?.sidebarChildren)).toEqual([
+    undefined,
+    true,
+    undefined,
+  ]);
+});
+
 it("hydrates a connection replacement while an old child page is pending", async () => {
   const children = Array.from({ length: 101 }, (_, index) => ({
     ...child,
@@ -146,7 +176,6 @@ it("hydrates a connection replacement while an old child page is pending", async
       () => result([replacement]),
     );
     harness.publish({ client: createTestGatewayClient(newRequest) });
-    // Wait for the replacement parent, not the old toggle awaiting retirement.
     await waitForFast(() =>
       expect(sidebar.querySelector(`[data-session-key="${parentKey}"]`)?.textContent).toContain(
         "Replacement parent",
@@ -205,7 +234,6 @@ it("keeps a selected child query across unrelated publications", async () => {
   expandCollapsed(sidebar);
   await waitForFast(() => expect(sidebar.textContent).toContain("Original child"));
   expect(childList).toHaveBeenCalledTimes(1);
-  // The newer child list already covers the initial selected descriptor.
   await vi.advanceTimersByTimeAsync(5_000);
   expect(childList).toHaveBeenCalledTimes(1);
   await settleLitElement(sidebar);
@@ -220,7 +248,6 @@ it("keeps a selected child query across unrelated publications", async () => {
   }
   expect(childList).toHaveBeenCalledTimes(1);
   expect(bootstrapRun.mock.calls.filter(([key]) => key === childScope)).toHaveLength(0);
-  // Settled observations need at most the full projection for each render.
   expect(projectSections.mock.calls.length).toBeGreaterThan(0);
   expect(projectRows.mock.calls.length).toBeLessThanOrEqual(projectSections.mock.calls.length);
   expect(rowElement(sidebar, queryChildKey)?.textContent).toContain("Original child");

@@ -66,14 +66,19 @@ type TranscriptMirrorResolution =
   | { kind: "blocked"; owner: TranscriptMirrorOwner }
   | { kind: "owner"; owner: TranscriptMirrorOwner };
 
+function matchesTranscriptSessionId(
+  entry: { sessionId: string } | undefined,
+  sessionId: string | undefined,
+): boolean {
+  return sessionId !== undefined && entry?.sessionId === sessionId;
+}
+
 function resolveTranscriptMirrorOwner(
   payloads: readonly ReplyPayload[],
 ): TranscriptMirrorResolution {
   const owners = payloads.map(
     (payload) => getReplyPayloadMetadata(payload)?.sourceReplyTranscriptMirror,
   );
-  // Older source-reply mirrors have neither field and keep their existing source-session
-  // behavior. Either field opts the batch into binding-owned transcript handling.
   if (
     owners.every(
       (owner) => owner?.expectedSessionId === undefined && !owner?.transcriptWriteBlocked,
@@ -126,7 +131,6 @@ function buildChatSendBtwSideResult(deliveredReplies: readonly DeliveredChatSend
   };
 }
 
-/** Finalize settled reply payloads, retaining the runtime's transcript ownership and outcome. */
 export async function finalizeChatSendDispatchedReplies(
   params: ChatSendReplyFinalizationParams & {
     deliveredReplies: readonly DeliveredChatSendReply[];
@@ -231,13 +235,13 @@ export async function finalizeChatSendDispatchedReplies(
           projection: [],
         })
       : undefined;
-    // Binding-owned payloads already retargeted the user turn. Keep the assistant
-    // beside it only when that durable target still exists. Never fall back to the
-    // source transcript after ownership metadata appears on any final payload.
     const useTranscriptMirrorOwner = Boolean(
       transcriptMirrorResolution.kind === "owner" &&
       transcriptMirrorOwner &&
-      requestedTranscriptSession?.entry?.sessionId === transcriptMirrorOwner.expectedSessionId,
+      matchesTranscriptSessionId(
+        requestedTranscriptSession?.entry,
+        transcriptMirrorOwner.expectedSessionId,
+      ),
     );
     if (transcriptMirrorResolution.kind === "owner" && !useTranscriptMirrorOwner) {
       context.logGateway.warn(
@@ -331,6 +335,12 @@ export async function finalizeChatSendDispatchedReplies(
       return undefined;
     }
     if (shouldAppendAssistantTranscript) {
+      const directCommand =
+        params.commandText !== undefined &&
+        params.state === "final" &&
+        !useTranscriptMirrorOwner &&
+        matchesTranscriptSessionId(latestEntry, backingSessionId) &&
+        latestStorePath === session.storePath;
       const appended = await appendInjectedAssistantMessageToTranscript({
         sessionKey: transcriptSessionKey,
         message: transcriptReply,
@@ -339,12 +349,16 @@ export async function finalizeChatSendDispatchedReplies(
         storePath: latestStorePath,
         agentId: transcriptAgentId,
         idempotencyKey: clientRunId,
+        ...(directCommand ? { commandRunId: clientRunId } : {}),
         stopReason,
         ttsSupplement: ttsSupplementMarker,
         ...(contextFreeCommand ? { contextFreeCommand: true } : {}),
         config: cfg,
         onMessageCommitted: retainCommittedChatReplyMedia,
       });
+      if (appended.commandConflict) {
+        throw new Error(appended.error);
+      }
       if (appended.ok) {
         message = broadcastAssistantContent?.length
           ? applyAssistantDeliveryDirectives({
@@ -353,8 +367,6 @@ export async function finalizeChatSendDispatchedReplies(
             })
           : appended.message;
         if (params.commandText !== undefined && message && appended.messageId) {
-          // The append receipt owns the durable row ID; raw append bodies can lack it.
-          // Private command display must survive the later canonical history projection.
           message = {
             ...message,
             __openclaw: {
@@ -400,8 +412,6 @@ export async function finalizeChatSendDispatchedReplies(
     }
     const run = context.chatRunState.runs.get(clientRunId);
     if (!suppressReplies && run?.bufferIsCurrent?.() !== false) {
-      // Only an authorized delivered message receives previews; an absent message
-      // can be a deliberate post-hook suppression, not a tool-only reply.
       message = appendChatCanvasBlocksToMessage(message, run?.canvasBlocks ?? []);
     }
     if (hasVisibleAssistantFinalMessage(message)) {

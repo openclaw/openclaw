@@ -1,4 +1,3 @@
-// Projects session lifecycle updates to websocket subscribers.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { getRuntimeConfig } from "../config/io.js";
 import type { SessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
@@ -9,7 +8,7 @@ import { resolveVisibleActiveSessionRunState } from "./server-methods/session-ac
 import type { GatewayContextResolver } from "./server-methods/types.js";
 import { hasSessionChangeReceivers } from "./session-change-receivers.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
-import { sessionEventPublicationRows, withPreparedEventRow } from "./session-event-prepared-row.js";
+import { withPreparedEventRow } from "./session-event-prepared-row.js";
 import { prepareSessionEventProjection } from "./session-event-projection.js";
 import {
   resolvePrivateSessionEventBroadcastScope,
@@ -20,7 +19,6 @@ import { resolveSessionSubscriptionKeys } from "./session-subscription-keys.js";
 
 type SessionEventSubscribers = Pick<SessionEventSubscriberRegistry, "getAll">;
 
-/** Creates a lifecycle-event broadcaster for session list refreshes. */
 export function createLifecycleEventBroadcastHandler(params: {
   broadcastToConnIds: GatewayBroadcastToConnIdsFn;
   sessionEventSubscribers: SessionEventSubscribers;
@@ -73,7 +71,6 @@ export function createLifecycleEventBroadcastHandler(params: {
           ? { ...broadcastOptions, dropIfSlow: false, prepareSessionProjection: () => undefined }
           : broadcastOptions,
       );
-    // Key-only lifecycle deletes invalidate membership; a later row is not deletion evidence.
     if (
       emittedEvent.reason === "delete" ||
       emittedEvent.reason === "run-settled" ||
@@ -86,7 +83,6 @@ export function createLifecycleEventBroadcastHandler(params: {
     const projection = params.getSessionRowProjection?.();
     const query = { key: emittedEvent.sessionKey, agentId: routingAgentId };
     const captured = projection?.capture(query);
-    // Discovery has no original incarnation: publish current facts, not the old event's fields.
     const event: SessionLifecycleEvent =
       projection && !captured
         ? {
@@ -106,13 +102,11 @@ export function createLifecycleEventBroadcastHandler(params: {
         sessionId: session.sessionId,
         agentId: routingAgentId,
         defaultAgentId: compatibilityOwnerAgentId,
-        // Capacity transitions retain their synchronous memory edge before row preparation.
         projectedAgentRunIndex:
           event.reason === "run-capacity"
             ? undefined
             : projection?.state.rowContext.projectedAgentRuns,
       });
-    // Capacity acquisition and release can both occur before row preparation settles.
     const capacityState =
       event.reason === "run-capacity" && projection
         ? readActiveState(
@@ -124,67 +118,78 @@ export function createLifecycleEventBroadcastHandler(params: {
               projection.state.scope({ agentId: routingAgentId }).path,
           )
         : undefined;
+    const coalesceKey =
+      !event.swarmGroupId && !event.catalogChanged && event.reason !== "run-capacity"
+        ? `lifecycle:${event.reason}:${eventAgentId ?? ""}\0${routingAgentId}\0${event.sessionKey}`
+        : undefined;
+    const onPreparationError = runStatusChange ? () => broadcastInvalidation(true) : undefined;
     const publish = () =>
-      withPreparedEventRow(projection, query, (read, ancestors, record) => {
-        const current = captured ?? projection?.capture(query);
-        if (
-          params.getSessionRowProjection?.() !== projection ||
-          (projection && (!current || !projection.isCurrent(current)))
-        ) {
-          return;
-        }
-        const sessionRow = record && read?.present(record);
-        const activeRunState =
-          capacityState ??
-          (sessionRow && record ? readActiveState(sessionRow, record.storeTarget.storePath) : null);
-        params.broadcastToConnIds(
-          "sessions.changed",
-          {
-            sessionKey: event.sessionKey,
-            ...(eventAgentId ? { agentId: eventAgentId } : {}),
-            reason: event.reason,
-            ...(event.catalogChanged ? { catalogChanged: true } : {}),
-            parentSessionKey: event.parentSessionKey,
-            label: event.label,
-            displayName: event.displayName,
-            ts: Date.now(),
-            ...buildGatewaySessionSnapshot({
-              sessionRow,
-              agentId: eventAgentId,
+      withPreparedEventRow(
+        projection,
+        query,
+        (read, ancestors, record) => {
+          const current = captured ?? projection?.capture(query);
+          if (
+            params.getSessionRowProjection?.() !== projection ||
+            (projection && (!current || !projection.isCurrent(current)))
+          ) {
+            return;
+          }
+          const sessionRow = record && read?.present(record);
+          const activeRunState =
+            capacityState ??
+            (sessionRow && record
+              ? readActiveState(sessionRow, record.storeTarget.storePath)
+              : null);
+          params.broadcastToConnIds(
+            "sessions.changed",
+            {
+              sessionKey: event.sessionKey,
+              ...(eventAgentId ? { agentId: eventAgentId } : {}),
+              reason: event.reason,
+              ...(event.catalogChanged ? { catalogChanged: true } : {}),
+              parentSessionKey: event.parentSessionKey,
               label: event.label,
               displayName: event.displayName,
-              parentSessionKey: event.parentSessionKey,
-              activeRunState,
-            }),
-            ...(event.swarmGroupId
-              ? {
-                  swarmGroupId: event.swarmGroupId,
-                  kind: event.kind,
-                  text: event.text,
-                }
-              : {}),
-          },
-          connIds,
-          {
-            ...broadcastOptions,
-            ...(read && projection
-              ? {
-                  prepareSessionProjection: prepareSessionEventProjection(projection, read, {
-                    ancestors,
-                    reuseEnvelope: true,
-                  }),
-                }
-              : {}),
-          },
-        );
-      });
-    // Capture lifecycle edges before queueing; the Gateway drain owns all waiting publications.
-    try {
-      await runOutsideAsyncWorkScope(() =>
-        projection ? sessionEventPublicationRows(projection).prepareLifecycle(publish) : publish(),
+              ts: Date.now(),
+              ...buildGatewaySessionSnapshot({
+                sessionRow,
+                agentId: eventAgentId,
+                label: event.label,
+                displayName: event.displayName,
+                parentSessionKey: event.parentSessionKey,
+                activeRunState,
+              }),
+              ...(event.swarmGroupId
+                ? {
+                    swarmGroupId: event.swarmGroupId,
+                    kind: event.kind,
+                    text: event.text,
+                  }
+                : {}),
+            },
+            connIds,
+            {
+              ...broadcastOptions,
+              ...(read && projection
+                ? {
+                    prepareSessionProjection: prepareSessionEventProjection(projection, read, {
+                      ancestors,
+                      reuseEnvelope: true,
+                    }),
+                  }
+                : {}),
+            },
+          );
+        },
+        coalesceKey,
+        onPreparationError,
+        true,
       );
+    try {
+      await runOutsideAsyncWorkScope(publish);
     } catch (error) {
-      if (runStatusChange) {
+      if (runStatusChange && !projection) {
         broadcastInvalidation(true);
       }
       throw error;

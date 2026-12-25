@@ -1,14 +1,10 @@
-/** Visible-reply ownership and presentation guidance shared with agent harnesses. */
-import { hasMessageToolSourceConversation } from "../agents/tools/message-tool-discovery.js";
+import {
+  hasMessageToolSourceConversation,
+  resolveEffectiveCurrentChannelContext,
+} from "../agents/tools/message-tool-discovery.js";
 import { buildUiPresentationPrompt } from "../agents/ui-presentation-prompt.js";
+import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../utils/message-channel.js";
 
-/**
- * True when the visible source reply must flow through the message tool, either
- * because the run forces it or because the delivery mode is message_tool_only.
- * Consumers use this to keep the message tool visible/preserved: hiding the only
- * reply path leaves the run mute. The mode is accepted as plain string because
- * harness callers carry it untyped; only "message_tool_only" is meaningful here.
- */
 export function messageToolOwnsVisibleReply(params: {
   forceMessageTool?: boolean;
   sourceReplyDeliveryMode?: string;
@@ -22,7 +18,23 @@ export function buildMessageToolTargetGuidance(requireExplicitMessageTarget: boo
     : "`send`: `message`; current source is default target. Set `target` only elsewhere.";
 }
 
-/** States when a message send ends this turn, if the run changes the default. */
+function buildRoutelessMessageToolTargetGuidance(params: {
+  sourceReplyDeliveryMode?: string;
+  currentConversation: NonNullable<Parameters<typeof hasMessageToolSourceConversation>[0]>;
+  requireExplicitMessageTarget?: boolean;
+}): string {
+  const sessionChatAcceptsTargetlessSend =
+    !messageToolOwnsVisibleReply(params) &&
+    params.requireExplicitMessageTarget !== true &&
+    Boolean(params.currentConversation.agentSessionKey?.trim()) &&
+    normalizeMessageChannel(
+      resolveEffectiveCurrentChannelContext(params.currentConversation).currentChannelProvider,
+    ) === INTERNAL_MESSAGE_CHANNEL;
+  return sessionChatAcceptsTargetlessSend
+    ? "`send` without `target` posts to this session's chat; publish a finished local HTML file that way (`media=<path>`), since `MEDIA:` and targeted sends refuse HTML. Set `target` only elsewhere."
+    : buildMessageToolTargetGuidance(true);
+}
+
 export function buildMessageToolFinalityGuidance(
   messageToolFinalByDefault: boolean | undefined,
 ): string | undefined {
@@ -44,7 +56,7 @@ export function buildHarnessVisibleReplyGuidance(params: {
       messageToolOwnsVisibleReply(params)
         ? "This turn has no current conversation. Your final response is private: OpenClaw posts it nowhere, and the workflow that started this turn decides whether the sender receives it."
         : "This turn has no current conversation. Reply normally in your final assistant message; OpenClaw delivers your final response automatically to the caller.",
-      params.messageToolAvailable ? buildMessageToolTargetGuidance(true) : undefined,
+      params.messageToolAvailable ? buildRoutelessMessageToolTargetGuidance(params) : undefined,
       "Commentary is optional progress and may be hidden. Include answers to every still-pending user question, including questions received during ongoing work, in your final response.",
       params.uiPresentation ? buildUiPresentationPrompt(params.uiPresentation) : undefined,
     ]

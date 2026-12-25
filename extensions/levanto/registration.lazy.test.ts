@@ -43,7 +43,6 @@ it("keeps Sage execution cold through registration and rejected direct calls", a
     "caller closed",
   );
   expect(activate).not.toHaveBeenCalled();
-  // A valid invocation must reach the same trap, proving the cold assertions are effective.
   await expect(provider.evaluate(batch, context)).rejects.toThrow();
   expect(activate).toHaveBeenCalledOnce();
   expect(probe).not.toHaveBeenCalled();

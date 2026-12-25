@@ -24,8 +24,8 @@ beforeAll(async () => {
   config = {
     agents: { defaults: { workspace: state.workspaceDir, skipBootstrap: true } },
     plugins: { enabled: false },
-    // A guest-facing default; the owner's own number gets the full surface.
     tools: { toolsBySender: { "*": { deny: ["sessions_send"] }, [`id:${caller}`]: {} } },
+    channels: { telegram: { groups: { "-100500": { tools: { deny: ["sessions_list"] } } } } },
   };
   await state.writeConfig(config);
   configSnapshot.setRuntimeConfigSnapshot(config);
@@ -40,7 +40,6 @@ afterAll(async () => {
   await state?.cleanup();
 });
 
-/** The loopback grant a Claude CLI attempt mints for an owner-policy phone consult. */
 async function mintConsultGrant(runId: string, run: Partial<RunCliAgentParams>) {
   const runtime = mcp.runtime();
   const admission = mcp.prepareAdmission(runId, "voice-consult-grant-test", { cfg: config });
@@ -66,8 +65,6 @@ async function mintConsultGrant(runId: string, run: Partial<RunCliAgentParams>) 
     {
       runtimeOwnerToken: runtime.ownerToken,
       admittedRunContext,
-      // The runner projects an exact list, so native coding tools are mediated and node exec
-      // is not offered; sender policy must not depend on node exec.
       context: { ...context, toolsAllow: ["read", "sessions_send", "sessions_list", "tts"] },
     },
     "capture-" + runId,
@@ -87,8 +84,6 @@ async function mintConsultGrant(runId: string, run: Partial<RunCliAgentParams>) 
 it("keeps the guest wildcard policy and voice surface on a senderless consult grant", async () => {
   const consult = await mintConsultGrant("voice-consult-guest", {});
 
-  // The grant's exact list refuses what it omits instead of removing it; the guest sender
-  // policy still removes sessions_send from this CLI loopback list and refuses its call.
   const listed = await consult.list();
   expect(listed).toEqual(expect.arrayContaining(["read", "sessions_list"]));
   expect(listed).not.toContain("sessions_send");
@@ -108,4 +103,22 @@ it("gives an identified caller their own sender policy on a delivery channel", a
   expect(await consult.list()).toEqual(
     expect.arrayContaining(["read", "sessions_list", "sessions_send", "tts"]),
   );
+});
+
+it("keeps the requesting group's deny on a consult for a call that group placed", async () => {
+  const consult = await mintConsultGrant("voice-consult-group", {
+    senderId: caller,
+    messageChannel: "telegram",
+    toolPolicyCeilingOrigin: {
+      sessionKey: "agent:main:telegram:group:-100500",
+      messageProvider: "telegram",
+      chatType: "group",
+      groupId: "-100500",
+    },
+  });
+
+  const listed = await consult.list();
+  expect(listed).toEqual(expect.arrayContaining(["read", "sessions_send"]));
+  expect(listed).not.toContain("sessions_list");
+  expect(await consult.call("sessions_list", {})).toMatchObject({ result: { isError: true } });
 });

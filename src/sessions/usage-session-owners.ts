@@ -1,4 +1,3 @@
-import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   resolveSessionCreatorActor,
@@ -13,11 +12,6 @@ export function usageSessionIdentity(agentId: string, sessionId: string): string
   return `${agentId}\0${sessionId}`;
 }
 
-/**
- * The usage creator key of a stored session's creator: a profile by its id (`profileIdOf`
- * gives the canonical one), a channel human by agent, channel, account and sender, an agent
- * or the system by id. Creators without a usable identity share the unknown key.
- */
 export function usageCreatorKey(
   entry: Partial<Pick<SessionEntry, "createdActor" | "delivery">> | undefined,
   agentId: string,
@@ -50,63 +44,64 @@ export function usageCreatorKey(
   return JSON.stringify([actor.type === "agent" ? "agent" : "system", id]);
 }
 
-/** The entry fields ownership reads. */
 type UsageOwnerEntry = Pick<SessionEntry, "sessionId" | "updatedAt" | "usageFamilySessionIds">;
 
-/**
- * The stored session that owns each transcript for usage: `storeByIdentity` by current
- * session id, and `familyOwners` also by the historical ids a session records, keyed by
- * agent and session id. Aliases within one agent share a transcript; another agent's
- * identical id does not.
- */
-export function buildUsageSessionOwners<Entry extends UsageOwnerEntry>(
-  store: Record<string, Entry>,
-  targetsBySessionKey: ReadonlyMap<string, { agentId: string }>,
-) {
-  type StoredUsageSession = { key: string; entry: Entry };
-  const matchesByIdentity = new Map<string, Array<[string, Entry]>>();
-  for (const [key, entry] of Object.entries(store)) {
-    if (!entry?.sessionId) {
+export function buildUsageSessionOwners<
+  Row extends { key: string; agentId: string; entry: UsageOwnerEntry },
+>(rows: ReadonlyMap<string, Row>, familySessionIds?: ReadonlySet<string>) {
+  type Matches = { sessionId: string; rows: Array<[string, UsageOwnerEntry]> };
+  const addMatch = (groups: Map<string, Matches>, row: Row, sessionId: string) => {
+    const identity = usageSessionIdentity(row.agentId, sessionId);
+    const match: [string, UsageOwnerEntry] = [row.key, row.entry];
+    const group = groups.get(identity);
+    if (group) {
+      group.rows.push(match);
+    } else {
+      groups.set(identity, { sessionId, rows: [match] });
+    }
+  };
+  const resolveOwner = ({ sessionId, rows: matches }: Matches) => {
+    const key =
+      matches.length === 1
+        ? matches[0]?.[0]
+        : resolvePreferredSessionKeyForSessionIdMatches(matches, sessionId);
+    return key ? rows.get(key) : undefined;
+  };
+  const matchesByIdentity = new Map<string, Matches>();
+  for (const row of rows.values()) {
+    if (!row.entry.sessionId) {
       continue;
     }
-    const agentId = expectDefined(targetsBySessionKey.get(key), "stored session owner").agentId;
-    const identity = usageSessionIdentity(agentId, entry.sessionId);
-    const matches = matchesByIdentity.get(identity) ?? [];
-    matches.push([key, entry]);
-    matchesByIdentity.set(identity, matches);
+    addMatch(matchesByIdentity, row, row.entry.sessionId);
   }
-
-  const storeByIdentity = new Map<string, StoredUsageSession>();
+  const storeByIdentity = new Map<string, Row>();
   for (const [identity, matches] of matchesByIdentity) {
-    const sessionId = expectDefined(matches[0], "stored session match")[1].sessionId;
-    const preferredKey = resolvePreferredSessionKeyForSessionIdMatches(matches, sessionId);
-    if (!preferredKey) {
-      continue;
-    }
-    const preferredEntry = store[preferredKey];
-    if (preferredEntry) {
-      storeByIdentity.set(identity, { key: preferredKey, entry: preferredEntry });
+    const owner = resolveOwner(matches);
+    if (owner) {
+      storeByIdentity.set(identity, owner);
     }
   }
-  const familyMatches = new Map<string, { sessionId: string; matches: Array<[string, Entry]> }>();
-  for (const { key, entry } of storeByIdentity.values()) {
-    const agentId = expectDefined(targetsBySessionKey.get(key), "stored session owner").agentId;
-    for (const sessionId of entry.usageFamilySessionIds ?? []) {
-      const identity = usageSessionIdentity(agentId, sessionId);
-      if (!storeByIdentity.has(identity)) {
-        const candidates = familyMatches.get(identity) ?? { sessionId, matches: [] };
-        candidates.matches.push([key, entry]);
-        familyMatches.set(identity, candidates);
+  if (!familySessionIds) {
+    return { storeByIdentity, familyOwners: storeByIdentity };
+  }
+  const familyMatches = new Map<string, Matches>();
+  for (const row of storeByIdentity.values()) {
+    for (const sessionId of row.entry.usageFamilySessionIds ?? []) {
+      if (
+        familySessionIds.has(sessionId) &&
+        !storeByIdentity.has(usageSessionIdentity(row.agentId, sessionId))
+      ) {
+        addMatch(familyMatches, row, sessionId);
       }
     }
   }
-  // Direct current owners beat recorded history (for example cron continuation
-  // aliases). Ambiguous history stays an instance rather than being counted twice.
-  const familyOwners = new Map(storeByIdentity);
-  for (const [identity, { sessionId, matches }] of familyMatches) {
-    const key = resolvePreferredSessionKeyForSessionIdMatches(matches, sessionId);
-    if (key) {
-      familyOwners.set(identity, { key, entry: expectDefined(store[key], "family owner") });
+  const familyOwners = new Map(
+    [...storeByIdentity].filter(([, row]) => familySessionIds.has(row.entry.sessionId)),
+  );
+  for (const [identity, matches] of familyMatches) {
+    const owner = resolveOwner(matches);
+    if (owner) {
+      familyOwners.set(identity, owner);
     }
   }
   return { storeByIdentity, familyOwners };

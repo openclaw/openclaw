@@ -19,6 +19,7 @@ export type ConnectReqDevice = {
 };
 
 export type ConnectReqOptions = {
+  onConnectSent?: () => void;
   token?: string;
   bootstrapToken?: string;
   deviceToken?: string;

@@ -30,11 +30,12 @@ export type LlamaServerPresetOptions = {
   embeddingModelPath?: string;
   defaultEmbeddingModelPath?: string;
   mediaModels?: readonly ManagedLlamaModel[];
-  // Settings the router already passes to every model: its args and its effective environment.
   serviceSettings?: {
     args?: readonly string[];
     env?: Readonly<Record<string, string | undefined>>;
   };
+  defaultDirectIo?: boolean;
+  routerTracked?: boolean;
 };
 
 function assertIniValue(value: string, label: string): string {
@@ -54,7 +55,6 @@ function normalizePresetName(name: string): string {
   return name.slice(0, colon + 1) + quantization.replace(/[a-z]/g, (char) => char.toUpperCase());
 }
 
-// Native INI uses CR/LF boundaries; Unicode separators stay inside comments and values.
 function readModelSections(contents: string) {
   const headers = [
     ...contents.matchAll(
@@ -74,7 +74,6 @@ function readModelSections(contents: string) {
   };
 }
 
-// Match native aliases so an old spelling cannot override an updated managed setting.
 const PRESET_KEY_ALIASES: Record<string, string> = {
   m: "model",
   LLAMA_ARG_MODEL: "model",
@@ -100,11 +99,24 @@ const PRESET_KEY_ALIASES: Record<string, string> = {
   LLAMA_ARG_DEVICE: "device",
   sm: "split-mode",
   LLAMA_ARG_SPLIT_MODE: "split-mode",
+  lm: "load-mode",
+  LLAMA_ARG_LOAD_MODE: "load-mode",
 
   LLAMA_ARG_KV_UNIFIED_PER_SLOT: "kv-unified-per-slot",
 };
 
-// Router CLI options override model sections in the pinned llama.cpp runtime.
+// --load-mode and the switches it replaced (b10809 common/arg.cpp), with their environment names.
+const LOAD_MODE_KEYS = new Set(
+  `load-mode mlock LLAMA_ARG_MLOCK mmap no-mmap LLAMA_ARG_MMAP LLAMA_ARG_NO_MMAP dio direct-io
+  ndio no-direct-io LLAMA_ARG_DIO LLAMA_ARG_NO_DIO`.split(/\s+/u),
+);
+
+// The comment marks the line as written by the plugin: llama.cpp's preset parser ends a value
+// at the first `#`. A load-mode line without it, `load-mode = dio` included, is the operator's.
+const MANAGED_DIRECT_IO_LINE = "load-mode = dio # OpenClaw default";
+const withoutLineEnding = (line: string) => line.replace(/(?:\r\n|\n|\r)$/u, "");
+const isManagedDirectIoLine = (line: string) => withoutLineEnding(line) === MANAGED_DIRECT_IO_LINE;
+
 export function assertMediaPresetLimits(
   args: readonly string[],
   models: readonly { contextSize: number; imageMaxTokens: number }[],
@@ -142,22 +154,75 @@ function readSettingKeys(section: string | undefined): Set<string> {
   );
 }
 
-// Router children inherit the service env, so those keys count as configured too. A preset
-// key becomes a child CLI option, which llama.cpp applies over the inherited env value.
 function readServiceSettingKeys(service: LlamaServerPresetOptions["serviceSettings"]): Set<string> {
   const caseInsensitiveEnv = process.platform === "win32";
   const keys = [
     ...Object.entries(service?.env ?? {})
       .filter(([, value]) => value !== undefined)
-      // The env aliases are uppercase, so this matches `llama_arg_n_parallel` the way Windows does.
       .map(([key]) => (caseInsensitiveEnv ? key.toUpperCase() : key))
       .filter((key) => key.startsWith("LLAMA_ARG_")),
     ...(service?.args ?? [])
       .filter((arg) => arg.startsWith("-"))
-      // Native CLI normalizes underscores only in double-dash options.
       .map((arg) => (arg.startsWith("--") ? arg.slice(2).replaceAll("_", "-") : arg.slice(1))),
   ];
   return new Set(keys.map((key) => PRESET_KEY_ALIASES[key] ?? key));
+}
+
+function hasLoadModeChoice(keys: Iterable<string>): boolean {
+  return [...keys].some((key) => LOAD_MODE_KEYS.has(key));
+}
+
+// The load-family setting lines of a section, each with its line ending.
+function readLoadSettings(section: string): string[] {
+  return [...section.matchAll(PRESET_SETTING_PATTERN)]
+    .filter(([, key = ""]) => LOAD_MODE_KEYS.has(PRESET_KEY_ALIASES[key] ?? key))
+    .map(([line]) => line);
+}
+
+export function withoutDirectIoDefault(preset: string): string {
+  return preset.replace(PRESET_SETTING_PATTERN, (line: string) =>
+    isManagedDirectIoLine(line) ? "" : line,
+  );
+}
+
+// llama.cpp applies its own config.ini to every llama-server before the environment and the
+// command line: the keys above the first section, then [default] and [*].
+export function hasNativeLoadModeChoice(configIni: string): boolean {
+  const { header, sections } = readModelSections(configIni);
+  return [header, sections.get("default"), sections.get("*")].some((settings) =>
+    hasLoadModeChoice(readSettingKeys(settings)),
+  );
+}
+
+// Adds, keeps or removes the plugin's marked line in one model section. `undefined` keeps it
+// as it is, unless the operator chose a load mode there.
+function updateDirectIoDefault(
+  section: string,
+  wanted: boolean | undefined,
+  newline: string,
+): string {
+  if (!wanted && !section.includes(MANAGED_DIRECT_IO_LINE)) {
+    return section;
+  }
+  const settings = readLoadSettings(section);
+  if (settings.some((line) => !isManagedDirectIoLine(line)) || wanted === false) {
+    return withoutDirectIoDefault(section);
+  }
+  if (!wanted || settings.length === 1) {
+    return section;
+  }
+  const contents = settings.length ? withoutDirectIoDefault(section) : section;
+  return appendSettings(contents, [MANAGED_DIRECT_IO_LINE], newline);
+}
+
+function appendSettings(contents: string, lines: readonly string[], newline: string): string {
+  let end = contents.length;
+  while (end > 0 && (contents[end - 1] === "\n" || contents[end - 1] === "\r")) {
+    end -= 1;
+  }
+  const first =
+    end === contents.length ? newline : contents.startsWith("\r\n", end) ? "\r\n" : contents[end];
+  return contents.slice(0, end) + first + lines.map((line) => line + newline).join("");
 }
 
 function draftSettings(draft: LlamaCppDraftRecipe, draftPath: string): Record<string, string> {
@@ -251,7 +316,6 @@ export function hasLlamaCppDraftOverride(
 }
 
 function resolveModelSectionName(sections: Map<string, string>, id: string): string {
-  // Native presets sort raw names before resolving quantization aliases.
   return (
     [...sections.keys()]
       .filter((candidate) => normalizePresetName(candidate) === normalizePresetName(id))
@@ -296,7 +360,7 @@ function updateModelSection(
   }
   const name = resolveModelSectionName(sections, id);
   const pending = new Set(Object.keys(values));
-  let contents = (sections.get(name) ?? `[${id}]${newline}`).replace(
+  const contents = (sections.get(name) ?? `[${id}]${newline}`).replace(
     PRESET_SETTING_PATTERN,
     (line, key: string, separator: string, _value: string, comment: string, ending: string) => {
       const canonical = PRESET_KEY_ALIASES[key] ?? key;
@@ -307,19 +371,15 @@ function updateModelSection(
       return `${canonical}${separator}${values[canonical]}${comment}${ending}`;
     },
   );
-  for (const key of pending) {
-    contents += `${/[\r\n]$/u.test(contents) ? "" : newline}${key} = ${values[key]}${newline}`;
-  }
+  const added = [...pending].map((key) => `${key} = ${values[key]}`);
   if (draft) {
-    contents += [
+    added.push(
       `${CATALOG_DRAFT_MARKER}: ${draft["spec-draft-model"]}`,
       ...Object.entries(draft).map(([key, value]) => `${key} = ${value}`),
       CATALOG_DRAFT_END_MARKER,
-    ]
-      .map((line) => `${/[\r\n]$/u.test(contents) ? "" : newline}${line}${newline}`)
-      .join("");
+    );
   }
-  sections.set(name, contents);
+  sections.set(name, appendSettings(contents, added, newline));
 }
 
 export function buildLlamaServerPreset(
@@ -331,20 +391,44 @@ export function buildLlamaServerPreset(
   const configuredIds = params.configuredChatModelIds
     ? new Set(params.configuredChatModelIds.map(normalizePresetName))
     : undefined;
-  for (const id of sections.keys()) {
+  const models = [
+    ...(params.chatModel.mode === "configure" ? [params.chatModel] : []),
+    ...(params.mediaModels ?? []),
+  ];
+  // A requested model outside the inventory gets its section rebuilt below. The section
+  // llama.cpp reads for it keeps its load settings.
+  const rebuilt = new Set(models.map((model) => resolveModelSectionName(sections, model.id)));
+  const carried = new Map<string, string>();
+  for (const [id, section] of sections) {
     if (
       id !== "*" &&
       id !== DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID &&
       (params.chatModel.mode === "remove" ||
         (configuredIds && !configuredIds.has(normalizePresetName(id))))
     ) {
+      if (rebuilt.has(id)) {
+        carried.set(
+          normalizePresetName(id),
+          readLoadSettings(section)
+            .map((line) => withoutLineEnding(line) + newline)
+            .join(""),
+        );
+      }
       sections.delete(id);
     }
   }
-  const models = [
-    ...(params.chatModel.mode === "configure" ? [params.chatModel] : []),
-    ...(params.mediaModels ?? []),
-  ];
+  const retained = new Set(sections.keys());
+  const directIo =
+    params.defaultDirectIo !== false &&
+    (hasLoadModeChoice(readSettingKeys(sections.get("*"))) ||
+      hasLoadModeChoice(
+        readServiceSettingKeys({
+          ...params.serviceSettings,
+          args: params.serviceSettings?.args?.map((arg) => arg.split("=", 1)[0]!),
+        }),
+      ))
+      ? false
+      : params.defaultDirectIo;
   for (const model of models) {
     const wanted =
       model.draft && !hasLlamaCppDraftOverride(existing, model.id, params.serviceSettings);
@@ -356,9 +440,6 @@ export function buildLlamaServerPreset(
         sections.set(name, removeManagedDraft(section));
       }
     }
-    // batch-size/ubatch-size deliberately stay at llama.cpp's defaults. llama.cpp applies a cancel
-    // only between logical batches; on a 24-thread CPU run, 1024/512 cut cancel release from ~2.7 s
-    // to ~0.6 s but slowed 4k/8k prefill by ~10%. Tune via localService.args if needed.
     updateModelSection(
       sections,
       model.id,
@@ -387,6 +468,16 @@ export function buildLlamaServerPreset(
       wanted && model.draft?.path ? draftSettings(model.draft.recipe, model.draft.path) : undefined,
     );
   }
+  for (const [name, section] of sections) {
+    if (name === "*" || name === DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID) {
+      continue;
+    }
+    const id = normalizePresetName(name);
+    // Changing a live section reloads the model. A cold start needs positive support.
+    const live = params.routerTracked && (carried.has(id) || retained.has(name));
+    const wanted = live && directIo !== false ? undefined : directIo === true;
+    sections.set(name, updateDirectIoDefault(section + (carried.get(id) ?? ""), wanted, newline));
+  }
   const embeddingPath =
     params.embeddingModelPath ??
     (!sections.has(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID)
@@ -398,13 +489,11 @@ export function buildLlamaServerPreset(
       ...readSettingKeys(sections.get("*")),
       ...readServiceSettingKeys(params.serviceSettings),
     ]);
-    // One slot bounds the vocabulary-sized output buffer to one input (ggml-org/llama.cpp#29388).
     const defaults: Record<string, string> = {
       parallel: "1",
       "ctx-size": String(DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE),
       "ubatch-size": String(DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE),
     };
-    // Explicit slots can divide total context; a per-slot cap can also auto-size it.
     if (configured.has("parallel") || configured.has("kv-unified-per-slot")) {
       delete defaults["ctx-size"];
     }

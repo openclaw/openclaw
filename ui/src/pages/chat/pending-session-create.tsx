@@ -35,7 +35,6 @@ type PendingSessionCreateProps = {
   gatewayStatus?: GatewayStatusProps | null;
 };
 
-/** Draft-owned input stays local; real pane controllers mount after acceptance. */
 function PendingSessionCreateContent(
   props: PendingSessionCreateProps,
   context: ApplicationContext,
@@ -62,15 +61,29 @@ function PendingSessionCreateContent(
     setImageRevision((value) => value + 1);
   };
   const closeImage = () => openImage(null);
+  const focusDraft = () =>
+    context.chatSubmissions.readCreateComposer(props.sessionKey)?.focusInput?.();
   onSettled(() => {
-    // These events revoke image custody synchronously, even between render commits.
     const stopGateway = context.gateway.subscribe(closeImage);
     const stopCreate = context.chatSubmissions.subscribeCreate(closeImage);
+    const draft = context.chatSubmissions.readCreateFor(props.sessionKey)?.draft;
+    if (draft) {
+      draft.focus.current = focusDraft;
+      requestAnimationFrame(() => {
+        if (draft.focus.mount()) {
+          focusDraft();
+        }
+      });
+    }
     return () => {
       stopGateway();
       stopCreate();
       image?.release?.();
       resetChatComposerState(composerId);
+      if (draft) {
+        draft.focus.current = undefined;
+        queueMicrotask(draft.unmounted);
+      }
     };
   });
   const composerOwner = createMemo(() => {
@@ -89,9 +102,10 @@ function PendingSessionCreateContent(
     const startup = readDeletedSessionStartup(context, props.sessionKey);
     const pendingCreate = submissions.readCreateFor(props.sessionKey);
     const failure = pendingCreate?.failure;
+    const draft = pendingCreate?.draft;
     const failed = startup?.phase === "failed" || failure !== undefined;
     const cancelled = startup?.phase === "cancelled";
-    const submitting = !failed && !cancelled;
+    const submitting = !draft && !failed && !cancelled;
     const turn = startup?.initialTurn;
     const errorAction = failure
       ? { label: t("newSession.tryAgain"), onClick: failure.retry }
@@ -121,7 +135,6 @@ function PendingSessionCreateContent(
       : submissions.readCreateMessage(props.sessionKey);
     const creationComposer = composerProjection()?.read();
     const displayName = pendingCreate?.displayName;
-    // A background start can be opened from the Gateway's row before it answers.
     const row = context.sessions.state.result?.sessions.find(
       (candidate) => candidate.key === props.sessionKey,
     );
@@ -129,7 +142,6 @@ function PendingSessionCreateContent(
     const agent = context.agents.state.agentsList?.agents.find((entry) => entry.id === agentId);
     const creatingAgent =
       pendingCreate !== undefined && context.agents.state.pendingAgent?.id === agentId;
-    // Foreground handoffs await a generated title; a background start is plainly "New session".
     const background = pendingCreate !== undefined && pendingCreate !== submissions.readCreate();
     const statusLabel =
       snapshot.phase !== "connected"
@@ -137,8 +149,6 @@ function PendingSessionCreateContent(
         : creatingAgent
           ? t("agentChip.creatingAgent")
           : (chatStartupStatusLabel(null, startup) ?? t("newSession.starting"));
-    // Reuse the chat chrome without mounting session controllers or granting
-    // mutation access to an identity that the Gateway has not admitted yet.
     const noAction = () => {};
     return {
       submitting,
@@ -175,6 +185,7 @@ function PendingSessionCreateContent(
         onCommitRename: noAction,
         onCancelRename: noAction,
         onMenuOpenChange: noAction,
+        ...(draft ? { onClosePane: draft.close } : {}),
         onMenuAction: noAction,
         onOpenParentSession: noAction,
         onBranchSelect: noAction,
@@ -185,7 +196,6 @@ function PendingSessionCreateContent(
         errorAction: errorAction
           ? {
               ...errorAction,
-              // Placement recovery needs its recovery scope; a background retry only a connection.
               disabled:
                 snapshot.phase !== "connected" ||
                 (!failure && !snapshot.client?.recoveryScopeReady),
@@ -202,18 +212,21 @@ function PendingSessionCreateContent(
                 label: t("chat.queue.notSent"),
               }
             : undefined,
-        renderDraft: () => (
-          <div class="new-session-page__starting chat-thread-inner">
-            <div class="chat-group assistant chat-group--working">
-              <div class="chat-group-messages">
-                <ChatWorkingIndicator
-                  part={{ kind: "reading-indicator", key: composerId, startedAt }}
-                  options={{ startupLabel: statusLabel }}
-                />
+        renderDraft: () =>
+          draft ? (
+            <div class="new-session-page__starting chat-thread-inner" />
+          ) : (
+            <div class="new-session-page__starting chat-thread-inner">
+              <div class="chat-group assistant chat-group--working">
+                <div class="chat-group-messages">
+                  <ChatWorkingIndicator
+                    part={{ kind: "reading-indicator", key: composerId, startedAt }}
+                    options={{ startupLabel: statusLabel }}
+                  />
+                </div>
               </div>
             </div>
-          </div>
-        ),
+          ),
         onOpenImage: openImage,
       },
       creationComposer: creationComposer?.canDisplay() ? creationComposer : undefined,
@@ -248,8 +261,7 @@ function PendingSessionCreateContent(
     <>
       <div class="sidebar-region">
         <div class="sidebar-region__header">
-          {/* Phones show the admitted chat's own header from the first frame; its
-              session controls stay disabled until the Gateway accepts the session. */}
+          {}
           <Show when={props.mergedChrome} fallback={<ChatPaneHeader {...view().header} />}>
             <ChatPaneMobileHeader
               title={view().header.title}
@@ -266,14 +278,30 @@ function PendingSessionCreateContent(
                   : undefined
               }
               actions={
-                <button
-                  type="button"
-                  class="mobile-header__control"
-                  disabled
-                  aria-label={t("chat.sidebar.sessionMenu", { session: view().header.title })}
+                <Show
+                  when={view().header.onClosePane}
+                  fallback={
+                    <button
+                      type="button"
+                      class="mobile-header__control"
+                      disabled
+                      aria-label={t("chat.sidebar.sessionMenu", { session: view().header.title })}
+                    >
+                      <Icon name="moreHorizontal" />
+                    </button>
+                  }
                 >
-                  <Icon name="moreHorizontal" />
-                </button>
+                  {(close) => (
+                    <button
+                      type="button"
+                      class="mobile-header__control"
+                      aria-label={t("chat.splitView.closePane")}
+                      onClick={() => close()()}
+                    >
+                      <Icon name="x" />
+                    </button>
+                  )}
+                </Show>
               }
             />
           </Show>

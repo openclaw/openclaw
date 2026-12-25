@@ -4,10 +4,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { afterEach, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { getTrackedWorkerLifecycleSnapshot } from "../../infra/worker-cpu.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawAgentDatabaseWrite } from "../../state/openclaw-agent-db-write.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
+import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { loadSqliteTrajectoryRuntimeEvents } from "../../trajectory/runtime-store.sqlite.js";
 import {
@@ -17,6 +19,7 @@ import {
 import { resolveSessionArtifactDirectory } from "./paths.js";
 import * as archiveWorkers from "./session-accessor.sqlite-archive.js";
 import { loadTranscriptEventsSync } from "./session-accessor.sqlite-read.js";
+import * as sessionScope from "./session-accessor.sqlite-scope.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import {
@@ -32,6 +35,69 @@ import {
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 
 afterEach(() => vi.restoreAllMocks());
+
+it.each(["cold-batch", "cold-sweep", "cold-maintain"])(
+  "lets a foreground write pass a queued %s on the same store",
+  async (kind) =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const fixture = await createSessionColdStorageFixture(
+        state.statePath("archive-order.sqlite"),
+      );
+      const expected = fixture.snapshot();
+      const input = { config: maintenanceConfig(fixture.options.path) };
+      if (kind === "cold-maintain") {
+        expect((await runSessionColdStorageMaintenance(input)).archivedTranscripts).toBe(1);
+      }
+      const writerScope = { ...fixture.scope, sessionId: currentId };
+      const trace = createTrajectoryEvent({
+        type: "archive-interleave",
+        sessionId: currentId,
+        seq: 0,
+      });
+      trace.sessionKey = writerScope.sessionKey;
+      const order: string[] = [];
+      const write = sessionScope.runExclusiveSqliteSessionWrite;
+      vi.spyOn(sessionScope, "runExclusiveSqliteSessionWrite").mockImplementation(
+        async (scope, run, operation, diagnostics, ...rest) => {
+          if (diagnostics?.kind !== kind || order.length > 0) {
+            return write(scope, run, operation, diagnostics, ...rest);
+          }
+          const enteredGate = createEnteredGate();
+          const held = runOpenClawAgentWorkerWrite(fixture.options, enteredGate.wait);
+          await enteredGate.entered;
+          const cleanup = write(
+            scope,
+            async () => {
+              order.push(kind);
+              return run();
+            },
+            operation,
+            diagnostics,
+            ...rest,
+          );
+          const foreground = withOpenClawAgentDatabaseWrite(
+            fixture.options,
+            () => {
+              order.push("foreground");
+              appendSqliteTrajectoryRuntimeEvents(writerScope, [trace]);
+            },
+            fixture.database(),
+          );
+          enteredGate.release();
+          const [, result] = await Promise.all([held, cleanup, foreground]);
+          return result;
+        },
+      );
+      const result = await runSessionColdStorageMaintenance(input);
+      expect(order).toEqual(["foreground", kind]);
+      expect(result.archivedTranscripts).toBe(kind === "cold-maintain" ? 0 : 1);
+      await restoreSessionColdTranscript(fixture.scope);
+      expect(fixture.snapshot()).toEqual(expected);
+      expect((await loadSqliteTrajectoryRuntimeEvents(writerScope)).map((row) => row.type)).toEqual(
+        ["archive-interleave"],
+      );
+    }),
+);
 
 it("bounds restore reservations and lets a foreground writer finish before hot publication", async () =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -317,7 +383,6 @@ it("releases only the idle archive carrier under pressure across two stores", as
     }
     expect(started()).toBe(1);
 
-    // Both the current FIFO owner and a reserved slot survive the handoff to another scope.
     const release = createDeferredCore();
     const holder = archiveWorkers.runExclusiveSqliteTranscriptArchiveWorker(() => release.promise);
     const queued = archiveWorkers.runExclusiveSqliteTranscriptArchiveWorker(async () => "next");

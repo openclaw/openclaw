@@ -1,12 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/github-managed-profile-read.ts --baseline-checkout=/path/to/base
- * Add --allocations for a separate main-thread allocation sample.
- * Compiled proof can instead pass --baseline-module and --candidate-module paths.
- * Runs public publication preparation on an exact baseline checkout and current source.
- * Two A/A controls then five interleaved pairs; no GitHub network or real credentials.
- * Acceptance: zero warm main-thread filesystem calls with current credential reads.
- * Total CPU/latency measure the cost of worker relocation, not a reduction in I/O.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";

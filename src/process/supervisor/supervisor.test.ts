@@ -14,14 +14,10 @@ const { child, pty, readMemory } = vi.hoisted(() => ({
   pty: vi.fn(),
   readMemory: vi.fn<(path: string) => Buffer>(),
 }));
-vi.mock("../../../node-version.mjs", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../../node-version.mjs")>();
-  return {
-    ...actual,
-    parseNodeReleaseVersion: (version: string) =>
-      actual.parseNodeReleaseVersion(version === process.versions.node ? "24.22.1" : version),
-  };
-});
+vi.mock("../small-kernel-file.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../small-kernel-file.js")>()),
+  readSmallKernelFile: async (file: string) => readMemory(file),
+}));
 vi.mock("./adapters/child.js", () => ({
   createChildAdapter: async (
     ...args: Parameters<typeof import("./adapters/child.js").createChildAdapter>
@@ -31,17 +27,6 @@ vi.mock("./adapters/child.js", () => ({
   }),
 }));
 vi.mock("./adapters/pty.js", () => ({ createPtyAdapter: pty }));
-vi.mock("node:fs", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:fs")>()),
-  readFile: (
-    path: string,
-    optionsOrCallback: { buffer: Buffer } | ((error: null, content: Buffer) => void) | undefined,
-    callback?: (error: null, content: Buffer) => void,
-  ) => {
-    const done = typeof optionsOrCallback === "function" ? optionsOrCallback : callback!;
-    done(null, readMemory(path));
-  },
-}));
 vi.mock("node:fs/promises", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:fs/promises")>()),
   readdir: async () => [],
@@ -63,8 +48,8 @@ function deferStartup() {
   child.mockReturnValueOnce(startup.promise);
   return startup;
 }
-async function start(input: Parameters<typeof spawn>[0] = {}, adapter = createStubChildAdapter()) {
-  prepare(adapter);
+async function start(input: Parameters<typeof spawn>[0]) {
+  const adapter = prepare();
   return { adapter, run: await spawn(input) };
 }
 function owned() {
@@ -108,8 +93,28 @@ afterEach(() => {
 });
 
 describe("process supervisor", () => {
+  it("releases the spawn caller while its process is running", async () => {
+    const adapter = prepare();
+    const { caller, started } = (() => {
+      const turn = {
+        launch() {
+          return spawn();
+        },
+      };
+      return { caller: new WeakRef(turn), started: turn.launch() };
+    })();
+    const run = await started;
+    try {
+      await expectCollected(caller);
+      expect(run.activity.resultSettled).toBe(false);
+    } finally {
+      adapter.settle(0);
+      await run.wait();
+      await supervisor.shutdown();
+    }
+  });
+
   it("keeps the cleanup error identity without retaining its expired caller", async () => {
-    // Neither Vite's formatter nor a spy's recorded CallSite arguments may retain the caller.
     const formatter = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
     Reflect.deleteProperty(Error, "prepareStackTrace");
     onTestFinished(() => {
@@ -146,7 +151,6 @@ describe("process supervisor", () => {
       vi.useFakeTimers();
       vi.stubGlobal("WORKER_DEPLOY_BUILD", mode === "sandbox-worker");
       mockProcessPlatform("linux");
-      // Budget 128 KiB: a quarter of total RAM, half of what the Gateway leaves.
       vi.spyOn(os, "totalmem").mockReturnValue(512 * 1024);
       vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
       vi.spyOn(process.memoryUsage, "rss").mockReturnValue(256 * 1024);
@@ -346,7 +350,6 @@ describe("process supervisor", () => {
     expect(child).toHaveBeenCalledTimes(2);
     starts[0]!.resolve(predecessors[0]!);
     await Promise.all(firstRuns);
-    // Admission reaches the replacement only after both predecessor starts settle.
     const admitted = createDeferred();
     replacementStart.resolve(
       Object.assign(replacementAdapter, {

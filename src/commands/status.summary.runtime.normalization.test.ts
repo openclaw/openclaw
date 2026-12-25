@@ -6,7 +6,6 @@ const resolveManifestModelIdNormalizationPoliciesMock = vi.hoisted(() => vi.fn()
 const normalizeProviderModelIdWithRuntimeMock = vi.hoisted(() => vi.fn());
 const loadManifestMetadataSnapshotMock = vi.hoisted(() => vi.fn());
 
-// Status alias resolution must reuse current metadata, never scan plugin manifests.
 vi.mock("../plugins/manifest-contract-eligibility.js", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../plugins/manifest-contract-eligibility.js")>();
@@ -97,7 +96,6 @@ describe("statusSummaryRuntime configured model normalization", () => {
     ]);
     runtime.setActivePluginRegistry(createEmptyPluginRegistry(), undefined, "default", "/tmp");
     try {
-      // A provider-shaped alias for another provider consults declared providers.
       statusSummaryRuntime.resolveConfiguredStatusModelRef({
         cfg: {
           agents: {

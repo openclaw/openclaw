@@ -7,9 +7,7 @@ read_when:
 title: "Give your Gateway a stable HTTPS URL"
 ---
 
-Tailscale Serve gives your Gateway one HTTPS URL without exposing the Gateway port on your LAN or the public internet. The Gateway keeps listening on loopback, while Tailscale terminates HTTPS with a valid certificate and proxies requests to it.
-
-The result is `https://<host>.<tailnet>.ts.net`, reachable from permitted devices on your tailnet and not from the public internet. The matching WebSocket URL is `wss://<host>.<tailnet>.ts.net`.
+Tailscale Serve gives your Gateway one HTTPS URL, `https://<host>.<tailnet>.ts.net`. Devices on your tailnet can reach it; the public internet cannot. The Gateway itself keeps listening on loopback only. The WebSocket URL is `wss://<host>.<tailnet>.ts.net`.
 
 If you need a public URL, use [Tailscale Funnel](/gateway/tailscale#public-internet-funnel-%2B-shared-password) instead. Funnel is public, and OpenClaw requires password auth for it.
 
@@ -22,7 +20,7 @@ You need:
 - Tailscale installed and logged in on the Gateway host.
 - The Gateway already configured with token, password, or trusted-proxy auth. Serve cannot be combined with `gateway.auth.mode: "none"`.
 
-OpenClaw locates the Tailscale CLI automatically. It checks `tailscale` on `PATH`, the macOS app bundle at `/Applications/Tailscale.app/Contents/MacOS/Tailscale`, other matching app installations under `/Applications`, and the system locate database. You do not need to add the macOS app-bundle binary to `PATH`.
+OpenClaw finds the Tailscale CLI on `PATH` or in the macOS app. You do not need to add the macOS app to `PATH`.
 
 ## 1. Enable Serve while keeping loopback bind
 
@@ -47,27 +45,21 @@ The equivalent configuration is:
 }
 ```
 
-OpenClaw configures Tailscale to serve HTTPS on port `443` and proxy to a private ephemeral loopback listener owned by the Gateway. The ordinary Gateway listener remains on `127.0.0.1:18789` by default for direct local clients.
+Tailscale now serves HTTPS on port `443`. Local clients can still use `127.0.0.1:18789`.
 
 ### Optional identity-header auth
 
-To explicitly allow Tailscale identity headers for Control UI WebSocket auth:
+With token auth, people on your tailnet can open the Control UI without the token, because Tailscale verifies who they are. To turn this off, set `gateway.auth.allowTailscale` to `false`. With password auth it is off unless you turn it on:
 
 ```bash
 openclaw config set gateway.auth.allowTailscale true
 ```
 
-For Serve with token auth, OpenClaw enables this behavior by default unless you set it to `false`. Password and trusted-proxy modes keep their explicit auth boundary unless you opt in.
-
-This setting lets a verified Tailscale identity satisfy the Control UI WebSocket shared-secret check. OpenClaw verifies the forwarded client address with `tailscale whois` and matches it to the `tailscale-user-login` header. It applies only when the request arrives through Serve on OpenClaw's dedicated managed-Tailscale listener with the expected forwarded headers.
-
-It does not authenticate HTTP API endpoints, remove browser device identity requirements, authenticate node-role connections, or bypass node pairing. See [Tailscale identity headers](/gateway/tailscale#tailscale-identity-headers-serve-only) for the full contract.
+HTTP API requests, nodes, and device pairing still need their normal auth. See [Tailscale identity headers](/gateway/tailscale#tailscale-identity-headers-serve-only).
 
 ## 2. Allow HTTPS in your tailnet policy
 
-Tailscale access controls apply to Serve. If your tailnet has a restrictive policy, allow the client devices to reach the Gateway host on TCP port `443`.
-
-Without this grant, the Serve URL can work on the Gateway host but time out silently from every other device. That symptom looks like a broken Gateway even though the tailnet policy is blocking the connection.
+If your tailnet has a restrictive policy, let your devices reach the Gateway host on TCP port `443`. Without this, the URL works on the Gateway host but times out everywhere else.
 
 Use the form that matches your tailnet policy file.
 
@@ -97,7 +89,7 @@ Add this object to the existing `acls` array:
 }
 ```
 
-`autogroup:member` allows every authenticated tailnet member. For a tighter policy, replace it with a narrower user, group, tag, or device selector that covers only the clients that need Gateway access. See the Tailscale documentation for [grants](https://tailscale.com/docs/features/access-control/grants) and [ACLs](https://tailscale.com/docs/features/access-control/acls).
+`autogroup:member` allows every tailnet member. For a tighter policy, use a specific user, group, tag, or device. See the Tailscale documentation for [grants](https://tailscale.com/docs/features/access-control/grants) and [ACLs](https://tailscale.com/docs/features/access-control/acls).
 
 ## 3. Verify the route and loopback boundary
 
@@ -107,7 +99,7 @@ On the Gateway host, confirm that Serve is active:
 tailscale serve status
 ```
 
-The output should show an HTTPS route for `https://<host>.<tailnet>.ts.net` proxying to a private ephemeral loopback port owned by the Gateway.
+The output should show `https://<host>.<tailnet>.ts.net` proxying to a local port. The port differs from the Gateway port.
 
 From another device on the same tailnet, check the HTTPS response:
 
@@ -117,13 +109,13 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://<host>.<tailnet>.ts.net/
 
 Expect `200` for the Control UI root. If this request times out but the same command returns `200` on the Gateway host, check the TCP `443` grant in the previous step first.
 
-Finally, prove that the Gateway process did not open its own port to the network:
+Finally, check that the Gateway port is not open to the network:
 
 ```bash
 lsof -nP -iTCP:<port> -sTCP:LISTEN
 ```
 
-For the default port, replace `<port>` with `18789`. The Gateway listener should be on `127.0.0.1:<port>`, not `0.0.0.0:<port>` or a LAN or tailnet address. Tailscale owns the HTTPS listener and proxy path.
+For the default port, replace `<port>` with `18789`. The Gateway listener should be on `127.0.0.1:<port>`, not `0.0.0.0:<port>` or a LAN or tailnet address.
 
 ## 4. Use the URL from clients
 
@@ -137,19 +129,32 @@ In the OpenClaw macOS app:
 4. Enter `wss://<host>.<tailnet>.ts.net` in **Gateway URL**.
 5. Select **Test remote**.
 
-The app now connects directly through Tailscale Serve, so the per-client SSH tunnel is no longer needed.
+The app now connects directly, without an SSH tunnel.
 
 ### iOS and Android companion apps
 
-The iOS and Android apps connect directly to the Gateway WebSocket and do not manage an SSH-tunnel transport. Use the same `wss://<host>.<tailnet>.ts.net` endpoint when pairing or generating a setup code. This gives mobile clients a secure route they can use from anywhere on the tailnet.
-
-See [iOS app setup](/platforms/ios) and [Android connection setup](/platforms/android#connection-runbook) for their pairing steps.
+Use the same `wss://<host>.<tailnet>.ts.net` URL when you pair or create a setup code. See [iOS app setup](/platforms/ios) and [Android connection setup](/platforms/android#connection-runbook) for their pairing steps.
 
 ## Troubleshooting
 
+### Serve startup reports non-interactive sudo failed
+
+The Gateway cannot answer a sudo password prompt. On the Gateway host, grant Tailscale operator access to the user that runs the Gateway. If that is your current shell user, run this once in an interactive terminal:
+
+```bash
+sudo tailscale set --operator=$USER
+openclaw gateway restart
+```
+
+If the Gateway runs as a different user, replace `$USER` with that account. Then check `tailscale serve status` again. See [Tailscale prerequisites and limits](/gateway/tailscale#tailscale-prerequisites-and-limits).
+
+### The phone cannot resolve the Serve hostname
+
+Confirm that Tailscale is connected on the phone and that its **Use Tailscale DNS** setting is enabled, as well as MagicDNS in the tailnet admin console. Retry the full `https://<host>.<tailnet>.ts.net` URL in the phone's browser before troubleshooting OpenClaw authentication. If the hostname resolves but the request times out, allow port `443` as in step 2.
+
 ### The URL times out from other devices
 
-Run the same `curl` command on the Gateway host. If the host returns `200` while other tailnet devices time out, add or narrow the tailnet policy grant for TCP `443`.
+Run the same `curl` command on the Gateway host. If the host returns `200` while other tailnet devices time out, allow TCP port `443` in your tailnet policy, as in step 2.
 
 ### The certificate is not issued or the first request is slow
 
@@ -157,11 +162,22 @@ Confirm that MagicDNS and HTTPS certificates are enabled in the Tailscale admin 
 
 ### The serve command is unavailable
 
-Update Tailscale and confirm that your installed client build exposes the current `tailscale serve` command. The Serve CLI changed in Tailscale 1.52. See the [Tailscale Serve command reference](https://tailscale.com/docs/reference/tailscale-cli/serve).
+Update Tailscale. The Serve command changed in Tailscale 1.52. See the [Tailscale Serve command reference](https://tailscale.com/docs/reference/tailscale-cli/serve).
 
 ### Tailscale identity headers are not accepted
 
-Confirm that `gateway.auth.allowTailscale` is `true` and that the request arrives through the Serve URL. Direct loopback, LAN, raw tailnet-IP, and custom reverse-proxy requests do not qualify for Tailscale identity-header auth.
+Confirm that `gateway.auth.allowTailscale` is `true` and that the request arrives through the Serve URL. Loopback, LAN, tailnet IP, and other proxy connections do not get this sign-in.
+
+### Android says Connected (operator offline) although the browser works
+
+Android has two connections: a node connection, and an operator connection for chat. This status means the operator connection failed. Being signed in from a browser does not sign in the app.
+
+1. Open **Settings → Gateway** and read the authentication or pairing error for the selected Gateway.
+2. For **Gateway token needed**, enter the required Gateway token or edit the connection. For an invalid saved credential or setup code, generate a fresh mobile setup code in **Control UI → Devices → Connect a device** or with `openclaw qr`, using the secure `wss://<host>.<tailnet>.ts.net` endpoint. In **Settings → Gateway → Manual Gateway → Replace setup**, paste the code, tap **Connect**, and review the confirmation. This clears saved credentials, and the node may need approval again.
+3. If approval is requested, review and approve the device with the displayed instructions. Approving the node does not approve the operator connection.
+4. Tap **Reconnect** and confirm that the operator connection is online.
+
+See [Android connection setup](/platforms/android#connection-runbook) for setup codes and pairing steps.
 
 ## Related
 

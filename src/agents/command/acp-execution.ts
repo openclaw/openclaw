@@ -1,4 +1,5 @@
 import { createAcpTurnApprovals } from "../../acp/turn-approvals.js";
+import { createAcpTurnToolLoopback } from "../../acp/turn-tool-loopback.js";
 import { createLazyAcpElicitationHandler } from "../../auto-reply/reply/acp-elicitation-handler-lazy.js";
 import { resolveInlineAgentImageAttachments } from "../../auto-reply/reply/agent-turn-attachments.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
@@ -179,6 +180,34 @@ export async function runAcpAgentCommand(params: {
       },
       isActive: isTurnActive,
     });
+    const runContext = params.opts.runContext;
+    const toolLoopback = createAcpTurnToolLoopback({
+      admittedRunContext,
+      runId: params.runId,
+      config: params.cfg,
+      agentId: params.sessionAgentId,
+      sessionKey: params.sessionKey,
+      sessionId: params.sessionId,
+      sessionEntry: params.sessionEntry,
+      storePath: params.storePath,
+      workspaceDir: params.workspaceDir,
+      toolsAllow: params.opts.toolsAllow,
+      inputProvenance: params.opts.inputProvenance,
+      userTurnTranscriptRecorder: params.opts.userTurnTranscriptRecorder,
+      spawnedBy: params.opts.spawnedBy ?? undefined,
+      requester: {
+        channel: runContext?.messageChannel ?? params.opts.messageChannel,
+        accountId: runContext?.accountId ?? params.opts.accountId,
+        to: runContext?.currentChannelId ?? params.opts.to,
+        threadId: runContext?.currentThreadTs ?? params.opts.threadId,
+        senderId: runContext?.senderId ?? undefined,
+        senderName: runContext?.senderName ?? undefined,
+        senderUsername: runContext?.senderUsername ?? undefined,
+        senderE164: runContext?.senderE164 ?? undefined,
+        groupId: runContext?.groupId ?? undefined,
+      },
+      isActive: isTurnActive,
+    });
     await params.acpManager.runTurn({
       admittedRunContext,
       cfg: params.cfg,
@@ -192,17 +221,22 @@ export async function runAcpAgentCommand(params: {
       signal: params.opts.abortSignal,
       onElicitation,
       approvals,
+      toolLoopback,
       onBeforePrompt: async () => {
         const recorder = params.opts.userTurnTranscriptRecorder;
         if (recorder && !recorder.hasPersisted() && !(await recorder.persistApproved())) {
           throw new Error("ACP input could not enter the session transcript");
         }
         await params.opts.onExecutionStarted?.();
-        assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
-        params.opts.abortSignal?.throwIfAborted();
-        if (!getAdmittedRunDelegatedAuthority(admittedRunContext)) {
-          throw new Error("This agent run is no longer active. Start a new turn to retry.");
-        }
+        const assertCurrent = () => {
+          assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
+          params.opts.abortSignal?.throwIfAborted();
+          if (!getAdmittedRunDelegatedAuthority(admittedRunContext)) {
+            throw new Error("This agent run is no longer active. Start a new turn to retry.");
+          }
+        };
+        assertCurrent();
+        await recorder?.captureModelPromptProjection?.(params.body, assertCurrent);
       },
       onLifecycle: (event) => {
         if (event.type === "prompt_submitted") {
@@ -261,7 +295,6 @@ export async function runAcpAgentCommand(params: {
     throw acpError;
   }
 
-  // Execution is settled before persistence; later delivery cancellation remains live below.
   const endFields = attemptExecutionRuntime.resolveAcpLifecycleEndFields(
     params.opts.abortSignal,
     stopReason,
@@ -402,7 +435,6 @@ export async function runAcpAgentCommand(params: {
     assertDeliveryCurrent: () =>
       assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration),
   });
-  // Use the owner's status and current signal: delivery may outlive the result snapshot.
   const outcome = buildAgentRunTerminalOutcomeFromLifecycleEvent({
     phase: "end",
     data: { status: resultStatus, stopReason },

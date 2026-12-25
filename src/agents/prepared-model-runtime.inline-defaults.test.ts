@@ -1,8 +1,10 @@
 import { assert, expect, it } from "vitest";
 import { applyModelDefaults } from "../config/defaults.js";
+import { cloneConfigWithResolutionFacts } from "../config/resolution-facts.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { applyConfiguredProviderOverrides } from "./embedded-agent-runner/model.configured-overrides.js";
 import { buildInlineProviderModels } from "./embedded-agent-runner/model.inline-provider.js";
 import { createStaticModelIdMatcher } from "./embedded-agent-runner/model.static-id.js";
 import { prepareConfiguredRuntimeModels } from "./prepared-model-runtime.configured.js";
@@ -82,4 +84,53 @@ it.each([false, true])("selects rows before applying defaults (duplicate: %s)", 
   expect(inline).toMatchObject([expectedModel]);
   expect(configured.map(({ model }) => model)).toMatchObject([expectedModel]);
   expect(parsed.config).toEqual(source);
+});
+
+it.each([
+  [undefined, "default"],
+  [false, undefined],
+  [true, undefined],
+] as const)("marks only a defaulted reasoning flag (reasoning: %s)", (reasoning, source) => {
+  const provider = "local-vllm";
+  const row = {
+    id: "uncatalogued-thinker",
+    name: "Thinker",
+    ...(reasoning !== undefined && { reasoning }),
+  };
+  const parsed = validateConfigObjectRaw({
+    models: {
+      providers: {
+        [provider]: {
+          api: "openai-completions",
+          baseUrl: "http://127.0.0.1:8000/v1",
+          models: [row],
+        },
+      },
+    },
+  });
+  assert(parsed.ok);
+  const config = cloneConfigWithResolutionFacts(
+    applyModelDefaults(parsed.config, { manifestRegistry: metadata.manifestRegistry }),
+  );
+  const inline = buildInlineProviderModels(config.models?.providers ?? {});
+  const [prepared] = prepareConfiguredRuntimeModels({
+    config,
+    inlineProviderModels: inline,
+    configuredModelRefs: [{ provider, modelId: row.id }],
+    metadataSnapshot: metadata,
+    providerStaticModels: [],
+    resolveStaticCatalogModel: () => undefined,
+    matchesStaticModelId: createStaticModelIdMatcher({ manifestPlugins: metadata }),
+  });
+  const resolved = applyConfiguredProviderOverrides({
+    provider,
+    modelId: row.id,
+    cfg: config,
+    manifestAlias: { provider },
+  });
+
+  for (const model of [inline[0], prepared?.model, resolved]) {
+    expect(model).toMatchObject({ reasoning: reasoning === true });
+    expect(model && Reflect.get(model, "reasoningSource")).toBe(source);
+  }
 });

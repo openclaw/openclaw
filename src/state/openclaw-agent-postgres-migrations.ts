@@ -1,5 +1,3 @@
-// PostgreSQL agent schema steps. Each step's floor is content-checked by
-// `check:schema-reader-floor`; the publishers that write floors live in guarded owners.
 import { MEMORY_PATH_POSTGRES_INDEX_SQL } from "../../packages/memory-host-sdk/src/host/memory-path-postgres.js";
 import type { StoreSchema } from "../infra/database-engine/contract.js";
 import {
@@ -13,6 +11,10 @@ import {
   agentActiveEventFactsPostgresMigration,
   withoutAgentPostgresActiveEventFacts,
 } from "./openclaw-agent-active-event-facts-schema.js";
+import {
+  agentCacheProjectionMigrationSql,
+  withLegacyAgentCacheIndexes,
+} from "./openclaw-agent-cache-projection.js";
 import {
   agentColdArchiveChunksPostgresMigration,
   withoutAgentPostgresColdArchiveChunks,
@@ -81,21 +83,26 @@ import {
 } from "./openclaw-agent-write-layout-migration.js";
 import {
   AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
+  AGENT_CACHE_PROJECTION_SCHEMA_VERSION,
   AGENT_SEARCH_CASE_SCHEMA_VERSION,
   AGENT_STRICT_READER_FLOOR,
   AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
   AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
+import { agentPostgresRuntime } from "./postgres-schema.generated/agent-runtime.js";
 
 export function withoutAgentPostgresArchiveUndo(schema: string): string {
   return schema.replace('  "archive_undo_marker" text COLLATE "C",\n', "");
 }
 
-/** Steps from the oldest supported PostgreSQL schema to `agentPostgresSql`, in version order. */
 export function createAgentPostgresMigrations(
   agentPostgresSql: string,
 ): StoreSchema["postgresMigrations"] {
-  const agentPostgresV47Sql = withoutAgentPostgresTrajectoryArchive(agentPostgresSql);
+  const agentPostgresV48Sql = withLegacyAgentCacheIndexes(
+    agentPostgresSql,
+    agentPostgresRuntime.v48CacheIndexes,
+  );
+  const agentPostgresV47Sql = withoutAgentPostgresTrajectoryArchive(agentPostgresV48Sql);
   const transcriptTriggerSchema = {
     postgres: agentPostgresV47Sql,
     postgresVectorDecoderVersion: 2,
@@ -416,7 +423,6 @@ export function createAgentPostgresMigrations(
     },
     {
       version: AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
-      // PostgreSQL never issues the marker; the nullable column keeps the v44 reader floor.
       minReader: AGENT_STRICT_READER_FLOOR,
       fromSchema: {
         postgres: agentPostgresV44Sql,
@@ -459,11 +465,30 @@ export function createAgentPostgresMigrations(
       fromSchema: { ...transcriptTriggerSchema, postgresTextSearchVersion: 3 },
       schema: {
         ...transcriptTriggerSchema,
+        postgres: agentPostgresV48Sql,
+        postgresTextSearchVersion: 3,
+      },
+      sql: `${agentTrajectoryArchivePostgresMigration(agentPostgresV48Sql)}
+        UPDATE schema_meta SET schema_version = ${AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION},
+          app_version = '${VERSION.replaceAll("'", "''")}',
+          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
+        WHERE meta_key = 'primary';`,
+    },
+    {
+      version: AGENT_CACHE_PROJECTION_SCHEMA_VERSION,
+      minReader: AGENT_STRICT_READER_FLOOR,
+      fromSchema: {
+        ...transcriptTriggerSchema,
+        postgres: agentPostgresV48Sql,
+        postgresTextSearchVersion: 3,
+      },
+      schema: {
+        ...transcriptTriggerSchema,
         postgres: agentPostgresSql,
         postgresTextSearchVersion: 3,
       },
-      sql: `${agentTrajectoryArchivePostgresMigration(agentPostgresSql)}
-        UPDATE schema_meta SET schema_version = ${AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION},
+      sql: `${agentCacheProjectionMigrationSql(agentPostgresRuntime.v48CacheIndexes)}
+        UPDATE schema_meta SET schema_version = ${AGENT_CACHE_PROJECTION_SCHEMA_VERSION},
           app_version = '${VERSION.replaceAll("'", "''")}',
           updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
         WHERE meta_key = 'primary';`,

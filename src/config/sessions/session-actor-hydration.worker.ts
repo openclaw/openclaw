@@ -36,14 +36,12 @@ import { sessionEntrySnapshotColumnsForKeys } from "./session-entry-snapshots.js
 import { sessionEntryWindowColumns } from "./session-entry-window.types.js";
 import { sessionMemberWithAccess } from "./session-member-access-facts.js";
 import { projectTranscriptNavigationSql } from "./session-model-context-projection.js";
-import { projectSessionPendingInputCustody } from "./session-pending-input-value.js";
 import { projectSessionTranscriptFacts } from "./session-transcript-projection-facts.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
 import { projectTranscriptNavigationFields } from "./transcript-navigation-fields.js";
 import { transcriptEventNavigationSql, transcriptPredicateSql } from "./transcript-payload.js";
 
-// SQL JSON projections retain their declared shape but cross the driver as TEXT.
 function decodeJsonProjection<T>(value: T | string): T {
   if (typeof value !== "string") {
     return value;
@@ -64,7 +62,6 @@ function decodeJsonProjection<T>(value: T | string): T {
   return decoded as T;
 }
 
-/** One statement admits all hot facts, inside the command transaction or an autocommit read. */
 export function hydrateSessionActorState(
   database: OpenClawAgentDatabase,
   target: SessionActorTarget,
@@ -163,7 +160,6 @@ export function hydrateSessionActorState(
             ),
         )
       : predicate.lit(false);
-  // Validate in this same SQL snapshot; a changed transcript still loads its canonical window.
   const loadWindow = <T>(rows: Expression<T>) =>
     predicate.case().when(reuse).then(null).else(rows).end();
   const rows = executeSqliteQuerySync(
@@ -243,7 +239,6 @@ export function hydrateSessionActorState(
                   "=",
                   eb.ref("session_nodes.current_session_id"),
                 )
-                // Consumed source bodies stay durable, not resident in every actor.
                 .where("consumed_event_id", "is", null)
                 .orderBy("accepted_at")
                 .orderBy("input_id"),
@@ -427,7 +422,6 @@ export function hydrateSessionActorState(
     if (row === selected) {
       participants = records;
     }
-    // Snapshot comparisons use decoded entries; only node columns need exact persisted bytes.
     const {
       skills_snapshot_json: _skills,
       system_prompt_report_json: _systemPrompt,
@@ -526,7 +520,7 @@ export function hydrateSessionActorState(
       hasBoard: Boolean(selected?.actor_has_board),
       participants,
       members,
-      pendingInputs: [],
+      hasUnconsumedInputs: false,
       completionKeys: [],
       transcript: {
         version: contextVersion,
@@ -573,9 +567,7 @@ export function hydrateSessionActorState(
   return state;
 }
 
-/** Derives disclosure only from the actor's owned postimage, without touching SQLite. */
 export function projectSessionActorHotState(state: SessionActorStoredState): SessionActorHotState {
-  // Replace-only metadata stays actor-owned; reads and receipts detach at publication.
   const hot: SessionActorHotState = {
     target: state.hot.target,
     version: state.hot.version,
@@ -585,7 +577,7 @@ export function projectSessionActorHotState(state: SessionActorStoredState): Ses
     writeToken: state.hot.writeToken,
     hasBoard: state.hasBoard,
     dependencySessionIds: [],
-    pendingInputs: [],
+    hasUnconsumedInputs: false,
     completionKeys: [],
     transcript: {
       version: { ...state.hot.transcript.version },
@@ -609,9 +601,12 @@ export function projectSessionActorHotState(state: SessionActorStoredState): Ses
       ...(hot.entry ? [hot.entry.sessionId] : []),
     ]),
   ].toSorted();
-  hot.pendingInputs = [...state.pendingInputs.values()].map(projectSessionPendingInputCustody);
-  // Durable history stays with its reader. Publishing these indexes on every
-  // append made the receipt proportional to the entire transcript.
+  for (const row of state.pendingInputs.values()) {
+    if (row.consumed_event_id === null) {
+      hot.hasUnconsumedInputs = true;
+      break;
+    }
+  }
   hot.transcript.modelContext = {
     kind: "unavailable",
     reason: state.transcript.coldArchive ? "cold" : "projection",

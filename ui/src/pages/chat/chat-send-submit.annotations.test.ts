@@ -71,11 +71,54 @@ describe("handleSendChat browser annotation context", () => {
     },
   );
 
+  it.each(["/btw", "/side"])(
+    "retains the recording and question instead of opening %s with text alone",
+    async (command) => {
+      const chatMessage = `${command} What is making this sound?`;
+      const clip = {
+        id: "clip",
+        mimeType: "audio/wav",
+        fileName: "clip.wav",
+        origin: "file" as const,
+        recordedAudio: true as const,
+        dataUrl: "data:audio/wav;base64,UklGRg==",
+      };
+      const openSessionCompanion = vi.fn();
+      const host = makeChatHost({
+        requestHandlers: {},
+        chatMessage,
+        chatAttachments: [clip],
+        openSessionCompanion,
+      });
+      await handleSendChat(host);
+      expect(openSessionCompanion).not.toHaveBeenCalled();
+      expect(host.chatMessage).toBe(chatMessage);
+      expect(host.chatAttachments).toEqual([clip]);
+      expect(host.lastError).toMatch(/main chat/i);
+      expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
+    },
+  );
+
+  it.each(["/btw", "/side"])(
+    "retains the %s command after a failed fork and routes retry to the fork",
+    async (command) => {
+      const chatMessage = `${command} Explain the rollout`;
+      const openSessionCompanion = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      const host = makeChatHost({ requestHandlers: {}, chatMessage, openSessionCompanion });
+      await handleSendChat(host);
+      expect(host.chatMessage).toBe(chatMessage);
+      await handleSendChat(host);
+      expect(openSessionCompanion).toHaveBeenCalledTimes(2);
+      expect(host.chatMessage).toBe("");
+      expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
+    },
+  );
+
   it.each([["/side", ""]])(
     "opens companion intent %s %s without sending annotation context",
     async (command, question) => {
       const attachment = createBrowserAnnotationAttachment("companion", "Review the page");
-      const openSessionCompanion = vi.fn();
+      const openSessionCompanion = vi.fn(() => true);
       const host = makeChatHost({
         requestHandlers: {},
         chatAttachments: [attachment],
@@ -153,7 +196,6 @@ describe("handleSendChat browser annotation context", () => {
               ? `> def greet&#40;\\)\\:\n>\n>     ${blankLineBody[0]}\n>\n>     ${blankLineBody[1]}\n\nIs this still current?\n\nExplain the highlighted issue`
               : "> Review the deployment checklist\\.\n\nIs this still current?\n\nExplain the highlighted issue",
       );
-      // Selection comments are message text, never an uploaded file.
       expect(modelPrompt.attachments).toEqual(
         kind === "browser" ? [expect.objectContaining({ mimeType: "image/png" })] : undefined,
       );
@@ -285,8 +327,6 @@ describe("handleSendChat browser annotation context", () => {
         pendingSettingsPatches: { "agent:main": settingsPatch.promise },
       });
 
-      // Browser annotations prepend model text; Home snapshots remain separate
-      // and retain their original value through navigation, delivery, and retry.
       const expected =
         source === "home"
           ? "🔎 @Alex Use the marked area"
@@ -325,7 +365,7 @@ describe("handleSendChat browser annotation context", () => {
       expect(host.chatLocalInputHistoryBySession[host.sessionKey]?.[0]?.text).toBe(
         "🔎 @Alex Use the marked area",
       );
-      await retryQueuedChatMessage(host, host.chatQueue[0]!.id);
+      await retryQueuedChatMessage(host, host.chatQueue[0]!.id, { source: "user" });
       expect(sendRequest.mock.calls.map(([params]) => params.message)).toEqual([
         expected,
         expected,

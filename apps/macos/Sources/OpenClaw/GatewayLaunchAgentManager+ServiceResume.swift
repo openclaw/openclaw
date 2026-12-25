@@ -13,7 +13,6 @@ extension GatewayLaunchAgentManager {
     }
 
     static func resumeData(for cli: InstalledServiceCLI) throws -> Data {
-        // Credentials remain in core's private service environment file, which uninstall retains.
         try JSONEncoder().encode(ResumeCommand(
             prefix: cli.prefix,
             sqliteLibrary: cli.sqliteLibrary,
@@ -40,54 +39,30 @@ extension GatewayLaunchAgentManager {
         profile: AppProfile = .current) throws -> InstalledServiceCLI
     {
         let command = try JSONDecoder().decode(ResumeCommand.self, from: data)
-        guard let executable = command.prefix.first, let entry = command.prefix.last,
-              executable.hasPrefix("/"), ["node", "bun"].contains(URL(fileURLWithPath: executable).lastPathComponent),
-              self.isWithinState(entry, stateDirectory: stateDirectory)
+        guard let entry = self.serviceCLIEntrypoint(command.prefix),
+              self.isWithinState(entry.path, stateDirectory: stateDirectory)
         else {
             throw GatewayHostingError(
                 message: "The retained Gateway command is invalid; repair its managed installation.")
         }
-        let artifacts = self.generatedEnvironmentArtifacts(
-            directory: stateDirectory.appendingPathComponent("service-env"), profile: profile)
-        var environment: [String: String] = [:]
-        if command.usesGeneratedEnvironment == true {
-            guard FileManager.default.isReadableFile(atPath: artifacts.environment.path),
-                  FileManager.default.isReadableFile(atPath: artifacts.wrapper.path)
-            else {
-                throw GatewayHostingError(
-                    message: "The retained Gateway environment is unavailable; repair its service.")
-            }
-            environment = LaunchAgentPlist.readGeneratedEnvironment(
-                programArguments: [artifacts.wrapper.path, artifacts.environment.path],
-                fileURL: artifacts.environment,
-                wrapperURL: artifacts.wrapper)
-        }
+        var environment = try command.usesGeneratedEnvironment == true
+            ? self.retainedServiceEnvironment(stateDirectory: stateDirectory, profile: profile) : [:]
         environment["OPENCLAW_SQLITE_LIBRARY"] = command.sqliteLibrary
-        let snapshot = LaunchAgentPlistSnapshot(
-            programArguments: command.prefix + ["gateway"],
-            environment: environment,
-            stdoutPath: nil,
-            stderrPath: nil,
-            port: nil,
-            bind: nil,
-            token: nil,
-            password: nil)
-        guard self.installedServiceCLI(
-            snapshot: snapshot, environmentFile: artifacts.environment, environmentWrapper: artifacts.wrapper) != nil
-        else {
-            throw GatewayHostingError(
-                message: "The retained Gateway entrypoint is invalid; repair its managed installation.")
+        let slot = stateDirectory.appendingPathComponent("git-install/openclaw/openclaw.mjs")
+        let selectsRelease = command.sourcePrefix?.last == slot.path
+        var prefix = command.prefix
+        if selectsRelease, let package = self.selectedReleasePackage(stateDirectory: stateDirectory) {
+            prefix[prefix.count - 1] = package.appendingPathComponent("openclaw.mjs").path
         }
-        // These paths were frozen before persistence. Re-resolving them here would adopt a
-        // retargeted runtime/package directory before the dispatch guard could detect it.
         let cli = InstalledServiceCLI(
-            prefix: command.prefix,
+            prefix: prefix,
             sqliteLibrary: command.sqliteLibrary,
             environment: environment,
             usesGeneratedEnvironment: command.usesGeneratedEnvironment == true,
             hadRuntimePin: command.hadRuntimePin == true,
             isInferredLegacyInstall: command.isInferredLegacyInstall == true,
-            sourcePrefix: command.sourcePrefix)
+            sourcePrefix: command.sourcePrefix,
+            selectsRelease: selectsRelease)
         if let error = self.serviceCommandPathError(for: cli) { throw GatewayHostingError(message: error) }
         return cli
     }
@@ -106,6 +81,7 @@ extension GatewayLaunchAgentManager {
             throw GatewayHostingError(
                 message: "The retained Gateway uses Node; update it through its existing installation.")
         }
+        if cli.selectsRelease { return cli }
         var environment = cli.environment
         environment["OPENCLAW_SQLITE_LIBRARY"] = runtime.sqliteLibrary.path
         // Resume reinstalls the new build on the stable service Bun, like an active-service update.
