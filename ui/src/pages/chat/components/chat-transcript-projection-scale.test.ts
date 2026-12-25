@@ -28,6 +28,7 @@ import { settleChatMount } from "../test-helpers/chat-mount-frames.ts";
 import { render, renderChatThread } from "../test-helpers/chat-transcript-native.tsx";
 import { createAsyncQuestionPresentation } from "./chat-async-question.ts";
 import { projectRealtimeTalkConversation } from "./chat-realtime-controls.ts";
+import { RealtimeTalkConversation } from "./chat-realtime-row.ts";
 import { getTranscriptState, type ChatThreadProps } from "./chat-thread-interactions.ts";
 import { ChatThread } from "./chat-thread-view.tsx";
 import * as transcriptIndex from "./chat-transcript-message-index.ts";
@@ -253,6 +254,8 @@ describe("transcript projection", () => {
   });
 
   it("updates and parks voice captions without projecting the transcript for each fragment", async () => {
+    // This fixture publishes directly, bypassing the preload performed by Talk startup.
+    await RealtimeTalkConversation.preload();
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     const paneId = "voice-leaf-projection";
     const transcript = createTestTranscript(paneId);
