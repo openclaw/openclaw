@@ -20,12 +20,17 @@ const cases: [DarwinAclInspection, string][] = [
     "Check that the Node runtime starting the Gateway can load the native ACL helper.",
   ],
   [
+    { kind: "unknown", reason: "EACCES: permission denied" },
+    "Check that the user running the Gateway can read the credential directory and file.",
+  ],
+  [
     { kind: "present", inheritsToFiles: false, inheritsToDirectories: false },
     "Client credentials require a private directory and file without ACL entries.",
   ],
 ];
 
-it.each(cases)("reports %j and refuses to create the store", (inspection, diagnostic) => {
+const posixIt = it.runIf(process.platform !== "win32");
+posixIt.each(cases)("reports %j and refuses to create the store", (inspection, diagnostic) => {
   vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
   vi.mocked(inspectDarwinAcl).mockReturnValue(inspection);
   const env = { OPENCLAW_STATE_DIR: dirs.make("client-acl-") };
