@@ -1,4 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
+import {
+  activeChatReasoning,
+  updateChatReasoning,
+  withChatReasoning,
+  type ChatReasoningHost,
+} from "../../ui/src/pages/chat/chat-reasoning.ts";
 import { createSubscribedSessionHarness } from "../agents/embedded-agent-subscribe.e2e-harness.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import {
@@ -234,6 +240,100 @@ it("hands paced native reasoning to stable durable identity despite rewritten po
   } finally {
     subscription.unsubscribe();
     await subscription.waitForPendingEvents();
+    await unlisten();
+    await gateway.handler.dispose();
+    gateway.chatRunState.clear();
+  }
+});
+
+it("publishes native reasoning receipts for hidden same-chat scheduled finals without retiring live answer text", async () => {
+  vi.useFakeTimers();
+  const runId = "scheduled-native-reasoning";
+  const sessionKey = "agent:main:main";
+  const sessionId = "scheduled-reasoning-session";
+  const itemId = "scheduled-thought-1";
+  const messageId = "hidden-scheduled-row-1";
+  const gateway = createAgentEventTestHarness();
+  gateway.register(runId, sessionKey, runId);
+  const claim = claimAgentRunContext(
+    runId,
+    {
+      sessionKey,
+      sessionId,
+      agentId: "main",
+      cronRunsByJobId: new Map([
+        [
+          "job-1",
+          {
+            nextCheckEnabled: false,
+            sameChatCompletionIdempotencyKey: `cron-current-completion:${runId}`,
+            assertCurrent: () => {},
+          },
+        ],
+      ]),
+    },
+    { trackOwner: true, ownsContext: true },
+  );
+  const unlisten = subscribeAgentEvents(gateway.handler);
+  try {
+    await gateway.emit(
+      runId,
+      "thinking",
+      { itemId, text: "Execution-only thinking", delta: "Execution-only thinking" },
+      { seq: 1, sessionKey },
+    );
+    await gateway.emit(
+      runId,
+      "assistant",
+      { itemId, text: "Scheduled visible answer." },
+      { seq: 2, sessionKey },
+    );
+    gateway.chatRunState.flushPendingText(runId);
+
+    const chatsBeforeHidden = gateway.chat().length;
+    gateway.handler.retireTranscript({
+      sessionKey,
+      sessionId,
+      messageId,
+      messageSeq: 4,
+      assistantItemIds: [itemId],
+      message: {
+        role: "assistant",
+        display: false,
+        stopReason: "stop",
+        content: [
+          { type: "thinking", thinking: "Execution-only thinking" },
+          { type: "text", text: "Scheduled visible answer." },
+        ],
+        __openclaw: { runId, idempotencyKey: itemId },
+        idempotencyKey: itemId,
+      },
+    });
+    await unlisten.drain();
+
+    const thinkingEvents = gateway
+      .agent()
+      .map(([, event]) => event)
+      .filter((event) => event.stream === "thinking");
+    const persistedReceipts = thinkingEvents.filter((event) => event.data.phase === "persisted");
+    expect(persistedReceipts.map((event) => event.data)).toEqual([
+      { phase: "persisted", itemId, messageId, messageRunId: runId },
+    ]);
+    expect(gateway.chat().slice(chatsBeforeHidden)).toEqual([]);
+    expect(gateway.chatRunState.resolveBuffer(runId).text).toBe("Scheduled visible answer.");
+
+    const host: ChatReasoningHost & { chatMessages: unknown[] } = { chatMessages: [] };
+    for (const event of thinkingEvents) {
+      updateChatReasoning(host, event);
+    }
+    expect(activeChatReasoning(host.chatReasoning)).toBeNull();
+    const visibleFinal = {
+      role: "assistant",
+      content: [{ type: "text", text: "Scheduled visible answer." }],
+    };
+    expect(withChatReasoning(host, visibleFinal, runId)).toBe(visibleFinal);
+  } finally {
+    releaseAgentRunContext(runId, claim);
     await unlisten();
     await gateway.handler.dispose();
     gateway.chatRunState.clear();

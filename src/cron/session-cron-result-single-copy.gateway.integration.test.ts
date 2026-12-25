@@ -341,25 +341,99 @@ describe("claude-cli live scheduled completion handoff", () => {
           let turn = 0;
           const execute: CliBackendExecuteV2 = async function* () {
             turn += 1;
-            const text = turn === 1 ? "Hello." : REPLY;
+            if (turn === 1) {
+              yield claudeStreamEvent({
+                type: "message_start",
+                message: { id: "msg-1", usage: { input_tokens: 10, output_tokens: 1 } },
+              });
+              yield claudeTextDelta("Hello.");
+              yield {
+                type: "assistant",
+                message: {
+                  id: "msg-1",
+                  role: "assistant",
+                  content: [{ type: "text", text: "Hello." }],
+                  usage: { input_tokens: 10, output_tokens: 5 },
+                },
+              };
+              yield {
+                type: "result",
+                subtype: "success",
+                result: "Hello.",
+                usage: { input_tokens: 10, output_tokens: 5 },
+              };
+              return;
+            }
+            if (turn === 2) {
+              // Simulate a tool-using same-chat scheduled run followed by a long final answer.
+              yield claudeStreamEvent({
+                type: "message_start",
+                message: { id: "msg-2-tool", usage: { input_tokens: 10, output_tokens: 1 } },
+              });
+              yield claudeTextDelta("Checking scheduled status...");
+              yield {
+                type: "assistant",
+                message: {
+                  id: "msg-2-tool",
+                  role: "assistant",
+                  stop_reason: "tool_use",
+                  content: [
+                    { type: "text", text: "Checking scheduled status..." },
+                    { type: "tool_use", id: "read-1", name: "Read", input: {} },
+                  ],
+                  usage: { input_tokens: 10, output_tokens: 5 },
+                },
+              };
+              yield {
+                type: "user",
+                message: {
+                  role: "user",
+                  content: [{ type: "tool_result", tool_use_id: "read-1", content: "ok" }],
+                },
+              };
+              const longReply = `${REPLY}\n\n${"Scheduled line detail. ".repeat(40)}`;
+              yield claudeStreamEvent({
+                type: "message_start",
+                message: { id: "msg-2-final", usage: { input_tokens: 15, output_tokens: 1 } },
+              });
+              yield claudeTextDelta(longReply);
+              yield {
+                type: "assistant",
+                message: {
+                  id: "msg-2-final",
+                  role: "assistant",
+                  stop_reason: "end_turn",
+                  content: [{ type: "text", text: longReply }],
+                  usage: { input_tokens: 15, output_tokens: 40 },
+                },
+              };
+              yield {
+                type: "result",
+                subtype: "success",
+                result: longReply,
+                usage: { input_tokens: 15, output_tokens: 40 },
+              };
+              return;
+            }
+            const detachedText = "DETACHED_ISOLATED_REPLY_77";
             yield claudeStreamEvent({
               type: "message_start",
               message: { id: `msg-${turn}`, usage: { input_tokens: 10, output_tokens: 1 } },
             });
-            yield claudeTextDelta(text);
+            yield claudeTextDelta(detachedText);
             yield {
               type: "assistant",
               message: {
                 id: `msg-${turn}`,
                 role: "assistant",
-                content: [{ type: "text", text }],
+                content: [{ type: "text", text: detachedText }],
                 usage: { input_tokens: 10, output_tokens: 5 },
               },
             };
             yield {
               type: "result",
               subtype: "success",
-              result: text,
+              result: detachedText,
               usage: { input_tokens: 10, output_tokens: 5 },
             };
           };
@@ -420,14 +494,23 @@ describe("claude-cli live scheduled completion handoff", () => {
           const cronEvents = events
             .slice(beforeCron)
             .filter(({ payload }) => payload.sessionKey === sessionKey);
+          const finalDeltaIndex = cronEvents.findIndex(
+            ({ event, payload }) =>
+              event === "chat" &&
+              payload.state === "delta" &&
+              JSON.stringify(payload.message ?? "").includes(REPLY),
+          );
+          expect(finalDeltaIndex).toBeGreaterThanOrEqual(0);
           expect(
-            cronEvents.filter(
-              ({ event, payload }) =>
-                event === "chat" &&
-                payload.state === "delta" &&
-                payload.replace === true &&
-                payload.deltaText === "",
-            ),
+            cronEvents
+              .slice(finalDeltaIndex + 1)
+              .filter(
+                ({ event, payload }) =>
+                  event === "chat" &&
+                  payload.state === "delta" &&
+                  payload.replace === true &&
+                  payload.deltaText === "",
+              ),
           ).toEqual([]);
 
           const finalEvent = cronEvents.findLast(
@@ -447,6 +530,7 @@ describe("claude-cli live scheduled completion handoff", () => {
             (finalMessage?.openclawDisplayContent as unknown[] | undefined) ??
             (finalMessage?.content as unknown[] | undefined);
           expect(JSON.stringify(visibleContent)).toContain(REPLY);
+          expect(JSON.stringify(visibleContent)).not.toContain("Checking scheduled status...");
 
           const history = await gateway.client.request<{ messages: Record<string, unknown>[] }>(
             "chat.history",
@@ -462,6 +546,47 @@ describe("claude-cli live scheduled completion handoff", () => {
           expect(shown[0]).toMatchObject({
             __openclaw: { idempotencyKey: `cron-current-completion:${finalRunId}` },
           });
+
+          // Detached isolated agentTurn with delivery=none must not stamp cron-current-completion.
+          const beforeIsolated = events.length;
+          const isolated = await gateway.client.request<CronJob>("cron.add", {
+            name: `cli-isolated-${randomUUID()}`,
+            agentId: "main",
+            enabled: false,
+            schedule: { kind: "every", everyMs: 3_600_000 },
+            wakeMode: "now",
+            sessionTarget: "isolated",
+            payload: { kind: "agentTurn", message: "DETACHED_TICK." },
+            delivery: { mode: "none" },
+          });
+          await gateway.client.request("cron.run", { id: isolated.id, mode: "force" });
+          await expect
+            .poll(
+              async () =>
+                (
+                  await gateway.client.request<{ entries: CronRunLogEntry[] }>("cron.runs", {
+                    id: isolated.id,
+                    limit: 1,
+                  })
+                ).entries[0]?.status,
+              { timeout: 30_000 },
+            )
+            .toBe("ok");
+          const isolatedFinals = events
+            .slice(beforeIsolated)
+            .filter(
+              ({ event, payload }) =>
+                event === "chat" &&
+                payload.state === "final" &&
+                typeof payload.sessionKey === "string" &&
+                payload.sessionKey.includes(`cron:${isolated.id}`),
+            );
+          for (const { payload } of isolatedFinals) {
+            const msg = payload.message as { __openclaw?: { idempotencyKey?: string } } | undefined;
+            expect(msg?.["__openclaw"]?.idempotencyKey ?? "").not.toMatch(
+              /^cron-current-completion:/u,
+            );
+          }
         } finally {
           await disconnectGatewayClient(gateway.client);
           await gateway.server.close({ reason: "cron cli handoff proof complete" });

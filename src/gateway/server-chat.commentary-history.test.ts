@@ -479,7 +479,16 @@ it.each([
       runId,
       {
         sessionKey: "main",
-        cronRunsByJobId: new Map([["job-1", { nextCheckEnabled: false, assertCurrent: () => {} }]]),
+        cronRunsByJobId: new Map([
+          [
+            "job-1",
+            {
+              nextCheckEnabled: false,
+              sameChatCompletionIdempotencyKey: `cron-current-completion:${runId}`,
+              assertCurrent: () => {},
+            },
+          ],
+        ]),
       },
       { trackOwner: true, ownsContext: true },
     );
@@ -647,10 +656,12 @@ it.each([
     gateway.register(runId, "main", runId);
     const invocation: {
       nextCheckEnabled: boolean;
+      sameChatCompletionIdempotencyKey: string;
       assertCurrent: () => void;
       result?: { outcome: "no_change" };
     } = {
       nextCheckEnabled: false,
+      sameChatCompletionIdempotencyKey: `cron-current-completion:${runId}`,
       assertCurrent: () => {},
       ...(mode === "quiet-before-write" ? { result: { outcome: "no_change" } } : {}),
     };
@@ -714,6 +725,185 @@ it.each([
       );
       expect(renderedText(state, false)).toBe("Earlier question");
       expect(state.chatRunId).toBeNull();
+    } finally {
+      releaseAgentRunContext(runId, claim);
+      await gateway.handler.dispose();
+      gateway.chatRunState.clear();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
+it("retires hidden execution rows and avoids same-chat completion keys on detached isolated cron runs", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.setSystemTime(new Date("2026-05-09T00:00:00.000Z"));
+  const runId = "cron-detached-isolated";
+  const sessionKey = "agent:main:cron:job-detached:run:1";
+  const gateway = createAgentEventTestHarness();
+  gateway.register(runId, sessionKey, runId);
+  const claim = claimAgentRunContext(
+    runId,
+    {
+      sessionKey,
+      cronRunsByJobId: new Map([
+        ["job-detached", { nextCheckEnabled: false, assertCurrent: () => {} }],
+      ]),
+    },
+    { trackOwner: true, ownsContext: true },
+  );
+  try {
+    const hiddenKey = `cli-assistant:${runId}`;
+    await gateway.emit(
+      runId,
+      "assistant",
+      { itemId: hiddenKey, text: "Detached answer." },
+      { seq: 1 },
+    );
+    gateway.chatRunState.flushPendingText(runId);
+    gateway.handler.retireTranscript({
+      sessionKey,
+      message: {
+        role: "assistant",
+        display: false,
+        stopReason: "stop",
+        content: [{ type: "text", text: "Detached answer." }],
+        __openclaw: { runId, idempotencyKey: hiddenKey },
+        idempotencyKey: hiddenKey,
+      },
+    });
+    expect(gateway.chatRunState.resolveBuffer(runId).text).toBe("");
+
+    await gateway.emit(runId, "lifecycle", { phase: "end" }, { seq: 2 });
+    const finalMessage = gateway.chat().at(-1)?.[1]?.message as
+      | { __openclaw?: { idempotencyKey?: string } }
+      | undefined;
+    expect(finalMessage?.["__openclaw"]?.idempotencyKey).not.toBe(
+      `cron-current-completion:${runId}`,
+    );
+  } finally {
+    releaseAgentRunContext(runId, claim);
+    await gateway.handler.dispose();
+    gateway.chatRunState.clear();
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  { name: "canvas-only silent reply", streamText: false, silent: true },
+  { name: "streamed text with canvas and silent reply", streamText: true, silent: true },
+  {
+    name: "canvas-only non-silent reply without display override",
+    streamText: false,
+    silent: false,
+  },
+])(
+  "preserves assistant-message canvas widgets without stamping completion keys ($name)",
+  async ({ streamText, silent }) => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(new Date("2026-05-09T00:00:00.000Z"));
+    vi.stubGlobal("window", globalThis);
+    const runId = `cron-canvas-${streamText ? "text" : "only"}-${silent ? "silent" : "visible"}`;
+    const gateway = createAgentEventTestHarness();
+    gateway.register(runId, "main", runId);
+    const claim = claimAgentRunContext(
+      runId,
+      {
+        sessionKey: "main",
+        cronRunsByJobId: new Map([
+          [
+            "job-1",
+            {
+              nextCheckEnabled: false,
+              sameChatCompletionIdempotencyKey: `cron-current-completion:${runId}`,
+              assertCurrent: () => {},
+            },
+          ],
+        ]),
+      },
+      { trackOwner: true, ownsContext: true },
+    );
+    const history = activeHistory(runId);
+    const original = {
+      role: "user",
+      content: "Earlier question",
+      timestamp: Date.now(),
+      __openclaw: { id: "earlier", seq: 1, idempotencyKey: "earlier:user" },
+    };
+    history.messages = [original];
+    const state = createState(history);
+    gateway.broadcast.mockImplementation((event: string, payload: unknown) => {
+      if (event === "chat" && Value.Check(ChatEventSchema, payload)) {
+        handleChatGatewayEvent(state, payload);
+      }
+    });
+    try {
+      await loadChatHistory(state);
+      let seq = 1;
+      await gateway.emit(
+        runId,
+        "tool",
+        {
+          phase: "result",
+          toolCallId: "canvas-1",
+          name: "canvas",
+          isError: false,
+          result: widgetResult("scheduled-widget"),
+        },
+        { seq: seq++ },
+      );
+      if (streamText) {
+        const hiddenKey = `cli-assistant:${runId}`;
+        await gateway.emit(
+          runId,
+          "assistant",
+          { itemId: hiddenKey, text: "Internal silent status." },
+          { seq: seq++ },
+        );
+        gateway.chatRunState.flushPendingText(runId);
+        gateway.handler.retireTranscript({
+          sessionKey: "main",
+          message: {
+            role: "assistant",
+            display: false,
+            stopReason: "stop",
+            content: [{ type: "text", text: "Internal silent status." }],
+            __openclaw: { runId, idempotencyKey: hiddenKey },
+            idempotencyKey: hiddenKey,
+          },
+        });
+      }
+      await gateway.emit(
+        runId,
+        "lifecycle",
+        {
+          phase: "end",
+          ...(silent ? { terminalReply: { disposition: "silent" } } : {}),
+        },
+        { seq: seq++ },
+      );
+      const finalPayload = gateway.chat().at(-1)?.[1] as
+        | { state?: string; message?: Record<string, unknown> }
+        | undefined;
+      expect(finalPayload?.state).toBe("final");
+      expect(JSON.stringify(finalPayload?.message)).toContain("scheduled-widget");
+      expect(
+        (finalPayload?.message?.["__openclaw"] as { idempotencyKey?: string } | undefined)
+          ?.idempotencyKey,
+      ).not.toBe(`cron-current-completion:${runId}`);
+      expect(renderedText(state, false)).toBe("Earlier question");
+      const renderedCanvasBlocks = renderedItems(state, false).flatMap((item) =>
+        item.kind === "group" && item.role === "assistant"
+          ? item.messages.flatMap(({ message }) =>
+              Array.isArray((message as { content?: unknown[] }).content)
+                ? (message as { content: Array<{ type?: string }> }).content.filter(
+                    (block) => block.type === "canvas",
+                  )
+                : [],
+            )
+          : [],
+      );
+      expect(renderedCanvasBlocks).toHaveLength(1);
     } finally {
       releaseAgentRunContext(runId, claim);
       await gateway.handler.dispose();

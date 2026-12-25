@@ -10,7 +10,10 @@ import {
   readAgentAssistantSource,
   type AgentEventRuntimePayload,
 } from "../infra/agent-events.js";
-import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
+import {
+  readAutomationDisplayState,
+  readSameChatAutomationCompletionKey,
+} from "../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { logError } from "../logger.js";
@@ -28,13 +31,14 @@ type PendingPublication = {
   terminal?: () => void;
 };
 
-function isHiddenScheduledFinalAssistantMessage(message: unknown, runId: string): boolean {
+function isHiddenSameChatScheduledFinalAssistantMessage(message: unknown, runId: string): boolean {
   const record = asNullableRecord(message);
   if (
     !record ||
     record.role !== "assistant" ||
     record.display !== false ||
-    readAutomationDisplayState(runId) !== "checking"
+    readAutomationDisplayState(runId) !== "checking" ||
+    !readSameChatAutomationCompletionKey(runId)
   ) {
     return false;
   }
@@ -157,9 +161,6 @@ export function createChatTranscriptPublication(params: {
       if (!sourceRunId || getTranscriptMessageRole(event.message) !== "assistant") {
         return;
       }
-      if (isHiddenScheduledFinalAssistantMessage(event.message, sourceRunId)) {
-        return;
-      }
       const link = chatRunState.registry.peek(sourceRunId);
       const clientRunId = link?.clientRunId ?? sourceRunId;
       const context = getAgentRunContext(sourceRunId);
@@ -180,6 +181,9 @@ export function createChatTranscriptPublication(params: {
             chatRunState.runs.get(clientRunId)?.assistantItems?.get(itemId)?.publishThinkingReceipt;
           publish?.(event.messageId, event.sessionKey, event.sessionId);
         }
+      }
+      if (isHiddenSameChatScheduledFinalAssistantMessage(event.message, sourceRunId)) {
+        return;
       }
       if (
         (!source && itemIds.length === 0) ||

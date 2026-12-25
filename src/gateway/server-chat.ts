@@ -18,7 +18,10 @@ import { normalizeAgentPlanSteps } from "../channels/streaming.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { AgentEventPayload, AgentEventRuntimePayload } from "../infra/agent-events.js";
-import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
+import {
+  readAutomationDisplayState,
+  readSameChatAutomationCompletionKey,
+} from "../infra/agent-run-registry.automation.js";
 import { getAgentRunContext, getAgentRunContextOwnerStatus } from "../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { boundedJsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
@@ -482,34 +485,40 @@ export function createAgentEventHandler({
             canvasBlocks.length > 0 &&
             !(run?.rawBuffer ?? run?.buffer ?? "").trim();
           const automationDisplayState = readAutomationDisplayState(evt.runId);
-          const isScheduledAutomation = automationDisplayState !== "ordinary";
+          const sameChatCompletionKey =
+            runContext?.sessionKey && runContext.sessionKey !== terminalSessionKey
+              ? undefined
+              : readSameChatAutomationCompletionKey(evt.runId);
           const shouldSuppressSilent = terminalReply?.disposition === "silent";
-          const suppressScheduledFinal =
-            isScheduledAutomation &&
+          const suppressScheduledFinalText =
+            sameChatCompletionKey !== undefined &&
             terminalState === "done" &&
             (automationDisplayState === "quiet" ||
               yieldedWaiting ||
               evt.data.yielded === true ||
               shouldSuppressSilent);
+          const suppressScheduledFinalCanvas =
+            automationDisplayState === "quiet" || yieldedWaiting || evt.data.yielded === true;
           const timestamp = Date.now();
           const spawnedBy = resolveChatSessionSpawnedBy(
             terminalSessionKey,
             getSessionRowProjection,
           );
-          if (!suppressScheduledFinal) {
+          if (!suppressScheduledFinalText) {
             broadcastBufferedChatDelta(terminalDelivery);
           }
           const publishTerminal = (targetConnIds?: ReadonlySet<string>) => {
             const terminalBuffer = readBuffer();
             const text = terminalBuffer.text;
+            const visibleTerminalText = terminalBuffer.displayText ?? text;
             const hasDisplayContent = Boolean(text || terminalBuffer.displayText);
             const unretiredScheduledFinal =
-              isScheduledAutomation &&
+              sameChatCompletionKey !== undefined &&
               terminalState === "done" &&
-              !suppressScheduledFinal &&
-              terminalBuffer.displayText !== "";
+              !suppressScheduledFinalText &&
+              Boolean(visibleTerminalText.trim());
             const terminalIdempotencyKey = unretiredScheduledFinal
-              ? `cron-current-completion:${evt.runId}`
+              ? sameChatCompletionKey
               : terminalAssistantTranscriptIdempotencyKey;
             const terminalPayload = {
               runId: terminalRunId,
@@ -518,16 +527,26 @@ export function createAgentEventHandler({
               ...(spawnedBy && { spawnedBy }),
               seq: terminalDelivery.seq,
             };
-            const message = suppressScheduledFinal
-              ? hasDisplayContent || canvasOnly
+            const silentCanvasBlocks = suppressScheduledFinalCanvas ? [] : canvasBlocks;
+            const message = suppressScheduledFinalText
+              ? hasDisplayContent
                 ? projectChatTerminalMessage({
                     runId: terminalRunId,
-                    text: shouldSuppressSilent ? "" : text,
+                    text: "",
                     displayText: "",
                     timestamp,
-                    canvasBlocks: [],
+                    canvasBlocks: silentCanvasBlocks,
                   })
-                : undefined
+                : silentCanvasBlocks.length > 0
+                  ? projectChatTerminalMessage({
+                      runId: terminalRunId,
+                      text: "",
+                      displayText: terminalBuffer.displayText,
+                      timestamp,
+                      canvasBlocks: silentCanvasBlocks,
+                      idempotencyKey: terminalAssistantTranscriptIdempotencyKey,
+                    })
+                  : undefined
               : (hasDisplayContent && !shouldSuppressSilent) || canvasOnly
                 ? projectChatTerminalMessage({
                     runId: terminalRunId,

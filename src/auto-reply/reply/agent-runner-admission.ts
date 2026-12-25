@@ -209,6 +209,7 @@ export function prepareReplyTurnRunSource(params: AgentTurnParams, runId: string
                   nextCheckEnabled:
                     automation.job.pacing !== undefined ||
                     isCronOneShotContinuationJob(automation.job),
+                  sameChatCompletionIdempotencyKey: `cron-current-completion:${runId}`,
                   assertCurrent: () => {
                     automation.assertCurrent();
                     if (

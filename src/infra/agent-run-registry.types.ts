@@ -73,6 +73,7 @@ export type AgentRunContext = {
       closed?: boolean;
       result?: AutomationResult;
       checks?: AutomationChecks;
+      sameChatCompletionIdempotencyKey?: string;
     }
   >;
   registeredAt?: number;
