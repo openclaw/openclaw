@@ -148,7 +148,7 @@ keeps its existing service name.
 
 For `npx openclaw node install` or `npx openclaw connect <join-url> --service`,
 OpenClaw installs the selected release into `<state-dir>/npm` before writing
-the service. The state directory respects `OPENCLAW_STATE_DIR` and profiles.
+the service. For updates, keep the same profile, `OPENCLAW_HOME`, and `OPENCLAW_STATE_DIR`.
 Both launchd and systemd run the durable package after npm clears its `_npx`
 cache. Installation prints the package version, chosen runtime, service command,
 and a node update command:
