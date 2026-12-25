@@ -540,6 +540,43 @@ it("copies and rechecks a matching signed local helper without fetching the arch
   expect(mac.spawn).not.toHaveBeenCalled();
 });
 
+it.each(["ENOTEMPTY", "EEXIST", "invalid", "cancelled", "EIO"])(
+  "only reuses a verified winner after a helper rename collision: %s",
+  async (mode) => {
+    const { options, controller } = fixture(JSON.stringify(endpoint));
+    const app = endpoint.binaryPath.split("/Contents/")[0]!;
+    mac.installed = new Set([bundled]);
+    mac.rename.mockImplementationOnce(async () => {
+      if (mode === "cancelled") {
+        controller.abort();
+      }
+      const code = mode === "invalid" || mode === "cancelled" ? "ENOTEMPTY" : mode;
+      throw Object.assign(new Error(code), { code });
+    });
+    mac.run.mockImplementation(async (cmd, args) => {
+      if (mode === "invalid" && cmd === "/usr/bin/codesign" && args.at(-1) === app) {
+        throw new Error("rejected identity");
+      }
+      return { stdout: VERSION };
+    });
+    const pending = acquireMacGatewayDesktop(options);
+    if (mode === "ENOTEMPTY" || mode === "EEXIST") {
+      const lease = await pending;
+      await lease.release();
+    } else {
+      await expect(pending).rejects.toMatchObject(
+        mode === "cancelled" ? { name: "AbortError" } : { reason: "install" },
+      );
+      expect(mac.spawn).not.toHaveBeenCalled();
+    }
+    const checked = mac.run.mock.calls.some(
+      ([cmd, args]) => cmd === "/usr/bin/codesign" && args.at(-1) === app,
+    );
+    expect(checked).toBe(mode !== "cancelled" && mode !== "EIO");
+    expect(mac.cleanup).toHaveBeenCalledOnce();
+  },
+);
+
 it("provisions the serving release once after confirmed setup without launching or prompting", async () => {
   const previous = "2026.12.19";
   releaseFixture();

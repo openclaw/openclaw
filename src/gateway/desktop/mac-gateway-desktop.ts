@@ -5,6 +5,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { hasErrnoCode } from "../../infra/errno.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { VERSION } from "../../version.js";
 import { downloadMacGatewayRelease, TemporaryMacDownloadError } from "./mac-gateway-release.js";
@@ -153,12 +154,19 @@ async function install(options: Guard, home: string, allowInstall: boolean) {
       }
       await verify(copy, signal);
       check(options);
-      await fs.rename(copy, app);
-      return app;
+      try {
+        await fs.rename(copy, app);
+        return app;
+      } catch (error) {
+        if (!hasErrnoCode(error, "ENOTEMPTY") && !hasErrnoCode(error, "EEXIST")) {
+          throw error;
+        }
+      }
     } finally {
       await fs.rm(stage, { recursive: true, force: true });
     }
   }
+  check(options);
   await verify(app, signal);
   return app;
 }
