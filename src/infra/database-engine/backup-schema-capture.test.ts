@@ -39,6 +39,11 @@ import {
 } from "../../snapshot/database-backup.js";
 import * as databaseBackup from "../../snapshot/database-backup.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
+import {
+  claimOpenClawAgentDatabaseLease,
+  releaseOpenClawAgentDatabaseLease,
+} from "../../state/openclaw-agent-db-lease.js";
+import { registerOpenClawAgentDatabase } from "../../state/openclaw-agent-db-registry.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-state-db-async-lifecycle.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -2749,6 +2754,128 @@ it.skipIf(!connection)(
       expect(await schemaExists(client, live.schema)).toBe(true);
       expect(await schemaExists(client, keep.schema)).toBe(true);
       expect(await fs.readFile(external)).toEqual(original);
+    }),
+);
+
+it.skipIf(!connection)(
+  "previews and retires legacy PostgreSQL copies from a registered suffix beside ordinary SQLite",
+  () =>
+    withSeededAgent(async (seeded) => {
+      const { state, config, client, namespaces } = seeded;
+      const agentPath = path.join(state.stateDir, "shared.main.sqlite");
+      await fs.rename(seeded.agentPath, agentPath);
+      const sibling = path.join(state.stateDir, "shared.sqlite");
+      {
+        using db = openNodeSqliteDatabase(sibling);
+        db.exec("CREATE TABLE notes (value TEXT)");
+      }
+      const before = await fs.readFile(sibling);
+      registerOpenClawAgentDatabase({
+        agentId: "main",
+        path: agentPath,
+        env: state.env,
+        schemaVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
+      });
+      await closeOpenClawStateDatabaseAsync();
+      await state.writeConfig({
+        session: { store: path.join(state.stateDir, "shared.json") },
+        database: {
+          ...config.database,
+          postgres: { ...config.database?.postgres, recoveryCaptures: "server" },
+        },
+      });
+      const old = await legacyAgentCapture(
+        { client, namespaces, agentPath },
+        "2000-01-01T00:00:00.000Z",
+      );
+      const keep = await captureDoctorServer({ anchorPath: agentPath, namespaces });
+      const runtime = createTestRuntime();
+      const preview = await backupPostgresCleanupCommand(runtime, {}, state.env);
+      expect(preview.copies.find((copy) => copy.captureId === old.id)).toMatchObject({
+        store: agentPath,
+        status: "candidate",
+      });
+      const applied = await backupPostgresCleanupCommand(
+        runtime,
+        { remove: [old.id], yes: true },
+        state.env,
+      );
+      expect(applied.complete).toBe(true);
+      expect(await schemaExists(client, old.schema)).toBe(false);
+      expect(await schemaExists(client, keep.schema)).toBe(true);
+      expect(await fs.readFile(sibling)).toEqual(before);
+    }),
+);
+
+it.skipIf(!connection).each(["directory sync", "active lease"] as const)(
+  "keeps reviewed legacy PostgreSQL copies published on refusal: %s",
+  (reason) =>
+    withSeededAgent(async (seeded) => {
+      const { state, config, client, agentPath, namespaces } = seeded;
+      await state.writeConfig({
+        database: {
+          ...config.database,
+          postgres: { ...config.database?.postgres, recoveryCaptures: "server" },
+        },
+      });
+      const selected = [
+        await legacyAgentCapture(seeded, "2000-01-01T00:00:00.000Z"),
+        await legacyAgentCapture(seeded, "2000-02-01T00:00:00.000Z"),
+      ];
+      await captureDoctorServer({ anchorPath: agentPath, namespaces });
+      const leased = reason === "active lease";
+      const lease = leased
+        ? claimOpenClawAgentDatabaseLease({ agentId: "main", path: agentPath, env: state.env })
+        : undefined;
+      await closeOpenClawStateDatabaseAsync();
+      const sync = durability.syncDirectory;
+      using syncSpy = vi
+        .spyOn(durability, "syncDirectory")
+        .mockImplementation(async (dir) =>
+          !leased && dir === path.dirname(agentPath)
+            ? ({ status: "unsupported", code: "ENOTSUP" } as const)
+            : sync(dir),
+        );
+      try {
+        for (const json of [true, false]) {
+          const runtime = createTestRuntime();
+          const result = await backupPostgresCleanupCommand(
+            runtime,
+            { json, remove: selected.map((copy) => copy.id), yes: true },
+            state.env,
+          );
+          expect(runtime.exit).toHaveBeenCalledWith(1);
+          expect(result.removedBytes).toBe(0);
+          for (const item of selected) {
+            expect(await present(item.directory)).toBe(true);
+            expect((await verifyMatchedPostgresBackup(item.directory, "exact")).schema).toBe(
+              item.schema,
+            );
+            expect(await schemaExists(client, item.schema)).toBe(true);
+          }
+          const message = leased
+            ? "Stop the Gateway and other OpenClaw processes"
+            : "directory synchronization";
+          expect(result.error).toContain(message);
+          expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining(message));
+          if (leased) {
+            for (const item of selected) {
+              expect(result.copies.find((copy) => copy.captureId === item.id)).toMatchObject({
+                status: "not-attempted",
+                reason: "agent-database-in-use",
+                nextStep: expect.stringContaining(message),
+              });
+            }
+          } else {
+            expect(syncSpy).toHaveBeenCalledWith(path.dirname(agentPath));
+            expect(result.copies.filter((copy) => copy.status === "not-removed")).toHaveLength(1);
+          }
+        }
+      } finally {
+        if (lease) {
+          releaseOpenClawAgentDatabaseLease(lease, { env: state.env });
+        }
+      }
     }),
 );
 

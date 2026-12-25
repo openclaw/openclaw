@@ -21,6 +21,7 @@ import type { BackupEngine } from "../infra/database-engine/types.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { formatDurationHuman } from "../infra/format-time/format-duration.js";
 import { isPathInside } from "../infra/path-guards.js";
+import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
 import { getUpdateRunHistoryStatusAsync } from "../infra/update-run-reader.js";
 import {
   assertUpdateRecoveryAdmission,
@@ -79,27 +80,31 @@ type Copy = {
 
 async function readStores(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
   const stateDir = resolveStateDir(env);
-  const paths = new Set<string>();
+  const required = new Set<string>();
+  const candidates = new Set<string>();
   if (getDatabaseEngineInput("state")) {
-    paths.add(resolveOpenClawStateSqlitePath(env));
+    required.add(resolveOpenClawStateSqlitePath(env));
   }
   if (getDatabaseEngineInput("agent")) {
     const registered = await inspectOpenClawRegisteredAgentDatabases({
       env,
       includeIncompatibleSchemaVersions: true,
     });
-    paths.add(path.join(resolveSharedMainAuthAgentDir(env), "openclaw-agent.sqlite"));
-    for (const file of resolveConfiguredAgentDatabaseCandidatePaths(config, { env })) {
-      paths.add(file);
+    for (const entry of registered) {
+      required.add(entry.path);
     }
-    for (const entry of [...registered, ...(await listDefaultAgentDatabasePaths(stateDir))]) {
-      paths.add(entry.path);
+    candidates.add(path.join(resolveSharedMainAuthAgentDir(env), "openclaw-agent.sqlite"));
+    for (const file of resolveConfiguredAgentDatabaseCandidatePaths(config, { env })) {
+      candidates.add(file);
+    }
+    for (const entry of await listDefaultAgentDatabasePaths(stateDir)) {
+      candidates.add(entry.path);
     }
   }
   const stores: Store[] = [];
   const excludedStores: string[] = [];
   const live = new Set<string>();
-  for (const file of paths) {
+  for (const file of new Set([...required, ...candidates])) {
     if (!(await fs.lstat(file).catch(ignoreMissingPath))) {
       continue;
     }
@@ -111,6 +116,9 @@ async function readStores(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
     );
     const anchor = await readBackupEngineInProcess(file, true);
     if (anchor.engine !== "postgres") {
+      if (!required.has(file)) {
+        continue;
+      }
       throw new Error("Configured PostgreSQL store has no matching anchor.");
     }
     live.add(anchor.namespace);
@@ -344,6 +352,18 @@ async function removeSelected(
     }
     return undefined;
   } catch (error) {
+    if (
+      error instanceof DoctorMaintenanceRefusalError &&
+      error.refusal.reason === "agent-database-in-use"
+    ) {
+      const advice =
+        "An agent database is still in use. Stop the Gateway and other OpenClaw processes before retrying.";
+      for (const copy of selected) {
+        copy.reason = error.refusal.reason;
+        copy.nextStep = advice;
+      }
+      return advice;
+    }
     if (error instanceof PostgresRetirementDeferredError) {
       for (const copy of selected) {
         if (copy.status === "not-removed" && !retired.includes(copy.directory)) {
