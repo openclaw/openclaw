@@ -1,9 +1,11 @@
 import type { McpLoopbackToolCallStart } from "../../gateway/mcp-http.loopback-runtime.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { shouldUseInternalSourceReplySink } from "../../infra/outbound/internal-source-reply.js";
+import { copySentMediaDigests, sentMediaDigestsKey } from "../../media/sent-media-digests.js";
 import {
   currentMessagingToolText,
   getProgressPost,
+  isProgressSend,
   projectMessagingToolText,
 } from "../embedded-agent-helpers/messaging-dedupe.js";
 import { readDeliveredMessageText } from "../embedded-agent-message-delivery.js";
@@ -16,6 +18,7 @@ import {
   collectMessagingMediaUrlsFromToolResult,
 } from "../embedded-agent-tool-media.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
+import { resolveSourceReplySinkDeliveryMode } from "../tools/message-tool-source-policy.js";
 import type { PreparedCliRunContext } from "./types.js";
 
 export const CLI_MESSAGING_EVIDENCE_MAX_CALLS = 64;
@@ -59,8 +62,10 @@ export function recordCliMessagingTarget(
       send.threadImplicit,
       send.threadSuppressed,
       getProgressPost(send)?.messageIds,
+      isProgressSend(send),
       currentMessagingToolText(send),
       send.mediaUrls,
+      [...(copySentMediaDigests(send)[sentMediaDigestsKey] ?? [])],
     ]),
   );
   if (targets.has(key)) {
@@ -139,21 +144,24 @@ export async function isPreparedCliInternalSourceReply(
   call: McpLoopbackToolCallStart,
 ): Promise<boolean> {
   if (
-    context.params.sourceReplyDeliveryMode !== "message_tool_only" ||
     stripOpenClawMcpToolPrefix(call.toolName) !== "message" ||
     call.args.action !== "send" ||
     !context.params.config
   ) {
     return false;
   }
+  const currentChannelProvider = context.params.messageChannel ?? context.params.messageProvider;
   return await shouldUseInternalSourceReplySink(
     {
       cfg: context.params.config,
       action: "send",
       sessionKey: context.params.sessionKey,
-      sourceReplyDeliveryMode: context.params.sourceReplyDeliveryMode,
+      sourceReplyDeliveryMode: resolveSourceReplySinkDeliveryMode(
+        currentChannelProvider,
+        context.params.sourceReplyDeliveryMode,
+      ),
       toolContext: {
-        currentChannelProvider: context.params.messageChannel ?? context.params.messageProvider,
+        currentChannelProvider,
         currentChannelId: context.params.currentChannelId,
         currentThreadTs: context.params.currentThreadTs,
         currentMessageId: context.params.currentMessageId,

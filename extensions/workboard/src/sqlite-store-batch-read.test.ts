@@ -7,7 +7,7 @@ import {
 } from "@openclaw/workboard-contract";
 import { resolveRuntimeWorkerUrl } from "openclaw/plugin-sdk/process-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { execution } from "./lifecycle-sync-fixtures.test-support.js";
 import type {
   PersistedWorkboardAttachment,
@@ -23,6 +23,7 @@ import {
 import { runPostgresGroupedRollback } from "./test/postgres-fixture.js";
 import { createKernelStores } from "./test/sqlite-kernel.js";
 import { sqliteOnly as test } from "./test/sqlite-only.js";
+import { WORKBOARD_SCHEMA_V4 } from "./workboard-schema.js";
 
 const sqliteStatements = vi.hoisted(() => ({
   count: 0,
@@ -173,7 +174,6 @@ describe("workboard sqlite batch card persistence", () => {
   it("replaces ordered child collections across batches and clears them on a later write", async () => {
     await using stores = openKernel();
     const original = fixtureCard(0);
-    // Descending IDs make resetting ordinals at the next batch observable on readback.
     const children = Array.from({ length: 65 }, (_, index) => fixtureCard(100 - index));
     const replacement: WorkboardCard = {
       ...original,
@@ -208,7 +208,6 @@ describe("workboard sqlite batch card persistence", () => {
       stores.cards.registerIfUpdatedAt(replacement.id, persisted(replacement), original.updatedAt),
     ).resolves.toBe(true);
     if (!workboardTestDatabaseInput()) {
-      // A row-at-a-time write exceeds 700 statements for this bounded fixture.
       expect(sqliteStatements.count - before).toBeLessThan(100);
     }
     await expect(stores.cards.lookup(original.id)).resolves.toEqual(persisted(replacement));
@@ -227,7 +226,6 @@ describe("workboard sqlite batch card persistence", () => {
     );
   });
 
-  // Regression for large-board stalls from per-card child reads.
   test("issues the same number of statements no matter how many cards exist", async () => {
     await using stores = openKernel();
     const prepared = async (cardCount: number): Promise<number> => {
@@ -245,7 +243,6 @@ describe("workboard sqlite batch card persistence", () => {
     expect(many).toBe(few);
   });
 
-  // Injects malformed values through a native SQLite file handle.
   test("preserves native, child, and execution error order through entries and remains reusable", async () => {
     await using stores = openKernel();
     const { dbPath } = stores;
@@ -274,7 +271,6 @@ describe("workboard sqlite batch card persistence", () => {
     await expect(read()).resolves.toEqual([{ key: card.id, value: expected }]);
   });
 
-  // Injects malformed rows and counts native SQLite statements.
   test.each(["conflict", "updated"] as const)(
     "claims return %s without hydrating unrelated malformed children",
     async (result) => {
@@ -421,11 +417,9 @@ describe("workboard sqlite batch card persistence", () => {
       }
     },
   );
-  // Measures reads through the native SQLite open boundary.
   test("reads each keyed collection once while preserving rows, binary order, and attachment joins", async () => {
     const dbPath = databasePath();
     let stores = createKernelStores(dbPath);
-    // SQLite's binary order differs from locale sorting and from UTF-16 for the last two ids.
     const ids = ["Z", "a", "Å", "ä", "é", "中", "\uE000", "😀"];
     const boards: PersistedWorkboardBoard[] = ids.map((id, index) => ({
       version: 1,
@@ -555,7 +549,6 @@ async function reopen(dbPath: string) {
 
 async function legacyDatabase(dbPath: string) {
   await reopen(dbPath);
-  // Build the old format on a physical file this process has not admitted.
   fs.renameSync(dbPath, `${dbPath}.seed`);
   fs.copyFileSync(`${dbPath}.seed`, dbPath);
 }
@@ -584,7 +577,6 @@ describe("Workboard SQLite schema admission", () => {
     );
   });
 
-  // Inspects and repairs native SQLite indexes and EXPLAIN QUERY PLAN output.
   test("restores dropped card child indexes without changing the schema version", async () => {
     const dbPath = databasePath();
     await legacyDatabase(dbPath);
@@ -622,7 +614,101 @@ describe("Workboard SQLite schema admission", () => {
     ).toEqual(initialMigrationIds);
   });
 
-  // Builds a legacy SQLite file and verifies its STRICT-table migration.
+  test("refuses offline database admission before a stopped release trial commits", async () => {
+    const state = tempDirs.make("workboard-offline-trial-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", state);
+    vi.stubEnv("OPENCLAW_LAUNCHER_IPC", undefined);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const releases = path.join(state, "git-install", "releases");
+    const dbPath = path.join(state, "plugins", "workboard", "workboard.sqlite");
+    fs.mkdirSync(releases, { recursive: true });
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    {
+      using db = new DatabaseSync(dbPath);
+      db.exec(WORKBOARD_SCHEMA_V4);
+      db.exec("INSERT INTO workboard_schema_migrations VALUES ('schema-4', 1)");
+    }
+    const trialFile = path.join(releases, ".trial");
+    const before = fs.readFileSync(dbPath);
+    const slot = path.join(state, "git-install", "openclaw");
+    const previous = path.resolve(import.meta.dirname, "../../..");
+    const otherRelease = path.join(releases, "previous", "openclaw");
+    const target = path.join(releases, "candidate", "openclaw");
+    fs.mkdirSync(otherRelease, { recursive: true });
+    fs.mkdirSync(target, { recursive: true });
+    fs.symlinkSync(previous, slot, "junction");
+    const receipt = {
+      v: 2,
+      runId: "test-run",
+      target,
+      previous,
+      config: path.join(state, "owner.json"),
+    };
+    fs.writeFileSync(trialFile, JSON.stringify({ target, previous, pending: true }));
+    await reopen(path.join(state, "legacy-pending.sqlite"));
+    fs.writeFileSync(trialFile, JSON.stringify({ ...receipt, phase: "pending" }));
+    await reopen(path.join(state, "before-switch.sqlite"));
+    const expectBlocked = async () => {
+      expect(() => createWorkboardSqliteKernel(dbPath)).toThrow(/trial/i);
+      await expect(reopen(dbPath)).rejects.toThrow(/trial/i);
+      expect(fs.readFileSync(dbPath)).toEqual(before);
+    };
+    fs.unlinkSync(slot);
+    await expectBlocked();
+    fs.symlinkSync(otherRelease, slot, "junction");
+    fs.writeFileSync(
+      trialFile,
+      JSON.stringify({ ...receipt, previous: otherRelease, phase: "pending" }),
+    );
+    await expectBlocked();
+    fs.unlinkSync(slot);
+    fs.symlinkSync(target, slot, "junction");
+    for (const phase of ["pending", "trial", "restoring"]) {
+      fs.writeFileSync(trialFile, JSON.stringify({ ...receipt, phase }));
+      await expectBlocked();
+    }
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(state, "other"));
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(state, "other.json"));
+    fs.writeFileSync(trialFile, JSON.stringify({ ...receipt, phase: "trial" }));
+    await expectBlocked();
+    fs.writeFileSync(trialFile, JSON.stringify({ ...receipt, phase: "committed" }));
+    await reopen(dbPath);
+    using upgraded = new DatabaseSync(dbPath, { readOnly: true });
+    expect(upgraded.prepare("PRAGMA user_version").get()?.user_version).toBe(5);
+  });
+
+  test("finds version 4 session links after a batched upgrade and reopen", async () => {
+    const dbPath = databasePath();
+    {
+      using db = new DatabaseSync(dbPath);
+      db.exec(WORKBOARD_SCHEMA_V4);
+      db.exec(`INSERT INTO workboard_schema_migrations VALUES ('schema-4', 1);
+        INSERT INTO workboard_cards (id,board_id,title,status,priority,position,created_at,updated_at,session_key,execution_session_key)
+          VALUES ('c','ops','Card','done','normal',1,1,1,' Agent:Main:Key ','orphan');
+        WITH RECURSIVE history(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM history WHERE n<257)
+          INSERT INTO workboard_card_events (id,card_id,ordinal,kind,at,session_key)
+          SELECT printf('e%03d',n),'c',n,'created',1,'Agent:Main:catalog:Case'||n FROM history;`);
+    }
+    await reopen(dbPath);
+    {
+      using upgraded = new DatabaseSync(dbPath, { readOnly: true });
+      expect(upgraded.prepare("PRAGMA user_version").get()?.user_version).toBe(5);
+    }
+    const stores = createWorkboardSqliteStores({ dbPath, workerModuleUrl });
+    try {
+      const linked = async (sessionKey: string) =>
+        (await stores.cards.entries({ kind: "session-links", sessionKey })).map(({ key }) => key);
+      expect(await linked("agent:main:key")).toEqual(["c"]);
+      expect(await linked("agent:main:catalog:Case257")).toEqual(["c"]);
+      expect(await linked("agent:main:catalog:case257")).toEqual([]);
+      expect(await linked("orphan")).toEqual([]);
+    } finally {
+      await stores.close();
+    }
+  });
+
   test("migrates a version 2 workboard table to STRICT without losing rows", async () => {
     const dbPath = databasePath();
     await legacyDatabase(dbPath);

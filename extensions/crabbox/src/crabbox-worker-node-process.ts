@@ -8,7 +8,6 @@ import { createCrabboxWindowsDesktopNodeLauncher } from "./crabbox-worker-deskto
 import type { CrabboxOperatingSystem } from "./crabbox-worker-profile.js";
 import { wrapCrabboxNodeScript } from "./crabbox-worker-script.js";
 
-/** The enrollment script and native desktop host share one process receipt contract. */
 export function createCrabboxNodeProcessRuntime(
   desktopTarget: CrabboxOperatingSystem | undefined,
   leaseId: string,
@@ -104,17 +103,30 @@ ${desktopTarget === "windows/normal" ? createCrabboxWindowsDesktopNodeLauncher()
     const pidText = fs.readFileSync(pidFile, "utf8").trim();
     if (!/^[1-9][0-9]*$/.test(pidText)) throw new Error("Cloud worker node PID is invalid; release and reprovision the worker");
     const pid = Number(pidText);
+    const identityUnavailable = "OpenClaw couldn’t verify the saved process. To recover, release and reprovision the worker.";
     let alive = true;
-    try { process.kill(pid, 0); } catch (error) { if (error.code !== "ESRCH") throw error; alive = false; }
+    try { process.kill(pid, 0); } catch (error) {
+      if (error.code === "ESRCH") alive = false;
+      else if (process.platform === "linux") throw new Error(identityUnavailable);
+      else throw error;
+    }
     if (alive) {
       let verified = false;
       if (process.platform === "linux") {
-        const args = fs.readFileSync(path.join("/proc", pidText, "cmdline"), "utf8").split("\\0");
-        const env = fs.readFileSync(path.join("/proc", pidText, "environ"), "utf8").split("\\0");
-        // OpenClaw changes process.title; the immutable install cwd survives that argv rewrite.
-        const title = args[0];
-        const nodeInvocation = args[1] === cli || ["openclaw", "openclaw-connect", "openclaw-node"].includes(title);
-        verified = nodeInvocation && fs.realpathSync(path.join("/proc", pidText, "cwd")) === runtimeDir && env.includes("OPENCLAW_STATE_DIR=" + stateDir);
+        try {
+          const args = fs.readFileSync(path.join("/proc", pidText, "cmdline"), "utf8").split("\\0");
+          const env = fs.readFileSync(path.join("/proc", pidText, "environ"), "utf8").split("\\0");
+          // OpenClaw changes process.title; the immutable install cwd survives that argv rewrite.
+          const title = args[0];
+          const nodeInvocation = args[1] === cli || ["openclaw", "openclaw-connect", "openclaw-node"].includes(title);
+          verified = nodeInvocation && fs.realpathSync(path.join("/proc", pidText, "cwd")) === runtimeDir && env.includes("OPENCLAW_STATE_DIR=" + stateDir);
+        } catch (error) {
+          // A deleted cwd can belong to a live process. Only ESRCH confirms disappearance.
+          if (["ENOENT", "ESRCH"].includes(error.code)) {
+            try { process.kill(pid, 0); } catch (confirmation) { if (confirmation.code === "ESRCH") alive = false; }
+          }
+          if (alive) throw new Error(identityUnavailable);
+        }
       } else if (process.platform === "win32") {
         try {
           const launch = JSON.parse(fs.readFileSync(launchFile, "utf8"));
@@ -136,10 +148,10 @@ ${desktopTarget === "windows/normal" ? createCrabboxWindowsDesktopNodeLauncher()
           verified = desktopTarget === "macos" ? verifyMacosNode(launch, pid) : verifyDarwinNode(launch, pid);
         } catch { /* Missing launch or process identity must never authorize replay. */ }
       }
-      if (!verified) {
+      if (alive && !verified) {
         throw new Error("Cloud worker node is running a different bootstrap artifact or invocation; release and reprovision the worker");
       }
-      return true;
+      if (alive) return true;
     }
     if (desktopTarget === "macos") {
       const launch = JSON.parse(fs.readFileSync(launchFile, "utf8"));
@@ -290,7 +302,6 @@ ${desktopTarget === "windows/normal" ? createCrabboxWindowsDesktopNodeLauncher()
 
 type ResumeRequest = Parameters<NonNullable<WorkerProvider["resumeNode"]>>[0];
 
-/** No setup, artifact download, enrollment credential, or repository command enters recovery. */
 export function createCrabboxNodeResumeScript(
   request: ResumeRequest,
   phase: "inspect" | "launch",

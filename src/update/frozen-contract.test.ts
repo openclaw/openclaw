@@ -6,17 +6,17 @@ import { runInNewContext } from "node:vm";
 import { afterEach, expect, expectTypeOf, it } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import {
   beginStateUpgradeRestore,
   publishStateUpgradeRestore,
 } from "../state/state-upgrade-restore.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { frozenContractCandidateEntrypoint } from "./frozen-contract-runtime.test-support.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { MANIFEST_RESTORE_SOURCE } from "./rollback-source.js";
 import { createTrialPending, readTrial, resolvePrefix, writeTrial, type Trial } from "./store.js";
 
-// These are independent format-4 wire expectations, not generated schema snapshots.
-// launcher.test.ts owns the format, two-start, stage-deadline and exit-78 lifecycle cases.
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 
 async function candidate(optional: { buildId?: string; acceptCapabilities?: boolean } = {}) {
@@ -39,7 +39,6 @@ async function candidate(optional: { buildId?: string; acceptCapabilities?: bool
 }
 
 async function activate(fixture: Awaited<ReturnType<typeof candidate>>) {
-  // The candidate publisher runs after the launcher makes this existing transition.
   await writeTrial(
     { ...fixture.pending, phase: "trial", createdAt: Date.now(), attempts: 1 },
     fixture.prefix,
@@ -106,7 +105,6 @@ it("feeds the real candidate restore receipt to the frozen manifest reader", asy
   expect(fs.readFileSync(live, "utf8")).toBe("candidate");
   expect(fs.existsSync(added)).toBe(true);
 
-  // Pin the deployed format independently: the current writer and reader can evolve together.
   const manifest = JSON.parse(
     fs.readFileSync(path.join(fixture.prefix, "releases", "candidate", ".restore"), "utf8"),
   );
@@ -145,16 +143,7 @@ it("exchanges real candidate ready and stop frames with a pinned format-4 peer",
   const frames: unknown[] = [];
   const child = spawn(
     process.execPath,
-    [
-      "--import",
-      "tsx",
-      "--input-type=module",
-      "--eval",
-      `import { announceReady } from ${JSON.stringify(new URL("./gateway-trial.ts", import.meta.url).href)};
-       process.stdin.resume();
-       await announceReady("wire-build");
-       process.send({ fixture: "returned" });`,
-    ],
+    resolveRuntimeWorkerArgv(resolveRuntimeWorkerUrl(frozenContractCandidateEntrypoint)),
     {
       env: {
         ...Object.fromEntries(
@@ -195,7 +184,6 @@ it("exchanges real candidate ready and stop frames with a pinned format-4 peer",
     announced.resolve();
     if (message && typeof message === "object" && "type" in message) {
       if (message.type === "openclaw.ready") {
-        // A mismatched build receives the still-active record from a format-4 peer.
         child.send({ type: "openclaw.trial", trial: active });
       }
     }
@@ -214,7 +202,6 @@ it("exchanges real candidate ready and stop frames with a pinned format-4 peer",
       ),
       signal,
     );
-    // Returning can also use the supported file fallback; this does not pin ACK parsing latency.
     expect(child.exitCode).toBeNull();
     expect(child.signalCode).toBeNull();
     child.send({ type: "openclaw.stop" });

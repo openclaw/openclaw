@@ -16,15 +16,13 @@ export async function collectInvalidConfigLegacyIssues(
   if (!raw || typeof raw !== "object") {
     return [];
   }
-  // Known core repairs must not wait for executable plugin diagnostics or their state reads.
   const coreIssues = findLegacyConfigIssues(raw, sourceRaw);
   if (options.coreOnly || coreIssues.length > 0) {
     return coreIssues;
   }
   const { findDoctorLegacyConfigIssues } = await (doctorIssuesModule ??=
     import("../commands/doctor/shared/legacy-config-issues.js"));
-  const { withPreparedPluginSetupRead } = await import("../plugins/plugin-setup-module.js");
   const activatePluginState = await options.preparePluginDiagnostics?.();
   activatePluginState?.();
-  return withPreparedPluginSetupRead(() => findDoctorLegacyConfigIssues(raw, sourceRaw));
+  return findDoctorLegacyConfigIssues(raw, sourceRaw);
 }

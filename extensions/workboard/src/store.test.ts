@@ -1,4 +1,3 @@
-// Workboard tests cover store plugin behavior.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -327,6 +326,21 @@ describe("WorkboardStore", () => {
     },
   );
 
+  it("does not attach a claim after another host changes the running card's owner", async () => {
+    await using harness = createConcurrentSqliteHarness("openclaw-workboard-running-claim-");
+    const { operation, host, paused } = harness;
+    const card = await createCard(host, "Running", { status: "running", agentId: "worker" });
+    const pause = paused.pauseNextWrite();
+    const pending = operation
+      .claim(card.id, { ownerId: "worker" })
+      .catch((error: unknown) => error);
+    await pause.reached;
+    const newer = await host.update(card.id, { agentId: "other" });
+    pause.resume();
+    expect(await pending).toMatchObject({ name: "WorkboardCardConflictError", current: newer });
+    await expect(host.get(card.id)).resolves.toEqual(newer);
+  });
+
   it("allows only one cross-host claim per owner", async () => {
     await using harness = createConcurrentSqliteHarness("openclaw-workboard-claim-race-");
     const { operation: first, host: second } = harness;
@@ -403,7 +417,6 @@ describe("WorkboardStore", () => {
     }
   });
 
-  // Corrupt child rows must not affect aggregate-only reads.
   test("lists sqlite board summaries without hydrating card child rows", async () => {
     const dbPath = path.join(tempDirs.make("openclaw-workboard-summary-"), "workboard.sqlite");
     let cardId: string;
@@ -1252,11 +1265,6 @@ describe("WorkboardStore", () => {
     expect(dispatch.promoted.map((card) => card.id).toSorted(idComparator)).toEqual(
       children.map((child) => child.id).toSorted(idComparator),
     );
-    // Regression guard for the dependencyTargetStatus N+1: before the fix, every
-    // parented card being checked in this pass triggered its own additional
-    // unscoped list() call (an extra full-corpus scan per child, here 8 of them).
-    // Resolving parents via targeted get() calls keeps this flat regardless of
-    // how many dependent cards are promoted together.
     expect(entriesSpy.mock.calls.length).toBeLessThanOrEqual(1);
   });
 
@@ -2318,7 +2326,6 @@ describe("WorkboardStore", () => {
     });
   });
 
-  // Injects a failing SQLite trigger through a native file handle.
   test("rolls back attachment deletion when the card deletion fails", async () => {
     const { store, dbPath } = createWorkboardSqliteTestHarness();
     const card = await createCard(store, "Atomic deletion");
@@ -2628,7 +2635,6 @@ describe("WorkboardStore attachments", () => {
     });
   });
 
-  // Inspects pruned physical blob rows through a native SQLite file handle.
   test("removes attachment blobs when the card attachment index prunes old entries", async () => {
     const { store, dbPath } = createWorkboardSqliteTestHarness();
     const card = await createCard(store, "Many attachments", { templateId: "docs" });
@@ -2725,4 +2731,3 @@ describe("Workboard dependency and scheduled promotion", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

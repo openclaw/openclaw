@@ -90,12 +90,14 @@ function render({
   description,
   dot = "working",
   eyebrow = "DESKTOP COMPANION",
+  keepLineBreaks = false,
   showInstall = false,
   title,
 }) {
   elements.eyebrow.textContent = eyebrow;
   elements.title.textContent = title;
   elements.description.textContent = description;
+  elements.description.classList.toggle("keep-line-breaks", keepLineBreaks);
   elements.statusDot.className = `status-dot ${dot}`;
   show(elements.activity, Boolean(activity));
   if (activity) {
@@ -256,7 +258,8 @@ function renderGateways(gateways) {
         const urlHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
         selectRemoteTransport("direct");
         elements.remoteUrl.value = `${gateway.tls ? "https" : "http"}://${urlHost}:${gateway.port}`;
-        void connectRemoteGateway();
+        elements.remoteUrl.removeAttribute("aria-invalid");
+        elements.remoteUrl.focus();
         return;
       }
       button.disabled = true;
@@ -358,6 +361,7 @@ function renderConnectionChoices(error = null) {
       : "Most people choose this computer. OpenClaw installs everything and keeps your assistant running in the background."),
     dot: error ? "error" : "idle",
     eyebrow: "CHOOSE YOUR GATEWAY",
+    keepLineBreaks: Boolean(error) && firstRunBuild?.platform === "linux",
     title: "Where should your assistant live?",
   });
   show(elements.connectionChoices, true);
@@ -634,6 +638,7 @@ async function install() {
       description: message,
       dot: "error",
       eyebrow: "SETUP ISSUE",
+      keepLineBreaks: firstRunBuild?.platform === "linux",
       showInstall: true,
       title: "OpenClaw needs attention",
     });
@@ -748,6 +753,7 @@ await listen("updater://ready", ({ payload }) => {
 });
 await listen("updater://available-manual", ({ payload }) => {
   const availableUpdate = {
+    actionLabel: "Open download page",
     message: "Install the latest system package from the release page.",
     title: `Update available v${payload.version}`,
   };
@@ -755,10 +761,11 @@ await listen("updater://available-manual", ({ payload }) => {
     let result = availableUpdate;
     try {
       await invoke("open_release_page");
-    } catch (error) {
+    } catch {
       result = {
-        message: friendlyError(error),
-        title: "Could not open release page",
+        actionLabel: "Try again",
+        message: `In your browser, go to ${payload.releaseUrl}`,
+        title: "OpenClaw couldn’t open the release page",
       };
     }
     if (updateAction !== openDownloadPage || elements.updateBanner.classList.contains("hidden")) {
@@ -767,13 +774,11 @@ await listen("updater://available-manual", ({ payload }) => {
     renderUpdate({
       ...result,
       action: openDownloadPage,
-      actionLabel: "Open download page",
     });
   };
   renderUpdate({
     ...availableUpdate,
     action: openDownloadPage,
-    actionLabel: "Open download page",
   });
 });
 await listen("updater://error", ({ payload }) => {

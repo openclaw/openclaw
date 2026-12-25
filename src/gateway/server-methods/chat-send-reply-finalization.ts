@@ -1,7 +1,12 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { prepareCommandTranscriptReply } from "../../config/sessions/command-transcript.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
-import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
+import {
+  projectAssistantDisplayContent,
+  readAssistantDisplayContent,
+} from "../../shared/assistant-display-content.js";
 import { combineNonStreamingReplyParts } from "../../shared/text/trim-code-text.js";
 import { appendChatCanvasBlocksToMessage } from "../chat-display-projection.canvas.js";
 import { attachManagedOutgoingMediaToMessage } from "../managed-image-attachments.js";
@@ -19,6 +24,7 @@ import {
   broadcastSideResult,
   isBtwReplyPayload,
 } from "./chat-broadcast.js";
+import { projectChatCommandDisplay, redactChatCommandContent } from "./chat-command-display.js";
 import { prepareWebchatReplyMediaForDisplay } from "./chat-reply-media.js";
 import {
   buildTranscriptReplyTextFromInputs,
@@ -60,14 +66,19 @@ type TranscriptMirrorResolution =
   | { kind: "blocked"; owner: TranscriptMirrorOwner }
   | { kind: "owner"; owner: TranscriptMirrorOwner };
 
+function matchesTranscriptSessionId(
+  entry: { sessionId: string } | undefined,
+  sessionId: string | undefined,
+): boolean {
+  return sessionId !== undefined && entry?.sessionId === sessionId;
+}
+
 function resolveTranscriptMirrorOwner(
   payloads: readonly ReplyPayload[],
 ): TranscriptMirrorResolution {
   const owners = payloads.map(
     (payload) => getReplyPayloadMetadata(payload)?.sourceReplyTranscriptMirror,
   );
-  // Older source-reply mirrors have neither field and keep their existing source-session
-  // behavior. Either field opts the batch into binding-owned transcript handling.
   if (
     owners.every(
       (owner) => owner?.expectedSessionId === undefined && !owner?.transcriptWriteBlocked,
@@ -120,7 +131,6 @@ function buildChatSendBtwSideResult(deliveredReplies: readonly DeliveredChatSend
   };
 }
 
-/** Finalize settled reply payloads, retaining the runtime's transcript ownership and outcome. */
 export async function finalizeChatSendDispatchedReplies(
   params: ChatSendReplyFinalizationParams & {
     deliveredReplies: readonly DeliveredChatSendReply[];
@@ -130,8 +140,10 @@ export async function finalizeChatSendDispatchedReplies(
     runtimeOwnsTranscript?: boolean;
     state: "final" | "aborted";
     stopReason?: string;
+    commandText?: string;
+    requesterConnId?: string;
   },
-): Promise<void> {
+): Promise<ReplyPayload | undefined> {
   const {
     context,
     deliveredReplies,
@@ -163,7 +175,11 @@ export async function finalizeChatSendDispatchedReplies(
       sessionKey,
       agentId,
     });
-    return;
+    return {
+      text: btwResult.text,
+      btw: { question: btwResult.question },
+      isError: btwResult.isError,
+    };
   }
 
   const contextFreeCommand =
@@ -202,7 +218,7 @@ export async function finalizeChatSendDispatchedReplies(
         : undefined;
     const mediaScope = await captureMediaScope();
     if (!mediaScope) {
-      return;
+      return undefined;
     }
     const sourceSession = await loadGatewaySessionEntryReadOnlyInWorker({
       cfg: context.getRuntimeConfig(),
@@ -219,13 +235,13 @@ export async function finalizeChatSendDispatchedReplies(
           projection: [],
         })
       : undefined;
-    // Binding-owned payloads already retargeted the user turn. Keep the assistant
-    // beside it only when that durable target still exists. Never fall back to the
-    // source transcript after ownership metadata appears on any final payload.
     const useTranscriptMirrorOwner = Boolean(
       transcriptMirrorResolution.kind === "owner" &&
       transcriptMirrorOwner &&
-      requestedTranscriptSession?.entry?.sessionId === transcriptMirrorOwner.expectedSessionId,
+      matchesTranscriptSessionId(
+        requestedTranscriptSession?.entry,
+        transcriptMirrorOwner.expectedSessionId,
+      ),
     );
     if (transcriptMirrorResolution.kind === "owner" && !useTranscriptMirrorOwner) {
       context.logGateway.warn(
@@ -279,19 +295,27 @@ export async function finalizeChatSendDispatchedReplies(
     const ttsSupplementMarker = finalPayloads
       .map((payload) => buildMediaOnlyTtsSupplementTranscriptMarker(payload))
       .find((marker): marker is GatewayInjectedTtsSupplementMarker => Boolean(marker));
-    const persistedContentForAppend = hasAssistantDisplayMediaContent(persistedAssistantContent)
-      ? persistedAssistantContent
+    const storedContent =
+      params.commandText === undefined
+        ? persistedAssistantContent
+        : redactChatCommandContent(persistedAssistantContent, params.commandText);
+    const persistedContentForAppend = hasAssistantDisplayMediaContent(storedContent)
+      ? storedContent
       : undefined;
     const displayReply =
       extractAssistantDisplayText(assistantContent) ??
       buildTranscriptReplyTextFromInputs(finalInputs);
     const transcriptDisplayReply = displayReply?.trim() ?? "";
-    const transcriptReply =
+    const rawTranscriptReply =
       mediaMessage?.transcriptText ||
       (managedMediaPrepareFailed
         ? transcriptDisplayReply
         : buildTranscriptReplyTextFromInputs(finalInputs)) ||
       transcriptDisplayReply;
+    const transcriptReply =
+      params.commandText === undefined
+        ? rawTranscriptReply
+        : prepareCommandTranscriptReply(params.commandText, rawTranscriptReply);
     let message: Record<string, unknown> | undefined;
     const payloadOwnsAssistantTranscript = rawFinalPayloads.some(
       (payload) => getReplyPayloadMetadata(payload)?.assistantTranscriptOwned === true,
@@ -308,9 +332,15 @@ export async function finalizeChatSendDispatchedReplies(
       await persistUserTurnTranscript();
     }
     if (!authorizeDelivery("transcript append")) {
-      return;
+      return undefined;
     }
     if (shouldAppendAssistantTranscript) {
+      const directCommand =
+        params.commandText !== undefined &&
+        params.state === "final" &&
+        !useTranscriptMirrorOwner &&
+        matchesTranscriptSessionId(latestEntry, backingSessionId) &&
+        latestStorePath === session.storePath;
       const appended = await appendInjectedAssistantMessageToTranscript({
         sessionKey: transcriptSessionKey,
         message: transcriptReply,
@@ -319,19 +349,32 @@ export async function finalizeChatSendDispatchedReplies(
         storePath: latestStorePath,
         agentId: transcriptAgentId,
         idempotencyKey: clientRunId,
+        ...(directCommand ? { commandRunId: clientRunId } : {}),
         stopReason,
         ttsSupplement: ttsSupplementMarker,
         ...(contextFreeCommand ? { contextFreeCommand: true } : {}),
         config: cfg,
         onMessageCommitted: retainCommittedChatReplyMedia,
       });
+      if (appended.commandConflict) {
+        throw new Error(appended.error);
+      }
       if (appended.ok) {
         message = broadcastAssistantContent?.length
           ? applyAssistantDeliveryDirectives({
-              ...appended.message,
+              ...(appended.message ? projectAssistantDisplayContent(appended.message) : {}),
               content: broadcastAssistantContent.map((block) => ({ ...block })),
             })
           : appended.message;
+        if (params.commandText !== undefined && message && appended.messageId) {
+          message = {
+            ...message,
+            __openclaw: {
+              ...asOptionalRecord(message["__openclaw"]),
+              id: appended.messageId,
+            },
+          };
+        }
       } else {
         context.logGateway.warn(
           `webchat transcript append failed: ${appended.error ?? "unknown error"}`,
@@ -365,28 +408,32 @@ export async function finalizeChatSendDispatchedReplies(
       };
     }
     if (!authorizeDelivery("broadcast")) {
-      return;
+      return undefined;
     }
     const run = context.chatRunState.runs.get(clientRunId);
     if (!suppressReplies && run?.bufferIsCurrent?.() !== false) {
-      // Only an authorized delivered message receives previews; an absent message
-      // can be a deliberate post-hook suppression, not a tool-only reply.
       message = appendChatCanvasBlocksToMessage(message, run?.canvasBlocks ?? []);
     }
     if (hasVisibleAssistantFinalMessage(message)) {
       emitFirstAssistantServerTiming();
     }
+    const projection = projectChatCommandDisplay(
+      message,
+      params.commandText,
+      params.requesterConnId,
+    );
     broadcastChatTerminal({
       terminalEntry: params.terminalEntry,
       context,
       runId: clientRunId,
       sessionKey,
       agentId,
-      message,
+      ...projection,
       state: params.state,
       stopReason: params.stopReason,
     });
   } finally {
     release();
   }
+  return undefined;
 }

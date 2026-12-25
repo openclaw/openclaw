@@ -59,12 +59,12 @@ function makeInput(
       provider: "openai",
       modelId: "gpt-5.6-luna",
       model: { id: "gpt-5.6-luna" },
-      attemptedThinking: new Set(["off"]),
       attemptAuthProfileStore: { version: 1, profiles: {} },
       maybeRefreshRuntimeAuthForAuthError: vi.fn(async () => false),
     },
     runtime: {
       thinkLevel: "off",
+      attemptedThinking: new Set(["off"]),
       lastProfileId: undefined,
       pluginHarnessOwnsTransport: false,
     },
@@ -87,6 +87,21 @@ function makeInput(
 }
 
 describe("silent assistant-error retry owner", () => {
+  it.each([undefined, "reasoning_disabled"])(
+    "only stops suppressed-reasoning retries for a configuration error (%s)",
+    async (errorCode) => {
+      const assistant = makeAssistant({
+        errorCode,
+        errorMessage: errorCode ? "Set reasoning: true for this model." : "Unknown failure",
+        diagnostics: [{ type: "reasoning_suppressed", timestamp: 0 }],
+      });
+      expect(await handleEmbeddedAssistantFailure(makeInput({ assistant }))).toMatchObject({
+        action: errorCode ? "proceed" : "retry",
+        emptyErrorRetries: errorCode ? 0 : 1,
+      });
+    },
+  );
+
   it("retries reasoning-only errors without treating hidden output as a reply", async () => {
     const assistant = makeAssistant({
       content: [{ type: "thinking", thinking: "internal" }],

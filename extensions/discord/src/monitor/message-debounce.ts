@@ -27,7 +27,6 @@ export function hasDiscordOtherAddress(
   );
 }
 
-/** A possible other addressee needs its own preflight, not a different FIFO lane. */
 export async function prepareDiscordDebounceSource(
   params: Pick<
     DiscordMessagePreflightParams,
@@ -41,6 +40,7 @@ export async function prepareDiscordDebounceSource(
     | "accountId"
   > & { author: NonNullable<DiscordMessagePreflightParams["data"]["author"]> },
   messageChannelId: string,
+  replyTargetId: string | null,
 ) {
   const { data, author, botUserId } = params;
   const guildInfo = resolveDiscordGuildEntry({
@@ -62,7 +62,8 @@ export async function prepareDiscordDebounceSource(
     messageChannelId,
   });
   params.abortSignal?.throwIfAborted();
-  if (!hasDiscordOtherAddress(source.message, botUserId)) {
+  const otherAddress = hasDiscordOtherAddress(source.message, botUserId);
+  if (!otherAddress && (!botMentionMode || replyTargetId)) {
     return { source, separate: false };
   }
   const location = await resolveDiscordMessageLocation(params, source.message, messageChannelId);
@@ -124,6 +125,6 @@ export async function prepareDiscordDebounceSource(
     source,
     separate:
       !meetsBotMentionRequirement ||
-      (ignoreOtherMentions && !mentionDecision.effectiveWasMentioned),
+      (otherAddress && ignoreOtherMentions && !mentionDecision.effectiveWasMentioned),
   };
 }

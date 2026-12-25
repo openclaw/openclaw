@@ -14,7 +14,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import type { createChangedCiLintPlan } from "../../scripts/check-changed.mts";
 import { SOURCE_CHANNEL_TEST_POLICY } from "../../scripts/lib/ci-node-test-plan.mts";
 import { startupCorpusTestFiles } from "../vitest/vitest.startup-corpus-paths.mjs";
-import { uiE2eRealGatewayTestFiles } from "../vitest/vitest.ui-paths.mjs";
+import { getUiE2eRealGatewayTestFiles } from "../vitest/vitest.ui-paths.mjs";
 import {
   evaluateWorkflowExpression,
   quoteShell,
@@ -28,12 +28,11 @@ import {
 export const CI_MANIFEST_FIXTURE_TARGETS = {
   ui: ["ui/src/fixture-1.test.ts", "ui/src/fixture-2.test.ts", "ui/src/fixture-3.test.ts"],
   mocked: Array.from({ length: 12 }, (_, index) => `ui/src/e2e/fixture-${index + 1}.e2e.test.ts`),
-  real: uiE2eRealGatewayTestFiles.slice(0, 2),
+  real: getUiE2eRealGatewayTestFiles().slice(0, 2),
   browser: ["extensions/browser/chrome-extension/bootstrap.chromium.test.ts"],
   windows: Array.from({ length: 5 }, (_, index) => `test/windows-part-${index + 1}.test.ts`),
 };
 
-// Shared by both generated planners so their rows have the same defaults.
 const nodeRowSource = `
   const nodeRow = (name, fields = {}) => ({
     checkName: name, requiresDist: false,
@@ -214,8 +213,6 @@ export function runCiManifestFixture(options: CiManifestFixtureOptions, compiler
       );
     }
     copyFixtures(options.changedPlannerDependencies ?? []);
-    // The manifest packs grouped Node rows through the target's codec and the
-    // shard runner unpacks them; targets that predate the codec omit it.
     if (options.nodeTestGroupsCodec ?? true) {
       copyFixture("scripts/lib/ci-node-test-groups-codec.mts");
     }
@@ -374,8 +371,6 @@ export function runCiManifestFixture(options: CiManifestFixtureOptions, compiler
           reexport("detectChangedLanes, detectChangedLanesForPaths", "scripts/changed-lanes.mts"),
         );
       }
-      // Substitute the native compiler inventory, retaining canonical graph selection
-      // and stripe placement. Native inspection has its own owner-boundary proof.
       writeFixture(
         "scripts/run-tsgo-core-test-shards.mts",
         `
@@ -421,7 +416,8 @@ export function runCiManifestFixture(options: CiManifestFixtureOptions, compiler
         ? (macosNodeParts === 2 ? [1, 2] : [1, 2, 3]).map((part) => `test:macos:ci:${part}`)
         : []),
       "check:assertion-safety",
-      "check:max-lines-ratchet",
+      "check:env-var-count",
+      "check:lint-disables",
       "check:test-timeout-race-ratchet",
       "check:test-mock-exports",
     ];
@@ -613,6 +609,7 @@ export function runCiManifestFixture(options: CiManifestFixtureOptions, compiler
       "ci-node-test-capacity.mts",
       "vitest-shard-metadata.mts",
       "ci-skills-python-plan.mjs",
+      "ci-test-observation-paths.mts",
       "ci-test-observations.mjs",
       "changed-path-facts.mjs",
     ]) {

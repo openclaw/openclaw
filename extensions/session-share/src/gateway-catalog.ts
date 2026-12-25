@@ -35,16 +35,12 @@ type Source = {
   client: GatewayClient;
   connected: boolean;
   supportsProfileRelation: boolean;
-  // Socket turnover only; this never compares or pins a session/transcript identity.
   connectionVersion: number;
   assertConfigured: () => void;
 };
 
-/** Pull-only peers reuse the same catalog console and its polling contract. */
 export function createSessionShareGatewayCatalog(api: OpenClawPluginApi): SessionCatalogProvider {
   const sources = new Map<string, Source>();
-  // Only this source and its credential providers own the connection lifetime.
-  // Unrelated runtime snapshots (for example a cron edit) do not retire it.
   const sourceConfig = (id: string, config = api.runtime.config.current()) => {
     const entry = config.plugins?.entries?.["session-share"];
     const gateways =
@@ -249,7 +245,6 @@ export function createSessionShareGatewayCatalog(api: OpenClawPluginApi): Sessio
                 );
               let page = parseSessionSharePage(await requestPage(), false, relation);
               if (page.relationUnresolved) {
-                // Unknown or ambiguous target on the source: show authorized rows unfiltered.
                 relation = undefined;
                 partial = true;
                 cursor = undefined;

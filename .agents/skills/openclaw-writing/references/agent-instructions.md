@@ -1,13 +1,13 @@
 # Agent instruction files
 
-Reference for `AGENTS.md` files, skills, and review prompts. The reader is a model that runs the document again on every task, so the aim is that it takes the same process each time.
+Reference for `AGENTS.md` files, skills, and review prompts. Give the model the goal, the context it needs to make decisions and the boundaries it must respect. Prescribe a sequence only when the order matters.
 
 ## Instruction rules
 
-These are the repository's rules for adding a rule.
+When an agent misses the goal, look at what it knew when it made the decision. Can you remove conflicting guidance or supply missing context instead of adding a rule?
 
-- A new rule cites an incident: a PR, issue or commit. No incident, no rule.
-- A new rule passes the deletion test: without it, a senior engineer does the wrong thing.
+- Cite the PR, issue or commit that motivated a new rule in the PR body, not in the instructions. Keep the rule and any failure rationale that helps the reader act. No incident, no rule.
+- Before adding prose, check whether simplifying the code or using types, existing tooling or tests can prevent the mistake. Keep instructions for judgment calls and non-obvious constraints a senior engineer would otherwise miss.
 - A rule has no "unless security, data or money" exception. Name the exact failure.
 - A proof or test demand names the real input and the wrong result. For a speculative race, ask only for the failure mode and its likelihood.
 - A rule added in one layer deletes its looser and stricter copies in the other layers in the same PR.
@@ -21,7 +21,7 @@ These are the repository's rules for adding a rule.
 
 ## Pointers
 
-A pointer is a line the agent always has in context that names material it does not: a skill's description, or an `AGENTS.md` line that links a guide. Its wording decides when the agent reads the material.
+A pointer tells the agent when to read a guide or use a skill. Put essential routes in the applicable `AGENTS.md`.
 
 - Say what the material is, then list the cases that should send the agent to it.
 - Put the triggering word first.
@@ -52,7 +52,7 @@ A pointer is a line the agent always has in context that names material it does 
 ## Skills
 
 - A skill is a folder under `.agents/skills/` with a `SKILL.md` whose front matter has `name` and `description`.
-- The description is the skill's pointer and is always loaded. Write it for the model, with one trigger per case.
+- Name the skill for its task. Keep the description concise and specific. Some clients initially list only names and locations.
 - Keep `SKILL.md` short. Reference material goes in sibling files that the main file points to.
 
 ## Checks

@@ -27,8 +27,6 @@ export type RuntimeAuthProfileStoreMutationOwner =
   | { kind: "resolved"; databasePath: string; sharedDatabasePath: string }
   | { kind: "unresolved"; databasePath: string; scope: AuthProfileOwnerScope };
 
-// Runtime snapshots are keyed by the canonical database path so default-agent
-// and per-agent stores do not overwrite each other.
 export function resolveRuntimeStoreKey(agentDir?: string, env?: NodeJS.ProcessEnv): string {
   return agentDir ? resolveAuthProfileDatabasePath(agentDir) : resolveSharedAuthStorePath(env);
 }
@@ -46,8 +44,6 @@ function maxMutationRevision(record: PersistedMutationRecord): number {
 function getOrCreatePersistedMutationRecord(ownerKey: string): PersistedMutationRecord {
   const existing = persistedMutationRecords.get(ownerKey);
   if (existing) {
-    // Mutations, rather than reads, drive LRU recency so observation cannot
-    // retain dormant owners forever.
     persistedMutationRecords.delete(ownerKey);
     persistedMutationRecords.set(ownerKey, existing);
     return existing;
@@ -66,8 +62,6 @@ function getOrCreatePersistedMutationRecord(ownerKey: string): PersistedMutation
   while (persistedMutationRecords.size > MAX_PERSISTED_MUTATION_OWNERS) {
     const [oldestOwnerKey, oldest] = persistedMutationRecords.entries().next().value!;
     persistedMutationRecords.delete(oldestOwnerKey);
-    // A floor trades false-positive rollback fences for bounded memory; it
-    // must never let an evicted persisted mutation look unchanged.
     evictedOwnerMutationFloor = Math.max(evictedOwnerMutationFloor, maxMutationRevision(oldest));
   }
   record.mutationFloor = Math.max(record.mutationFloor, evictedOwnerMutationFloor);
@@ -88,7 +82,6 @@ function setProfileMutationRevision(
   }
 }
 
-/** All persisted rows, including usage state, follow their exact owner's write generation. */
 export function getRuntimeAuthProfileStoreMutationRevisionAtDatabasePath(ownerKey: string): number {
   const record = persistedMutationRecords.get(ownerKey);
   return record ? maxMutationRevision(record) : evictedOwnerMutationFloor;
@@ -151,7 +144,6 @@ function readMutationTokens(
   };
 }
 
-/** Bounded persisted credential lineage; unknown means its exact token was evicted. */
 export function getRuntimeAuthProfileStoreCredentialMutationToken(
   agentDir?: string,
   profileId?: string,
@@ -172,7 +164,6 @@ export function getRuntimeAuthProfileStoreCredentialMutationToken(
   });
 }
 
-/** Persisted token for profile-id additions and removals in one owner store. */
 export function getRuntimeAuthProfileStoreProfileSetMutationToken(
   agentDir?: string,
   databasePath?: string,
@@ -184,7 +175,6 @@ export function getRuntimeAuthProfileStoreProfileSetMutationToken(
     : { revision: evictedOwnerMutationFloor, known: evictedOwnerMutationFloor === 0 };
 }
 
-/** Persisted mutation token for non-secret selection state in one owner store. */
 export function getRuntimeAuthProfileStoreStateMutationToken(
   agentDir?: string,
   options?: { includeMain?: boolean; owner?: RuntimeAuthProfileStoreMutationOwner },

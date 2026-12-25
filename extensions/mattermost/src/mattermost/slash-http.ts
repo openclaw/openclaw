@@ -2,14 +2,10 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolveHumanDelayConfig } from "openclaw/plugin-sdk/agent-runtime";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { sendJson } from "openclaw/plugin-sdk/http-response-runtime";
-import { finalizeInboundContext } from "openclaw/plugin-sdk/reply-runtime";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { recordDeliveredCommandExchange } from "openclaw/plugin-sdk/session-transcript-runtime";
-import {
-  resolveMattermostReplyToMode,
-  type ResolvedMattermostAccount,
-} from "../mattermost/accounts.js";
+import type { ResolvedMattermostAccount } from "../mattermost/accounts.js";
 import { getMattermostRuntime } from "../runtime.js";
 import {
   createMattermostClient,
@@ -30,7 +26,7 @@ import {
   MATTERMOST_PAIRING_QUEUE_FULL_TEXT,
   normalizeMattermostAllowList,
 } from "./monitor-auth.js";
-import { resolveMattermostThreadSessionContext } from "./monitor-context.js";
+import { planMattermostEventRoute } from "./monitor-event-plan.js";
 import { deliverMattermostReplyPayload } from "./reply-delivery.js";
 import {
   buildPreparedModelsProviderData,
@@ -58,9 +54,7 @@ type SlashHttpHandlerParams = {
   account: ResolvedMattermostAccount;
   cfg: OpenClawConfig;
   runtime: RuntimeEnv;
-  /** Commands registered or reconciled during monitor startup. */
   registeredCommands: readonly MattermostRegisteredCommand[];
-  /** Map from trigger to original command name (for skill commands that start with oc_). */
   triggerMap?: ReadonlyMap<string, string>;
   log?: (msg: string) => void;
 };
@@ -100,7 +94,6 @@ export async function readSlashCommandBody(
     return await readRequestBodyWithLimit(req, {
       maxBytes: MAX_BODY_BYTES,
       timeoutMs: BODY_READ_TIMEOUT_MS,
-      // Let rejection reach Mattermost before closing the connection.
       destroyOnLimit: false,
     });
   } catch (error) {
@@ -246,8 +239,6 @@ async function fetchCurrentMattermostCommandUncached(params: {
     commandLookupFallbackDetail = "command lookup by id returned deleted command";
   } catch (err) {
     commandLookupError = err;
-    // Older Mattermost servers may not expose GET /commands/{id}; fall back to
-    // the team command list, which registration already requires.
   }
 
   try {
@@ -276,10 +267,6 @@ async function fetchCurrentMattermostCommandUncached(params: {
     return null;
   }
 }
-
-type SlashInvocationAuth =
-  | Extract<Awaited<ReturnType<typeof authorizeMattermostCommandInvocation>>, { ok: true }>
-  | { ok: false; denyText: string };
 
 export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
   const { account, cfg, runtime, registeredCommands, triggerMap, log } = params;
@@ -311,13 +298,6 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
 
     const registeredCommand = findRegisteredCommandForPayload({ registeredCommands, payload });
 
-    // Fail closed when no commands are registered, the payload doesn't map to
-    // a registered (team, trigger), or the payload token doesn't equal the
-    // resolved command's startup token. Comparing against the resolved
-    // command's token (rather than any token in the account) prevents a token
-    // valid for command A from advancing to upstream validation for command B,
-    // which would otherwise let an attacker poison the per-command failure
-    // cache and DoS legitimate invocations of command B.
     if (!registeredCommand || !safeEqualSecret(payload.token, registeredCommand.token)) {
       sendSlashCommandResponse(res, 401, "Unauthorized: invalid command token.");
       return;
@@ -393,15 +373,16 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
       return;
     }
 
-    // Release the route's pre-auth slot before user authorization or command work.
     onRequestAuthenticated?.();
     const trigger = normalizeSlashCommandTrigger(payload.command);
     const commandText = resolveCommandText(trigger, payload.text, triggerMap);
     const channelId = payload.channel_id;
     const senderId = payload.user_id;
     const senderName = payload.user_name ?? senderId;
+    const messageSid = payload.trigger_id ?? `slash-${Date.now()}`;
+    const { root_id: threadRootId } = payload;
 
-    async function authorizeSlashInvocation(): Promise<SlashInvocationAuth> {
+    async function authorizeSlashInvocation() {
       const core = getMattermostRuntime();
 
       let channelInfo: MattermostChannel | null = null;
@@ -415,7 +396,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
 
       if (!channelInfo) {
         return {
-          ok: false,
+          ok: false as const,
           denyText: "Temporary error: unable to determine channel type. Please try again.",
         };
       }
@@ -433,6 +414,16 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
           })
           .catch(() => []),
       );
+      const plan = planMattermostEventRoute(
+        { core, cfg, account },
+        {
+          channelId,
+          senderId,
+          threadRootId,
+          channelInfo,
+          channelType: channelInfo.type ?? "",
+        },
+      );
       const decision = await authorizeMattermostCommandInvocation({
         account,
         cfg,
@@ -443,6 +434,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
         storeAllowFrom,
         allowTextCommands,
         hasControlCommand,
+        turn: plan.turn(messageSid),
       });
 
       if (!decision.ok) {
@@ -454,7 +446,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
             meta: { name: senderName },
           });
           return {
-            ok: false,
+            ok: false as const,
             denyText: code
               ? core.channel.pairing.buildPairingReply({
                   channel: "mattermost",
@@ -475,10 +467,10 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
                 : decision.denyReason === "channel-no-allowlist"
                   ? "Slash commands are not configured for this channel (no allowlist)."
                   : "Unauthorized.";
-        return { ok: false, denyText };
+        return { ok: false as const, denyText };
       }
 
-      return decision;
+      return { ...decision, plan };
     }
     const auth = await authorizeSlashInvocation();
 
@@ -487,43 +479,15 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
       return;
     }
 
-    // Acknowledge immediately — we'll send the actual reply asynchronously
     sendSlashCommandResponse(res, 200, "Processing...");
 
     let replyRootId: string | undefined;
 
     try {
-      const { kind, chatType, channelDisplay, roomLabel, commandAuthorized } = auth;
-      const teamId = payload.team_id;
-      const triggerId = payload.trigger_id;
+      const { route: channelRoute, thread, to } = auth.plan;
       const core = getMattermostRuntime();
-
-      const channelRoute = core.channel.routing.resolveAgentRoute({
-        cfg,
-        channel: "mattermost",
-        accountId: account.accountId,
-        teamId,
-        peer: {
-          kind,
-          id: kind === "direct" ? senderId : channelId,
-        },
-      });
-      const thread = resolveMattermostThreadSessionContext({
-        baseSessionKey: channelRoute.sessionKey,
-        kind,
-        replyToMode: resolveMattermostReplyToMode(account, kind),
-        threadRootId: payload.root_id,
-      });
       const route = { ...channelRoute, sessionKey: thread.sessionKey };
       replyRootId = thread.effectiveReplyToId;
-
-      const fromLabel =
-        kind === "direct"
-          ? `Mattermost DM from ${senderName}`
-          : `Mattermost message in ${roomLabel} from ${senderName}`;
-
-      const to = kind === "direct" ? `user:${senderId}` : `channel:${channelId}`;
-      const messageSid = triggerId ?? `slash-${Date.now()}`;
       const pickerEntry = resolveMattermostModelPickerEntry(commandText);
       if (pickerEntry) {
         const accountId = account.accountId;
@@ -575,7 +539,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
         const delivered = await sendMessageMattermost(
           `channel:${channelId}`,
           [data.refreshWarning, view.text].filter(Boolean).join("\n\n"),
-          { cfg, accountId, buttons: view.buttons, replyToId: replyRootId },
+          { cfg, accountId, buttons: view.buttons, replyToId: replyRootId, singlePost: true },
         );
         await recordModelPickerExchange(
           [
@@ -587,41 +551,13 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
         return;
       }
 
-      const ctxPayload = finalizeInboundContext({
-        Body: commandText,
-        BodyForAgent: commandText,
-        RawBody: commandText,
-        CommandBody: commandText,
-        From:
-          kind === "direct"
-            ? `mattermost:${senderId}`
-            : kind === "group"
-              ? `mattermost:group:${channelId}`
-              : `mattermost:channel:${channelId}`,
-        To: to,
-        SessionKey: route.sessionKey,
-        ParentSessionKey: thread.parentSessionKey,
-        AccountId: route.accountId,
-        ChatType: chatType,
-        ConversationRouteContextObserved: true,
-        ConversationRoutePeerId: kind === "direct" ? senderId : channelId,
-        ConversationLabel: fromLabel,
-        GroupSpace: teamId,
-        GroupSubject: kind !== "direct" ? channelDisplay || roomLabel : undefined,
-        SenderName: senderName,
-        SenderId: senderId,
-        Provider: "mattermost" as const,
-        Surface: "mattermost" as const,
-        MessageSid: messageSid,
-        Timestamp: Date.now(),
-        WasMentioned: true,
-        CommandAuthorized: commandAuthorized,
-        InboundAccessAuthorized: true,
-        CommandSource: "native" as const,
-        OriginatingChannel: "mattermost" as const,
-        OriginatingTo: to,
-        ReplyToId: replyRootId,
-        MessageThreadId: replyRootId,
+      const ctxPayload = auth.plan.buildContext({
+        channelIngress: auth.channelIngress,
+        messageId: messageSid,
+        sender: { name: senderName },
+        message: { rawBody: commandText },
+        commandAuthorized: auth.commandAuthorized,
+        extra: { CommandSource: "native" },
       });
 
       const textLimit = core.channel.text.resolveTextChunkLimit(
@@ -704,9 +640,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
           accountId: account.accountId,
           replyToId: replyRootId,
         });
-      } catch {
-        // best-effort error reply
-      }
+      } catch {}
     }
   };
 }

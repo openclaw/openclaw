@@ -34,6 +34,7 @@ import {
 import type { SelectionRow } from "./session-row-projection-record.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { resolveSessionVisibility } from "./session-sharing.js";
+import { resolveGatewaySessionDisplayName } from "./session-utils-display.js";
 import { prepareProjectedSessionList, selectSessionEntries } from "./session-utils-list.js";
 import { withGatewaySessionStoreTarget } from "./session-utils-store-lookup.js";
 import { findCanonicalStoreMatch } from "./session-utils-store-selection.js";
@@ -86,7 +87,6 @@ function trustedScope() {
   return scope;
 }
 
-/** The published exact-key API retains its bounded acquisition and response contract. */
 export async function readTrustedPluginSessionFacts(
   params: { sessionKeys: readonly string[]; confirmAbsence?: boolean },
   resolveGatewayContext?: GatewayContextResolver,
@@ -98,7 +98,6 @@ export async function readTrustedPluginSessionFacts(
       (key) =>
         typeof key !== "string" ||
         !key.trim() ||
-        // Saved legacy keys can exceed the ordinary request limit. Only the store can clear them.
         (!params.confirmAbsence && key.length > CHAT_SEND_SESSION_KEY_MAX_LENGTH),
     )
   ) {
@@ -112,7 +111,6 @@ export async function readTrustedPluginSessionFacts(
   const queries = (cfg: Parameters<typeof resolveRequestedSessionAgentId>[0]) =>
     keys.flatMap((key) => {
       const requested = resolveRequestedSessionAgentId(cfg, key, undefined, "read");
-      // Routing and admission failures do not prove that the session is absent.
       return requested.ok ? [{ key, agentId: requested.agentId }] : [];
     });
   return withInProcessGatewayRead(
@@ -150,8 +148,6 @@ export async function readTrustedPluginSessionFacts(
         }),
       );
       const [first, ...relatedKeys] = candidates;
-      // A projection miss can also mean an unprepared row. Only the store owner can
-      // confirm absence, and a restricted caller must not learn which misses exist.
       const confirmedAbsentSessionKeys = first
         ? await withGatewaySessionStoreTarget(
             { ...first, cfg: preparedConfig, relatedKeys, projection: "list" },
@@ -185,7 +181,6 @@ export async function readTrustedPluginSessionFacts(
   );
 }
 
-/** Select once through the list owner, retaining the projection through the plugin consumer. */
 export async function withTrustedPluginSessionFacts<T>(
   select: RuntimeSessionFactsSelection,
   run: (snapshot: RuntimeSessionFactsSelectionResult) => Promise<T>,
@@ -309,7 +304,6 @@ export async function withTrustedPluginSessionFacts<T>(
           });
           const selectEntries = () =>
             withAgentRosterFactsBatch(prepared.cfg, () => selectSessionEntries(filters));
-          // The ordinary list cache has no exact-key dimension. The plugin read scope does.
           const selected = sessionKeys ? selectEntries() : presentation.select(opts, selectEntries);
           const targets = new Map<string, SelectionRow>();
           const bySessionId = new Map<string, Set<string>>();
@@ -376,7 +370,6 @@ export async function withTrustedPluginSessionFacts<T>(
                       record?.entry.sessionId === target.entry.sessionId
                         ? facts.read(record)?.selected
                         : undefined;
-                    // Live owners may start after the pre-acquisition inventory.
                     if (current?.run === "active") {
                       transient.add(key);
                     }
@@ -416,7 +409,7 @@ export async function withTrustedPluginSessionFacts<T>(
                 key,
                 sessionId: entry.sessionId,
                 agentId: target.agentId,
-                label: safeText(entry.label, 240),
+                label: safeText(resolveGatewaySessionDisplayName(key, entry), 240),
                 derivedTitle: safeText(entry.autoLabel, 240),
                 run: "idle",
                 pullRequests: [],
@@ -474,7 +467,6 @@ export async function withTrustedPluginSessionFacts<T>(
             ...(missingSessionKeys.length ? { missingSessionKeys } : {}),
           });
         }
-        // Publications during acquisition remain pending for the next read.
         if (
           complete &&
           authority &&

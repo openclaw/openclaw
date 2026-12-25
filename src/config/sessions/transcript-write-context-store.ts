@@ -55,19 +55,15 @@ export type OwnedSessionTranscriptWriteContext = {
   sessionKey?: string;
   sessionTarget?: SessionTranscriptWriteTarget;
   initialWriter?: InitialSessionTranscriptWriter;
-  /** A committed first writer retained only while its terminal outcome is appended. */
   settledInitialWriter?: InitialSessionTranscriptWriter;
   sessionReader?: SessionEntryCohortReader;
   sessionActor?: {
     actor: SessionActor;
     toolUsageRecorder?: RunToolUsageRecorder;
-    /** Retain the physical database owner, independently of the logical session agent. */
     database: Readonly<OpenClawAgentDatabaseOptions & { agentId: string; path: string }>;
   };
-  /** Revalidate the captured owner, including an absent writer, inside each commit. */
   assertCommitAllowed?: SessionSourceAssertion;
   withTranscriptWrite: <T>(run: () => Promise<T> | T) => Promise<T>;
-  /** Terminal bookkeeping through the retained writer after restart cancels execution. */
   withRestartAbortWrite?: <T>(write: () => Promise<T>) => Promise<T>;
   metadataPublication?: { current?: MetadataPublication };
 };
@@ -82,7 +78,6 @@ export const ownedTranscriptWriteContext = new AsyncContext<
   OwnedSessionTranscriptWriteContext & { sourcePublication?: TranscriptSourcePublication }
 >(Symbol("ownedTranscriptWriteContext"));
 
-/** Runs detached work without retaining an attempt-owned transcript context. */
 export function runWithoutOwnedSessionTranscriptWrites<T>(run: () => T): T {
   return ownedTranscriptWriteContext.exit(run);
 }

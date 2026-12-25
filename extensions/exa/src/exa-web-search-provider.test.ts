@@ -112,7 +112,6 @@ it.each(["before", "during"])("preserves cancellation %s transport", async (timi
         },
         { once: true },
       );
-      // Cancel at transport entry, after cold runtime loading has completed.
       controller.abort(reason);
     });
   });
@@ -244,7 +243,6 @@ it.each([0, 1])("honors the current cache TTL %s", async (cacheTtlMinutes) => {
 
 it.each([
   ["malformed JSON", "{ nope"],
-  // A quoted invalid byte: valid JSON if decoded non-fatally.
   ["invalid UTF-8", new Uint8Array([34, 0xff, 34])],
 ] as const)("rejects %s with a stable provider error", async (query, body) => {
   await expect(searchFailure(new Response(body), query)).rejects.toThrow(

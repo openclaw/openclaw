@@ -111,6 +111,38 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("schedules only the provider's target lead of digital silence on the browser clock", async () => {
+    const { transport } = await startRelay();
+    relayEvent({
+      type: "audio",
+      audioBase64: zeroPcmBase64(24000),
+      outputAudioTargetMs: 250,
+      talkEvent: { turnId: "turn-1" },
+    });
+    expect(createdSources).toHaveLength(1);
+    expect(createdSources[0]?.buffer).toMatchObject({ duration: 0.25 });
+    await transport.stop();
+  });
+
+  it("detaches without playing or cancelling audio missing a reply ID", async () => {
+    const onStatus = vi.fn();
+    const { client } = await startRelay(createClient(), { onStatus });
+    relayEvent({
+      type: "audio",
+      audioBase64: "AAAA",
+      talkEvent: { type: "output.audio.delta" },
+    });
+
+    expect(createdSources).toHaveLength(0);
+    expect(requestCallsFor(client, "talk.session.cancelOutput")).toHaveLength(0);
+    expectClose(client, "detach");
+    expect(onStatus).toHaveBeenCalledOnce();
+    expect(onStatus).toHaveBeenCalledWith(
+      "error",
+      "Talk ended because OpenClaw couldn’t tell which reply the audio belonged to.",
+    );
+  });
+
   it("detaches when audio playback throws", async () => {
     const client = createConsultClient();
     const onStatus = vi.fn();
@@ -406,6 +438,26 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     void transport.stop();
   });
 
+  it("releases marks and a final consult result as their audio finishes during continuous playback", async () => {
+    vi.useFakeTimers();
+    const { client, transport } = await startRelay(createConsultClient());
+    emitAudio(zeroPcmBase64(24000));
+    relayEvent({ type: "mark", markName: "first" });
+    await emitConsultAndWait(client);
+    emitFinal("ready");
+    await vi.advanceTimersByTimeAsync(0);
+    audioClock.currentTime = 0.5;
+    emitAudio(zeroPcmBase64(24000));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(requestCallsFor(client, "talk.session.acknowledgeMark")).toHaveLength(0);
+    expect(requestCallsFor(client, "talk.session.submitToolResult")).toHaveLength(0);
+    audioClock.currentTime = 1;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(requestCallsFor(client, "talk.session.acknowledgeMark")).toHaveLength(1);
+    expect(requestCallsFor(client, "talk.session.submitToolResult")).toEqual([readyResultCall]);
+    void transport.stop();
+  });
+
   it("clears pending provider mark timers when stopped", async () => {
     vi.useFakeTimers();
     const { client, transport } = await startRelay();
@@ -443,7 +495,6 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     const onInputNotice = vi.fn();
     const { client, respond } = createAudioAppendClient();
     const { transport } = await startRelay(client, { onStatus, onInputNotice });
-    // 4096 samples at 24 kHz is ~171 ms; a 3 s budget admits 17 in-flight frames.
     const samples = new Float32Array(4096);
     for (let index = 0; index < 40; index += 1) {
       pumpMicrophone(samples);
@@ -867,10 +918,7 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
 
       expect(requestCallsFor(client, "talk.session.submitToolResult")).toHaveLength(1);
       expect(requestCallsFor(client, "talk.session.close")).toHaveLength(0);
-      expect(onStatus).not.toHaveBeenCalledWith(
-        "error",
-        "Realtime output cancellation was not accepted.",
-      );
+      expect(onStatus).not.toHaveBeenCalledWith("error", expect.anything());
       void transport.stop();
     },
   );
@@ -903,7 +951,7 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
       expectClose(client, "detach");
       expect(onStatus).toHaveBeenCalledWith(
         "error",
-        "Realtime output cancellation was not accepted.",
+        "Talk ended because OpenClaw couldn’t confirm that the voice reply had stopped.",
       );
     },
   );

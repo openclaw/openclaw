@@ -2,6 +2,45 @@ import { expect, it } from "vitest";
 import type { GatewaySessionRow } from "../api/types.ts";
 import { buildCommandPaletteSessionItems } from "./command-palette-session-search.ts";
 
+it("fills a missing title without replacing the listed session or borrowing an older title", () => {
+  const row: GatewaySessionRow = {
+    key: "agent:main:dashboard:distant",
+    kind: "direct",
+    sessionId: "current",
+    updatedAt: 2,
+  };
+  const items = (sessionId: string) =>
+    buildCommandPaletteSessionItems({
+      visibleRows: [row],
+      visibleKeys: new Set([row.key]),
+      transcriptResult: {
+        results: [
+          {
+            sessionId,
+            sessionKey: row.key,
+            messageId: "match",
+            role: "user",
+            score: 1,
+            snippet: "The observatory opens Friday.",
+            timestamp: 1,
+          },
+        ],
+        sessions: [{ ...row, sessionId, derivedTitle: "Plan the observatory", updatedAt: 1 }],
+      },
+      search: "observatory",
+    });
+  expect(items("current")).toMatchObject([
+    {
+      label: "Plan the observatory",
+      action: `session:${row.key}`,
+      category: "messages",
+      description: "The observatory opens Friday.",
+      session: { updatedAt: 2 },
+    },
+  ]);
+  expect(items("replaced")[0]?.label).not.toBe("Plan the observatory");
+});
+
 it.each([
   ["München", "München travel", "Mu\u0308nchen"],
   ["οσ", "ΟΣ travel", "ος"],
@@ -64,6 +103,33 @@ it("orders sessions by exact title, then recency, regardless of where the words 
     search: "voice",
   });
   expect(items.map((item) => item.label)).toEqual(["Voice", "Fix the voice bug", "Voice notes"]);
+});
+
+it("keeps the newest result and a concise title behind a page of recent updates", () => {
+  const visibleRows = Array.from({ length: 11 }, (_, index) => ({
+    key: `agent:main:${index}`,
+    kind: "direct" as const,
+    displayName: index === 10 ? "Plan for Orchard" : `Orchard weekly update ${index}`,
+    updatedAt: 11 - index,
+  }));
+  visibleRows.push({
+    key: "agent:main:exact",
+    kind: "direct",
+    displayName: "Orchard",
+    updatedAt: 0,
+  });
+  const items = buildCommandPaletteSessionItems({
+    visibleRows,
+    visibleKeys: new Set(visibleRows.map((row) => row.key)),
+    transcriptResult: null,
+    search: "orchard",
+  });
+  expect(items.slice(0, 4).map((item) => item.label)).toEqual([
+    "Orchard",
+    "Orchard weekly update 0",
+    "Plan for Orchard",
+    "Orchard weekly update 1",
+  ]);
 });
 
 it("adds at most three archived sessions whose titles match, in their own group", () => {

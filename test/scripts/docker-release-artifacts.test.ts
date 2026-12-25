@@ -263,7 +263,7 @@ async function createPreparedRelease(
     checkRunId: "7",
     readApi,
   });
-  return { root, manifest, run, attemptRun, job, architectureJobs, artifacts, readApi };
+  return { root, context, manifest, run, attemptRun, job, architectureJobs, artifacts, readApi };
 }
 
 async function createPublicationRetry(conclusion = "failure") {
@@ -541,6 +541,42 @@ describe("prepared Docker publication", () => {
       }),
     ).toThrow(SyntaxError);
     expect(runCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it("seals only the current invocation and still rejects duplicate producers within it", async () => {
+    const fixture = await createPreparedRelease(false);
+    const siblingJobs = fixture.architectureJobs.map((job, index) => ({
+      ...job,
+      id: 30 + index,
+      name: `Other Docker / Prepare Docker images (${architectures[index]})`,
+      check_run_url: `https://api.github.com/repos/${repository}/check-runs/${30 + index}`,
+    }));
+    const seal = (extraJobs: typeof siblingJobs) =>
+      sealDockerRelease({
+        metadataDirectory: path.join(fixture.root, "metadata"),
+        context: fixture.context,
+        artifactName: fixture.manifest.artifactName,
+        checkRunId: "7",
+        readApi: (endpoint: string) => {
+          const response = fixture.readApi(endpoint);
+          if (!("jobs" in response) || !response.jobs) {
+            return response;
+          }
+          const jobs = [...extraJobs, ...response.jobs];
+          return { jobs, total_count: jobs.length };
+        },
+      });
+    expect(seal(siblingJobs)).toEqual(fixture.manifest);
+    expect(() =>
+      seal([
+        ...siblingJobs,
+        {
+          ...fixture.architectureJobs[0]!,
+          id: 40,
+          check_run_url: `https://api.github.com/repos/${repository}/check-runs/40`,
+        },
+      ]),
+    ).toThrow("Cannot resolve the exact Docker amd64 job.");
   });
 
   it("adopts successful architecture producers across a failed-job retry", async () => {
@@ -1090,7 +1126,7 @@ describe("prepared Docker publication", () => {
     expect(approval.concurrency).toBeUndefined();
     expect(approval.permissions).toEqual({});
     expect(JSON.stringify(approval)).not.toContain("secrets.");
-    expect(writer.environment).toBeUndefined();
+    expect(writer.environment).toBe("docker-publish");
     expect(writer.needs).toEqual(["validate_release_identity", "prepare", "approve"]);
     for (const [identity, prepared, approved, cancelled, canApprove, canPublish] of [
       ["success", "success", "success", false, true, true],

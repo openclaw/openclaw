@@ -1,15 +1,4 @@
-import type { JSX } from "@solidjs/web";
-import {
-  Errored,
-  For,
-  Loading,
-  Show,
-  createMemo,
-  createSignal,
-  isPending,
-  latest,
-  onSettled,
-} from "solid-js";
+import { Errored, For, Loading, Show, createMemo, createSignal, onSettled } from "solid-js";
 import type { ToolsCatalogResult } from "../../api/types.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -17,6 +6,7 @@ import {
   SettingsSection,
   SettingsRow,
   SettingsSegmented,
+  SettingsToggleRow,
   SettingsLoadingSkeleton,
 } from "../../components/solid/settings-ui.tsx";
 import { Switch } from "../../components/solid/switch.tsx";
@@ -99,75 +89,35 @@ export function AgentTools(
     return Array.isArray(tools.allow) && tools.allow.length > 0;
   };
   const hasConfig = () => params.canReadConfig && params.configForm !== null;
-  const canEdit = () =>
-    hasConfig() && params.canUpdateConfig && !hasAgentAllow() && !params.rawDraftPending;
+  const canWrite = () => hasConfig() && params.canUpdateConfig && !params.rawDraftPending;
+  const canEdit = () => canWrite() && !hasAgentAllow();
   const editable = () => canEdit() && !params.configLoading && !params.configSaving;
   const catalogPolicy = (catalog: ToolsCatalogResult | null) =>
     agentToolSettingsPolicy(globalTools(), agentTools(), catalog);
-  // Admission and retirement must not wait behind the async preview they replace.
-  const effectiveScope = createMemo(() =>
-    latest(() => params.effectiveRequest?.scope ?? params.agentId),
-  );
-  const effectivePreviewTools = createMemo(() =>
-    resolvePreviewTools(latest(() => params.effectivePreview)),
-  );
-
-  function EffectiveBoundary(props: {
-    children: (preview: () => EffectivePreview) => JSX.Element;
-  }) {
-    const ready = createMemo((): EffectivePreview => {
-      const readEffective = params.readEffective.bind(params);
-      readEffective();
-      const result = latest(() => params.effectivePreview);
-      if (isPending(readEffective)) {
-        return {
-          result,
-          facts: effectivePreviewTools(),
-          status: "previewLoading",
-          empty: "loadingPreview",
-        };
-      }
+  const effectivePreviewTools = createMemo(() => resolvePreviewTools(params.effectiveTools.result));
+  const preview = createMemo((): EffectivePreview => {
+    if (!params.runtimeSessionMatchesSelectedAgent) {
+      return { status: "otherAgent", empty: "switchAgent", result: null };
+    }
+    const { result, pending, failed } = params.effectiveTools;
+    if (failed) {
+      return { status: "previewUnavailable", empty: "previewError", result: null };
+    }
+    if (pending) {
       return {
         result,
         facts: effectivePreviewTools(),
-        status: result ? null : "previewNotLoaded",
-        empty: result ? null : "previewNotLoaded",
+        status: "previewLoading",
+        empty: "loadingPreview",
       };
-    });
-    return (
-      <Show
-        when={params.runtimeSessionMatchesSelectedAgent}
-        fallback={props.children(() => ({
-          status: "otherAgent",
-          empty: "switchAgent",
-          result: null,
-        }))}
-      >
-        <Show when={effectiveScope()} keyed>
-          <Errored
-            fallback={(_error) =>
-              props.children(() => ({
-                status: "previewUnavailable",
-                empty: "previewError",
-                result: null,
-              }))
-            }
-          >
-            <Loading
-              on={effectiveScope()}
-              fallback={props.children(() => ({
-                status: "previewLoading",
-                empty: "loadingPreview",
-                result: null,
-              }))}
-            >
-              {props.children(ready)}
-            </Loading>
-          </Errored>
-        </Show>
-      </Show>
-    );
-  }
+    }
+    return {
+      result,
+      facts: effectivePreviewTools(),
+      status: result ? null : "previewNotLoaded",
+      empty: result ? null : "previewNotLoaded",
+    };
+  });
 
   function updateTools(
     policy: ReturnType<typeof agentToolSettingsPolicy>,
@@ -176,6 +126,71 @@ export function AgentTools(
   ) {
     const { alsoAllow, deny } = policy.change(ids, enabled);
     params.onOverridesChange(params.agentId, alsoAllow, deny);
+  }
+
+  function MachineAccess() {
+    const saved = () => config().ssh;
+    const allowed = () => agentTools().exec?.allowMachines;
+    const names = createMemo(() =>
+      [...new Set([...Object.keys(saved() ?? {}), ...(allowed() ?? [])])].toSorted(),
+    );
+    const disabled = () => !canWrite() || params.configLoading || params.configSaving;
+    return (
+      <SettingsSection title={t("agentTools.sshMachines")}>
+        <SettingsRow
+          setting="agent.tools.ssh"
+          title={t("agentTools.sshAccess")}
+          description={
+            allowed() === undefined
+              ? t("agentTools.sshAllHint")
+              : allowed()?.some((name) => Object.hasOwn(saved() ?? {}, name))
+                ? t("agentTools.sshSelectedHint")
+                : t("agentTools.sshNone")
+          }
+          stackedOnNarrow
+          control={
+            <SettingsSegmented
+              mode="buttons"
+              ariaLabel={t("agentTools.sshAccess")}
+              value={allowed() === undefined ? "all" : "selected"}
+              options={[
+                { value: "all", label: t("agentTools.sshAll") },
+                { value: "selected", label: t("agentTools.sshSelected") },
+              ]}
+              disabled={disabled()}
+              onChange={(mode) =>
+                params.onMachinesChange(params.agentId, mode === "all" ? undefined : [])
+              }
+            />
+          }
+        />
+        <Show when={allowed()}>
+          {(selected) => (
+            <For each={names()}>
+              {(name) => (
+                <SettingsToggleRow
+                  setting={`agent.tools.ssh.${encodeURIComponent(name)}`}
+                  title={<bdi translate="no">{name}</bdi>}
+                  description={
+                    Object.hasOwn(saved() ?? {}, name) ? undefined : t("agentTools.sshRemoved")
+                  }
+                  checked={selected().includes(name)}
+                  disabled={disabled()}
+                  onChange={(enabled) =>
+                    params.onMachinesChange(
+                      params.agentId,
+                      enabled
+                        ? [...selected(), name]
+                        : selected().filter((entry) => entry !== name),
+                    )
+                  }
+                />
+              )}
+            </For>
+          )}
+        </Show>
+      </SettingsSection>
+    );
   }
 
   function Configuration(props: {
@@ -272,12 +287,7 @@ export function AgentTools(
                   {enabledCount()}/{toolIds().length}
                 </code>,
               ],
-              [
-                "agentTools.listed",
-                <EffectiveBoundary>
-                  {(preview) => <ToolListed preview={preview()} />}
-                </EffectiveBoundary>,
-              ],
+              ["agentTools.listed", <ToolListed preview={preview()} />],
             ],
             "agent-tool-access-facts",
           )}
@@ -344,7 +354,6 @@ export function AgentTools(
                   reveal(anchorId: string) {
                     group.open = true;
                     setExpanded(true);
-                    // Rows mount lazily when their group opens.
                     onSettled(() => {
                       for (const [details, summary] of toolDetails) {
                         if (details.id === anchorId && details.isConnected) {
@@ -363,7 +372,6 @@ export function AgentTools(
                 setToolGroups((current) => [...current, entry]);
                 return () => setToolGroups((current) => current.filter((item) => item !== entry));
               });
-              // Name order, so a row never moves when its toggle or the preview changes.
               const sortedTools = createMemo(() =>
                 section().tools.toSorted((left, right) => left.label.localeCompare(right.label)),
               );
@@ -460,16 +468,12 @@ export function AgentTools(
                           });
                           function PreviewPart(partProps: { part: "details" | "policy" }) {
                             return (
-                              <EffectiveBoundary>
-                                {(preview) => (
-                                  <ToolPreview
-                                    preview={preview()}
-                                    tool={tool()}
-                                    configDirty={params.configDirty}
-                                    part={partProps.part}
-                                  />
-                                )}
-                              </EffectiveBoundary>
+                              <ToolPreview
+                                preview={preview()}
+                                tool={tool()}
+                                configDirty={params.configDirty}
+                                part={partProps.part}
+                              />
                             );
                           }
                           return (
@@ -575,15 +579,15 @@ export function AgentTools(
           </Loading>
         </Errored>
       </Show>
-      <EffectiveBoundary>
-        {(preview) => (
-          <ToolRuntime
-            preview={preview()}
-            sessionKey={params.runtimeSessionKey}
-            resolveJump={(id) => groupForAnchor(id)?.reveal}
-          />
-        )}
-      </EffectiveBoundary>
+      <Show when={hasConfig()}>
+        <MachineAccess />
+      </Show>
+      <ToolRuntime
+        preview={preview()}
+        sessionKey={params.runtimeSessionMatchesSelectedAgent ? params.runtimeSessionKey : ""}
+        sessionTitle={params.runtimeSessionTitle}
+        resolveJump={(id) => groupForAnchor(id)?.reveal}
+      />
       <GitHubIdentity
         identity={params.githubIdentity}
         onOpenConnections={params.onOpenGitHubConnections}

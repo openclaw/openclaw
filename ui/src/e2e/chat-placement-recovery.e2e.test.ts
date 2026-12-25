@@ -8,6 +8,7 @@ import {
   createChatFlowE2eSuite,
   installMockGateway,
 } from "./chat-flow.test-support.ts";
+import { expectTranscriptFailure } from "./chat-presentation.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
 
@@ -28,13 +29,12 @@ function recoverySession(id: string, label: string) {
   };
 }
 async function openFailure(page: Page, message: string) {
-  const failure = page.locator(".chat-error").filter({ hasText: message });
-  await failure.locator(".app-toast__message").waitFor();
-  expect(await failure.locator(".app-toast__message").textContent()).toBe(message);
+  const failure = await expectTranscriptFailure(page, message);
+  await failure.getByRole("alert").waitFor();
   expect(
     await failure
       .locator(
-        ".app-toast__description, details, [aria-expanded], .lazy-view-error__detail, .report-issue-link",
+        ".chat-run-failure__description, .chat-run-failure__details, details, [aria-expanded], .lazy-view-error__detail",
       )
       .count(),
   ).toBe(0);
@@ -178,14 +178,17 @@ suite.define(() => {
         },
       },
     });
-    await page.getByText("This repository needs a device", { exact: true }).waitFor();
+    const banner = page.locator(".agent-chat__disabled-banner");
+    await banner.getByText("This session needs a device", { exact: true }).waitFor();
+    await banner
+      .getByText("Choose a device before sending another message in this repository session.", {
+        exact: true,
+      })
+      .waitFor();
     expect(await composer.isEnabled()).toBe(false);
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
 
-    await page
-      .locator(".agent-chat__disabled-banner")
-      .getByRole("button", { name: "Choose device…", exact: true })
-      .click();
+    await banner.getByRole("button", { name: "Choose device…", exact: true }).click();
     await page.locator('[data-value="device:runner"]').click();
     expect(await page.locator('[data-value="gateway"]').count()).toBe(0);
     await gateway.deferNext("sessions.dispatch");

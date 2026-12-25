@@ -113,7 +113,7 @@ suite.define(() => {
           goal: resumed,
           runId: "goal-continuation",
         });
-        await card.getByText("Pursuing goal", { exact: true }).waitFor();
+        await card.getByText("Goal active", { exact: true }).waitFor();
         expect(await gateway.getRequests(method)).toHaveLength(1);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
         expect(await card.locator(".agent-chat__goal-objective").textContent()).toBe(

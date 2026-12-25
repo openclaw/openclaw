@@ -51,7 +51,6 @@ function createImageSetClockSpool(
           expect(enterLane).toHaveBeenCalledTimes(queuedMessages);
           expect(hasPendingFlush()).toBe(true);
         },
-        // Vitest advances fake time by the polling interval; readiness must not age the set.
         { interval: 0, timeout: 20_000 },
       );
       await vi.advanceTimersByTimeAsync(4_000);
@@ -65,7 +64,6 @@ function createImageSetClockSpool(
       try {
         await vi.waitFor(
           async () => {
-            // Failed assertions can leave another partial set queued behind the released gate.
             await vi.advanceTimersByTimeAsync(hasPendingFlush() ? 4_000 : 0);
             expect(settled).toBe(true);
           },
@@ -126,8 +124,6 @@ describe("LINE webhook spool image sets", () => {
   it("hands back every claim in a set when shutdown interrupts its delivery", async () => {
     await withQueue(async (queue) => {
       const delivering = createDeferred<void>();
-      // Resolves without adopting: the turn never reaches an agent, so every
-      // claim behind it has to go back to the queue rather than stay deferred.
       const deliver = vi.fn(async () => {
         await delivering.promise;
       });
@@ -145,7 +141,6 @@ describe("LINE webhook spool image sets", () => {
         const stopping = spool.stop();
         delivering.resolve();
         await stopping;
-        // Both parts, not just the one the drain was holding.
         expect(await queue.listPending()).toHaveLength(2);
       } finally {
         delivering.resolve();
@@ -181,7 +176,6 @@ describe("LINE webhook spool image sets", () => {
         await imagePart(1);
         await imagePart(3);
         await vi.waitFor(() => expect(deliver).toHaveBeenCalledTimes(2), { timeout: 20_000 });
-        // One image turn carrying all three parts, then the text behind it.
         expect(turns).toEqual(["imagex3", "textx1"]);
       } finally {
         await spool.stop();
@@ -204,7 +198,6 @@ describe("LINE webhook spool image sets", () => {
           });
         }
         await vi.waitFor(() => expect(deliver).toHaveBeenCalledTimes(1));
-        // Both parts come back for retry; neither is stranded in a held claim.
         await vi.waitFor(
           async () => {
             const pending = await queue.listPending();
@@ -330,8 +323,6 @@ describe("LINE webhook spool image sets", () => {
         ...queue,
         complete: async (idOrClaim, options) => {
           const id = typeof idOrClaim === "string" ? idOrClaim : idOrClaim.id;
-          // false means another owner holds the claim; the drain turns that into
-          // IngressAdoptionLostError, rejecting this constituent's adoption.
           return id === reclaimed ? false : await queue.complete(idOrClaim, options);
         },
       };
@@ -349,8 +340,6 @@ describe("LINE webhook spool image sets", () => {
           });
         }
         await vi.waitFor(() => expect(deliver).toHaveBeenCalledTimes(1), { timeout: 20_000 });
-        // The third part sat behind the lost one and was never adopted; it comes
-        // back for retry instead of staying held until recovery.
         const stranded = "message:message-event-lost-3";
         await vi.waitFor(
           async () => {

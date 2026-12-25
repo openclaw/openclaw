@@ -19,11 +19,11 @@ export function renderNewSessionLink(params: {
   target?: NewSessionTarget;
   class: string;
   label: string;
-  /** Shorter hover copy when the accessible label names its surrounding context. */
   tooltip?: string;
   disabledReason?: string;
   showShortcut?: boolean;
   showTooltip?: boolean;
+  showLabel?: boolean;
   icon?: IconName;
   onOpen?: (agentId: string, target?: NewSessionTarget) => void;
 }): JSX.Element {
@@ -39,7 +39,6 @@ export function renderNewSessionLink(params: {
       aria-disabled={disabled() ? "true" : undefined}
       tabindex={disabled() ? -1 : undefined}
       onContextMenu={(event: MouseEvent) => {
-        // Section menus must not replace the browser's Open Link in New Tab actions.
         event.stopPropagation();
       }}
       onClick={(event: MouseEvent) => {
@@ -53,6 +52,7 @@ export function renderNewSessionLink(params: {
       }}
     >
       <Icon name={params.icon ?? "plus"} />
+      {params.showLabel ? <span>{params.label}</span> : undefined}
     </a>
   );
   return params.showTooltip === false ? (
@@ -83,6 +83,7 @@ export function ContextNewSessionAction(props: {
   agentId?: string;
   label?: string;
   showTooltip?: boolean;
+  showLabel?: boolean;
   icon?: IconName;
 }) {
   const gateway = createMemo(() => projectGateway(props.context.gateway));
@@ -116,6 +117,7 @@ export function ContextNewSessionAction(props: {
       label={props.label ?? t("agentChip.newConversation")}
       showShortcut
       showTooltip={props.showTooltip}
+      showLabel={props.showLabel}
       icon={props.icon}
       disabledReason={disabledReason()}
       onOpen={onOpen}

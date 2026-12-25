@@ -99,7 +99,6 @@ export function createActiveRun(
   const ref = { input, adapter };
   testSources.add(ref);
   if (!params.queued) {
-    // Admit through the mailbox's physical store owner before attaching the operation.
     let started = false;
     const admission = claimSessionControllerTask(input, (claim) => {
       started = true;
@@ -111,7 +110,6 @@ export function createActiveRun(
         mailboxClaim: claim,
         target: input.target,
       });
-      // Stop must join producer cleanup rather than treating abort as settlement.
       void new Promise<void>((resolve) => {
         input.abortSignal.addEventListener("abort", () => resolve(), { once: true });
       }).finally(() => {
@@ -138,7 +136,11 @@ type ChatAbortTestContext = Record<string, unknown> & {
   agentRunSeq: Map<string, number>;
   broadcast: (...args: unknown[]) => void;
   nodeSendToSession: (...args: unknown[]) => void;
-  logGateway: { info: (...args: unknown[]) => void; warn: (...args: unknown[]) => void };
+  logGateway: {
+    info: (...args: unknown[]) => void;
+    warn: (...args: unknown[]) => void;
+    isEnabled: (level: string) => boolean;
+  };
 };
 
 type ChatAbortRespondMock = Mock<RespondFn>;
@@ -159,11 +161,9 @@ export function createChatAbortContext(
     getRuntimeConfig: () => ({}),
     broadcast: vi.fn(),
     nodeSendToSession: vi.fn(),
-    logGateway: { info: vi.fn(), warn: vi.fn() },
+    logGateway: { info: vi.fn(), warn: vi.fn(), isEnabled: () => false },
     ...contextOverrides,
   } as unknown as ChatAbortTestContext;
-  // Synthetic registrations retire through the real index owner only after the
-  // producer's exact source receipt, preserving replacements and foreign runs.
   for (const [runId, ref] of rpcSourceTesting) {
     const remove = () => rpcSourceTesting.deleteExpected(runId, ref);
     void ref.input.settlement.promise.then(remove, remove);
@@ -196,16 +196,10 @@ export async function invokeChatAbortHandler(params: {
   return respond;
 }
 
-/**
- * Arms the stopped-reply fallback the way a real producer start does, for a synthetic run.
- * The producer completes as soon as the run is aborted; await `entry.adapter.abortedPartialSave`
- * before reading the transcript.
- */
 export function armTestProducer(context: ChatAbortTestContext, runId: string, entry: RpcSourceRef) {
   const completed = new Promise<unknown>((resolve) => {
     entry.input.abortSignal.addEventListener("abort", () => resolve(undefined), { once: true });
   });
-  // Synthetic contexts carry only the fields the abort path reads; run work inline if untracked.
   const trackExecution =
     (context.trackExecution as GatewayRequestContext["trackExecution"] | undefined) ??
     (async (run) => await run());

@@ -10,7 +10,11 @@ import {
 import { isFastTestRuntimeEnv } from "../../../infra/env.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
-import { retainGatewayRootWorkAdmissionContinuation } from "../../../process/gateway-work-admission.js";
+import {
+  getGatewayRestartDrainSignal,
+  retainGatewayRootWorkAdmissionContinuation,
+} from "../../../process/gateway-work-admission.js";
+import { findSessionControllerOperationByRunId } from "../../../sessions/session-controller.queries.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { buildAgentRunTerminalOutcomeFromWaitResult } from "../../agent-run-terminal-outcome.js";
@@ -123,11 +127,16 @@ export abstract class SubagentWaitManager {
     const assertCurrent = () => {
       currentEntry();
     };
+    const drainSignal = getGatewayRestartDrainSignal();
     const scheduleWaitRetry = (entry: SubagentRunRecord, reason: string, error?: string) => {
+      if (drainSignal.aborted) {
+        return;
+      }
       this.options.scheduleSweep({ delayMs: 1_000 });
       setTimeout(() => {
         const current = this.options.runs.get(runId);
         if (
+          drainSignal.aborted ||
           !isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) ||
           !current ||
           !isSameSubagentRunOwner(current, entry) ||
@@ -138,7 +147,6 @@ export abstract class SubagentWaitManager {
         try {
           assertSubagentRegistryWriteSourceCurrent(stateContext);
         } catch {
-          // Closing the original store retires this retry, even if the run is still resident.
           return;
         }
         void this.waitForSubagentCompletion(runId, entry, waitTimeoutMs, true);
@@ -169,7 +177,6 @@ export abstract class SubagentWaitManager {
         timeoutMs,
         callGateway: this.options.callGateway,
       });
-      // In-process restart never retains the old wait owner's authority.
       if (!isAgentEventLifecycleGenerationCurrent(lifecycleGeneration)) {
         return;
       }
@@ -182,7 +189,6 @@ export abstract class SubagentWaitManager {
       if (!waitTerminalOutcome) {
         return;
       }
-      // Reconciliation can yield to worker IO before the terminal owner takes custody.
       releaseCompletionWork = retainGatewayRootWorkAdmissionContinuation();
       const waitStatus = waitTerminalOutcome.status;
       const yielded =
@@ -280,9 +286,6 @@ export abstract class SubagentWaitManager {
           typeof wait.stopReason === "string" ||
           typeof wait.livenessState === "string";
         const now = Date.now();
-        // A plain agent.wait timeout has no terminal snapshot. For explicit
-        // subagent run timeouts, the stored run deadline is the completion
-        // contract so parent sessions are woken instead of retrying forever.
         const hardDeadlineMs = resolveSubagentRunDeadlineMs(entry, observedStartedAt);
         const hardRunTimeoutEndedAt =
           hardDeadlineMs !== undefined && now + WAIT_TIMEOUT_DEADLINE_SKEW_MS >= hardDeadlineMs
@@ -309,7 +312,11 @@ export abstract class SubagentWaitManager {
           );
           return;
         }
-        if (isTerminalWaitTimeout || hardRunTimeoutEndedAt !== undefined) {
+        if (
+          isTerminalWaitTimeout ||
+          (hardRunTimeoutEndedAt !== undefined &&
+            findSessionControllerOperationByRunId(runId)?.key !== entry.childSessionKey)
+        ) {
           const timeoutEndedAt =
             typeof wait.endedAt === "number" ? wait.endedAt : hardRunTimeoutEndedAt;
           await completeWithDeadline(observedStartedAt, timeoutEndedAt, now, () =>
@@ -429,8 +436,6 @@ export abstract class SubagentWaitManager {
     }
   };
 
-  // Child completion outlives the spawning attempt, so all launch and retry
-  // paths must start without inheriting its soon-to-be-disposed writer.
   readonly waitForSubagentCompletion = (
     runId: string,
     expectedEntry: SubagentRunRecord,
@@ -441,7 +446,6 @@ export abstract class SubagentWaitManager {
     capWaitToStoredDeadline = false,
   ): Promise<void> => {
     const waiting = runWithoutOwnedSessionTranscriptWrites(async () => {
-      // A current Gateway may observe historical execution; the wait owns this generation.
       const lifecycleGeneration = getAgentEventLifecycleGeneration();
       const stateContext = captureOpenClawStateWorkerContext();
       try {
@@ -457,7 +461,6 @@ export abstract class SubagentWaitManager {
         if (hasSqliteWorkerOutcomeUnknown(error)) {
           throw error;
         }
-        // Recovery also awaits writes, so its original owner can retire after the first failure.
         if (
           !isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) ||
           !isSameSubagentRunOwner(this.options.runs.get(runId), expectedEntry)
@@ -472,7 +475,6 @@ export abstract class SubagentWaitManager {
         throw error;
       }
     });
-    // Detached launches report failures; awaited callers still receive the original rejection.
     void waiting.catch((error: unknown) => {
       log.warn("subagent completion wait recovery failed", { runId, error });
     });

@@ -1,8 +1,11 @@
 import fs from "node:fs";
 import { builtinModules, createRequire } from "node:module";
 import path from "node:path";
+import { parse } from "@babel/parser";
+import traverse from "@babel/traverse";
 import { describe, expect, it } from "vitest";
 import { resolvePluginNpmRuntimeBuildPlan } from "../../../scripts/lib/plugin-npm-runtime-build.mts";
+import { runtimeProcessDependencyEntrypoints } from "../../infra/runtime-process-dependency-manifest.js";
 import { expectNoReaddirSyncDuring } from "../../test-utils/fs-scan-assertions.js";
 import {
   listGitTrackedFiles,
@@ -15,30 +18,28 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 const EXTENSION_RUNTIME_FILE_EXTENSIONS = new Set([".cjs", ".js", ".jsx", ".mjs", ".ts", ".tsx"]);
 const BUILTIN_MODULES = new Set(builtinModules.map((moduleId) => moduleId.replace(/^node:/, "")));
 const OPTIONAL_UNDECLARED_RUNTIME_IMPORTS = new Map<string, Set<string>>([
-  // @discordjs/voice still probes the native addon in its dependency report path.
   ["extensions/discord", new Set(["@discordjs/opus"])],
   ["extensions/qa-lab", new Set(["crabline"])],
 ]);
 const INDIRECT_RUNTIME_DEPENDENCIES = new Map<string, Set<string>>([
-  // MCP's server/zod-compat runtime path.
   ["extensions/browser", new Set(["zod"])],
-  // Baileys' optional audio decoder peer.
   ["extensions/whatsapp", new Set(["audio-decode"])],
-  // LanceDB's runtime peer.
   ["extensions/memory-lancedb", new Set(["apache-arrow"])],
-  // Generated memory runtime chunks parse JSON5 config.
   ["extensions/memory-core", new Set(["json5"])],
-  // Werift's packaged binary codec.
   ["extensions/openai", new Set(["@shinyoshiaki/binary-data"])],
-  // Bolt's Socket Mode requires its Undici 7 peer in the plugin package.
   ["extensions/slack", new Set(["undici"])],
-  // Bundled skill exposed by the Tlon manifest.
   ["extensions/tlon", new Set(["@tloncorp/tlon-skill"])],
 ]);
 const COMPUTED_RUNTIME_DEPENDENCIES = new Map<string, Set<string>>([
-  // Built into the Activity shell by scripts/build-discord-activity-sdk.mts.
-  ["extensions/discord", new Set(["@discord/embedded-app-sdk"])],
-  // External to the bundle: the computed core import resolves at runtime.
+  [
+    "extensions/beam",
+    new Set(
+      ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"].map(
+        (target) => `@openclaw/beam-clean-${target}`,
+      ),
+    ),
+  ],
+  ["extensions/browser", new Set(["chrome-devtools-mcp"])],
   ["extensions/lobster", new Set(["@clawdbot/lobster"])],
 ]);
 
@@ -78,7 +79,6 @@ function shouldSkipRuntimeFile(filePath: string): boolean {
     ["/node_modules/", "/dist/", "/coverage/", "/assets/"].some((part) =>
       normalized.includes(part),
     ) ||
-    // Bundler configs execute during asset preparation, not in the plugin runtime.
     normalized.endsWith("/web/vite.config.ts") ||
     normalized.endsWith("/rolldown.config.mjs")
   ) {
@@ -91,8 +91,6 @@ function shouldSkipRuntimeFile(filePath: string): boolean {
 
 function listRuntimeFiles(root: string): string[] {
   const manifest = readPackageManifest(path.join(root, "package.json"));
-  // Static assets execute from the packaged plugin even when a dirty remote sync has not added
-  // their new source paths to Git's index, so the manifest must remain an authoritative input.
   const staticAssetSources = (manifest.openclaw?.build?.staticAssets ?? []).flatMap((entry) => {
     const source = entry.source?.trim().replace(/^\.\/+/, "");
     if (!source || source.startsWith("../") || source.includes("/../")) {
@@ -147,9 +145,40 @@ function isTypeOnlyClause(clause: string | undefined): boolean {
     .every((part) => !part.trim() || part.trim().startsWith("type "));
 }
 
+const PROCESS_SDK = "openclaw/plugin-sdk/process-runtime";
+const PROCESS_RESOLVER = "resolveRuntimeDependencyEntrypointUrl";
+const processPackageSpecifiers = new Map<string, string>(
+  Object.entries(runtimeProcessDependencyEntrypoints)
+    .filter(([, entry]) => entry.kind === "package")
+    .map(([name, entry]) => [name, entry.specifier]),
+);
+
+function collectProcessRuntimeImports(source: string): Set<string> {
+  const packages = new Set<string>();
+  if (source.includes(PROCESS_SDK) && source.includes(PROCESS_RESOLVER)) {
+    traverse(parse(source, { sourceType: "module", plugins: ["typescript", "jsx"] }), {
+      CallExpression(call) {
+        const [name] = call.node.arguments;
+        if (
+          name?.type !== "StringLiteral" ||
+          !call.get("callee").referencesImport(PROCESS_SDK, PROCESS_RESOLVER)
+        ) {
+          return;
+        }
+        const specifier = processPackageSpecifiers.get(name.value);
+        const pkg = specifier && packageNameForSpecifier(specifier);
+        if (pkg) {
+          packages.add(pkg);
+        }
+      },
+    });
+  }
+  return packages;
+}
+
 function collectRuntimeImports(filePath: string): string[] {
   const source = fs.readFileSync(path.resolve(REPO_ROOT, filePath), "utf8");
-  const imports = new Set<string>();
+  const imports = collectProcessRuntimeImports(source);
   const importRegex =
     /(import|export)\s+([^'";]*?\s+from\s+)?["']([^"']+)["']|import\s*\(\s*["']([^"']+)["']\s*\)|require\s*\(\s*["']([^"']+)["']\s*\)/g;
   let match: RegExpExecArray | null;
@@ -200,7 +229,6 @@ function collectBundledRuntimeDependencies(root: string, manifest: PackageManife
     asset.source ? [path.resolve(REPO_ROOT, root, asset.source)] : [],
   );
   for (const filePath of Object.values(plan.entry)) {
-    // Copied assets still need installed dependencies; only emitted entrypoints bundle JS.
     if (
       staticAssets.some((asset) => filePath === asset || filePath.startsWith(`${asset}${path.sep}`))
     ) {
@@ -252,6 +280,20 @@ describe("extension runtime dependency manifests", () => {
     });
   });
 
+  it("counts process packages only for calls bound to the SDK resolver", () => {
+    const source =
+      'import { resolveRuntimeDependencyEntrypointUrl as resolve } from "openclaw/plugin-sdk/process-runtime";';
+    expect(
+      collectProcessRuntimeImports(
+        source +
+          '\n// resolve("chromeDevtoolsMcp", import.meta.url)\nfunction other(resolve) { resolve("chromeDevtoolsMcp"); }',
+      ),
+    ).toEqual(new Set());
+    expect(
+      collectProcessRuntimeImports(source + '\nresolve("chromeDevtoolsMcp", import.meta.url);'),
+    ).toEqual(new Set(["chrome-devtools-mcp"]));
+  });
+
   it("keeps json5 in memory-core for packaged runtime config parsing", () => {
     const manifest = readPackageManifest("extensions/memory-core/package.json");
 
@@ -280,9 +322,11 @@ describe("extension runtime dependency manifests", () => {
       const allowedOptional =
         OPTIONAL_UNDECLARED_RUNTIME_IMPORTS.get(extensionDir) ?? new Set<string>();
       const missing = new Map<string, string[]>();
+      const used = new Set<string>();
 
       for (const filePath of listRuntimeFiles(extensionDir)) {
         for (const packageName of collectRuntimeImports(filePath)) {
+          used.add(packageName);
           if (
             packageName === "openclaw" ||
             packageName.startsWith("@openclaw/") ||
@@ -316,6 +360,7 @@ describe("extension runtime dependency manifests", () => {
         .toSorted()
         .filter(
           (dependencyName) =>
+            !used.has(dependencyName) &&
             !allowedIndirect.has(dependencyName) &&
             !allowedComputed.has(dependencyName) &&
             bundledIndirect.get(dependencyName) !==

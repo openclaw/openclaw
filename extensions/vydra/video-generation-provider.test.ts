@@ -2,6 +2,7 @@ import * as providerHttp from "openclaw/plugin-sdk/provider-http";
 import { expectExplicitVideoGenerationCapabilities } from "openclaw/plugin-sdk/provider-test-contracts";
 import { jsonResponse } from "openclaw/plugin-sdk/test-env";
 import { installPinnedHostnameTestHooks } from "openclaw/plugin-sdk/test-media-understanding";
+import { generateVideo as generateRuntimeVideo } from "openclaw/plugin-sdk/video-generation-runtime";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import * as vydra from "./provider-test-helpers.js";
 
@@ -11,6 +12,7 @@ describe("vydra video-generation provider", () => {
   const request = { provider: "vydra", model: "kling", prompt: "animate this image", cfg: {} };
   const generate = (overrides: Partial<Parameters<typeof provider.generateVideo>[0]>) =>
     provider.generateVideo({ ...request, ...overrides });
+  const oneByteCap = { agents: { defaults: { mediaMaxMb: 0.000001 } } };
   const references = {
     inputImages: [{ url: "https://example.com/reference.png" }],
     inputVideos: [{ url: "https://example.com/motion.mp4" }],
@@ -50,14 +52,23 @@ describe("vydra video-generation provider", () => {
     });
   });
 
-  it("rejects generated video downloads that exceed the configured media cap", async () => {
-    stubJob("job-123", "https://cdn.vydra.ai/generated/test.mp4", "too-large");
-    await expect(
-      generate({
-        model: "veo3",
-        cfg: { agents: { defaults: { mediaMaxMb: 0.000001 } } },
-      }),
-    ).rejects.toThrow("Vydra video download exceeds 1 bytes");
+  it("returns the hosted video above the configured media cap", async () => {
+    const videoUrl = "https://cdn.vydra.ai/generated/test.mp4?signature=example";
+    stubJob("job-123", videoUrl, "too-large");
+    const result = await generate({ model: "veo3", cfg: oneByteCap });
+    expect(result.videos).toEqual([
+      { url: videoUrl, mimeType: "video/mp4", fileName: "video-1.mp4" },
+    ]);
+  });
+
+  it.each([
+    "https://www.vydra.ai/generated/test.mp4",
+    "https://cdn.vydra.ai/generated/test.mp4?api_key=private",
+  ])("withholds an oversized video link that needs or carries a key (%s)", async (videoUrl) => {
+    stubJob("job-123", videoUrl, "too-large");
+    await expect(generate({ model: "veo3", cfg: oneByteCap })).rejects.toThrow(
+      "Vydra video download exceeds 1 bytes",
+    );
   });
 
   it("submits, polls, and downloads veo3 video with the configured request policy", async () => {
@@ -72,11 +83,16 @@ describe("vydra video-generation provider", () => {
       proxy: { mode: "env-proxy" as const },
     };
     const fetchMock = stubJob("job-policy", videoUrl, "webm-data", "video/webm");
-    const result = await generate({
-      model: "veo3",
-      prompt: "policy proof",
-      cfg: { models: { providers: { vydra: { baseUrl, models: [], request: policy } } } },
-    });
+    const result = await generateRuntimeVideo(
+      {
+        modelOverride: "vydra/veo3",
+        prompt: "policy proof",
+        durationSeconds: 10,
+        cfg: { models: { providers: { vydra: { baseUrl, models: [], request: policy } } } },
+      },
+      { getProvider: () => provider, listProviders: () => [provider] },
+    );
+    expect(result.ignoredOverrides).toEqual([{ key: "durationSeconds", value: 10 }]);
     expectPost(fetchMock, `${baseUrl}/models/veo3`, { prompt: "policy proof" });
     expect(result.videos).toEqual([
       { buffer: Buffer.from("webm-data"), mimeType: "video/webm", fileName: "video-1.webm" },
@@ -157,7 +173,11 @@ describe("vydra video-generation provider", () => {
   it("submits distinct Kling image and motion references, then retrieves the original job", async () => {
     const videoUrl = "https://cdn.vydra.ai/generated/kling.mp4";
     const fetchMock = stubJob("job-kling", videoUrl, "mp4-data");
-    const result = await generate(references);
+    const result = await generateRuntimeVideo(
+      { ...request, ...references, modelOverride: "vydra/kling", durationSeconds: 10 },
+      { getProvider: () => provider, listProviders: () => [provider] },
+    );
+    expect(result.ignoredOverrides).toEqual([{ key: "durationSeconds", value: 10 }]);
     expectPost(fetchMock, "https://www.vydra.ai/api/v1/models/kling", {
       prompt: "animate this image",
       image_url: "https://example.com/reference.png",

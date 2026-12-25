@@ -5,6 +5,7 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import * as pluginState from "openclaw/plugin-sdk/plugin-state-store-runtime";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { terminateCodexAppServerOrphan } from "./transport-process-containment.js";
 import {
@@ -56,7 +57,6 @@ function openStore() {
   );
 }
 
-// Real SQLite workers must observe the same native platform as the test process.
 describe.skipIf(process.platform === "win32")("Codex POSIX process registration", () => {
   let root: string;
   let store: ReturnType<typeof openStore>;
@@ -75,10 +75,14 @@ describe.skipIf(process.platform === "win32")("Codex POSIX process registration"
   });
 
   afterEach(async () => {
-    store.clear();
-    vi.restoreAllMocks();
-    vi.resetAllMocks();
-    vi.unstubAllEnvs();
+    try {
+      store.clear();
+      await closeOpenClawStateDatabaseAsync();
+    } finally {
+      vi.restoreAllMocks();
+      vi.resetAllMocks();
+      vi.unstubAllEnvs();
+    }
     await fs.rm(root, { recursive: true, force: true });
   });
 
@@ -145,7 +149,6 @@ describe.skipIf(process.platform === "win32")("Codex POSIX process registration"
             child: { ...child, commandFingerprint },
           },
         ]);
-        // Durable rows must never expose the raw argv (appServer.args can carry secrets).
         expect(JSON.stringify(store.entries())).not.toContain(command);
         expect(kill).not.toHaveBeenCalled();
         vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "other-state"));
@@ -168,7 +171,6 @@ describe.skipIf(process.platform === "win32")("Codex POSIX process registration"
         "codex",
         registrationStoreOptions,
       );
-      // Immediate reads make overlap observable without relying on worker timing.
       vi.spyOn(pluginState, "createPluginStateKeyedStore").mockReturnValue({
         ...asyncStore,
         entries: async () => store.entries(),

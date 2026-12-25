@@ -67,7 +67,6 @@ async function expectJsonFailure(args: readonly string[], message: string, root 
     process.argv = argv;
   }
 }
-// --command asks the Gateway for its platform to pick the stored shell wrapper.
 const gatewayReply = (method: string) =>
   method === "system.info" ? { platform: "linux" } : { ok: true };
 function existing(job: Record<string, unknown>) {
@@ -260,6 +259,8 @@ it.each`
   ${["edit", "job-1", "--cron", "0 * * * *", "--tz", "UTC", "--stagger", "8640000000000001ms"]}              | ${"Invalid --stagger"}                                                                                                                                                          | ${undefined}                                                                                                | ${undefined}
   ${["edit", "job-1", "--cron", "0 * * * *", "--stagger", " "]}                                              | ${"Invalid --stagger"}                                                                                                                                                          | ${undefined}                                                                                                | ${undefined}
   ${[...addMessage, "--trigger-script", "   "]}                                                              | ${"--trigger-script must not be blank"}                                                                                                                                         | ${undefined}                                                                                                | ${undefined}
+  ${[...addMessage, "--wake", ""]}                                                                           | ${"--wake must be now or next-heartbeat"}                                                                                                                                       | ${undefined}                                                                                                | ${undefined}
+  ${[...addMessage, "--wake", "   "]}                                                                        | ${"--wake must be now or next-heartbeat"}                                                                                                                                       | ${undefined}                                                                                                | ${undefined}
 `("rejects $args", async ({ args, message, job, reads }: RejectCase) => {
   if (job) {
     existing(job);
@@ -436,6 +437,25 @@ describe("cron trigger CLI options", () => {
       );
     },
   );
+
+  it.each([
+    ["--system-event", "check"],
+    ["--command", "pwd"],
+    ["--script", "missing.js"],
+  ])("rejects --light-context before preparing a %s payload", async (flag, value) => {
+    await expectJsonFailure(
+      [...addArgs, "--every", "1d", flag, value, "--light-context", "--json"],
+      "--light-context requires --message or a positional message",
+    );
+  });
+
+  it("keeps lightweight context for a positional message", async () => {
+    await run([...addArgs, "every 1d", "check", "--light-context"]);
+    expectRequest(
+      "cron.add",
+      expect.objectContaining({ payload: turn({ message: "check", lightContext: true }) }),
+    );
+  });
 
   it("rejects script creation with a generic timeout", async () => {
     const scriptPath = await fixture("job.js", "return { notify: 'done' }");

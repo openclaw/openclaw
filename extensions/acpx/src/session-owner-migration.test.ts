@@ -10,6 +10,7 @@ import {
   resetPluginStateStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import type { PluginDoctorStateMigrationContext } from "openclaw/plugin-sdk/runtime-doctor-migrations";
+import { cleanupSessionStateForTest } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it } from "vitest";
 import { fixtureSession, ownerRuntimeOptions } from "./runtime-process.test-support.js";
@@ -20,10 +21,17 @@ import { resolveAcpxSessionResource } from "./session-resource.js";
 type Claim = Awaited<
   ReturnType<NonNullable<PluginDoctorStateMigrationContext["inspectAcpSessionClaims"]>>
 >["claims"][number];
-const directories = useAutoCleanupTempDirTracker(afterEach);
+const directories = useAutoCleanupTempDirTracker((removeDirectories) =>
+  afterEach(async () => {
+    for (const stateDir of directories.dirs) {
+      await cleanupSessionStateForTest({ stateDir });
+    }
+    resetPluginStateStoreForTests();
+    removeDirectories();
+  }),
+);
 const target = { ...fixtureSession("global"), agentId: "work" };
 const ownerResource = resolveAcpxSessionResource(target);
-afterEach(() => resetPluginStateStoreForTests());
 const ownedRecord = (raw: Record<string, unknown>, resource: string) => ({
   ...raw,
   name: resource,
@@ -68,9 +76,13 @@ async function expectOwnerRejection(
   }
 }
 
-async function fixture(mode: "persistent" | "oneshot" = "persistent", sessionKey = "global") {
+async function fixture(
+  mode: "persistent" | "oneshot" = "persistent",
+  sessionKey = "global",
+  mixed = false,
+) {
   const directory = directories.make("acpx-owner-migration-");
-  const stateDir = path.join(directory, "acpx");
+  const stateDir = path.join(directory, mixed ? "state" : "acpx");
   await fs.mkdir(path.join(directory, "peer"));
   const store = createFileSessionStore({ stateDir });
   const runtimeOptions = ownerRuntimeOptions(directory, { sessionStore: store });
@@ -174,7 +186,16 @@ it.each([
   ["canonical", "stored metadata verification failed"],
   ["qualified", undefined],
 ] as const)("repairs ownership and preserves history: %s", async (scenario, warning) => {
-  const f = await fixture("persistent", scenario === "qualified" ? "shared-project" : "global");
+  const mixed = scenario === "publication";
+  const f = await fixture(
+    "persistent",
+    scenario === "qualified" ? "shared-project" : "global",
+    mixed,
+  );
+  const cursor = path.join(f.input.serviceWorkspaceDir, "state", "cursor.json");
+  if (mixed) {
+    await fs.writeFile(cursor, '{"lastProcessed":41}');
+  }
   if (scenario === "qualified") {
     f.claim.sessionKey = "agent:work:shared-project";
     await expectOwnerRejection(f.runtime(), {
@@ -213,6 +234,10 @@ it.each([
   });
   const response = await runAndClose(runtime, handle, "after-migration", "after");
   expect(JSON.parse(response).history).toEqual(["retained history", "after-migration"]);
+  if (mixed) {
+    expect(await fs.readFile(cursor, "utf8")).toBe('{"lastProcessed":41}');
+    expect(await acpxSessionOwnerMigration.detectLegacyState(f.input)).toBeNull();
+  }
 });
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;

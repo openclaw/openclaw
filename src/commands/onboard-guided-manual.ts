@@ -9,6 +9,7 @@ import type {
   SetupInferenceFailureStatus,
 } from "../system-agent/setup-inference.js";
 import { t } from "../wizard/i18n/index.js";
+import { runWizardStepWithBackFromFirstPrompt } from "../wizard/navigation-prompter.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
 import type { AuthChoiceGroup } from "./auth-choice-options.static.js";
 
@@ -94,64 +95,83 @@ export async function runManualStage(params: {
               workspaceDir: params.workspace,
             })
             .find((entry) => entry.option.value === choice)?.option.modelTarget;
-    let modelRef = candidate?.modelRef;
-    if (candidate && !candidate.modelTarget && savedRetryKinds.has(candidate.kind)) {
-      const ref = parseProviderModelRef(splitTrailingAuthProfile(candidate.modelRef).model);
-      if (ref) {
-        // Keep the chosen provider and saved sign-in fixed. The activation owner
-        // verifies this exact model before it can become the default.
-        const modelId = await params.prompter.text({
-          message: t("wizard.guided.savedSignInModel", { provider: ref.provider }),
-          initialValue: ref.model,
-          validate: (value) => {
-            if (!value.trim()) {
-              return t("wizard.customProvider.modelIdRequired");
-            }
-            if (splitTrailingAuthProfile(ref.provider + "/" + value.trim()).profile) {
-              return t("wizard.guided.savedSignInModelNoProfile");
-            }
-            return undefined;
-          },
-        });
-        modelRef = ref.provider + "/" + modelId.trim();
-      }
-    }
-    const result = await withConsoleSubsystemsSuppressed(() =>
-      params.activate({
-        kind: candidate?.kind ?? "provider-auth",
-        ...(modelTarget ? { modelTarget } : {}),
-        ...(candidate ? { modelRef } : { authChoice: choice }),
-        workspace: params.workspace,
-        surface: "cli",
-        runtime: params.runtime,
-        prompter: params.prompter,
-      }),
+    const ref =
+      candidate && !candidate.modelTarget && savedRetryKinds.has(candidate.kind)
+        ? parseProviderModelRef(splitTrailingAuthProfile(candidate.modelRef).model)
+        : undefined;
+    const outcome = await runWizardStepWithBackFromFirstPrompt(
+      params.prompter,
+      async (stepPrompter, lockBack) => {
+        let modelRef = candidate?.modelRef;
+        if (ref) {
+          const modelId = await stepPrompter.text({
+            message: t("wizard.guided.savedSignInModel", { provider: ref.provider }),
+            initialValue: ref.model,
+            validate: (value) => {
+              if (!value.trim()) {
+                return t("wizard.customProvider.modelIdRequired");
+              }
+              if (splitTrailingAuthProfile(ref.provider + "/" + value.trim()).profile) {
+                return t("wizard.guided.savedSignInModelNoProfile");
+              }
+              return undefined;
+            },
+          });
+          modelRef = ref.provider + "/" + modelId.trim();
+        }
+        return await withConsoleSubsystemsSuppressed(() =>
+          params.activate({
+            kind: candidate?.kind ?? "provider-auth",
+            ...(modelTarget ? { modelTarget } : {}),
+            ...(candidate ? { modelRef } : { authChoice: choice }),
+            workspace: params.workspace,
+            surface: "cli",
+            runtime: params.runtime,
+            prompter: stepPrompter,
+            beforePersistentEffect: lockBack,
+          }),
+        );
+      },
     );
+    if (outcome.status === "back") {
+      continue;
+    }
+    const result = outcome.value;
     if (result.ok) {
       return [
         ...result.lines,
         t("wizard.guided.repliedIn", { seconds: (result.latencyMs / 1000).toFixed(1) }),
       ];
     }
-    await params.prompter.note(
-      t("wizard.guided.testFailure", {
-        label: candidate?.label ?? choice,
-        reason: t(SETUP_FAILURE_REASON_KEYS[result.status]),
-        detail: result.error,
-      }),
-      t("wizard.guided.aiAccessTitle"),
-    );
     if (candidate?.kind.startsWith("saved-auth:")) {
       savedRetryKinds.add(candidate.kind);
     } else if (!candidate && params.refreshSavedCandidates) {
-      // Manual auth can save a sign-in before verification fails. Add that
-      // inventory without repeating discovery or automatically trying a model.
       const saved = await params.refreshSavedCandidates();
       for (const entry of saved) {
         candidatesByKind.set(entry.kind, entry);
         savedRetryKinds.add(entry.kind);
       }
     }
+    const canChangeSavedModel = Array.from(candidatesByKind.values()).some(
+      (entry) => savedRetryKinds.has(entry.kind) && !entry.modelTarget,
+    );
+    const { MODEL_NOT_FOUND_USER_TEXT } =
+      await import("../agents/embedded-agent-helpers/error-text.js");
+    await params.prompter.note(
+      t("wizard.guided.testFailure", {
+        label: candidate?.label ?? choice,
+        reason: t(SETUP_FAILURE_REASON_KEYS[result.status]),
+        detail: canChangeSavedModel
+          ? result.error.replace(
+              MODEL_NOT_FOUND_USER_TEXT,
+              t("wizard.guided.savedSignInModelNotFound", {
+                group: t("wizard.guided.detectedGroupLabel"),
+              }),
+            )
+          : result.error,
+      }),
+      t("wizard.guided.aiAccessTitle"),
+    );
     if (candidate?.kind === "existing-model") {
       await params.prompter.note(
         t("wizard.guided.existingModelKept"),

@@ -3,10 +3,11 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { GATEWAY_CLIENT_MODES } from "../../../packages/gateway-protocol/src/client-info.js";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { readAcpSessionMetaForEntries } from "../../acp/runtime/session-meta-readonly.js";
-import { tryResolveLegacyCompatibilityAgentId } from "../../agents/agent-scope.js";
+import { listAgentIds, tryResolveLegacyCompatibilityAgentId } from "../../agents/agent-scope.js";
 import { parseExecApprovalFollowupApprovalId } from "../../agents/bash-tools.exec-approval-followup-state.js";
 import type { BootstrapContextRunKind } from "../../agents/bootstrap-mode.js";
 import { normalizeSpawnedRunMetadata } from "../../agents/spawned-context.js";
+import { COLLECTOR_CONTINUATION_REFUSAL } from "../../agents/subagents/collector-input-contract.js";
 import {
   findAuthorizedSwarmCollectorRequest,
   findSwarmCollectorSession,
@@ -19,7 +20,7 @@ import { getSwarmRunExecutionLane } from "../../agents/subagents/swarm/swarm-sch
 import { resolveSessionStorePathCore } from "../../config/sessions.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { CommandLaneConfiguration } from "../../process/lanes.js";
-import { parseAgentSessionKey } from "../../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict, parseAgentSessionKey } from "../../routing/session-key.js";
 import {
   isExecCompletionInputProvenance,
   isHostGeneratedInputProvenance,
@@ -45,10 +46,6 @@ import { withGatewaySessionStoreTarget } from "../session-utils-store-lookup.js"
 import { readGatewayDedupeEntry, resolveAgentDedupeKeys } from "./agent-dedupe.js";
 import type { AgentTurnContext, AgentTurnIo, AgentTurnPrincipal } from "./types.js";
 
-// Collector children are one-shot by contract; tell callers what to do instead of continuing one.
-const COLLECTOR_CONTINUATION_REFUSAL =
-  "Collector children (spawned with collect=true) are one-shot: they accept no steering or follow-up input, including after they finish or time out. Collect the result with agents_wait using the run id from the spawn receipt. To continue the work, start a new child with sessions_spawn that includes the context it needs: give it a larger runTimeoutSeconds if the previous child timed out, and omit collect if the work needs follow-up turns.";
-
 export type AgentRequestPreflight = NonNullable<
   Awaited<ReturnType<typeof prepareAgentRequestPreflight>>
 >;
@@ -65,7 +62,13 @@ export async function prepareAgentRequestPreflight(params: {
     return undefined;
   };
   const cfg = params.context.getRuntimeConfig();
-  // The declared mode is caller-chosen; only in-process or handshake-attested local backends qualify.
+  const agentIdRaw = normalizeOptionalString(request.agentId);
+  const selectedAgent = agentIdRaw ? normalizeAgentIdSelectorStrict(agentIdRaw) : undefined;
+  const knownAgents = listAgentIds(cfg);
+  if (selectedAgent && (!selectedAgent.ok || !knownAgents.includes(selectedAgent.value))) {
+    return rejectInvalidRequest(`invalid agent params: unknown agent id "${request.agentId}"`);
+  }
+  const requestedAgentId = selectedAgent?.ok ? selectedAgent.value : undefined;
   const canUseInternalRuntimeHandoff =
     params.client?.connect?.client?.mode === GATEWAY_CLIENT_MODES.BACKEND &&
     (params.client.internal?.syntheticClient === true ||
@@ -76,7 +79,7 @@ export async function prepareAgentRequestPreflight(params: {
     : undefined;
   const preparingAgentId =
     parsedRequestSessionKey?.agentId ??
-    normalizeOptionalString(request.agentId) ??
+    requestedAgentId ??
     tryResolveSessionCompatibilityOwnerAgentId(cfg, requestSessionKey);
   if (preparingAgentId) {
     await waitForAgentDatabaseWriteAdmission(preparingAgentId, {
@@ -94,7 +97,7 @@ export async function prepareAgentRequestPreflight(params: {
   const selectedAgentId =
     parsedRequestSessionKey?.agentId ??
     bareSessionAgent?.agentId ??
-    normalizeOptionalString(request.agentId) ??
+    requestedAgentId ??
     tryResolveLegacyCompatibilityAgentId(cfg);
   const refusal = selectedAgentId ? readAgentDatabaseAdmissionRefusal(selectedAgentId) : undefined;
   if (refusal) {
@@ -103,9 +106,6 @@ export async function prepareAgentRequestPreflight(params: {
   }
   const collectorSession = findSwarmCollectorSession(requestSessionKey, selectedAgentId);
   let swarmExecutionLane: CommandLaneConfiguration | undefined;
-  // Collector children always use subagent session keys, so ordinary traffic
-  // must never pay the persisted-store read. The store fallback only covers a
-  // freshly restarted gateway whose in-memory registry has not reloaded yet.
   const persistedCollectorSession =
     !collectorSession && requestSessionKey && isSubagentSessionKey(requestSessionKey)
       ? (
@@ -222,11 +222,9 @@ export async function prepareAgentRequestPreflight(params: {
   if (isProgressCardRefreshInputProvenance(inputProvenance) && !canUseInternalRuntimeHandoff) {
     return rejectInvalidRequest("Progress refresh input is reserved for progressCard.refresh.");
   }
-  // Plugin tools read the starting run named on exec completion wakes; only the host stamps it.
   if (isExecCompletionInputProvenance(inputProvenance) && !canUseInternalRuntimeHandoff) {
     return rejectInvalidRequest("Exec completion input is reserved for background exec owners.");
   }
-  // Restart input may wait for a surviving turn or a reconnecting node; only recovery stamps it.
   if (
     inputProvenance?.kind === "internal_system" &&
     inputProvenance.sourceTool === "restart" &&
@@ -235,8 +233,6 @@ export async function prepareAgentRequestPreflight(params: {
     return rejectInvalidRequest("Restart input is reserved for restart recovery.");
   }
   if (request.inputProvenance !== undefined) {
-    // Loopback backend callers relay system and inter-session work. Locality alone does not
-    // attest direct human input; only an in-process producer or admin can stamp that origin.
     const trustedSystemInput =
       canUseInternalRuntimeHandoff &&
       (params.client?.internal?.syntheticClient === true ||
@@ -322,13 +318,14 @@ export async function prepareAgentRequestPreflight(params: {
     idempotencyKey: runId,
     execApprovalFollowupApprovalId,
   });
-  // The public legacy wire tag retains noninteractive bootstrap behavior.
   const bootstrapContextRunKind: BootstrapContextRunKind | undefined =
     request.bootstrapContextRunKind === "heartbeat" ? "cron" : request.bootstrapContextRunKind;
   return {
     request,
     bootstrapContextRunKind,
     cfg,
+    knownAgents,
+    requestedAgentId,
     runId,
     allowModelOverride,
     canUseInternalRuntimeHandoff,

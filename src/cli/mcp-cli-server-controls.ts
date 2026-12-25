@@ -1,4 +1,3 @@
-/** Shared `mcp add` and `mcp configure` flags applied to one saved server definition. */
 import { parseStrictFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -53,7 +52,8 @@ export function applyMcpServerControls(
   const exclude = parseCsvList(opts.exclude);
   if (opts.clearTools) {
     delete server.toolFilter;
-  } else if (include || exclude) {
+  }
+  if (include || exclude) {
     server.toolFilter = {
       ...asRecord(server.toolFilter),
       ...(include ? { include } : {}),
@@ -147,7 +147,6 @@ export function applyMcpHttpControls(
   setOptionalField(server, "clientKey", readNonBlankString(opts.clientKey));
 }
 
-/** `mcp configure` flags applied to one definition; callers pass the revision-bound server. */
 export function applyMcpConfigureControls(
   server: Record<string, unknown>,
   opts: McpServerControlOptions & { enable?: boolean; disable?: boolean },

@@ -10,7 +10,6 @@ import {
 } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 
-// Exact ordinary main dialect: no version or participation fields in the snapshot.
 const ordinary = {
   profileId: "operator",
   scopes: ["operator.admin"],
@@ -78,6 +77,19 @@ describe("shared operator recovery dialect", () => {
     expect(normalizeGatewayOperatorRecoverySnapshot(exact)).toBeUndefined();
   });
 
+  it("decodes snapshots that recorded requesterBound and drops the key", () => {
+    const bound = { ...ordinary, requesterBound: true };
+    expect(normalizeGatewayOperatorRecoverySnapshot(bound)).toEqual(ordinary);
+    expect(decodeQueuedOperatorRecoverySource({ kind: "gateway", snapshot: bound })).toEqual({
+      kind: "gateway",
+      snapshot: ordinary,
+    });
+    expect(decodeGatewayOperatorRecoverySource(source(bound))).toEqual(source(ordinary));
+    expect(
+      normalizeGatewayOperatorRecoverySnapshot({ ...ordinary, requesterBound: false }),
+    ).toBeUndefined();
+  });
+
   it("keeps the released cron source fixture byte-identical without an invitation", () => {
     const released = {
       executionRevision: "exec-1",
@@ -119,6 +131,15 @@ describe("shared operator recovery dialect", () => {
     expect(
       decodeQueuedOperatorRecoverySource({ kind: "gateway", snapshot: released.source.snapshot }),
     ).toEqual({ kind: "gateway", snapshot: released.source.snapshot });
+  });
+
+  it("keeps a restricted sender's ceiling through a stored queued source", () => {
+    const queued = { kind: "gateway", snapshot: ordinary, permissionCeiling: "read-only" };
+    const reloaded: unknown = structuredClone(queued);
+    expect(decodeQueuedOperatorRecoverySource(reloaded)).toEqual(queued);
+    expect(decodeQueuedOperatorRecoverySource({ kind: "unavailable" })).toEqual({
+      kind: "unavailable",
+    });
   });
 
   it("retains bound invitation evidence in both durable carriers", () => {

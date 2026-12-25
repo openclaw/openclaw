@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Plugin management and its lazy sibling surfaces register this shared copy on use.
 const enPluginManagement = {
   pluginUi: {
     actionSessionUnavailable: "This session is no longer available. Reopen the session menu.",
@@ -11,15 +10,21 @@ const enPluginManagement = {
       "This plugin action is currently unavailable. Reopen the session menu.",
     actionUnavailableView:
       "This plugin action is currently unavailable. Try again from the current view.",
-    activationTimedOut: "Plugin UI initialization timed out. Check the plugin and reload its UI.",
-    settingsTimedOut: "Settings presentation timed out.",
-    settingsLoadFailed: "Settings presentation could not load.",
+    activationTimedOut:
+      "The plugin’s interface took too long to load. Check the plugin and select Retry.",
+    settingsTimedOut:
+      "This part of the plugin took too long to load. Reload the page to try again.",
+    settingsLoadFailed: "Couldn’t show this part of the plugin. Reload the page to try again.",
     sessionRecentMessages: "Recent messages",
     sessionHistoryUnavailable: "Couldn’t load session history. Try again.",
     sessionHistoryEmpty: "No recent messages yet.",
     customize: "Customize UI",
     selectionScope: "Choose views for this browser window. Built-in views are always available.",
     builtin: "Built-in view",
+    keepView: "Keep on reload",
+    keepViewFor: "Keep on reload for {surface}",
+    viewKept: "Your choice takes priority over plugin defaults on reload.",
+    messageActions: en.pluginUi.messageActions,
     retryView: en.pluginUi.retryView,
     inlineLoading: en.pluginUi.inlineLoading,
     inlineUnavailable: en.pluginUi.inlineUnavailable,
@@ -40,22 +45,21 @@ const enPluginManagement = {
     clawhub: {
       details: "Details",
       manage: "Manage",
-      connect: "Connect",
+      signIn: "Sign in",
       checking: "Checking installation",
       readyToInstall: "Ready to install",
       installing: "Installing",
       installFailed: "Installation failed",
       connectionCancelled: "Connection canceled",
-      connectionExpired: "Connection expired",
-      connectionFailed: "Connection failed",
+      connectionExpired: "Sign-in session ended",
+      connectionFailed: "Couldn’t finish sign-in",
       reopenAuthorization: "Reopen authorization",
       statusUnavailable: "Status unavailable",
-      signInNeeded: "Installed · Sign in needed",
       connecting: "Waiting for authorization",
-      connected: "Connected",
+      connected: "Signed in",
       disabled: "Disabled",
       permissionRequired: "Permission required",
-      unavailable: "Unavailable",
+      unavailable: "Not available to install",
     },
   },
   custodian: {
@@ -83,8 +87,7 @@ const enPluginManagement = {
     thinking: "OpenClaw is thinking",
     earlier: "Earlier",
     requestFailed: "Couldn’t get a reply. Try again.",
-    sessionRestarted:
-      "{error} OpenClaw started a fresh session; earlier messages remain for context.",
+    sessionRestarted: "{error} Your next message will use a new session.",
     accessRequired:
       "This browser doesn’t have admin access. Reconnect with admin access to set up OpenClaw.",
     adminAccessRequired: "You need admin access to set up OpenClaw.",
@@ -121,7 +124,7 @@ const enPluginManagement = {
       loadMore: "Load more",
       loadingMore: "Loading more…",
       changedPaths: "Changed paths ({count})",
-      invalidEdit: "This manual edit did not pass configuration validation.",
+      invalidEdit: "OpenClaw couldn’t validate the settings at the time.",
       opaqueChange: "Formatting or comments changed without visible configuration path changes.",
       sources: {
         systemAgent: "system-agent",
@@ -134,10 +137,10 @@ const enPluginManagement = {
       },
     },
     nudge: {
-      configReload: "Configuration reload stopped — ask me what happened",
-      channelAuth: "{channel} authentication degraded — ask me what happened",
-      channelDisconnected: "{channel} just disconnected — ask me what happened",
-      channelDegraded: "{channel} is degraded — ask me what happened",
+      configReload: "Automatic configuration reload is off. Ask what happened.",
+      channelAuth: "{channel} has an unavailable credential. Ask what happened.",
+      channelDisconnected: "{channel} disconnected. Ask what happened.",
+      channelDegraded: "There’s a problem with {channel}. Ask what happened.",
       channelFallback: "A channel",
       dismiss: "Dismiss this update",
       channelSetupTitle: "Reach OpenClaw outside this app",
@@ -160,11 +163,12 @@ const enPluginManagement = {
         "Activating a plugin can start background services, including screen capture or mail watchers, and replace your active memory provider. Review its settings first if needed. The prompt will open as an unsent draft.",
       enableContinue: "Enable and continue",
       installContinue: "Install and continue",
+      lookupFailed:
+        "Couldn’t load the published example. Reopen the example in ClawHub to try again.",
     },
     compatibilityDeprecatedDated:
       "Uses older OpenClaw APIs. Migration date: {date}. Check for a plugin update.",
-    compatibilityDeprecatedUndated:
-      "Uses older OpenClaw APIs. It keeps working for now; check for a plugin update.",
+    compatibilityDeprecatedUndated: "Uses older OpenClaw APIs. Check for a plugin update.",
     compatibilityDetails: "Details",
     compatibilityApis: "APIs to update",
     installProgress: {
@@ -173,7 +177,7 @@ const enPluginManagement = {
       rejected: {
         title: "Plugin not installed",
         recovery:
-          "This attempt did not install the plugin. Resolve the reported issue, then select Retry install.",
+          "This attempt didn’t install the plugin. Check the reported problem before trying again.",
       },
       saved: {
         title: "Installation saved",
@@ -187,7 +191,7 @@ const enPluginManagement = {
       },
       retry: {
         title: "Couldn’t install the plugin",
-        recovery: "Resolve the reported issue, then select Retry install to try again.",
+        recovery: "Another plugin or settings change is in progress. Try again when it finishes.",
       },
       details: "Failure details",
       viewStatus: "View status",
@@ -215,7 +219,7 @@ const enPluginManagement = {
       dependencies: {
         started: "Installing plugin dependencies…",
         completed: "Plugin dependencies installed",
-        failed: "Couldn’t install dependencies. Check the installation details.",
+        failed: "Couldn’t install the packages this plugin needs.",
       },
       runtime: {
         started: "Applying plugin…",
@@ -268,13 +272,35 @@ const enPluginManagement = {
         exec: "Use the identifier accepted by the configured command provider, such as team/search-key.",
         store: "Use the stored secret name, for example SEARCH_API_KEY.",
       },
+      errors: {
+        stale: { title: "Secret reference changed" },
+        inspect: {
+          title: "Secret reference unavailable",
+          description: "OpenClaw couldn’t read the reference for this credential.",
+        },
+      },
       unresolved:
         "This reference is currently unresolved. The configured source must provide the secret before the plugin can use it.",
       invalidStored:
-        "This credential has an invalid stored value. Replace it or edit its reference.",
+        "OpenClaw can’t use the saved value. Enter a new value or use a secret reference.",
       stale: "Configuration changed. Reload this reference before editing it.",
-      saveFailed:
-        "The credential could not be saved. Your draft is still available; try saving again.",
+      saveFailed: "OpenClaw couldn’t confirm the save. Your draft is still here.",
+      referenceSaveRejected: {
+        title: "The Gateway rejected the save.",
+        description: "Your draft is still here. Check the reference settings or cancel.",
+      },
+      referenceSaveDeferred: {
+        title: "The reference was saved.",
+        description: "The Gateway will apply it after the plugin’s current work finishes.",
+      },
+      referenceRecoveryBlocked: {
+        title: "Settings recovery is required before you can save or discard this reference.",
+        description: "Close this dialog to review the recovery instructions in Settings.",
+      },
+      referenceDiscardReadFailed: {
+        title: "OpenClaw couldn’t reload the configuration.",
+        description: "Your draft is still here. Try Cancel again.",
+      },
     },
     detailCapabilities: "Capabilities",
     detailExtensions: "Extensions",
@@ -365,6 +391,7 @@ const enPluginManagement = {
     noSettingsMatches: "No installed plugins match your search.",
     noInstalled: "No plugins installed yet.",
     connectToManage: "Reconnect to inspect plugins.",
+    settingsUnavailableTitle: "Plugin settings unavailable",
     auth: {
       accounts: "Accounts",
       credentials: "Credentials",
@@ -383,10 +410,13 @@ const enPluginManagement = {
       configureCredential: "Configure {name}",
       connect: "Sign in",
       requestFailed: "Sign-in did not finish. Try signing in again.",
-      sessionExpired: "This sign-in session expired. Try signing in again.",
+      sessionExpired:
+        "This sign-in session is no longer available. Check the plugin’s connection status before signing in again.",
     },
-    schemaUnavailable: "Plugin settings schema is unavailable.",
-    pluginNotFound: "This installed plugin could not be found.",
+    schemaUnavailable:
+      "OpenClaw can’t show advanced plugin settings because it doesn’t know which fields to display.",
+    pluginNotFound:
+      "OpenClaw couldn’t find this plugin. Check the installed list in Settings → Plugins.",
     promptContextAccess: "Modify prompts",
     promptContextAccessDescription:
       "Allows this plugin to add or change the context and instructions sent to the model, which can influence its responses. Only allow this for plugins you trust.",
@@ -399,13 +429,28 @@ const enPluginManagement = {
     featuredTitle: "Featured",
     exploreTitle: "Explore plugins",
     loadingDiscovery: "Loading plugins…",
-    loadMore: "Load more",
-    loadingMore: "Loading more…",
     discoveryOffline: "Reconnect to browse plugins from ClawHub.",
     discoveryDisconnectedTitle: "Plugin catalog unavailable",
     discoveryDisconnectedHint: "Results load when the Gateway reconnects.",
-    noDiscoveryResults: "No plugins match your search.",
+    noDiscoveryResults: "No plugins found.",
     noDiscoveryResultsHint: "Try a different search or choose another filter.",
+    filters: {
+      label: "Filter plugins",
+      labelActive: "Filter plugins, {count} active",
+      capabilities: "Capabilities",
+      matchAll: "Matches all selected",
+      searchCapabilities: "Search capabilities",
+      noCapabilities: "No capabilities match “{query}”.",
+      officialOnly: "Official only",
+      clear: "Clear filters",
+    },
+    capabilityVerificationUnavailable:
+      "Results may be incomplete. ClawHub could not verify every plugin’s capabilities.",
+    retryCapabilityCheck: "Retry capability check",
+    publishedOnlyCapabilityMatch:
+      "Only the published release is verified to match these capabilities, not the installed copy.",
+    capabilityFilterUnsupported:
+      "Results may be incomplete. This registry does not support every selected capability filter. Remove a filter to see more plugins.",
     allDiscoveryInstalled: "Everything here is already installed.",
     allDiscoveryInstalledHint: "Installed plugins are listed under Installed.",
     searchPlugins: "Search plugins",
@@ -423,7 +468,8 @@ const enPluginManagement = {
     detailInstalledVersion: "Installed version",
     detailSettings: "Settings",
     detailTools: "Tools",
-    toolBlockUnavailable: "The global tool block list is unavailable.",
+    toolBlockUnavailable:
+      "OpenClaw couldn’t change this tool setting because it couldn’t read the list of blocked tools.",
     toolBlockHint:
       "Turn off a tool to block it for all agents. Turning it on does not override other tool rules.",
     allowTool: "Allow {name}",
@@ -438,17 +484,21 @@ const enPluginManagement = {
     detailNoReadme: "This plugin does not include a README.",
     detailRequired: "Required",
     detailOptional: "Optional",
-    detailMcpServer: "MCP server",
-    detailMcpServers: "MCP servers",
+    detailApps: "Apps",
     mcpDetails: {
+      transports: {
+        "streamable-http": "Streamable HTTP",
+        sse: "Server-sent events",
+        stdio: "Standard I/O",
+      },
       endpoint: "Endpoint",
       endpointRedacted: "Withheld because the endpoint may contain private connection details.",
       transport: "Transport",
       authentication: "Authentication",
       scope: "Requested permissions",
-      description: "What this server does",
+      appId: "App ID",
       unavailable: "Connection details are not included in this plugin’s catalog metadata.",
-      auth: { oauth: "OAuth", "api-key": "API key", none: "None" },
+      auth: { oauth: "OAuth", "api-key": "API key", none: "Not specified" },
     },
     detailTabs: {
       readme: "Readme",
@@ -460,7 +510,7 @@ const enPluginManagement = {
     },
     installed: en.pluginsPage.installed,
     pluginSettings: "Plugin settings",
-    setupRequiredNotice: "Additional configuration required before this plugin can be enabled.",
+    setupRequiredNotice: "Fill in the plugin’s required settings before turning it on.",
     viewAllInstalledPlugins: "View all",
     tryAgain: "Try again",
     loading: "Loading plugins…",
@@ -474,7 +524,7 @@ const enPluginManagement = {
     removeDefaultModelWarning:
       "Your default model, {model}, will stay selected but won’t be available after removal. Choose another model in Models first.",
     removeModelCheckUnavailable:
-      "Could not check whether your default model uses this plugin. Removing it may make that model unavailable. Your saved model selection will not change; open Models to review it first.",
+      "OpenClaw couldn’t check if your default model will still work after removal. Your saved selection won’t change. Select Choose another model to review it in Models.",
     chooseAnotherModel: "Choose another model",
     cancel: "Cancel",
     installSaved: "Installation of {name} was saved. {error}",
@@ -487,7 +537,7 @@ const enPluginManagement = {
     disabled: "Disabled",
     enabling: "Enabling",
     disabling: "Disabling",
-    needsAttention: "Needs attention",
+    needsAttention: en.pluginsPage.needsAttention,
     needsSetup: "Needs setup",
     included: "Included",
     global: "Global",
@@ -501,6 +551,10 @@ const enPluginManagement = {
     viewInstallStatusNamed: "View status of {name} installation",
     installing: "Installing…",
     installNamed: "Install {name}",
+    installDictation:
+      "Install switches chat dictation to {provider}, replacing your current choice.",
+    installDictationDownload:
+      "Install downloads the model and runtime, activates them, and switches chat dictation to {provider}, replacing your current choice.",
     connectToChange: "Reconnect to change plugins.",
     adminRequired:
       "This browser doesn’t have admin access. Reconnect with admin access to change plugins.",

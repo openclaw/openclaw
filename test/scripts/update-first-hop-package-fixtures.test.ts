@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -133,8 +134,12 @@ it("selects recorded baselines and verifies their bytes before choosing restart 
     "first-hop sources are not recorded in the candidate: 2026.9.9",
   );
   const inspect = ({ version, tarball }: ReturnType<typeof makeSource>) =>
-    inspectSource(root, tarball, { version });
+    inspectSource(root, tarball, { version, metadataDir: path.join(root, version) });
   const contracts = [restart, cleanup, empty].map(inspect);
+  expect(readJson(path.join(root, restart.version, "package/dist/build-info.json"))).toEqual({
+    version: restart.version,
+  });
+  expect(contracts.map((row) => row.bridgeFreeFirstHop)).toEqual([false, false, true]);
   const missingChunks = contracts.map((row) => row.expectedMissingChunk);
   expect(missingChunks).toEqual(["shared-DFJEouXv.js", null, null]);
   expect(contracts.slice(1).map(({ negativeControl }) => negativeControl)).toEqual([
@@ -154,6 +159,19 @@ it("selects recorded baselines and verifies their bytes before choosing restart 
   expect(() => inspectSource(root, restart.tarball)).toThrow(
     "unrecorded first-hop source requires an explicit expected missing chunk",
   );
+});
+
+it("strips generated files absent from the recorder, including the isolation helper", () => {
+  const generated = ["old-abcdefgh.mjs", "update-compat-isolated-bridge.mjs"];
+  const root = makePackageFixture({
+    bridges: false,
+    distFiles: Object.fromEntries(generated.map((name) => [name, `${bridgeHeader}\nexport {};\n`])),
+  });
+  expect(removeBridges(root).toSorted()).toEqual(generated.map((name) => `dist/${name}`));
+  expect(readJson(path.join(root, "dist/postinstall-inventory.json"))).toEqual([
+    "dist/build-info.json",
+    "dist/index.js",
+  ]);
 });
 
 it.each(["candidate", "harness"])("removes %s bridges, retaining stable/native entries", (kind) => {
@@ -238,6 +256,9 @@ it("packs distinct self-update targets without changing the candidate artifact",
     const output = path.join(root, `future-${sequence}.tgz`);
     const input = sequence === 0 ? candidate : path.join(root, `future-${sequence - 1}.tgz`);
     const receipt = pack(input, output, sequence);
+    if (process.platform === "linux") {
+      expect(fs.readFileSync(output)[8], "gzip XFL must indicate fastest compression").toBe(4);
+    }
     const unpacked = path.join(root, `unpacked-${sequence}`);
     fs.mkdirSync(unpacked);
     tar("-xzf", output, "-C", unpacked);
@@ -297,6 +318,11 @@ it("packs distinct self-update targets without changing the candidate artifact",
   expect(receipts[2]?.sourceSha256).toBe(receipts[1]?.targetSha256);
   expect(fs.readFileSync(candidate)).toEqual(original);
   expect(() => packFuture(candidate, candidate)).toThrow("new tarball path");
+  if (process.platform === "linux") {
+    const truncated = path.join(root, "truncated.tgz");
+    fs.writeFileSync(truncated, original.subarray(0, -8));
+    expect(() => packFuture(truncated, path.join(root, "invalid.tgz"))).toThrow();
+  }
   expect(fs.readFileSync(candidate)).toEqual(original);
 });
 
@@ -307,9 +333,20 @@ it.skipIf(process.platform === "win32")("routes recorded sources", () => {
   const dockerArgs = path.join(root, "docker-args.json");
   makePackageFixture({ root: path.join(root, "package") });
   const sourceTarballs: Record<string, string> = {};
-  const releases = sourceVersions.map((version, index) => {
+  const versions = [...sourceVersions, "2026.9.4", "2026.9.5"];
+  const releases = versions.map((version, index) => {
     const { tarball, integrity } = makeSource(version, path.join(root, version));
     sourceTarballs[version] = tarball;
+    if (version === "2026.9.4") {
+      return {
+        version,
+        integrity,
+        chunks: [recordedChunk("cleanup-12345678.js", "src/cli/runtime-cleanup.ts", "cleanup")],
+      };
+    }
+    if (version === "2026.9.5") {
+      return { version, integrity, chunks: [] };
+    }
     return { version, integrity, chunks: [recordedChunk(legacyChunks[index]!)] };
   });
   writeJson(path.join(root, "package/dist/update-compat-inventory.json"), { releases });
@@ -322,6 +359,18 @@ it.skipIf(process.platform === "win32")("routes recorded sources", () => {
   writeFiles(
     bin,
     {
+      tar: `#!/bin/sh
+if [ "$2" = "$OPENCLAW_UPDATE_FIRST_HOP_CANDIDATE_PACKAGE_TGZ" ]; then
+  if [ "$1" != -xzf ] || ! mkdir "$2.extracted"; then
+    echo "redundant candidate metadata scan" >&2
+    exit 1
+  fi
+fi
+case "$1:$2" in
+  -xOf:*/first-hop.tgz|-xOf:*/future.tgz) echo "redundant fixture scan" >&2; exit 1 ;;
+esac
+exec "${execFileSync("sh", ["-c", "command -v tar"], { encoding: "utf8" }).trim()}" "$@"
+`,
       docker: `#!${process.execPath}
 import fs from "node:fs";
 import path from "node:path";
@@ -341,10 +390,17 @@ if (process.argv[2] === "run") {
     const entries = name === "negative" ? execFileSync("tar", ["-tzf", archive], { encoding: "utf8" }).trim().split("\\n") : undefined;
     return { sha256, entries };
   };
-  fs.writeFileSync(path.join(artifact, "summary.json"), JSON.stringify({ source,
+  const recorded = args.find(arg => arg.endsWith(":/tmp/openclaw-first-hop-recorded:ro")).split(":")[0];
+  const sourceBuild = JSON.parse(fs.readFileSync(path.join(recorded, "package/dist/build-info.json"), "utf8"));
+  const integrity = "sha512-" + createHash("sha512").update(fs.readFileSync(path.join(recorded, "source.tgz"))).digest("base64");
+  if (integrity !== source.integrity) throw new Error("mounted source mismatch");
+  fs.writeFileSync(path.join(artifact, "summary.json"), JSON.stringify({ source, sourceBuild,
     candidate: inspect("candidate"), negative: inspect("negative"), future: inspect("future"), original: inspect("original") }));
 }
 `,
+      ...(process.platform === "linux"
+        ? { shasum: "#!/bin/sh\necho unexpected-shasum >&2\nexit 1\n" }
+        : {}),
       npm: `#!${process.execPath}
 import fs from "node:fs";
 import path from "node:path";
@@ -382,7 +438,7 @@ process.stdout.write(JSON.stringify(version === "2026.9.2" ? { openclaw: packed 
   );
   expect(result.status, result.stdout + result.stderr).toBe(0);
   const invocations = readJsonLines<string[]>(dockerArgs);
-  expect(invocations).toHaveLength(3);
+  expect(invocations).toHaveLength(versions.length);
   const firstFixture = readJson(path.join(root, "artifacts/first-hop-fixture.json"));
   const secondFixture = readJson(path.join(root, "artifacts/second-hop-fixture.json"));
   expect(secondFixture).toMatchObject({
@@ -392,15 +448,35 @@ process.stdout.write(JSON.stringify(version === "2026.9.2" ? { openclaw: packed 
   });
   const summary = readJson(path.join(root, "artifacts/summary.json"));
   for (const artifact of summary.sources) {
+    expect(artifact.sourceBuild).toEqual({ version: artifact.source.version });
     const fixtureDirectory = path.join(root, "artifacts", artifact.source.version);
+    expect(fs.readFileSync(path.join(fixtureDirectory, "inputs.txt"), "utf8")).toContain(
+      `source_build_info=${JSON.stringify({ version: artifact.source.version }, null, 2)}`,
+    );
+    if (artifact.source.version === "2026.9.4") {
+      expect(artifact.negative.sha256).toBe(firstFixture.targetSha256);
+      expect(fs.existsSync(path.join(fixtureDirectory, "negative-fixture.json"))).toBe(false);
+      continue;
+    }
     const negativeFixture = readJson(path.join(fixtureDirectory, "negative-fixture.json"));
     expect(readJson(path.join(fixtureDirectory, "second-hop-fixture.json"))).toEqual(secondFixture);
     expect(negativeFixture).toMatchObject({
       sourceSha256: firstFixture.targetSha256,
       sourceVersion: negativeFixture.targetVersion,
-      removedCompatibilityChunks: [`dist/${artifact.source.expectedMissingChunk}`],
+      removedCompatibilityChunks: artifact.source.bridgeFreeFirstHop
+        ? []
+        : [`dist/${artifact.source.expectedMissingChunk}`],
     });
     const roles = ["candidate", "negative", "future", "original"];
+    const inputs = fs.readFileSync(path.join(fixtureDirectory, "inputs.txt"), "utf8");
+    const [candidateInfo, futureInfo] = inputs
+      .split("\ncandidate_build_info=")[1]!
+      .split("\nfuture_build_info=");
+    expect(JSON.parse(candidateInfo!).version).toBe(firstFixture.targetVersion);
+    expect(JSON.parse(futureInfo!).version).toBe(secondFixture.targetVersion);
+    for (const role of roles) {
+      expect(inputs).toContain(`${artifact[role].sha256}  `);
+    }
     expect(roles.map((role) => artifact[role].sha256)).toEqual([
       firstFixture.targetSha256,
       negativeFixture.targetSha256,
@@ -417,7 +493,7 @@ process.stdout.write(JSON.stringify(version === "2026.9.2" ? { openclaw: packed 
   for (const [index, args] of invocations.entries()) {
     expect(args[args.indexOf("--cgroupns") + 1]).toBe("private");
     expect(args.find((arg) => arg.startsWith(expectedChunkEnv))).toBe(
-      expectedChunkEnv + summary.sources[index].source.expectedMissingChunk,
+      expectedChunkEnv + (summary.sources[index].source.expectedMissingChunk ?? ""),
     );
     const timeout = args.slice(args.indexOf("timeout"), args.indexOf("timeout") + 3);
     expect(timeout).toEqual(["timeout", "--kill-after=30s", "3200s"]);
@@ -430,6 +506,7 @@ process.stdout.write(JSON.stringify(version === "2026.9.2" ? { openclaw: packed 
         `${tarball}:/tmp/openclaw-update-first-hop-original.tgz:ro`,
         "OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION=2026.8.1",
         "OPENCLAW_UPDATE_FIRST_HOP_SCENARIO=all",
+        "OPENCLAW_UPDATE_FIRST_HOP_ORIGINAL_VERSION=2026.8.1",
         "bash",
         "scripts/e2e/lib/upgrade-survivor/update-first-hop-compat.sh",
       ]),
@@ -437,7 +514,7 @@ process.stdout.write(JSON.stringify(version === "2026.9.2" ? { openclaw: packed 
   }
   expect(
     summary.sources.map((entry: { source: { version: string } }) => entry.source.version),
-  ).toEqual(sourceVersions);
+  ).toEqual(versions);
 });
 function transitionEvidence(root: string, ...args: string[]) {
   const executable = "scripts/e2e/lib/external-package-transition.mjs";
@@ -453,7 +530,6 @@ it.each([
 ])(
   "stamps a future plugin with the core target it is served beside: $target",
   ({ target, expected }) => {
-    // A plugin released with 2026.11.5 beside a core cut from a newer candidate.
     const root = tempDirs.make("openclaw-future-plugin-");
     writeJson(path.join(root, "package/package.json"), {
       name: "@openclaw/zalo",
@@ -612,3 +688,149 @@ it("records external installation without claiming an updater attempt", () => {
     schemaAfterDoctor: { publishedVersion: 15, contentVersion: 16 },
   });
 });
+
+it.skipIf(process.platform === "win32")(
+  "accepts only protected database snapshots owned by successful lane updates",
+  () => {
+    const root = tempDirs.make("openclaw-first-hop-residue-");
+    const modules = path.join(root, "lib/node_modules");
+    const snapshot = path.join(modules, ".openclaw.package-backup-42-123.databases");
+    const receipt = path.join(root, "update.stdout");
+    const inventory = path.join(root, "cleanup.json");
+    const residue = path.join(root, "residue.txt");
+    const bin = path.join(root, "bin");
+    const source = fs.readFileSync(
+      "scripts/e2e/lib/upgrade-survivor/update-first-hop-compat.sh",
+      "utf8",
+    );
+    const functions = source.slice(
+      source.indexOf("record_residue() {"),
+      source.indexOf("wait_service_active() {"),
+    );
+    fs.mkdirSync(snapshot, { recursive: true });
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(snapshot, "state.sqlite"), "retained recovery bytes");
+    fs.writeFileSync(
+      path.join(bin, "openclaw"),
+      '#!/bin/sh\n[ "$*" = "update cleanup --dry-run --json" ] || exit 2\ncat "$CLEANUP_INVENTORY"\nexit "${CLEANUP_EXIT:-0}"\n',
+      { mode: 0o755 },
+    );
+    const completed = { runId: "current-hop", phase: "finished", status: "succeeded" };
+    const artifact = {
+      kind: "database-snapshot",
+      path: snapshot,
+      runs: [completed.runId],
+      outcome: "protected",
+      reason: "awaiting-later-verified-update",
+    };
+    const check = (
+      result: unknown = { status: "ok", run: completed },
+      items = [artifact],
+      cleanupExit = "0",
+      receipts = [receipt],
+    ) => {
+      fs.writeFileSync(receipt, JSON.stringify(result));
+      fs.writeFileSync(
+        inventory,
+        JSON.stringify({ dryRun: true, status: "preview", artifacts: items }),
+      );
+      return runProcess(
+        "bash",
+        [
+          "-c",
+          `set -euo pipefail\n${functions}\nrecord_residue "$1"\nassert_no_residue "$1" "\${@:2}"`,
+          "residue-check",
+          residue,
+          ...receipts,
+        ],
+        {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          npm_config_prefix: root,
+          CLEANUP_INVENTORY: inventory,
+          CLEANUP_EXIT: cleanupExit,
+        },
+      );
+    };
+    for (const result of [{ status: "ok", run: completed }, completed]) {
+      const outcome = check(result);
+      assert.equal(outcome.status, 0, outcome.stderr);
+    }
+    const laterReceipt = path.join(root, "later.stdout");
+    writeJson(laterReceipt, { ...completed, runId: "later-hop" });
+    assert.equal(check(undefined, undefined, "0", [receipt, laterReceipt]).status, 0);
+    assert.notEqual(check(undefined, undefined, "0", [laterReceipt]).status, 0);
+    writeJson(laterReceipt, { ...completed, runId: "later-hop", status: "failed" });
+    assert.notEqual(check(undefined, undefined, "0", [receipt, laterReceipt]).status, 0);
+    for (const items of [
+      [],
+      [{ ...artifact, runs: ["earlier-hop"] }],
+      [{ ...artifact, runs: [] }],
+      [{ ...artifact, runs: [completed.runId, "later-hop"] }],
+      [{ ...artifact, outcome: "candidate", reason: "superseded-by-verified-update" }],
+      [{ ...artifact, reason: "pending-update-recovery" }],
+      [{ ...artifact, reason: "unfinished-update-run" }],
+      [{ ...artifact, reason: "orphan-database-snapshot" }],
+    ]) {
+      const outcome = check(undefined, items);
+      assert.notEqual(outcome.status, 0);
+      assert.match(outcome.stderr, /update left transaction residue/);
+    }
+    assert.notEqual(check({ status: "ok", run: { ...completed, status: "failed" } }).status, 0);
+    assert.notEqual(check(undefined, undefined, "1").status, 0);
+    for (const name of [
+      ".openclaw-update-pending",
+      ".openclaw.update-stage-pending",
+      ".openclaw.package-backup-41-122",
+      "openclaw.backup-old",
+      "openclaw.rollback-pending",
+      ".openclaw.package-backup-41-122.databases",
+    ]) {
+      const leftover = path.join(modules, name);
+      fs.mkdirSync(leftover);
+      const outcome = check();
+      assert.notEqual(outcome.status, 0);
+      assert.match(outcome.stderr, /update left transaction residue/);
+      fs.rmdirSync(leftover);
+    }
+    assert.equal(
+      fs.readFileSync(path.join(snapshot, "state.sqlite"), "utf8"),
+      "retained recovery bytes",
+    );
+    fs.rmSync(snapshot, { recursive: true });
+    assert.equal(check(undefined, [], "1").status, 0);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "reuses the second hop expectation but rechecks the installed build after refusal",
+  () => {
+    const root = tempDirs.make("openclaw-first-hop-refusal-");
+    const source = fs.readFileSync(
+      "scripts/e2e/lib/upgrade-survivor/update-first-hop-compat.sh",
+      "utf8",
+    );
+    const check = source.slice(
+      source.indexOf("assert_installed_build()"),
+      source.indexOf("setup_lane()"),
+    );
+    execFileSync(
+      "bash",
+      [
+        "-ec",
+        `${check}
+      package_root() { echo package; }
+      mkdir -p package/dist
+      echo future >package/dist/build-info.json
+      tar -czf future.tgz package
+      assert_installed_build future.tgz second
+      tar() { exit 2; }
+      assert_installed_build future.tgz refused second.expected
+      echo changed >package/dist/build-info.json
+      if assert_installed_build future.tgz changed second.expected 2>/dev/null; then exit 3; fi
+    `,
+      ],
+      { cwd: root },
+    );
+  },
+);

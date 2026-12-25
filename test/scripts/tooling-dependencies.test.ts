@@ -2,6 +2,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
   copyFileSync,
+  chmodSync,
+  cpSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -9,7 +11,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createToolingDependencyFixture } from "./tooling-dependencies.test-support.mts";
@@ -39,19 +42,37 @@ function expectRun(
   return result;
 }
 
-it("bootstraps the timing refit package command without a local install", () => {
+function isolateGitConfig(
+  fixture: ReturnType<typeof createToolingDependencyFixture>,
+  root: string,
+) {
+  for (const name of Object.keys(fixture.env)) {
+    if (name === "GIT_CONFIG" || name.startsWith("GIT_CONFIG_")) {
+      delete fixture.env[name];
+    }
+  }
+  const gitConfig = join(root, "gitconfig");
+  writeFileSync(gitConfig, "");
+  fixture.env.GIT_CONFIG_GLOBAL = gitConfig;
+  fixture.env.GIT_CONFIG_NOSYSTEM = "1";
+}
+
+it.each([
+  {
+    entry: "ci-refit-test-timings",
+    args: JSON.parse(readFileSync("package.json", "utf8"))
+      .scripts["ci:timings:refit"].split(" ")
+      .slice(1),
+  },
+  { entry: "crabbox-setup", args: ["scripts/crabbox-setup.mjs"] },
+])("bootstraps $entry without a local install", ({ entry, args }) => {
   const root = tempDirs.make("openclaw-timing-tooling-");
   const fixture = createToolingDependencyFixture(root, true);
-  copyFileSync(
-    "scripts/ci-refit-test-timings.mjs",
-    join(fixture.checkout, "scripts/ci-refit-test-timings.mjs"),
-  );
+  copyFileSync(`scripts/${entry}.mjs`, join(fixture.checkout, `scripts/${entry}.mjs`));
   copyFileSync(
     join(fixture.checkout, "scripts/crabbox-wrapper.mts"),
-    join(fixture.checkout, "scripts/ci-refit-test-timings.mts"),
+    join(fixture.checkout, `scripts/${entry}.mts`),
   );
-  const command = JSON.parse(readFileSync("package.json", "utf8")).scripts["ci:timings:refit"];
-  const [, ...args] = command.split(" ");
   const result = spawnSync(process.execPath, [...args, "--help"], {
     cwd: fixture.checkout,
     env: fixture.env,
@@ -60,6 +81,246 @@ it("bootstraps the timing refit package command without a local install", () => 
   });
   expect(result, result.stderr).toMatchObject({ status: 0, stdout: "qualified bootstrap OK\n" });
   expect(existsSync(join(fixture.checkout, "node_modules"))).toBe(false);
+});
+
+it.skipIf(process.platform === "win32").each([
+  { selection: "configured", origin: "https://github.com/openclaw/openclaw.git" },
+  { selection: "default", origin: "https://github.com/openclaw/openclaw.git" },
+  { selection: "default", origin: "builder@mirror.example:team/repo.git" },
+  { selection: "default", origin: "builder@[2001:db8::1]:team/repo.git" },
+])(
+  "replaces a stale $selection donor from $origin without changing the old install",
+  ({ selection, origin }) => {
+    const root = tempDirs.make("openclaw-tooling-refresh-");
+    const fixture = createToolingDependencyFixture(root);
+    isolateGitConfig(fixture, root);
+    copyFileSync(
+      "scripts/lib/pnpm-lockfile-documents.mjs",
+      join(fixture.checkout, "scripts/lib/pnpm-lockfile-documents.mjs"),
+    );
+    const lock = "lockfileVersion: '9.0'\n";
+    mkdirSync(join(fixture.tooling, "node_modules/.pnpm"));
+    writeFileSync(join(fixture.tooling, "node_modules/.pnpm/lock.yaml"), lock);
+    const modules = join(root, "matching-modules");
+    cpSync(join(fixture.tooling, "node_modules"), modules, { recursive: true });
+    fixture.writePackage("tsx", staleSource, "0.0.0-stale");
+    writeFileSync(
+      join(fixture.tooling, "node_modules/.pnpm/lock.yaml"),
+      "lockfileVersion: '6.0'\n",
+    );
+    writeFileSync(join(fixture.checkout, "pnpm-lock.yaml"), lock);
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-C", fixture.checkout, ...args], {
+        encoding: "utf8",
+        env: fixture.env,
+      }).trim();
+    git("remote", "set-url", "origin", origin);
+    execFileSync("git", ["-C", fixture.tooling, "remote", "set-url", "origin", origin], {
+      env: fixture.env,
+    });
+    git("config", "user.name", "Fixture");
+    git("config", "user.email", "fixture@example.invalid");
+    git("add", ".");
+    git("commit", "-qm", "fixture");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    if (selection === "default") {
+      const canonical = fixture.checkout;
+      const linked = join(root, "linked-checkout");
+      git("worktree", "add", "--detach", linked, "HEAD");
+      cpSync(join(fixture.tooling, "node_modules"), join(canonical, "node_modules"), {
+        recursive: true,
+      });
+      fixture.tooling = canonical;
+      fixture.checkout = linked;
+      const run = fixture.run;
+      fixture.run = (entrypoint) => run(entrypoint, linked);
+    }
+    const resetSelection = () => {
+      if (selection === "configured") {
+        git("config", "openclaw.pr.toolingRoot", fixture.tooling);
+      }
+    };
+    const launch = () => {
+      const result = expectRun(fixture, 0, "qualified bootstrap OK\n");
+      if (selection === "configured") {
+        return git("config", "--get", "openclaw.pr.toolingRoot");
+      }
+      expect(
+        spawnSync("git", ["-C", fixture.checkout, "config", "--get", "openclaw.pr.toolingRoot"], {
+          env: fixture.env,
+        }).status,
+      ).toBe(1);
+      const prefix = "[crabbox] resolving missing packages from scripts/pr tooling root ";
+      const selected = result.stderr
+        .split("\n")
+        .find((line) => line.startsWith(prefix))
+        ?.slice(prefix.length);
+      if (!selected) {
+        throw new Error("Missing selected tooling root");
+      }
+      return selected;
+    };
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    const pnpm = join(bin, "pnpm");
+    const install = () =>
+      writeFileSync(
+        pnpm,
+        `#!${process.execPath}
+if (!process.argv.includes("--config.modules-dir=node_modules")) throw new Error("Caller modules directory was not overridden");
+if (!process.argv.includes("--config.virtual-store-dir=node_modules/.pnpm")) throw new Error("Caller virtual store was not overridden");
+if (!process.argv.includes("--config.lockfile-dir=" + process.cwd())) throw new Error("Caller lockfile directory was not overridden");
+for (const key of ["NPM_CONFIG_WORKSPACE_DIR", "npm_config_workspace_dir", "PNPM_CONFIG_LOCKFILE_DIR", "pnpm_config_lockfile_dir"]) {
+  if (process.env[key] !== process.cwd()) throw new Error("Caller " + key + " was not overridden");
+}
+require("node:fs").cpSync(${JSON.stringify(modules)}, "node_modules", {recursive:true});
+`,
+      );
+    install();
+    chmodSync(pnpm, 0o755);
+    delete fixture.env.OPENCLAW_PR_TOOLING_ROOT;
+    fixture.env.npm_config_virtual_store_dir = join(root, "caller-store");
+    fixture.env.NPM_CONFIG_WORKSPACE_DIR = join(root, "outer-workspace");
+    fixture.env.PNPM_CONFIG_LOCKFILE_DIR = join(root, "outer-workspace");
+    fixture.env.PATH = bin + delimiter + process.env.PATH;
+    resetSelection();
+    if (selection === "default") {
+      const installed = join(fixture.tooling, "node_modules");
+      const saved = join(root, "saved-modules");
+      renameSync(installed, saved);
+      const missing = expectRun(fixture, 1, "");
+      expect(missing.stderr).toContain("Missing node_modules");
+      expect(missing.stderr).not.toContain("installing matching shared tooling");
+      renameSync(saved, installed);
+    }
+    const replacement = launch();
+    expect(existsSync(fixture.env.npm_config_virtual_store_dir)).toBe(false);
+    expect(replacement).not.toBe(fixture.tooling);
+    expect(readFileSync(join(fixture.tooling, "node_modules/.pnpm/lock.yaml"), "utf8")).toBe(
+      "lockfileVersion: '6.0'\n",
+    );
+    writeFileSync(join(fixture.tooling, "node_modules/.pnpm/lock.yaml"), "---\n");
+
+    resetSelection();
+    writeFileSync(pnpm, `#!${process.execPath}\nprocess.exit(1);\n`);
+    expect(launch()).toBe(replacement);
+    expect(
+      git("worktree", "list", "--porcelain")
+        .split("\n")
+        .filter((line) => line.includes("shared-pr-tooling-")),
+    ).toEqual([`worktree ${replacement}`]);
+
+    rmSync(join(replacement, "node_modules/.pnpm/lock.yaml"));
+    install();
+    const recovered = launch();
+    expect(recovered).not.toBe(replacement);
+    expect(existsSync(join(replacement, "node_modules"))).toBe(true);
+    writeFileSync(pnpm, `#!${process.execPath}\nprocess.exit(1);\n`);
+    expect(launch()).toBe(recovered);
+    expect(recovered).toBe(`${replacement}-1`);
+
+    resetSelection();
+    expect(launch()).toBe(recovered);
+
+    writeFileSync(join(replacement, "node_modules/.pnpm/lock.yaml"), "---\n");
+    resetSelection();
+    expect(launch()).toBe(recovered);
+
+    rmSync(join(recovered, "node_modules/.pnpm/lock.yaml"));
+    install();
+    expect(launch()).toBe(`${replacement}-2`);
+    expect(existsSync(join(recovered, "node_modules"))).toBe(true);
+    git("worktree", "remove", "--force", replacement);
+    resetSelection();
+    writeFileSync(pnpm, `#!${process.execPath}\nprocess.exit(1);\n`);
+    expect(launch()).toBe(`${replacement}-2`);
+    writeFileSync(join(recovered, "node_modules/.pnpm/lock.yaml"), lock);
+    git("config", "extensions.worktreeConfig", "true");
+    execFileSync("git", ["-C", recovered, "config", "--worktree", "core.sparseCheckout", "true"], {
+      env: fixture.env,
+    });
+    resetSelection();
+    expect(launch()).toBe(`${replacement}-2`);
+    chmodSync(root, 0o300);
+    try {
+      expect(launch()).toBe(`${replacement}-2`);
+    } finally {
+      chmodSync(root, 0o700);
+    }
+    if (selection === "default" && origin === "https://github.com/openclaw/openclaw.git") {
+      git("worktree", "remove", "--force", `${replacement}-2`);
+      const before = git("worktree", "list", "--porcelain");
+      const attempted = join(root, "install-attempted");
+      writeFileSync(
+        pnpm,
+        `#!${process.execPath}\nrequire("node:fs").writeFileSync(${JSON.stringify(attempted)}, "");\n`,
+      );
+      git("config", "core.sparseCheckout", "true");
+      try {
+        const rejected = expectRun(fixture, 1, "");
+        expect(rejected.stderr).toContain("Sparse checkout");
+        expect(existsSync(attempted)).toBe(false);
+        expect(git("worktree", "list", "--porcelain")).toBe(before);
+        const refuseRemoval = join(bin, "refuse-git");
+        writeFileSync(
+          refuseRemoval,
+          `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args.includes("worktree") && args.includes("remove")) {
+  process.stderr.write("fixture removal refused");
+  process.exit(1);
+}
+const result = require("node:child_process").spawnSync("git", args, {stdio:"inherit"});
+process.exit(result.status ?? 1);
+`,
+        );
+        chmodSync(refuseRemoval, 0o755);
+        fixture.env.OPENCLAW_PR_GIT = refuseRemoval;
+        const retained = expectRun(fixture, 1, "");
+        expect(retained.stderr).toContain("Sparse checkout");
+        expect(retained.stderr).toContain("tooling cleanup failed");
+        expect(retained.stderr).toContain("fixture removal refused");
+        expect(existsSync(attempted)).toBe(false);
+        const staging = git("worktree", "list", "--porcelain")
+          .split("\n")
+          .find(
+            (line) => line.startsWith("worktree ") && line.includes("shared-pr-tooling-staging-"),
+          )
+          ?.slice("worktree ".length);
+        if (!staging) {
+          throw new Error("Missing retained staging worktree");
+        }
+        expect(retained.stderr).toContain(staging);
+        delete fixture.env.OPENCLAW_PR_GIT;
+        git("worktree", "remove", "--force", staging);
+        expect(git("worktree", "list", "--porcelain")).toBe(before);
+      } finally {
+        delete fixture.env.OPENCLAW_PR_GIT;
+        git("config", "core.sparseCheckout", "false");
+      }
+    }
+  },
+);
+
+it.each([
+  { source: "builder@mirror.example:team/repo.git", donor: "other@mirror.example:team/repo.git" },
+  { source: "builder@mirror.example:Team/Repo.git", donor: "builder@mirror.example:team/repo.git" },
+])("rejects a foreign SSH donor $donor for $source before execution", ({ source, donor }) => {
+  const root = tempDirs.make("openclaw-tooling-foreign-ssh-");
+  const fixture = createToolingDependencyFixture(root);
+  isolateGitConfig(fixture, root);
+  for (const { directory, origin } of [
+    { directory: fixture.checkout, origin: source },
+    { directory: fixture.tooling, origin: donor },
+  ]) {
+    execFileSync("git", ["-C", directory, "remote", "set-url", "origin", origin], {
+      env: fixture.env,
+    });
+  }
+  fixture.writePackage("tsx", staleSource);
+  const result = expectRun(fixture, 1, "");
+  expect(result.stderr).toContain("Cannot resolve tooling dependencies");
+  expect(result.stderr).not.toContain("STALE PACKAGE EXECUTED");
 });
 
 function createWorkspaceFixture(root: string, mode: "import" | "require" = "import") {
@@ -95,7 +356,6 @@ export { value, privateValue, local };
 console.log(value, privateValue, local, process.env.TOOLING_FIXTURE_PRELOADED);
 `,
   );
-  // Isolated pnpm links point out of package-local node_modules into the root store.
   const installed = fixture.writePackage(
     "fixture-pkg",
     'export default "workspace"; export { default as privateValue } from "private-pkg";',
@@ -107,7 +367,7 @@ console.log(value, privateValue, local, process.env.TOOLING_FIXTURE_PRELOADED);
   mkdirSync(join(donor, "node_modules"));
   const link = join(donor, "node_modules/fixture-pkg");
   symlinkSync(installed, link, directoryLink);
-  return { ...fixture, source, donor, entry, wrapper, installed, link, manifest };
+  return { ...fixture, source, donor, entry, wrapper, installed, manifest };
 }
 
 it("qualifies a donor independently of inherited hook Git context", () => {
@@ -194,7 +454,9 @@ it.each([
   if (invalid === "version") {
     expect(result.stderr).toContain(`'${name}' has version 0.0.0-stale`);
     expect(result.stderr).toContain("requires 1.0.0");
-    expect(result.stderr.trimEnd()).toMatch(/\[crabbox\] FAILED \(exit 1\)$/);
+    expect(stripVTControlCharacters(result.stderr).trimEnd()).toMatch(
+      /\[crabbox\] FAILED \(exit 1\)$/,
+    );
     expect(result.stdout + result.stderr).not.toContain("STALE PACKAGE EXECUTED");
   } else {
     expect(result.stderr).toContain("Tooling package escapes its installed dependency owner");

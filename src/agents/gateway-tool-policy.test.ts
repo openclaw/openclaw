@@ -18,7 +18,11 @@ import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.j
 import { finalizeAgentTools } from "./agent-tools.finalize.js";
 import { applyCodeModeCatalog, createCodeModeTools } from "./code-mode.js";
 import { resetCodeModeTestState, runUntilCompleted } from "./code-mode.test-support.js";
-import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
+import {
+  applyGatewayToolPolicy,
+  assertGatewayToolActionAllowed,
+  createGatewayToolPolicyAssertion,
+} from "./gateway-tool-policy.js";
 import { stringEnum } from "./schema/string-enum.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { ToolSearchRuntime } from "./tool-search-runtime.js";
@@ -29,6 +33,7 @@ import {
   registerHeadlessToolSearchCatalog,
   resolveToolSearchConfig,
 } from "./tool-search.js";
+import { createPresenceTool } from "./tools/presence-tool.js";
 
 const config: OpenClawConfig = {
   tools: { gatewayPolicy: { allow: ["sessions"], actions: { sessions: ["list"] } } },
@@ -55,6 +60,27 @@ afterEach(async () => {
 });
 
 describe("required Gateway tool policy", () => {
+  it("admits known actions through the same explicit deployment grant", () => {
+    expect(() => assertGatewayToolActionAllowed("portal", "open", {})).not.toThrow();
+    expect(() => assertGatewayToolActionAllowed("sessions", "list", config)).not.toThrow();
+    expect(() => assertGatewayToolActionAllowed("sessions", "patch", config)).toThrow(
+      'Gateway tool policy denies sessions action "patch".',
+    );
+    expect(() => assertGatewayToolActionAllowed("portal", "open", config)).toThrow(
+      'Gateway tool policy denies tool "portal".',
+    );
+    expect(() =>
+      assertGatewayToolActionAllowed("portal", "open", {
+        tools: { gatewayPolicy: { allow: ["portal"] } },
+      }),
+    ).toThrow('Gateway tool policy denies portal action "open".');
+    expect(() =>
+      assertGatewayToolActionAllowed("automations", "list", {
+        tools: { gatewayPolicy: { allow: ["cron"], actions: { cron: ["list"] } } },
+      }),
+    ).not.toThrow();
+  });
+
   it("projects only explicit actions while preserving the tool's other required arguments", () => {
     const [tool] = applyGatewayToolPolicy([actionTool()], config);
     const parameters = expectDefined(tool, "allowed action tool").parameters;
@@ -141,7 +167,6 @@ describe("required Gateway tool policy", () => {
       setActivePluginRegistry(registry);
       initializeGlobalHookRunner(registry);
       const source = actionTool();
-      // No global snapshot: the assembly config must reach the execution wrapper.
       const prewrapped = wrapToolWithBeforeToolCallHook(source);
       let execute: () => Promise<unknown>;
       if (assembly === "compacted") {
@@ -205,5 +230,45 @@ describe("required Gateway tool policy", () => {
     const tool = wrapToolWithBeforeToolCallHook(source, { config: {} });
     await tool.execute("ordinary", { action: "patch", target: "main" });
     expect(source.execute).toHaveBeenCalledOnce();
+  });
+
+  it("narrows the built-in presence tool action schema and enforces allowed actions", () => {
+    const presenceConfig: OpenClawConfig = {
+      tools: {
+        gatewayPolicy: { allow: ["presence"], actions: { presence: ["list", "person"] } },
+      },
+    };
+    const [projected] = applyGatewayToolPolicy([createPresenceTool()], presenceConfig);
+    const parameters = expectDefined(projected, "allowed presence tool").parameters;
+    expect(parameters).toMatchObject({
+      properties: { action: { type: "string", enum: ["list", "person"] } },
+      required: ["action"],
+    });
+    expect(Value.Check(parameters, { action: "list" })).toBe(true);
+    expect(Value.Check(parameters, { action: "person", person: "me" })).toBe(true);
+    expect(Value.Check(parameters, { action: "device", deviceId: "dev-1" })).toBe(false);
+    expect(Value.Check(parameters, {})).toBe(false);
+
+    const assertAllowed = createGatewayToolPolicyAssertion(createPresenceTool(), presenceConfig);
+    expect(() => assertAllowed({ action: "list" })).not.toThrow();
+    expect(() => assertAllowed({ action: "device" })).toThrow(
+      'Gateway tool policy denies presence action "device".',
+    );
+
+    expect(() =>
+      applyGatewayToolPolicy([createPresenceTool()], {
+        tools: { gatewayPolicy: { allow: ["presence"] } },
+      }),
+    ).toThrow("requires tools.gatewayPolicy.actions.presence");
+    expect(
+      applyGatewayToolPolicy([createPresenceTool()], {
+        tools: { gatewayPolicy: { allow: ["presence"], actions: { presence: [] } } },
+      }),
+    ).toEqual([]);
+    expect(
+      applyGatewayToolPolicy([createPresenceTool()], {
+        tools: { gatewayPolicy: { allow: ["presence"], actions: { presence: ["unknown"] } } },
+      }),
+    ).toEqual([]);
   });
 });

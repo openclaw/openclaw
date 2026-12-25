@@ -53,11 +53,25 @@ suite.define(() => {
         const message = "The card could not be archived.";
         await gateway.rejectDeferred(method, { code: "UNAVAILABLE", message });
         const nextDetails = page.getByRole("dialog", { name: next.title });
-        await nextDetails.getByText(message, { exact: true }).waitFor();
+        const alert = page
+          .locator("openclaw-toast-host .app-toast-lane--top-center")
+          .getByRole("alert")
+          .filter({ hasText: message });
+        await nextDetails.getByRole("alert").filter({ hasText: message }).waitFor();
+        expect(await alert.count()).toBe(1);
         expect(await page.locator(".workboard-card").allTextContents()).toEqual([
           expect.stringContaining(card.title),
           expect.stringContaining(next.title),
         ]);
+        await page.keyboard.press("Escape");
+        await nextDetails.waitFor({ state: "hidden" });
+        await alert.waitFor();
+        expect(await alert.count()).toBe(1);
+        await alert.getByRole("button", { name: "Dismiss", exact: true }).click();
+        await alert.waitFor({ state: "hidden" });
+        await neighbor.press("Enter");
+        await nextDetails.waitFor();
+        expect(await alert.count()).toBe(0);
         await page.keyboard.press("Escape");
         await act(true);
         await gateway.resolveDeferred(method, {

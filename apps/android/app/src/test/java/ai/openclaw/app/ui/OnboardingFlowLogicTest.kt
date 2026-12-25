@@ -9,9 +9,6 @@ import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.ui.design.MascotMood
 import android.Manifest
 import androidx.compose.runtime.saveable.SaverScope
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -288,58 +285,16 @@ class OnboardingFlowLogicTest {
   }
 
   @Test
-  fun blocksFinishWhenGatewayHasNotReportedNodeConnected() {
-    assertFalse(canFinishOnboarding(isConnected = true, isNodeConnected = false, nodeCapabilityApproval = GatewayNodeCapabilityApproval.Approved))
+  fun operatorReadinessDoesNotWaitForOptionalNodeTransportOrCapabilityConsent() {
+    val connection = ai.openclaw.app.GatewayConnectionDisplay(true, "Connected (node offline)", null, targetStableId = "synthetic-a")
+    assertTrue(canFinishOnboarding(connection, "synthetic-a"))
+    assertFalse(canFinishOnboarding(connection, "synthetic-b"))
+    assertFalse(canFinishOnboarding(connection, null))
   }
 
   @Test
-  fun blocksFinishWhenDisconnected() {
-    assertFalse(canFinishOnboarding(isConnected = false, isNodeConnected = false, nodeCapabilityApproval = GatewayNodeCapabilityApproval.Approved))
-  }
-
-  @Test
-  fun blocksFinishWhenOnlyNodeIsConnected() {
-    assertFalse(canFinishOnboarding(isConnected = false, isNodeConnected = true, nodeCapabilityApproval = GatewayNodeCapabilityApproval.Approved))
-  }
-
-  @Test
-  fun blocksFinishWhenNodeCapabilityApprovalIsPending() {
-    listOf(
-      GatewayNodeCapabilityApproval.PendingApproval(null),
-      GatewayNodeCapabilityApproval.PendingReapproval(null),
-      GatewayNodeCapabilityApproval.Unapproved,
-    ).forEach { approval ->
-      assertFalse(canFinishOnboarding(isConnected = true, isNodeConnected = true, nodeCapabilityApproval = approval))
-    }
-  }
-
-  @Test
-  fun allowsFinishWhenOperatorNodeAndCapabilityApprovalAreReady() {
-    assertTrue(canFinishOnboarding(isConnected = true, isNodeConnected = true, nodeCapabilityApproval = GatewayNodeCapabilityApproval.Approved))
-  }
-
-  @Test
-  fun blocksFinishWhileDelayedNodeListResolvesPendingApproval() =
-    runTest {
-      val delayedNodeList = CompletableDeferred<GatewayNodeCapabilityApproval>()
-      var approvalState: GatewayNodeCapabilityApproval = GatewayNodeCapabilityApproval.Loading
-      val refresh = launch { approvalState = delayedNodeList.await() }
-
-      assertFalse(canFinishOnboarding(isConnected = true, isNodeConnected = true, nodeCapabilityApproval = approvalState))
-
-      delayedNodeList.complete(GatewayNodeCapabilityApproval.PendingApproval(null))
-      refresh.join()
-      assertFalse(canFinishOnboarding(isConnected = true, isNodeConnected = true, nodeCapabilityApproval = approvalState))
-    }
-
-  @Test
-  fun allowsFinishWhenSuccessfulLegacyNodeListOmitsApprovalState() {
-    assertTrue(canFinishOnboarding(isConnected = true, isNodeConnected = true, nodeCapabilityApproval = GatewayNodeCapabilityApproval.Unsupported))
-  }
-
-  @Test
-  fun blocksFinishForLegacyNodeListUntilNodeConnects() {
-    assertFalse(canFinishOnboarding(isConnected = true, isNodeConnected = false, nodeCapabilityApproval = GatewayNodeCapabilityApproval.Unsupported))
+  fun nodeReadinessCannotReplaceAnAdmittedOperator() {
+    assertFalse(canFinishOnboarding(ai.openclaw.app.GatewayConnectionDisplay(false, "Node connected", null, targetStableId = "synthetic-a", nodeConnected = true), "synthetic-a"))
   }
 
   @Test
@@ -427,8 +382,8 @@ class OnboardingFlowLogicTest {
   fun recoveryNodeApprovalCommandUsesRequestIdWhenAvailable() {
     assertEqualsCases(
       "openclaw nodes approve request-1" to recoveryNodeApprovalCommand(" request-1 "),
-      "openclaw nodes approve REQUEST_ID" to recoveryNodeApprovalCommand(null),
-      "openclaw nodes approve REQUEST_ID" to recoveryNodeApprovalCommand(" "),
+      "openclaw nodes pending" to recoveryNodeApprovalCommand(null),
+      "openclaw nodes pending" to recoveryNodeApprovalCommand(" "),
     )
   }
 
@@ -442,27 +397,6 @@ class OnboardingFlowLogicTest {
       false to nodeCapabilityApprovalNeedsUserAction(GatewayNodeCapabilityApproval.Loading),
       false to nodeCapabilityApprovalNeedsUserAction(GatewayNodeCapabilityApproval.Unsupported),
     )
-  }
-
-  @Test
-  fun gatewayPairingContinueOnlyRoutesToNodeApprovalWhenApprovalNeedsUserAction() {
-    listOf(
-      GatewayContinueCase(OnboardingStep.Permissions, ready = true, approval = GatewayNodeCapabilityApproval.PendingApproval(null)),
-      GatewayContinueCase(OnboardingStep.NodeApproval, ready = false, approval = GatewayNodeCapabilityApproval.PendingApproval(null)),
-      GatewayContinueCase(OnboardingStep.NodeApproval, ready = false, approval = GatewayNodeCapabilityApproval.PendingReapproval(null)),
-      GatewayContinueCase(OnboardingStep.NodeApproval, ready = false, approval = GatewayNodeCapabilityApproval.Unapproved),
-      GatewayContinueCase(null, ready = false, approval = GatewayNodeCapabilityApproval.Loading),
-      GatewayContinueCase(null, ready = false, approval = GatewayNodeCapabilityApproval.Approved),
-      GatewayContinueCase(null, ready = false, approval = GatewayNodeCapabilityApproval.Unsupported),
-    ).forEach { case ->
-      assertEquals(
-        case.expected,
-        gatewayPairingContinueDestination(
-          ready = case.ready,
-          nodeCapabilityApproval = case.approval,
-        ),
-      )
-    }
   }
 
   @Test
@@ -632,6 +566,15 @@ class OnboardingFlowLogicTest {
   }
 
   @Test
+  fun unclassifiedFailureGuidesUsersBackToConnectionSetup() {
+    val state = gatewayPairingState("Failed: synthetic unclassified connection failure")
+
+    assertEquals(GatewayRecoveryUiState.Failed, state)
+    assertEquals("Check the Gateway connection and try again.", state.message.resolveNativeText())
+    assertEquals(GatewayRecoveryPrimaryAction.Back, gatewayRecoveryPrimaryAction(state))
+  }
+
+  @Test
   fun networkFailureKeepsRetryAndTailscaleHelpSeparateFromAuthRecovery() {
     val problem =
       authProblem(code = "NETWORK_UNREACHABLE", recommendedNextStep = null)
@@ -693,6 +636,24 @@ class OnboardingFlowLogicTest {
         recoveryGatewayAuthDetail(authProblem(code = code, recommendedNextStep = null)),
       )
     }
+  }
+
+  @Test
+  fun verifiedUserRecoveryRequiresAuthenticatedSetupWithoutTreatingNodeAsChatAccess() {
+    for (problem in listOf(
+      authProblem(code = "AUTH_VERIFIED_USER_REQUIRED", recommendedNextStep = null),
+      authProblem(code = "AUTH_UNAUTHORIZED", recommendedNextStep = "review_auth_configuration").copy(reason = "trusted_proxy_user_missing"),
+    )) {
+      val state = gatewayPairingUiState(false, "Connected (operator: sign-in required)", problem)
+      assertEquals(GatewayRecoveryUiState.Failed, state)
+      assertEquals(GatewayRecoveryPrimaryAction.UseAuthenticatedSetup, gatewayRecoveryPrimaryAction(state, problem))
+      val detail = recoveryGatewayAuthDetail(problem)
+      assertTrue(detail.contains("openclaw qr --url"))
+      assertTrue(detail.contains("WebSocket"))
+      assertTrue(detail.contains("browser-only SSO"))
+    }
+    assertFalse(authProblem(code = "AUTH_BOOTSTRAP_TOKEN_INVALID", recommendedNextStep = null).requiresVerifiedSignIn)
+    assertFalse(authProblem(code = "AUTH_UNAUTHORIZED", recommendedNextStep = null).requiresVerifiedSignIn)
   }
 
   @Test
@@ -765,7 +726,8 @@ class OnboardingFlowLogicTest {
       gatewayRecoveryDiagnosticText(
         statusText = "Gateway closed: token mismatch",
         gatewayName = "Home Gateway",
-        gatewayPaired = false,
+        operatorConnected = false,
+        nodeConnected = true,
         gatewayPairingCanContinue = false,
         gatewayConnectionProblem =
           GatewayConnectionProblem(
@@ -783,7 +745,8 @@ class OnboardingFlowLogicTest {
     assertTrue(diagnostic.contains("[OpenClaw Android gateway diagnostic]"))
     assertTrue(diagnostic.contains("[Gateway]: Home Gateway"))
     assertTrue(diagnostic.contains("[Status]: Gateway closed: token mismatch"))
-    assertTrue(diagnostic.contains("[Gateway paired]: false"))
+    assertTrue(diagnostic.contains("[Chat/operator connected]: false"))
+    assertTrue(diagnostic.contains("[Node connected]: true"))
     assertTrue(diagnostic.contains("[Ready to continue]: false"))
     assertTrue(diagnostic.contains("[Error code]: AUTH_TOKEN_MISMATCH"))
     assertTrue(diagnostic.contains("[Reason]: bad-token"))
@@ -799,7 +762,8 @@ class OnboardingFlowLogicTest {
       gatewayRecoveryDiagnosticText(
         statusText = status,
         gatewayName = "Gateway A",
-        gatewayPaired = false,
+        operatorConnected = false,
+        nodeConnected = true,
         gatewayPairingCanContinue = false,
         gatewayConnectionProblem = null,
         localizeLabel = { label -> "[$label]" },
@@ -847,12 +811,6 @@ class OnboardingFlowLogicTest {
     val requestedLocationMode: LocationMode = LocationMode.Off,
     val currentSmsGranted: Boolean = true,
     val requestedSmsGranted: Boolean = true,
-  )
-
-  private data class GatewayContinueCase(
-    val expected: OnboardingStep?,
-    val ready: Boolean,
-    val approval: GatewayNodeCapabilityApproval,
   )
 
   private data class PermissionContinueCase(
@@ -969,4 +927,12 @@ class OnboardingFlowLogicTest {
       clientMaxProtocol = clientMax,
       expectedProtocol = expected,
     )
+
+  @Test fun explicitNodeCapabilityConsentStillWaitsForItsOwnApproval() {
+    assertFalse(canFinishNodeCapabilityApproval(true, false, GatewayNodeCapabilityApproval.Approved))
+    assertFalse(canFinishNodeCapabilityApproval(false, true, GatewayNodeCapabilityApproval.Approved))
+    assertFalse(canFinishNodeCapabilityApproval(true, true, GatewayNodeCapabilityApproval.Loading))
+    assertFalse(canFinishNodeCapabilityApproval(true, true, GatewayNodeCapabilityApproval.Unapproved))
+    assertTrue(canFinishNodeCapabilityApproval(true, true, GatewayNodeCapabilityApproval.Approved))
+  }
 }

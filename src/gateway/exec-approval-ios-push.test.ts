@@ -42,7 +42,7 @@ const registrationDefaults = {
 };
 const directAuthConfig = { teamId: "team", keyId: "key", privateKey: "private-key" };
 
-function apnsRegistration(nodeId = "ios-device-1") {
+function apnsRegistration(nodeId: string) {
   return { nodeId, transport: "direct", token: "apns-token", ...registrationDefaults };
 }
 
@@ -271,6 +271,23 @@ describe("createExecApprovalIosPushDelivery", () => {
       "exec approvals: iOS request push reached no devices approvalId=approval-dead-route attempted=1",
     );
   });
+
+  it.each(["handleResolved", "handleExpired"] as const)(
+    "preserves cleanup after an unconfirmed request for %s",
+    async (finish) => {
+      mockPairedIosOperator();
+      mocks.execAlert.mockRejectedValue(new Error("relay response lost"));
+      const delivery = createExecApprovalIosPushDelivery({ log: {} });
+
+      expect(await delivery.handleRequested(approvalRequest("approval-unconfirmed"))).toBe(false);
+      await delivery[finish]({ id: "approval-unconfirmed" });
+      await delivery[finish]({ id: "approval-unconfirmed" });
+
+      expect(mocks.execAlert).toHaveBeenCalledTimes(1);
+      expect(mocks.execWake).toHaveBeenCalledTimes(1);
+      expect(mocks.registrations).toHaveBeenLastCalledWith(["ios-device-1"]);
+    },
+  );
 
   it("waits for request delivery to finish before sending cleanup pushes", async () => {
     mockPairedIosOperator();

@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { extractTextCached } from "./message-extract.ts";
 import {
   isStandaloneToolMessageForDisplay,
   isToolResultMessage,
@@ -117,6 +118,20 @@ describe("message-normalizer", () => {
     }
   });
 
+  it.each(["text", "input_text", "output_text"])(
+    "does not read a fallback-only %s block as a reply",
+    (type) => {
+      const status = "Operational status";
+      const source = {
+        role: "assistant",
+        text: status,
+        content: [{ type, text: status, openclawFallback: true }],
+      };
+      expect(normalizeMessage(source).content).toEqual([]);
+      expect(extractTextCached(source)).toBeNull();
+    },
+  );
+
   it.each(["assistant", "user"])(
     "omits only confirmed assistant companion blocks for %s",
     (role) => {
@@ -127,13 +142,18 @@ describe("message-normalizer", () => {
       };
       const answer = { type: "text", text: "The work continued." };
       const ordinary = { type: "text", text: "Other status", openclawStatusNotice: true };
-      const source = { role, content: [notice, answer, ordinary] };
+      const content = [notice, answer, ordinary];
+      const source = { role, content, text: content.map((block) => block.text).join("\n") };
+      const expected = [...(role === "user" ? [notice.text] : []), answer.text, ordinary.text].join(
+        "\n",
+      );
+      expect(extractTextCached(source)).toBe(expected);
       const normalized = normalizeMessage(source);
       expect(
         normalized.content
           .flatMap((block) => (block.type === "text" ? [block.text] : []))
           .join("\n"),
-      ).toBe([...(role === "user" ? [notice.text] : []), answer.text, ordinary.text].join("\n"));
+      ).toBe(expected);
       expect(source.content).toEqual([notice, answer, ordinary]);
     },
   );
@@ -249,7 +269,6 @@ describe("message-normalizer", () => {
     Object.freeze(initial);
     expect(normalizeMessage(message)).toBe(initial);
     const replacement = normalizeMessage({ ...message, content: "finished answer" });
-    expect(replacement).not.toBe(initial);
     expect(replacement.content).toEqual([text("finished answer")]);
     expect(initial.content).toEqual([text("answer")]);
   });
@@ -262,7 +281,6 @@ describe("message-normalizer", () => {
     vi.setSystemTime(200);
     const second = normalizeMessage(message);
     expect([first.timestamp, second.timestamp]).toEqual([100, 200]);
-    expect(second).not.toBe(first);
   });
 
   it("keeps user directives literal", () => {
@@ -373,5 +391,14 @@ describe("message-normalizer", () => {
   ])("normalizes forwarded source attribution %j", (source, expected) => {
     const result = assistant("Forwarded report", { senderSession: source });
     expect(result.senderSession).toStrictEqual(expected);
+  });
+
+  it("treats a prototype-named MEDIA file extension as an unknown document instead of throwing", () => {
+    const result = assistant("Intro\nMEDIA:/tmp/report.constructor\nOutro");
+    expect(result.content).toEqual([
+      text("Intro"),
+      media("/tmp/report.constructor", "document", "report.constructor"),
+      text("Outro"),
+    ]);
   });
 });

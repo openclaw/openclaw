@@ -23,7 +23,6 @@ import { formatDocsHelp } from "./help-format.js";
 
 type RunOpts = { allowFailure?: boolean; inherit?: boolean; timeoutMs?: number };
 
-// Report a deadline kill or signal by name instead of a bare launch error or "exit unknown".
 function assertSpawnSucceeded(
   label: string,
   res: SpawnSyncReturns<string>,
@@ -50,9 +49,6 @@ function run(cmd: string, args: string[], opts?: RunOpts): string {
   const res = spawnSync(cmd, args, {
     encoding: "utf-8",
     stdio: opts?.inherit ? "inherit" : "pipe",
-    // Timeout stays opt-in: install/restart/sudo-write steps may legitimately run
-    // long, so only fast probes pass a deadline. SIGKILL guarantees a
-    // signal-resistant hung probe still dies at the deadline.
     ...(opts?.timeoutMs === undefined
       ? {}
       : { timeout: opts.timeoutMs, killSignal: "SIGKILL" as const }),
@@ -62,7 +58,6 @@ function run(cmd: string, args: string[], opts?: RunOpts): string {
 }
 
 function writeFileSudoIfNeeded(filePath: string, content: string): void {
-  // Zone/CoreDNS paths may be root-owned; fall back to sudo tee only after normal write fails.
   try {
     fs.writeFileSync(filePath, content, "utf-8");
     return;
@@ -130,8 +125,6 @@ export function registerDnsCli(program: Command) {
       const tailnetIPv6 = pickPrimaryTailnetIPv6();
       const explicitDomain = (opts.domain as string | undefined) ?? cfg.discovery?.wideArea?.domain;
       if (explicitDomain) {
-        // Throw on invalid CLI/config input before resolveWideAreaDiscoveryDomain
-        // silently swallows the validation error and falls back to env.
         try {
           normalizeWideAreaDomain(explicitDomain);
         } catch (err) {
@@ -179,7 +172,7 @@ export function registerDnsCli(program: Command) {
       defaultRuntime.log(theme.heading("Tailscale admin (DNS → Nameservers):"));
       defaultRuntime.log(
         theme.muted(
-          terminalText`- Add nameserver: ${tailnetIPv4 ?? "<this machine's tailnet IPv4>"}`,
+          terminalText`- Add nameserver: ${tailnetIPv4 ?? tailnetIPv6 ?? "<this machine's tailnet IP>"}`,
         ),
       );
       defaultRuntime.log(
@@ -203,7 +196,6 @@ export function registerDnsCli(program: Command) {
         );
       }
 
-      // A hung brew shim can block setup indefinitely; bound only this fast probe.
       const out = run("brew", ["--prefix"], { timeoutMs: 15_000 });
       const prefix = out.trim();
       if (!prefix) {
@@ -248,7 +240,6 @@ export function registerDnsCli(program: Command) {
       ].join("\n");
       writeFileSudoIfNeeded(serverPath, server);
 
-      // Ensure the gateway can write its zone file path.
       if (zoneFileNeedsBootstrap(zonePath)) {
         const y = new Date().getUTCFullYear();
         const m = String(new Date().getUTCMonth() + 1).padStart(2, "0");

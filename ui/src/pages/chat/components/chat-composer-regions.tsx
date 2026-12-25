@@ -1,8 +1,6 @@
 import { createMemo, lazy, Show, untrack } from "solid-js";
 import { focusComposerInput } from "../../../lib/composer-input.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
-import { isChatRunWorking } from "../chat-run-working.ts";
-import { projectProgressCardRuntime } from "../chat-subagent-wait.ts";
 import type { createChatComposerContext } from "./chat-composer-frame.ts";
 import type { ChatComposerProps } from "./chat-composer-types.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
@@ -10,12 +8,9 @@ import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 const ChatQueue = lazy(() => import("./chat-composer-queue.tsx"), {
   export: "renderChatQueueSolid",
 });
-const SessionProgressCard = lazy(
-  () => import("../../../components/session-progress-card-solid.tsx"),
-  {
-    export: "SessionProgressCard",
-  },
-);
+const ComposerProgressCard = lazy(() => import("./chat-composer-progress-card.tsx"), {
+  export: "ComposerProgressCard",
+});
 
 export function ComposerQueue(view: { composer: ChatComposerProps; showAbortableUi: boolean }) {
   const canAct = () =>
@@ -39,10 +34,11 @@ export function ComposerQueue(view: { composer: ChatComposerProps; showAbortable
           onQueueRetry={canAct() ? view.composer.onQueueRetry : undefined}
           onQueueSteer={canAct() ? view.composer.onQueueSteer : undefined}
           onQueueMove={view.composer.onQueueMove}
-          queuePaused={view.composer.queuePaused}
+          pausedQueueIds={view.composer.pausedQueueIds}
           onQueueResume={canAct() ? view.composer.onQueueResume : undefined}
           onQueueClear={view.composer.onQueueClear}
           queuedEdit={view.composer.queuedEdit}
+          sendShortcut={view.composer.sendShortcut}
           onQueueRemove={view.composer.onQueueRemove}
           onQueueCopy={view.composer.onQueueCopy}
         />
@@ -52,7 +48,6 @@ export function ComposerQueue(view: { composer: ChatComposerProps; showAbortable
 }
 
 export function ComposerInputScope(props: { children: import("@solidjs/web").JSX.Element }) {
-  // This scope retains one native input subtree, including its focus and undo history.
   const initialChildren = untrack(() => props.children);
   return initialChildren;
 }
@@ -77,37 +72,7 @@ export function ComposerProgress(view: { composer: ChatComposerProps; shown: boo
     >
       <div class="agent-chat__progress-float" hidden={!view.shown}>
         <ChatLazyBoundary>
-          <SessionProgressCard
-            card={view.composer.progressCard}
-            placement="composer"
-            onDismiss={view.composer.onDismissProgressCard}
-            sessionStatus={view.composer.selectedSession?.status}
-            startedAt={view.composer.selectedSession?.startedAt}
-            endedAt={view.composer.selectedSession?.endedAt}
-            hasActiveRun={isChatRunWorking(view.composer)}
-            runtime={projectProgressCardRuntime(
-              view.composer.selectedSession,
-              view.composer,
-              view.composer.progressCard!.updatedAt,
-              view.composer.connected,
-            )}
-            collapseComposerByDefault={view.composer.collapseTaskProgress}
-            composerDisclosureContext={{
-              presented: view.shown,
-              gatewayScope: view.composer.gatewayScope,
-              sessionIdentity: view.composer.progressCardIdentity,
-              cardLifetime: view.composer.progressCardLifetime,
-              readingHistory: view.composer.readingHistory,
-              getTranscriptElement: view.composer.getTranscriptElement,
-              onManipulate: view.composer.onProgressManipulate,
-            }}
-            refreshAction={
-              view.composer.connected && view.composer.canSend
-                ? view.composer.progressCardRefresh
-                : undefined
-            }
-            onClearSaved={view.composer.onClearSavedProgressCard}
-          />
+          <ComposerProgressCard composer={view.composer} shown={view.shown} />
         </ChatLazyBoundary>
       </div>
     </Show>

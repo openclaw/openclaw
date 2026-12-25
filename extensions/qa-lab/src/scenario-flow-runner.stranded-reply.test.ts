@@ -39,7 +39,6 @@ async function runStrandedRetryFailureFlow(
           return inbound;
         },
       },
-      // The loaded scenario must observe its expected error without weakening success-only waits.
       waitForOutboundMessage,
       fetchJson: async (url: string) =>
         new URL(url).pathname === "/debug/request-cursor"

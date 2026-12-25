@@ -8,6 +8,11 @@ import { t } from "../../i18n/index.ts";
 import type { CronFieldErrors, CronFormState } from "../../lib/cron/types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 
+const catalogRecoveryMessages = new Set([
+  "Enable the MCP Events plugin to browse event sources.",
+  "MCP event catalog unavailable. Check the server's Events support, your account connection, and current access.",
+]);
+
 export type McpEventDefinition = {
   name: string;
   description?: string;
@@ -15,7 +20,7 @@ export type McpEventDefinition = {
   inputSchema: JsonSchemaValue;
   payloadSchema: JsonSchemaValue;
 };
-export type McpEventSubscription = {
+type McpEventSubscription = {
   jobId: string;
   sourceIdentity: string;
   serverName: string;
@@ -30,7 +35,7 @@ export type CronEventSourceView = {
   servers: string[] | null;
   serversError: string | null;
   loading: boolean;
-  error: string | null;
+  error: { message: string; detail?: string } | null;
   events: McpEventDefinition[];
   subscriptions: McpEventSubscription[];
   statusError: string | null;
@@ -46,10 +51,7 @@ type Scope = {
   isCurrent: () => boolean;
 };
 
-// Discovery is editor-owned. Retiring an editor or changing its agent/server
-// invalidates both catalog pages and diagnostics before any late response publishes.
 export function createCronEventSource(notify: () => void) {
-  // Submission reads discovery synchronously, including the loading admission flag.
   const state: Pick<
     CronEventSourceView,
     "loading" | "error" | "events" | "subscriptions" | "statusError"
@@ -120,13 +122,14 @@ export function createCronEventSource(notify: () => void) {
         if (current()) {
           state.events = [];
           const message = formatUiError(error);
-          state.error =
-            error instanceof GatewayProtocolRequestError && error.gatewayCode === "UNAVAILABLE"
-              ? t("cron.events.catalogUnavailable", {
-                  action: t("cron.events.refresh"),
-                  error: message,
-                })
-              : message;
+          if (error instanceof GatewayProtocolRequestError && error.gatewayCode === "UNAVAILABLE") {
+            state.error = {
+              message: t("cron.events.catalogUnavailable"),
+              detail: catalogRecoveryMessages.has(message) ? message : undefined,
+            };
+          } else {
+            state.error = message ? { message } : null;
+          }
         }
       }
     };

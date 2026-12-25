@@ -8,9 +8,7 @@ import { splitWorkspaceFilename } from "./chat-session-workspace-catalog.ts";
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
-/** Folder actions belong to the current tab; this component never opens or renames a tab. */
 export function WorkspaceBreadcrumb(props: {
-  /** Canonical workspace-relative path. External/artifact identity uses sourceLabel instead. */
   path: string;
   rootLabel: string;
   sourceLabel?: string;
@@ -55,7 +53,6 @@ export function WorkspaceBreadcrumb(props: {
     const nameWidth = measureName?.offsetWidth ?? current.scrollWidth;
     let width = widths.reduce((sum, value) => sum + value, 0) + nameWidth;
     const next: string[] = [];
-    // Remove whole middle ancestors before the root and immediate parent.
     const order = [
       ...entries.slice(1, -1),
       ...entries.slice(0, 1),

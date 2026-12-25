@@ -49,7 +49,6 @@ defineDiscordVoiceTests((h) => {
       const stream = new PassThrough({ objectMode: true });
       streams.push(stream);
       const receiver = h.getSessionConnection(target).receiver;
-      // Feed ongoing packets until the recording budget rejects input.
       receiver.speaking.users.set("guest", Date.now());
       stream.once("close", () => receiver.speaking.users.delete("guest"));
       receiver.subscribe.mockReturnValueOnce(stream);

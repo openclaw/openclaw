@@ -38,7 +38,6 @@ describe("motion", () => {
 
   it("reads the final row as a continuation of the live bubble it replaces", () => {
     const aliases = { "assistant/b": "live" };
-    // Handoff as recorded on iOS: one frame holds both, with the outgoing bubble pushed far down.
     const handoff = [
       frame(0, { live: 258 }),
       frame(16, { live: 5615, "assistant/b": 216 }),
@@ -55,13 +54,9 @@ describe("motion", () => {
       t,
       f: { "assistant/a": [top, bottom], composer: [428, 540] },
     });
-    // The off-screen top moves 700 pt as the reply finishes shorter; the reader sees no motion
-    // until the visible end drops 42 pt.
     const result = motion([tall(0, -5000, 349), tall(16, -4300, 349), tall(33, -4300, 391)]);
     expect(result).toMatchObject({ teleports: 0, backwardPt: 42, maxDriftPt: 42 });
-    // A jump moves the whole row, even from off screen into view.
     expect(motion([tall(0, -5000, 349), tall(16, 216, 5565)]).teleports).toBe(1);
-    // Text filling the screen moves with the row even when both edges are off screen.
     expect(motion([tall(0, -100, 1000), tall(16, -58, 1042)])).toMatchObject({
       backwardPt: 42,
       maxDriftPt: 42,
@@ -69,8 +64,6 @@ describe("motion", () => {
   });
 
   it("ignores a row that stays above the screen while an earlier height changes", () => {
-    // The final row is 764 pt shorter than the live bubble; with the end anchored, the sent
-    // message far above the fold moves down by that much and the reader sees nothing.
     const frames: ProbeFrame[] = [
       { t: 0, f: { "user/a": [-5847, -5787], live: [-5763, 349], composer: [428, 540] } },
       { t: 16, f: { "user/a": [-5074, -5013], "assistant/b": [-4989, 359], composer: [428, 540] } },
@@ -96,7 +89,6 @@ describe("window", () => {
   });
 
   it("measures a jump in the first frame of a window against the layout at its start", () => {
-    // Frames are written only on change: the 500 pt layout holds until the jump at t=60.
     const log: ProbeLog = {
       frames: [frame(10, { "user/a": 500 }), frame(60, { "user/a": 30 })],
       events: [],
@@ -133,7 +125,6 @@ describe("offset writers", () => {
 
 describe("prependShift", () => {
   it("reads a prepend kept in place mid-deceleration as no shift", () => {
-    // The reader's deceleration moves the offset 30 pt; rows move up exactly that far.
     const log: ProbeLog = {
       frames: [
         frame(100, { "user/a": 200, composer: 800 }),
@@ -195,8 +186,6 @@ describe("remounts", () => {
 });
 
 describe("transcriptText", () => {
-  // Recognized lines from two simulator screenshots of the same keyboard-up chat (402×874 pt):
-  // the blank one from #191478 keeps only the progress card, run footer and composer.
   const screen = { width: 402, height: 874 };
   const transcript = { x: 0, y: 122, width: 402, height: 300 };
   const card = { x: 10, y: 355, width: 382, height: 55 };

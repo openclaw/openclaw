@@ -1,4 +1,3 @@
-// Memory Core tests cover manager keyword retrieval behavior.
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { MemoryEmbeddingProvider } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
@@ -11,14 +10,12 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import * as memoryCpuWorkerRuntime from "./manager-cpu-worker-runtime.js";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
+import type { MemorySearchRetrieval } from "./manager-search-retrieval.js";
 
-const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./index.js");
+const memoryIndex = await import("./index.js");
 
 describe("memory index", () => {
-  const fixture = createManagerIndexFixture({
-    getMemorySearchManager,
-    closeAllMemorySearchManagers,
-  });
+  const fixture = createManagerIndexFixture(memoryIndex);
   const { provider: providerFixture } = fixture;
   const {
     createConfig: createCfg,
@@ -48,6 +45,28 @@ describe("memory index", () => {
     );
   }
 
+  it("shows the buried answer in partial and final hybrid results without leaking ranking fields", async () => {
+    const manager = await modeManager("hybrid", 0);
+    const evidence = "repair_complete: verified";
+    await writeFiles({ "buried.md": "notes ".repeat(140) + evidence });
+    await manager.sync({ reason: "test" });
+    const partials: Array<Awaited<ReturnType<typeof manager.search>> | null> = [];
+    const final = await manager.search("repair_complete", {
+      maxResults: 1,
+      onPartialResults: (results) => partials.push(results),
+    });
+    expect(partials).not.toHaveLength(0);
+    for (const results of [...partials, final]) {
+      const hit = results?.[0];
+      expect(hit).toMatchObject({
+        path: "memory/buried.md",
+        snippet: expect.stringContaining(evidence),
+      });
+      expect(hit).not.toHaveProperty("displaySnippet");
+      expect(hit?.snippet.length).toBeLessThanOrEqual(700);
+    }
+  });
+
   it("scores a recovered keyword answer outside the top vector candidates", async () => {
     await fs.rename(
       path.join(fixture.paths.memory, "2026-01-12.md"),
@@ -59,8 +78,6 @@ describe("memory index", () => {
     });
     const manager = await getPersistentManager(createCfg({ minScore: 0.35, vectorEnabled: false }));
     await manager.sync({ reason: "test" });
-    // Seed the candidate boundary directly; indexing 201 files adds no coverage
-    // of the score completion between keyword and vector retrieval.
     const db = requireNativeSqliteDatabase(openOpenClawAgentDatabase({ agentId: "main" }).db);
     const insert = db.prepare(
       "INSERT INTO memory_index_chunks (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at) VALUES (?, 'memory/noise.md', 'memory', ?, ?, ?, 'mock-embed', ?, ?, 1)",
@@ -96,6 +113,100 @@ describe("memory index", () => {
       true,
     );
   });
+
+  it.each(["keyword-only", "hybrid"] as const)(
+    "finds a note with the exact words behind 200 partial matches in %s search",
+    async (mode) => {
+      providerFixture.forceNoProvider = mode === "keyword-only";
+      const manager = await getPersistentManager(
+        createCfg({
+          provider: mode === "keyword-only" ? "none" : undefined,
+          minScore: 0,
+          ftsTokenizer: "trigram",
+          vectorEnabled: false,
+        }),
+      );
+      await manager.sync({ reason: "test" });
+      const db = requireNativeSqliteDatabase(openOpenClawAgentDatabase({ agentId: "main" }).db);
+      const insert = db.prepare(
+        "INSERT INTO memory_index_chunks (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at) VALUES (?, ?, 'memory', 1, 1, ?, 'mock-embed', ?, ?, 1)",
+      );
+      const add = (name: string, text: string, embedding: number[]) =>
+        insert.run(name, `memory/${name}.md`, name, text, encodeMemoryEmbedding(embedding));
+      runSqliteImmediateTransactionSync(db, () => {
+        for (let index = 0; index < 200; index++) {
+          const vector = index === 9 ? [0.49, Math.sqrt(1 - 0.49 ** 2), 0, 0] : [0, 1, 0, 0];
+          add(`support-number/${index}`, `Support ticket number ${index}.`, vector);
+        }
+        add(
+          "printer",
+          `The printer uses port number 9100. ${"Check the paper tray first. ".repeat(20)}`,
+          [0, 1, 0, 0],
+        );
+      });
+      if (mode === "hybrid") {
+        vi.spyOn(
+          (manager as unknown as { provider: MemoryEmbeddingProvider }).provider,
+          "embed",
+        ).mockResolvedValue([1, 0, 0, 0]);
+      }
+
+      const results = await manager.search("port number", { maxResults: 200 });
+      expect(results).toHaveLength(200);
+      expect(await manager.search("port number", { maxResults: 1 })).toEqual(results.slice(0, 1));
+      if (mode === "keyword-only") {
+        expect(results[0]?.path).toBe("memory/printer.md");
+      } else {
+        expect(results.find((entry) => entry.path === "memory/printer.md")).toBeDefined();
+        const semantic = results.find((entry) => entry.path === "memory/support-number/9.md");
+        expect(semantic?.vectorScore).toBeCloseTo(0.49);
+        expect(semantic?.textScore).toBeGreaterThan(0);
+      }
+    },
+  );
+
+  const candidateCases: Array<[query: string, files: Record<string, string>, expected: string[]]> =
+    [
+      [
+        "port number",
+        {
+          "a.md": "Support ticket number 1.",
+          "b.md": "Support ticket number 2.",
+          "port number.md": `Uses port number 9100. ${"Check the paper tray. ".repeat(20)}`,
+          "port number list.md": "Unrelated.",
+        },
+        ["a.md", "b.md", "port number.md"],
+      ],
+      [
+        "port",
+        {
+          "a.md": "support",
+          "b.md": `The port is 8080. ${"other ".repeat(50)}`,
+          "found.md": `Use port 9090. ${"other ".repeat(200)}`,
+          "port-list.md": "Firewall notes for the router",
+        },
+        ["a.md", "b.md", "found.md", "port-list.md"],
+      ],
+    ];
+
+  it.each(candidateCases)(
+    "keeps the other candidates when adding found notes for %s",
+    async (query, files, expected) => {
+      await writeFiles(files);
+      for (let index = 0; index < 20; index++) {
+        await writeFiles({ [`other-${index}.md`]: "unrelated entry" });
+      }
+      const manager = await keywordManager({ ftsTokenizer: "trigram" });
+      await manager.sync({ reason: "test" });
+      const hits = await (manager as unknown as MemorySearchRetrieval)["searchKeyword"](
+        query,
+        2,
+        { boostFallbackRanking: true },
+        ["memory"],
+      );
+      expect(hits.map((hit) => path.basename(hit.path)).toSorted()).toEqual(expected);
+    },
+  );
 
   it("builds FTS index and returns search results when no embedding provider is available", async () => {
     const manager = await keywordManager({ minScore: 0.35 });
@@ -180,7 +291,6 @@ describe("memory index", () => {
   it("keeps the strict threshold for semantic-only hits with active projects", async () => {
     const manager = await getPersistentManager(createCfg({ minScore: 0.35 }));
     expect(manager.status().fts?.available).toBe(true);
-    // Low relevance, not age, must keep this semantic match below the threshold.
     await writeFiles({
       "2026-01-12.md": "Beta unrelated detail.",
       "current.md": "Alpha current detail.",
@@ -188,7 +298,6 @@ describe("memory index", () => {
     });
     await manager.sync({ reason: "test" });
 
-    // The fixture embeds the alpha substring, while FTS requires the complete alphabet token.
     for (const activeProjectKeys of [undefined, ["unrelated-project"]]) {
       const candidates = await manager.search("alphabet", {
         maxResults: 6,

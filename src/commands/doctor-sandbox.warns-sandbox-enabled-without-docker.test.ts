@@ -6,6 +6,8 @@ import { DEFAULT_SANDBOX_IMAGE } from "../agents/sandbox/constants.js";
 import { createCliTtyMock } from "../cli/test-runtime-capture.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { withEnvAsync } from "../test-utils/env.js";
+import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 import { withMockedPlatform as onPlatform } from "../test-utils/vitest-spies.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
@@ -78,25 +80,43 @@ describe("sandbox health", () => {
   const probeOnLinux = (cfg = createSandboxConfig("all")) =>
     onPlatform("linux", () => noteCodexBwrapNamespaceWarnings(cfg));
   const expectNoCodexProbe = () => {
-    expect(resolveCodexHealthApi).not.toHaveBeenCalled();
-    expect(probeCodexWorkspaceWriteSandbox).not.toHaveBeenCalled();
+    expectNoCalls(resolveCodexHealthApi, probeCodexWorkspaceWriteSandbox);
   };
   const expectNote = (message: string) =>
     expect(note).toHaveBeenCalledWith(expect.stringContaining(message), "Sandbox");
+
+  const defaultCliEnv = { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined };
 
   it.each(["non-main", "off"] as const)(
     "reports unavailable Docker with sandbox mode %s",
     async (mode) => {
       runExec.mockRejectedValue(new Error("Docker not installed"));
-      await maybeRepairSandboxImages(createSandboxConfig(mode), mockRuntime, mockPrompter);
+      await withEnvAsync(defaultCliEnv, () =>
+        maybeRepairSandboxImages(createSandboxConfig(mode), mockRuntime, mockPrompter),
+      );
       if (mode === "off") {
         expect(note).not.toHaveBeenCalled();
       } else {
         expectNote('mode: "non-main") but Docker is not available');
-        expectNote("openclaw config set agents.defaults.sandbox.mode off");
+        expectNote("- Disable sandbox mode: openclaw config set agents.defaults.sandbox.mode off");
       }
     },
   );
+
+  it.each([
+    [{ OPENCLAW_PROFILE: "work" }, "--profile work"],
+    [{ OPENCLAW_PROFILE: "default" }, "--profile default"],
+    [{ OPENCLAW_PROFILE: "dev" }, "--profile dev"],
+    [{ OPENCLAW_CONTAINER_HINT: "demo" }, "--container demo"],
+  ])("targets the active CLI context in the sandbox disable hint for %j", async (env, flags) => {
+    runExec.mockRejectedValue(new Error("Docker not installed"));
+    await withEnvAsync({ ...defaultCliEnv, ...env }, () =>
+      maybeRepairSandboxImages(createSandboxConfig("all"), mockRuntime, mockPrompter),
+    );
+    expectNote(
+      `- Disable sandbox mode: openclaw ${flags} config set agents.defaults.sandbox.mode off`,
+    );
+  });
 
   it("follows an agent's own sandbox mode when the defaults leave it off (#201988)", async () => {
     const cfg: OpenClawConfig = {
@@ -196,7 +216,6 @@ describe("sandbox health", () => {
     expectNote("A gateway role requires a sandbox but Docker is not available");
     expectNote("gateway.roles.definitions.<role>.sandbox to inherit");
 
-    // A role requirement alone doesn't run the container or Codex namespace probe.
     resolveCodexHealthApi.mockReturnValue({ status: "not-configured" });
     await probeOnLinux(cfg);
     expect(probeCodexWorkspaceWriteSandbox).not.toHaveBeenCalled();
@@ -215,7 +234,6 @@ describe("sandbox health", () => {
     await expect(checkSandboxImageRepairPending(cfg)).resolves.toBe("work");
     missing();
     await expect(checkSandboxImageRepairPending(cfg)).resolves.toBe("none");
-    // A custom image has no bundled script; the repair only warns about it.
     const custom = createSandboxConfig("all");
     custom.agents!.defaults!.sandbox!.docker = { image: "example/custom:1" };
     missing("example/custom:1");
@@ -223,8 +241,7 @@ describe("sandbox health", () => {
     runExec.mockRejectedValue(new Error("Docker not installed"));
     await expect(checkSandboxImageRepairPending(cfg)).resolves.toBe("none");
     await expect(checkSandboxImageRepairPending(createSandboxConfig("off"))).resolves.toBe("none");
-    expect(runCommandWithTimeout).not.toHaveBeenCalled();
-    expect(note).not.toHaveBeenCalled();
+    expectNoCalls(runCommandWithTimeout, note);
   });
 
   it("validates the explicit Podman target before checking images", async () => {
@@ -264,10 +281,8 @@ describe("sandbox health", () => {
       }
       return { stdout: "", stderr: "" };
     });
-    const warnings = await maybeRepairSandboxImages(
-      createSandboxConfig("non-main"),
-      mockRuntime,
-      mockPrompter,
+    const warnings = await withEnvAsync(defaultCliEnv, () =>
+      maybeRepairSandboxImages(createSandboxConfig("non-main"), mockRuntime, mockPrompter),
     );
     expect(warnings).toEqual([
       expect.stringContaining(`Sandbox base image missing: ${DEFAULT_SANDBOX_IMAGE}`),
@@ -293,12 +308,10 @@ describe("sandbox health", () => {
     if (!engine) {
       runExec.mockRejectedValue(new Error("Docker not installed"));
     }
-    // Neither the disabled nor the unconfigured outer sandbox selects a Codex runtime.
     resolveCodexHealthApi.mockReturnValue({ status: "not-configured" });
     await onPlatform(platform, () => noteCodexBwrapNamespaceWarnings(cfg));
     expect(runExec.mock.calls.some(([command]) => command === "unshare")).toBe(false);
-    expect(probeCodexWorkspaceWriteSandbox).not.toHaveBeenCalled();
-    expect(note).not.toHaveBeenCalled();
+    expectNoCalls(probeCodexWorkspaceWriteSandbox, note);
   });
 
   it.each([
@@ -338,8 +351,7 @@ describe("sandbox health", () => {
         expect(probeLocalCodexWorkspaceWriteSandbox).toHaveBeenCalledOnce();
         expectNote(denial);
         expect(noteCommandBlock).toHaveBeenCalledTimes(showRepair ? 1 : 0);
-        expect(runExec).not.toHaveBeenCalled();
-        expect(runCommandWithTimeout).not.toHaveBeenCalled();
+        expectNoCalls(runExec, runCommandWithTimeout);
       } finally {
         hostRead.mockRestore();
       }
@@ -563,7 +575,6 @@ describe("sandbox health", () => {
         expect(probeCodexWorkspaceWriteSandbox).not.toHaveBeenCalled();
       }
       if (scenario === "egress-enabled") {
-        // A saved sandboxMode=off row can still require the local Codex check.
         expect(resolveCodexHealthApi).toHaveBeenCalledOnce();
       }
       return;
@@ -582,85 +593,113 @@ describe("sandbox health", () => {
 
   describe("sandbox setup script execution", () => {
     const dirs = useAutoCleanupTempDirTracker(afterEach);
-    const scriptRel = path.join("scripts", "sandbox-image-build.sh");
 
-    beforeEach(() => {
-      runExec.mockImplementation(async (command: string, args: string[]) => {
-        if (command === "docker" && args[0] === "image") {
-          throw Object.assign(new Error("missing image"), { stderr: "No such image" });
-        }
-        if ((command === "docker" && args[0] === "version") || command === "unshare") {
-          return { stdout: "", stderr: "" };
-        }
-        throw new Error(`Unexpected sandbox probe: ${command} ${args.join(" ")}`);
-      });
-      runCommandWithTimeout.mockResolvedValue(createCommandResult());
-      vi.mocked(mockPrompter.confirmRuntimeRepair).mockResolvedValue(true);
-    });
-
-    function mkPackage(script = false): string {
+    function mkPackage(scriptRel?: string): string {
       const root = fs.realpathSync(dirs.make("ocsbx-"));
       fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "openclaw" }));
-      if (script) {
+      if (scriptRel) {
         fs.mkdirSync(path.join(root, "scripts"));
         fs.writeFileSync(path.join(root, scriptRel), "#!/bin/sh\n");
       }
       return root;
     }
 
-    it.each(["missing", "source", "installed"])("locates setup scripts (%s)", async (location) => {
-      let argv1: string, cwd: string, expectedRoot: string | null;
-      if (location === "installed") {
-        expectedRoot = mkPackage(true);
-        argv1 = path.join(expectedRoot, "openclaw.mjs");
-        cwd = dirs.make("ocsbx-cwd-");
-      } else if (location === "source") {
-        argv1 = path.join(mkPackage(), "openclaw.mjs");
-        cwd = expectedRoot = mkPackage(true);
-      } else {
-        // Keep an enclosing checkout above TMPDIR outside package discovery.
-        cwd = path.join(fs.realpathSync(dirs.make("ocsbx-none-")), "node_modules", ".bin");
-        fs.mkdirSync(cwd, { recursive: true });
-        argv1 = path.join(cwd, "openclaw");
-        expectedRoot = null;
-      }
-      fs.writeFileSync(argv1, "");
-      const originalArgv = process.argv;
-      const argv = [...originalArgv];
-      argv[1] = argv1;
-      const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(cwd);
-      let warnings: string[];
-      try {
-        process.argv = argv;
-        warnings = await maybeRepairSandboxImages(
-          createSandboxConfig("all"),
-          mockRuntime,
-          mockPrompter,
-        );
-      } finally {
-        process.argv = originalArgv;
-        cwdSpy.mockRestore();
-      }
-      if (expectedRoot === null) {
-        expect(warnings).toHaveLength(1);
-        expect(runCommandWithTimeout).not.toHaveBeenCalled();
-        expect(note).toHaveBeenCalledWith(
-          "Unable to locate scripts/sandbox-image-build.sh. Run it from the repo root.",
-          "Sandbox",
-        );
-        expect(mockRuntime.log).not.toHaveBeenCalled();
-      } else {
-        expect(warnings).toEqual([]);
-        expect(runCommandWithTimeout).toHaveBeenCalledExactlyOnceWith(
-          ["bash", path.join(expectedRoot, scriptRel)],
-          { timeoutMs: 20 * 60 * 1000, cwd: expectedRoot },
-        );
-        expect(vi.mocked(mockRuntime.log).mock.calls).toEqual([
-          ["Running scripts/sandbox-image-build.sh..."],
-          ["Completed scripts/sandbox-image-build.sh."],
-        ]);
-      }
-      expect(mockRuntime.error).not.toHaveBeenCalled();
+    describe.each([
+      { kind: "default", image: "openclaw-sandbox:trixie-slim", script: "sandbox-image-build.sh" },
+      {
+        kind: "common",
+        image: "openclaw-sandbox-common:trixie-slim",
+        script: "sandbox-common-setup.sh",
+      },
+      {
+        kind: "browser",
+        image: "openclaw-sandbox-browser:trixie-slim",
+        script: "sandbox-browser-setup.sh",
+      },
+    ])("$kind builder", ({ kind, image, script }) => {
+      const scriptRel = path.join("scripts", script);
+
+      beforeEach(() => {
+        runExec.mockImplementation(async (command: string, args: string[]) => {
+          if (command === "docker" && args[0] === "image" && args[2] === image) {
+            throw Object.assign(new Error("missing image"), { stderr: "No such image" });
+          }
+          if (command === "docker" || command === "unshare") {
+            return { stdout: "", stderr: "" };
+          }
+          throw new Error(`Unexpected sandbox probe: ${command} ${args.join(" ")}`);
+        });
+        runCommandWithTimeout.mockResolvedValue(createCommandResult());
+        vi.mocked(mockPrompter.confirmRuntimeRepair).mockResolvedValue(true);
+      });
+
+      it.each(["missing", "cwd", "enclosing-launcher", "source", "installed"])(
+        "uses only the invoked installation (%s)",
+        async (location) => {
+          let argv1: string, cwd: string, expectedRoot: string | null;
+          if (location === "installed" || location === "source") {
+            expectedRoot = mkPackage(scriptRel);
+            argv1 = path.join(
+              expectedRoot,
+              location === "source" ? "src/entry.ts" : "openclaw.mjs",
+            );
+            fs.mkdirSync(path.dirname(argv1), { recursive: true });
+            cwd = mkPackage(scriptRel);
+          } else if (location === "cwd" || location === "enclosing-launcher") {
+            const installedEntry = path.join(mkPackage(), "openclaw.mjs");
+            fs.writeFileSync(installedEntry, "");
+            const otherPackage = mkPackage(scriptRel);
+            cwd = path.join(otherPackage, "docs", "notes");
+            fs.mkdirSync(cwd, { recursive: true });
+            argv1 = installedEntry;
+            if (location === "enclosing-launcher") {
+              argv1 = path.join(otherPackage, "openclaw.mjs");
+              fs.symlinkSync(installedEntry, argv1);
+            }
+            expectedRoot = null;
+          } else {
+            cwd = path.join(fs.realpathSync(dirs.make("ocsbx-none-")), "node_modules", ".bin");
+            fs.mkdirSync(cwd, { recursive: true });
+            argv1 = path.join(cwd, "openclaw");
+            expectedRoot = null;
+          }
+          if (!fs.existsSync(argv1)) {
+            fs.writeFileSync(argv1, "");
+          }
+          const cfg = createSandboxConfig("all");
+          cfg.agents!.defaults!.sandbox!.docker = {
+            image: kind === "browser" ? "example/base:ready" : image,
+          };
+          cfg.agents!.defaults!.sandbox!.browser = { enabled: kind === "browser", image };
+          const originalArgv = process.argv;
+          const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(cwd);
+          let warnings: string[];
+          try {
+            process.argv = [...originalArgv];
+            process.argv[1] = argv1;
+            warnings = await maybeRepairSandboxImages(cfg, mockRuntime, mockPrompter);
+          } finally {
+            process.argv = originalArgv;
+            cwdSpy.mockRestore();
+          }
+          if (expectedRoot === null) {
+            expect(warnings).toHaveLength(1);
+            expect(runCommandWithTimeout).not.toHaveBeenCalled();
+            expect(note).toHaveBeenCalledWith(
+              `Unable to locate ${scriptRel} in this OpenClaw installation. Run it from a trusted source checkout.`,
+              "Sandbox",
+            );
+            expect(mockRuntime.log).not.toHaveBeenCalled();
+          } else {
+            expect(warnings).toEqual([]);
+            expect(runCommandWithTimeout).toHaveBeenCalledExactlyOnceWith(
+              ["bash", path.join(expectedRoot, scriptRel)],
+              { timeoutMs: 20 * 60 * 1000, cwd: expectedRoot },
+            );
+          }
+          expect(mockRuntime.error).not.toHaveBeenCalled();
+        },
+      );
     });
   });
 });

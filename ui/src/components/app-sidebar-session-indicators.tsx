@@ -12,14 +12,9 @@ import { sidebarSessionMetaId, sidebarSessionStateId } from "./app-sidebar-sessi
 import { describeSessionState } from "./session-leading-indicator.ts";
 import { sidebarSessionBadgeFacts } from "./session-row-badge-presentation.ts";
 import { Icon, sessionIcon } from "./solid/icon.tsx";
-import {
-  renderSessionLeadingState,
-  sessionRunVisibility,
-  SessionRowBadges,
-} from "./solid/session-presentation.tsx";
+import { renderSessionLeadingState, SessionRowBadges } from "./solid/session-presentation.tsx";
 import { EMPTY_VIEWER_IDENTITIES } from "./solid/viewer-facepile.tsx";
 import "./tooltip.ts";
-/** Compose independently owned session state and context indicators. */
 export function renderSidebarSessionIndicators(
   host: () => SessionListHost,
   readSession: () => SidebarRecentSession,
@@ -63,16 +58,12 @@ export function renderSidebarSessionIndicators(
         )
       : undefined;
   });
-  // Person sections already own durable attribution. Restore the row avatar
-  // only for live presence; pinned and archive-attribution rows have no matching header.
   const ownerRepeatedBySection = createMemo(
     () =>
       host().sessionsGrouping === "person" &&
       !readSession().pinned &&
       ownerAttribution() !== "archived",
   );
-  // A self filter already identifies solo ownership. Keep shared rows and
-  // archive attribution visible; the participant count includes unshown faces.
   const selfUser = createMemo(() => {
     const gateway = host().sessionDataContext?.gateway;
     return gateway ? gatewayPresentationScope(gateway).displayUser : null;
@@ -120,7 +111,6 @@ export function renderSidebarSessionIndicators(
     get icon() {
       return readIcon?.();
     },
-    runVisibility: sessionRunVisibility,
   });
   const stateDescription = createMemo(() => describeSessionState(readSession()));
   const snoozed = createMemo(
@@ -212,7 +202,9 @@ export function renderSidebarSessionIndicators(
           />
           <SessionRowBadges
             {...readSession()}
-            hasComposerDraft={readSession().hasComposerDraft === true}
+            hasComposerDraft={
+              readSession().hasComposerDraft === true && !host().routeOpensDraft(readSession())
+            }
             pullRequest={pullRequest()}
             pullRequestCount={badges().pullRequestCount}
             hasApproval={badges().hasApproval}

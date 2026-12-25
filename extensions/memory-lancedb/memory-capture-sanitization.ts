@@ -6,20 +6,15 @@ import { escapeRegExp, truncateUtf16Safe } from "openclaw/plugin-sdk/text-utilit
 const MEDIA_NOTE_HEADER = /^\[media attached(?: \d+\/\d+)?: /;
 
 export function dropMediaNoteLines(text: string): string {
-  // Captions occupy following lines; inline legacy text remains ordinary content.
   return text
     .split("\n")
     .filter((line) => !(MEDIA_NOTE_HEADER.test(line) && line.endsWith("]")))
     .join("\n");
 }
 
-// Match producer provenance, not labels that users or plugins may also write.
-// Keep the marker byte-identical with src/auto-reply/reply/inbound-context-marker.ts.
 const MARKER_HEADER_LINE_RE = /^[^\n]*⟦openclaw:ctx⟧[ \t]*$/m;
 const MARKER_JSON_BLOCK_RE =
   /^[^\n]*⟦openclaw:ctx⟧[ \t]*\n[ \t]*```json[ \t]*\n[\s\S]*?\n[ \t]*```[ \t]*\n?/gm;
-// Only chronological windows retain an inbound envelope inside their body.
-// Other prose headers defer to the current-message marker in the sanitize loop.
 const LEADING_CHRONOLOGICAL_MARKER_HEADER_RE =
   /^\s*[^\n]*chronological[^\n]*⟦openclaw:ctx⟧[ \t]*(?:\n|$)/;
 
@@ -49,20 +44,12 @@ const LEADING_CURRENT_MESSAGE_ID_SENDER_RE = /^#\d+\s+[^\n:]{1,100}:\s*/;
 
 const CONTEXT_HEADER_RE = /^Context:[ \t]*⟦openclaw:ctx⟧[ \t]*$/m;
 
-// Catch compact and legacy pretty-printed envelope JSON without a header marker.
-// Compound transport keys avoid rejecting ordinary user JSON such as "sender".
 const ENVELOPE_JSON_LINE_RE =
   /^\s*\{\s*(?:\n\s*)?"(?:chat_id|message_id|reply_to_id|sender_id|conversation_label|conversation_info|sender_name|channel_id|channel_type|group_subject|group_channel|group_space|topic_id|thread_label)"\s*:/m;
 
-// formatInboundEnvelope prefixes, e.g. "[Telegram Alice +5m]". Require elapsed
-// time or weekday/date inside the leading bracket; bound matching work and
-// retain the header capture for sender-prefix validation.
 const INBOUND_ENVELOPE_PREFIX_RE =
   /^\[([^\]\n]{0,300}?(?:\s\+(?:\d+[smhdwy]|just now)\b|\s[A-Za-z]{3}\s\d{4}-\d{2}-\d{2})[^\]\n]{0,200})\]\s/;
 
-// Marker-free envelopes need a known channel plus a sender label and a stronger
-// group/body-sender signal. Channel ids and display labels can have mixed case.
-// An empty channel list must disable detection rather than match every bracket.
 const ENVELOPE_KNOWN_CHANNEL_PATTERN =
   BUNDLED_CHAT_CHANNEL_ENVELOPE_PREFIXES.map(escapeRegExp).join("|");
 const INBOUND_ENVELOPE_KNOWN_CHANNEL_PREFIX_RE: RegExp | null = ENVELOPE_KNOWN_CHANNEL_PATTERN
@@ -72,7 +59,6 @@ const INBOUND_ENVELOPE_KNOWN_CHANNEL_PREFIX_RE: RegExp | null = ENVELOPE_KNOWN_C
     )
   : null;
 
-// Bound sender-label matching; the header must authorize stripping this body prefix.
 const ENVELOPE_BODY_SENDER_PREFIX_RE = /^([^\n:]{1,120}):\s/;
 const ENVELOPE_BODY_DIRECT_PREFIX = "(sender)";
 const ENVELOPE_BODY_SELF_PREFIX = "(self)";
@@ -109,19 +95,13 @@ export function looksLikeEnvelopeSludge(text: string): boolean {
     CURRENT_MESSAGE_MARKERS.some((marker) => text.includes(marker)) ||
     ACTIVE_TURN_RECOVERY_RE.test(text) ||
     ENVELOPE_JSON_LINE_RE.test(text) ||
-    // Marker-free channel brackets need a stronger group/thread or sender signal
-    // so user prose like `[Signal Hill] ...` remains ordinary text.
     INBOUND_ENVELOPE_PREFIX_RE.test(text) ||
     matchKnownChannelMarkerFreeEnvelopePrefix(text) !== null
   );
 }
 
-// Matches injectTimestamp in src/auto-reply/reply/strip-inbound-meta.ts.
 const LEADING_TIMESTAMP_PREFIX_RE = /^\[[A-Za-z]{3} \d{4}-\d{2}-\d{2} \d{2}:\d{2}[^\]]*\] */;
 
-// Group envelopes can name the room in the header and sender in the body
-// ("[Slack #general] Alice: text"). Preserve user labels such as "TODO:" unless
-// the header or a direct/self marker identifies them as transport metadata.
 function stripEnvelopeBodySenderPrefix(body: string, headerInside: string): string {
   const match = body.match(ENVELOPE_BODY_SENDER_PREFIX_RE);
   if (!match) {
@@ -231,8 +211,6 @@ function stripLeadingCurrentMessageContextBeforeEnvelope(text: string): string {
     const currentMessagePrefixMatch = plainBody.match(LEADING_CURRENT_MESSAGE_ID_SENDER_RE);
     return currentMessagePrefixMatch ? plainBody.slice(currentMessagePrefixMatch[0].length) : text;
   }
-  // `Current message:` is current-turn transport context. Strip it only when a
-  // real current-message body follows; otherwise preserve the text for normal capture.
   return candidateText.slice(envelopeIndex);
 }
 
@@ -309,36 +287,29 @@ function stripLeadingChronologicalContextBlocks(text: string): string {
   return cleaned;
 }
 
-/** Remove injected transport context before capture; empty means no user text survived. */
 export function sanitizeForMemoryCapture(text: string): string {
   if (!text) {
     return "";
   }
 
-  // Pre-truncate to cap regex work on very large inputs (ReDoS mitigation)
   const MAX_SANITIZE_CHARS = 10_000;
   let cleaned =
     text.length > MAX_SANITIZE_CHARS ? truncateUtf16Safe(text, MAX_SANITIZE_CHARS) : text;
   let strippedInjectedContext = false;
 
   cleaned = cleaned.replace(LEADING_TIMESTAMP_PREFIX_RE, "");
-  // Media notes are presentation-only prompt lines. Drop the whole rendered line;
-  // never parse attachment identity back out of its text projection.
   cleaned = dropMediaNoteLines(cleaned);
   const afterDeliveryHints = stripLeadingMessageToolDeliveryHints(cleaned);
   strippedInjectedContext ||= afterDeliveryHints !== cleaned;
   cleaned = afterDeliveryHints;
 
-  // Match the same label-independent metadata as looksLikeEnvelopeSludge.
   const afterJsonMetaBlocks = cleaned.replace(MARKER_JSON_BLOCK_RE, "");
   strippedInjectedContext ||= afterJsonMetaBlocks !== cleaned;
   cleaned = afterJsonMetaBlocks;
 
-  // Leading chat windows retain only a following real inbound envelope.
   const afterChronologicalContext = stripLeadingChronologicalContextBlocks(cleaned);
   strippedInjectedContext ||= afterChronologicalContext !== cleaned;
   cleaned = afterChronologicalContext;
-  // Bound repeated stripping of prose context headers left after fenced metadata.
   for (let pass = 0; pass < 16; pass += 1) {
     const headerMatch = cleaned.match(MARKER_HEADER_LINE_RE);
     if (headerMatch?.index === undefined) {
@@ -346,11 +317,9 @@ export function sanitizeForMemoryCapture(text: string): string {
     }
     const before = cleaned.slice(0, headerMatch.index);
     if (before.trim().length > 0) {
-      // User content precedes the header; all trailing context can be dropped.
       cleaned = before;
       break;
     }
-    // Remove a leading prose header and body. Leave unmatched fences for the next pass.
     const lineEnd = cleaned.indexOf("\n");
     const afterHeader = lineEnd === -1 ? "" : cleaned.slice(lineEnd + 1);
     const afterPlainTextMetadata = afterHeader.trimStart().startsWith("```json")
@@ -360,8 +329,6 @@ export function sanitizeForMemoryCapture(text: string): string {
     cleaned = afterPlainTextMetadata;
   }
 
-  // Active-memory context can be prepended before the real user prompt; strip
-  // that known block before the generic context-header truncation below.
   const afterActiveMemoryContext = cleaned.replace(
     /^Context:[ \t]*\n<active_memory_plugin>[\s\S]*?<\/active_memory_plugin>\s*/gm,
     "",
@@ -369,14 +336,12 @@ export function sanitizeForMemoryCapture(text: string): string {
   strippedInjectedContext ||= afterActiveMemoryContext !== cleaned;
   cleaned = afterActiveMemoryContext;
 
-  // Strip the marked channel-context header and everything after it.
   const untrustedLineMatch = CONTEXT_HEADER_RE.exec(cleaned);
   if (untrustedLineMatch) {
     strippedInjectedContext = true;
     cleaned = cleaned.slice(0, untrustedLineMatch.index);
   }
 
-  // Only strip the body sender after matching its surviving envelope header.
   cleaned = stripLeadingInboundEnvelope(cleaned, {
     allowAmbiguousMarkerFree: strippedInjectedContext,
   });

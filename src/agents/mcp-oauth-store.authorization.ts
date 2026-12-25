@@ -13,8 +13,6 @@ type AuthorizationState = {
   references: number;
 };
 
-// This is the credential writer's live publication, not a second credential store.
-// It contains no tokens and never supplies canonical reads or refresh decisions.
 const databases = new Map<string, Map<string, AuthorizationState>>();
 let observingLifecycle = false;
 
@@ -106,7 +104,6 @@ export function retainMcpOAuthAuthorizationState(
         }
       };
     },
-    /** Called synchronously before the native lease owner can grant COMMIT. */
     fence() {
       assertCurrent();
       owner.revision = {};
@@ -117,8 +114,6 @@ export function retainMcpOAuthAuthorizationState(
           return;
         }
         settled = true;
-        // Settlement must survive caller revocation and database close. It can never
-        // publish into a replacement owner, and an unknown outcome never reopens this one.
         if (!known) {
           owner.uncertain = true;
         } else if (fact) {

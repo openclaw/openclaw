@@ -11,8 +11,6 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 package, filename, checksum = module.TDLIB_PREBUILT[(platform.system().lower(), platform.machine().lower())]
 if prepare:
-    # Canonical helper checksum-verifies the pinned public package; no session
-    # configuration, broker request, or Telegram authorization is performed.
     module.ensure_prebuilt_tdjson()
 root = module.TDLIB_CACHE_ROOT / checksum[:16]
 found = list(root.rglob(filename))

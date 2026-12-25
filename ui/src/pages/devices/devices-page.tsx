@@ -3,7 +3,7 @@ import type {
   EnvironmentsListResult,
   SystemInfoResult,
 } from "@openclaw/gateway-protocol";
-import { createEffect, createMemo, createSignal, latest, onSettled } from "solid-js";
+import { createEffect, createMemo, createSignal, latest, onSettled, Show } from "solid-js";
 import { GATEWAY_EVENT_DEVICE_PAIR_CHANGED } from "../../../../src/gateway/events.js";
 import type { PresenceEntry } from "../../api/types.ts";
 import { subtitleForRoute, titleForRoute } from "../../app-navigation.ts";
@@ -15,6 +15,7 @@ import {
 } from "../../app/operator-access.ts";
 import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
 import { readPresenceEntries } from "../../app/user-profile.ts";
+import { Icon } from "../../components/solid/icon.tsx";
 import { LearnMoreLink, SettingsPageHeader } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
@@ -46,6 +47,7 @@ import { createDevicesDialogs } from "./devices-dialogs.ts";
 import { createInventoryPresentation } from "./devices-inventory-presentation.ts";
 import { createDevicePolicyActions } from "./devices-policy-actions.ts";
 import { createDevicePolicyReads, devicePolicyViewProps } from "./devices-policy-reads.ts";
+import { SshEditor, type Machine } from "./ssh-machines.tsx";
 import {
   createDeviceInventoryRead,
   type InventoryReadReceipt,
@@ -64,7 +66,6 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   >(undefined, {
     ownedWrite: true,
   });
-  // Event admission compares against the latest delivery, before Solid's next flush.
   let connectivitySignature = presenceConnectivitySignature([]);
   function updatePresence(entries: PresenceEntry[]) {
     const signature = presenceConnectivitySignature(entries);
@@ -88,12 +89,12 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   let routeDataInitialized = false;
   let stopGatewayEvents: (() => void) | undefined;
   let publishData = () => {};
-  // Request admission and policy drafts retain their synchronous mutation contract.
   const pageData = projectMutableSource(
     () => dataState,
     (readState) => readState(),
   );
   publishData = pageData.publish;
+  const [editing, setEditing] = createSignal<Machine>();
   const configProjection = projectRuntimeConfig(context.runtimeConfig);
   const dialogs = createDevicesDialogs({
     canManagePairing: () => gatewayBinding.connected && canManagePairing,
@@ -105,10 +106,6 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     rotateDevice: (params) =>
       inventoryActions.run(() => runPageTask((pageState) => rotateDeviceToken(pageState, params)))
         .result,
-    setDevicesError: (message) => {
-      dataState.devicesError = message;
-      publishData();
-    },
   });
   const presenceTask = createPageRequest(() => {}, {
     task: async (_args: void, { signal }) =>
@@ -136,7 +133,6 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
         return;
       }
       setGatewaySystemInfo(result);
-      // Quiet node reloads also fetch stats; a fresh snapshot restarts the periodic deadline.
       systemInfoPolling.stop();
       systemInfoPolling.start();
     },
@@ -172,7 +168,6 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     }
   });
   const gatewayBinding = useGatewayPage({
-    // Replacement authority must advance while the old save presentation is held.
     getGateway: () => latest(() => context.gateway),
     onIdentityChange: (change) => {
       configGateway = null;
@@ -231,7 +226,6 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   });
   onSettled(() => {
     syncConfigCustody();
-    // Config receipts record which connection owns the accepted policy draft.
     const stopConfig = configProjection.subscribe(syncConfigCustody);
     const stopRoute = context.router.subscribe(() => {
       inventoryActions.retire();
@@ -266,7 +260,15 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     publishData();
   }
 
+  let savedHash: string | undefined;
   function syncConfigCustody() {
+    const hash = context.runtimeConfig.state.configSnapshot?.hash;
+    if (hash && hash !== savedHash) {
+      if (savedHash && gatewayBinding.connected && canRead) {
+        refreshNodeInventory(true);
+      }
+      savedHash = hash;
+    }
     if (currentConfigObject(context.runtimeConfig.state)) {
       configGateway = gatewayBinding.gateway;
       configClient = gatewayBinding.client;
@@ -400,14 +402,17 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     canManagePairing = nextPairing;
     if (!canRead) {
       dataState.nodes = [];
+      dataState.nodesLoadError = null;
       clearInventorySamples();
     }
     if (!canManagePairing) {
       dataState.devicesList = null;
       dataState.devicesError = null;
+      dataState.devicesLoadError = null;
       dialogs.cancel();
     }
     if (!canAdmin) {
+      setEditing(undefined);
       dataState.execApprovalsSnapshot = null;
       dataState.execApprovalsForm = null;
       dataState.execApprovalsDirty = false;
@@ -448,6 +453,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   }
 
   function resetServerState(snapshot: ApplicationGatewaySnapshot) {
+    setEditing(undefined);
     policyActions.retire();
     inventoryActions.retire();
     dialogs.cancel();
@@ -502,7 +508,6 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     if (canManagePairing && !pageState.devicesList && !pageState.devicesLoading) {
       void refreshDeviceInventory();
     }
-    // A shared display read after an offline mount still needs an editable draft.
     void context.runtimeConfig.ensureLoaded().catch(() => undefined);
     if (canAdmin && !pageState.execApprovalsSnapshot && !pageState.execApprovalsLoading) {
       refreshExecApprovals();
@@ -546,7 +551,6 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     const result = runPageTask((current) =>
       kind === "nodes" ? loadNodes(current, { quiet }) : loadDevices(current, { quiet }),
     );
-    // The first promise includes trailing refreshes; queued callers resolve before that drain.
     if (!queued) {
       const receipt = { gateway, state, epoch, result };
       (kind === "nodes" ? setNodesRead : setDevicesRead)(receipt);
@@ -570,14 +574,11 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   }
 
   function clearInventorySamples() {
-    // Binding disposal also resets request state; only live snapshots publish samples.
     updatePresence([]);
     setGatewaySystemInfo(null);
     setDesktopEnvironments(undefined);
   }
 
-  // Confirm before discarding a target's dirty draft. Cancellation retains the target, form,
-  // scope, and dirty flag; rendering restores the selector to that retained target.
   async function changeExecApprovalsTarget(kind: "gateway" | "node", nodeId: string | null) {
     const devices = dataState;
     if (devices.execApprovalsDirty && !(await dialogs.confirmExecApprovalsDiscard())) {
@@ -629,7 +630,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
 
   function viewProps(): DevicesProps {
     const devices = pageData.read();
-    const config = configRead().state;
+    const { state: config, canPatch } = configRead();
     const gatewaySnapshot = gatewayBinding.snapshot ?? context.gateway.snapshot;
     return {
       configRead: policyReads.config,
@@ -637,7 +638,8 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       loading: devices.nodesLoading,
       initialInventoryReady: routeDataInitialized,
       inventoryRead,
-      inventoryScope: inventoryScope(),
+      inventoryScope: devices,
+      onEditSsh: (machine) => setEditing(machine),
       onReloadInventory: () => {
         refreshNodeInventory();
         if (canManagePairing) {
@@ -652,8 +654,10 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       gatewaySystemInfo: gatewaySystemInfo(),
       desktopEnvironments: desktopEnvironments(),
       lastError: devices.lastError,
+      nodesLoadError: devices.nodesLoadError,
       devicesLoading: devices.devicesLoading,
       devicesError: devices.devicesError,
+      devicesLoadError: devices.devicesLoadError,
       devicesList: devices.devicesList,
       devicesDeciding: devices.devicesDeciding,
       canPairDevice: canAdmin,
@@ -661,6 +665,8 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       canAdmin,
       roleAllowsAdmin,
       configForm: bindingConfig(config),
+      sshConfig:
+        canAdmin && gatewayBinding.connected && canPatch ? context.runtimeConfig : undefined,
       ...devicePolicyViewProps(devices, config, canRead && gatewayBinding.connected),
       execApprovalsSnapshot: approvalsSnapshot(),
       execApprovalsTarget,
@@ -688,8 +694,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
           void dialogs.confirmInventoryRemoval({ kind: "stale", entries });
         }
       },
-      onDeviceRotate: (device, role, scopes) =>
-        void dialogs.reportRotationOutcome(device, role, scopes),
+      onDeviceRotate: (device, role) => void dialogs.reportRotationOutcome(device, role),
       onDeviceRevoke: (device, role) => void dialogs.confirmTokenRevoke(device, role),
       onDeviceRename: (device) => void dialogs.editAlias(device),
       onLoadConfig: () => void context.runtimeConfig.discardDraft({ reloadOnly: true }),
@@ -708,13 +713,24 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   const view = createMemo(viewProps);
   createEffect(
     createMemo(() => props.routeData),
-    // Receipt adoption samples live admission; useGatewayPage owns Gateway observation.
     setRouteData,
   );
   return (
     <openclaw-devices-page>
       <SettingsPageHeader
         title={titleForRoute("devices", t)}
+        actions={
+          <button
+            class="btn"
+            title={
+              view().connected && !view().canPairDevice ? t("devices.pairing.adminRequired") : ""
+            }
+            disabled={!view().connected || !view().canPairDevice}
+            onClick={() => view().onDevicePairSetupOpen()}
+          >
+            <Icon name="plus" /> {t("devices.pairing.button")}
+          </button>
+        }
         subtitle={
           <>
             {subtitleForRoute("devices", t)}{" "}
@@ -729,6 +745,16 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
           execApprovalsSaving={policyActions.approvalsSaving() || view().execApprovalsSaving}
         />
       </SettingsWorkspace>
+      <Show when={editing()} keyed>
+        {(machine) => (
+          <SshEditor
+            machine={machine}
+            config={view().sshConfig}
+            saved={gatewayBinding.connected && Boolean(view().savedConfig)}
+            close={() => setEditing(undefined)}
+          />
+        )}
+      </Show>
     </openclaw-devices-page>
   );
 }

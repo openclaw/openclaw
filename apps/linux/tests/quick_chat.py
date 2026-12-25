@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import signal
 import socket
 import struct
 import threading
@@ -381,6 +382,63 @@ class QuickChatFixture(GatewayFixture):
                 and banner.y < selector.y + selector.height and selector.y < banner.y + banner.height):
             raise RuntimeError("The Quick Chat error banner overlaps the agent selector")
         self.record("the collapsed error banner leaves the agent selector clear")
+
+        dashboard = next(
+            parts[0] for line in self.chrome.command("wmctrl", "-lp").splitlines()
+            if len(parts := line.split(None, 4)) == 5 and parts[2] == str(app.pid)
+            and parts[0] != self.quickchat_window
+        )
+        self.chrome.command("xdotool", "windowminimize", dashboard)
+        self.chrome.until(lambda: "Iconic" in self.chrome.state(dashboard), "minimized dashboard")
+        for count, command, text, is_error in (
+            (6, "/btw What is 17 * 19?", "323", False),
+            (7, "/side Explain this error.", "The side question could not be answered.", True),
+        ):
+            fill(command)
+            self.hold_next_ack = True
+            self.chrome.command("xdotool", "key", "--clearmodifiers", "ctrl+Return")
+            send = self.wait_for_send(count)
+            send["client"].send_json({
+                "type": "event", "event": "chat.side_result", "payload": {
+                    "sessionKey": send["sessionKey"], "runId": send["idempotencyKey"],
+                    "kind": "btw", "text": text, "isError": is_error,
+                },
+            })
+            send["client"].send_json({
+                "type": "event", "event": "chat", "payload": {
+                    "sessionKey": send["sessionKey"], "runId": send["idempotencyKey"],
+                    "state": "final",
+                },
+            })
+            if is_error:
+                self.chrome.manager.send_signal(signal.SIGSTOP)
+                try:
+                    self.acknowledge(send)
+                    wait("", ("alert", "notification"), prefix=True, predicate=lambda node:
+                         node.get_state_set().contains(Atspi.StateType.SHOWING))
+                    time.sleep(0.122)
+                finally:
+                    self.chrome.manager.send_signal(signal.SIGCONT)
+            else:
+                self.acknowledge(send)
+                wait(text)
+            self.chrome.until(lambda: "Normal" in self.chrome.state(dashboard), "restored dashboard")
+            self.capture("side-error" if is_error else "side-answer")
+            self.chrome.until(
+                lambda: int(self.quickchat_window, 16) == int(self.chrome.command("xdotool", "getactivewindow")),
+                "Quick Chat keyboard focus after Ctrl+Enter",
+            )
+            fill("A new question")
+            wait("Send message", ("button", "push button"), predicate=lambda node:
+                 node.get_state_set().contains(Atspi.StateType.SENSITIVE))
+        self.record("Ctrl+Enter keeps side answers and errors visible after opening the dashboard")
+        self.chrome.command("xdotool", "mousemove", "--window", dashboard, "50", "200", "click", "1")
+        self.chrome.until(
+            lambda: int(self.chrome.command("xdotool", "getactivewindow")) == int(dashboard, 16)
+            and "IsUnMapped" in self.chrome.command("xwininfo", "-id", self.quickchat_window),
+            "Quick Chat to dismiss on a later dashboard click",
+        )
+        self.record("clicking the dashboard dismisses Quick Chat after a side question")
         if self.failure:
             raise RuntimeError(self.failure)
         self.passed = True

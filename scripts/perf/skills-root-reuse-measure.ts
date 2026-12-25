@@ -1,17 +1,3 @@
-/**
- * Synthetic async skill preparation: project / no project / project, three shadow groups.
- * Prepare once, then run >=5 AB/BA timing pairs, A/A controls, and separate allocation pairs:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/skills-root-reuse-measure.ts --prepare
- * Before editing, save both workspace-skill-loader.ts and skill-precedence.ts beside their
- * sources as .baseline.ts; redirect the saved loader import to ./skill-precedence.baseline.js.
- * Add --owner src/skills/loading/workspace-skill-loader.baseline.ts for that saved baseline.
- * Remove the two saved modules after the comparison.
- * Acceptance: equal selections; no warm discovery tasks; three cold warnings and zero warm
- * warnings after the fix; no material CPU/allocation regression. --count-fs measures warm
- * fs calls separately from timing/allocation passes. This is owner proof, not
- * Gateway latency. --cold counts JS synchronous fs API calls on the real source reader;
- * native/internal syscalls and worker startup are not included in those counts.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -23,6 +9,7 @@ import { mock } from "node:test";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -202,11 +189,7 @@ try {
     const profiler = values.allocations ? new inspector.Session() : undefined;
     profiler?.connect();
     if (profiler) {
-      await profiler.post("HeapProfiler.startSampling", {
-        samplingInterval: 16384,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startConnectedHeapSampling(profiler, 16384);
     }
     const cpuStart = process.cpuUsage();
     const start = performance.now();
@@ -231,9 +214,7 @@ try {
     let allocatedBytes: number | undefined;
     if (profiler) {
       const { profile } = await profiler.post("HeapProfiler.stopSampling");
-      const sum = (node: inspector.HeapProfiler.SamplingHeapProfileNode): number =>
-        node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-      allocatedBytes = sum(profile.head);
+      allocatedBytes = sumSampledHeapBytes(profile.head);
       profiler.disconnect();
     }
     const orderedSamples = samples.toSorted((left, right) => left - right);

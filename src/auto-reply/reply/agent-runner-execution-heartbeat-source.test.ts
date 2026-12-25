@@ -1,4 +1,3 @@
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { extractMessagingToolSourceReplyPayload } from "../../agents/embedded-agent-messaging-extraction.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
@@ -13,6 +12,7 @@ import {
   createFollowupRun,
   createMinimalRunAgentTurnParams,
   getExecuteAgentTurnForTest,
+  makeTestSessionStorePath,
   runFallbackCandidate,
   setupAgentRunnerExecutionTestState,
   useProductionEmbeddedRunExecutionParamsForTest,
@@ -66,7 +66,6 @@ describe.each(["cli", "embedded"] as const)("%s source delivery", (runtime) => {
         | undefined;
       let sendError: unknown;
       runAgent.mockImplementationOnce(async (runParams: RunEmbeddedAgentInternalParams) => {
-        // Exercise the actual runner policy and tool factory while the run owns delivery.
         const message = (
           await createOpenClawToolsAsync({
             config: runParams.config,
@@ -144,8 +143,6 @@ describe.each(["cli", "embedded"] as const)("%s source delivery", (runtime) => {
       } catch (error) {
         sourceFailure = error;
       }
-      // CLI is already admitted by its candidate owner; embedded admission is
-      // deferred to the runner. Both must retain the original live authority.
       if (!isCli) {
         try {
           await params.preparedRunAdmission!.admit(runtime, "source-test-runtime");
@@ -157,7 +154,7 @@ describe.each(["cli", "embedded"] as const)("%s source delivery", (runtime) => {
     });
     const execute = await getExecuteAgentTurnForTest();
     const params = createMinimalRunAgentTurnParams({ followupRun, opts: {} });
-    params.storePath = path.join(followupRun.run.workspaceDir, "sessions.json");
+    params.storePath = makeTestSessionStorePath();
     params.sessionKey = sessionKey;
     const target = {
       agentId: followupRun.run.agentId,

@@ -16,12 +16,15 @@ export class SessionLabelOwnerIndex {
   }
 
   isLabelInUse(label: string, excludedKeys: readonly string[]): boolean {
+    return !this.findOwners(label, excludedKeys).next().done;
+  }
+
+  *findOwners(label: string, excludedKeys: readonly string[]): Generator<string, void> {
     for (const sessionKey of this.#owners.get(label) ?? []) {
       if (!excludedKeys.includes(sessionKey)) {
-        return true;
+        yield sessionKey;
       }
     }
-    return false;
   }
 
   replaceEntry(
@@ -58,6 +61,7 @@ type SessionModelOverrideSelection = Pick<
   | "modelOverrideSource"
   | "modelOverrideRouteResolution"
   | "agentRuntimeOverride"
+  | "agentRuntimeOverrideSource"
 >;
 
 export function selectSessionModelOverride(
@@ -69,10 +73,10 @@ export function selectSessionModelOverride(
     modelOverrideSource: entry.modelOverrideSource,
     modelOverrideRouteResolution: entry.modelOverrideRouteResolution,
     agentRuntimeOverride: entry.agentRuntimeOverride,
+    agentRuntimeOverrideSource: entry.agentRuntimeOverrideSource,
   };
 }
 
-/** Carries only user/runtime selection into a new dashboard fork. */
 export function inheritSessionSelection(
   parentEntry: SessionEntry | undefined,
 ): Partial<InternalSessionEntry> {
@@ -99,7 +103,12 @@ export function inheritSessionSelection(
       ? { modelOverrideRouteResolution: parentEntry.modelOverrideRouteResolution }
       : {}),
     ...(inheritModelSelection && parentEntry.agentRuntimeOverride
-      ? { agentRuntimeOverride: parentEntry.agentRuntimeOverride }
+      ? {
+          agentRuntimeOverride: parentEntry.agentRuntimeOverride,
+          ...(parentEntry.agentRuntimeOverrideSource
+            ? { agentRuntimeOverrideSource: parentEntry.agentRuntimeOverrideSource }
+            : {}),
+        }
       : {}),
     ...(parentEntry.contextWindow ? { contextWindow: parentEntry.contextWindow } : {}),
     ...(parentEntry.thinkingLevel ? { thinkingLevel: parentEntry.thinkingLevel } : {}),

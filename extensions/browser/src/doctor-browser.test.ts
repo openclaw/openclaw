@@ -75,8 +75,19 @@ const managedHost = {
 } satisfies DoctorHost;
 
 async function diagnose(browser: BrowserConfig, overrides: DoctorHost = {}) {
-  vi.stubEnv("OPENCLAW_STATE_DIR", dirs.make("browser-doctor-"));
+  const tmpDir = dirs.make("browser-doctor-");
+  vi.stubEnv("OPENCLAW_STATE_DIR", tmpDir);
+  vi.stubEnv("OPENCLAW_INTERNAL_WORKER_TMPDIR", tmpDir);
   const host = { ...managedHost, ...overrides };
+  const lstatSync = fs.lstatSync;
+  vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
+    const stat = lstatSync(...args);
+    if (args[0] === tmpDir && stat && host.getUid) {
+      const uid = host.getUid();
+      stat.uid = typeof stat.uid === "bigint" ? BigInt(uid) : uid;
+    }
+    return stat;
+  });
   const env: NodeJS.ProcessEnv = host.env;
   Object.defineProperty(process, "platform", { ...platformDescriptor, value: host.platform });
   Object.defineProperty(process, "getuid", { configurable: true, value: host.getUid });

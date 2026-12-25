@@ -32,7 +32,6 @@ const originalTransport = ["connected", "disconnect"].map(
 const disconnect = vi.fn();
 
 beforeEach(() => {
-  // Each case enters the executable again; the entry deliberately exports no runner.
   vi.resetModules();
   runtime.assertSupportedRuntime.mockReset().mockResolvedValue();
   runtime.runWorkerProcess.mockReset().mockResolvedValue();

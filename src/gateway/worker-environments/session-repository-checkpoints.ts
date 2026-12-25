@@ -17,6 +17,7 @@ import type { SessionRepositoryWorkspaceRecord } from "../../state/session-repos
 import { MAX_WORKSPACE_RESULT_GIT_PACK_BYTES } from "../../worker/node-workspace-transfer-protocol.js";
 import { readGitHubRepositoryPublicationMetadata } from "../github-repository-publication-snapshot.js";
 import {
+  type RepositoryCheckpointBaseline,
   checkpointRef,
   publicationRef,
   publishCheckpointRefs,
@@ -60,7 +61,6 @@ import {
   workerWorkspaceResultStaging,
 } from "./workspace-result-staging.js";
 
-// Preserve the checkpoint owner's existing public payload type import path.
 export type { SessionRepositoryCheckpointPayload } from "./session-repository-checkpoints.types.js";
 
 type CheckpointOwner = { workspaceId: string; store?: SessionRepositoryWorkspaceStore };
@@ -83,7 +83,7 @@ async function owner(params: CheckpointOwner) {
 }
 
 function assertBase(
-  workspace: SessionRepositoryWorkspaceRecord,
+  workspace: RepositoryCheckpointBaseline,
   snapshot: Pick<StagedWorkerArtifactInventory, "base" | "current" | "baseManifestRef">,
 ) {
   if (
@@ -222,8 +222,6 @@ async function withRepositoryCheckpoint<
             },
           );
         } catch (error) {
-          // Optional publication corruption cannot discard verified recovery bytes.
-          // Once the consumer starts, its failures and effects must propagate unchanged.
           if (useStarted) {
             throw error;
           }
@@ -263,23 +261,65 @@ export async function recoverSessionRepositoryCheckpoint(
   });
 }
 
+type RepositoryCheckpointInput = RepositoryGitHistory & {
+  checkpointRef?: string;
+  stagingRoot: string;
+  baseManifestRaw: string;
+  currentManifestRaw: string;
+  baseManifestRef: string;
+  currentManifestRef: string;
+  publicationStagingRoot?: string;
+  publicationDigest?: string;
+  requireGitHistory?: boolean;
+  assertCurrent: () => void;
+};
+
 export async function stageSessionRepositoryCheckpoint(
-  params: CheckpointOwner &
-    RepositoryGitHistory & {
-      expectedRevision: number;
-      checkpointRef?: string;
-      stagingRoot: string;
-      baseManifestRaw: string;
-      currentManifestRaw: string;
-      baseManifestRef: string;
-      currentManifestRef: string;
-      publicationStagingRoot?: string;
-      publicationDigest?: string;
-      requireGitHistory?: boolean;
-      assertCurrent: () => void;
-    },
+  params: CheckpointOwner & RepositoryCheckpointInput & { expectedRevision: number },
 ) {
   const { store, workspace, current: currentWorkspace, root } = await owner(params);
+  let ref = params.checkpointRef;
+  const assertRevision = () => {
+    params.assertCurrent();
+    const latest = currentWorkspace();
+    if (
+      !latest ||
+      (latest.revision !== params.expectedRevision &&
+        !(latest.checkpointRef === ref && latest.manifestHash === params.currentManifestRef))
+    ) {
+      throw new Error("Repository workspace revision changed");
+    }
+  };
+  const prepared = await stageRepositoryCheckpointArtifacts({
+    ...params,
+    root,
+    workspace,
+    assertCurrent: assertRevision,
+  });
+  ref = prepared.checkpointRef;
+  return {
+    ...prepared,
+    publish: async () => {
+      await prepared.publishArtifacts();
+      assertRevision();
+      if (prepared.checkpointRef === workspace.checkpointRef) {
+        return currentWorkspace()!;
+      }
+      const published = await recoverSessionRepositoryCheckpoint({
+        ...params,
+        store,
+        checkpointRef: prepared.checkpointRef,
+      });
+      await prepared.discard();
+      return published;
+    },
+  };
+}
+
+export async function stageRepositoryCheckpointArtifacts(
+  params: RepositoryCheckpointInput & { root: string; workspace: RepositoryCheckpointBaseline },
+) {
+  const { root, workspace } = params;
   params.assertCurrent();
   const ref = checkpointRef(
     workspace,
@@ -295,8 +335,6 @@ export async function stageSessionRepositoryCheckpoint(
     currentRaw: params.currentManifestRaw,
     currentRef: params.currentManifestRef,
   });
-  // Transfer bases advance after acceptance; durable recovery always stays relative
-  // to the original pinned source. Only the accepted owner can supply reused blobs.
   let originalBase = {
     base,
     baseManifestRaw: params.baseManifestRaw,
@@ -334,17 +372,7 @@ export async function stageSessionRepositoryCheckpoint(
   if (params.requireGitHistory && note) {
     throw new Error("Repository checkpoint requires complete Git history; retry the disk export");
   }
-  const assertRevision = () => {
-    params.assertCurrent();
-    const latest = currentWorkspace();
-    if (
-      !latest ||
-      (latest.revision !== params.expectedRevision &&
-        !(latest.checkpointRef === ref && latest.manifestHash === params.currentManifestRef))
-    ) {
-      throw new Error("Repository workspace revision changed");
-    }
-  };
+  const assertRevision = params.assertCurrent;
   assertRevision();
   if (workspace.checkpointRef && params.currentManifestRef === workspace.manifestHash) {
     const acceptedRef = checkpointRef(workspace, workspace.checkpointRef);
@@ -365,11 +393,8 @@ export async function stageSessionRepositoryCheckpoint(
           isRecord(binding) &&
           binding.currentManifestRef === params.currentManifestRef &&
           binding.publicationDigest === params.publicationDigest;
-      } catch {
-        // Corrupt optional publication metadata cannot make a candidate reusable.
-      }
+      } catch {}
     }
-    // Files alone do not identify a result: empty/amended commits must survive.
     let sameHistory = false;
     try {
       const message = await git(root, ["show", "-s", "--format=%B", acceptedRef + "^"]);
@@ -380,9 +405,7 @@ export async function stageSessionRepositoryCheckpoint(
         isRecord(record) &&
         isDeepStrictEqual(record.gitHistory, params.gitHistory) &&
         record.gitHistoryNote === note;
-    } catch {
-      // Missing history is rebuilt by the ordinary preparation path.
-    }
+    } catch {}
     if (object && samePublication && sameHistory) {
       const verify = async () => {
         const observed = await readWorkspaceResultRefObjects(root, [acceptedRef, companionRef]);
@@ -394,8 +417,6 @@ export async function stageSessionRepositoryCheckpoint(
       await verify();
       const publishArtifacts = async (additionalRefs: readonly string[] = []) => {
         await verify();
-        // Keep requested recovery identities and their companions atomic, even
-        // when the accepted checkpoint needs no new objects or SQLite update.
         await publishCheckpointRefs(
           root,
           workspace,
@@ -410,11 +431,6 @@ export async function stageSessionRepositoryCheckpoint(
         verify,
         discard: async () => {},
         publishArtifacts,
-        publish: async () => {
-          await publishArtifacts();
-          assertRevision();
-          return currentWorkspace()!;
-        },
       };
     }
   }
@@ -422,7 +438,6 @@ export async function stageSessionRepositoryCheckpoint(
   assertRevision();
   await requireWorkspaceResultGit(root, workspaceResultCheckpointInitArgs());
   assertRevision();
-  /** The checkpoint owns this synthetic parent; the pack stays opaque until a base is fetched. */
   const { gitHistory: workerGitHistory, gitPackPath } = params;
   let blob: string | undefined;
   if (!note && workerGitHistory && workerGitHistory.headCommit !== workerGitHistory.baseCommit) {
@@ -488,8 +503,6 @@ export async function stageSessionRepositoryCheckpoint(
   }
   let discardPromise: Promise<void> | undefined;
   const discard = () => {
-    // These candidates are never recreated after preparation. Share completed
-    // cleanup across publish/finally, but leave failed Git cleanup retryable.
     discardPromise ??= updateWorkspaceResultRefs(root, [
       { ref: candidateRef },
       { ref: companionCandidate },
@@ -542,8 +555,6 @@ export async function stageSessionRepositoryCheckpoint(
           },
         });
       } catch (error) {
-        // A rejected publication payload cannot discard independently validated
-        // recovery bytes. Remove only its candidate, then recheck live authority.
         await deleteStagedWorkerWorkspaceResult({ root, stagedResultRef: companionCandidate });
         assertRevision();
         workspaceLog.warn(
@@ -582,18 +593,6 @@ export async function stageSessionRepositoryCheckpoint(
       verify,
       discard,
       publishArtifacts,
-      publish: async () => {
-        await publishArtifacts();
-        // Publish immutable artifacts before the SQLite pointer: if the commit
-        // fence fails or the Gateway exits, the pending turn can recover this ref.
-        const published = await recoverSessionRepositoryCheckpoint({
-          ...params,
-          store,
-          checkpointRef: ref,
-        });
-        await discard();
-        return published;
-      },
     };
   } catch (error) {
     await discard();
@@ -604,7 +603,6 @@ export async function stageSessionRepositoryCheckpoint(
 export async function forkSessionRepositoryWorkspace(params: {
   branchPrefix?: string;
   runSetupScript?: boolean;
-  /** Only supplied inside the fresh disk capture owner, while its quiescence is held. */
   diskExport?: { checkpointRef: string; verifyCurrent: () => Promise<void> };
   sourceWorkspaceId: string;
   agentId: string;
@@ -626,7 +624,6 @@ export async function forkSessionRepositoryWorkspace(params: {
   }
   let allocatedWorkspaceId: string | undefined;
   try {
-    // Git effects need the current parent predicates, not only later writer admission.
     const caller = await prepareSessionSourceAuthority(params.assertCurrent);
     await using callerScope = new AsyncDisposableStack();
     callerScope.defer(() => caller.release?.());
@@ -681,7 +678,6 @@ export async function forkSessionRepositoryWorkspace(params: {
     assertCurrent();
     return target;
   } catch (error) {
-    // This unexposed owner belongs exclusively to this failed fork operation.
     if (allocatedWorkspaceId) {
       await store.delete({
         workspaceId: allocatedWorkspaceId,
