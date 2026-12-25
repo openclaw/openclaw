@@ -2,6 +2,7 @@ import { createChangeListeners } from "../../../src/shared/listeners.js";
 import type { SidebarAttentionDismissal } from "../components/sidebar-attention-dismissals.ts";
 import type { SidebarInboxEntry } from "../components/sidebar-attention-entries.ts";
 import type { AgentCapability } from "../lib/agents/index.ts";
+import type { ChannelCapability, createChannelCapability } from "../lib/channels/index.ts";
 import type { AgentSelectionCapability } from "./agent-selection.ts";
 import type { ApplicationConfigCapability } from "./config.ts";
 import type { ConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
@@ -11,6 +12,7 @@ import type { ApplicationOverlays } from "./overlays-types.ts";
 
 export type SidebarAttentionStoreSources = {
   gateway: ApplicationGateway;
+  acquireChannels?: (create: typeof createChannelCapability) => ChannelCapability;
   config: Pick<ApplicationConfigCapability, "current" | "subscribe">;
   agentSelection: AgentSelectionCapability;
   agents: AgentCapability;
@@ -20,6 +22,7 @@ export type SidebarAttentionStoreSources = {
 
 export type SidebarAttentionStoreOwner = {
   readonly entries: readonly SidebarInboxEntry[];
+  readonly reefReviews: ChannelCapability["state"]["reefReviews"];
   readonly hasFailedAutomation: boolean;
   readonly mentions: MentionsCapability;
   dismiss(dismissal: SidebarAttentionDismissal): void;
@@ -44,6 +47,9 @@ export function createSidebarAttentionStore(sources: SidebarAttentionStoreSource
   return {
     get entries() {
       return owner?.entries ?? [];
+    },
+    get reefReviews() {
+      return owner?.reefReviews;
     },
     get hasFailedAutomation() {
       return owner?.hasFailedAutomation ?? false;
