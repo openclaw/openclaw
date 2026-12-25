@@ -1179,14 +1179,14 @@ describe("createTelegramBot", () => {
 
   it("pages the skill list with the skills this group allows", async () => {
     const skills = ["demo-1", "demo-9"];
-    const callbackHandler = await createCallbackHandler({
-      config: makeTelegramConfig({
-        dmPolicy: "open",
-        allowFrom: ["*"],
-        groupPolicy: "open",
-        groups: { "*": { requireMention: false, skills } },
-      }),
+    const config = makeTelegramConfig({
+      dmPolicy: "open",
+      allowFrom: ["*"],
+      groupPolicy: "open",
+      groups: { "*": { requireMention: false, skills } },
     });
+    loadConfig.mockReturnValue(config);
+    const callbackHandler = await createCallbackHandler({ config });
     prepareSkillCommandsForAgents.mockResolvedValueOnce(
       Array.from({ length: 9 }, (_, index) => ({
         name: `demo_${index + 1}`,

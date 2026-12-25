@@ -220,7 +220,7 @@ describe("info command handlers", () => {
 
   it("lists and searches skills with channel buttons", async () => {
     const cfg = { commands: { text: true } } as OpenClawConfig;
-    const skillCommands = ["trip-plan", "trip-draft", "email-plan"].map((skillName) => ({
+    const skillCommands = ["email-plan", "trip-draft", "trip-plan"].map((skillName) => ({
       name: skillName.replace("-", "_"),
       skillName,
       description: `Handles ${skillName}`,
