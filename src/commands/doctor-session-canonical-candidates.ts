@@ -65,11 +65,12 @@ type CanonicalSessionRepairGroup = {
 type RepairContext = {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
+  deferredKeys?: ReadonlySet<string>;
 };
 
 export const CANONICAL_SESSION_REPAIR_BATCH_GROUP_LIMIT = 64;
 
-const recoveryKeyPattern = /^agent:([^:]+):legacy-main-conflict-[0-9]+$/u;
+export const recoveryKeyPattern = /^agent:([^:]+):legacy-main-conflict-[0-9]+$/u;
 
 function separateRecoverySessions(
   params: RepairContext,
@@ -85,7 +86,14 @@ function separateRecoverySessions(
   let reserved: Set<string> | undefined;
   const sameFile = createOpenClawAgentDatabasePathMatcher();
   const moved = new Map<CanonicalSessionRepairFact, string>();
-  const deferred = new Set<string>();
+  const deferred = new Set(params.deferredKeys);
+  if (params.deferredKeys?.size) {
+    for (const item of inventory) {
+      if (params.deferredKeys.has(item.sessionKey)) {
+        deferred.add(item.canonicalKey);
+      }
+    }
+  }
   const claims = groupRecords(recovery, (item) => item.canonicalKey);
   const bySessionId = groupRecords(recovery, (item) => item.inventoryFact.currentSessionId);
   for (const [key, items] of claims) {

@@ -229,7 +229,10 @@ export async function noteSessionTranscriptHealth(options?: {
       env: params.env,
       integrityCheck: params.integrityCheck,
     };
-    const canonicalKeyReport = await repairCanonicalSessionKeys(repairParams);
+    const canonicalKeyReport = await repairCanonicalSessionKeys({
+      ...repairParams,
+      legacyMigration: legacyMainSessionResult,
+    });
     const rowRepairParams = {
       ...repairParams,
       targets: previewTargets ?? listExistingAgentDatabaseTargets(repairParams.cfg, params.env),

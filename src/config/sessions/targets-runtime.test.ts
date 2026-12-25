@@ -17,10 +17,13 @@ import * as execution from "../../state/openclaw-agent-execution.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
+import * as migrationClaims from "./legacy-main-session-migration-claims.js";
 import { migrateLegacyMainSessionKeys } from "./legacy-main-session-migration.js";
 import { loadSessionEntryReadOnly, replaceSessionEntry } from "./session-accessor.js";
 import { replaceSessionEntryInDatabase } from "./session-accessor.sqlite-entry-mutation.js";
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
+import { readTranscriptEventRows } from "./session-accessor.sqlite-read.js";
+import { appendTranscriptEventInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { withSessionStoreReaderInWorker } from "./session-entry-read-runtime.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import { runSessionStartupMigration } from "./startup-migration-runtime.js";
@@ -652,6 +655,104 @@ it.each(["stored alias", "third store"] as const)(
             sessionKey: "agent:scribe:independent",
           })?.sessionId,
         ).toBe("independent");
+      }
+    });
+  },
+);
+
+it.each(["reordered events", "different metadata", "legacy parent", "legacy JSON"] as const)(
+  "keeps divergent retained histories readable across Doctor passes (%s)",
+  async (scenario) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const cfg: OpenClawConfig = { agents: { ownership: "explicit", entries: { scribe: {} } } };
+      const env = state.env;
+      const agentId = "scribe";
+      const legacy = scenario === "legacy parent" || scenario === "legacy JSON";
+      const suffix = scenario === "legacy JSON" ? "main" : "chat";
+      if (scenario === "legacy JSON") {
+        cfg.session = { mainKey: "work" };
+      }
+      const current = legacy ? `agent:scribe:${suffix}` : "agent:scribe:legacy-main-conflict-1";
+      const previous = legacy ? `agent:main:${suffix}` : current;
+      const stores = ["scribe", "former"].map((directory, index) => {
+        const path = state.statePath("agents", directory, "agent", "openclaw-agent.sqlite");
+        const sessionId = legacy && index ? "historical" : "shared";
+        const sessionKey = index ? previous : current;
+        const scope = { agentId, env, path };
+        const db = openOpenClawAgentDatabase(scope);
+        runOpenClawAgentWriteTransaction((database) => {
+          writeSessionEntry(
+            database,
+            sessionKey,
+            {
+              sessionId,
+              updatedAt: 1,
+              label: scenario === "different metadata" ? directory : "same",
+            },
+            { allowStoredAliases: true, previousEntry: null },
+          );
+          const events =
+            index && scenario === "reordered events" ? ["second", "first"] : ["first", "second"];
+          for (const id of events) {
+            appendTranscriptEventInTransaction(
+              database,
+              { agentId, path, sessionId, sessionKey },
+              { type: "message", id },
+              { allowStoredAlias: true },
+            );
+          }
+          if (index) {
+            if (legacy) {
+              replaceSessionEntryInDatabase(database, "agent:scribe:child", {
+                sessionId: "child",
+                updatedAt: 1,
+                parentSessionKey: previous,
+                spawnedBy: previous,
+              });
+              if (scenario === "legacy JSON") {
+                database.db
+                  .prepare(
+                    "UPDATE session_nodes SET parent_session_key=NULL, spawned_by=NULL WHERE session_key=?",
+                  )
+                  .run("agent:scribe:child");
+              }
+            }
+            replaceSessionEntryInDatabase(database, "agent:scribe:independent", {
+              sessionId: "independent",
+              updatedAt: 1,
+            });
+          }
+        }, scope);
+        return { db, sessionId };
+      });
+      const snapshot = () =>
+        stores.map(({ db, sessionId }) => ({
+          entries: db.db
+            .prepare(
+              "SELECT session_key, current_session_id, entry_json, parent_session_key, spawned_by FROM session_nodes WHERE session_key <> ? ORDER BY session_key",
+            )
+            .all("agent:scribe:independent"),
+          events: readTranscriptEventRows(db, sessionId).map((row) => row.eventJson),
+        }));
+      const original = snapshot();
+      for (let pass = 0; pass < 2; pass++) {
+        const migration = await migrateLegacyMainSessionKeys({ cfg, env, mode: "doctor-fix" });
+        using compare = vi.spyOn(migrationClaims, "readComparisonClaim");
+        const result = await repairCanonicalSessionKeys({
+          cfg,
+          env,
+          apply: true,
+          legacyMigration: migration,
+        });
+        expect(snapshot()).toEqual(original);
+        expect(result.repairedGroups).toBe(pass === 0 ? 1 : 0);
+        if (legacy) {
+          expect(migration.complete).toBe(false);
+          expect(migration.warnings.join(" ")).toContain("parent");
+        } else {
+          expect(result.deferredRecoveryGroups).toBe(1);
+          expect(compare).toHaveBeenCalledTimes(2);
+        }
       }
     });
   },

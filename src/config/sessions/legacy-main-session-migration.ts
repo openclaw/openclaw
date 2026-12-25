@@ -43,6 +43,7 @@ import type {
 } from "./legacy-main-session-migration.contract.js";
 import { resolveSessionArtifactDirectory, resolveSessionStorePathCore } from "./paths.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
+import { normalizeStoreSessionKey } from "./store-entry.js";
 import { selectSessionStoreMaintenanceTargets } from "./targets-maintenance.js";
 import {
   resolveAllAgentSessionStoreCandidateTargetsSync,
@@ -575,6 +576,7 @@ async function migrateLegacyMainSessionKeysInternal(
   const {
     legacy: allLegacy,
     canonical: allCanonical,
+    referencedKeys,
     reservedRecoveryKeys,
   } = readClaimsFromStores(scanParams);
   const destinationArchiveDirectory =
@@ -606,6 +608,19 @@ async function migrateLegacyMainSessionKeysInternal(
     );
     if (divergence) {
       const outcome = describeDivergentClaims(divergence, canonicalKey, divergentClaims);
+      if (
+        divergentClaims.some(
+          (claim) =>
+            claim !== destinationCanonical &&
+            referencedKeys.has(normalizeStoreSessionKey(claim.key)),
+        )
+      ) {
+        warnings.push(
+          `session: preserved linked legacy parent for ${canonicalKey}. Verify parent links and retain both database copies before retrying Doctor.`,
+        );
+        outcomes.push(outcome);
+        continue;
+      }
       if (params.mode === "doctor-fix") {
         const repaired = await repairDivergentClaims({
           reservedRecoveryKeys,

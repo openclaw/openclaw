@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { resolvePathPrefixSync } from "@openclaw/fs-safe/advanced";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { canonicalizeSessionKeyForAgent } from "../../gateway/session-store-key.js";
 import { hasErrnoCode } from "../../infra/errno.js";
-import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync, iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import {
   listAgentDatabaseAdmissionRefusals,
@@ -22,10 +23,12 @@ import type {
   SessionComparisonClaim,
 } from "./legacy-main-session-migration.contract.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
+import { parseSqliteSessionEntryRecord } from "./session-entry-json.js";
 import {
   captureSessionRetirementReader,
   withSessionRetirementReaders,
 } from "./session-retirement-read.js";
+import { normalizeStoreSessionKey } from "./store-entry.js";
 
 export function inspectSessionStorePath(pathname: string): "missing" | "present" {
   let entry: fs.Stats;
@@ -126,8 +129,14 @@ export function readClaimsFromStores(params: {
   stores: PhysicalStore[];
   env: NodeJS.ProcessEnv;
   onUnreadable: (store: PhysicalStore, error: unknown) => void;
-}): { canonical: SessionClaim[]; legacy: SessionClaim[]; reservedRecoveryKeys: Set<string> } {
+}): {
+  canonical: SessionClaim[];
+  legacy: SessionClaim[];
+  referencedKeys: Set<string>;
+  reservedRecoveryKeys: Set<string>;
+} {
   const targets = new Set<string>();
+  const referencedKeys = new Set<string>();
   const reservedRecoveryKeys = new Set<string>();
   const recoveryPrefix = `agent:${params.ownerAgentId}:legacy-main-conflict-`;
   const candidates = new Map<PhysicalStore, Array<{ key: string; canonicalKey: string }>>();
@@ -185,9 +194,28 @@ export function readClaimsFromStores(params: {
   const legacy: SessionClaim[] = [];
   for (const [store, keys] of candidates) {
     if (targets.size > 0) {
-      readStore(store, (database) =>
-        reserveRecoveryKeys(database, store.databaseAgentId, reservedRecoveryKeys),
-      );
+      readStore(store, (database) => {
+        reserveRecoveryKeys(database, store.databaseAgentId, reservedRecoveryKeys);
+        const rows = getSessionKysely(database.db)
+          .selectFrom("session_nodes")
+          .select(["entry_json", "parent_session_key", "spawned_by", "fork_source_session_key"]);
+        for (const row of iterateSqliteQuerySync(database.db, rows)) {
+          const entry = parseSqliteSessionEntryRecord(row);
+          const fork = isRecord(entry?.forkSource) ? entry.forkSource.sessionKey : undefined;
+          for (const key of [
+            row.parent_session_key,
+            row.spawned_by,
+            row.fork_source_session_key,
+            entry?.parentSessionKey,
+            entry?.spawnedBy,
+            fork,
+          ]) {
+            if (typeof key === "string" && key) {
+              referencedKeys.add(normalizeStoreSessionKey(key));
+            }
+          }
+        }
+      });
     }
     const targeted = keys.filter(({ canonicalKey }) => targets.has(canonicalKey));
     if (targeted.length === 0) {
@@ -203,7 +231,7 @@ export function readClaimsFromStores(params: {
       (claim.key === claim.canonicalKey ? canonical : legacy).push(claim);
     }
   }
-  return { canonical, legacy, reservedRecoveryKeys };
+  return { canonical, legacy, referencedKeys, reservedRecoveryKeys };
 }
 
 export function prepareComparisonClaimsFromStores(params: {
