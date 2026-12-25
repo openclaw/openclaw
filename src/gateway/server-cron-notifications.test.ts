@@ -696,7 +696,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       for (const detail of [
         "Failed.\n\nError details: Upstream refused this request",
         "Failed.\n\nError details: Execution time limit reached; elapsed: 1200.004s; limit: 1200s; pending stage: saving conversation progress.",
-        "Upstream refused synthetic-private-reason",
+        "Upstream refused synthetic-private-reason at http://localhost:11434",
         privateError,
         setupTimeoutErrorMessage(),
       ]) {

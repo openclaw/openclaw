@@ -186,5 +186,8 @@ export function cronFailureDetailLines(
 export function redactWebhookAccounts(text: string): string {
   return text
     .replace(/`openclaw models auth order set [^`\r\n]*`?/gu, "`openclaw models auth order set`")
-    .replace(/\b[a-z](?:[a-z0-9]|\\?-)*\\?:(?:[a-z0-9]|\\?[_-])+/giu, "your account");
+    .replace(
+      /(sign in to |limit on |can't use )[a-z](?:[a-z0-9]|\\?-)*\\?:(?:[a-z0-9]|\\?[_-])+/giu,
+      "$1your account",
+    );
 }
