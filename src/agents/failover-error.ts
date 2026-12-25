@@ -1,3 +1,4 @@
+import { isAcpRuntimeCoordinationError } from "@openclaw/acp-core/runtime/errors";
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import {
   asOptionalObjectRecord,
@@ -319,6 +320,7 @@ function hasRuntimeCoordinationFailure(err: unknown): boolean {
     (candidate) =>
       candidate instanceof SkillResourceDeliveryLimitError ||
       isSessionWorkStartInvalidatedError(candidate) ||
+      isAcpRuntimeCoordinationError(candidate) ||
       RUNTIME_COORDINATION_ERROR_NAMES.has(readErrorName(candidate)) ||
       resolveExecutionApprovalFailureMessage(readDirectErrorMessage(candidate)) !== undefined,
   );

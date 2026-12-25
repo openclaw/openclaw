@@ -1,8 +1,10 @@
 import { afterEach, assert, describe, expect, it } from "vitest";
 import { configureAcpErrorRedactor } from "../error-format.js";
 import {
+  ACPX_STALE_HANDLE,
   AcpRuntimeError,
   formatAcpErrorChain,
+  isAcpRuntimeCoordinationError,
   isAcpRuntimeError,
   toAcpRuntimeError,
   withAcpRuntimeErrorBoundary,
@@ -102,5 +104,48 @@ describe("ACP runtime errors", () => {
     const out = formatAcpErrorChain(new AcpRuntimeError("ACP_TURN_FAILED", "custom-secret"));
     expect(out).toContain("[CUSTOM]");
     expect(out).not.toContain("custom-secret");
+  });
+
+  it("preserves foreign detailCode and recognizes local ACP coordination fences only", () => {
+    const foreign = Object.assign(new Error("ACP session tool ownership changed."), {
+      code: "ACP_TURN_FAILED",
+      detailCode: AcpRuntimeError.toolOwnershipChanged,
+    });
+    const wrapped = toAcpRuntimeError({ error: foreign, ...fallback });
+    expect(wrapped.detailCode).toBe(AcpRuntimeError.toolOwnershipChanged);
+    expect(isAcpRuntimeCoordinationError(foreign)).toBe(true);
+    expect(isAcpRuntimeCoordinationError(wrapped)).toBe(true);
+
+    for (const detailCode of [
+      ACPX_STALE_HANDLE,
+      AcpRuntimeError.sessionChangedBeforeSend,
+      AcpRuntimeError.toolOwnershipChanged,
+      AcpRuntimeError.generationSuperseded,
+      AcpRuntimeError.processLeaseConflict,
+    ]) {
+      expect(
+        isAcpRuntimeCoordinationError(
+          new AcpRuntimeError("ACP_TURN_FAILED", "local fence", { detailCode }),
+        ),
+      ).toBe(true);
+    }
+
+    expect(
+      isAcpRuntimeCoordinationError(new AcpRuntimeError("ACP_TURN_FAILED", "upstream 503")),
+    ).toBe(false);
+    expect(
+      isAcpRuntimeCoordinationError(
+        new AcpRuntimeError("ACP_TURN_FAILED", "ACP turn timed out.", {
+          detailCode: "ACP_TURN_TIMEOUT",
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isAcpRuntimeCoordinationError(
+        Object.assign(new Error("not an acp error"), {
+          detailCode: AcpRuntimeError.toolOwnershipChanged,
+        }),
+      ),
+    ).toBe(false);
   });
 });

@@ -752,6 +752,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         throw new AcpRuntimeError(
           "ACP_TURN_FAILED",
           `ACPX process lease ${identity.leaseId} belongs to another gateway`,
+          { detailCode: AcpRuntimeError.processLeaseConflict },
         );
       }
       if (
@@ -763,6 +764,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         throw new AcpRuntimeError(
           "ACP_TURN_FAILED",
           `ACPX process lease ${identity.leaseId} belongs to another session`,
+          { detailCode: AcpRuntimeError.processLeaseConflict },
         );
       }
     }
@@ -959,12 +961,14 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       throw new AcpRuntimeError(
         "ACP_SESSION_INIT_FAILED",
         "ACP process lease belongs to another owner",
+        { detailCode: AcpRuntimeError.processLeaseConflict },
       );
     }
     if (!isOpenClawLeaseAwareAcpxProcessCommand({ command, wrapperRoot: this.wrapperRoot })) {
       throw new AcpRuntimeError(
         "ACP_SESSION_INIT_FAILED",
         "ACP process lease has no owned wrapper",
+        { detailCode: AcpRuntimeError.processLeaseConflict },
       );
     }
     await this.processLeaseStore.save({
@@ -1534,11 +1538,10 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   async getStatus(
     input: Parameters<NonNullable<AcpRuntime["getStatus"]>>[0],
   ): Promise<AcpRuntimeStatus> {
-    return this.runWithOperationSnapshot(input.handle, (snapshot) =>
-      this.resolveDelegateForOperationSnapshot(input.handle, snapshot).getStatus(
-        toAcpxResourceInput(input),
-      ),
-    );
+    return this.runWithOperationSnapshot(input.handle, (snapshot) => {
+      this.generationRegistry.assertRunning();
+      return (snapshot.generation.delegate ?? this.delegate).getStatus(toAcpxResourceInput(input));
+    });
   }
 
   async setModel(input: Parameters<BaseAcpxRuntime["setModel"]>[0]): Promise<void> {

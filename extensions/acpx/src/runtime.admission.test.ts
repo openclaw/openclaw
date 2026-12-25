@@ -13,6 +13,7 @@ import {
   resolveRuntimeWorkerUrl,
 } from "openclaw/plugin-sdk/process-runtime";
 import { afterEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { AcpRuntimeError } from "../runtime-api.js";
 import {
   createHeldCall,
   createTestGate,
@@ -169,6 +170,62 @@ it.each(["ensure", "receipt"] as const)(
   },
   25000,
 );
+
+it("does not latch non-native tool ownership on a cold persisted status read before native admission", async () => {
+  await withFixture(async ({ runtime: seed, create }) => {
+    const initial = await persistedHandle(seed);
+    const runtime = create();
+    try {
+      const coldHandle = await runtime.findSession({
+        ...admissionTarget,
+        agent: admissionInput.agent,
+      });
+      expect(coldHandle?.backendSessionId).toBe(initial.backendSessionId);
+      await expect(runtime.getStatus({ handle: coldHandle! })).resolves.toMatchObject({
+        backendSessionId: initial.backendSessionId,
+      });
+      const nativeHandle = await runtime.ensureSession(nativeInput());
+      expect(nativeHandle.backendSessionId).toBe(initial.backendSessionId);
+      expect(await readContext(runtime, nativeHandle)).toMatchObject({
+        sessionId: initial.backendSessionId,
+      });
+      await expect(runtime.getStatus({ handle: nativeHandle })).resolves.toMatchObject({
+        backendSessionId: initial.backendSessionId,
+      });
+      await expect(runtime.ensureSession(admissionInput)).rejects.toMatchObject({
+        code: "ACP_TURN_FAILED",
+        detailCode: AcpRuntimeError.toolOwnershipChanged,
+        message: "ACP session tool ownership changed.",
+      });
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+}, 25_000);
+
+it("reads status through the active post-reset private delegate once admitted", async () => {
+  const {
+    runtime,
+    original,
+    handle: successor,
+    delegate: successorRuntime,
+  } = await resetRuntime("warm-status-delegate");
+  const originalStatus = vi
+    .spyOn(original, "getStatus")
+    .mockRejectedValue(new Error("pre-reset delegate should not serve warm status"));
+  const successorStatus = vi
+    .spyOn(successorRuntime, "getStatus")
+    .mockResolvedValue({ backendSessionId: "warm-status-delegate" });
+  try {
+    await expect(runtime.getStatus({ handle: successor })).resolves.toMatchObject({
+      backendSessionId: "warm-status-delegate",
+    });
+    expect(successorStatus).toHaveBeenCalledOnce();
+    expect(originalStatus).not.toHaveBeenCalled();
+  } finally {
+    await runtime.shutdown();
+  }
+});
 
 it("follows this turn's recovered backend ID before prompt delivery and through completion", async () => {
   await withProcessRuntime(
