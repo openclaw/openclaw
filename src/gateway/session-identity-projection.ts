@@ -22,7 +22,7 @@ import type {
   SessionProfileInvolvement,
 } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { normalizeAgentId } from "../routing/session-key.js";
+import { normalizeAgentId, parseSessionDeliveryRoute } from "../routing/session-key.js";
 import { looksLikeAvatarPath } from "../shared/avatar-policy.js";
 import { SESSIONS_LIST_OWNER_LIMIT } from "../shared/session-list-limits.js";
 import type { SessionOwnerFacetIdentity } from "../shared/session-types.js";
@@ -108,6 +108,7 @@ export function createSessionIdentityProjection() {
 }
 
 export function projectSessionRowProfiles(input: {
+  key: string;
   entry: SessionEntry | undefined;
   cfg: OpenClawConfig;
   userProfileIdentityById: Map<string, SessionActorProfileIdentity | undefined>;
@@ -131,7 +132,7 @@ export function projectSessionRowProfiles(input: {
     key === ownerKey ? [] : [participant],
   );
   return {
-    createdActor: projectSessionCreator(entry, participants, userProfileIdentityById, cfg),
+    createdActor: projectSessionCreator(input, participants),
     owner,
     participants: participants.length
       ? participants.slice(0, SESSION_PARTICIPANT_LIMIT)
@@ -145,16 +146,14 @@ export function projectSessionRowProfiles(input: {
 }
 
 function projectSessionCreator(
-  entry: SessionEntry | undefined,
+  input: Parameters<typeof projectSessionRowProfiles>[0],
   participants: readonly SessionParticipant[],
-  profiles: Map<string, SessionActorProfileIdentity | undefined>,
-  cfg: OpenClawConfig,
 ): SessionCreatedActor | undefined {
-  const creator = resolveSessionCreatorActor(entry?.createdActor);
+  const creator = resolveSessionCreatorActor(input.entry?.createdActor);
   const projected = projectSessionActor(
     creator,
-    profiles,
-    cfg,
+    input.userProfileIdentityById,
+    input.cfg,
     Boolean(sessionCreatorProfileId(creator)),
   );
   if (!projected?.id || creator?.type !== "human" || creator.source !== "channel") {
@@ -162,9 +161,11 @@ function projectSessionCreator(
   }
   const label = normalizeOptionalString(creator.label);
   const creatorId = projected.id.toLowerCase();
+  const channel = parseSessionDeliveryRoute(input.key)?.channel;
   const [sender, ...others] = participants.filter(
     ({ identity }) =>
       (identity.type === "remote" || identity.type === "observation") &&
+      identity.pluginId === channel &&
       identity.id.toLowerCase() === creatorId,
   );
   return {

@@ -360,36 +360,30 @@ it("serializes an owner-only row without participant metadata", async () => {
   expect(wire).not.toContain('"participantCount":');
 });
 
-it("names a channel creator and matches their own participant only for people who can see the chat", async () => {
-  const remote = (pluginId: string, id: string) => ({
-    identity: { type: "remote", pluginId, domain: "team", idKind: "user-id", id } as const,
+it("names a channel creator and matches only their own participant, for people who can see the chat", async () => {
+  const slackUser = (domain: string, id: string) => ({
+    identity: { type: "remote", pluginId: "slack", domain, idKind: "user-id", id } as const,
   });
-  const creator = { type: "human", source: "channel", id: "U1001", label: "Tester" } as const;
-  const sender = remote("slack", "u1001");
+  const sender = slackUser("team-a", "u1001");
+  const sameIdElsewhere = slackUser("team-b", "u1001");
+  const chat = (id: string, participants: SessionEntry["participants"]) =>
+    session(id, 1, {
+      createdActor: { type: "human", source: "channel", id: "U1001", label: "Tester" },
+      participants,
+      visibility: "draft",
+    });
   const query = queryFor("/synthetic/channel-creator", {
-    "agent:main:sender": session("sender", 2, {
-      createdActor: creator,
-      participants: [sender, remote("slack", "u1002")],
-      visibility: "draft",
-    }),
-    "agent:main:ambiguous": session("ambiguous", 1, {
-      createdActor: creator,
-      participants: [sender, remote("other-chat", "u1001")],
-      visibility: "draft",
-    }),
+    "agent:main:slack:channel:c1": chat("one-team", [sender, slackUser("team-a", "u1002")]),
+    "agent:main:slack:channel:c2": chat("two-teams", [sender, sameIdElsewhere]),
+    "agent:main:main": chat("shared", [sameIdElsewhere]),
   });
 
   const result = await listSessionFixture(query);
-  expect(findRow(result, ":sender")?.createdActor).toEqual({
-    type: "human",
-    id: "U1001",
-    label: "Tester",
-    ...sender,
-  });
-  expect(findRow(result, ":ambiguous")?.createdActor).toMatchObject({
-    label: "Tester",
-    identity: { type: "legacy" },
-  });
+  const creator = (suffix: string) => findRow(result, suffix)?.createdActor;
+  expect(creator(":c1")).toEqual({ type: "human", id: "U1001", label: "Tester", ...sender });
+  for (const suffix of [":c2", ":main"]) {
+    expect(creator(suffix)).toMatchObject({ label: "Tester", identity: { type: "legacy" } });
+  }
 
   const hidden = await listSessionFixture({ ...query, entryFilter: entryFilterFor("profile-ada") });
   expect(JSON.stringify(hidden)).not.toContain("Tester");
