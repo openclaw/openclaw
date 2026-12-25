@@ -981,7 +981,7 @@ describe("checkpoint compaction", () => {
     },
   );
 
-  it.each(["shared ID", "delayed placeholder"])(
+  it.each(["shared ID", "shared ID with placeholder", "delayed placeholder"])(
     "keeps only the valid cold tool exchange (%s)",
     async (scenario) => {
       const first = { role: "user", content: "Check status.", timestamp: 1 } as const;
@@ -1001,7 +1001,13 @@ describe("checkpoint compaction", () => {
       };
       const history = delayed
         ? [first, bad, read, placeholder, output, file]
-        : [first, { ...read, content: [...bad.content, ...read.content] }, output, file];
+        : [
+            first,
+            { ...read, content: [...bad.content, ...read.content] },
+            ...(scenario === "shared ID" ? [] : [placeholder]),
+            output,
+            file,
+          ];
       const stored = structuredClone(history);
       const { sent, details } = await requestCold(history, { compat: { strictMessageKeys: true } });
       expect(sent.slice(0, -1)).toEqual([first, read, file]);

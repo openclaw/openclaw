@@ -602,7 +602,12 @@ function omitMalformedToolCalls(history: HistoryEntry[]) {
     const message = sanitized[startIndex]?.message;
     const kept = message?.role === "assistant" ? extractToolCallsFromAssistant(message) : [];
     for (const { id, name, result } of occurrences) {
-      const toolName = name?.trim();
+      const fact = result && facts[result.index];
+      const resultName = fact?.role === "toolResult" ? fact.name?.trim() : undefined;
+      const toolName =
+        resultName && occurrences.some((call) => call.id === id && call.name?.trim() === resultName)
+          ? resultName
+          : name?.trim();
       if (result && !kept.some((call) => call.id === id && call.name === toolName)) {
         sanitized[result.index] = undefined;
         droppedOutput ||= !result.synthetic;
