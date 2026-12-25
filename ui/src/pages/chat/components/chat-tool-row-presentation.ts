@@ -104,6 +104,10 @@ export function toolOperationLabel(
   const input = resolveToolCallInput(call.name, args);
   if (input.kind === "command") {
     const exec = input.exec;
+    if (exec && typeof args?.title === "string" && args.title.trim()) {
+      const target = execTargetLabel(args, card.details);
+      return target ? `${target} · ${args.title.trim()}` : args.title.trim();
+    }
     if (typeof args?.command === "string" && args.command.trim()) {
       const target = exec && execTargetLabel(args, card.details);
       const key =
@@ -114,9 +118,6 @@ export function toolOperationLabel(
             : "chat.toolCards.runCommand";
       const label = t(key, { command: commandPreview(args.command) });
       return target ? `${target} · ${label}` : label;
-    }
-    if (exec && typeof args?.title === "string" && args.title.trim()) {
-      return args.title.trim();
     }
     return t(
       `chat.toolCards.${byOutcome(outcome, "executingCode", "executedCode", "codeExecution")}`,

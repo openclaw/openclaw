@@ -169,6 +169,18 @@ function ToolRowContent(props: {
           <span class="chat-tool-row__subagent-name">{props.addressed?.name}</span>
         </span>
       </Match>
+      <Match when={props.view.kind === "command" && props.view.title}>
+        <Show when={props.view.target}>
+          {(machine) => (
+            <strong class="chat-tool-row__target" title={machine()}>
+              {machine()}
+            </strong>
+          )}
+        </Show>
+        <span class={["chat-tool-row__title", { "text-shimmer": props.running }]}>
+          {props.view.title}
+        </span>
+      </Match>
       <Match when={props.view.kind === "command" && props.view.command}>
         <Show when={props.view.target}>
           {(machine) => (

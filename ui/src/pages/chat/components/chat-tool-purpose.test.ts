@@ -495,7 +495,7 @@ it("uses the retained dispatcher receipt when the text is omitted, without treat
 it.each([
   { code: "await tools.read({ path: 'README.md' })" },
   { command: "set -euo pipefail\npnpm test" },
-])("shows the recorded exec action and retains purpose in inspection: %j", async (args) => {
+])("shows the exec purpose and retains the action in inspection: %j", async (args) => {
   const card = {
     id: "msg:purpose",
     name: "exec",
@@ -505,19 +505,12 @@ it.each([
   };
   const options = { messageKey: "purpose", expanded: false, runActive: true };
   const container = await mountCard(card, options);
-  if (args.code) {
-    expect(text(container, ".chat-tool-row__title")).toBe("Check the workspace");
-    expect(container.querySelector(".chat-tool-row__cmd")).toBeNull();
-  } else {
-    expect(text(container, ".chat-tool-row__cmd")).toBe("pnpm test");
-    expect(text(container, ".chat-tool-disclosure__content")).not.toContain("Check the workspace");
-  }
+  expect(text(container, ".chat-tool-row__title")).toBe("Check the workspace");
+  expect(container.querySelector(".chat-tool-row__cmd")).toBeNull();
   expect(container.querySelector(".chat-tool-msg-body")).toBeNull();
 
   await mountCard({ ...card, completed: true }, { ...options, expanded: true }, container);
-  expect(text(container, args.code ? ".chat-tool-row__title" : ".chat-tool-row__cmd")).toBe(
-    args.code ? "Check the workspace" : "pnpm test",
-  );
+  expect(text(container, ".chat-tool-row__title")).toBe("Check the workspace");
   expect(text(container, ".chat-tool-msg-body")).toContain("Check the workspace");
   for (const source of Object.values(args)) {
     expect(text(container, ".chat-tool-msg-body")).toContain(source);
@@ -526,6 +519,21 @@ it.each([
     expect(container.querySelector(".chat-tool-term")).toBeNull();
   }
   expect(text(container, ".chat-tool-msg-body")).toContain("workspace checked");
+});
+
+it("keeps the execution target visible beside a named command", async () => {
+  const container = await mountCard(
+    {
+      id: "named-local-command",
+      name: "exec",
+      args: { command: "hostname", title: "Identify the host" },
+      details: { host: "gateway" },
+      live: true,
+    },
+    { messageKey: "named-local-command", expanded: false, runActive: true },
+  );
+  expect(text(container, ".chat-tool-row__target")).toBe("Local");
+  expect(text(container, ".chat-tool-row__title")).toBe("Identify the host");
 });
 
 it("does not treat business title arguments as activity descriptions", async () => {

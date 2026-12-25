@@ -126,6 +126,34 @@ async function saveHistory(
 }
 
 suite.define(() => {
+  it("shows the purpose of a named exec command", async () => {
+    await suite.withPage(
+      { viewport: { width: 1200, height: 800 }, locale: "en-US", reducedMotion: "reduce" },
+      async ({ page }) => {
+        const { pane, tool } = await startRun(page, false, true);
+        await tool("named-command", {
+          phase: "start",
+          args: { command: "printf checking-disks", title: "Check the disks" },
+        });
+        const activity = pane.locator(".chat-activity-group__summary").first();
+        await activity.waitFor();
+        if ((await activity.getAttribute("aria-expanded")) === "false") {
+          await activity.click();
+        }
+        const row = pane.locator(".chat-tool-row").first();
+        await expect.poll(() => row.textContent()).toContain("Check the disks");
+        expect(await row.textContent()).not.toContain("printf checking-disks");
+        await expect
+          .poll(() => pane.locator(".chat-tool-msg-body").textContent())
+          .toContain("printf checking-disks");
+        const frame = await takeControlUiScreenshotFrame(page, pane, [row], {
+          elements: [row],
+          animations: "disabled",
+        });
+        await writeFile(path.join(suite.artifactDir, "named-exec-purpose.png"), frame.png);
+      },
+    );
+  });
   it("leases full progress only while an expanded grouped command is running", async () => {
     await suite.withPage({ viewport: { width: 1200, height: 800 } }, async ({ page }) => {
       const { pane, tool, gateway, events, runId, now, row } = await startRun(page, false, true);
