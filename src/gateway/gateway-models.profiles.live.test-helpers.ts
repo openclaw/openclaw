@@ -26,9 +26,12 @@ export function isolateLiveGatewayConfig(cfg: OpenClawConfig): OpenClawConfig {
   return {
     ...cfg,
     gateway: {
-      ...cfg.gateway,
+      mode: "local",
+      bind: "loopback",
+      tls: { enabled: false },
+      tailscale: { mode: "off" },
       controlUi: {
-        ...cfg.gateway?.controlUi,
+        enabled: false,
         sessionObserver: false,
       },
     },

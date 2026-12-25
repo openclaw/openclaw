@@ -6581,7 +6581,10 @@ describeLive("gateway live (dev agent, profile keys)", () => {
         ),
         "z.ai recall must not call tools",
       ).toBe(false);
-      expect(followupText.trim()).toBe(`${nonceA} ${nonceB}`);
+      expect(
+        followupText.trim() === `${nonceA} ${nonceB}`,
+        "z.ai recall did not match both file values",
+      ).toBe(true);
       await assertGatewayLiveTranscriptModelIdentity({
         sessionKey,
         expectedProvider: "zai",

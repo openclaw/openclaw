@@ -32,12 +32,24 @@ vi.mock("../agents/live-provider-owner.js", () => {
 });
 
 describe("isolateLiveGatewayConfig", () => {
-  it("disables independent session-observer model traffic", () => {
+  it("uses private plaintext transport without session-observer traffic", () => {
     expect(
       isolateLiveGatewayConfig({
-        gateway: { controlUi: { enabled: false, sessionObserver: true } },
-      }).gateway?.controlUi,
-    ).toMatchObject({ enabled: false, sessionObserver: false });
+        gateway: {
+          mode: "remote",
+          bind: "lan",
+          tls: { enabled: true, autoGenerate: true },
+          tailscale: { mode: "serve" },
+          controlUi: { enabled: true, sessionObserver: true },
+        },
+      }).gateway,
+    ).toEqual({
+      mode: "local",
+      bind: "loopback",
+      tls: { enabled: false },
+      tailscale: { mode: "off" },
+      controlUi: { enabled: false, sessionObserver: false },
+    });
   });
 });
 
