@@ -487,6 +487,8 @@ export async function handleTelegramAction(
         result?.messageId ?? receipt.primaryPlatformMessageId ?? receipt.platformMessageIds.at(-1),
       chatId: result?.target?.kind === "chat" ? result.target.id : undefined,
       receipt: { threadId: receipt.threadId, replyToId: receipt.replyToId },
+      mediaDelivered: receipt.parts.filter(({ kind }) => kind === "media" || kind === "voice")
+        .length,
       ...buildTelegramControlDegradation(droppedControls, Boolean(content.trim())),
     });
   }
