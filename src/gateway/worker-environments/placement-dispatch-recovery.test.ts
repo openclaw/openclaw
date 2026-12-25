@@ -203,11 +203,11 @@ describe("worker placement restart recovery", () => {
         },
       );
       vi.mocked(restarted.environments.startTunnel).mockResolvedValue(tunnel);
-      vi.mocked(restarted.environments.startTunnel).mockRejectedValueOnce(
-        new WorkerTunnelOwnerDisconnectedError(),
-      );
-
-      if (mode === "stop recorded as failed") {
+      if (mode !== "stop recorded as failed") {
+        vi.mocked(restarted.environments.startTunnel).mockRejectedValueOnce(
+          new WorkerTunnelOwnerDisconnectedError(),
+        );
+      } else {
         const attached = restarted.environments.get(active.environmentId);
         assert(attached);
         const getEnvironment = vi.mocked(restarted.environments.get);
@@ -229,10 +229,8 @@ describe("worker placement restart recovery", () => {
         ownerEpoch: active.activeOwnerEpoch,
         recoveryRequestedAtMs: 1_000,
       });
-      if (mode !== "stop recorded as failed") {
-        expect(restarted.environments.startTunnel).not.toHaveBeenCalled();
-        await restarted.service.reconcileActive(active.environmentId);
-      }
+      expect(restarted.environments.startTunnel).not.toHaveBeenCalled();
+      await restarted.service.reconcileActive(active.environmentId);
       expect(await placements.listPendingWorkspaceResultsAsync()).toEqual(pending);
 
       expectPlacement(placements, mode === "stop recorded as failed" ? "active" : "draining", {

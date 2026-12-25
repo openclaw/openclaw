@@ -115,7 +115,9 @@ export function createPlacementRecoveryActions(
         placement.state === "failed" ? placement.generation : undefined,
       ));
     failedAtStartup.delete(placement.sessionId);
-    await placements.retainInterruptedTurnWorkspace(claim, assertCurrent);
+    if (placement.state === "draining") {
+      await placements.retainInterruptedTurnWorkspace(claim, assertCurrent);
+    }
     return true;
   };
 
