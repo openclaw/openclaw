@@ -39,6 +39,7 @@ import {
   readThinkingRejection,
 } from "../embedded-agent-helpers/thinking-rejection.js";
 import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../harness/errors.js";
+import { failoverReasonFromClassification } from "./classification-rules.js";
 import { classifyFailoverSignalCore } from "./classify-core.js";
 import { isContextOverflowErrorFromTables } from "./context-overflow-tables.js";
 import { isFailoverError } from "./error.js";
@@ -560,7 +561,9 @@ function renderSelectedFailureCopy(message: AssistantFormatFailure, options?: Fa
     if (rejectedStatus !== undefined) {
       return renderAssistantRequestFailureCopy({
         status: rejectedStatus,
-        reason: classifyFailoverSignalCore({ status: rejectedStatus })?.reason,
+        reason: failoverReasonFromClassification(
+          classifyFailoverSignalCore({ status: rejectedStatus }),
+        ),
       });
     }
     if (selected?.param && !isThinkingParentField(selected.param)) {
