@@ -21,6 +21,10 @@ import { runOpenClawAgentWriteAdmission } from "openclaw/plugin-sdk/sqlite-runti
 import { observeHostDataSql } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test-support/message-fixtures.test-support.js";
+import {
+  codexCompactedHistoryStart,
+  persistCodexContextCompactionActivity,
+} from "./context-compaction-activity.js";
 import { readCodexNativeHistory } from "./session-history-read.js";
 import { readCodexMirroredSessionHistoryMessages } from "./session-history.js";
 import { setupSessionHistoryFixtures, settledFixture } from "./session-history.test-support.js";
@@ -837,3 +841,42 @@ it.each([false, true])(
     expect(second).toHaveLength(44);
   },
 );
+
+it("starts at the second-newest Codex compaction only when that covers every row", async () => {
+  const { target, sessionTarget, append } = await writeSqliteSession();
+  const compact = (itemId: string) =>
+    persistCodexContextCompactionActivity({
+      sessionTarget,
+      threadId: "thread-1",
+      turnId: "turn-1",
+      itemId,
+      timestamp: 3,
+    });
+  const read = async (recordedBy = Date.now()) =>
+    (
+      await readCodexMirroredSessionHistoryMessages(
+        target,
+        undefined,
+        undefined,
+        "prompt",
+        codexCompactedHistoryStart(recordedBy),
+      )
+    )?.map((message) => ("content" in message ? message.content : undefined));
+  const complete = ["sqlite prompt", "sqlite answer", "second window", "third window"];
+
+  await compact("first");
+  await append({ role: "user", content: "second window", timestamp: 4 });
+  expect(await read()).toEqual(complete.slice(0, 3));
+  await compact("second");
+  await append({ role: "user", content: "third window", timestamp: 5 });
+
+  expect(await read()).toEqual(complete.slice(2));
+  expect(await read(1)).toEqual(complete);
+
+  const manager = await SessionManager.openAsync(sessionTarget);
+  await manager.appendCustomEntryAsync("synthetic-note", {});
+  expect(await read()).toEqual(complete.slice(2));
+  await manager.branchAsync(manager.getEntries()[0]!.id);
+  await manager.appendMessageAsync({ role: "user", content: "rewound", timestamp: 6 });
+  expect(await read()).toEqual(["sqlite prompt", "rewound"]);
+});

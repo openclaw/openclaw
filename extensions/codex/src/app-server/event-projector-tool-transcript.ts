@@ -13,6 +13,7 @@ import type { ToolCall } from "openclaw/plugin-sdk/llm";
 import { asDateTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { CodexRunAttemptParams } from "./attempt-params.js";
+import { codexCompactedHistoryStart } from "./context-compaction-activity.js";
 import {
   codeModeCommandFailed,
   isCodeModeNestedCallId,
@@ -710,7 +711,7 @@ export class CodexToolTranscriptProjection {
       : `${MISSING_TOOL_RESULT_ERROR} missingToolResultCount=${missingCount}`;
   }
 
-  async readMirroredSessionMessages(signal?: AbortSignal): Promise<AgentMessage[]> {
+  async readCompactingSessionMessages(signal?: AbortSignal): Promise<AgentMessage[]> {
     return (
       (await readCodexMirroredSessionHistoryMessages(
         {
@@ -722,6 +723,8 @@ export class CodexToolTranscriptProjection {
         },
         undefined,
         signal,
+        undefined,
+        codexCompactedHistoryStart(Date.now()),
       )) ?? []
     );
   }

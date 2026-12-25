@@ -41,6 +41,7 @@ export type SessionModelContextLimits = {
   maxBytes: number;
   maxEvents: number;
   toolResultOverflow?: "omit";
+  startAtSecondNewest?: { idPrefix: string; recordedBy: number };
 };
 
 export type SessionTranscriptContextSelection =

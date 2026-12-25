@@ -2,6 +2,7 @@ import type { AgentMessage } from "@openclaw/agent-core";
 import {
   BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
   isPendingBackgroundResultMessage,
+  readBackgroundResultPlacement,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { registerNodeSqliteDisposeCallback } from "../../infra/kysely-sync-cache-state.js";
 import { createSqliteQueryCache } from "../../infra/kysely-sync.js";
@@ -255,6 +256,44 @@ export function readModelContextNavigationRevision(
     : undefined;
 }
 
+const TAIL_BOUNDARY_TYPES = new Set(["leaf", "compaction", "reset", "branch_summary"]);
+
+export function readModelContextNavigationTail(rows: Iterable<ModelContextNavigationRow>) {
+  const tail = new Map<number, ModelContextNavigationRow>();
+  const ids = new Set<string | null>();
+  for (const row of rows) {
+    const { entry } = row;
+    if (
+      (tail.size > 0 && Object.hasOwn(entry, "parentId") && !ids.has(entry.parentId)) ||
+      TAIL_BOUNDARY_TYPES.has(entry.type) ||
+      readBackgroundResultPlacement(entry)?.resultEntryIds.some((id) => !ids.has(id))
+    ) {
+      return undefined;
+    }
+    tail.set(entry.seq, row);
+    ids.add(entry.id);
+  }
+  const { entries } = selectNavigationBranch(tail);
+  const [start] = tail.keys();
+  return start !== undefined && entries[0]?.seq === start
+    ? { rows: tail, entries, anchorFound: true, prepared: undefined }
+    : undefined;
+}
+
+function selectNavigationBranch(
+  rows: ReadonlyMap<number, ModelContextNavigationRow>,
+  anchorId?: string,
+) {
+  const tree = scanSessionTranscriptTree(Array.from(rows.values(), (row) => row.entry));
+  const branch = selectSessionTranscriptTreePathNodes(tree, anchorId ?? tree.leafId).map(
+    ({ entry, parentId }) => {
+      entry.parentId = parentId;
+      return entry;
+    },
+  );
+  return { tree, entries: normalizeSessionContextEntryBoundaries(branch, tree.nodes) };
+}
+
 export function readModelContextNavigationPages(params: {
   database: EngineConnection;
   navigationWriteRevision: ReturnType<typeof readModelContextNavigationRevision>;
@@ -418,14 +457,9 @@ export function readModelContextNavigationPages(params: {
     for (const row of readRows(-1, through)) {
       rows.set(row.entry.seq, row);
     }
-    const tree = scanSessionTranscriptTree(Array.from(rows.values(), (row) => row.entry));
-    const branch = selectSessionTranscriptTreePathNodes(tree, anchorId ?? tree.leafId).map(
-      ({ entry, parentId }) => {
-        entry.parentId = parentId;
-        return entry;
-      },
-    );
-    entries = normalizeSessionContextEntryBoundaries(branch, tree.nodes);
+    const selected = selectNavigationBranch(rows, anchorId);
+    const { tree } = selected;
+    entries = selected.entries;
     leafId = tree.leafId;
     appendParentId = tree.appendParentId;
     anchorFound = anchorId === undefined || tree.byId.has(anchorId);

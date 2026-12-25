@@ -39,6 +39,7 @@ import type {
 import {
   MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
   readCompactedModelContextNavigation,
+  readSecondNewestMarkerSeq,
 } from "./session-accessor.sqlite-model-context-navigation.js";
 import { getActiveTranscriptKysely } from "./session-accessor.sqlite-projection-read.js";
 import { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-read-scope.js";
@@ -58,6 +59,7 @@ import type {
 import {
   readModelContextNavigationPages,
   readModelContextNavigationRevision,
+  readModelContextNavigationTail,
   type ModelContextNavigationRow,
 } from "./session-model-context-pages.js";
 import {
@@ -639,23 +641,32 @@ function withTranscriptContextSnapshot<T>(
               };
             }
           }
+          const lastSeq = Math.min(
+            version.rawSeq ?? -1,
+            fence ? fence.beforeRawSeq - 1 : Infinity,
+            through?.rawSeq ?? Infinity,
+          );
+          const marker = through ? undefined : limits?.startAtSecondNewest;
+          const startSeq =
+            marker && readSecondNewestMarkerSeq(database, resolved.sessionId, marker, lastSeq);
+          const tail =
+            startSeq === undefined
+              ? undefined
+              : readModelContextNavigationTail(readRows(startSeq - 1, lastSeq));
           const {
             rows: navigation,
             entries,
             anchorFound,
             prepared,
-          } = readModelContextNavigationPages({
+          } = tail ??
+          readModelContextNavigationPages({
             database: database.db,
             navigationWriteRevision,
             sessionId: resolved.sessionId,
             version,
             anchorId: through?.entryId,
             maxEvents: limits?.maxEvents,
-            through: Math.min(
-              version.rawSeq ?? -1,
-              fence ? fence.beforeRawSeq - 1 : Infinity,
-              through?.rawSeq ?? Infinity,
-            ),
+            through: lastSeq,
             readRows,
             readCompacted:
               compactedReader &&

@@ -58,6 +58,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     runtime,
     attemptTools,
     historyState,
+    readCompleteHistory,
     hookContext,
     workspaceBootstrapContext,
     buildActiveContextEngineRuntimeContext,
@@ -340,6 +341,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
                   { toolResults: true },
                 )
             : undefined,
+        ...(historyState.complete ? {} : { readCompleteHistory }),
         baseDeveloperInstructions,
         assertCurrent: assertProjectionCurrent,
       });
@@ -644,6 +646,9 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     binding?: NonNullable<typeof mutable.startupBinding>,
   ) => {
     nativeThreadAction = action;
+    if (action === "started") {
+      await readCompleteHistory();
+    }
     return (
       (await applyThreadContinuityProjection(action, binding)) ||
       resolveContinuity().state !== reportedContinuity?.state
@@ -682,6 +687,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     if (mutable.startupBinding?.threadId) {
       return;
     }
+    await readCompleteHistory();
     inactiveThreadBootstrapBindingForcedFreshStart = hadInactiveThreadBootstrapBinding;
     staleBindingContinuityForcedFreshStart =
       precomputedStaleBindingContinuityProjectionApplied &&

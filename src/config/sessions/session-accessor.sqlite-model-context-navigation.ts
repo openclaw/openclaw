@@ -29,6 +29,7 @@ import { readLatestActiveBoundaryMetadata } from "./session-accessor.sqlite-rese
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
 import { readCacheTtlProjectionPrefix } from "./session-cache-ttl-prefix.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
+import type { SessionModelContextLimits } from "./session-history-read.types.js";
 import {
   MODEL_CONTEXT_PAGE_SIZE,
   type ModelContextNavigationRow,
@@ -108,6 +109,26 @@ function readCompactedModelContextPageSequences(
     .where("seq", "is not", null)
     .select((eb) => eb.ref("seq").$notNull().as("seq"));
   return Array.from(iterateSqliteQuerySync(database.db, pages), (row) => row.seq);
+}
+
+export function readSecondNewestMarkerSeq(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+  marker: NonNullable<SessionModelContextLimits["startAtSecondNewest"]>,
+  lastSeq: number,
+): number | undefined {
+  const rows = iterateSqliteQuerySync(
+    database.db,
+    getSessionKysely(database.db)
+      .selectFrom("transcript_event_identities")
+      .select("seq")
+      .where("session_id", "=", sessionId)
+      .where("event_id", ">=", marker.idPrefix)
+      .where("event_id", "<", `${marker.idPrefix}\uffff`)
+      .where("created_at", "<=", marker.recordedBy)
+      .where("seq", "<=", lastSeq),
+  );
+  return Array.from(rows, (row) => row.seq).toSorted((left, right) => right - left)[1];
 }
 
 export function readCompactedModelContextNavigation(
