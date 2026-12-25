@@ -1,8 +1,48 @@
+import Combine
 import CoreImage
 import SwiftUI
 import Testing
 import UIKit
+@testable import OpenClaw
 @testable import OpenClawChatUI
+
+@MainActor @Observable
+private final class SourceState {
+    var missing: Set<OpenClawChatSessionLink> = []
+    @ObservationIgnored var isReadable = true
+    @ObservationIgnored var isOffline = false
+    @ObservationIgnored var isHeld = false
+    @ObservationIgnored private(set) var reads = 0
+
+    func read(_ link: OpenClawChatSessionLink) async throws -> OpenClawChatSessionEntry? {
+        self.reads += 1
+        while self.isHeld {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        if self.isOffline { throw URLError(.notConnectedToInternet) }
+        guard self.isReadable, case let .key(key) = link.reference else { return nil }
+        return OpenClawChatSessionEntry(key: key)
+    }
+}
+
+private struct SourceLine: View {
+    @Bindable var state: SourceState
+    let changes: PassthroughSubject<String?, Never>
+    let link: OpenClawChatSessionLink
+
+    var body: some View {
+        ChatForwardedAttributionLine(
+            source: .init(name: "Retired", link: self.link),
+            sharingChanges: self.changes,
+            showsAssistantAvatar: false)
+            .environment(\.openClawForwardedSessionAccess, .init(
+                generation: 1, missing: self.$state.missing, read: self.state.read))
+            .environment(\.openClawForwardedSession) { _ in }
+            .environment(\.openClawChatSessionLinkAvailable) { url in
+                OpenClawChatSessionLink.parse(url, context: nil).map { !self.state.missing.contains($0) }
+            }
+    }
+}
 
 @MainActor
 struct ChatTranscriptTypographyTests {
@@ -187,10 +227,11 @@ struct ChatTranscriptTypographyTests {
             }
             for sample in ["Open \(link)", "Open \(link) " + String(repeating: "more ", count: 40)] {
                 let snapshot = ChatMarkdownRenderSnapshot(text: sample, isComplete: false, preparesReveal: true)
+                let now = Date.timeIntervalSinceReferenceDate
                 let words: [ChatStreamingRevealState.Word] = switch snapshot.blocks.first {
                 case let .prose(prose):
                     prose.revealInput.trailingWordRanges.map {
-                        .init(characterRange: $0, fadeStart: 0, deadline: .greatestFiniteMagnitude)
+                        .init(characterRange: $0, fadeStart: now - 1000, deadline: now + 1)
                     }
                 default: []
                 }
@@ -221,43 +262,93 @@ struct ChatTranscriptTypographyTests {
         }
     }
 
-    @Test func `the source line turns neutral once its chat is missing`() async throws {
-        let ink = try #require(self.rgb(OpenClawChatTheme.messageLink(in: .light, accent: nil)))
+    @Test func `the source line follows its chat without flickering`() async throws {
+        let source = SourceState()
         let link = try #require(OpenClawChatSessionLink.key("agent:main:retired"))
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        for isMissing in [false, true] {
-            var hasRead = false
-            let access = OpenClawForwardedSessionAccess(
-                generation: 1,
-                isMissing: { _ in isMissing },
-                canRead: { _ in
-                    hasRead = true
-                    return true
-                })
-            let window = UIWindow(windowScene: scene)
-            window.rootViewController = UIHostingController(rootView: ChatForwardedAttributionLine(
-                source: .init(name: "Retired", link: link),
-                sharingChanges: .init(),
-                showsAssistantAvatar: false)
-                .environment(\.openClawForwardedSessionAccess, access)
-                .environment(\.openClawForwardedSession) { _ in }
-                .environment(\.colorScheme, .light))
-            window.isHidden = false
-            defer {
-                window.isHidden = true
-                window.rootViewController = nil
-            }
-            for _ in 0..<50 where !hasRead {
+        let changes = PassthroughSubject<String?, Never>()
+        let window = try self.window(SourceLine(state: source, changes: changes, link: link))
+        defer { self.close(window) }
+        let ink = try #require(self.rgb(OpenClawChatTheme.messageLink(in: .light, accent: nil)))
+        func isLinked(afterReads reads: Int) async throws -> Bool {
+            for _ in 0..<50 where source.reads < reads {
                 try await Task.sleep(for: .milliseconds(100))
             }
-            #expect(hasRead)
             try await Task.sleep(for: .milliseconds(500))
-            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-            }
-            let linked = try self.count(ink, in: self.pixels(#require(image.cgImage)))
-            #expect(isMissing ? linked == 0 : linked > 60)
+            #expect(source.reads == reads)
+            let linked = try self.count(ink, in: self.pixels(window))
+            #expect(linked == 0 || linked > 60)
+            return linked > 0
         }
+
+        #expect(try await isLinked(afterReads: 1))
+        source.missing = [link]
+        #expect(try await !isLinked(afterReads: 1))
+        changes.send(nil)
+        #expect(try await isLinked(afterReads: 2))
+        #expect(source.missing.isEmpty)
+        source.isHeld = true
+        changes.send(nil)
+        #expect(try await isLinked(afterReads: 3))
+        source.isReadable = false
+        source.isHeld = false
+        #expect(try await !isLinked(afterReads: 3))
+        #expect(source.missing == [link])
+        source.isReadable = true
+        changes.send(nil)
+        #expect(try await isLinked(afterReads: 4))
+        source.isOffline = true
+        changes.send(nil)
+        #expect(try await !isLinked(afterReads: 5))
+        #expect(source.missing.isEmpty)
+    }
+
+    @Test func `released source access still builds`() async throws {
+        let link = try #require(OpenClawChatSessionLink.key("agent:main:main"))
+        let access = OpenClawForwardedSessionAccess(generation: 1, canRead: { $0 == link })
+        #expect(await access.canRead(link))
+    }
+
+    @Test func `side chat links use the chosen accent`() async throws {
+        let app = NodeAppModel()
+        defer { app.voiceWake.stop() }
+        app.enterScreenshotFixtureMode()
+        let visit = ChatSideChatVisit(key: "agent:main:main", appModel: app, incognito: false)
+        let blue = Color(.sRGB, red: 91 / 255, green: 156 / 255, blue: 246 / 255)
+        let window = try self.window(ChatSideChatSheet(
+            visit: visit, assistantName: "Molty", userAccent: blue, options: [])
+            .environment(app))
+        defer { self.close(window) }
+        for _ in 0..<50 where visit.model.messages.isEmpty {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        visit.model.replaceMessages([OpenClawChatMessage(
+            role: "assistant",
+            content: [.init(type: "text", text: "Read the [installation guide](https://example.org)")],
+            timestamp: 1)])
+        try await Task.sleep(for: .seconds(1))
+        let ink = try #require(self.rgb(OpenClawChatTheme.messageLink(in: .light, accent: blue)))
+        #expect(try self.count(ink, in: self.pixels(window)) > 60)
+    }
+
+    private func window(_ content: some View) throws -> UIWindow {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.overrideUserInterfaceStyle = .light
+        window.rootViewController = UIHostingController(rootView: content)
+        window.isHidden = false
+        return window
+    }
+
+    private func close(_ window: UIWindow) {
+        window.isHidden = true
+        window.rootViewController = nil
+    }
+
+    private func pixels(_ window: UIWindow) throws -> [UInt8] {
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        return try self.pixels(#require(image.cgImage))
     }
 
     private func pixels(_ content: some View) throws -> [UInt8] {

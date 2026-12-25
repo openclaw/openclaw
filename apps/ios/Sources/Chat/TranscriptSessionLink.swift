@@ -1,6 +1,23 @@
 import Foundation
 import OpenClawChatUI
 import OpenClawProtocol
+import SwiftUI
+
+extension OpenClawForwardedSessionAccess {
+    init(
+        generation: UInt64,
+        missing: Binding<Set<OpenClawChatSessionLink>>,
+        read: @escaping @MainActor (OpenClawChatSessionLink) async throws -> OpenClawChatSessionEntry?)
+    {
+        self.init(generation: generation) { link in
+            guard let found = try? await read(link) != nil, !Task.isCancelled else { return false }
+            if missing.wrappedValue.contains(link) == found {
+                if found { missing.wrappedValue.remove(link) } else { missing.wrappedValue.insert(link) }
+            }
+            return found
+        }
+    }
+}
 
 extension NodeAppModel {
     func transcriptSessionLink(_ url: URL) -> OpenClawChatSessionLink? {

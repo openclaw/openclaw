@@ -80,6 +80,7 @@ struct ChatSideChatVisit: Identifiable {
 struct ChatSideChatSheet: View {
     let visit: ChatSideChatVisit
     let assistantName: String
+    let userAccent: Color
     let options: OpenClawChatDisplayOptions
     @Environment(\.dismiss) private var dismiss
 
@@ -93,6 +94,7 @@ struct ChatSideChatSheet: View {
         NavigationStack {
             OpenClawChatView(
                 viewModel: self.visit.model,
+                userAccent: self.userAccent,
                 displayOptions: self.options,
                 assistantName: self.assistantName,
                 showsAssistantAvatars: false,

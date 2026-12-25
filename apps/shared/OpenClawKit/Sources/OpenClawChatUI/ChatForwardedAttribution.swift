@@ -7,6 +7,11 @@ struct ChatForwardedSource: Equatable {
     let link: OpenClawChatSessionLink?
     var isAutomation = false
 
+    var url: URL? {
+        guard let link, case let .key(key) = link.reference else { return nil }
+        return URL(string: key)
+    }
+
     func needsAccessRefresh(for key: String?) -> Bool {
         guard let link, case let .key(sourceKey) = link.reference else { return false }
         return key == nil || key == sourceKey
@@ -15,16 +20,10 @@ struct ChatForwardedSource: Equatable {
 
 public struct OpenClawForwardedSessionAccess {
     public let generation: UInt64
-    let isMissing: @MainActor (OpenClawChatSessionLink) -> Bool
     let canRead: @MainActor (OpenClawChatSessionLink) async -> Bool
 
-    public init(
-        generation: UInt64,
-        isMissing: @escaping @MainActor (OpenClawChatSessionLink) -> Bool,
-        canRead: @escaping @MainActor (OpenClawChatSessionLink) async -> Bool)
-    {
+    public init(generation: UInt64, canRead: @escaping @MainActor (OpenClawChatSessionLink) async -> Bool) {
         self.generation = generation
-        self.isMissing = isMissing
         self.canRead = canRead
     }
 }
@@ -72,6 +71,7 @@ struct ChatForwardedAttributionLine: View {
     @Environment(\.openClawAssistantRunContent) private var isRunContent
     @Environment(\.openClawForwardedSession) private var open
     @Environment(\.openClawForwardedSessionAccess) private var access
+    @Environment(\.openClawChatSessionLinkAvailable) private var isAvailable
     @State private var checked: (target: AccessTarget, readable: Bool)?
     @State private var sharingRevision: UInt64 = 0
     let source: ChatForwardedSource
@@ -96,7 +96,8 @@ struct ChatForwardedAttributionLine: View {
             let format = canOpen || pending ? String(localized: "From %@") : String(localized: "Forwarded from %@")
             let title = self.source.name.map { String(format: format, $0) }
                 ?? String(localized: "Forwarded message")
-            let isLink = canOpen && target.map { self.access?.isMissing($0.link) == false } == true
+            let isLink = target != nil && self.open != nil && self.checked?.readable == true &&
+                self.checked?.target.link == target?.link && self.source.url.flatMap { self.isAvailable?($0) } != false
             let ink = isLink
                 ? OpenClawChatTheme.messageLink(in: self.colorScheme, accent: self.userAccent)
                 : OpenClawChatTheme.placeholder

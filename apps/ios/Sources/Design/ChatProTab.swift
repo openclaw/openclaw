@@ -378,8 +378,8 @@ struct ChatProTab: View {
         }
         return OpenClawForwardedSessionAccess(
             generation: self.appModel.operatorAuthorityGeneration,
-            isMissing: { self.unavailableSessionLinks.contains($0) },
-            canRead: { await (try? self.appModel.readLinkedSession($0, model: model)) != nil })
+            missing: self.$unavailableSessionLinks,
+            read: { try await self.appModel.readLinkedSession($0, model: model) })
     }
 
     private var usesVerticalToolbar: Bool {
@@ -582,6 +582,7 @@ struct ChatProTab: View {
                 ChatSideChatSheet(
                     visit: visit,
                     assistantName: self.agentDisplayName,
+                    userAccent: self.chatUserAccent,
                     options: self.chatTraceDisplayOptions(reasoningVisible: visit.model.currentSessionReasoningVisible))
                     .environment(\.openClawChatSessionLinkAvailable) { url in
                         self.sessionLinkAvailability?(url) == false ? false : nil
