@@ -1539,13 +1539,15 @@ describe("server-owned pending input pagination", () => {
       expect(getChatPendingInputs(host)?.queuedCount).toBe(expected.length);
       expectPage(
         host,
-        discovery || kind === "failed"
+        discovery
           ? initial
-          : {
-              items: kind === "updated" ? [later] : [keepFirst ? first : cancelled, later],
-              total: 22,
-              queuedCount: expected.length,
-            },
+          : kind === "failed"
+            ? { ...initial, items: [cancelled, other], queuedCount: 0 }
+            : {
+                items: kind === "updated" ? [later] : [keepFirst ? first : cancelled, later],
+                total: 22,
+                queuedCount: expected.length,
+              },
         newer ? 21 : undefined,
       );
       expect(host.chatMessages.at(-1)).toMatchObject({ content: "Live" });
@@ -1558,6 +1560,7 @@ describe("server-owned pending input pagination", () => {
     "row",
     "both",
     "failed refresh",
+    "failed receipt",
     "before ack",
     "unrelated",
     "no match",
@@ -1654,7 +1657,7 @@ describe("server-owned pending input pagination", () => {
         sessionInfo: { key: sessionKey, sessionId, lastRunId: "run", status: "done" },
         messages: [],
         pendingInputs:
-          kind === "receipt"
+          kind === "receipt" || kind === "failed receipt"
             ? undefined
             : {
                 items:
@@ -1685,7 +1688,7 @@ describe("server-owned pending input pagination", () => {
         expect(history).toHaveBeenCalledTimes(2);
         await acknowledge();
       }
-      const failed = early || kind === "failed refresh";
+      const failed = early || kind === "failed refresh" || kind === "failed receipt";
       if (failed) {
         refresh.reject(new Error("Queue unavailable"));
       } else {
@@ -1707,7 +1710,11 @@ describe("server-owned pending input pagination", () => {
       expect(await queueText(host)).toEqual(failed ? [] : keep ? ["A", "C"] : ["C"]);
       if (failed) {
         expect(view.error).toBe("Queue unavailable");
-        expect(view.page).toBe(selected);
+        if (early) {
+          expect(view.page).toBe(selected);
+        } else {
+          expectPage(host, { ...initial, items: [cancelled, steering], queuedCount: 1 });
+        }
       } else {
         expectPage(
           host,
@@ -1719,7 +1726,15 @@ describe("server-owned pending input pagination", () => {
     },
   );
 
-  it.each(["transcript", "chip", "unrelated", "superseded", "updated"] as const)(
+  it.each([
+    "transcript",
+    "chip",
+    "receipt",
+    "receipt chip",
+    "unrelated",
+    "superseded",
+    "updated",
+  ] as const)(
     "keeps late cancellation evidence and unrelated wait reasons across Send now (%s)",
     async (kind) => {
       vi.useFakeTimers();
@@ -1748,9 +1763,10 @@ describe("server-owned pending input pagination", () => {
           "chat.steerNow": { status: "interrupted", tools: [] },
         },
       });
+      const receipt = kind === "receipt" || kind === "receipt chip";
       const first = {
         ...queuedInput("first", 1),
-        queued: kind === "chip" ? (true as const) : undefined,
+        queued: kind === "chip" || kind === "receipt chip" ? (true as const) : undefined,
       };
       const steer = {
         ...queuedInput("steer", 2),
@@ -1766,6 +1782,15 @@ describe("server-owned pending input pagination", () => {
         nextBefore: 21,
       };
       applyChatPendingInputs(host, initial);
+      if (kind === "receipt") {
+        expect(
+          admitQueuedMessageForSession(
+            host,
+            captureChatOutboxAdmission(host, sessionKey),
+            retainedSource("outbox", "first"),
+          ),
+        ).toBe(true);
+      }
       const loading = loadChatHistory(host, { deferBranches: true });
       await vi.advanceTimersByTimeAsync(60_000);
       await loading;
@@ -1780,7 +1805,7 @@ describe("server-owned pending input pagination", () => {
       await vi.dynamicImportSettled();
       expect(history.mock.calls.map(([query]) => query.limit)).toEqual([80, 80, 20]);
       expect(history.mock.calls[1]?.[0].inputRunIds).toEqual(
-        first.queued ? ["first", "waiting"] : ["waiting"],
+        first.queued || receipt ? ["first", "waiting"] : ["waiting"],
       );
       const cancelled = {
         ...(kind === "unrelated" ? queuedInput("unknown", 4) : first),
@@ -1791,7 +1816,10 @@ describe("server-owned pending input pagination", () => {
         sessionId,
         sessionInfo: { key: sessionKey, sessionId, lastRunId: "run", status: "done" },
         messages: [],
-        pendingInputs: { items: [cancelled], total: 1, queuedCount: 0 },
+        pendingInputs: receipt ? undefined : { items: [cancelled], total: 1, queuedCount: 0 },
+        inputReceipts: receipt
+          ? [{ runId: "first", state: "pending", cancelled: true }]
+          : undefined,
       });
       await vi.advanceTimersByTimeAsync(0);
       const view = expectDefined(getChatPendingInputs(host), "selected page");
@@ -1824,18 +1852,19 @@ describe("server-owned pending input pagination", () => {
       expect(view.error).toBe("Refresh failed");
       expect.soft(view.queuedInputs).toEqual([{ ...waiting, waitingFor: "automation" }]);
       expect(view.queueBefore).toBe(21);
-      if (kind === "transcript") {
-        expect.soft(buildPendingInputItems(view.page.items)).toContainEqual(
-          expect.objectContaining({
-            kind: "notice",
-            key: "pending-input:first:state",
-            text: "Canceled",
-          }),
-        );
-        expectPage(host, { ...initial, items: [cancelled, steer, waiting] });
-      } else {
+      expect(view.queuedCount).toBe(1);
+      if (kind === "unrelated") {
         expect(view.page).toBe(initial);
+        return;
       }
+      expectPage(host, { ...initial, items: [cancelled, steer, waiting], queuedCount: 1 });
+      const notices = buildPendingInputItems(view.page.items, { canResend: receipt }).filter(
+        (item) => item.kind === "notice",
+      );
+      expect(notices).toEqual([
+        expect.objectContaining({ key: "pending-input:first:state", text: "Canceled" }),
+      ]);
+      expect(notices[0]?.retiredPendingInput?.id).toBe(receipt ? undefined : "first");
     },
   );
 

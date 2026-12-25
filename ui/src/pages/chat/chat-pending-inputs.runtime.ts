@@ -13,6 +13,7 @@ import {
   resolveUiSelectedSessionAgentId,
 } from "../../lib/sessions/session-key.ts";
 import type { ChatHistoryResult, ChatHistoryDeltaResult } from "./chat-history-snapshot.ts";
+import { cancelledInputFromReceipt } from "./chat-pending-input-display.ts";
 import {
   applyChatPendingInputs,
   clearChatPendingInputs,
@@ -333,12 +334,7 @@ function settlePendingPage(
     if (removed) {
       continue;
     }
-    if (row) {
-      items.push(row);
-    } else {
-      const { id, acceptedAt, message } = item;
-      items.push({ id, runId: item.runId, acceptedAt, message, state: "cancelled" });
-    }
+    items.push(row || cancelledInputFromReceipt(item));
   }
   const confirmed = cancelledRuns
     ? receipts?.map<ChatInputReceipts[number]>((receipt) => {
@@ -433,6 +429,8 @@ export async function fetchPendingInputPage(
     }
     const selected = view.page;
     const queuedAtRequest = view.queuedInputs;
+    const ownsQueue = () =>
+      view.queuedInputs === queuedAtRequest || view.queuedInputs === observed.settledQueue;
     const response = request.client.request<{
       sessionId?: string;
       pendingInputs?: ChatPendingInputsPage;
@@ -449,14 +447,8 @@ export async function fetchPendingInputPage(
     try {
       result = await response;
     } catch (error) {
-      const { cancelledRows } = observed;
-      if (cancelledRows && request.kind === "refresh" && current() && view.page === selected) {
-        const items = selected.items.map((item) =>
-          !item.queued && item.state === "queued" ? (cancelledRows.get(item.id) ?? item) : item,
-        );
-        if (items.some((item, index) => item !== selected.items[index])) {
-          view.page = { ...selected, items };
-        }
+      if (request.kind === "refresh" && current() && view.page === selected && ownsQueue()) {
+        settleSelectedCancellations(view, observed);
       }
       throw error;
     }
@@ -469,7 +461,7 @@ export async function fetchPendingInputPage(
       result.inputReceipts,
     );
     const page = reconcilePendingInputPage(state, pending, receipts);
-    if (view.queuedInputs === queuedAtRequest || view.queuedInputs === observed.settledQueue) {
+    if (ownsQueue()) {
       view.queuedInputs = reconcileQueuedInputs(
         state,
         view.queuedInputs,

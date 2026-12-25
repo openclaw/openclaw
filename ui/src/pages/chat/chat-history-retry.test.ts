@@ -29,6 +29,7 @@ import {
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
+import { buildPendingInputItems } from "./chat-pending-input-presentation.ts";
 import {
   applyChatPendingInputs,
   clearChatPendingInputs,
@@ -1473,6 +1474,9 @@ describe("shared chat history transient recovery", () => {
     ["receipt", "failed"],
     ["receipt", "stale"],
     ["receipt", "superseded"],
+    ["receipt", "user-stop"],
+    ["receipt", "no cause"],
+    ["stale row", "failed"],
     ["off page", "failed"],
     ["off page", "stale"],
   ] as const)(
@@ -1481,7 +1485,7 @@ describe("shared chat history transient recovery", () => {
       const { state, history, finish, socket, reply, reads } = await activeHistory();
       const { first, later } = queuedPair();
       const chip = evidence !== "row";
-      const receipt = evidence === "receipt" || evidence === "off page";
+      const receipt = evidence !== "row" && evidence !== "queued row";
       const pending = { ...first, runId: "first-run", queued: chip ? first.queued : undefined };
       const cancelled = { ...pending, queued: undefined, state: "cancelled" as const };
       const initial = {
@@ -1510,7 +1514,9 @@ describe("shared chat history transient recovery", () => {
               ? undefined
               : evidence === "off page"
                 ? { items: [later], total: 22, queuedCount: 1, nextBefore: 21 }
-                : { items: [cancelled], total: 1, queuedCount: 0 },
+                : evidence === "stale row"
+                  ? initial
+                  : { items: [cancelled], total: 1, queuedCount: 0 },
           inputReceipts: receipt
             ? [{ runId: "first-run", state: "pending", cancelled: true }]
             : undefined,
@@ -1522,6 +1528,16 @@ describe("shared chat history transient recovery", () => {
       expect(refresh.params).toMatchObject({ limit: 20, inputRunIds: queried });
       const settled = { ...initial, items: [cancelled, later], queuedCount: 1 };
       const view = getChatPendingInputs(state)!;
+      const notices = () =>
+        buildPendingInputItems(view.page.items, { canResend: true }).filter(
+          (item) => item.kind === "notice",
+        );
+      const neutral = [
+        { kind: "notice", key: "pending-input:first:state", timestamp: 1, text: "Canceled" },
+      ];
+      if (receipt) {
+        expect.soft(notices()).toEqual(neutral);
+      }
       expect(view.page).toEqual(settled);
       expect(view.queuedInputs.map((item) => item.id)).toEqual(["later"]);
       expect(view.queuedCount).toBe(1);
@@ -1529,24 +1545,44 @@ describe("shared chat history transient recovery", () => {
       if (outcome === "superseded") {
         applyChatPendingInputs(state, replacement);
       }
+      const refreshed =
+        outcome === "user-stop"
+          ? { ...settled, items: [{ ...cancelled, endCause: "user-stop" }, later] }
+          : outcome === "no cause"
+            ? settled
+            : undefined;
       socket.emitMessage(
-        outcome === "stale"
-          ? gatewaySuccessFrame(refresh.id, {
-              sessionId: "s",
-              pendingInputs: initial,
-              inputReceipts: queried.map((runId) => ({ runId, state: "pending", queued: true })),
-            })
-          : {
-              type: "res",
-              id: refresh.id,
-              ok: false,
-              error: { code: "INVALID_REQUEST", message: "Refresh failed" },
-            },
+        refreshed
+          ? gatewaySuccessFrame(refresh.id, { sessionId: "s", pendingInputs: refreshed })
+          : outcome === "stale"
+            ? gatewaySuccessFrame(refresh.id, {
+                sessionId: "s",
+                pendingInputs: initial,
+                inputReceipts: queried.map((runId) => ({ runId, state: "pending", queued: true })),
+              })
+            : {
+                type: "res",
+                id: refresh.id,
+                ok: false,
+                error: { code: "INVALID_REQUEST", message: "Refresh failed" },
+              },
       );
       await vi.advanceTimersByTimeAsync(0);
       expect(getChatPendingInputs(state)).toBe(view);
       expect(view.error).toBe(outcome === "failed" ? "Refresh failed" : undefined);
-      expect(view.page).toEqual(outcome === "superseded" ? replacement : settled);
+      expect(view.page).toEqual(outcome === "superseded" ? replacement : (refreshed ?? settled));
+      if (outcome === "user-stop" || outcome === "superseded") {
+        expect(notices()).toEqual([]);
+      } else if (receipt && !refreshed) {
+        expect(notices()).toEqual(neutral);
+      } else {
+        expect(notices()).toMatchObject([
+          {
+            text: "Canceled before the agent started. Copy the message and send it again.",
+            retiredPendingInput: { id: "first" },
+          },
+        ]);
+      }
       expect(view.queuedInputs.map((item) => item.id)).toEqual(["later"]);
       expect(view.queuedCount).toBe(1);
       expect(state.chatMessages.at(-1)).toMatchObject({ content: "Live" });
