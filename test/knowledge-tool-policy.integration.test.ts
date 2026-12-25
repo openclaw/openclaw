@@ -43,6 +43,7 @@ import { admissionFixture } from "../src/agents/harness/host-capability.shard.te
 import { createAgentHarnessPromptToolPolicy } from "../src/agents/harness/prompt-tool-policy.js";
 import { createPreparedAgentHarnessToolSurfaceRuntime } from "../src/agents/harness/tool-surface-runtime.js";
 import { IsolatedCompletionError } from "../src/agents/isolated-completion-error.js";
+import { createConversationScribeToolBindings } from "../src/agents/knowledge-conversation-scribe.js";
 import { MemoryScribeWork, wrapReadSourceCapture } from "../src/agents/knowledge-memory-scribe.js";
 import { memoryImportResult } from "../src/agents/knowledge-scribe-scope.js";
 import * as pluginTools from "../src/agents/openclaw-plugin-tools.js";
@@ -1971,7 +1972,12 @@ it("persists observed listing activity through the plugin-harness tool surface",
           throw interrupted;
         },
       },
-      () => fin(restricted, [lesson]),
+      () =>
+        createConversationScribeToolBindings(() => undefined).knowledge_finish_conversation(
+          src,
+          1003,
+          [lesson.excerpt],
+        ),
     ),
   ).rejects.toBe(interrupted);
   await expect(fin(restricted, [lesson])).rejects.toThrow(
