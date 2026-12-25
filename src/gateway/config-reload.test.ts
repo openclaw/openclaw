@@ -597,7 +597,13 @@ describe("buildGatewayReloadPlan", () => {
         previousConfig: removed.length
           ? {
               channels: {
-                mattermost: { accounts: Object.fromEntries(removed.map((id) => [id, {}])) },
+                mattermost: {
+                  accounts: {
+                    ...mattermostAccountConfig.channels?.mattermost?.accounts,
+                    alpha: { enabled: false },
+                    ...Object.fromEntries(removed.map((id) => [id, {}])),
+                  },
+                },
               },
             }
           : undefined,

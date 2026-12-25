@@ -205,50 +205,59 @@ describe("Gateway core reload policy", () => {
   );
 
   it.each([
-    { before: ["Root", "Ada"], after: ["Ada"], key: "Root", canonical: true, target: "root" },
-    { before: ["Root"], after: ["Root"], key: "Root", canonical: true, target: "root" },
-    { before: ["Root"], after: [], key: "Root", canonical: false, target: "Root" },
-    { before: ["Root"], after: ["root"], key: "Root", canonical: false, target: null },
-    { before: ["Root", "root"], after: ["root"], key: "Root", canonical: false, target: null },
-    { before: ["Default"], after: [], key: "Default", canonical: true, target: null },
-    { before: ["team.ops"], after: [], key: "team.ops", canonical: true, target: null },
-    {
-      before: ["team", "team.ops"],
-      after: ["team"],
-      key: "team.ops",
-      canonical: true,
-      target: null,
-    },
-  ])(
-    "uses the listed runtime identity for $key: $before -> $after (canonical=$canonical)",
-    ({ before, after, key, canonical, target }) => {
-      const config = (ids: string[]): OpenClawConfig => ({
-        channels: { mattermost: { accounts: Object.fromEntries(ids.map((id) => [id, {}])) } },
-      });
-      const plugin: ChannelPlugin = {
-        ...createChannelTestPluginBase({ id: "mattermost" }),
-        reload: { configPrefixes: ["channels.mattermost"], accountScopedRestart: true },
-        config: {
-          listAccountIds: (cfg) => {
-            const ids = Object.keys(cfg.channels?.mattermost?.accounts ?? {});
-            return canonical ? ids.map(normalizeAccountId) : ids;
-          },
-          resolveAccount: () => ({}),
+    [["Root", "Ada"], ["Ada"], "Root", "canonical", "root"],
+    [["Root"], ["Root"], "Root", "canonical", "root"],
+    [["Root"], [], "Root", "exact", "Root"],
+    [["Root"], ["root"], "Root", "exact", null],
+    [["Root", "root"], ["root"], "Root", "exact", null],
+    [["Root", "root"], ["root"], "Root", "canonical", null],
+    [["root"], ["root", "Root"], "Root", "canonical", null],
+    [["work"], [], "work", "implicit-default", null],
+    [[], ["work"], "work", "implicit-default", null],
+    [["work", "ada"], ["work", "ada"], "work", "disable", null],
+    [["ada"], ["ada", "work"], "work", "canonical", "work"],
+    [["Default"], [], "Default", "canonical", null],
+    [["team.ops"], [], "team.ops", "canonical", null],
+    [["team", "team.ops"], ["team"], "team.ops", "canonical", null],
+  ] satisfies [
+    string[],
+    string[],
+    string,
+    "exact" | "canonical" | "implicit-default" | "disable",
+    string | null,
+  ][])("plans account reload %j -> %j for %s (%s)", (before, after, key, mode, target) => {
+    const config = (ids: string[], disabled?: string): OpenClawConfig => ({
+      channels: {
+        irc: { accounts: Object.fromEntries(ids.map((id) => [id, { enabled: id !== disabled }])) },
+      },
+    });
+    const plugin: ChannelPlugin = {
+      ...createChannelTestPluginBase({ id: "irc" }),
+      reload: { configPrefixes: ["channels.irc"], accountScopedRestart: true },
+      config: {
+        listAccountIds: (cfg) => {
+          const ids = Object.entries(cfg.channels?.irc?.accounts ?? {})
+            .filter(([, account]) => account.enabled !== false)
+            .map(([id]) => id);
+          if (mode === "implicit-default" && ids.length === 0) {
+            return ["default"];
+          }
+          return mode === "exact" ? ids : [...new Set(ids.map(normalizeAccountId))];
         },
-      };
-      setActivePluginRegistry(
-        createTestRegistry([{ pluginId: "mattermost", plugin, source: "test" }]),
-      );
-      const plan = buildGatewayReloadPlan([`channels.mattermost.accounts.${key}`], {
-        previousConfig: config(before),
-        candidateConfig: config(after),
-      });
-      expect(plan.restartChannels).toEqual(new Set(target === null ? ["mattermost"] : []));
-      expect(plan.restartChannelAccounts).toEqual(
-        target === null ? new Map() : new Map([["mattermost", new Set([target])]]),
-      );
-    },
-  );
+        resolveAccount: () => ({}),
+      },
+    };
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "irc", plugin, source: "test" }]));
+    const path = `channels.irc.accounts.${key}${mode === "disable" ? ".enabled" : ""}`;
+    const plan = buildGatewayReloadPlan([path], {
+      previousConfig: config(before),
+      candidateConfig: config(after, mode === "disable" ? key : undefined),
+    });
+    expect(plan.restartChannels).toEqual(new Set(target === null ? ["irc"] : []));
+    expect(plan.restartChannelAccounts).toEqual(
+      target === null ? new Map() : new Map([["irc", new Set([target])]]),
+    );
+  });
 
   it.each([
     { change: "allow", mode: "noop" },
