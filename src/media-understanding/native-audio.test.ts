@@ -30,6 +30,7 @@ async function run(
   directReply = true,
   signal?: AbortSignal,
   provider = "telegram",
+  mediaMaxMb?: number,
 ) {
   return await withTestDir({ prefix: "openclaw-native-audio-" }, async (dir) =>
     withEnvAsync({ OPENCLAW_STATE_DIR: dir }, async () => {
@@ -53,6 +54,7 @@ async function run(
         ],
       };
       const cfg: OpenClawConfig = {
+        ...(mediaMaxMb ? { agents: { defaults: { mediaMaxMb } } } : {}),
         tools: { media: { audio: { native, ...(scope ? { scope: { default: scope } } : {}) } } },
       };
       await attachNativeAudio({ ctx, cfg, signal });
@@ -119,6 +121,19 @@ describe("attachNativeAudio", () => {
     const media = await run("all", undefined, undefined, undefined, "webchat");
     expect(transcode).toHaveBeenCalledTimes(2);
     expect(media.some((fact) => fact.nativeAudio)).toBe(false);
+  });
+
+  it("keeps the configured upload limit after conversion", async () => {
+    transcode.mockResolvedValue({
+      buffer: Buffer.concat([mp3, Buffer.alloc(2 * 1024 * 1024)]),
+      contentType: "audio/mpeg",
+    });
+    const attached = async (mediaMaxMb: number) =>
+      (await run("all", undefined, undefined, undefined, "webchat", mediaMaxMb)).filter(
+        (fact) => fact.nativeAudio,
+      ).length;
+    expect(await attached(1)).toBe(0);
+    expect(await attached(3)).toBe(2);
   });
 
   it("ignores recordings further up the reply chain", async () => {

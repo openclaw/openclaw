@@ -51,6 +51,8 @@ export async function attachNativeAudio(params: {
     (bytes, fact) => (fact.nativeAudio ? bytes - (fact.sizeBytes ?? 0) : bytes),
     MAX_CONVERTED_AUDIO_BYTES,
   );
+  const maxMb = cfg.agents?.defaults?.mediaMaxMb;
+  const clipLimit = maxMb === undefined ? MAX_AUDIO_BYTES : Math.floor(maxMb * 1024 * 1024);
   const clips = new Map<number, { buffer: Buffer; contentType: string }>();
   try {
     // All recordings of a message go together, as in the Gateway, so the model never hears only some.
@@ -62,6 +64,7 @@ export async function attachNativeAudio(params: {
         timeoutMs: NATIVE_AUDIO_LOAD_TIMEOUT_MS,
         signal,
       });
+      const limit = Math.max(0, Math.min(remaining, clipLimit));
       const mime = await detectMime({
         buffer: source.buffer,
         headerMime: source.mime ?? facts[index]?.contentType,
@@ -71,11 +74,11 @@ export async function attachNativeAudio(params: {
         ? { buffer: source.buffer, contentType: mime }
         : await transcodeAudioBufferForModel({
             audioBuffer: source.buffer,
-            maxBytes: Math.max(0, remaining),
+            maxBytes: limit,
             signal,
           });
       signal?.throwIfAborted();
-      if (clip.buffer.length > remaining) {
+      if (clip.buffer.length > limit) {
         throw new Error("the recordings exceed the audio input limit");
       }
       remaining -= clip.buffer.length;
