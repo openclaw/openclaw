@@ -248,7 +248,7 @@ export function createGuestWorkerQueue({
     const reserve = async (ticket: GuestWorkerTicket, admit: () => void) => {
       const { operationId } = ticket;
       if (launching.has(operationId)) {
-        return undefined;
+        return "stale";
       }
       const controller = new AbortController();
       launching.set(operationId, controller);
@@ -261,10 +261,16 @@ export function createGuestWorkerQueue({
       let dispatch: Promise<void> | undefined;
       try {
         const [grant] = await store.guestTicket({ kind: "grant", operationId, limits }, admit);
-        if (grant && grant.grantedAtMs !== null && !grant.outcome) {
+        if (!grant) {
+          return "stale";
+        }
+        if (!grant.outcome) {
+          if (grant.grantedAtMs === null) {
+            return "blocked";
+          }
           dispatch = launch(grant, grant.grantedAtMs, controller);
         }
-        return grant;
+        return "advanced";
       } finally {
         if (dispatch) {
           launches.push(dispatch.catch(collect).finally(finish));
@@ -282,7 +288,12 @@ export function createGuestWorkerQueue({
         const admit = admission(ticket);
         try {
           if (canGrant) {
-            if (await reserve(ticket, admit)) {
+            const result = await reserve(ticket, admit);
+            if (result === "stale") {
+              more = true;
+              return;
+            }
+            if (result === "advanced") {
               advanced = true;
               continue;
             }

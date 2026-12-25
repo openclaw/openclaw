@@ -654,6 +654,149 @@ describe("guest worker queue", () => {
     }
     expect(launch.mock.calls.map(([ticket]) => ticket.operationId)).toEqual([first.operationId]);
   });
+  it.each(["live follower", "expired head", "overlapping sweep"] as const)(
+    "continues a captured FIFO page after expiry: %s",
+    async (replay) => {
+      const { queue, service, launch } = setup({
+        limits: { slots: 1, queueSeconds: 10, leaseSeconds: 120, dailySeconds: 240 },
+      });
+      const first = job(1);
+      await queue.submit(first);
+      testState.nowMs += 5_000;
+      const second = job(2);
+      await queue.submit(second);
+      testState.nowMs += 4_000;
+      const captured = createDeferred(),
+        release = createDeferred();
+      const read = testState.store.sweepGuestTickets.bind(testState.store);
+      const sweeps = vi
+        .spyOn(testState.store, "sweepGuestTickets")
+        .mockImplementationOnce(async (...args) => {
+          const page = await read(...args);
+          expect(page.head.map((t) => t.operationId)).toEqual([
+            first.operationId,
+            second.operationId,
+          ]);
+          captured.resolve();
+          await release.promise;
+          return page;
+        });
+      const passes = vi.spyOn(queue, "reconcile");
+      service.start();
+      try {
+        await captured.promise;
+        testState.nowMs += 2_000;
+        if (replay === "overlapping sweep") {
+          const current = await read(undefined, () => {});
+          expect(current.head.map((t) => t.operationId)).toEqual([second.operationId]);
+        } else {
+          const request = replay === "live follower" ? second : first;
+          const expected = replay === "live follower" ? null : "expired";
+          for (let retry = 0; retry < 2; retry++) {
+            expect(await queue.submit(request)).toMatchObject({
+              outcome: expected,
+              heldSeconds: 0,
+              chargedSeconds: 0,
+            });
+          }
+        }
+      } finally {
+        release.resolve();
+      }
+      for (const [i, pass] of passes.mock.results.entries()) {
+        expect(i).toBeLessThan(3);
+        await pass.value;
+      }
+      expect(launch.mock.calls.map(([t]) => t.operationId)).toEqual([second.operationId]);
+      const completed = sweeps.mock.calls.length;
+      expect(await queue.submit(first)).toMatchObject({ outcome: "expired", chargedSeconds: 0 });
+      expect(await queue.submit(second)).toMatchObject({ grantedAtMs: 12_000, heldSeconds: 120 });
+      expect(sweeps).toHaveBeenCalledTimes(completed);
+    },
+  );
+  it("refreshes a captured head already launching instead of treating a free slot as full", async () => {
+    const first = job(1),
+      second = job(2);
+    const reserving = createDeferred(),
+      grant = createDeferred(),
+      captured = createDeferred(),
+      deliver = createDeferred(),
+      finish = createDeferred();
+    const realWrite = testState.store.guestTicket.bind(testState.store);
+    vi.spyOn(testState.store, "guestTicket").mockImplementation(async (input, admit) => {
+      if (input.kind === "grant" && input.operationId === first.operationId) {
+        reserving.resolve();
+        await grant.promise;
+      }
+      return realWrite(input, admit);
+    });
+    const realSweep = testState.store.sweepGuestTickets.bind(testState.store);
+    const sweep = vi
+      .spyOn(testState.store, "sweepGuestTickets")
+      .mockImplementation(async (...args) => {
+        const page = await realSweep(...args);
+        if (page.head.some((t) => t.operationId === second.operationId)) {
+          captured.resolve();
+          await deliver.promise;
+        }
+        return page;
+      });
+    const { service, queue, launch } = setup({
+      launch: async (t) => {
+        if (t.operationId === first.operationId) {
+          await finish.promise;
+        }
+      },
+    });
+    await queue.submit(first);
+    const passes = vi.spyOn(queue, "reconcile");
+    service.start();
+    try {
+      await reserving.promise;
+      await queue.submit(second);
+      await captured.promise;
+      grant.resolve();
+      await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(1));
+      deliver.resolve();
+      await passes.mock.results.at(-1)!.value;
+      expect(launch.mock.calls.map(([t]) => t.operationId)).toEqual([
+        first.operationId,
+        second.operationId,
+      ]);
+      expect(sweep).toHaveBeenCalledTimes(2);
+    } finally {
+      grant.resolve();
+      deliver.resolve();
+      finish.resolve();
+      await Promise.allSettled(passes.mock.results.map((r) => r.value));
+    }
+  });
+  it("keeps a matching full-pool head idle across unchanged and failed submissions", async () => {
+    const { service, queue, launch } = setup({
+      limits: { slots: 1, queueSeconds: 10, leaseSeconds: 120, dailySeconds: 240 },
+    });
+    const running = job(1),
+      waiting = job(2);
+    await queue.submit(running);
+    const passes = vi.spyOn(queue, "reconcile");
+    const mutations = vi.spyOn(testState.store, "guestTicket");
+    service.start();
+    await passes.mock.results[0]!.value;
+    await queue.submit(waiting);
+    await Promise.all(passes.mock.results.map((r) => r.value));
+    const n = passes.mock.calls.length;
+    await expect(queue.submit(job(3, 2))).rejects.toThrow(/outstanding/);
+    for (let retry = 0; retry < 2; retry++) {
+      expect(await queue.submit(waiting)).toMatchObject({
+        outcome: null,
+        grantedAtMs: null,
+        chargedSeconds: 0,
+      });
+    }
+    expect(passes).toHaveBeenCalledTimes(n);
+    expect(mutations.mock.calls.filter(([input]) => input.kind === "head")).toHaveLength(0);
+    expect(launch.mock.calls.map(([t]) => t.operationId)).toEqual([running.operationId]);
+  });
   it("leaves ordinary worker profiles outside guest admission", () => {
     expect(createService(createProvider()).guestQueue).toBeUndefined();
   });

@@ -144,13 +144,15 @@ export function applyGuestTicketCommand(
       query.updateTable(table).set(patch).where("operation_id", "=", id).returningAll(),
     ).rows.map(project);
 
+  const expire = (id: string) =>
+    update(id, { outcome: "expired", settled_at_ms: now }, changedTicket);
+  const pastQueueDeadline = (row: Pick<Row, "granted_at_ms" | "expires_at_ms">) =>
+    row.granted_at_ms === null && row.expires_at_ms <= now;
+
   if (command.kind === "head") {
     return executeSqliteQuerySync(db, waiting.selectAll().limit(guestTicketPageSize)).rows.map(
       ticket,
     );
-  }
-  if (command.kind === "submit") {
-    expireWaiting(db, query, now);
   }
   if (command.kind === "submit" || command.kind === "cancel") {
     const { job } = command;
@@ -162,6 +164,9 @@ export function applyGuestTicketCommand(
         previous.intent_digest !== job.intentDigest
       ) {
         throw new Error("Guest worker operation already belongs to another request");
+      }
+      if (command.kind === "submit" && !previous.outcome && pastQueueDeadline(previous)) {
+        return expire(job.operationId);
       }
       if (command.kind === "cancel" && !previous.outcome && !previous.stop_requested) {
         return update(
@@ -181,13 +186,17 @@ export function applyGuestTicketCommand(
     if (!Number.isSafeInteger(issued) || issued > now || issued <= now - retentionMs) {
       throw new Error("Invalid or stale guest worker operation");
     }
-    if (
-      executeSqliteQueryTakeFirstSync(
-        db,
-        live.select("sequence").where("principal_id", "=", job.principalId),
-      )
-    ) {
-      throw new Error("Guest already has an outstanding worker request");
+    const outstanding = executeSqliteQueryTakeFirstSync(
+      db,
+      live
+        .select(["operation_id", "granted_at_ms", "expires_at_ms"])
+        .where("principal_id", "=", job.principalId),
+    );
+    if (outstanding) {
+      if (!pastQueueDeadline(outstanding)) {
+        throw new Error("Guest already has an outstanding worker request");
+      }
+      expire(outstanding.operation_id);
     }
     return executeSqliteQuerySync(
       db,
@@ -217,14 +226,14 @@ export function applyGuestTicketCommand(
       return [];
     }
     if (first.expires_at_ms <= now) {
-      return update(operationId, { outcome: "expired", settled_at_ms: now });
+      return expire(operationId);
     }
     const count = executeSqliteQueryTakeFirstSync(
       db,
       active.select((eb) => eb.fn.countAll<number>().as("n")),
     );
     if (Number(count?.n) >= limits.slots) {
-      return [];
+      return [ticket(first)];
     }
     const start = Math.floor(now / dayMs) * dayMs;
     const used = executeSqliteQueryTakeFirstSync(

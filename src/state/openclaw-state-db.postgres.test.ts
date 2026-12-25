@@ -312,7 +312,8 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
         getPostgresPhysicalFacts(database.db),
         "PostgreSQL fixture",
       ).namespace;
-      const openStore = () => createWorkerEnvironmentStore({ database, now: () => 1_000 });
+      let nowMs = 1_000;
+      const openStore = () => createWorkerEnvironmentStore({ database, now: () => nowMs });
       store = await openStore();
       const job = {
         operationId: "1000:held",
@@ -379,6 +380,35 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
       expect(ids([...first.backlog, ...second.backlog])).toEqual(
         ids(waiting.slice(64).toReversed()),
       );
+      nowMs = 60_000;
+      const follower = { ...job, operationId: "60000:later", principalId: "later" };
+      const submit = (request: typeof job) =>
+        store!.guestTicket({ kind: "submit", job: request, queueSeconds: 60 }, admit);
+      await submit(follower);
+      nowMs = 61_000;
+      const [replay] = await submit(follower);
+      expect(replay).toMatchObject({ outcome: null, grantedAtMs: null });
+      expect(replay).not.toHaveProperty("changed");
+      await expect(submit({ ...follower, operationId: "61000:other" })).rejects.toThrow(
+        /outstanding/,
+      );
+      const expiredCount = async () =>
+        (
+          await client.query(
+            `SELECT count(*)::int AS n FROM "${namespace}".worker_guest_tickets WHERE outcome = 'expired'`,
+          )
+        ).rows[0].n;
+      expect(await expiredCount()).toBe(0);
+      const [expired] = await submit(waiting[0]!);
+      expect(expired).toMatchObject({ outcome: "expired", changed: true, chargedSeconds: 0 });
+      expect((await submit(waiting[0]!))[0]).not.toHaveProperty("changed");
+      const [replacement] = await submit({ ...waiting[1]!, operationId: "61000:replacement" });
+      expect(replacement).toMatchObject({ outcome: null, changed: true });
+      expect((await submit(waiting[1]!))[0]).toMatchObject({
+        outcome: "expired",
+        chargedSeconds: 0,
+      });
+      expect(await expiredCount()).toBe(2);
     } finally {
       await store?.close();
       await closeOpenClawStateDatabaseAsync();
