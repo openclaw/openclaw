@@ -127,6 +127,48 @@ it("keeps the stored bytes of tool reasoning with nothing to drop", () => {
   expect(result).toHaveProperty("content.0.thoughtSignature", thoughtSignature);
 });
 
+it("retains Anthropic hosted search replay only on the recorded Messages route", () => {
+  const recordedRoute = { ...anthropicRoute, model: "claude-fixture" };
+  const state = {
+    ...recordedRoute,
+    v: 1,
+    type: "anthropic-web-search",
+    baseUrlHash: "abc123",
+    data: JSON.stringify([
+      {
+        index: 0,
+        block: {
+          type: "server_tool_use",
+          name: "web_search",
+          id: "srvtoolu_1",
+          input: { query: "docs" },
+        },
+      },
+    ]),
+  };
+  const source = {
+    role: "assistant",
+    ...recordedRoute,
+    content: [text("Answer.")],
+    providerReplay: state,
+  };
+  expect(sanitize(source)).toEqual(source);
+  for (const candidate of [
+    { ...source, provider: "other" },
+    {
+      ...source,
+      providerReplay: {
+        ...state,
+        data: JSON.stringify([
+          { index: 0, block: { type: "tool_use", id: "unsafe", name: "local", input: {} } },
+        ]),
+      },
+    },
+  ]) {
+    expect(sanitize(candidate)).not.toHaveProperty("providerReplay");
+  }
+});
+
 it.each([
   { type: "openai-responses-retained-compaction" },
   { type: "openai-responses-compaction", replayIndex: 0 },

@@ -107,6 +107,10 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Per-agent utility primary. Omit to inherit the default utility primary.",
   "agents.entries.*.utilityModel.fallbacks":
     "Ordered per-agent utility fallback models. An empty list clears inherited utility fallbacks.",
+  "agents.defaults.activityRecapTimeoutSeconds":
+    "Seconds allowed for each Activity recap attempt, including model preparation (default: 20). Longer limits can delay queued recaps.",
+  "agents.entries.*.activityRecapTimeoutSeconds":
+    "Seconds allowed for this agent's Activity recap attempts. Unset inherits agents.defaults.activityRecapTimeoutSeconds.",
   "agents.defaults.decisionModel":
     "Optional provider/model for typed choices, scores, and boolean probabilities. Unset or empty disables decision calls. Supporting plugins send bounded task evidence to this provider; chat and utility models are unchanged.",
   "agents.entries.*.decisionModel":
@@ -236,6 +240,8 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Optional idle eviction for OpenClaw session MCP runtimes in milliseconds. Unset or 0 keeps runtimes alive until session cleanup or Gateway shutdown. Positive values round down; active leases and pending acquisitions prevent eviction. Run-owned runtimes still retire when their one-shot run ends.",
   "mcp.servers":
     "Named MCP server definitions. OpenClaw stores them in its own config and runtime adapters decide which transports are supported at execution time.",
+  "mcp.traceparentOrigins":
+    "Map each trusted Gateway MCP server name to the HTTP(S) origin allowed to receive sampled trace and span IDs on resource POSTs. No servers are opted in by default.",
   "mcp.servers.*.codex":
     "OpenClaw projection metadata for Codex app-server threads only. It does not affect ACP sessions or generic Codex harness config. Omit this block to keep the server available to every Codex app-server agent with Codex's default MCP approval behavior.",
   "mcp.servers.*.toolFilter":

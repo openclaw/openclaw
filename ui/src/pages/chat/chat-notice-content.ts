@@ -3,7 +3,7 @@ import { asNullableRecord as asRecord } from "@openclaw/normalization-core/recor
 import type { AgentActivityItem } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { t } from "../../i18n/index.ts";
 import { registerChatNoticeContentEnglish } from "../../i18n/locales/en-chat-notice-content.ts";
-import type { ChatItem } from "../../lib/chat/chat-types.ts";
+import type { ChatGuardianNotice, ChatItem } from "../../lib/chat/chat-types.ts";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 
 registerChatNoticeContentEnglish();
@@ -188,6 +188,65 @@ export function customNotice(raw: Record<string, unknown>, text: string, key: un
       return { text: text.replace(/^System note: /u, "") };
   }
   return { text };
+}
+
+export function buildGuardianNoticeItem(
+  notice: ChatGuardianNotice,
+): Extract<ChatItem, { kind: "notice" }> {
+  const action = notice.command ?? t("chat.systemNotice.guardian.requestedAction");
+  const item = {
+    kind: "notice" as const,
+    key: notice.key,
+    icon: "shieldCheck" as const,
+    timestamp: notice.timestamp,
+  };
+  if (notice.permissionMissing) {
+    return { ...item, text: "", permissionMissing: notice.permissionMissing };
+  }
+  if (notice.source === "webchat") {
+    return { ...item, icon: "brain", text: notice.message ?? "" };
+  }
+  if (notice.source === "system") {
+    return {
+      kind: "notice",
+      key: notice.key,
+      timestamp: notice.timestamp,
+      ...liveNotice(notice.message ?? ""),
+    };
+  }
+  if (notice.kind === "approved") {
+    return {
+      ...item,
+      label: t("chat.systemNotice.guardian.approvedSummary", { action }),
+      text: "",
+    };
+  }
+  if (notice.kind === "warning") {
+    return {
+      ...item,
+      label: t("chat.systemNotice.guardian.warningLabel"),
+      text: notice.message ?? t("chat.systemNotice.guardian.warningFallback"),
+      tone: "danger",
+    };
+  }
+  if (notice.kind === "reviewing" || notice.kind === "strict-review-required") {
+    return {
+      ...item,
+      label: t("chat.systemNotice.guardian.strictReviewRequiredLabel"),
+      text: t("chat.systemNotice.guardian.strictReviewRequiredSummary"),
+      tone: "danger",
+    };
+  }
+  return {
+    ...item,
+    label: t("chat.systemNotice.guardian.deniedLabel"),
+    text: t("chat.systemNotice.guardian.deniedSummary", {
+      action,
+      risk: notice.riskLevel ?? t("chat.systemNotice.guardian.unknownRisk"),
+      rationale: notice.rationale ?? t("chat.systemNotice.guardian.noRationale"),
+    }),
+    tone: "danger",
+  };
 }
 
 export function liveNotice(text: string): Notice {

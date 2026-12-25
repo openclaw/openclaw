@@ -23,6 +23,8 @@ export type CommandHandlerContext = {
   refreshAgents: (ownsRefresh?: () => boolean) => Promise<boolean>;
   abortActive: (params?: { wholeSession?: boolean }) => Promise<void>;
   cancelQueuedStartupSubmit?: () => boolean;
+  clearMessageQueue?: () => void;
+  pauseMessageQueue?: (scope?: { sessionKey: string; agentId: string }) => void;
   setActivityStatus: SetTuiActivityStatus;
   onEmojiShortcodesChanged?: () => void;
   applySessionInfoFromPatch: (result: SessionsPatchResult) => void;

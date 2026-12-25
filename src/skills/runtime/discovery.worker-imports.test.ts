@@ -64,6 +64,7 @@ it("scans workspace and prepared plugin skills without loading metadata discover
     kind: "scan",
     nativeMode: "auto",
     path: "",
+    released: new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)),
     requests: [
       {
         key: "workspace",

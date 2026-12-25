@@ -62,6 +62,7 @@ CREATE TABLE "workboard_card_attempts" (
   "session_key" text COLLATE "C",
   "run_id" text COLLATE "C",
   "error" text COLLATE "C",
+  "session_key_lookup" text COLLATE "C",
   PRIMARY KEY ("id")
 );
 
@@ -99,6 +100,7 @@ CREATE TABLE "workboard_card_events" (
   "to_status" text COLLATE "C",
   "session_key" text COLLATE "C",
   "run_id" text COLLATE "C",
+  "session_key_lookup" text COLLATE "C",
   PRIMARY KEY ("id")
 );
 
@@ -181,6 +183,8 @@ CREATE TABLE "workboard_cards" (
   "stale_json" text COLLATE "C",
   "lifecycle_status_source_updated_at" bigint,
   "failure_count" bigint,
+  "session_key_lookup" text COLLATE "C",
+  "execution_session_key_lookup" text COLLATE "C",
   PRIMARY KEY ("id")
 );
 
@@ -245,9 +249,13 @@ CREATE INDEX "workboard_card_attachments_card_idx" ON "workboard_card_attachment
 
 CREATE INDEX "workboard_card_attempts_card_idx" ON "workboard_card_attempts" (("card_id") ASC, ("ordinal") ASC);
 
+CREATE INDEX "workboard_card_attempts_session_key_lookup_idx" ON "workboard_card_attempts" (("session_key_lookup") ASC) WHERE "session_key_lookup" IS NOT NULL;
+
 CREATE INDEX "workboard_card_comments_card_idx" ON "workboard_card_comments" (("card_id") ASC, ("ordinal") ASC);
 
 CREATE INDEX "workboard_card_events_card_idx" ON "workboard_card_events" (("card_id") ASC, ("ordinal") ASC);
+
+CREATE INDEX "workboard_card_events_session_key_lookup_idx" ON "workboard_card_events" (("session_key_lookup") ASC) WHERE "session_key_lookup" IS NOT NULL;
 
 CREATE INDEX "workboard_card_links_card_idx" ON "workboard_card_links" (("card_id") ASC, ("ordinal") ASC);
 
@@ -257,7 +265,11 @@ CREATE INDEX "workboard_card_proof_card_idx" ON "workboard_card_proof" (("card_i
 
 CREATE INDEX "workboard_cards_board_status_idx" ON "workboard_cards" (("board_id") ASC, ("status") ASC, ("position") ASC);
 
+CREATE INDEX "workboard_cards_execution_session_key_lookup_idx" ON "workboard_cards" (("execution_session_key_lookup") ASC) WHERE "execution_session_key_lookup" IS NOT NULL;
+
 CREATE INDEX "workboard_cards_session_idx" ON "workboard_cards" (("session_key") ASC NULLS FIRST, ("run_id") ASC NULLS FIRST);
+
+CREATE INDEX "workboard_cards_session_key_lookup_idx" ON "workboard_cards" (("session_key_lookup") ASC) WHERE "session_key_lookup" IS NOT NULL;
 
 CREATE INDEX "workboard_worker_logs_card_idx" ON "workboard_worker_logs" (("card_id") ASC, ("ordinal") ASC);
 

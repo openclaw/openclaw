@@ -64,7 +64,7 @@ comes back depends on the spawn:
   <Accordion title="Completion delivery">
     - The result goes to the requester's running turn if it accepts input. Otherwise it waits and starts a new turn.
     - The requester may stay silent. If it writes a reply, delivery counts only after the channel confirms the send.
-    - Failed deliveries are retried for up to 30 minutes. After that, the result stays on the child run. Inspect it with `/subagents info`.
+    - If the model runtime changes during initial preparation, OpenClaw can make up to three preparation attempts within the original timeout and respects Stop. If delivery still fails, it saves the result in the requester conversation when possible, without scheduling further retries. Inspect the child result with `/subagents info`.
     - A send that may already have reached the channel is not repeated.
     - If an outbound hook blocks a completion, delivery is marked `failed` with the reason, and OpenClaw does not retry. Check the hook policy before you retry by hand.
     - Hidden sub-agents have no `message` tool. The requester writes every reply you see.

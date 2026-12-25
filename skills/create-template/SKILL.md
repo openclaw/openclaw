@@ -22,4 +22,4 @@ Stay in this conversation. Say “I'm drafting the Template now. I'll check what
 
 ## Create a different agent
 
-Only when the person describes a new role instead of copying this agent, follow [the authoring guide](references/from-description.md).
+When the person describes a new role instead of copying this agent, follow [the authoring guide](references/from-description.md). Omit `agent.tools` unless the person explicitly asks for a tool policy. Describe the work in the instructions instead of inferring an allowlist or denylist from the role.

@@ -77,6 +77,8 @@ type DiagnosticGatewayRpcFields = {
       durationMs: number;
       admissionMs: number;
       heapDeltaBytes?: number;
+      /** chat.history only: what was sent before the handler returned. */
+      reply?: { type: "delta" | "reset" | "page" | "error"; bytes?: number };
     }
   | {
       phase: "dispatch";

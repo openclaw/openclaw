@@ -617,7 +617,10 @@ export function resolveCodexAppServerExecutionCwd(params: {
 }
 export function resolveCodexExternalSandboxPolicyForOpenClawSandbox(
   sandbox: OpenClawSandboxContext | undefined,
-): CodexSandboxPolicy {
+): CodexSandboxPolicy | undefined {
+  if (sandbox?.backendId === "node" && isCodexPairedNodeRemoteExecPlacementSandbox(sandbox)) {
+    return undefined;
+  }
   const backendId = sandbox?.backendId.trim().toLowerCase();
   const dockerNetwork = backendId === "docker" || backendId === "podman";
   const network = dockerNetwork ? sandbox?.docker?.network?.trim().toLowerCase() : undefined;

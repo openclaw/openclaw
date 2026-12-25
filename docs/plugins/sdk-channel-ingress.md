@@ -78,6 +78,17 @@ The standalone `resolveChannelMessageIngress`, `resolveStableChannelMessageIngre
 code. Outside a callback of an active, trusted channel plugin, the standalone helpers make
 policy decisions but cannot attach a trusted identity.
 
+If `readStoreAllowFrom` or `useDefaultPairingStore` fails, the resolver rejects when
+it would otherwise request pairing. Keep the message pending through your ingress
+retry flow. Do not replace the failure with an empty allowlist or send a pairing
+code: a failed lookup does not establish that the sender needs approval. Configured
+allowlist access and decisions that block pairing remain unchanged.
+
+Reuse the same read promise when resolving one message again to bind its final
+context. A new message or retry starts a new resolution. The legacy
+`readChannelIngressStoreAllowFromForDmPolicy` helper still returns an empty list on
+failure; use the runtime resolver for receive paths that need retryable failures.
+
 When the result will enter a host context:
 
 - Resolve after the channel has selected the final agent and session.

@@ -77,6 +77,9 @@ function findFirstTitleUserText(
 ): string | null {
   for (const entry of entries) {
     const message = sqliteMessageEventWithSeq(entry);
+    if (asOptionalRecord(message)?.excludeFromContext === true) {
+      continue;
+    }
     const projected = projectSessionDisplayMessage(projectChatWorkContextForDisplay(message), {
       maxChars: SESSION_TITLE_OPENING_MAX_CHARS,
     });

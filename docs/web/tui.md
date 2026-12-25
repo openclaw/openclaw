@@ -68,12 +68,35 @@ Each session belongs to an agent. `/session main` opens the current agent's `mai
 
 The TUI shows replies in your terminal. It does not also send them to a chat channel. To deliver replies, start it with `openclaw tui --deliver`. You cannot change this during a session.
 
+## Sending while the agent works
+
+What Enter does during a run depends on **Busy Enter** in `/settings`:
+
+| Busy Enter       | Enter during a run                                                                                                                               |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `auto` (default) | Follows the session's [`/queue`](/concepts/queue) mode. In `followup` mode the message waits above the input; other modes send it straight away. |
+| `steer`          | Sends the message into the current run.                                                                                                          |
+| `queue`          | Holds the message above the input until the run ends.                                                                                            |
+
+Commands that start work, such as `/compact` or a skill, and `!` shell lines always wait for the run to end. Commands such as `/status`, `/approve`, `/steer`, `/btw`, and `/stop` run at once. While something is queued, new messages wait behind it in every mode.
+
+If the agent is waiting for an answer to a [question](#questions), a message you send goes straight to it, even when other items are queued. If the TUI replies that the agent is busy, your text stays in the input; use `/question` to answer instead.
+
+Queued items run one at a time, in order, in the session you typed them in:
+
+- Press Up on the first line to edit queued messages. Commands and shell lines come back one at a time, into an empty input.
+- Press Ctrl+Enter, or Ctrl+X then Ctrl+S, to stop the current run and send the next item now. Text in the input is added to the end of the queue first.
+- Esc stops the current run, and the next queued item starts. `/stop` also clears the queue.
+- If a send fails or the session is reset, the queue pauses. Press Enter on a new message or send now to continue.
+
+The queue exists only while the TUI is open. If you exit with items waiting, the TUI prints them so you can copy them.
+
 ## Pickers and overlays
 
 - **Model picker:** shows the current model and [recommended models](/concepts/recommended-models) first. Choose **All models (N)** for the rest, or type to search them all. Unavailable models show a reason.
 - **Agent picker:** choose a different agent.
 - **Session picker:** shows up to 50 sessions from the last 7 days. For an older session, use `/session <key>` or [`openclaw resume`](/cli/resume).
-- **Settings (`/settings`):** toggle tool output, thinking, and emoji shortcodes.
+- **Settings (`/settings`):** toggle tool output, thinking, and emoji shortcodes, and choose what Enter does during a run.
 
 Esc or Ctrl+C closes a picker. In the session picker, the first press clears the filter.
 
@@ -81,27 +104,28 @@ Esc or Ctrl+C closes a picker. In the session picker, the first press clears the
 
 When the agent calls [`ask_user`](/tools/ask-user), the TUI opens a question prompt with the time remaining. Choose with arrow or number keys, then press Enter. **Other…** lets you type an answer, and **Skip** declines the whole prompt.
 
-Press Esc to return to the composer. The question stays pending; `/question` reopens it. In local mode, pending questions are lost when you close the TUI.
+Press Esc to return to the composer. The question stays pending: type your answer and press Enter, or use `/question` to reopen the prompt. In local mode, pending questions are lost when you close the TUI.
 
 [`secrets`](/tools/secrets) requests use a masked input that keeps the value out of chat and input history. Check the allowed hosts before you submit; to edit them, use the Control UI. Local mode cannot answer these requests. Use `openclaw secrets store` instead. Enter credentials only in a masked prompt, never in the composer.
 
 ## Keyboard shortcuts
 
-| Key                   | Action                                                                                                              |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Enter                 | Send the message                                                                                                    |
-| Shift+Enter or Ctrl+J | Insert a new line                                                                                                   |
-| Ctrl+V or Alt+V       | Paste an image from the clipboard                                                                                   |
-| Backspace             | On an empty prompt, remove the last attached image                                                                  |
-| Up                    | After an interrupted send, restore the earlier message and images in an empty draft                                 |
-| Esc                   | Collapse an open question, or stop the active run and the subagents it started. `/stop` also stops older subagents. |
-| Ctrl+C                | Clear the input; press twice to exit                                                                                |
-| Ctrl+D                | Exit                                                                                                                |
-| Ctrl+L                | Model picker                                                                                                        |
-| Ctrl+G                | Agent picker                                                                                                        |
-| Ctrl+P                | Session picker                                                                                                      |
-| Ctrl+O                | Expand or collapse tool output                                                                                      |
-| Ctrl+T                | Show or hide thinking                                                                                               |
+| Key                               | Action                                                                                                                                                       |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Enter                             | Send the message                                                                                                                                             |
+| Ctrl+Enter, or Ctrl+X then Ctrl+S | Stop the active run and send the next queued item                                                                                                            |
+| Up                                | In an empty draft after an interrupted send, restore the earlier message and images. On the first line, edit queued messages; otherwise recall input history |
+| Shift+Enter or Ctrl+J             | Insert a new line                                                                                                                                            |
+| Ctrl+V or Alt+V                   | Paste an image from the clipboard                                                                                                                            |
+| Backspace                         | On an empty prompt, remove the last attached image                                                                                                           |
+| Esc                               | Collapse an open question, or stop the active run and the subagents it started. `/stop` also stops older subagents.                                          |
+| Ctrl+C                            | Clear the input; press twice to exit                                                                                                                         |
+| Ctrl+D                            | Exit                                                                                                                                                         |
+| Ctrl+L                            | Model picker                                                                                                                                                 |
+| Ctrl+G                            | Agent picker                                                                                                                                                 |
+| Ctrl+P                            | Session picker                                                                                                                                               |
+| Ctrl+O                            | Expand or collapse tool output                                                                                                                               |
+| Ctrl+T                            | Show or hide thinking                                                                                                                                        |
 
 To attach a local PNG, JPEG, WebP, or GIF, drag it into the terminal, paste its path, or use `/attach <path>`.
 If you press Enter while an image is loading, press Esc to cancel the paste and restore your unsent text.

@@ -403,15 +403,14 @@ struct ChatProTab: View {
         self.usesNativeToolbar && (self.verticalSizeClass == .compact || self.usesVerticalToolbar)
     }
 
-    /// In the system's vertical bar, other chats show the agent in the bar and their title as the screen title.
-    private var showsSessionTitleInNavigationBar: Bool {
-        self.usesVerticalToolbar && self.childKey == nil && !self.isMainChat &&
-            self.viewModel?.isNewChatDraft != true
+    /// Beside the system's vertical bar, the navigation bar draws the title and the agent's avatar leads it.
+    private var showsTitleInNavigationBar: Bool {
+        self.usesVerticalToolbar && self.childKey == nil && self.viewModel?.isNewChatDraft != true
     }
 
-    /// The system's vertical bar keeps the floating header's controls and main-chat identity.
+    /// The floating header centers the main chat's agent. System bars show every chat's agent beside its title.
     private var showsMainChatIdentity: Bool {
-        self.isMainChat && (!self.usesNativeToolbar || self.usesVerticalToolbar)
+        self.isMainChat && !self.usesNativeToolbar
     }
 
     private var sessionLinkAvailability: (@MainActor (URL) -> Bool?)? {
@@ -475,9 +474,9 @@ struct ChatProTab: View {
                 self.extendsUnderNativeToolbar ? max(0, geometry.frame(in: .global).minY) : 0
             } action: { self.compactToolbarInset = $0 }
             .scrollEdgeEffectStyle(.soft, for: .vertical)
-            .navigationTitle(self.showsSessionTitleInNavigationBar
+            .navigationTitle(self.showsTitleInNavigationBar
                 ? Text(verbatim: self.headerSessionTitle ?? self.agentDisplayName) : Text(verbatim: ""))
-            .navigationSubtitle(self.showsSessionTitleInNavigationBar
+            .navigationSubtitle(self.showsTitleInNavigationBar
                 ? Text(verbatim: self.headerProjectName ?? "") : Text(verbatim: ""))
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(
@@ -711,23 +710,14 @@ struct ChatProTab: View {
     @available(iOS 27.1, *)
     @ToolbarContentBuilder
     private var chatToolbar: some ToolbarContent {
-        if self.usesVerticalToolbar, self.showsMainChatIdentity || self.showsSessionTitleInNavigationBar {
-            ToolbarItem(placement: .topBarLeading) {
-                self.headerAgentIdentity
-            }
-            .axisBehavior(.verticalPreferred)
-            .sharedBackgroundVisibility(.hidden)
-        }
         if let headerSidebarAction {
             OpenClawSidebarToolbarItem(action: headerSidebarAction, placement: .topBarLeading)
         }
-        if !self.usesVerticalToolbar || !(self.showsMainChatIdentity || self.showsSessionTitleInNavigationBar) {
-            ToolbarItem(placement: .principal) {
-                self.headerAgentIdentity
-            }
-            .axisBehavior(.horizontalOnly)
-            .sharedBackgroundVisibility(.hidden)
+        ToolbarItem(placement: self.showsTitleInNavigationBar ? .topBarLeading : .principal) {
+            self.headerAgentIdentity
         }
+        .axisBehavior(.horizontalOnly)
+        .sharedBackgroundVisibility(.hidden)
         if self.viewModel?.sessionViewers.isEmpty == false {
             ToolbarItem(placement: .topBarTrailing) {
                 self.peoplePill
@@ -940,19 +930,16 @@ struct ChatProTab: View {
     private var mainChatIdentity: some View {
         let avatarSize: CGFloat = 50
         let dockOverlap: CGFloat = 5
-        let isVertical = self.usesVerticalToolbar
         return Text(verbatim: self.agentDisplayName)
             .font(OpenClawType.subheadSemiBold)
             .lineLimit(1)
-            .minimumScaleFactor(isVertical ? 0.6 : 1)
-            .padding(.horizontal, isVertical ? 8 : 12)
+            .padding(.horizontal, 12)
             .padding(.vertical, 4)
             .glassEffect(.regular, in: ChatAgentNameCapsule(avatarSize: avatarSize, overlap: dockOverlap))
             .padding(.top, avatarSize + 2 - dockOverlap)
             .overlay(alignment: .top) {
                 self.headerIdentityBadge(size: avatarSize)
             }
-            .frame(width: isVertical ? 72 : nil)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: self.headerAgentAccessibilityLabel))
             .accessibilityIdentifier("chat-agent-identity")
@@ -968,7 +955,10 @@ struct ChatProTab: View {
             Button {
                 self.openInfo()
             } label: {
-                if self.showsMainChatIdentity || self.showsSessionTitleInNavigationBar {
+                if self.showsTitleInNavigationBar {
+                    self.headerIdentityBadge()
+                        .contentShape(Circle())
+                } else if self.showsMainChatIdentity {
                     self.mainChatIdentity
                 } else {
                     self.headerAgentIdentityLabel

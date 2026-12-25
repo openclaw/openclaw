@@ -151,9 +151,11 @@ export type EmbeddedAgentRunMeta = {
   terminalReply?: AgentRunTerminalReplySnapshot;
   terminalReplyExpectation?: ReplyExpectation;
   suppressErrorNotice?: boolean;
+  workspaceConflictNotice?: string;
   yielded?: boolean;
   yieldAcknowledgment?: string;
   continuationPending?: true;
+  providerRefusalHandoff?: true;
   error?: {
     kind:
       | "context_overflow"

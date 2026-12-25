@@ -12,7 +12,7 @@ export default definePluginEntry({
   description: "Export diagnostics events to OpenTelemetry",
   register(api) {
     const controlUiRelay = createControlUiTelemetryRelay();
-    const service = createDiagnosticsOtelService(controlUiRelay);
+    const service = createDiagnosticsOtelService(controlUiRelay, api.runtime.version);
     api.registerService({
       ...service,
       async start(ctx) {

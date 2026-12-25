@@ -4,6 +4,7 @@ import type {
   SkillsLibraryListResult,
   SkillsLibraryReceipt,
 } from "../../../packages/gateway-protocol/src/index.ts";
+import { createReport, createSkill } from "../pages/skills/view.test-support.ts";
 import { answerConfirmModal } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { buildSkillLibraryMock } from "../test-helpers/skill-library-fixtures.ts";
@@ -108,6 +109,23 @@ async function expectSkillNameValidation(page: Page) {
 }
 
 suite.define(() => {
+  it("keeps library actions on the phone list and restores them after leaving skill details", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, hasTouch: true },
+      async ({ page }) => {
+        await libraryGateway(page, { "skills.status": createReport([createSkill()]) });
+        await page.goto(`${suite.server.baseUrl}settings/skills`);
+        await page.getByRole("radio", { name: "Agent & workspace" }).tap();
+        await page.getByRole("link", { name: "Open Repo Skill details" }).tap();
+        await page.getByRole("heading", { name: "Repo Skill", exact: true }).waitFor();
+        expect(await page.getByRole("button", { name: "More actions" }).count()).toBe(0);
+        await page.getByRole("button", { name: "Back", exact: true }).tap();
+        await openLibraryAction(page, "Create skill");
+        await expectLibraryDialogOpen(page);
+      },
+    );
+  });
+
   it("keeps a long supporting-file path and its editor inside the phone dialog", async () => {
     await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
       const path =

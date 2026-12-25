@@ -15,7 +15,7 @@ Run Codex's commands and file access on a paired device or cloud worker. The app
 This moves the whole session (`remote-exec` placement). It is different from `node_exec` and `tools.exec.host: "node"`, which run single commands.
 
 <Warning>
-Approval gives Codex access to every file and process that the node's OS account can use. The workspace sets the working directory; it is not a sandbox. Pair only trusted devices, and run the node under a separate low-privilege account if you need isolation.
+Launch approval lets the exec-server start. It does not override Codex permissions or managed requirements. The workspace itself is not an OS sandbox. Pair only trusted devices and use a separate low-privilege node account.
 </Warning>
 
 1. Install and enable the Codex plugin on both the Gateway and the node. If either uses `plugins.allow`, add `codex` there.
@@ -49,6 +49,12 @@ Approval gives Codex access to every file and process that the node's OS account
 Session **Full access** skips the prompt only when the node's own `tools.exec` policy and exec approvals also allow full access. A local deny always blocks, and a local ask or allowlist needs a person. If Full access is refused, use a normal permission mode, or change the node's policy and reconnect it. The Gateway and node must both support this check.
 
 If an approval expires or is denied, retry the action and approve the new request. Signing in again doesn't help.
+
+### Native execution permissions
+
+On paired devices and enrolled cloud nodes, Codex uses the configured permissions when it starts or resumes a thread. In `read-only` mode, native commands cannot write files. In `workspace-write` mode, they can write in the admitted workspace and any temporary directories Codex permits, not anywhere the node account can write. Both modes restrict command network access. When you configure `appServer.networkProxy`, the selected Codex profile supplies the filesystem and network rules instead. If the node cannot enforce its policy, execution can fail even after you approve the launch.
+
+If a workflow stops working after an upgrade, check its write locations and network dependencies against the session policy. A previous turn or launch approval is not a grant for the next turn.
 
 ### Limits
 

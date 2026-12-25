@@ -50,11 +50,11 @@ These commands approve what a node may do. Its connection is approved separately
 
 `pending` and `list` show the requested commands, mark new ones with `(new)`, and show the **Approval scopes** you need:
 
-| Request                                                                                                                                                                 | Scopes                                |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| No commands                                                                                                                                                             | `operator.pairing`                    |
-| Ordinary node commands                                                                                                                                                  | `operator.pairing` + `operator.write` |
-| `system.run`, `system.run.prepare`, `system.which`, `browser.proxy`, `browser.proxy.upload.v1`, `fs.listDir`, `system.execApprovals.get`, or `system.execApprovals.set` | `operator.pairing` + `operator.admin` |
+| Request                                                                                                                                                                                    | Scopes                                |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------- |
+| No commands                                                                                                                                                                                | `operator.pairing`                    |
+| Ordinary node commands                                                                                                                                                                     | `operator.pairing` + `operator.write` |
+| `system.run`, `system.run.prepare`, `system.which`, `browser.proxy`, `browser.proxy.upload.v1`, `fs.listDir`, `terminal.upload`, `system.execApprovals.get`, or `system.execApprovals.set` | `operator.pairing` + `operator.admin` |
 
 `pending` needs only `operator.pairing`.
 

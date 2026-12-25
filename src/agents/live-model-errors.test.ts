@@ -11,6 +11,7 @@ it("detects generic model-not-found messages", () => {
   expectMessages(true, [
     "Model not found: openai/gpt-6",
     "model_not_found",
+    "Internal error: 404: This model is no longer available to new users.",
     "The model gpt-foo does not exist.",
     "This model was not found. Choose another model in the OpenClaw app.",
     '{"code":404,"message":"model not found"}',

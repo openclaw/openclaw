@@ -1,6 +1,11 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { expect, it } from "vitest";
 import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
+import {
+  resolveToolResultBudget,
+  runWithToolResultDelivery,
+  toolResultFitsBudget,
+} from "../tool-result-limits.js";
 import { createSessionsHistoryTool } from "./sessions-history-tool.js";
 import {
   historyFixture,
@@ -468,3 +473,73 @@ it.each(["narrowed", "clipped", "oversized"])(
     }
   },
 );
+
+it.each([
+  { reader: "a 1M model", modelContextWindowTokens: 1_000_000, text: "x" },
+  { reader: "a 128K model", modelContextWindowTokens: 128_000, text: "x" },
+  { reader: "Chinese text", modelContextWindowTokens: 1_000_000, text: "界" },
+  { reader: "Codex", modelContextWindowTokens: 1_000_000, maxBytes: 16_000, text: "x" },
+])(
+  "pages a long chat to what $reader receives",
+  async ({ modelContextWindowTokens, maxBytes, text }) => {
+    const messages = Array.from({ length: 60 }, (_, index) => ({
+      role: index % 2 ? "assistant" : "user",
+      timestamp: index + 1,
+      content: text.repeat(2_000),
+      __openclaw: { id: `row-${index}`, seq: index + 1 },
+    }));
+    const { tool } = historyFixture(
+      (request) => {
+        const { offset = 0, limit = 200 } = request.params as { offset?: number; limit?: number };
+        const start = Math.max(0, messages.length - offset - limit);
+        return {
+          messages: messages.slice(start, messages.length - offset),
+          offset,
+          hasMore: start > 0,
+          ...(start > 0 ? { nextOffset: messages.length - start } : {}),
+        };
+      },
+      {
+        modelContextWindowTokens,
+        ...(maxBytes ? { getToolResultMaxBytes: () => maxBytes } : {}),
+      },
+    );
+    const budget = resolveToolResultBudget(modelContextWindowTokens);
+    const received: unknown[] = [];
+    let offset: number | undefined = 0;
+    while (offset !== undefined) {
+      const result = await tool.execute("page", {
+        sessionKey: "main",
+        conversationOnly: true,
+        offset,
+      });
+      const content = result.content[0];
+      if (content?.type !== "text") {
+        throw new Error("missing history text");
+      }
+      expect(toolResultFitsBudget(content.text, budget)).toBe(true);
+      expect(Buffer.byteLength(content.text)).toBeLessThanOrEqual(maxBytes ?? 80 * 1024);
+      const page = JSON.parse(content.text) as { messages: unknown[]; nextOffset?: number };
+      received.unshift(...page.messages);
+      offset = page.nextOffset;
+    }
+    expect(received).toEqual(messages);
+
+    const value = await runWithToolResultDelivery("value", () =>
+      tool.execute("value", { sessionKey: "main", limit: 12 }),
+    );
+    expect(readHistoryDetails(value).messages).toEqual(messages.slice(-12));
+  },
+);
+
+it("keeps one message whole when only the model limit is exceeded", async () => {
+  const message = { role: "user", timestamp: 1, content: "x".repeat(40_000) };
+  const { tool } = historyFixture(
+    { messages: [message], offset: 0, hasMore: false },
+    { modelContextWindowTokens: 128_000 },
+  );
+  expect(await readHistory(tool, { offset: 0, maxChars: 64_000 })).toMatchObject({
+    messages: [message],
+    droppedMessages: false,
+  });
+});

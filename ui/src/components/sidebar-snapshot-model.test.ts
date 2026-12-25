@@ -291,26 +291,24 @@ it("restores visible unread, activity and glyph facts without retaining attentio
   ).toBeNull();
 });
 
-it("does not persist live activity from rows outside the saved page", () => {
+it("does not persist the live running indicator of a collapsed section", () => {
   const captured = snapshotSections(
     [
       {
         id: "ungrouped",
         rows: [displayRow("agent:main:visible", "Visible")],
-        renderHeader: false,
-        totalRowCount: 3,
-        visibleRowCount: 1,
+        renderHeader: true,
+        totalRowCount: 1,
+        visibleRowCount: 0,
         visibleLimit: 1,
         collapsedVisibleRowCount: 1,
-        hiddenRunning: true,
-        hiddenAttention: true,
+        collapsedRunning: true,
       },
     ],
-    new Set(),
+    new Set(["ungrouped"]),
   );
   const serialized = JSON.stringify(captured);
-  expect(serialized).not.toContain("hiddenRunning");
-  expect(serialized).not.toContain("hiddenAttention");
+  expect(serialized).not.toContain("collapsedRunning");
   const saved = parse(captured)?.sections[0];
   expect(saved?.rows.map((row) => row.key)).toEqual(["agent:main:visible"]);
 });

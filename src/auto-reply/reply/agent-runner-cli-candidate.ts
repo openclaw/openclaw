@@ -1,4 +1,8 @@
-import { readRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import {
+  readRunExecutionGrant,
+  readRunOperatorAuthority,
+} from "../../agents/admitted-run-context.js";
+import { narrowToolsAllowToSenderCeiling } from "../../agents/agent-command-execution-identity.js";
 import { withAudioUploadPrompt } from "../../agents/audio-upload-fallback.js";
 import {
   cliBackendAcceptsAuthProfileForwarding,
@@ -30,7 +34,7 @@ import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth
 import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { promptAudioInput } from "../../media/prompt-image-input.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
-import { readToolGrant } from "../../shared/tool-grant.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
 import { resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
 import {
@@ -289,6 +293,9 @@ export async function runCliFallbackCandidate(
         await params.prepareAgentRunStart();
         assertSettlementCurrent();
         const current = buildFallbackCandidateTurnParams(params);
+        if (readRunExecutionGrant(params)?.permissionCeiling) {
+          current.toolsAllow = narrowToolsAllowToSenderCeiling(current.toolsAllow);
+        }
         const input = audio
           ? await withAudioUploadPrompt(current, audio, {
               userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
@@ -306,6 +313,10 @@ export async function runCliFallbackCandidate(
               assertCurrent: assertSettlementCurrent,
             })
           : current;
+        // CLI tooling reads the session entry and MCP also considers the exec override.
+        // Keep both projections local to the admitted scheduled turn.
+        const scheduledReadOnly =
+          params.preparedRunAdmission?.executionGrant?.scheduledOwnerReadOnly;
         const candidateResult = await runCliAgentWithLifecycle({
           runId: params.runId,
           lifecycleGeneration: params.lifecycleGeneration,
@@ -442,7 +453,12 @@ export async function runCliFallbackCandidate(
               : {}),
             sessionKey,
             sessionTarget,
-            sessionEntry,
+            sessionEntry: scheduledReadOnly
+              ? {
+                  ...(sessionEntry ?? { sessionId: turn.followupRun.run.sessionId, updatedAt: 0 }),
+                  permissionMode: "read-only",
+                }
+              : sessionEntry,
             chatType:
               normalizeChatType(turn.followupRun.originatingChatType) ??
               normalizeChatType(turn.sessionCtx.ChatType) ??
@@ -467,7 +483,7 @@ export async function runCliFallbackCandidate(
                 fallbackActive: isFallbackAttempt(params),
                 inputProvenance: turn.followupRun.run.inputProvenance,
                 disableTools: turn.opts?.disableTools,
-                toolsAllow: readToolGrant(turn.opts),
+                toolsAllow: current.toolsAllow,
               }),
             ),
             modelProvider: params.provider,
@@ -479,7 +495,9 @@ export async function runCliFallbackCandidate(
             modelContextTokens: selectedModelEntry?.contextTokens,
             contextWindow: sessionEntry?.contextWindow,
             provider: params.cliExecutionProvider,
-            execOverrides: turn.followupRun.run.execOverrides,
+            execOverrides: scheduledReadOnly
+              ? { ...turn.followupRun.run.execOverrides, mode: "deny" }
+              : turn.followupRun.run.execOverrides,
             bashElevated: turn.followupRun.run.bashElevated,
             model: params.model,
             thinkLevel: params.candidateThinkLevel,
@@ -513,6 +531,7 @@ export async function runCliFallbackCandidate(
             messageProvider: hookMessageProvider,
             currentChannelId:
               turn.followupRun.originatingTo ?? turn.sessionCtx.OriginatingTo ?? turn.sessionCtx.To,
+            currentMessagingTarget: cliThreadingContext.currentMessagingTarget,
             senderId: turn.followupRun.run.senderId,
             senderName: turn.followupRun.run.senderName,
             senderUsername: turn.followupRun.run.senderUsername,
@@ -531,6 +550,10 @@ export async function runCliFallbackCandidate(
             toolAuthorityFingerprint,
             onBlockReply: onNativeBlockReply,
             onPartialReply: turn.opts?.onPartialReply,
+            omitPreToolText:
+              !turn.blockStreamingEnabled &&
+              !turn.opts?.onPartialReply &&
+              !isInternalMessageChannel(hookMessageProvider),
             onExecutionPhase: params.signalExecutionPhaseForTyping,
           },
         });

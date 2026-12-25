@@ -580,10 +580,15 @@ describe("Picker", () => {
   });
 
   it.each([
+    ["case composition", "J\u030C", "ǰ"],
+    ["full-width input", " ＣＡＦＥ ", "Cafe"],
+    ["mixed literal and folded terms", "ＣＡＦＥ ｶﾞｲﾄ", "Cafe ｶﾞｲﾄﾞ"],
+    ["unfinished half-width input", "ｶﾞｲﾄ", "ｶﾞｲﾄﾞ"],
+    ["half-width input", "ｶﾞｲﾄﾞ", "ガイド"],
     ["NFC", "MÜNCHEN", "Mu\u0308nchen"],
     ["NFD", "MU\u0308NCHEN", "München"],
   ])(
-    "matches canonical %s searches across option fields without rewriting values",
+    "matches %s searches across option fields without rewriting values",
     async (_, query, text) => {
       const reference = `fixture/${text}`;
       const p = await mount({
