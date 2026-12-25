@@ -78,16 +78,41 @@ export type ReviewFailureReason =
   | "unavailable"
   | "fork_failed";
 
-/** A session and reason log once per hour; a persistent outage drops to debug instead of repeating. */
-const REVIEW_FAILURE_LOG_INTERVAL_MS = 60 * 60 * 1_000;
-const REVIEW_FAILURE_LOG_MAX_KEYS = 500;
-
 function reviewFailureText(error: unknown): { message: string; code: string } {
   const message = error instanceof Error ? String(error.message || "") : "";
   // SAFETY: provider and CLI errors attach a string `code` that the host type does not declare.
   const code =
     error instanceof Error ? String((error as { code?: unknown }).code || error.name || "") : "";
   return { message, code };
+}
+
+/** The fork owner's own refusal reasons, so classification never depends on /btw display copy. */
+const STRUCTURED_REFUSAL_REASONS: Partial<Record<string, ReviewFailureReason>> = {
+  "no-context": "no_context",
+  "empty-answer": "empty_answer",
+  "runtime-unsupported": "runtime_unsupported",
+};
+
+function structuredRefusalReason(error: unknown): ReviewFailureReason | undefined {
+  if (!(error instanceof Error) || error.name !== "SideQuestionUnavailableError") {
+    return undefined;
+  }
+  const reason = (error as { reason?: unknown }).reason;
+  return typeof reason === "string" ? STRUCTURED_REFUSAL_REASONS[reason] : undefined;
+}
+
+/**
+ * A provider error carries the selected auth-profile ID, which is often an email address, and the
+ * routed model ID. The Gateway log reaches local files and log collectors before any export
+ * redaction, so account-linked values must not travel into it.
+ */
+function redactReviewDiagnostic(message: string): string {
+  return message
+    .replace(/[\w.+-]+@[\w.-]+\.\w+/gu, "<account>")
+    .replace(/(?:bearer|token|api[_-]?key|key)\s+[A-Za-z0-9._~+/-]{8,}/giu, "$1 <redacted>")
+    .slice(0, 160)
+    .replace(/\s+/gu, " ")
+    .trim();
 }
 
 /**
@@ -98,6 +123,10 @@ function reviewFailureText(error: unknown): { message: string; code: string } {
 export function classifyReviewFailure(error: unknown, timedOut: boolean): ReviewFailureReason {
   if (timedOut) {
     return "timeout";
+  }
+  const refusal = structuredRefusalReason(error);
+  if (refusal) {
+    return refusal;
   }
   const { message, code } = reviewFailureText(error);
   if (
@@ -171,25 +200,8 @@ export default definePluginEntry({
     }
     const sessions = new Map<string, Session>();
     const contextBlocked = new Set<string>();
-    /** `sessionKey:reason` -> last log time; a repeated failure logs at debug for an hour. */
-    const loggedFailures = new Map<string, number>();
     let scheduler: PluginServiceSchedulerV1 | undefined;
     let reviewInFlight = false;
-
-    /** True when this session has not logged this reason in the last hour. */
-    function shouldLogFailure(sessionKey: string, reason: ReviewFailureReason) {
-      const key = `${sessionKey}:${reason}`;
-      const now = Date.now();
-      const last = loggedFailures.get(key);
-      if (last !== undefined && now - last < REVIEW_FAILURE_LOG_INTERVAL_MS) {
-        return false;
-      }
-      if (loggedFailures.size > REVIEW_FAILURE_LOG_MAX_KEYS) {
-        loggedFailures.clear();
-      }
-      loggedFailures.set(key, now);
-      return true;
-    }
 
     async function review(sessionKey: string, session: Session, cancel: AbortSignal) {
       if (!scheduler) {
@@ -259,23 +271,14 @@ export default definePluginEntry({
             (signal.reason instanceof DOMException && signal.reason.name === "TimeoutError");
           const reason = classifyReviewFailure(error, timedOut);
           const { message, code } = reviewFailureText(error);
-          // A timeout or an unknown failure is real breakage and keeps the WARN. The classified
-          // reasons say why no answer came back, so they log once an hour at INFO.
-          if (reason === "timeout" || reason === "fork_failed") {
-            if (shouldLogFailure(sessionKey, reason)) {
-              api.logger.warn(
-                `advisor: review failed for session ${sessionKey}: ${reason} (${message.slice(0, 200)}${code ? ` code=${code}` : ""})`,
-              );
-            } else {
-              api.logger.debug(
-                `advisor: review still failing for session ${sessionKey}: ${reason}`,
-              );
-            }
-          } else if (shouldLogFailure(sessionKey, reason)) {
-            api.logger.info(
-              `advisor: review skipped for session ${sessionKey}: ${reason} (${message.slice(0, 160)})`,
-            );
-          }
+          // Every failed fork warns, as it does on main: an operator monitoring warnings still sees
+          // each failure, and the reason says what to do about it. Provider text is never echoed,
+          // because it names the auth profile and the routed model.
+          api.logger.warn(
+            reason === "provider_unavailable"
+              ? `advisor: review failed for session ${sessionKey}: ${reason}; the provider rejected the review request (cooldown, quota or an expired sign-in). Check the session model's auth profile, then retry.`
+              : `advisor: review failed for session ${sessionKey}: ${reason} (${redactReviewDiagnostic(message)}${code ? ` code=${code}` : ""})`,
+          );
         }
         return;
       }
