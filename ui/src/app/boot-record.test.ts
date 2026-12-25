@@ -343,7 +343,7 @@ describe("Control UI boot record", () => {
     },
   );
 
-  it.each(["token", "tailscale"])(
+  it.each(["token", "tailscale"] as const)(
     "keeps a %s tab connected beside the other sign-in until the browser is forgotten",
     async (method) => {
       const { gateway, current, scope, key: ordinaryKey, rejected } = createConnection();
