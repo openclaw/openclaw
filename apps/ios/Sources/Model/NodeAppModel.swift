@@ -440,6 +440,7 @@ final class NodeAppModel {
     private enum AuxiliaryAudioCapture: Equatable {
         case cameraClip
         case screenRecording
+        case gatewayDictation
     }
 
     private var isSceneActive = false
@@ -782,6 +783,7 @@ final class NodeAppModel {
     @ObservationIgnored private var testExecApprovalResolutionReconcilesUnknownAck = false
     #endif
     private var pttVoiceWakeLeaseCaptureId: String?
+    private var gatewayDictation: GatewayChatDictation?
     private var chatDictationCaptureId: String?
     var talkPttCommandEpoch: UInt64 = 0
     private var chatDictationCommandEpoch: UInt64 = 0
@@ -906,17 +908,22 @@ final class NodeAppModel {
     var isTalkCaptureActive: Bool {
         // PTT owns its Voice Wake lease before permission and audio setup.
         // Count that pending interval so Chat cannot race another mic owner.
-        self.talkPreparationInFlight ||
+        self.gatewayDictation != nil || self.talkPreparationInFlight ||
             self.talkMode.isEnabled ||
             self.talkMode.isPushToTalkActive ||
             self.pttVoiceWakeLeaseCaptureId != nil
     }
 
     var isChatDictationActive: Bool {
+        self.gatewayDictation != nil || self.chatDictationCaptureId != nil
+    }
+
+    var allowsSendDuringChatDictation: Bool {
         self.chatDictationCaptureId != nil
     }
 
     var chatDictationPhase: OpenClawChatDictationControl.Phase {
+        if let gatewayDictation { return gatewayDictation.phase }
         guard let captureId = self.chatDictationCaptureId else {
             return self.isChatDictationPending ? .starting : .idle
         }
@@ -930,7 +937,7 @@ final class NodeAppModel {
     }
 
     var chatDictationLevel: Double {
-        self.chatDictationPhase == .listening ? self.talkMode.micLevel : 0
+        self.chatDictationPhase == .listening ? (self.gatewayDictation?.level ?? self.talkMode.micLevel) : 0
     }
 
     var localChatFixture: LocalChatFixture? {
@@ -1738,6 +1745,7 @@ final class NodeAppModel {
             self.backgroundedAt = Date()
             self.beginBackgroundConnectionGracePeriod()
             self.voiceNoteRecorder.interrupt()
+            self.gatewayDictation?.cancel()
             // Backgrounding invalidates both remote PTT and local dictation preparation.
             // Route and PTT events only advance the remote epoch so they cannot cancel
             // transcription-only permission prompts.
@@ -3354,10 +3362,39 @@ final class NodeAppModel {
         return self.talkMode.cancelPushToTalk(expectedTranscriptionOnly: false)
     }
 
-    /// Captures one locally recognized utterance for the chat draft. Unlike
-    /// remote PTT, this returns text without starting an agent turn or TTS.
+    private func transcribeGatewayDraft() async throws -> String? {
+        guard self.operatorConnected else { throw ChatDictationRelay.Failure.unavailable }
+        try self.acquireAuxiliaryAudioCapture(.gatewayDictation)
+        let capture = GatewayChatDictation()
+        self.gatewayDictation = capture
+        let key = self.chatSessionKey
+        let generation = self.gatewayRouteGeneration
+        let epoch = self.chatDictationCommandEpoch
+        defer {
+            self.gatewayDictation = nil
+            self.releaseAuxiliaryAudioCapture(.gatewayDictation)
+        }
+        do {
+            let text = try await withTaskCancellationHandler {
+                try await capture.run(gateway: self.operatorSession, key: key)
+            } onCancel: {
+                Task { @MainActor in capture.cancel() }
+            }
+            guard !Task.isCancelled, epoch == self.chatDictationCommandEpoch,
+                  generation == self.gatewayRouteGeneration, key == self.chatSessionKey,
+                  self.operatorConnected else { return nil }
+            return text
+        } catch {
+            if Task.isCancelled || epoch != self.chatDictationCommandEpoch { return nil }
+            throw (error as? ChatDictationRelay.Failure) ?? ChatDictationRelay.Failure.unavailable
+        }
+    }
+
     func transcribeChatDraft() async throws -> String? {
-        guard !self.isChatDictationPending, self.chatDictationCaptureId == nil else { return nil }
+        guard !self.isChatDictationPending, !self.isChatDictationActive else { return nil }
+        if ChatDictationSource.selected() == .gateway {
+            return try await self.transcribeGatewayDraft()
+        }
         self.isChatDictationPending = true
         defer { self.isChatDictationPending = false }
 
@@ -3424,11 +3461,13 @@ final class NodeAppModel {
     }
 
     func finishChatDictation() {
+        self.gatewayDictation?.finish()
         guard let captureId = self.chatDictationCaptureId else { return }
         _ = self.talkMode.endPushToTalk(captureId: captureId)
     }
 
     func cancelChatDictation() {
+        self.gatewayDictation?.cancel()
         // Cancellation must also invalidate permission/preparation work before a
         // capture ID exists, or a dismissed dictation can start recording later.
         self.chatDictationCommandEpoch &+= 1
@@ -3888,6 +3927,7 @@ extension NodeAppModel {
         // to phone focus, even when Talk already has the destination key.
         let changed = previousSessionKey != (nextSessionKey ?? self.mainSessionKey)
         if changed {
+            if self.gatewayDictation != nil { self.cancelChatDictation() }
             self.voiceWake.discardCaptureForRouteChange()
         }
         self.focusedChatSessionKey = nextSessionKey

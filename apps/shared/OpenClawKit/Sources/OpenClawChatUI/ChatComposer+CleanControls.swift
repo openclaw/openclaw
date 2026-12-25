@@ -97,7 +97,8 @@ extension OpenClawChatComposer {
             ChatComposerPrimaryButton(
                 role: .send,
                 send: .init(
-                    isEnabled: !self.sendsAfterDictation && control.phase != .processing &&
+                    isEnabled: control.allowsSendWhileDictating && !self.sendsAfterDictation &&
+                        control.phase != .processing &&
                         (self.viewModel.hasDraftToSend || !control.partialTranscript.isEmpty),
                     isReplyRunning: false,
                     keepsReply: true,

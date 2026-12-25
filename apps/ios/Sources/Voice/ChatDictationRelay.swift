@@ -1,0 +1,126 @@
+import Foundation
+
+enum ChatDictationSource: String {
+    case system
+    case gateway
+
+    static let key = "chat.dictation.source"
+
+    static func selected(in defaults: UserDefaults = .standard) -> Self {
+        defaults.string(forKey: self.key).flatMap(Self.init(rawValue:)) ?? .system
+    }
+}
+
+struct ChatDictationRelay {
+    struct Created: Decodable {
+        struct Audio: Decodable {
+            let inputEncoding: String
+            let inputSampleRateHz: Int
+        }
+
+        let sessionId: String
+        let transcriptionSessionId: String?
+        let audio: Audio?
+
+        var supported: Bool {
+            self.audio?.inputEncoding == "g711_ulaw" && self.audio?.inputSampleRateHz == 8000
+        }
+    }
+
+    struct Event: Decodable {
+        let transcriptionSessionId: String
+        let type: String
+        let text: String?
+        let final: Bool?
+        let reason: String?
+        let talkEvent: Identity?
+
+        struct Identity: Decodable {
+            let seq: Int?
+        }
+    }
+
+    enum Failure: LocalizedError {
+        case microphone, unavailable, empty, timeout
+
+        var errorDescription: String? {
+            switch self {
+            case .microphone: String(localized: "Allow microphone access to dictate.")
+            case .unavailable: String(localized: "Gateway dictation failed. Check your connection and try again.")
+            case .empty: String(localized: "No speech heard. Try again and speak near the microphone.")
+            case .timeout: String(localized: "Gateway dictation timed out. Try again.")
+            }
+        }
+    }
+
+    let id: String
+    private(set) var closing = false
+    private(set) var ended = false
+    private var segments: [String] = []
+    private var seen: Set<Int> = []
+
+    init(id: String) {
+        self.id = id
+    }
+
+    mutating func close() {
+        self.closing = true
+    }
+
+    mutating func cancel() {
+        self.ended = true
+        self.segments.removeAll()
+    }
+
+    mutating func receive(_ event: Event) throws -> String? {
+        guard !self.ended, event.transcriptionSessionId == self.id else { return nil }
+        switch event.type {
+        case "transcript" where event.final == true:
+            if let seq = event.talkEvent?.seq, !self.seen.insert(seq).inserted { return nil }
+            if let text = event.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                self.segments.append(text)
+            }
+        case "close":
+            self.ended = true
+            guard self.closing, event.reason == "completed" else { throw Failure.unavailable }
+            guard !self.segments.isEmpty else { throw Failure.empty }
+            return self.segments.joined(separator: " ")
+        case "error":
+            self.cancel()
+            throw Failure.unavailable
+        default:
+            break
+        }
+        return nil
+    }
+
+    struct AudioEncoder {
+        static let captureRate = 48000
+        private static let samplesPerCode = captureRate / 8000
+        private var sum = 0
+        private var count = 0
+
+        mutating func append(_ pcm: Data) -> Data {
+            var output = Data(capacity: pcm.count / (Self.samplesPerCode * 2))
+            pcm.withUnsafeBytes { bytes in
+                for offset in stride(from: 0, to: bytes.count - 1, by: 2) {
+                    self.sum += Int(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: Int16.self)))
+                    self.count += 1
+                    if self.count == Self.samplesPerCode {
+                        output.append(ChatDictationRelay.muLaw(self.sum / self.count))
+                        self.sum = 0
+                        self.count = 0
+                    }
+                }
+            }
+            return output
+        }
+    }
+
+    private static func muLaw(_ sample: Int) -> UInt8 {
+        let magnitude = min(abs(sample), 32635) + 132
+        let exponent = Int.bitWidth - magnitude.leadingZeroBitCount - 8
+        let mantissa = (magnitude >> (exponent + 3)) & 15
+        return UInt8((sample < 0 ? 127 : 255) ^ (exponent << 4 | mantissa))
+    }
+}

@@ -19,6 +19,7 @@ public struct OpenClawChatDictationControl {
 
     public var phase: Phase
     public var isAvailable: Bool
+    public var allowsSendWhileDictating: Bool
     public var partialTranscript: String
     public var level: Double
     public var start: @MainActor () async throws -> String?
@@ -31,6 +32,7 @@ public struct OpenClawChatDictationControl {
     public init(
         phase: Phase,
         isAvailable: Bool,
+        allowsSendWhileDictating: Bool = true,
         partialTranscript: String,
         level: Double,
         levelProvider: (@MainActor () -> Double)? = nil,
@@ -40,6 +42,7 @@ public struct OpenClawChatDictationControl {
     {
         self.phase = phase
         self.isAvailable = isAvailable
+        self.allowsSendWhileDictating = allowsSendWhileDictating
         self.partialTranscript = partialTranscript
         self.level = level
         self.levelProvider = levelProvider
