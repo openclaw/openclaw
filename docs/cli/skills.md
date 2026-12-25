@@ -67,6 +67,11 @@ reported instead of showing local skills.
 
 By default, skills are installed into the agent's workspace `skills/` directory.
 
+Pass `--json` before or after `install` for `ok`, `slug`, `targetDir`, and `version`
+(ClawHub) or `source` (Git or local). Failures return `{ ok: false, error }` and exit 1.
+JSON mode writes audit notices to stderr, skips interactive prompts, keeps blocked
+verdicts terminal, and follows the non-interactive install-policy warning rules.
+
 | Source                            | What it installs                                                                                   |
 | --------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `@owner/<slug>`                   | A ClawHub skill.                                                                                   |

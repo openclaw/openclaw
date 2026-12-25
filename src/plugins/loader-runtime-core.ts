@@ -208,17 +208,6 @@ export function bindBorrowedCachedRegistryView(
   return view;
 }
 
-export function loadOpenClawPluginsCore(
-  ...args: Parameters<typeof loadOpenClawPluginsSteps>
-): PluginRegistry {
-  const steps = loadOpenClawPluginsSteps(...args);
-  let step = steps.next();
-  while (!step.done) {
-    step = steps.next();
-  }
-  return step.value;
-}
-
 export function* loadOpenClawPluginsSteps(
   options: PluginLoadOptions,
   nativeBindings: NativePluginLoadBindings,

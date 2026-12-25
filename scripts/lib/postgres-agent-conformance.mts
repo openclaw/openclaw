@@ -535,10 +535,10 @@ export async function checkAgentPostgresBehavior(client: Client): Promise<void> 
     );
     await rows(
       "voice indexed keys",
-      `SELECT key, ${sqliteExpressions.map((expression, i) => `${expression} AS key${i}`).join(", ")} FROM cache_entries WHERE key IN ('client', 'closed', 'other', 'relay') ORDER BY key`,
+      `SELECT key, ${sqliteExpressions.map((expression, i) => `CASE WHEN json_extract(value_json, '$.status') = 'open' THEN ${expression} END AS key${i}`).join(", ")} FROM cache_entries WHERE key IN ('client', 'closed', 'other', 'relay') ORDER BY key`,
       [
         { key: "client", key0: "agent", key1: "session", key2: "client" },
-        { key: "closed", key0: "agent", key1: "session", key2: "client" },
+        { key: "closed", key0: null, key1: null, key2: null },
         { key: "other", key0: "other", key1: "session", key2: "client" },
         { key: "relay", key0: "agent", key1: "session", key2: "relay" },
       ],
@@ -565,7 +565,7 @@ export async function checkAgentPostgresBehavior(client: Client): Promise<void> 
       "voice consuming string predicates",
       `SELECT key FROM cache_entries WHERE scope = 'talk-client-voice-sessions' AND ${sqliteExpressions.map((expression, i) => `${expression} = '${keyValues[i]}'`).join(" AND ")} AND CASE WHEN json_valid(value_json) THEN json_extract(value_json, '$.status') END = 'open' ORDER BY key`,
       [{ key: "client" }],
-      `SELECT key FROM cache_entries WHERE scope = 'talk-client-voice-sessions' AND ${expressions.map((expression, i) => `${expression} = '${keyValues[i]}'`).join(" AND ")} AND CASE WHEN value_json IS JSON THEN value_json::json ->> 'status' END = 'open' ORDER BY key`,
+      `SELECT key FROM cache_entries WHERE scope = 'talk-client-voice-sessions' AND ${expressions.map((expression, i) => `${expression} = '${keyValues[i]}'`).join(" AND ")} AND open_voice_updated_at IS NOT NULL ORDER BY key`,
     );
     await insert("trajectory_runtime_events", {
       session_id: "route-window",

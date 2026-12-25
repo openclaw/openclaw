@@ -8,6 +8,7 @@ import * as sqlite from "../infra/node-sqlite.js";
 import { readSqliteIntegrityFileIdentity } from "../infra/sqlite-file-generation.js";
 import * as integrityWorker from "../infra/sqlite-integrity-worker.js";
 import * as pidAlive from "../shared/pid-alive.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { disposeOpenClawAgentDatabaseByPath } from "./openclaw-agent-db-disposal.js";
 import * as agentLeases from "./openclaw-agent-db-lease.js";
 import {
@@ -27,10 +28,7 @@ import {
 } from "./openclaw-agent-db.js";
 import { stampAgentSchemaForTest } from "./openclaw-agent-db.test-support.js";
 import { createOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
-import {
-  closeOpenClawStateDatabaseForTest,
-  openOpenClawStateDatabase,
-} from "./openclaw-state-db.js";
+import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
 
 function openOpenClawAgentDatabaseAsync(
   options: Parameters<typeof openOpenClawAgentDatabase>[0],
@@ -61,7 +59,7 @@ afterEach(async () => {
   fullIntegrity = undefined;
   await closeOpenClawAgentDatabasesAsync();
   closeOpenClawAgentDatabasesForTest();
-  closeOpenClawStateDatabaseForTest();
+  await closeStateDatabaseForTest();
   vi.unstubAllEnvs();
   for (const root of roots.splice(0)) {
     fs.rmSync(root, { recursive: true, force: true });

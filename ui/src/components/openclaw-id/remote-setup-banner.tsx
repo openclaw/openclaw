@@ -37,7 +37,7 @@ function remoteSetupMode(status: OpenClawIdStatusResult) {
   if (status.upgrade) {
     return "upgrade";
   }
-  if (status.protocol?.active === "v2" && status.link.linked && status.owner) {
+  if (status.protocol?.active === "v2" && status.link.linked) {
     return "people";
   }
   return !status.link.linked &&
@@ -147,8 +147,10 @@ export function RemoteSetupBanner(props: {
       setOffer(null);
       return;
     }
+    const ownAttempt =
+      status.channel === "local_operator" ||
+      interrupted(status.upgrade?.hostname ?? status.link.hostname);
     if (mode === "people") {
-      interrupted(status.link.hostname, false);
       const people = await client
         .request<FormerPeople | null>("openclawId.formerPeople", {})
         .catch(() => undefined);
@@ -156,6 +158,9 @@ export function RemoteSetupBanner(props: {
         return;
       }
       if (!people) {
+        if (people === null) {
+          interrupted(status.link.hostname, false);
+        }
         setOffer(null);
         return;
       }
@@ -164,8 +169,9 @@ export function RemoteSetupBanner(props: {
     if (
       resume &&
       (mode === "resume" ||
-        mode === "people" ||
+        (mode === "people" && ownAttempt) ||
         (mode === "upgrade" &&
+          ownAttempt &&
           status.upgrade?.state !== "unavailable" &&
           (status.upgrade?.state !== "available" || interrupted(status.upgrade.hostname))))
     ) {
