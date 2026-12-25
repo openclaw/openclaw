@@ -9,10 +9,10 @@ import { createToolResultMessage } from "./chat-message.test-support.ts";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 
 it("loads the review panel only when a standalone result gains a valid review", async () => {
-  // mock-isolation: a missing optional review chunk must not break an ordinary result.
   const load = vi.fn(() => {
     throw new Error("Review panel unavailable");
   });
+  // mock-isolation: Simulate a failed download without loading the real review module.
   vi.doMock("./chat-tool-cards.solid.tsx", load);
   onTestFinished(() => vi.doUnmock("./chat-tool-cards.solid.tsx"));
   const result = (details?: unknown) =>

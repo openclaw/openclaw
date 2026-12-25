@@ -13,6 +13,7 @@ import {
 } from "../chat-assistant-reply.ts";
 import type { ChatAvatarProps } from "../chat-avatar-view.tsx";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
+import { isTalkConsultRun, transcriptRunId } from "../chat-thread-run-identity.ts";
 import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
 import type { ChatThreadProps, ChatThreadState } from "./chat-thread-interactions.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
@@ -48,14 +49,18 @@ function beforeTypedFollowUp(
     if (previous.startsWith("voice:") || anchors.has(previous)) {
       return from;
     }
+    if (isTalkConsultRun(transcriptRunId(row))) {
+      return from;
+    }
     const role = normalizeRoleForGrouping(resolveMessageRole(row));
     if (role !== "assistant" && role !== "tool" && !isRealUserInput(row)) {
       return from;
     }
     to--;
   }
-  // Cross replies and tool results only when the exchange starts with typed input.
-  return (to > 0 || anchor === null) && to < from && isRealUserInput(result[to]) ? to : from;
+  // The typed prompt may itself be the anchor. Its reply can finish while
+  // the new caption is already on screen.
+  return to > 0 || anchor === null ? to : from;
 }
 
 function savedMessageIds(messages: readonly unknown[]) {
@@ -99,13 +104,26 @@ export function placeTalkCaptions(
   state: ChatThreadState,
 ) {
   const { messages, readRealtimeTalkConversation } = props;
+  // Keep placements only while the saved row or the live caption is present.
+  if (state.talkCaptionAnchors?.size) {
+    const saved = savedMessageIds(messages);
+    for (const id of state.talkCaptionAnchors.keys()) {
+      if (!saved.has(id)) {
+        state.talkCaptionAnchors.delete(id);
+      }
+    }
+  }
   const captions = readRealtimeTalkConversation?.();
   // End Talk clears the call owner. Keep only row IDs for this session so
   // the next history update does not undo a placement the user already saw.
   const turns = captions?.length ? resolveTalkTurns(captions, messages).turns : [];
   for (const { entry } of turns) {
     if (entry.transcriptId && !entry.findConsultReply && entry.afterMessageId !== undefined) {
-      (state.talkCaptionAnchors ??= new Map()).set(entry.transcriptId, entry.afterMessageId);
+      // IDs can arrive after first paint, even in reverse. Keep the map in
+      // caption order so saved siblings inherit their visible positions.
+      const visible = (state.talkCaptionAnchors ??= new Map());
+      visible.delete(entry.transcriptId);
+      visible.set(entry.transcriptId, entry.afterMessageId);
     }
   }
   const anchors = state.talkCaptionAnchors;
@@ -113,6 +131,7 @@ export function placeTalkCaptions(
     return { messages };
   }
   return orderedTalkHistory(messages, [...anchors].flat(), () => {
+    const positions = new Map(Array.from(anchors.keys(), (id, index) => [id, index]));
     let result = messages;
     // Later turns see the last saved ID, even if it now displays above the answer.
     const afterAnswers = new Map<string, string>();
@@ -157,6 +176,18 @@ export function placeTalkCaptions(
           continue;
         }
         afterAnswers.set(id, previousId);
+      }
+      // Never cross a different anchor, a divider or a written reply.
+      while (to > 0) {
+        const sibling = persistedMessageEntryId(result[to - 1]);
+        if (
+          !sibling ||
+          anchors.get(sibling) !== anchor ||
+          positions.get(sibling)! < positions.get(id)!
+        ) {
+          break;
+        }
+        to--;
       }
       if (to !== from) {
         if (result === messages) {

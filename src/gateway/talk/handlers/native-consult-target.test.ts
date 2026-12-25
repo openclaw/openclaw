@@ -875,14 +875,14 @@ it("trusts only consult deliveries issued to this browser for transcript attachm
     .mockResolvedValue(undefined);
   onTestFinished(() => append.mockRestore());
   const delivery = { runId: "run-1", messageId: "answer-1" };
-  const submit = async (consultDelivery = delivery) => {
+  const submit = async (delegationItemId = "item-1") => {
     const respond = await dispatch("talk.client.transcript", {
       sessionKey: "main",
       voiceSessionId,
       entryId: String(append.mock.calls.length + 1),
       role: "assistant",
       text: "Spoken answer.",
-      consultDelivery,
+      delegationItemId,
     });
     expect(validateTalkClientMutationResult(respond.mock.calls.at(-1)?.[1])).toBe(true);
     expectOk(respond, { ok: true });
@@ -892,8 +892,7 @@ it("trusts only consult deliveries issued to this browser for transcript attachm
   owner.publishDelegationConsultDelivery({ ...delivery, delegationItemId: "item-1" });
   append.mockResolvedValueOnce({ duplicateOf: delivery.messageId });
   expect(await submit()).toEqual(delivery);
-  expect(await submit({ ...delivery, messageId: "other-answer" })).toBeUndefined();
-  expect(await submit({ ...delivery, runId: "other-run" })).toBeUndefined();
+  expect(await submit("different-item")).toBeUndefined();
   const previous = client;
   client = { ...previous, connId: "other-connection" };
   try {

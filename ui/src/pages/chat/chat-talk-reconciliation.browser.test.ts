@@ -13,7 +13,10 @@ import { createChatTranscript } from "./components/chat-transcript-controller.ts
 import { TranscriptLayoutOwner } from "./components/chat-transcript-layout-owner.ts";
 import { threadProps } from "./components/chat-transcript.test-support.ts";
 import { createRealtimeTalkConversationState } from "./talk/conversation-state.ts";
-import { updateRealtimeTalkConversation } from "./talk/conversation.ts";
+import {
+  orderRealtimeTalkConversation,
+  updateRealtimeTalkConversation,
+} from "./talk/conversation.ts";
 
 let fixture: HTMLElement | undefined;
 afterEach(() => {
@@ -1930,4 +1933,128 @@ it("keeps the next call’s question below a growing tool row from the prior cal
   renderChatPropsInto(fixture, props);
   await expect.poll(() => fixture!.querySelector(".agent-chat__voice-turn")).toBeNull();
   expect(order()).toEqual(["Fetch news", "tools", text]);
+});
+
+it.each([false, true])(
+  "keeps first-seen caption order through late provider IDs (answer still streaming: %s)",
+  async (streaming) => {
+    await page.viewport(440, 956);
+    fixture = createComposerContainer();
+    fixture.style.cssText = "display:block;height:956px;width:100%";
+    document.body.append(fixture);
+    const paneId = "talk-late-provider";
+    const voice = {
+      api: "realtime",
+      model: "realtime-voice",
+      provenance: { kind: "realtime_voice", sourceChannel: "talk" },
+    };
+    let state = createRealtimeTalkConversationState();
+    const answer = {
+      role: "assistant" as const,
+      text: "Here are the headlines.",
+      itemId: "a",
+      afterMessageId: null,
+      textMode: "snapshot" as const,
+    };
+    state = updateRealtimeTalkConversation(state, { ...answer, final: !streaming });
+    state = updateRealtimeTalkConversation(state, {
+      role: "user",
+      itemId: "q",
+      text: "Fetch me all news items.",
+      afterMessageId: null,
+      final: true,
+    });
+    const props = createChatProps({
+      paneId,
+      sessionKey: paneId,
+      transcript: createChatTranscript(() => paneId, { canFollowEnd: () => true }),
+      messages: [],
+      realtimeTalkActive: true,
+      readRealtimeTalkConversation: () => state.entries,
+    });
+    const redraw = () => {
+      const entries = state.entries;
+      props.readRealtimeTalkConversation = () => entries;
+      renderChatPropsInto(fixture!, props);
+    };
+    const order = () =>
+      [...fixture!.querySelectorAll(".chat-text, .agent-chat__voice-turn-text")].map((node) =>
+        node.textContent?.trim(),
+      );
+    const expected = [answer.text, "Fetch me all news items."];
+    redraw();
+    await expect.poll(order).toEqual(expected);
+    state = orderRealtimeTalkConversation(state, [
+      { itemId: "q", order: 1, transcriptId: "voice:call:1" },
+      { itemId: "a", order: 2, ...(streaming ? {} : { transcriptId: "voice:call:2" }) },
+    ]);
+    props.messages = [nativeMessage("user", expected[1]!, 1, { id: "voice:call:1" }, voice)];
+    redraw();
+    await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(1);
+    expect(order()).toEqual(expected);
+    if (streaming) {
+      state = updateRealtimeTalkConversation(state, {
+        ...answer,
+        order: 2,
+        final: true,
+        transcriptId: "voice:call:2",
+      });
+    }
+    props.messages = [
+      ...props.messages,
+      nativeMessage("assistant", answer.text, 2, { id: "voice:call:2" }, voice),
+    ];
+    redraw();
+    await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(2);
+    expect(order()).toEqual(expected);
+    expect(fixture!.querySelectorAll(".chat-spoken-response")).toHaveLength(1);
+    props.realtimeTalkActive = false;
+    props.readRealtimeTalkConversation = () => [];
+    props.messages = [...props.messages];
+    renderChatPropsInto(fixture, props);
+    expect(order()).toEqual(expected);
+  },
+);
+
+it("keeps a spoken turn ahead of a reply to an earlier typed prompt", async () => {
+  await page.viewport(440, 956);
+  fixture = createComposerContainer();
+  fixture.style.cssText = "display:block;height:956px;width:100%";
+  document.body.append(fixture);
+  const paneId = "talk-inflight-typed";
+  const text = "Fetch me all news items.";
+  const props = createChatProps({
+    paneId,
+    sessionKey: paneId,
+    transcript: createChatTranscript(() => paneId, { canFollowEnd: () => true }),
+    realtimeTalkActive: true,
+    messages: [nativeMessage("user", "Include article links.", 1, { id: "prompt" })],
+    readRealtimeTalkConversation: () => [
+      {
+        id: "spoken",
+        role: "user",
+        text,
+        isStreaming: false,
+        transcriptId: "voice:call:1",
+        afterMessageId: "prompt",
+      },
+    ],
+  });
+  const order = () =>
+    [...fixture!.querySelectorAll(".chat-text, .agent-chat__voice-turn-text")].map((node) =>
+      node.textContent?.trim(),
+    );
+  renderChatPropsInto(fixture, props);
+  await expect.poll(order).toEqual(["Include article links.", text]);
+  props.messages = [
+    ...props.messages,
+    nativeMessage("assistant", "Here are the article links.", 2, { id: "reply", runId: "typed" }),
+  ];
+  renderChatPropsInto(fixture, props);
+  const expected = ["Include article links.", text, "Here are the article links."];
+  await expect.poll(order).toEqual(expected);
+  props.messages = [...props.messages, nativeMessage("user", text, 3, { id: "voice:call:1" })];
+  renderChatPropsInto(fixture, props);
+  await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(3);
+  expect(order()).toEqual(expected);
 });

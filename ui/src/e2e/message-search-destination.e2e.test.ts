@@ -81,18 +81,18 @@ const scenario = {
   },
 };
 const viewport = { width: 1180, height: 760 };
-async function results(page: Page, source: string) {
+async function results(page: Page, source: string, query = "travel budget") {
   if (source === "sessions") {
     const search = page.getByRole("search", { name: "Search chats" });
     await search.getByRole("button", { name: "Search chats" }).click();
     const input = search.getByRole("searchbox");
-    await input.fill("travel budget");
+    await input.fill(query);
     await input.press("Enter");
     return page.locator(".sessions-transcript-search__result");
   }
   await page.keyboard.press("ControlOrMeta+k");
   const palette = page.locator("openclaw-command-palette");
-  await palette.locator(".cmd-palette__input").fill("travel budget");
+  await palette.locator(".cmd-palette__input").fill(query);
   return palette.getByRole("option");
 }
 suite.define(() => {
@@ -429,6 +429,53 @@ suite.define(() => {
       .getByText(original.content, { exact: true })
       .waitFor();
     expect(await page.locator(".chat-thread").getByText(original.content).count()).toBe(0);
+  });
+  it("shows the spoken search match alongside the full written answer in Review", async () => {
+    const context = await suite.newBrowserContext({ viewport, serviceWorkers: "block" });
+    const page = await context.newPage();
+    const snippet = "Open on Sundays, including finals week.";
+    const spoken = `${snippet} Check https://example.org/hours for updates.`;
+    const answer = entry(
+      "hours",
+      17,
+      "[Library hours](https://example.org/library)\n\nMon–Sun, 9 AM to 6 PM.",
+    );
+    const preview = {
+      ...answer,
+      content: "Library …",
+      __openclaw: { ...answer["__openclaw"], truncated: true, reason: "display-cap" },
+    };
+    const full = { ...answer, __openclaw: { ...answer["__openclaw"], spokenResponse: spoken } };
+    const current = { messages: [preview, ...later], sessionId, hasMore: false };
+    const gateway = await installMockGateway(page, {
+      ...scenario,
+      methodResponses: {
+        "sessions.search": { results: [{ ...hit(answer), snippet }] },
+        "chat.startup": current,
+        "chat.history": current,
+        "chat.message.get": { ok: true, message: full },
+      },
+    });
+    await page.goto(suite.server.baseUrl + "sessions");
+    await (await results(page, "sessions", "Open on Sundays")).filter({ hasText: snippet }).click();
+    const link = page
+      .locator(".sidebar-markdown-reader")
+      .getByRole("link", { name: "Library hours" });
+    await link.waitFor();
+    expect(await link.getAttribute("href")).toBe("https://example.org/library");
+    expect(
+      await gateway.getRequests("chat.message.get", { messageId: "hours", sessionId }),
+    ).toHaveLength(1);
+    const response = page.locator(".sidebar-markdown-shell .chat-spoken-response");
+    expect(await response.getByText(spoken, { exact: true }).isVisible()).toBe(true);
+    expect(await response.getByRole("link").count()).toBe(0);
+    await page.getByRole("button", { name: "View raw text" }).click();
+    await page
+      .locator(".sidebar-markdown-reader")
+      .getByText("[Library hours]", { exact: false })
+      .first()
+      .waitFor();
+    expect(await response.getByText(spoken, { exact: true }).isVisible()).toBe(true);
   });
   it.each(["missing", "denied", "replaced"])(
     "does not reveal a substitute when the result is %s",

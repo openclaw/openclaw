@@ -569,12 +569,12 @@ export const talkClientHandlers: GatewayRequestHandlers = {
         (await prepareTalkSessionTarget(config, params.sessionKey));
       sessionMutationAuthorization?.assertCurrent();
       const consultDelivery =
-        params.role === "assistant" && params.consultDelivery
+        params.role === "assistant" && params.delegationItemId
           ? resolveTalkClientConsultDelivery({
               voiceSessionId: params.voiceSessionId,
               sessionTarget: target,
               connId: client?.connId,
-              consultDelivery: params.consultDelivery,
+              delegationItemId: params.delegationItemId,
             })
           : undefined;
       await appendTalkClientTranscript(

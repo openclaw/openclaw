@@ -7,7 +7,11 @@ import { waitForFast } from "../../../test-helpers/wait-for.ts";
 import { consultRunResult } from "./consult.test-support.ts";
 // @vitest-environment jsdom
 import { createRealtimeTalkConversationState } from "./conversation-state.ts";
-import { orderRealtimeTalkConversation, updateRealtimeTalkConversation } from "./conversation.ts";
+import {
+  bindRealtimeTalkDelivery,
+  orderRealtimeTalkConversation,
+  updateRealtimeTalkConversation,
+} from "./conversation.ts";
 import { useRealtimeTalkMicrophoneFixture } from "./input.test-support.ts";
 import { RealtimeTalkSession } from "./session.ts";
 import type { RealtimeTalkTranscript } from "./shared.ts";
@@ -93,6 +97,9 @@ function createCall(
     {
       onStatus,
       onTalkEvent,
+      onTranscriptDelivery: (itemId, delivery) => {
+        conversation = bindRealtimeTalkDelivery(conversation, itemId, delivery);
+      },
       onTranscriptOrder: (orders) => {
         conversation = orderRealtimeTalkConversation(conversation, orders);
       },
@@ -241,12 +248,56 @@ describe("browser Talk provider item ordering", () => {
     turn("t-3", "Anything else?");
 
     await waitForFast(() => expect(call.writes()).toHaveLength(4));
-    expect(call.writes().map(({ params }) => [params.text, params.consultDelivery])).toEqual([
+    expect(call.writes().map(({ params }) => [params.text, params.delegationItemId])).toEqual([
       ["Sure, I'll take a look in the workspace folder.", undefined],
       ["Let me check.", undefined],
       ["I found five files. The camera is off.", undefined],
       ["Anything else?", undefined],
     ]);
+  });
+
+  it("saves the delegation item when the answer binding arrives after turn.done", async () => {
+    const call = await start(undefined, "gpt-live-test");
+    const turn = { id: "turn_late", role: "assistant", transcript: "Open on Sundays." };
+    const itemId = "item_late";
+    emit(call.peer, { type: "delegation.context.appended", delegation_item_id: itemId });
+    emit(call.peer, { type: "turn.created", turn });
+    emit(call.peer, { type: "turn.done", turn });
+    await waitForFast(() => expect(call.writes()).toHaveLength(1));
+    expect(call.writes()[0]?.params).toMatchObject({
+      text: turn.transcript,
+      delegationItemId: itemId,
+    });
+    const binding = { runId: "consult-run", messageId: "consult-reply" };
+    call.dispatch({
+      event: "talk.event",
+      payload: {
+        voiceSessionId: "voice-1",
+        talkEvent: {
+          sessionId: "voice-1",
+          type: "tool.result",
+          itemId,
+          final: true,
+          payload: { name: "openclaw_agent_consult", result: binding },
+        },
+      },
+    });
+    const messages = [
+      {
+        role: "assistant",
+        content: "Library hours",
+        __openclaw: {
+          id: binding.messageId,
+          runId: binding.runId,
+          spokenResponse: turn.transcript,
+        },
+      },
+    ];
+    expect(call.entryStates().at(-1)?.findConsultReply?.(messages)).toEqual({
+      id: binding.messageId,
+      hasSpeech: true,
+    });
+    expect(call.writes()).toHaveLength(1);
   });
 
   it.each([
@@ -374,15 +425,16 @@ describe("browser Talk provider item ordering", () => {
       appendResult("item_expired");
       turn("created", "turn_thanks", "user", " Thanks");
       turn("done", "turn_thanks", "user", " Thanks.");
+      appendResult("x".repeat(513));
       turn("created", "turn_welcome", "assistant", " You\u2019re welcome.");
       turn("done", "turn_welcome", "assistant", " You\u2019re welcome.");
 
       await waitForFast(() => expect(call.writes()).toHaveLength(6));
-      expect(call.writes().map(({ params }) => [params.text, params.consultDelivery])).toEqual([
+      expect(call.writes().map(({ params }) => [params.text, params.delegationItemId])).toEqual([
         ["Can you check what files are in your workspace folder?", undefined],
         [ack, undefined],
-        [delivery, binding],
-        ["Could you repeat that?", undefined],
+        [delivery, "item_delegation"],
+        ["Could you repeat that?", "item_expired"],
         ["Thanks.", undefined],
         ["You\u2019re welcome.", undefined],
       ]);

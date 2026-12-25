@@ -1,32 +1,83 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
-import { createMemo, For, lazy, merge, Show } from "solid-js";
+import { createMemo, For, lazy, merge, Show, type Component } from "solid-js";
 import { readNodePermissionRequest } from "../../../../../packages/gateway-protocol/src/node-permissions.js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatToolContentEnglish } from "../../../i18n/locales/en-chat-tool-content.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
+import { readToolApprovalReviews } from "../../../lib/chat/tool-approval-reviews.ts";
 import { isRoutineWidgetReceipt } from "../../../lib/chat/tool-cards.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
 import { ChatImportBoundary } from "./chat-import-boundary.tsx";
+import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { OmittedMedia } from "./chat-message-attachment-status-solid.tsx";
 import type { ActivityOperationProps } from "./chat-message-bubble-options.ts";
 import type { MessageContentProps as ContentProps } from "./chat-message-bubble-presentation.ts";
 import {
-  ActivityOperation,
   ChatPermissionCard,
-  ChatToolCard,
-  ToolApprovalReviews,
   ExpandedToolCardContent,
   ToolPreview,
 } from "./chat-message-deferred.tsx";
 import { ChatToolIcon, LoadingToolRow } from "./chat-tool-card-chrome.tsx";
-import type { ToolCardOptions } from "./chat-tool-card-types.ts";
+import { ToolCardRowPlaceholder } from "./chat-tool-card-placeholder.tsx";
+import type { ToolCardOptions, ToolCardProps } from "./chat-tool-card-types.ts";
 import { toolResultSurfaceProps } from "./chat-tool-render-model.ts";
 
 registerEnglishCatalog(registerChatToolContentEnglish);
+
+// Isolate row loading so a slow import cannot hide the live activity headline or its siblings.
+function activityRow<P extends object>(Row: Component<P>) {
+  return (props: P) => (
+    <ChatLazyBoundary
+      fallback={
+        <LoadingToolRow icon={null} running={false}>
+          {t("common.loading")}
+        </LoadingToolRow>
+      }
+    >
+      <Row {...props} />
+    </ChatLazyBoundary>
+  );
+}
+
+const loadActivity = () => import("./chat-message-activity-operation.tsx");
+export const ActivityOperation = activityRow(lazy(loadActivity, { export: "ActivityOperation" }));
+export const PreparedActivityRow = activityRow(
+  lazy(loadActivity, { export: "PreparedActivityRow" }),
+);
+export const LifecycleOperations = activityRow(
+  lazy(loadActivity, { export: "LifecycleOperations" }),
+);
+
+const loadToolCards = () => import("./chat-tool-cards.solid.tsx");
+const Card = lazy(loadToolCards, { export: "ChatToolCard" });
+function ChatToolCard(props: ToolCardProps) {
+  return (
+    <ChatLazyBoundary
+      fallback={
+        <Show when={!isRoutineWidgetReceipt(props.card)}>
+          <ToolCardRowPlaceholder {...props} />
+        </Show>
+      }
+    >
+      <Card {...props} />
+    </ChatLazyBoundary>
+  );
+}
+
+const ApprovalReviews = lazy(loadToolCards, { export: "ToolApprovalReviews" });
+function ToolApprovalReviews(props: Parameters<typeof ApprovalReviews>[0]) {
+  return (
+    <Show when={readToolApprovalReviews(props.card.details).length > 0}>
+      <ChatLazyBoundary>
+        <ApprovalReviews {...props} />
+      </ChatLazyBoundary>
+    </Show>
+  );
+}
 
 const StandaloneToolRow = lazy(() => import("./chat-tool-card-row.solid.tsx"), {
   export: "StandaloneToolRow",

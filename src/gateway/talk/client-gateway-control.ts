@@ -54,7 +54,7 @@ export function createTalkClientGatewayControlOwner(
   let commands: GatewayControlCommands | undefined;
   let ready = false;
   let retainedExactSpeechTexts: string[] = [];
-  const delegationDeliveries = new Map<string, string>();
+  const delegationDeliveries = new Map<string, { runId: string; messageId: string }>();
   let closeProvider: (() => Promise<void>) | undefined;
   let closing: Promise<void> | undefined;
   const lifetime = new AbortController();
@@ -435,7 +435,11 @@ export function createTalkClientGatewayControlOwner(
       } catch {
         return;
       }
-      // The run identifies the consult turn. Only this item identifies the spoken readback.
+      // WebRTC can finish the readback before this event reaches the browser.
+      // Resolve the provider item here so the browser need not supply answer IDs.
+      const result = { runId: delivery.runId, messageId: delivery.messageId };
+      delegationDeliveries.set(delivery.delegationItemId, result);
+      pruneMapToMaxSize(delegationDeliveries, MAX_DELEGATION_DELIVERIES);
       harness.emit({
         type: "tool.result",
         turnId: delivery.runId,
@@ -443,14 +447,11 @@ export function createTalkClientGatewayControlOwner(
         final: true,
         payload: {
           name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
-          result: { runId: delivery.runId, messageId: delivery.messageId },
+          result,
         },
       });
-      delegationDeliveries.set(delivery.runId, delivery.messageId);
-      pruneMapToMaxSize(delegationDeliveries, MAX_DELEGATION_DELIVERIES);
     },
-    hasDelegationConsultDelivery: (runId, messageId) =>
-      delegationDeliveries.get(runId) === messageId,
+    getDelegationConsultDelivery: (delegationItemId) => delegationDeliveries.get(delegationItemId),
     sendSpeech: (text) => {
       assertActive();
       if (!ready || !commands?.sendUserMessage) {
@@ -682,16 +683,12 @@ export function sendTalkClientGatewayControlSpeech(
 }
 
 export function resolveTalkClientConsultDelivery(
-  params: GatewayControlTarget & { consultDelivery: { runId?: string; messageId?: string } },
+  params: GatewayControlTarget & { delegationItemId: string },
 ) {
-  const { runId, messageId } = params.consultDelivery;
-  if (!runId || !messageId) {
-    return undefined;
-  }
   try {
     const owner = requireGatewayControlOwner(params);
     owner.assertOpen();
-    return owner.hasDelegationConsultDelivery(runId, messageId) ? { runId, messageId } : undefined;
+    return owner.getDelegationConsultDelivery(params.delegationItemId);
   } catch {
     // Unverified readbacks remain ordinary speech, including retries after disconnect.
     return undefined;

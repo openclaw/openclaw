@@ -287,8 +287,13 @@ it("points a sign-in without voice to its provider's API key", async () => {
   expect(onToggleRealtimeTalk).not.toHaveBeenCalled();
 });
 
-it("offers a reload while the microphone picker module is unreachable", async () => {
-  const v = await mountPicker({ realtimeTalkActive: true, realtimeTalkStatus: "listening" });
+it("keeps System default available alongside the reload warning when discovery fails to load", async () => {
+  patchSettings({ realtimeTalkInputDeviceId: studio.deviceId });
+  const v = await mountPicker({
+    realtimeTalkActive: true,
+    realtimeTalkStatus: "listening",
+    realtimeTalkInputDeviceId: studio.deviceId,
+  });
   const offline = createDeferred();
   const retry = vi.spyOn(chunkLoader, "retryControlUiImport").mockReturnValue(offline.promise);
   // mock-isolation: The download must fail before any device discovery exports are available.
@@ -302,6 +307,10 @@ it("offers a reload while the microphone picker module is unreachable", async ()
   });
   await v.open();
   await expectEventually(() => v.part("alert")?.textContent?.trim(), t("lazyView.staleSubtitle"));
+  expect(v.checked()).toEqual(["false"]);
+  button(v.root, copy("systemDefaultMicrophone")).click();
+  await v.expectOpen(false);
+  expect(loadSettings().realtimeTalkInputDeviceId).toBeUndefined();
   expect(discover).not.toHaveBeenCalled();
 });
 

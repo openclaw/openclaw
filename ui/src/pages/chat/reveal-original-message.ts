@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readAssistantSpokenResponse } from "../../../../src/shared/assistant-display-content.ts";
 import { t } from "../../i18n/index.ts";
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { scopedAgentIdForSession } from "../../lib/sessions/navigation.ts";
@@ -171,12 +172,15 @@ export async function revealOriginalMessage(
         ? new Set(items.map((item) => item.key))
         : undefined;
     if (openInReview) {
-      const content = items
-        .filter((item) => !matchedKeys || matchedKeys.has(item.key))
+      const selected = items.filter((item) => !matchedKeys || matchedKeys.has(item.key));
+      const content = selected
         .map(({ message }) => prepareChatMessageRender(message).displayMarkdown)
         .join("\n\n");
       if (content.trim()) {
-        const slot = state.handleOpenSidebar({ kind: "markdown", content });
+        const spokenResponse = selected
+          .map(({ message }) => readAssistantSpokenResponse(message))
+          .find(Boolean);
+        const slot = state.handleOpenSidebar({ kind: "markdown", content, spokenResponse });
         if (slot) {
           pane.onSidebarPanelOpened(slot);
         }

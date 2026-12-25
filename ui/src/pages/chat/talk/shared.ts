@@ -31,6 +31,7 @@ export type RealtimeTalkTranscript = {
   itemId?: string;
   transcriptId?: string;
   order?: number;
+  delegationItemId?: string;
   consultDelivery?: RealtimeTalkConsultDelivery;
 };
 
@@ -54,6 +55,7 @@ export type RealtimeTalkCallbacks = {
   onVideoCapability?: (capable: boolean) => void;
   onInputLevel?: (level: number) => void;
   onTranscript?: (entry: RealtimeTalkTranscript) => void;
+  onTranscriptDelivery?: (itemId: string, delivery: RealtimeTalkConsultDelivery) => void;
   onTranscriptOrder?: (items: ReadonlyArray<RealtimeTalkTranscriptOrder>) => void;
   onTranscriptItem?: (item: RealtimeTalkTranscriptItem) => void;
   onTalkEvent?: (
