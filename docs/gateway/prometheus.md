@@ -93,7 +93,7 @@ These are the metrics most dashboards and alerts use. For every metric, see the 
 | `openclaw_gateway_build_info`                   | gauge     | `process_instance_id`, optional `build_id`                                               | Identify the process and build serving the scrape.                      |
 | `openclaw_run_completed_total`                  | counter   | `channel`, `model`, `outcome`, `provider`, `trigger`                                     | Agent runs completed, by outcome.                                       |
 | `openclaw_run_duration_seconds`                 | histogram | `channel`, `model`, `outcome`, `provider`, `trigger`                                     | Agent run latency.                                                      |
-| `openclaw_model_call_total`                     | counter   | `api`, `error_category`, `model`, `observation_unit`, `outcome`, `provider`, `transport` | Model requests or synthetic agent turns, by outcome.                    |
+| `openclaw_model_call_total`                     | counter   | `api`, `error_category`, `model`, `observation_unit`, `outcome`, `provider`, `transport` | Requests or turns by outcome, with optional [purpose](#model-calls).    |
 | `openclaw_model_call_duration_seconds`          | histogram | same as `openclaw_model_call_total`                                                      | Model request or synthetic turn latency.                                |
 | `openclaw_model_failover_total`                 | counter   | `from_model`, `from_provider`, `lane`, `reason`, `suspended`, `to_model`, `to_provider`  | Model failovers.                                                        |
 | `openclaw_model_tokens_total`                   | counter   | `agent`, `channel`, `model`, `provider`, `token_type`                                    | Reported token usage.                                                   |
@@ -153,6 +153,10 @@ lost database rows. All metrics except the row-unit counter have no labels.
 - `lane` is one of `main`, `system-agent`, `system-agent-inference`, `cron`, `cron-nested`, `hook-dispatch`, `background`, `restart-recovery`, `subagent`, `active-memory`, `nested`, `session`, `cli`, `context-engine-turn-maintenance`, `voice`, `talk`, `workboard`, `facetime` or `unknown`.
 
 ### Model calls
+
+The counter and duration histogram include `purpose` when a call reports a known utility task, such as `session-activity-summary` for Activity recaps or `conversation-label` for titles.
+
+To exclude Activity recaps from an error rate, add `purpose!="session-activity-summary"` to both the error count and the total. This keeps calls without a purpose, including older samples. A missing label does not prove a user was waiting.
 
 `observation_unit="request"` is one provider request. `observation_unit="turn"` is a whole Claude Code or Codex turn that can contain several requests. Do not mix them when you compare latency.
 
