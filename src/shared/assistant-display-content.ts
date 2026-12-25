@@ -31,6 +31,12 @@ export function retainAssistantModelContent(
   return blocks.filter(isAssistantModelContentBlock).map((block) => Object.assign({}, block));
 }
 
+// A verified answer can receive a partial readback on interruption and the
+// complete one later. Writes and UI refreshes may finish in either order.
+export function shouldUpdateSpokenResponse(current: string | undefined, incoming: string): boolean {
+  return incoming.length > (current?.length ?? 0);
+}
+
 export function readAssistantSpokenResponse(message: unknown): string | undefined {
   const record = asOptionalRecord(message);
   return record?.role === "assistant"

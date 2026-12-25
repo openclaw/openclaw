@@ -282,6 +282,8 @@ describe("browser Talk provider item ordering", () => {
     { created: true, text: "Other question." },
     { created: true, text: "" },
     { created: false, text: "Other question." },
+    { created: false, text: "" },
+    { created: false, text: "  " },
   ])(
     "keeps another turn's final ($text) out of a readback with turn.created=$created",
     async ({ created, text }) => {
@@ -319,7 +321,7 @@ describe("browser Talk provider item ordering", () => {
       expect(call.entryStates()[0]?.text).toBe("Open on Sundays");
       const reply = "Open on Sundays.";
       emit(call.peer, { type: "turn.done", turn: { ...turn, transcript: reply } });
-      const expected = text ? [text, reply] : [reply];
+      const expected = text.trim() ? [text, reply] : [reply];
       await waitForFast(() => expect(call.saved()).toEqual(expected));
       const [readback, other] = call.entryStates();
       expect(readback).toMatchObject({
@@ -330,7 +332,7 @@ describe("browser Talk provider item ordering", () => {
       });
       expect(readback?.findConsultReply).toBeDefined();
       expect(call.writes().at(-1)?.params.delegationItemId).toBe(itemId);
-      if (text) {
+      if (text.trim()) {
         expect(other?.text).toBe(text);
         expect(other?.transcriptId).toBeDefined();
         expect(other?.transcriptId).not.toBe(readback?.transcriptId);
@@ -342,17 +344,24 @@ describe("browser Talk provider item ordering", () => {
     },
   );
 
-  it.each(["", "Corrected words."])(
-    "retires an unnamed readback on interruption after %j",
-    async (transcript) => {
+  it.each([
+    { created: true, transcript: "" },
+    { created: false, transcript: "" },
+    { created: false, transcript: "Corrected words." },
+  ])(
+    "retires a readback on interruption after '$transcript' with turn.created=$created",
+    async ({ created, transcript }) => {
       const call = await start(undefined, "gpt-live-test");
       emit(call.peer, { type: "delegation.context.appended", delegation_item_id: "item_old" });
       emit(call.peer, { type: "output_transcript.added", item: { text: "Open" } });
-      emit(call.peer, { type: "turn.done", turn: { id: "old", role: "assistant", transcript } });
-      if (!transcript) {
-        expect(call.entryStates()[0]?.isStreaming).toBe(false);
+      const previous = { id: "old", role: "assistant" };
+      if (created) {
+        emit(call.peer, { type: "turn.created", turn: previous });
       }
+      emit(call.peer, { type: "turn.done", turn: { ...previous, transcript } });
+      expect(call.entryStates()[0]?.isStreaming).toBe(!created);
       emit(call.peer, { type: "turn.created", turn: { id: "user", role: "user" } });
+      expect(call.entryStates()[0]?.isStreaming).toBe(false);
       const turn = { id: "new", role: "assistant" };
       emit(call.peer, { type: "turn.created", turn });
       emit(call.peer, { type: "output_transcript.added", item: { text: "New reply." } });

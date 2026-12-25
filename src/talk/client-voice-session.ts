@@ -28,6 +28,7 @@ import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-e
 import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { captureGatewayRootWorkReleaseObserver } from "../process/gateway-work-admission.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
+import { shouldUpdateSpokenResponse } from "../shared/assistant-display-content.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { runOpenClawAgentWriteAdmission } from "../state/openclaw-agent-write-admission.js";
 import {
@@ -306,7 +307,6 @@ async function attachSpokenResponse(
   if (!anchor) {
     return false;
   }
-  // An acknowledgement can be lost between the transcript write and the voice receipt.
   let alreadySaved = false;
   const updated = await rewritePreparedTranscriptMessageAtAnchor(
     anchor,
@@ -316,8 +316,12 @@ async function attachSpokenResponse(
         return undefined;
       }
       const { entry: message, metadata } = reply;
-      if (metadata?.spokenResponse !== undefined) {
-        alreadySaved = metadata.spokenResponse === params.text;
+      const spoken = metadata?.spokenResponse;
+      if (spoken !== undefined && typeof spoken !== "string") {
+        return undefined;
+      }
+      if (!shouldUpdateSpokenResponse(spoken, params.text)) {
+        alreadySaved = true;
         return undefined;
       }
       return { ...message, __openclaw: { ...metadata, spokenResponse: params.text } };

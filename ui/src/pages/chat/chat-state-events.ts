@@ -1,7 +1,10 @@
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatMessageGetResult } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
-import { readAssistantSpokenResponse } from "../../../../src/shared/assistant-display-content.ts";
+import {
+  readAssistantSpokenResponse,
+  shouldUpdateSpokenResponse,
+} from "../../../../src/shared/assistant-display-content.ts";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { readSessionChangedEvent } from "../../lib/sessions/reconcile.ts";
@@ -359,6 +362,9 @@ async function refreshSpokenResponse(
         ? readAssistantSpokenResponse(result.message)
         : undefined;
     if (current?.role === "assistant" && spokenResponse) {
+      if (!shouldUpdateSpokenResponse(readAssistantSpokenResponse(current), spokenResponse)) {
+        return;
+      }
       // Keep the current history preview and its display-cap marker together.
       const updated = {
         ...current,

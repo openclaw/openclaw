@@ -388,7 +388,7 @@ export function buildActivityBoundary(item: Extract<ChatItem, { kind: "message" 
   };
 }
 
-function chatItemTimestamp(item: ChatItem): number | null {
+export function chatItemTimestamp(item: ChatItem): number | null {
   switch (item.kind) {
     case "message":
       return rawMessageTimestamp(item.message);

@@ -46,7 +46,6 @@ import {
   projectChatPositions,
   type ChatPositionIndex,
 } from "./chat-position-projection.ts";
-import { resolveTalkRowAnchor } from "./chat-realtime-controls.ts";
 import type { LoadedReplySource } from "./chat-reply-preview.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
@@ -170,7 +169,6 @@ export function projectTranscriptChain(
     standaloneStatusRunId?: string;
     attachedStatusKey?: string;
     messages?: readonly unknown[];
-    breakAfterMessageIds?: readonly string[];
     activeRunId?: string | null;
     activeRunIds?: readonly string[];
     session?: Pick<
@@ -194,7 +192,6 @@ export function projectTranscriptChain(
     options.standaloneStatusRunId,
     options.attachedStatusKey,
     options.messages,
-    JSON.stringify(options.breakAfterMessageIds),
     options.activeRunId,
     JSON.stringify(options.activeRunIds),
     session?.key,
@@ -221,22 +218,9 @@ export function projectTranscriptChain(
     ),
     options,
   );
-  let breaks = options.breakAfterMessageIds;
-  const messages = options.messages;
-  if (breaks?.length && messages) {
-    const events = new Set<string>();
-    for (const item of frames) {
-      if ((item.kind === "notice" || item.kind === "divider") && item.systemEvent && item.entryId) {
-        events.add(item.entryId);
-      }
-    }
-    if (events.size > 1) {
-      breaks = breaks.map((id) => resolveTalkRowAnchor(messages, id, events) ?? id);
-    }
-  }
   const collapsedItems = options.searchActive
     ? frames
-    : coalesceSystemEvents(coalesceInterSessionUpdates(frames), breaks);
+    : coalesceSystemEvents(coalesceInterSessionUpdates(frames));
   const continuations = new Map<string, StreamGroupPart[]>();
   let fallback: TranscriptChain["fallback"];
   let recordedBackups: Set<string> | undefined;
@@ -263,7 +247,7 @@ export function projectTranscriptChain(
     } else if (item.kind === "divider") {
       recordTransition(item);
     }
-    if (isHandoffBoundaryItem(item)) {
+    if (isHandoffBoundaryItem(item) || (item.kind === "notice" && item.captionBoundary)) {
       return false;
     }
     const activity =

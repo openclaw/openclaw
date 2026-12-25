@@ -6,10 +6,7 @@ export type SystemEventRenderItem =
   | SystemEventGroup;
 type RenderItem = SystemEventRenderItem;
 
-export function coalesceSystemEvents(
-  items: RenderItem[],
-  breakAfterMessageIds?: readonly string[],
-): RenderItem[] {
+export function coalesceSystemEvents(items: RenderItem[]): RenderItem[] {
   const result: RenderItem[] = [];
   let events: SystemEventItem[] = [];
   const flush = () => {
@@ -23,9 +20,6 @@ export function coalesceSystemEvents(
   for (const item of items) {
     if ((item.kind === "notice" || item.kind === "divider") && item.systemEvent) {
       events.push(item);
-      if (item.entryId && breakAfterMessageIds?.includes(item.entryId)) {
-        flush();
-      }
     } else {
       flush();
       result.push(item);

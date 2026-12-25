@@ -162,6 +162,7 @@ const CHAT_ITEM_FIELDS = {
     "files",
     "handoffBoundary",
     "activityBoundary",
+    "captionBoundary",
     "startsTurn",
     "boundaryId",
     "timestamp",

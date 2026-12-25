@@ -445,10 +445,7 @@ export function buildChatItems(
         ...activity,
         compactionId: activity.key,
         entryId,
-        // Keep a pending caption between this marker and later parts of the same run.
-        ...(entryId && props.breakAfterMessageIds?.includes(entryId)
-          ? {}
-          : compactionRunIdentity(marker?.runId)),
+        ...compactionRunIdentity(marker?.runId),
         ...(matchesLive && liveCompaction?.durationMs != null
           ? { durationMs: liveCompaction.durationMs }
           : {}),

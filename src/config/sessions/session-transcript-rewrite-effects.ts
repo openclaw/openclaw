@@ -43,12 +43,15 @@ export function transcriptRewritePreservesAdmission(
     isRecord(after) && after.type === "message" ? asOptionalRecord(after.message) : undefined;
   const afterMetadata = asOptionalRecord(message?.["__openclaw"]);
   // Talk can finish speaking after the next user turn has been admitted.
-  // Its first display-only transcript leaves the model-visible answer unchanged.
+  // Attaching or completing display-only speech leaves the model-visible answer unchanged.
   if (
     beforeMessage?.role === "assistant" &&
-    beforeMetadata?.spokenResponse === undefined &&
-    typeof afterMetadata?.spokenResponse === "string"
+    typeof afterMetadata?.spokenResponse === "string" &&
+    beforeMetadata?.spokenResponse !== afterMetadata.spokenResponse
   ) {
+    if (typeof beforeMetadata?.spokenResponse === "string") {
+      delete beforeMetadata.spokenResponse;
+    }
     delete afterMetadata.spokenResponse;
     return isDeepStrictEqual(before, after);
   }
