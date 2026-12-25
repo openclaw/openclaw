@@ -120,10 +120,12 @@ export async function prepareSessionForkTranscript(
     if (snapshot.kind === "bounded" && snapshot.snapshot.requiresFullFork) {
       snapshot = await read();
     }
-    source =
-      snapshot.kind === "bounded"
-        ? resolveParentForkSourceTranscript(readForkContextEvents(snapshot.snapshot))
-        : resolveParentForkSourceTranscript(snapshot.snapshot.events, params.forkFrom);
+    if (snapshot.kind === "bounded") {
+      const context = resolveParentForkSourceTranscript(readForkContextEvents(snapshot.snapshot));
+      source = context && { ...context, contextOnly: true };
+    } else {
+      source = resolveParentForkSourceTranscript(snapshot.snapshot.events, params.forkFrom);
+    }
   }
   params.commitGuard?.();
   if (!source) {

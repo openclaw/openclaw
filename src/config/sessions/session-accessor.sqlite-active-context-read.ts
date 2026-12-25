@@ -219,7 +219,7 @@ export function createSessionTranscriptActiveContextReader(
         throw new Error("Transcript snapshot consumers must remain synchronous");
       }
     };
-    if (requiresFullFork || projection.version.rawSeq === null) {
+    const emptySnapshot = (fullFork: boolean): SessionTranscriptBoundedActiveContext => {
       const activeLeafEntryId = fence ? fence.leafId : projection.state.leafEventId;
       consume([]);
       return {
@@ -236,12 +236,15 @@ export function createSessionTranscriptActiveContextReader(
         totalEvents: 0,
         transcriptMutationAt: projection.version.updatedAt,
         truncated: false,
-        ...(requiresFullFork
+        ...(fullFork
           ? { requiresFullFork: true as const }
           : !fence
             ? { completeActivePath: true as const }
             : {}),
       };
+    };
+    if (requiresFullFork || projection.version.rawSeq === null) {
+      return emptySnapshot(requiresFullFork);
     }
     const db = getActiveTranscriptKysely(projection.database);
     const transcript = db
@@ -337,6 +340,9 @@ export function createSessionTranscriptActiveContextReader(
           };
         }
       }
+    }
+    if (forkFrom !== undefined && !boundary) {
+      return emptySnapshot(true);
     }
     const activeMetadata = selectActiveTranscriptMetadataRows(projection.database);
     const checkpointNavigation =

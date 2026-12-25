@@ -36,6 +36,7 @@ export type ParentForkSourceTranscript = {
   appendMode?: "side";
   appendParentId: string | null;
   branchEntries: TranscriptEvent[];
+  contextOnly?: true;
   cwd?: string;
   version: number;
   labelsToWrite: Array<{ targetId: string; label: string; timestamp: string }>;
@@ -369,12 +370,9 @@ function hasForkHistory(entries: readonly TranscriptEvent[], mode: "current" | "
   return entries.some(
     (entry) =>
       isRecord(entry) &&
-      (entry.type === "compaction" ||
-        (mode === "current" && entry.type === "reset") ||
-        (entry.type === "message" &&
-          isRecord(entry.message) &&
-          (entry.message.role === "assistant" ||
-            (mode === "current" && entry.message.role === "user")))),
+      entry.type === "message" &&
+      isRecord(entry.message) &&
+      (entry.message.role === "assistant" || (mode === "current" && entry.message.role === "user")),
   );
 }
 
@@ -414,7 +412,9 @@ export function buildForkedChildTranscriptEvents(params: {
   targetSessionId: string;
 }): TranscriptEvent[] {
   const keepHistory =
-    params.source.preserveLeafControl || hasForkHistory(params.source.branchEntries, "current");
+    params.source.contextOnly ||
+    params.source.preserveLeafControl ||
+    hasForkHistory(params.source.branchEntries, "current");
   const header = {
     ...createSessionTranscriptHeader({
       cwd: params.source.cwd,

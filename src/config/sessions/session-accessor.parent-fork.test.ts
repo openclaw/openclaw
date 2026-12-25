@@ -653,6 +653,7 @@ async function prepareContext(
   return {
     header: fork.events[0],
     leaf: tree.leafId,
+    append: tree.appendParentId,
     path: nodes.map((node) => node.id),
     ids: fork.events.slice(1).map((entry) => (entry as { id: string }).id),
     context: buildSessionContext(nodes.map((node) => node.entry).filter(isIndexedSessionEntry)),
@@ -846,3 +847,33 @@ it.each([undefined, "last-completed"] as const)(
     expect(side.context).toEqual(full.context);
   },
 );
+
+it("keeps the append position when a side chat's parent has no compaction or reset", async () => {
+  const { root, storePath } = await createStore();
+  const sessionId = "parent-side-root-append";
+  await seedParentTranscript(storePath, sessionId, [
+    header(sessionId, root),
+    messageEvent("visible-root", null, "assistant", "visible history"),
+    leafEvent("root-append-control", "visible-root", "visible-root", { appendParentId: null }),
+  ]);
+  const side = await prepareContext(storePath, sessionId, true);
+  const full = await prepareContext(storePath, sessionId, false);
+  expect(side.append).toBeNull();
+  expect(side.append).toEqual(full.append);
+  expect(side.path).toEqual(["visible-root"]);
+  expect(side.context).toEqual(full.context);
+});
+
+it("starts an ordinary fork fresh when its parent only holds a reset", async () => {
+  const { records } = await forkFixture("parent-reset-only", [
+    {
+      ...event("reset", "cut", { reason: "reset" }),
+      parentId: null,
+      timestamp: "2026-06-15T00:00:01.000Z",
+    },
+  ]);
+  const forked = await records();
+  expect(forked).toHaveLength(1);
+  expect(forked[0]).toMatchObject({ type: "session" });
+  expect(forked[0]).not.toHaveProperty("inheritedThrough");
+});
