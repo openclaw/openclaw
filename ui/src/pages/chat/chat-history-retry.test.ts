@@ -2921,6 +2921,9 @@ describe("shared chat history transient recovery", () => {
     "reset answer first",
     "reset during",
     "reset with queue",
+    "reset selected",
+    "reset active",
+    "reset failed",
     "answer first",
     "answer first then queue",
     "answer first then hide",
@@ -3003,11 +3006,35 @@ describe("shared chat history transient recovery", () => {
           items: [{ ...later, id: "newer", runId: "newer" }],
         });
       }
-      const paging = kind === "live active page" ? loadChatPendingInputs(state, 21) : undefined;
+      const earlier = kind === "reset selected" || kind === "reset failed";
+      const paging =
+        kind === "live active page" || kind === "reset active" || earlier
+          ? loadChatPendingInputs(state, 21)
+          : undefined;
+      const finishPage = async () => {
+        const id = lookups()[1].id;
+        socket.emitMessage(
+          kind === "reset failed"
+            ? {
+                type: "res",
+                id,
+                ok: false,
+                error: { code: "INVALID_REQUEST", message: "Earlier unavailable" },
+              }
+            : gatewaySuccessFrame(id, {
+                sessionId: "s",
+                pendingInputs: { items: [{ ...revoked, id: "earlier" }], total: 21 },
+              }),
+        );
+        await paging;
+      };
       if (paging) {
         await vi.dynamicImportSettled();
         expect(lookups()).toHaveLength(2);
         expect(lookups()[1].params.before).toBe(21);
+        if (earlier) {
+          await finishPage();
+        }
       }
       if (live) {
         handleChatGatewayEvent(state, {
@@ -3061,14 +3088,8 @@ describe("shared chat history transient recovery", () => {
         await vi.advanceTimersByTimeAsync(0);
         await vi.dynamicImportSettled();
       }
-      if (paging) {
-        socket.emitMessage(
-          gatewaySuccessFrame(lookups()[1].id, {
-            sessionId: "s",
-            pendingInputs: { items: [{ ...revoked, id: "earlier" }], total: 21 },
-          }),
-        );
-        await paging;
+      if (paging && !earlier) {
+        await finishPage();
       }
       if (live) {
         await vi.advanceTimersByTimeAsync(5_000);
@@ -3087,6 +3108,9 @@ describe("shared chat history transient recovery", () => {
       const view = getChatPendingInputs(state);
       if (kind === "answer first then hide") {
         expect(view?.page.items).toEqual([]);
+      } else if (kind === "reset failed") {
+        expect(view?.error).toBe("Earlier unavailable");
+        expect(view?.page.items.map((item) => item.id)).toEqual(["first"]);
       } else if (paging) {
         expect(view?.before).toBe(21);
         expect(view?.page.items.map((item) => item.id)).toEqual(["earlier"]);

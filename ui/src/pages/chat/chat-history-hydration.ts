@@ -223,19 +223,21 @@ function captureInputs(state: ChatHistoryHost, fallbackRevision?: number) {
           view?.page === request.accepted.page &&
           view.queuedInputs === request.accepted.queuedInputs));
   };
-  const current = snapshot();
+  const matches = snapshot();
+  const current = () =>
+    matches() &&
+    (fallbackRevision === undefined ||
+      (view?.ownOnly === true &&
+        view.revision === fallbackRevision &&
+        !view.request &&
+        !view.dismissing?.size));
   let issued: ReturnType<typeof snapshot> = () => false;
   return {
     view,
     request,
     current,
     canReplaceFallback: (page: ChatHistoryResult["pendingInputs"]) =>
-      page !== undefined &&
-      view?.ownOnly &&
-      view.revision === fallbackRevision &&
-      !view.request &&
-      !view.dismissing?.size &&
-      current(),
+      page !== undefined && fallbackRevision !== undefined && current(),
     issue: () => {
       issued = snapshot(true);
     },
@@ -505,7 +507,9 @@ export async function hydrateChatHistory(
         rejection = { client, connectionEpoch, projection: beforeReset };
         rejectedCursors.set(receipt, rejection);
       }
-      inputSnapshot = captureInputs(state);
+      if (!resumedLookup) {
+        inputSnapshot = captureInputs(state);
+      }
       response = await request();
       if (!isCurrent()) {
         return undefined;
