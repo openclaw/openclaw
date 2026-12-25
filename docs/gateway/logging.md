@@ -103,7 +103,7 @@ All logging configuration lives under `logging` in `~/.openclaw/openclaw.json`:
 | ------------------------ | ------------------ | --------------------------------- | ---------------------------------------------------------------------------- |
 | `logging.level`          | level              | `info`                            | File log (JSONL) level                                                       |
 | `logging.file`           | string             | dated file under the state dir    | Fixed log file path                                                          |
-| `logging.maxFileBytes`   | positive integer   | 100 MiB                            | Rotate the active file before it exceeds this size                           |
+| `logging.maxFileBytes`   | positive integer   | 100 MiB                           | Rotate the active file before it exceeds this size                           |
 | `logging.consoleLevel`   | level              | `info`                            | Console verbosity                                                            |
 | `logging.consoleStyle`   | `pretty` \| `json` | `pretty` on a TTY, else `compact` | Console format; see [Console output](#console-output)                        |
 | `logging.redactPatterns` | string array       | built-in list                     | Regexes that replace the default redaction list; see [Redaction](#redaction) |
