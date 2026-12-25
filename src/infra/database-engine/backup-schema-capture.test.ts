@@ -2433,6 +2433,8 @@ it.skipIf(!connection)(
           (await client.query(`SELECT main_key FROM "${manifest.schema}".session_key_contract`))
             .rows,
         ).toEqual([{ main_key: "main" }]);
+        const manual = await captureDoctorServer({ anchorPath: agentPath, namespaces });
+        const marked = await captureDoctorServer({ anchorPath: agentPath, namespaces });
         const previous = await captureDoctorServer({ anchorPath: agentPath, namespaces });
         const staged = expectedRetirementPath(previous.directory, previous.schema);
         await fs.rename(previous.directory, staged);
@@ -2476,6 +2478,48 @@ it.skipIf(!connection)(
           expect(await present(staged)).toBe(true);
           expect(warnings).toEqual([expect.stringContaining(staged)]);
           expect(await schemaExists(client, previous.schema)).toBe(true);
+          await markRetiring(client, marked.schema);
+          await fs.rm(marked.directory, { recursive: true });
+          await fs.rm(manual.directory, { recursive: true });
+          const current = (environment: NodeJS.ProcessEnv) =>
+            backupDoctorMigrationDatabases({
+              env: environment,
+              pendingDatabasePaths: [],
+              databasePaths: [agentPath],
+              versionMigrationsOnly: true,
+            });
+          await withDatabaseEngineSelection(selection, () =>
+            maintenance.run(async () => {
+              const files = (await fs.readdir(path.dirname(agentPath))).toSorted();
+              expect(await current(state.env)).toEqual({ changes: [], warnings: [] });
+              expect(await withDoctorRetention({}, () => current(env))).toEqual({
+                changes: [],
+                warnings: [],
+              });
+              expect(await schemaExists(client, marked.schema)).toBe(true);
+              expect(await present(staged)).toBe(true);
+              const retry = await withDoctorRetention({}, () => current(state.env));
+              expect(retry.warnings).toEqual([]);
+              expect(retry.changes.toSorted()).toEqual(
+                [previous.directory, marked.directory]
+                  .toSorted()
+                  .map((dir) =>
+                    expect.stringContaining(`Removed pre-migration PostgreSQL backup ${dir}`),
+                  ),
+              );
+              expect((await fs.readdir(path.dirname(agentPath))).toSorted()).toEqual(
+                files.filter((name) => name !== path.basename(staged)),
+              );
+              expect(await schemaExists(client, previous.schema)).toBe(false);
+              expect(await schemaExists(client, marked.schema)).toBe(false);
+              expect(await schemaExists(client, manual.schema)).toBe(true);
+              expect(await schemaExists(client, namespace)).toBe(true);
+              expect(await withDoctorRetention({}, () => current(state.env))).toEqual({
+                changes: [],
+                warnings: [],
+              });
+            }),
+          );
         } finally {
           await maintenance.close();
         }

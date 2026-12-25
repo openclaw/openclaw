@@ -527,6 +527,7 @@ export async function pruneOrphanedPostgresCaptures(
     signal?: AbortSignal;
     assertCurrent: () => void | Promise<void>;
     manualOnly?: RetirementDeferral | "startup";
+    pendingOnly?: boolean;
     selected?: ReadonlyMap<string, string>;
     dropped?: string[];
     retired?: string[];
@@ -608,6 +609,9 @@ export async function pruneOrphanedPostgresCaptures(
         cleanupTarget = retired;
       }
       const automatic = Boolean(params.selected || pending) || capture.retiring === true;
+      if (params.pendingOnly && !automatic) {
+        continue;
+      }
       if ((existing && capture.update !== false) || (automatic && capture.update === true)) {
         if (existing) {
           params.retained?.set(directory, { schema, excluded: true });

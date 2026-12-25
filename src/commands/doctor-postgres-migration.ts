@@ -158,6 +158,7 @@ export async function backupDoctorPostgresMigration(
   input: NonNullable<DatabaseEngineInput>,
   maintenance: { assertAdmission(): void },
   env: NodeJS.ProcessEnv = process.env,
+  mode: "capture" | "resume" = "capture",
 ): Promise<{ changes: string[]; cleanupWarnings: string[]; generation?: string }> {
   const signal = resolveSqliteInspectionSignal(getAsyncWorkSignal());
   signal?.throwIfAborted();
@@ -183,8 +184,6 @@ export async function backupDoctorPostgresMigration(
     signal?.throwIfAborted();
   };
   const prefix = `${sourcePath}.pre-startup-migration-`;
-  const captureId = randomUUID();
-  const directory = doctorMigrationBackupPath(sourcePath, captureId, "postgres");
   const config = { database: { engine: "postgres" as const, postgres: input } };
   const context = updateDoctorMigrationContext.getStore();
   const update = Boolean(context?.capture) || isUpdateDoctorLintPass(env);
@@ -210,13 +209,19 @@ export async function backupDoctorPostgresMigration(
       reported.add(anchor.storeId);
       reportedUpdateDeferrals.set(run, reported);
     }
-    const retry = update ? "standalone Doctor" : "Doctor";
+    const retry =
+      mode === "resume"
+        ? "Run openclaw doctor --fix again to retry."
+        : `The next ${update ? "standalone Doctor" : "Doctor"} capture of this store retries it.`;
     cleanupWarnings.push(
-      `PostgreSQL recovery cleanup pending for ${target}: ${deferral ?? formatErrorMessage(error)}. The next ${retry} capture of this store retries it.`,
+      `PostgreSQL recovery cleanup pending for ${target}: ${deferral ?? formatErrorMessage(error)}. ${retry}`,
     );
   };
   const retained =
-    retention && limits && (limits.maxEntries !== undefined || limits.maxAgeDays !== undefined)
+    mode === "capture" &&
+    retention &&
+    limits &&
+    (limits.maxEntries !== undefined || limits.maxAgeDays !== undefined)
       ? new Map<string, { schema: string; excluded: boolean }>()
       : undefined;
   const prune = async (selected?: ReadonlyMap<string, string>) => {
@@ -227,6 +232,7 @@ export async function backupDoctorPostgresMigration(
       signal,
       assertCurrent,
       manualOnly: update ? "update" : limits ? undefined : "startup",
+      pendingOnly: mode === "resume",
       dropped: pruned,
       retired,
       retained: selected ? undefined : retained,
@@ -240,6 +246,16 @@ export async function backupDoctorPostgresMigration(
     await assertCurrent();
   };
   await prune();
+  const removals = () =>
+    retired.map(
+      (retiredDirectory) =>
+        `Removed pre-migration PostgreSQL backup ${retiredDirectory} (database.postgres.recoveryCaptureRetention).`,
+    );
+  if (mode === "resume") {
+    return { changes: removals(), cleanupWarnings };
+  }
+  const captureId = randomUUID();
+  const directory = doctorMigrationBackupPath(sourcePath, captureId, "postgres");
   const before = context?.capture ? undefined : await fingerprintPostgresBackup(sourcePath, config);
   const manifest = await capturePostgresBackup({
     sourcePath,
@@ -300,10 +316,7 @@ export async function backupDoctorPostgresMigration(
         (schema) =>
           `Dropped PostgreSQL capture schema ${schema}; its pre-migration backup was removed.`,
       ),
-      ...retired.map(
-        (retiredDirectory) =>
-          `Removed pre-migration PostgreSQL backup ${retiredDirectory} (database.postgres.recoveryCaptureRetention).`,
-      ),
+      ...removals(),
       `Saved pre-migration PostgreSQL backup: ${directory}`,
     ],
     generation,

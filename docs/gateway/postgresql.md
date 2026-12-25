@@ -470,7 +470,7 @@ Only standalone Doctor starts or retries automatic cleanup. It requires two conn
 
 1. Check for `*.postgres.bak.retiring-*` beside each anchor and `"retiring":true` in `\dn+ restore_*`.
 2. **Keep:** Remove `recoveryCaptureRetention`. Only with intact `manifest.json` and `anchor.sqlite` and an unflagged matching schema, strip the directory’s `.retiring-<schema>` suffix without overwriting. Otherwise seek recovery help before retrying.
-3. **Delete:** On the current version, resolve `PostgreSQL recovery cleanup pending` warnings and run `openclaw doctor --fix`. Only a new capture of that store retries cleanup. Confirm `Removed pre-migration PostgreSQL backup` for that path.
+3. **Delete:** Keep server captures enabled. Resolve `PostgreSQL recovery cleanup pending` warnings. Run `openclaw doctor --fix` on the current version, even without pending migrations. Confirm `Removed pre-migration PostgreSQL backup` for that path.
 4. **Recheck both. Never downgrade while either remains.**
 
 ### Timeouts and durability
