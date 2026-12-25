@@ -9,9 +9,9 @@ import { GatewayTransportError } from "../../gateway/transport-error.js";
 import { resolveManifestDeclaredProviderAuthChoices } from "../../plugins/provider-auth-choices.js";
 import { ExitError, type RuntimeEnv } from "../../runtime.js";
 import { WizardCancelledError } from "../../wizard/prompts.js";
+import { resolveAllowlistBlockedProviderHint } from "./auth-context.js";
 import { readGatewayLoginParams, runGatewayLoginWizard } from "./auth-login-gateway.js";
 import { refreshRunningGatewayAuthState } from "./auth-refresh.js";
-import { resolveAllowlistBlockedProviderHint } from "./auth-context.js";
 
 const prompts = vi.hoisted(() => ({ note: vi.fn(), text: vi.fn(), select: vi.fn() }));
 const gatewayMocks = vi.hoisted(() => ({
@@ -132,6 +132,7 @@ it("names the allowlist blocker when gateway preflight finds no declared choice"
     config: expect.any(Object),
     workspaceDir: "",
     method: "device",
+    mode: "gateway",
   });
 });
 

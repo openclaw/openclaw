@@ -15,6 +15,7 @@ import {
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
 import { createSyncSuiteTempRootTracker } from "../../plugins/test-helpers/fs-fixtures.js";
+import { resolveAllowlistBlockedProviderHint } from "./auth-context.js";
 import { runModelsAuthLoginFlowCore } from "./auth.js";
 
 const tempDirs = createSyncSuiteTempRootTracker("models-auth-registry");
@@ -156,4 +157,100 @@ it("names the allowlist blocker instead of saying no provider plugins are instal
       prompter: createWizardPrompter({}),
     }),
   ).rejects.not.toThrow(/installed but blocked by `plugins\.allow`/);
+});
+
+it("offline ambiguous device-code alias names the exact methods to select", async () => {
+  const root = fs.realpathSync(tempDirs.makeTempDir());
+  const pluginDir = path.join(root, "provider");
+  fs.mkdirSync(pluginDir);
+  writeFixtureJsonSync(path.join(pluginDir, "openclaw.plugin.json"), {
+    id: "allowlist-device-fixture",
+    providers: ["fixture-copilot"],
+    providerAuthChoices: [
+      {
+        provider: "fixture-copilot",
+        method: "device",
+        choiceId: "fixture-copilot-device",
+        appGuidedAuth: "device-code",
+      },
+      {
+        provider: "fixture-copilot",
+        method: "device-enterprise",
+        choiceId: "fixture-copilot-enterprise",
+        appGuidedAuth: "device-code",
+      },
+    ],
+    configSchema: { type: "object" },
+  });
+  vi.stubEnv("OPENCLAW_STATE_DIR", root);
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
+  vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
+  setActivePluginRegistry(createEmptyPluginRegistry());
+  const config = {
+    agents: { entries: { main: { workspace: root } } },
+    plugins: {
+      allow: ["some-other-plugin"],
+      load: { paths: [pluginDir] },
+    },
+  };
+
+  await expect(
+    runModelsAuthLoginFlowCore({
+      provider: "fixture-copilot",
+      method: "device-code",
+      agent: "main",
+      config,
+      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      prompter: createWizardPrompter({}),
+    }),
+  ).rejects.toThrow(
+    /blocked by `plugins\.allow`.*"allowlist-device-fixture".*--method device or --method device-enterprise/,
+  );
+});
+
+it("offline allowlist hint covers declared choices that Gateway preflight cannot start", async () => {
+  const root = fs.realpathSync(tempDirs.makeTempDir());
+  const pluginDir = path.join(root, "provider");
+  fs.mkdirSync(pluginDir);
+  writeFixtureJsonSync(path.join(pluginDir, "openclaw.plugin.json"), {
+    id: "allowlist-offline-fixture",
+    providers: ["fixture-offline"],
+    providerAuthChoices: [
+      {
+        provider: "fixture-offline",
+        method: "local",
+        choiceId: "fixture-offline-local",
+      },
+    ],
+    configSchema: { type: "object" },
+  });
+  vi.stubEnv("OPENCLAW_STATE_DIR", root);
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
+  vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
+  setActivePluginRegistry(createEmptyPluginRegistry());
+  const config = {
+    agents: { entries: { main: { workspace: root } } },
+    plugins: {
+      allow: ["some-other-plugin"],
+      load: { paths: [pluginDir] },
+    },
+  };
+
+  await expect(
+    runModelsAuthLoginFlowCore({
+      provider: "fixture-offline",
+      agent: "main",
+      config,
+      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      prompter: createWizardPrompter({}),
+    }),
+  ).rejects.toThrow(/installed but blocked by `plugins\.allow`.*"allowlist-offline-fixture"/);
+  expect(
+    resolveAllowlistBlockedProviderHint({
+      provider: "fixture-offline",
+      config,
+      workspaceDir: root,
+      mode: "gateway",
+    }),
+  ).toBeUndefined();
 });

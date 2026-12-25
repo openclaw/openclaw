@@ -7,8 +7,8 @@ import { normalizePluginsConfig } from "../../plugins/config-state.js";
 import { loadManifestMetadataSnapshot } from "../../plugins/manifest-contract-eligibility.js";
 import { resolveManifestOwnerBasePolicyBlock } from "../../plugins/manifest-owner-policy.js";
 import { normalizePluginPolicyId } from "../../plugins/plugin-policy-id.js";
-import { resolveManifestDeclaredProviderAuthChoices } from "../../plugins/provider-auth-choices.js";
 import { resolveProviderMatch } from "../../plugins/provider-auth-choice-helpers.js";
+import { resolveManifestDeclaredProviderAuthChoices } from "../../plugins/provider-auth-choices.js";
 import {
   isProviderCliLoginChoiceStartable,
   matchesProviderLoginMethod,
@@ -123,6 +123,7 @@ export function resolveAllowlistBlockedProviderHint(params: {
   config: OpenClawConfig;
   workspaceDir: string;
   method?: string;
+  mode: "gateway" | "offline";
 }): string | undefined {
   try {
     const normalized = normalizeProviderId(params.provider);
@@ -156,7 +157,7 @@ export function resolveAllowlistBlockedProviderHint(params: {
     }
     const allowedWithOwners = [...new Set([...normalizedConfig.allow, ...policyIds])];
     const method = params.method?.trim().toLowerCase();
-    const startable = resolveManifestDeclaredProviderAuthChoices({
+    const choices = resolveManifestDeclaredProviderAuthChoices({
       config: {
         ...params.config,
         plugins: { ...params.config.plugins, allow: allowedWithOwners },
@@ -164,17 +165,41 @@ export function resolveAllowlistBlockedProviderHint(params: {
       workspaceDir: params.workspaceDir,
       includeUntrustedWorkspacePlugins: false,
       includeWorkspacePlugins: false,
-    }).some(
-      (choice) =>
-        normalizeProviderId(choice.providerId) === normalized &&
-        isProviderCliLoginChoiceStartable(choice) &&
-        (!method || matchesProviderLoginMethod(choice, method)),
-    );
-    if (!startable) {
-      return undefined;
-    }
+    }).filter((choice) => normalizeProviderId(choice.providerId) === normalized);
     const entries = policyIds.map((id) => `"${id}"`).join(", ");
-    return `Provider "${params.provider}" is installed but blocked by \`plugins.allow\`. Add ${entries} to \`plugins.allow\` to enable sign-in.`;
+    const hint = `Provider "${params.provider}" is installed but blocked by \`plugins.allow\`. Add ${entries} to \`plugins.allow\` to enable sign-in.`;
+    if (params.mode === "gateway") {
+      return choices.some(
+        (choice) =>
+          isProviderCliLoginChoiceStartable(choice) &&
+          (!method || matchesProviderLoginMethod(choice, method)),
+      )
+        ? hint
+        : undefined;
+    }
+    if (!method) {
+      return choices.length > 0 ? hint : undefined;
+    }
+    if (choices.some((choice) => choice.methodId.toLowerCase() === method)) {
+      return hint;
+    }
+    if (method === "device-code") {
+      const ambiguousMethods = [
+        ...new Set(
+          choices
+            .filter((choice) => matchesProviderLoginMethod(choice, method))
+            .map((choice) => choice.methodId.toLowerCase()),
+        ),
+      ].toSorted((a, b) => a.localeCompare(b));
+      if (ambiguousMethods.length > 1) {
+        const methodsText = ambiguousMethods.map((id) => `--method ${id}`).join(" or ");
+        return `Provider "${params.provider}" is installed but blocked by \`plugins.allow\`. Add ${entries} to \`plugins.allow\`, then select ${methodsText} because the offline device-code alias is ambiguous.`;
+      }
+      if (ambiguousMethods.length === 1) {
+        return hint;
+      }
+    }
+    return undefined;
   } catch {
     return undefined;
   }

@@ -645,6 +645,7 @@ async function runModelsAuthLoginFlow(
           config: context.config,
           workspaceDir: context.workspaceDir,
           method: opts.method,
+          mode: "offline",
         })
       : undefined;
     throw new Error(
