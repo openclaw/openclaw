@@ -1183,6 +1183,7 @@ export class RealtimeCallHandler {
       onEvent: (event) => {
         if (event.direction === "client" && event.type === "session.continuity.reset") {
           outboundGreeting.resetSession();
+          activity.resetPacedReplay();
           audioController.finishGreeting();
           const turnId = harness.talk.activeTurnId;
           const owner = nativeConsultOwner;
@@ -1338,9 +1339,7 @@ export class RealtimeCallHandler {
         return;
       }
       const inputRms = calculateMulawRms(audio);
-      if (inputRms >= CALLER_SPEECH_RMS_THRESHOLD) {
-        activity.noteSpeech();
-      }
+      activity.noteInputAudio(audio.length, inputRms >= CALLER_SPEECH_RMS_THRESHOLD);
       if (speechDetector.accept({ rms: inputRms, peak: 0 })) {
         audioController.noteCallerSpeech();
         outboundGreeting.claim();

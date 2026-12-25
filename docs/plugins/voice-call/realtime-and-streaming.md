@@ -59,6 +59,10 @@ speaking. If the greeting resumes during that pause, Voice Call discards the
 overlapping audio. If the stream starts with silence and stays silent, the wait
 ends after 5 seconds.
 
+When the provider sends caller audio at playback speed, the idle timer allows
+time for the buffered answer and any words queued behind it. Silence alone
+doesn't restart the timer.
+
 ### GPT-Live
 
 Select `gpt-live-1-codex` with `cove` to use ChatGPT sign-in. It tries the agent's

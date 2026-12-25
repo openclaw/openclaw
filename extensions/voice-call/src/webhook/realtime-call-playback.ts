@@ -313,6 +313,9 @@ export function createRealtimeCallPlayback(params: {
         for (const frame of frames) {
           session.sendAudio(frame);
         }
+        if (session.bridge.pacesInputAudio) {
+          activity.notePacedReplay(frames);
+        }
       } catch (error) {
         console.error(
           "[voice-call] Failed to deliver held caller audio:",

@@ -22,7 +22,8 @@ const ASSISTANT_ECHO_TAIL_MS = 400;
 const GREETING_QUIET_OUTPUT_MS = 1_500;
 const GREETING_AUDIBLE_START_TIMEOUT_MS = 5_000;
 // One byte per 8 kHz mu-law sample. Keep at most the last quiet window.
-const GREETING_HELD_CALLER_AUDIO_MAX_BYTES = 8 * GREETING_QUIET_OUTPUT_MS;
+const MULAW_BYTES_PER_MS = 8;
+const GREETING_HELD_CALLER_AUDIO_MAX_BYTES = MULAW_BYTES_PER_MS * GREETING_QUIET_OUTPUT_MS;
 
 export type RealtimeCallControlResult = {
   success: boolean;
@@ -153,10 +154,10 @@ export function createOutboundGreetingController(params: {
         return;
       }
       if (isAudible(audio)) {
-        speechMs += audio.length / 8;
+        speechMs += audio.length / MULAW_BYTES_PER_MS;
         silenceMs = 0;
       } else {
-        silenceMs += audio.length / 8;
+        silenceMs += audio.length / MULAW_BYTES_PER_MS;
         if (silenceMs >= 240) {
           speechMs = 0;
         }
@@ -254,6 +255,9 @@ export function createRealtimeCallActivityController(params: {
   let closed = false;
   let started = false;
   let consultsInFlight = 0;
+  // A paced bridge accepts the whole opening buffer synchronously, but plays
+  // one frame at a time. Following input queues behind it until the gap drains.
+  let replay: { queuedUntil: number; speechUntil: number } | undefined;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let mediaTimer: ReturnType<typeof setTimeout> | undefined;
   const clearIdle = () => {
@@ -318,7 +322,11 @@ export function createRealtimeCallActivityController(params: {
     }
     idleTimer =
       typeof delivery !== "object"
-        ? setTimeout(handleIdle, params.idleHangupMs).unref()
+        ? setTimeout(
+            handleIdle,
+            params.idleHangupMs +
+              (replay ? Math.max(0, replay.speechUntil - performance.now()) : 0),
+          ).unref()
         : setTimeout(
             params.onIdle,
             delivery.audible
@@ -363,6 +371,36 @@ export function createRealtimeCallActivityController(params: {
         mediaTimer = setTimeout(params.onMediaTimeout, REALTIME_DISCONNECT_HANGUP_GRACE_MS).unref();
       }, REALTIME_MEDIA_INACTIVITY_TIMEOUT_MS);
       mediaTimer.unref();
+    },
+    notePacedReplay(frames: Buffer[]) {
+      const bytes = frames.reduce((sum, frame) => sum + frame.length, 0);
+      const queuedUntil = performance.now() + bytes / MULAW_BYTES_PER_MS;
+      replay = { queuedUntil, speechUntil: frames.some(isAudible) ? queuedUntil : 0 };
+      resetIdle();
+    },
+    resetPacedReplay() {
+      // A continuity reset discards input, but isn't speech. Keep the armed deadline.
+      replay = undefined;
+    },
+    noteInputAudio(bytes: number, audible: boolean) {
+      if (replay) {
+        const now = performance.now();
+        if (replay.queuedUntil <= now) {
+          replay = undefined;
+        } else {
+          // Silence occupies the queue, but must never renew the idle timer.
+          replay.queuedUntil = Math.min(
+            now + GREETING_QUIET_OUTPUT_MS,
+            replay.queuedUntil + bytes / MULAW_BYTES_PER_MS,
+          );
+          if (audible) {
+            replay.speechUntil = replay.queuedUntil;
+          }
+        }
+      }
+      if (audible) {
+        resetIdle();
+      }
     },
     noteCallerSpeech(this: void) {
       if (params.checkIn) {
