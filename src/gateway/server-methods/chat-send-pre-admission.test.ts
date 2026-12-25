@@ -630,6 +630,7 @@ it.each([
       session: {
         ...session,
         readSource: session.capturedReadSource,
+        physicalStorePath: session.storePath,
         activeRunScopeKey: sessionKey,
         sessionTarget: {
           ...chatRef(session),

@@ -23,6 +23,7 @@ import {
   readSqliteDatabaseWriteRevision,
   readSqliteDatabaseWriteTokenForPath,
 } from "../../infra/sqlite-database-admission.js";
+import { readSqliteTextEncoding } from "../../infra/sqlite-schema-admission.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isPromptCacheRecoveryCandidate } from "../../sessions/prompt-cache-recovery.js";
@@ -124,12 +125,29 @@ function cleanupCandidate(
     return present;
   }
 
-  // Canonical keys are exact. Session IDs can also match after JavaScript case
-  // folding, so stream the covering ID index before probing any entry JSON.
   const target = cleanup.sessionKey?.trim().toLowerCase();
   const ids: string[] = [];
   const db = getNodeSqliteKysely<DB>(database.db);
-  const query = db.selectFrom("session_nodes").select("current_session_id").distinct();
+  const distinctIds = db.selectFrom("session_nodes").select("current_session_id").distinct();
+  let query = distinctIds;
+  if (target?.startsWith("agent:") && readSqliteTextEncoding(database.db) === "UTF-8") {
+    const paddedIds = distinctIds
+      .where("current_session_id", "<", "!")
+      .unionAll(distinctIds.where("current_session_id", ">=", "\u0080"));
+    query = paddedIds;
+    for (const first of ["A", "a"]) {
+      for (const [start, end] of [
+        ["G", "H"],
+        ["g", "h"],
+      ] as const) {
+        query = query.unionAll(
+          distinctIds
+            .where("current_session_id", ">=", first + start)
+            .where("current_session_id", "<", first + end),
+        );
+      }
+    }
+  }
   for (const { current_session_id: id } of iterateSqliteQuerySync(database.db, query)) {
     if (id.trim().toLowerCase() === target) {
       if (ids.length === SQLITE_BYTE_PAGE_ROWS) {
@@ -150,6 +168,18 @@ function cleanupCandidate(
         .where("current_session_id", "in", sqliteStringSet(ids)),
     );
   return sessionNodeExpression("session_key", "in", keys).and(present);
+}
+
+// Superset of the restart discovery predicate: a stored resume marker, main
+// restart recovery, or a recorded run with no status. Member presence is
+// insensitive to duplicate labels; the caller applies the exact predicate to
+// the decoded entry. Rows the engine cannot decode stay candidates.
+function restartRecoveryCandidate(database: OpenClawAgentReadOnlyDatabase) {
+  const present = (field: string) =>
+    sql`${jsonType(database.db, sessionEntryJson, [field])} IS NOT NULL`;
+  return /* kysely-allow-raw: Select restart candidates by member presence without materializing values. */ sql<boolean>`CASE WHEN ${jsonNativeFieldsValid(database.db, sessionEntryJson)} THEN
+    (${present("resumeAfterRestart")} OR ${present("mainRestartRecovery")}
+      OR (${present("lifecycleRunId")} AND NOT ${present("status")})) ELSE true END`;
 }
 
 function readSessionEntryPage(
@@ -182,6 +212,7 @@ function readSessionEntryPage(
     scope.sessionId !== undefined ||
     scope.spawnedBy !== undefined ||
     cleanup !== undefined ||
+    restartRecovery !== undefined ||
     Boolean(cron);
   const preservePending = filtered || keySelection;
   const pending =
@@ -209,6 +240,12 @@ function readSessionEntryPage(
           ? []
           : [eb("spawned_by", "=", scope.spawnedBy.trim().toWellFormed())]),
         ...(cleanup ? [cleanupCandidate(database, cleanup)] : []),
+        ...(restartRecovery
+          ? [
+              eb("session_key", "in", sqliteStringSet(restartRecovery.sessionKeys)),
+              restartRecoveryCandidate(database),
+            ]
+          : []),
         ...(cron ? [eb("session_key", "like", "agent:%:cron:%:run:%")] : []),
         ...(pending ? [eb("session_key", "in", pending)] : []),
       ]),

@@ -23,7 +23,6 @@ import type {
   ResolvedTranscriptScope,
 } from "./session-accessor.sqlite-scope-helpers.js";
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
-import { readTranscriptIdentityByEventId } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import { canonicalSessionValidationQuery } from "./session-canonical-key.js";
 import { validateCanonicalSessionRowEntry } from "./session-canonical-row.js";

@@ -17,6 +17,10 @@ function findSettingsTarget(root: HTMLElement, targetId: string): HTMLElement | 
     if (target && root.contains(target)) {
       return target;
     }
+    if (id === "device.permissions.eventPosting") {
+      id = "device.permissions.accessibility";
+      continue;
+    }
     if (id.startsWith("mcp.servers.")) {
       const parts = id.slice("mcp.servers.".length).split(".");
       let legacy: HTMLElement | null = null;

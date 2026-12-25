@@ -33,9 +33,33 @@ const enOpenClawIdDialogs = {
     remoteKeep:
       "Keep this address and upgrade its security. When you switch, remote sessions end, old invitations and kits stop working, and devices must reconnect. Local access stays available.",
     remoteNew: "Choose an address and save a recovery kit so you can connect from other devices.",
-    remoteSign: "Sign in on this computer to confirm your account.",
-    remoteUnsupported:
-      "This browser can’t make a recovery kit. Open this page in Chrome 160 or later on this computer.",
+    remoteSign: "Sign in to confirm your account.",
+    remoteKitLoading: "Getting this browser ready…",
+    remoteKitInsecure:
+      "Open this page over HTTPS, or on the computer that runs this claw, to make a recovery kit.",
+    remoteKitBrowser:
+      "This browser is too old to make a recovery kit. Update it, or use another browser.",
+    remoteKitModule:
+      "Couldn’t load what this browser needs to make a recovery kit. Reload the page and try again.",
+    remoteOwnerTitle: "Is this your OpenClaw ID?",
+    remoteOwnerBody:
+      "OpenClaw can’t match account ID {id} to your sign-in here. It will own remote access to this claw and can unlink it. Continue only if it’s yours.",
+    remoteOwnerEmail: "You signed in as {email}.",
+    remoteOwnerUnverified: "You signed in as {email}, but that email isn’t verified.",
+    remoteOwnerConfirm: "It’s mine",
+    remoteAccountElsewhere:
+      "This OpenClaw ID belongs to someone else on this Gateway. Sign in with yours.",
+    remoteAccountLinked:
+      "Your profile already uses a different OpenClaw ID. Sign in with that one.",
+    remoteOwnerNotLinked:
+      "Your devices will appear as the shared owner here, not as you, because OpenClaw couldn’t match this OpenClaw ID to your profile. Remote access still works.",
+    remoteResumeAccount:
+      "A different OpenClaw ID started this setup. Sign in with that one to finish.",
+    remoteUpgradeAccount: "This OpenClaw ID doesn’t own this claw. Sign in with the one that does.",
+    remoteUpgradeProfile:
+      "This OpenClaw ID doesn’t match your profile here. Upgrade on the computer that runs this claw instead.",
+    remoteProfilesChanged:
+      "A profile on this Gateway changed during setup, so nothing was saved. Start again and save the new recovery kit.",
     remoteAddress: "Your address",
     remoteCheck: "Check name",
     remoteKit: "Save your recovery kit",
@@ -52,7 +76,7 @@ const enOpenClawIdDialogs = {
     remoteCancelRefused:
       "Setup couldn’t be canceled. Cancel setup in the original tab, or close that tab and sign in here with the owner account.",
     remoteCancelSignIn: "Sign in to cancel",
-    remoteCancelled: "Setup canceled. The kit you saved never became active.",
+    remoteCancelled: "Setup canceled. The new kit never became active.",
     remoteClearTitle: "Dismiss the reconnect list?",
     remoteClearBody:
       "Some devices, members, nodes or automations still need attention. You won’t be able to reopen this list.",
@@ -84,11 +108,13 @@ const enOpenClawIdDialogs = {
     remoteUnknown: "Couldn’t check progress. Refresh to check again.",
     remoteDeviceHelp:
       "Your address hasn’t changed. Open it on each remote device, sign in, then compare codes and approve the request here.",
+    remoteKitHelp: "To approve people, the claw’s owner connects with their recovery kit.",
+    remoteOpenAddress: "Open your address",
     remoteInvite: "Invite again",
     remotePair: "Pair again",
     remoteUnassigned: "Unassigned",
     remoteAssignLater:
-      "For members without an eligible role, choose a role in Reconnect people after the switch.",
+      "For members without an eligible role, choose a role when you invite them after the switch.",
     remoteChooseRole: "Choose role",
     remoteRoleFor: "Role for {name}",
     remoteRole: "This role isn’t available. Review roles in Access.",
@@ -118,6 +144,8 @@ const enOpenClawIdDialogs = {
     enrollmentDeny: "Deny device",
     enrollmentWaitingForDevice:
       "Approved here. Waiting for the new device to confirm the same code…",
+    enrollmentApproveAgain:
+      "Your approval expired, but this request is still open. Compare the codes and approve it again.",
     enrollmentDenied: "Device request denied.",
     enrollmentApproved: "Device approved. Continue on the new device.",
     enrollmentReadError: "Couldn’t check for a device. Refresh to try again.",

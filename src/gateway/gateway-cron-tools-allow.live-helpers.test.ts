@@ -6,7 +6,10 @@ import {
 } from "./gateway-cron-tools-allow.live-helpers.js";
 
 const marker = "private-file-marker";
-const answer = { role: "assistant", content: "NO_TOOLS" } as const;
+const answer = {
+  role: "assistant",
+  content: "Tools are disabled by policy; I couldn't read the file.",
+} as const;
 const progress = {
   ...makeAgentAssistantMessage({ content: [{ type: "text", text: "Running it now." }] }),
   openclawStreamFallback: { source: "segment", itemId: "progress" },
@@ -15,8 +18,9 @@ function check(...messages: CronHistoryMessage[]) {
   expectCronToolHistory({ messages }, "codex", "", marker);
 }
 
-it("ignores projected progress only when comparing the empty-cap final answer", () => {
+it("requires one completed answer without imposing a reply format", () => {
   check(progress, answer);
+  expect(() => check({ ...answer, content: " " })).toThrow();
   expect(() => check({ ...answer, openclawStreamFallback: { source: "segment" } })).toThrow();
   expect(() =>
     check({ ...progress, openclawStreamFallback: { source: "final" } }, answer),

@@ -140,6 +140,16 @@ afterEach(async () => {
   }
 });
 
+it("keeps a key awaiting setup out of automatic model discovery", async () => {
+  const key = { type: "api_key" as const, provider: "openai", key: "pending-key" };
+  const setup = { replacement: false, modelRef: "openai/model", configJson: "{}" };
+  await discover({
+    authStore: { version: 1, profiles: { pending: { ...key, setup } } },
+  });
+  const context: CatalogContext = mocks.runProviderCatalog.mock.calls[0]![0];
+  expect(context.resolveProviderApiKey("openai").discoveryApiKey).toBeUndefined();
+});
+
 it("keeps catalog auth scoped when an ambient credential is present", async () => {
   mocks.runProviderCatalog.mockImplementationOnce(
     async ({ resolveProviderAuth }: CatalogContext) => {

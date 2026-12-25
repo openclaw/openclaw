@@ -23,6 +23,7 @@ const enUsage = {
       total: "Total",
       tokensByType: "Tokens by type",
       costByType: "Cost by type",
+      knownCostByType: "Known cost by type",
     },
     moreActions: "More actions",
     partialShort: "Partial results",

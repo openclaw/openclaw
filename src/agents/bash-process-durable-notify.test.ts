@@ -8,6 +8,7 @@ import {
 } from "../auto-reply/reply/session-event-target.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
+import { WorkTurnedOffError } from "../infra/operator-authority-error.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -46,7 +47,7 @@ it("adopts completion as host input and observes current notification policy", a
     expect(readSessionEventTargetCommandOwner(target)).toBeUndefined();
     expect(readSessionEventTargetOperatorAuthority(target)).toBeUndefined();
     setRuntimeConfigSnapshot({ ...cfg, tools: { exec: { notifyOnExit: false } } });
-    expect(() => target.assertCurrent?.()).toThrow("notifications are disabled");
+    expect(() => target.assertCurrent?.()).toThrow(WorkTurnedOffError);
   });
 });
 

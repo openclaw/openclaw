@@ -243,7 +243,7 @@ src/acp/session-new-ordering.ts	2
 src/acp/translator.agent-events.ts	6
 src/acp/translator.disconnects.ts	2
 src/acp/translator.prompt-stream.ts	5
-src/agents/admitted-run-context.ts	15
+src/agents/admitted-run-context.ts	10
 src/agents/agent-bundle-mcp-manager-catalog.ts	7
 src/agents/agent-bundle-mcp-manager-lifecycle.ts	6
 src/agents/agent-bundle-mcp-manager.ts	2
@@ -456,7 +456,7 @@ src/agents/subagents/registry/subagent-registry-queries.ts	4
 src/agents/subagents/registry/subagent-registry-read.ts	8
 src/agents/subagents/registry/subagent-registry-requester-claim.ts	2
 src/agents/subagents/registry/subagent-registry-requester-wake-mutation.ts	1
-src/agents/subagents/registry/subagent-registry-requester-yield.ts	6
+src/agents/subagents/registry/subagent-registry-requester-yield.ts	5
 src/agents/subagents/registry/subagent-registry-run-launch.ts	14
 src/agents/subagents/registry/subagent-registry-run-manager.ts	8
 src/agents/subagents/registry/subagent-registry-run-pause.ts	1
@@ -467,14 +467,14 @@ src/agents/subagents/registry/subagent-registry-sweep-settle.ts	2
 src/agents/subagents/registry/subagent-registry-sweeper-retire.ts	7
 src/agents/subagents/registry/subagent-registry.mocks.shared.ts	1
 src/agents/subagents/registry/subagent-registry.ts	1
-src/agents/subagents/registry/subagent-requester-settle-identity.ts	6
+src/agents/subagents/registry/subagent-requester-settle-identity.ts	4
 src/agents/subagents/registry/subagent-requester-turn-custody.ts	2
 src/agents/subagents/registry/subagent-run-generation.ts	7
 src/agents/subagents/registry/subagent-session-cleanup.ts	8
 src/agents/subagents/registry/subagent-session-read-scope.ts	8
 src/agents/subagents/requester-cron-authority-admission.ts	4
 src/agents/subagents/requester-cron-authority.ts	18
-src/agents/subagents/requester-final-attachment.ts	5
+src/agents/subagents/requester-final-attachment.ts	4
 src/agents/subagents/spawn/acp-spawn.ts	1
 src/agents/subagents/spawn/spawn-parent-lineage.ts	3
 src/agents/subagents/spawn/subagent-session-store.ts	2
@@ -591,7 +591,6 @@ src/auto-reply/reply/reply-turn-admission.types.ts	1
 src/auto-reply/reply/reply-turn-rotation.ts	5
 src/auto-reply/reply/session-diff-baseline.ts	2
 src/auto-reply/reply/session-entry-persistence.ts	1
-src/auto-reply/reply/session-event-batch.ts	2
 src/auto-reply/reply/session-event-context.ts	1
 src/auto-reply/reply/session-event-handoff.ts	11
 src/auto-reply/reply/session-event-policy-inheritance.ts	2
@@ -750,7 +749,7 @@ src/gateway/conversation-turn.ts	1
 src/gateway/cron-creator-authority-grant.ts	12
 src/gateway/cron-stream-sandbox-authority.ts	4
 src/gateway/cron-stream-sandbox.ts	1
-src/gateway/dashboard-session-title.ts	6
+src/gateway/dashboard-session-title.ts	4
 src/gateway/desktop/computer-service.ts	2
 src/gateway/event-web-push.ts	2
 src/gateway/exec-approval-manager.ts	2
@@ -862,7 +861,7 @@ src/gateway/server-methods/chat-send-retry-comparison.ts	6
 src/gateway/server-methods/chat-send-session.ts	2
 src/gateway/server-methods/chat-send-source-finalization.ts	4
 src/gateway/server-methods/chat-send-tool-event-recipients.ts	2
-src/gateway/server-methods/chat-send-turn-adoption.ts	8
+src/gateway/server-methods/chat-send-turn-adoption.ts	2
 src/gateway/server-methods/chat-send-work-admission.ts	13
 src/gateway/server-methods/chat-transcript-inject.ts	8
 src/gateway/server-methods/chat-transcript-media-enrichment.ts	3
@@ -896,7 +895,7 @@ src/gateway/server-methods/session-change-event.ts	2
 src/gateway/server-methods/session-create-durable.ts	6
 src/gateway/server-methods/session-create-project.ts	5
 src/gateway/server-methods/session-discovery-access.ts	4
-src/gateway/server-methods/session-processes.ts	8
+src/gateway/server-methods/session-processes.ts	6
 src/gateway/server-methods/session-repository-workspace-access.ts	6
 src/gateway/server-methods/session-rewind-repository-entries.ts	4
 src/gateway/server-methods/session-unread-ack.ts	4
@@ -1133,7 +1132,7 @@ src/gateway/worker-environments/session-attachment-service.ts	22
 src/gateway/worker-environments/session-attachment-session.ts	4
 src/gateway/worker-environments/session-attachment-store.ts	5
 src/gateway/worker-environments/session-placement-lifecycle.ts	6
-src/gateway/worker-environments/store-transitions.ts	3
+src/gateway/worker-environments/store-transitions.ts	2
 src/gateway/worker-environments/store-validation.ts	1
 src/gateway/worker-environments/store.kernel.ts	3
 src/gateway/worker-environments/transcript-commit-policy.ts	7
@@ -1314,7 +1313,6 @@ src/node-host/node-worker-turn-store.kernel.ts	4
 src/node-host/node-worker-workspace-identity.ts	1
 src/node-host/node-worker-workspace-processes.ts	2
 src/node-host/node-worker-workspace-quiescence.ts	1
-src/node-host/runtime.ts	2
 src/node-host/worker-support.ts	4
 src/node-host/worker.ts	2
 src/plugin-sdk/codex-session-transcript-runtime.ts	4

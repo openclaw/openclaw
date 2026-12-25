@@ -3,6 +3,7 @@ import {
   captureChatWorkContext,
   formatChatWorkContext,
 } from "../../../../src/chat/work-context.js";
+import { captureChatSend } from "../../api/gateway-request-trace.ts";
 import {
   classifyControlUiErrorOutcome,
   getControlUiSendTiming,
@@ -121,6 +122,22 @@ export async function handleSendChat(
   opts: ChatSendSubmitOptions = {},
   submissionAction?: Event,
 ) {
+  const sendRunId = opts.recoveryRunId ? `retry:${opts.recoveryRunId}` : generateUUID();
+  const releaseTrace = captureChatSend(sendRunId);
+  try {
+    return await submitChat(host, messageOverride, opts, submissionAction, sendRunId);
+  } finally {
+    releaseTrace?.();
+  }
+}
+
+async function submitChat(
+  host: ChatHost,
+  messageOverride: string | undefined,
+  opts: ChatSendSubmitOptions,
+  submissionAction: Event | undefined,
+  sendRunId: string,
+) {
   const submitStartedAtMs = performance.now();
   if (host.isRouteSessionPending?.()) {
     return undefined;
@@ -148,9 +165,11 @@ export async function handleSendChat(
   const previousReplyTarget = host.chatReplyTarget ? { ...host.chatReplyTarget } : null;
   const previousGoalDraftMode = host.chatGoalDraftMode;
   const draftMentions = fromComposer ? previousMentions : opts.mentionsOverride;
-  const attachmentsToSend = snapshotChatAttachments(
-    fromComposer ? host.chatAttachments : (opts.attachmentsOverride ?? []),
-  );
+  const draftAttachments = fromComposer ? host.chatAttachments : opts.attachmentsOverride;
+  const attachmentsToSend =
+    !intent && !widgetPrompt && isChatStopCommand(rawMessage)
+      ? []
+      : snapshotChatAttachments(draftAttachments ?? []);
   const draft = foldPastedTextAttachments(rawMessage, attachmentsToSend);
   const submitted = trimHumanMentions(draft.text, draftMentions);
   let userMessage = intent ? draft.text : submitted.text;
@@ -623,7 +642,6 @@ export async function handleSendChat(
     }
     const admission = captureChatOutboxAdmission(host, host.sessionKey, undefined, inlineFailures);
     const sender = resolveCurrentUserIdentity(host.hello, host.client?.instanceId, host.selfUser);
-    const sendRunId = recoveryRunId ? `retry:${recoveryRunId}` : generateUUID();
     const offlineTarget =
       inlineEdit?.source.offlineTarget === "captured"
         ? inlineEdit.source

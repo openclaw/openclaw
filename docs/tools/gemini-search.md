@@ -8,18 +8,17 @@ read_when:
 title: "Gemini search"
 ---
 
-OpenClaw supports Gemini models with built-in
-[Google Search grounding](https://ai.google.dev/gemini-api/docs/grounding),
-which returns AI-synthesized answers backed by live Google Search results with
+Gemini answers `web_search` queries with one AI-written answer, backed by live
+[Google Search grounding](https://ai.google.dev/gemini-api/docs/grounding) and
 citations.
 
 Use a [Google AI Ultra plan](/providers/google-ai-ultra-plan) sign-in or a Gemini
-API key. Both use the same `gemini` search provider.
+API key.
 
 ## Use your Google AI Ultra plan
 
-[Sign in with Google](/providers/google-ai-ultra-plan#sign-in). Gemini becomes
-available in the normal web-search auto-detection order. To select it explicitly:
+[Sign in with Google](/providers/google-ai-ultra-plan#sign-in). To select Gemini
+explicitly:
 
 ```json5
 {
@@ -33,14 +32,11 @@ available in the normal web-search auto-detection order. To select it explicitly
 }
 ```
 
-No search API key or additional option is needed. Search uses your plan allowance.
-If a search API key is configured, OpenClaw uses it instead, following the
-precedence below.
+No search API key is needed, and searches use your plan allowance. If a search API
+key is configured, OpenClaw uses the key instead.
 
-Google's [pilot guide](https://ai.dev/connect) currently lists grounding as
-unsupported. OpenClaw uses the plan's Interactions endpoint, which accepts Google
-Search requests. Availability can change during the pilot; use a Gemini API key
-if Google refuses a plan search.
+Google can change what the plan allows during its pilot. If Google refuses a plan
+search, use a Gemini API key.
 
 ## Get an API key
 
@@ -95,75 +91,40 @@ if Google refuses a plan search.
 }
 ```
 
-**Credential precedence:** Gemini web search uses
-`plugins.entries.google.config.webSearch.apiKey` first, then `GEMINI_API_KEY`,
-then `models.providers.google.apiKey`. Without any of these keys, OpenClaw uses
-your configured Google account, including a Google AI Ultra plan sign-in.
-For base URLs, the dedicated
-`plugins.entries.google.config.webSearch.baseUrl` wins before
-`models.providers.google.baseUrl`.
+OpenClaw uses the first credential it finds, in this order:
+
+1. `plugins.entries.google.config.webSearch.apiKey`
+2. `GEMINI_API_KEY`
+3. `models.providers.google.apiKey`
+4. Your configured Google account, including a Google AI Ultra plan sign-in
 
 For a gateway install, put env keys in `~/.openclaw/.env`.
 
 ### Request headers
 
-Set `plugins.entries.google.config.webSearch.headers` when an operator gateway
-needs extra request metadata. Plain string values use normal config handling;
-they are not automatically treated as secret merely because they are headers.
-When a header contains a secret, use a [SecretRef](/gateway/secrets) value as
-shown above. OpenClaw resolves that value at runtime and applies the existing
-secret redaction path to it.
+Set `plugins.entries.google.config.webSearch.headers` when your proxy or gateway
+needs extra request headers. If a header contains a secret, use a
+[SecretRef](/gateway/secrets) as shown above. OpenClaw does not treat plain string
+values as secrets.
 
-The Gemini request keeps ownership of `Content-Type`, `x-goog-api-key`, and
-`x-goog-api-client`; those values override same-named configured headers.
-`models.providers.google.headers` are not inherited because they belong to the
-model provider endpoint, which can differ from the web-search endpoint.
+- OpenClaw always sets `Content-Type`, `x-goog-api-key`, and `x-goog-api-client`.
+  Your values for these are ignored.
+- `Content-Length`, `Host`, `Transfer-Encoding`, and similar transport headers make
+  the search fail.
+- Headers in `models.providers.google.headers` are not used for web search.
 
-Empty plain-string values are valid. Invalid fields and transport-owned or
-framing names such as `Content-Length`, `Host`, and `Transfer-Encoding` fail the
-current search before cache lookup or network I/O.
-
-Effective header names and values partition the in-memory search cache through a
-digest, so two routing targets do not share results. Configured values for the
-provider-owned names above are ignored and do not partition the cache. On a
-cross-origin redirect, the guarded fetch path retains only its standard safe
-redirect headers.
-
-## How it works
-
-Unlike traditional search providers that return a list of links and snippets,
-Gemini uses Google Search grounding to produce AI-synthesized answers with
-inline citations. The results include both the synthesized answer and the source
-URLs.
-
-API-key requests use Google's `generateContent` API. Plan requests use Google's
-Interactions API with Google Search grounding and draw from your plan allowance.
-Both paths use the same citation redirect handling:
-
-- Citation URLs from Gemini grounding are automatically resolved from Google
-  redirect URLs to direct URLs via a HEAD request through OpenClaw's SSRF-guarded
-  fetch path (redirect following, http/https validation).
-- Redirect resolution uses strict SSRF defaults, so redirects to
-  private/internal targets are blocked.
+<a id="how-it-works" />
 
 ## Supported parameters
 
-Both sign-in methods support `query` and `day` freshness. Other time filters
-require a Gemini API key.
-
-`count` is accepted for shared `web_search` compatibility, but Gemini grounding
-still returns one synthesized answer with citations rather than an N-result
-list.
-
-`day` freshness (or `pd`) adds a recency instruction to the Gemini query instead
-of a hard 24-hour range. This works with both API keys and plan sign-ins.
-
-With an API key, `week`, `month`, `year` (or `pw`, `pm`, `py`), and explicit
-`date_after`/`date_before` ranges set Gemini Google Search grounding's
-`timeRangeFilter`. Plan searches reject these filters because Google's
-Interactions API doesn't support them. OpenClaw doesn't silently drop them.
-
-`country`, `language`, and `domain_filter` are not supported with either method.
+| Parameter                                               | Support                                                    |
+| ------------------------------------------------------- | ---------------------------------------------------------- |
+| `query`                                                 | Yes                                                        |
+| `count`                                                 | Accepted, but Gemini always returns one synthesized answer |
+| `freshness`: `day` (`pd`)                               | Yes. Asks for recent results, not a strict 24-hour range   |
+| `freshness`: `week`, `month`, `year` (`pw`, `pm`, `py`) | API key only. Plan searches reject it                      |
+| `date_after`, `date_before`                             | API key only. Plan searches reject them                    |
+| `country`, `language`, `domain_filter`                  | Not supported                                              |
 
 ## Model selection
 
@@ -181,12 +142,9 @@ For API-key requests, Gemini 3 grounding is billed per search query, while Gemin
 
 ## Base URL overrides
 
-Set `plugins.entries.google.config.webSearch.baseUrl` when Gemini web search
-must route through an operator proxy or custom Gemini-compatible endpoint. If
-that is unset, Gemini web search reuses `models.providers.google.baseUrl`. A plain
-`https://generativelanguage.googleapis.com` value is normalized to
-`https://generativelanguage.googleapis.com/v1beta`; custom proxy paths are kept
-as provided after trimming trailing slashes.
+Set `plugins.entries.google.config.webSearch.baseUrl` to route Gemini web search
+through a proxy or a custom Gemini-compatible endpoint. If it is unset, OpenClaw
+uses `models.providers.google.baseUrl`.
 
 ## Related
 

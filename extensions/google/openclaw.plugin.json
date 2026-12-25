@@ -1,6 +1,9 @@
 {
   "id": "google",
   "categories": ["models"],
+  "homepage": "https://aistudio.google.com/welcome",
+  "privacyPolicyUrl": "https://policies.google.com/privacy?hl=en",
+  "termsOfServiceUrl": "https://aistudio.google.com/docs/terms",
   "capabilityCatalogEntry": "./capability-catalog.ts",
   "doctorContract": {},
   "sessionRouteStateOwners": [
@@ -1278,7 +1281,7 @@
   },
   "contracts": {
     "decisionProviders": ["google"],
-    "mediaUnderstandingProviders": ["google"],
+    "mediaUnderstandingProviders": ["google", "google-vertex"],
     "embeddingProviders": ["gemini", "google"],
     "imageGenerationProviders": ["google"],
     "musicGenerationProviders": ["google"],
@@ -1303,6 +1306,12 @@
         "video": 10
       },
       "nativeDocumentInputs": ["pdf"]
+    },
+    "google-vertex": {
+      "capabilities": ["audio"],
+      "defaultModels": {
+        "audio": "gemini-2.5-flash"
+      }
     }
   },
   "configGroups": [

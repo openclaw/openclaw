@@ -508,6 +508,9 @@ export function runServiceChildGroupAnchor(): void {
         );
         return;
       default:
+        if (command && message.signal === "SIGKILL") {
+          void send({ type: "cancel-received" });
+        }
         void requestCleanup("cancel", message.signal);
     }
   };

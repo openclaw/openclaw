@@ -8,7 +8,7 @@ title: "Manifest model fields"
 sidebarTitle: "Model fields"
 ---
 
-Manifest fields that describe the models a provider plugin exposes: which shorthand ids it claims, the catalog rows core can read before runtime loads, model-id cleanup, and hosted pricing policy. Part of the [Plugin manifest](/plugins/manifest) reference; the [top-level field reference](/plugins/manifest#top-level-field-reference) lists every field.
+Manifest fields that describe a provider plugin's models. Part of the [Plugin manifest](/plugins/manifest) reference; the [top-level field reference](/plugins/manifest#top-level-field-reference) lists every field.
 
 ## modelSupport reference
 
@@ -109,11 +109,11 @@ With `runtimeAugment`, a bundled plugin loads only when it has rows to augment, 
 | `runtime`         | The account listing from provider runtime. Manifest and hosted rows only describe the models it lists. |
 | `refreshable`     | Same as `runtime`.                                                                                     |
 
-The Gateway saves each accepted runtime listing, so those rows are available after a restart or plugin reload. If a later listing fails, the rows stay and the picker marks them unavailable with the reason. A provider with no listing yet shows no models and appears in `pendingProviders`. Typed references to an unlisted model still resolve and run. Explicitly configured rows and current selections stay listed.
+Models from an earlier successful listing stay after a restart or a failed listing; the picker then marks them unavailable with the reason. A provider with no listing yet shows no models and appears in `pendingProviders`. Users can still type a reference to an unlisted model.
 
-For a plugin with `activation.onStartup: false`, generated catalog rows are used only while an owned, endpoint-eligible provider has working authentication.
+For a plugin with `activation.onStartup: false`, catalog rows are used only while an owned provider has working authentication.
 
-Capabilities belong to the declared API and base URL, not only the model id. A custom endpoint must supply its own limits and capabilities. Do not put runtime-only data in `modelCatalog`.
+Capabilities belong to the declared API and base URL, not only the model id. A custom endpoint must supply its own limits and capabilities.
 
 ### Provider fields
 
@@ -156,7 +156,7 @@ Manifests do not author recommendations: `recommendedModels` is ignored. See the
 | `replacedBy`                | `string`                                                       | Replacement model id for deprecated rows.                                   |
 | `tags`                      | `string[]`                                                     | Stable tags used by pickers and filters.                                    |
 
-`upstreamModel` is authoring metadata that keeps capability flags such as `compat.codeMode` consistent between bundled catalogs. Use it only when the names genuinely differ: matching already ignores a leading vendor namespace and casing, so `moonshotai/kimi-k3` matches `kimi-k3` and `zai-org/GLM-5.2` matches `glm-5.2`. See [Code mode](/tools/code-mode/configuration#models-shipped-by-more-than-one-provider).
+Set `upstreamModel` only when another bundled catalog names the same model differently, so that flags such as `compat.codeMode` stay consistent. Vendor prefixes and casing are already ignored. See [Code mode](/tools/code-mode/configuration#models-shipped-by-more-than-one-provider).
 
 ### Suppression fields
 
@@ -172,16 +172,14 @@ A suppression applies only when your plugin owns the provider or declares it as 
 | `when.baseUrlHosts`        | `string[]` | Provider base URL hosts required for the suppression to apply.                              |
 | `when.providerConfigApiIn` | `string[]` | Exact provider-config `api` values required for the suppression to apply.                   |
 
-Declare a retirement only from affirmative provider evidence, never from a failed or empty discovery request. Scope account-route retirements with `when.baseUrlHosts` so other endpoints are untouched; malformed or empty scopes are ignored. Runtime blocks the retired route, and [`openclaw doctor --fix`](/cli/doctor) replaces or removes saved references, keeping applicable account pins. Ordinary suppression and `deprecated` status do not trigger that repair. Manifest changes apply after a Gateway restart or plugin metadata reload.
+Declare a retirement only from affirmative provider evidence, never from a failed or empty discovery request. Scope account-route retirements with `when.baseUrlHosts` so other endpoints are untouched. The retired model is blocked, and [`openclaw doctor --fix`](/cli/doctor) replaces or removes saved references. Ordinary suppression and `deprecated` status do not trigger that repair. Manifest changes apply after a Gateway restart or plugin reload.
 
 ### models.dev hydration
 
 `modelsDev` opts a provider into models.dev metadata when the hosted catalog is published. It adds no runtime network calls; see [hosted catalog updates](/concepts/models#hosted-catalog-updates).
 
-- Hydration adds eligible model ids and fills only undefined metadata. Manifest values win, including `false`. It never supplies transport settings or prices.
-- Opt in only when the provider defaults suit newly imported rows. Be careful with providers that choose a transport per model.
-- Empty source ids and mappings for unowned providers are ignored.
-- If models.dev is unreachable or malformed, publication fails and the last published catalog stays. If only one mapped provider is missing, its manifest rows are published with a warning.
+- It adds eligible model ids and fills only missing metadata. Manifest values win, including `false`. It never supplies transport settings or prices.
+- Opt in only when the provider defaults suit new rows. Be careful with providers that choose a transport per model.
 
 ### Publish the catalog
 
@@ -309,13 +307,12 @@ How a price is chosen:
 - A declared policy enables only its declared sources. Without a policy, publication tries the provider's models.dev entry, then LiteLLM. The models.dev entry is the one named by `modelCatalog.modelsDev` or `modelsDev.provider`, otherwise the OpenClaw provider id.
 - A gateway with `passthroughProviderModel` uses its own named price list first, such as a `kilo` or `vercel` models.dev entry, then the vendor's catalog row, then the vendor's standalone price.
 - With `priceAs`, usage is estimated at the vendor's API rates even when the CLI is billed through a subscription.
-- Each price is a complete schedule. Base rates and context tiers are never combined across sources, and time-based overrides are not represented.
-- A vendor's own catalog (`cerebras`, `chutes`, `deepinfra`, `openCode`, `venice`) covers that provider completely: generic sources do not fill its gaps. A model without a price keeps its metadata but has no cost, with a publication warning. Missing does not mean free; an explicit zero does.
-- If a declared source cannot be fetched, is malformed, or has no usable prices, publication stops and the previous hosted catalog stays.
-- Operator-configured rates are unchanged.
+- Prices from different sources are never combined for one model. Time-based prices are not represented.
+- With a vendor's own catalog (`cerebras`, `chutes`, `deepinfra`, `openCode`, `venice`), other sources do not fill its gaps. A missing price does not mean free; an explicit zero does.
+- If a declared source cannot be fetched or has no usable prices, publication stops and the previous hosted catalog stays.
 
 ### OpenClaw Provider Index
 
-The compiled OpenClaw Provider Index is retired. Model metadata comes from plugin manifests, provider discovery, and the hosted catalog, with configured overrides on top. See [Model listing](/cli/models#list). Install hints for external plugins come from the official plugin catalog and `package.json#openclaw.install`.
+There is no compiled provider index. Model metadata comes from plugin manifests, provider discovery, and the hosted catalog, with configured overrides on top. See [Model listing](/cli/models#list). Install hints for external plugins come from the official plugin catalog and `package.json#openclaw.install`.
 
 Capability lists such as `speechProviders`, `mediaUnderstandingProviders`, `imageGenerationProviders`, and `tools` are read only under `contracts`. `openclaw doctor --fix` moves these legacy top-level keys into `contracts.*`.

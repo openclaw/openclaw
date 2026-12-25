@@ -338,6 +338,7 @@ export function projectSessionModelContextEntries(
 export function reuseResidentSessionEntryStrings(
   entries: readonly FileEntry[],
   residentEntries: ReadonlyMap<string, SessionEntry>,
+  pending?: PendingWritableTranscriptEntries,
 ): void {
   const samePayload = <T>(left: T, right: unknown): right is T => {
     if (Object.is(left, right)) {
@@ -382,6 +383,10 @@ export function reuseResidentSessionEntryStrings(
     const residentMessage: unknown = Object.getOwnPropertyDescriptor(resident, "message")?.value;
     if (entry.message === residentMessage) {
       continue;
+    }
+    if (Object.isFrozen(entry.message) && pending?.has(entry)) {
+      // The message is replaced below, so its decoded source is unused and would stay in memory.
+      pending.set(entry, undefined);
     }
     if (
       isOwnedTranscriptPayload(entry.message) &&
