@@ -922,11 +922,14 @@ describe("session event target custody", () => {
     ["reset", "queued"],
     ["provider-review", "queued"],
     ["placement-move", "queued"],
-    ["read by the agent", "cancelled"],
-    ["stop", "cancelled"],
+    ["interrupt", "queued"],
+    ["read by the agent", "cancelled", "user-stop"],
+    ["rpc", "cancelled", "user-stop"],
+    ["user-stop", "cancelled", "user-stop"],
+    ["authority-revoked", "cancelled", "revoked"],
   ] as const)(
     "a waiting result without a running turn ends its row after %s as %s",
-    async ([ending, state], { receiptState: { env, storePath } }) => {
+    async ([ending, state, endCause = null], { receiptState: { env, storePath } }) => {
       const target = await captureTarget("main", sessionKey, { env });
       const waiting = new AbortController();
       const queued = createDeferred<NonNullable<GetReplyOptions["turnAdoptionLifecycle"]>>();
@@ -955,20 +958,20 @@ describe("session event target custody", () => {
       });
       const rows = () =>
         openOpenClawAgentDatabase({ agentId: "main", env })
-          .db.prepare("SELECT state FROM session_pending_inputs")
+          .db.prepare("SELECT state, end_cause FROM session_pending_inputs")
           .all();
       const receipt = enqueueCompletion(target, { execResultStored: true });
       const lifecycle = await queued.promise;
       await receipt.accepted;
-      expect(rows()).toEqual([{ state: "queued" }]);
+      expect(rows()).toEqual([{ state: "queued", end_cause: null }]);
       if (ending === "read by the agent") {
         receipt.cancel();
       } else {
         waiting.abort(
           ending === "restart"
             ? createAgentRunRestartAbortError()
-            : ending === "stop"
-              ? createAgentRunDirectAbortError("user-stop")
+            : state === "cancelled"
+              ? createAgentRunDirectAbortError(ending)
               : createCausedAbortError(ending),
         );
       }
@@ -977,7 +980,7 @@ describe("session event target custody", () => {
       await receipt.settled;
       // The shutdown that follows must not bring a finished row back.
       waiting.abort(createAgentRunRestartAbortError());
-      expect(rows()).toEqual([{ state }]);
+      expect(rows()).toEqual([{ state, end_cause: endCause }]);
     },
   );
 

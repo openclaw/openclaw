@@ -456,6 +456,10 @@ export function enqueueSessionEventForHost(
         if (staysOwed()) {
           await leaveOwed(inputRecorder);
         }
+        // Stop clears the queue before it reaches the request that owns the result.
+        const stopped = [signal, operation ? undefined : queuedInputSignal].find(
+          (candidate) => candidate?.aborted,
+        );
         await settleUserTurnPendingInput(
           staysOwed() ? undefined : inputRecorder,
           // A restart cancels waiting input before it has a turn; its saved row must stay queued.
@@ -467,8 +471,8 @@ export function enqueueSessionEventForHost(
           isDeletionBlocked?.(),
           "cancelled",
           accepted,
-          options.execResultStored === true && signal.aborted
-            ? resolveStoppedResultEndCause(signal.reason)
+          options.execResultStored === true && stopped
+            ? resolveStoppedResultEndCause(stopped.reason)
             : undefined,
         );
       } catch (error) {

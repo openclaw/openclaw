@@ -1048,7 +1048,7 @@ it.skipIf(process.platform === "win32")(
         );
         expect(history).toContain('"sourceTool":"exec"');
         expect(history).not.toContain("OUTPUT_OF_CAROL");
-        expect(bodies.join()).not.toContain("OUTPUT_OF_CAROL");
+        expect(bodies.join("\n")).not.toContain("OUTPUT_OF_CAROL");
       },
       {
         carolRole: "administrator",
