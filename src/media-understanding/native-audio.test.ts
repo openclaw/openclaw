@@ -102,10 +102,23 @@ describe("attachNativeAudio", () => {
     expect(media[0]).toMatchObject({ contentType: "audio/ogg", transcribed: true });
   });
 
-  it("leaves app recordings to the Gateway", async () => {
+  it("limits only channel recordings to their turn", async () => {
+    expect((await run("all")).map((fact) => fact.audioTurnOnly)).toEqual([true, true]);
+    const app = await run("all", undefined, undefined, undefined, "webchat");
+    expect(app.map((fact) => [fact.nativeAudio, fact.audioTurnOnly])).toEqual([
+      [true, undefined],
+      [true, undefined],
+    ]);
+  });
+
+  it("attaches none of the recordings when they exceed the limit together", async () => {
+    transcode.mockResolvedValue({
+      buffer: Buffer.concat([mp3, Buffer.alloc(7 * 1024 * 1024)]),
+      contentType: "audio/mpeg",
+    });
     const media = await run("all", undefined, undefined, undefined, "webchat");
+    expect(transcode).toHaveBeenCalledTimes(2);
     expect(media.some((fact) => fact.nativeAudio)).toBe(false);
-    expect(transcode).not.toHaveBeenCalled();
   });
 
   it("ignores recordings further up the reply chain", async () => {
