@@ -400,9 +400,13 @@ function renderCheckpointSummary(params: {
   const recentQuoteLines = (message: CheckpointMessage) => (text: string) =>
     `[m:${message.ref} ${message.origin}] ${text.replaceAll("\n", `\n${CONTINUATION}`)}`;
   const opening = params.index.find((message) => message.origin === "User");
+  const citedMessage = (match: RegExpMatchArray) => {
+    const message = params.messages.get(Number(match[1]));
+    return message?.origin === "User" && message.text === opening?.text ? opening : message;
+  };
   const openingCited =
     opening !== undefined &&
-    [...params.checkpoint.matchAll(REF_PATTERN)].some((match) => Number(match[1]) === opening.ref);
+    [...params.checkpoint.matchAll(REF_PATTERN)].some((match) => citedMessage(match) === opening);
   const openingQuote =
     opening &&
     renderQuote(
@@ -417,10 +421,9 @@ function renderCheckpointSummary(params: {
   for (const line of params.checkpoint.trim().split("\n")) {
     lines.push(line);
     for (const match of line.matchAll(REF_PATTERN)) {
-      const ref = Number(match[1]);
-      const message = params.messages.get(ref);
-      if (message && !quoted.has(ref)) {
-        quoted.add(ref);
+      const message = citedMessage(match);
+      if (message && !quoted.has(message.ref)) {
+        quoted.add(message.ref);
         const quote =
           message === opening
             ? openingQuote

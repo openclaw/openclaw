@@ -377,6 +377,14 @@ describe("checkpoint compaction", () => {
     expect(first.summary).toContain(`\n[m:1 User] ${quote}\n`);
     expect(first.summary.match(/User\] Never touch prod\./g)).toHaveLength(1);
 
+    const cited = await run({
+      warm: async () => reply(checkpointText({ Constraints: "- rule [m:42]" })),
+      messages: [opening, resent],
+      tools,
+    });
+    expect(cited.summary).toContain(`- rule [m:42]\n  > [m:1 User] ${quote}\n`);
+    expect(cited.summary.match(/User\] Never touch prod\./g)).toHaveLength(1);
+
     const later = requests(50);
     const second = await run({
       warm: async () =>
