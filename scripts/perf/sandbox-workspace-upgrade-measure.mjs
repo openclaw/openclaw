@@ -18,6 +18,8 @@ import {
 import {
   assertSandboxUpgradeFilesResponse,
   assertSandboxUpgradeProjectFiles,
+  assertSandboxUpgradeRegistration,
+  getSandboxEngineOperation,
 } from "./sandbox-workspace-upgrade-integrity.mjs";
 
 const { values } = parseArgs({
@@ -198,8 +200,7 @@ const wrapper = `#!/usr/bin/env node
 const fs = require('node:fs');
 const {spawnSync} = require('node:child_process');
 const args = process.argv.slice(2);
-const commands = new Set(['context','info','ps','inspect','create','start','stop','rename','update','rm','exec','export','cp','pause','unpause','container']);
-const operation = args.find(value => commands.has(value)) || 'other';
+const operation = (${getSandboxEngineOperation.toString()})(args);
 let target;
 try { target = JSON.parse(fs.readFileSync('/proof/migration-target.json','utf8')); } catch {}
 const migration = Boolean(target && ['update','stop','rename','pause','unpause','export','rm'].includes(operation) && (args.includes(target.id) || args.includes(target.name)));
@@ -711,11 +712,9 @@ async function fixture(arm, sampleIndex) {
     const container = inspect(entry.containerName);
     assert.equal(container.State.Running, true, "Published private runtime is not running");
     privateRuntimes.push({
+      ...entry,
       id: container.Id,
       name: container.Name,
-      containerName: entry.containerName,
-      sessionKey: entry.sessionKey,
-      createdAtMs: entry.createdAtMs,
     });
     owned.add(container.Id);
     if (index === 0) {
@@ -816,20 +815,11 @@ function assertPrivateRuntimes(privateRuntimes, stage, lastUsedSince) {
     const bindings = entries.filter((entry) => entry.containerName === saved.containerName);
     assert.equal(bindings.length, 1, `${stage}: private registry binding changed`);
     const binding = bindings[0];
-    assert.equal(binding.sessionKey, saved.sessionKey, `${stage}: private registry owner changed`);
-    assert.equal(
-      binding.createdAtMs,
-      saved.createdAtMs,
-      `${stage}: private registry generation changed`,
-    );
+    assertSandboxUpgradeRegistration(binding, saved);
     assert.equal(binding.running, true, `${stage}: private registry runtime is not running`);
     if (lastUsedSince !== undefined) {
       assert(binding.lastUsedAtMs >= lastUsedSince, `${stage}: private runtime was not refreshed`);
     }
-    assert(
-      binding.runtimeState === undefined || binding.runtimeState === "ready",
-      `${stage}: private registry runtime is not ready`,
-    );
     const container = inspect(saved.containerName);
     assert.equal(
       container.Id,

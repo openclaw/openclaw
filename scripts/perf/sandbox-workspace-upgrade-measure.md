@@ -69,7 +69,8 @@ Before the first run, put this acceptance rule in the PR:
   its old location. File contents and the private-file isolation check must
   survive the upgrade and restart. Each private runtime's original name must
   still resolve to its saved, running physical container generation, with the
-  same active registry owner and creation timestamp.
+  same active registry owner, creation timestamp, backend target, configuration
+  hash and workspace binding. Both workloads count `container export` as `export`.
 - Report cold Gateway readiness, first Files access, five subsequent Files
   requests, warm Gateway restart, first Files after restart, and unrelated HTTP
   health-request latency as separate measurements. Report

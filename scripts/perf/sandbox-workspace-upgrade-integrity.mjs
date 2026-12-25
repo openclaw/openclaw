@@ -5,6 +5,88 @@ import path from "node:path";
 export const SANDBOX_IDLE_STOP_MS = 15 * 60 * 1000;
 export const SANDBOX_MAX_IDLE_STOPS_PER_PASS = 32;
 
+export function getSandboxEngineOperation(args) {
+  const optionsWithValues = new Set([
+    "--config",
+    "--connection",
+    "--context",
+    "--host",
+    "--identity",
+    "--log-level",
+    "--root",
+    "--runroot",
+    "--runtime",
+    "--storage-driver",
+    "--storage-opt",
+    "--tlscacert",
+    "--tlscert",
+    "--tlskey",
+    "--url",
+    "-c",
+    "-H",
+    "-l",
+  ]);
+  const operations = new Set([
+    "context",
+    "info",
+    "ps",
+    "inspect",
+    "create",
+    "start",
+    "stop",
+    "rename",
+    "update",
+    "rm",
+    "exec",
+    "export",
+    "cp",
+    "pause",
+    "unpause",
+    "image",
+  ]);
+  let container = false;
+  for (let index = 0; index < args.length; index++) {
+    const value = args[index];
+    if (value.startsWith("-")) {
+      if (optionsWithValues.has(value)) {
+        index++;
+      }
+      continue;
+    }
+    if (!container && value === "container") {
+      container = true;
+      continue;
+    }
+    if (container && (value === "ls" || value === "list")) {
+      return "ps";
+    }
+    if (container && value === "remove") {
+      return "rm";
+    }
+    return operations.has(value) ? value : container ? "container" : "other";
+  }
+  return container ? "container" : "other";
+}
+
+export function assertSandboxUpgradeRegistration(current, expected) {
+  assert(Number.isSafeInteger(expected.createdAtMs), "Missing saved registry creation time");
+  for (const field of [
+    "sessionKey",
+    "createdAtMs",
+    "backendId",
+    "backendTarget",
+    "configHash",
+    "workspaceDir",
+    "workspaceSource",
+  ]) {
+    assert.deepEqual(current[field], expected[field], `Private runtime registry ${field} changed`);
+  }
+  assert(
+    current.runtimeState === undefined || current.runtimeState === "ready",
+    "Private runtime registration is not ready",
+  );
+}
+
 export function getSandboxIdleEligibleNames(rows, now) {
   return rows
     .filter(

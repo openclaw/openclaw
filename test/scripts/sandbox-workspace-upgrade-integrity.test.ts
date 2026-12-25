@@ -12,6 +12,8 @@ import { inspectManagedProcessGroup } from "../../scripts/lib/managed-child-proc
 import {
   assertSandboxUpgradeFilesResponse,
   assertSandboxUpgradeProjectFiles,
+  assertSandboxUpgradeRegistration,
+  getSandboxEngineOperation,
   getSandboxIdleChatOverlaps,
   getSandboxIdleEligibleNames,
   SANDBOX_IDLE_STOP_MS,
@@ -21,6 +23,54 @@ import { runNodeScript } from "../helpers/run-node-script.js";
 import { createScriptTestHarness } from "./test-helpers.js";
 
 const { createTempDir } = createScriptTestHarness();
+
+it("counts container export aliases in both engine traces", () => {
+  for (const args of [
+    ["export", "runtime"],
+    ["container", "export", "runtime"],
+    ["--host", "unix:///proof/docker.sock", "container", "export", "runtime"],
+    ["--remote=false", "container", "export", "runtime"],
+    ["--context", "inspect", "container", "export", "runtime"],
+    ["--root", "/proof/storage", "container", "--log-level", "error", "export", "runtime"],
+  ]) {
+    expect(getSandboxEngineOperation(args)).toBe("export");
+  }
+  expect(getSandboxEngineOperation(["container", "exec", "runtime", "export"])).toBe("exec");
+  expect(getSandboxEngineOperation(["container", "ls", "-aq"])).toBe("ps");
+  expect(getSandboxEngineOperation(["container", "remove", "runtime"])).toBe("rm");
+  expect(getSandboxEngineOperation(["image", "inspect", "export"])).toBe("image");
+});
+
+it("rejects a changed native registry generation for the same physical runtime", () => {
+  const original = {
+    backendId: "podman",
+    backendTarget: { key: "store", globalArgs: ["--remote=false"] },
+    configHash: "hash",
+    createdAtMs: 100,
+    lastUsedAtMs: 200,
+    sessionKey: "session",
+    workspaceDir: "/workspace",
+    workspaceSource: "managed-worktree",
+  };
+  expect(() =>
+    assertSandboxUpgradeRegistration({ ...original, lastUsedAtMs: 300 }, original),
+  ).not.toThrow();
+  for (const changed of [
+    { createdAtMs: 101 },
+    { backendId: "docker" },
+    { backendTarget: { key: "other-store", globalArgs: ["--remote=false"] } },
+    { configHash: "other-hash" },
+    { sessionKey: "other-session" },
+    { workspaceDir: "/other-workspace" },
+    { workspaceSource: undefined },
+    { runtimeState: "removing" },
+  ]) {
+    expect(() => assertSandboxUpgradeRegistration({ ...original, ...changed }, original)).toThrow();
+  }
+  expect(() => assertSandboxUpgradeRegistration({}, {})).toThrow(
+    "Missing saved registry creation time",
+  );
+});
 
 it.runIf(process.platform !== "win32")(
   "requires a clean serving-process exit for measured arms",

@@ -21,6 +21,8 @@ import {
   verifySandboxBenchmarkDockerDaemon,
 } from "./sandbox-benchmark-docker.mjs";
 import {
+  assertSandboxUpgradeRegistration,
+  getSandboxEngineOperation,
   getSandboxIdleChatOverlaps,
   getSandboxIdleEligibleNames,
   SANDBOX_IDLE_STOP_MS,
@@ -236,7 +238,28 @@ for (const arm of ["before", "after"]) {
   };
 }
 assert.notEqual(packages.before.identity.commit, packages.after.identity.commit);
-const shim = `#!/usr/bin/env node\nimport fs from 'node:fs';import {spawnSync} from 'node:child_process';const a=process.argv.slice(2);const prefix=${JSON.stringify(engineArgs)};const forwarded=${JSON.stringify(backend)}==='docker'&&a[0]===prefix[0]&&a[1]===prefix[1]?a.slice(2):a;const ops=new Set(['info','ps','inspect','create','start','stop','rename','update','rm','exec','export','cp','pause','unpause','image','container']);const operation=a.find(x=>ops.has(x))||'other';const startedAtMs=Date.now();const r=spawnSync(${JSON.stringify(realEngine)},[...prefix,...forwarded],{stdio:'inherit'});const finishedAtMs=Date.now();if(fs.existsSync(${JSON.stringify(path.join(proof, "measure"))}))fs.appendFileSync(${JSON.stringify(path.join(proof, "commands.jsonl"))},JSON.stringify({operation,args:a,trace:process.env.OPENCLAW_NATIVE_ADMISSION_TRACE,startedAtMs,finishedAtMs,ms:finishedAtMs-startedAtMs,code:r.status})+'\\n');if(r.error)process.stderr.write(String(r.error));process.exit(r.status??1);\n`;
+const shim = `#!/usr/bin/env node
+import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
+const args = process.argv.slice(2);
+const prefix = ${JSON.stringify(engineArgs)};
+const forwarded = ${JSON.stringify(backend)} === 'docker' && args[0] === prefix[0] && args[1] === prefix[1]
+  ? args.slice(2)
+  : args;
+const operation = (${getSandboxEngineOperation.toString()})(args);
+const startedAtMs = Date.now();
+const result = spawnSync(${JSON.stringify(realEngine)}, [...prefix, ...forwarded], { stdio: 'inherit' });
+const finishedAtMs = Date.now();
+if (fs.existsSync(${JSON.stringify(path.join(proof, "measure"))})) {
+  const record = {
+    operation, args, trace: process.env.OPENCLAW_NATIVE_ADMISSION_TRACE,
+    startedAtMs, finishedAtMs, ms: finishedAtMs - startedAtMs, code: result.status,
+  };
+  fs.appendFileSync(${JSON.stringify(path.join(proof, "commands.jsonl"))}, JSON.stringify(record) + '\\n');
+}
+if (result.error) process.stderr.write(String(result.error));
+process.exit(result.status ?? 1);
+`;
 await fs.writeFile(path.join(proof, `bin/${backend}`), shim, { mode: 0o700 });
 const roots = {};
 const [npmMajor, npmMinor] = run("npm", ["--version"]).trim().split(".").map(Number);
@@ -550,8 +573,7 @@ async function measured(name, sessionKey, expected) {
     row && row.workspaceSource === "managed-worktree",
     "Managed-worktree registration missing",
   );
-  assert.equal(row.sessionKey, expected.sessionKey, "Private runtime session registration changed");
-  assert.equal(row.workspaceDir, expected.workspaceDir);
+  assertSandboxUpgradeRegistration(row, expected);
   assert(
     row.lastUsedAtMs >= startedAtMs,
     "Turn did not admit the selected managed-worktree runtime",
@@ -645,13 +667,7 @@ async function assertPreserved(saved, retainedIds = []) {
     assert.equal(current.State.Running, old.running, "Private runtime running state changed");
     const row = rows.find((x) => x.containerName === old.name);
     assert(row, "Private runtime registration disappeared");
-    assert.equal(row.sessionKey, old.sessionKey, "Private runtime session registration changed");
-    assert.equal(row.workspaceDir, old.workspaceDir);
-    assert.equal(
-      row.workspaceSource,
-      old.workspaceSource,
-      "Private runtime workspace source changed",
-    );
+    assertSandboxUpgradeRegistration(row, old);
     if (old.workspaceSource === "managed-worktree") {
       const marker = workspaceMarker(old);
       assert((await fs.lstat(marker)).isFile(), "Managed workspace marker changed type");
@@ -812,11 +828,9 @@ try {
       values.layout === "current" ? "1" : undefined,
     );
     saved.push({
+      ...row,
       id: c.Id,
       name: row.containerName,
-      workspaceDir: row.workspaceDir,
-      workspaceSource: row.workspaceSource,
-      sessionKey: row.sessionKey,
       running: false,
     });
   }
