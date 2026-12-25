@@ -575,15 +575,28 @@ it.skipIf(process.platform === "win32").each([
     expectUnknownEdit: true,
   },
   {
-    name: "truncated manager environment suppresses unattended repair",
+    name: "truncated manager environment reports unverified diagnostic and suppresses unattended repair",
     baseKillMode: undefined,
     baseUnset: undefined,
     dropInLines: undefined as string[] | undefined,
     effectiveUnset: [],
-    managerEnvironment: ["OTHER_VAR=1"],
+    managerEnvironment: ["OTHER_VAR=1", "SYNTHETIC_MANAGER_SECRET=manager-secret-value-456"],
     managerEnvironmentTruncatedBytes: 19,
     expectMissing: false,
     expectRepairable: false,
+    expectUnverifiedDiagnostic: true,
+  },
+  {
+    name: "KillMode=control-group with truncated manager environment reports unverified diagnostic and suppresses unattended repair",
+    baseKillMode: "control-group",
+    baseUnset: undefined,
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: ["OTHER_VAR=1", "SYNTHETIC_MANAGER_SECRET=manager-secret-value-456"],
+    managerEnvironmentTruncatedBytes: 19,
+    expectMissing: false,
+    expectRepairable: false,
+    expectUnverifiedDiagnostic: true,
   },
 ])(
   "evaluates effective systemd unset semantics for MALLOC_ARENA_MAX ($name)",
@@ -597,6 +610,7 @@ it.skipIf(process.platform === "win32").each([
     expectMissing,
     expectRepairable,
     expectUnknownEdit,
+    expectUnverifiedDiagnostic = false,
   }) => {
     const home = await fs.realpath(tempDirs.make("systemd-malloc-unset-"));
     const stateDir = path.join(home, "state");
@@ -674,6 +688,14 @@ it.skipIf(process.platform === "win32").each([
           (fact) => fact.kind === "unknown-edit" && fact.key === "Service.UnsetEnvironment",
         ),
       ).toBe(expectUnknownEdit);
+    }
+    if (expectUnverifiedDiagnostic) {
+      expect(audit.definitionDriftError).toMatch(/could not verify.*MALLOC_ARENA_MAX/i);
+      expect(audit.definitionDriftError).toMatch(/user manager environment/i);
+      expect(audit.definitionDriftError).toMatch(/running Gateway/i);
+      expect(audit.definitionDriftError).not.toMatch(/OTHER_VAR/);
+    } else {
+      expect(audit.definitionDriftError).toBeUndefined();
     }
     expect(hasRepairableServiceDefinitionDrift(audit)).toBe(expectRepairable);
     if (expectRepairable) {

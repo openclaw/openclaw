@@ -195,4 +195,30 @@ describe("Doctor systemd MALLOC_ARENA_MAX repair", () => {
       ),
     ).toBe(false);
   });
+
+  it("blocks unattended definition and installation repairs when allocator verification is unavailable", () => {
+    const unverifiedAudit = {
+      ok: false,
+      issues: [
+        {
+          code: SERVICE_AUDIT_CODES.systemdKillModeControlGroup,
+          message: "KillMode=mixed is required",
+          level: "recommended" as const,
+        },
+      ],
+      definitionDrift: [
+        {
+          kind: "outdated" as const,
+          key: "Service.KillMode",
+          current: "control-group",
+          expected: "mixed",
+          message: "Systemd Service.KillMode differs from the installer value mixed.",
+        },
+      ],
+      definitionDriftError:
+        "Could not verify whether the systemd user manager inherits MALLOC_ARENA_MAX; allocator check is incomplete and automatic repair was skipped.",
+    };
+    expect(hasRepairableServiceDefinitionDrift(unverifiedAudit)).toBe(false);
+    expect(isServiceInstallationOnlyRepair(unverifiedAudit)).toBe(false);
+  });
 });

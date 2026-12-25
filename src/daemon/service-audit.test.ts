@@ -1046,17 +1046,25 @@ describe("auditGatewayServiceConfig systemd", () => {
       managerEnv: null,
       command: {},
       expectMissing: false,
+      expectUnverifiedDiagnostic: true,
     },
     {
       name: "truncated user manager environment fails closed",
-      managerEnv: ["OTHER_VAR=1"],
+      managerEnv: ["OTHER_VAR=1", "SYNTHETIC_MANAGER_SECRET=manager-secret-canary"],
       managerEnvExtra: { stdoutTruncatedBytes: 19 },
       command: {},
       expectMissing: false,
+      expectUnverifiedDiagnostic: true,
     },
   ])(
     "evaluates systemd user manager inherited MALLOC_ARENA_MAX ($name)",
-    async ({ managerEnv, managerEnvExtra, command, expectMissing }) => {
+    async ({
+      managerEnv,
+      managerEnvExtra,
+      command,
+      expectMissing,
+      expectUnverifiedDiagnostic = false,
+    }) => {
       await drainingUnit();
       manager(
         [
@@ -1084,6 +1092,14 @@ describe("auditGatewayServiceConfig systemd", () => {
       expect(
         (result.definitionDrift ?? []).some((fact) => fact.key === "Environment.MALLOC_ARENA_MAX"),
       ).toBe(expectMissing);
+      if (expectUnverifiedDiagnostic) {
+        expect(result.definitionDriftError).toMatch(/could not verify.*MALLOC_ARENA_MAX/i);
+        expect(result.definitionDriftError).toMatch(/user manager environment/i);
+        expect(result.definitionDriftError).toMatch(/running Gateway/i);
+        expect(result.definitionDriftError).not.toMatch(/OTHER_VAR/);
+      } else {
+        expect(result.definitionDriftError).toBeUndefined();
+      }
       expect(JSON.stringify(result)).not.toMatch(/SYNTHETIC_MANAGER_SECRET|manager-secret-canary/);
     },
   );
@@ -1104,15 +1120,17 @@ describe("auditGatewayServiceConfig systemd", () => {
       mallocArenaMaxUnset: ["6"] as const,
       expectMissing: false,
       expectUnknownEdit: true,
+      expectUnverifiedDiagnostic: true,
     },
     {
       name: "blocks KillMode rewrite when user manager environment is truncated with drop-in UnsetEnvironment=MALLOC_ARENA_MAX=6",
-      managerEnv: ["OTHER_VAR=1"],
+      managerEnv: ["OTHER_VAR=1", "SYNTHETIC_MANAGER_SECRET=manager-secret-canary"],
       managerEnvExtra: { stdoutTruncatedBytes: 19 },
       dropInLine: "UnsetEnvironment=MALLOC_ARENA_MAX=6",
       mallocArenaMaxUnset: ["6"] as const,
       expectMissing: false,
       expectUnknownEdit: true,
+      expectUnverifiedDiagnostic: true,
     },
     {
       name: "allows KillMode and allocator repair when drop-in UnsetEnvironment=MALLOC_ARENA_MAX=8 clears manager MALLOC_ARENA_MAX=8",
@@ -1139,6 +1157,7 @@ describe("auditGatewayServiceConfig systemd", () => {
       mallocArenaMaxUnset,
       expectMissing,
       expectUnknownEdit,
+      expectUnverifiedDiagnostic = false,
     }) => {
       await writeUnit([...network, "KillMode=control-group", "TimeoutStopSec=330"]);
       const dropInPath = `${unitPath}.d/override.conf`;
@@ -1185,7 +1204,16 @@ describe("auditGatewayServiceConfig systemd", () => {
           (fact) => fact.kind === "outdated" && fact.key === "Service.KillMode",
         ),
       ).toBe(true);
-      if (expectMissing) {
+      if (expectUnverifiedDiagnostic) {
+        expect(result.definitionDriftError).toMatch(/could not verify.*MALLOC_ARENA_MAX/i);
+        expect(result.definitionDriftError).toMatch(/user manager environment/i);
+        expect(result.definitionDriftError).toMatch(/running Gateway/i);
+        expect(result.definitionDriftError).not.toMatch(/OTHER_VAR/);
+      } else {
+        expect(result.definitionDriftError).toBeUndefined();
+      }
+      expect(JSON.stringify(result)).not.toMatch(/SYNTHETIC_MANAGER_SECRET|manager-secret-canary/);
+      if (expectMissing || expectUnverifiedDiagnostic) {
         expect(
           execSystemctlUserMock.mock.calls.filter(([, args]) => args[0] === "show-environment"),
         ).toHaveLength(1);

@@ -549,13 +549,15 @@ export async function auditGatewayServiceConfig(params: {
       !hasOperatorMallocArenaMaxReset(params.command, expectedMallocArenaMax),
     );
     let inheritedMallocArenaMaxState: Promise<SystemdInheritedMallocArenaMaxState> | undefined;
+    const readInheritedMallocArenaMax = () =>
+      (inheritedMallocArenaMaxState ??= readInheritedSystemdMallocArenaMaxState(
+        params.env,
+        params.command?.mallocArenaMaxUnset,
+        params.timeoutMs,
+      ));
     const isInheritedMallocArenaMaxAbsent = () =>
       canRepairMissingMallocArenaMax
-        ? (inheritedMallocArenaMaxState ??= readInheritedSystemdMallocArenaMaxState(
-            params.env,
-            params.command?.mallocArenaMaxUnset,
-            params.timeoutMs,
-          )).then((state) => state === "absent")
+        ? readInheritedMallocArenaMax().then((state) => state === "absent")
         : Promise.resolve(false);
     definitionDriftError = await auditSystemdUnit(
       params.env,
@@ -570,23 +572,28 @@ export async function auditGatewayServiceConfig(params: {
       canRepairMissingMallocArenaMax &&
       !definitionDriftError &&
       params.command?.sourcePath &&
-      expectedMallocArenaMax &&
-      (await isInheritedMallocArenaMaxAbsent())
+      expectedMallocArenaMax
     ) {
-      issues.push({
-        code: SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing,
-        message: `Gateway service does not set MALLOC_ARENA_MAX (planned value ${expectedMallocArenaMax} on Linux); run \`${formatCliCommand("openclaw gateway install --force", params.env)}\` or set it in the service environment.`,
-        environmentKeys: ["MALLOC_ARENA_MAX"],
-        level: "recommended",
-      });
-      definitionDrift.push({
-        kind: "outdated",
-        key: "Environment.MALLOC_ARENA_MAX",
-        current: null,
-        expected: expectedMallocArenaMax,
-        sourcePath: params.command.sourcePath,
-        message: `Gateway service Environment.MALLOC_ARENA_MAX is missing; installer sets ${expectedMallocArenaMax}.`,
-      });
+      const inheritedState = await readInheritedMallocArenaMax();
+      if (inheritedState === "absent") {
+        issues.push({
+          code: SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing,
+          message: `Gateway service does not set MALLOC_ARENA_MAX (planned value ${expectedMallocArenaMax} on Linux); run \`${formatCliCommand("openclaw gateway install --force", params.env)}\` or set it in the service environment.`,
+          environmentKeys: ["MALLOC_ARENA_MAX"],
+          level: "recommended",
+        });
+        definitionDrift.push({
+          kind: "outdated",
+          key: "Environment.MALLOC_ARENA_MAX",
+          current: null,
+          expected: expectedMallocArenaMax,
+          sourcePath: params.command.sourcePath,
+          message: `Gateway service Environment.MALLOC_ARENA_MAX is missing; installer sets ${expectedMallocArenaMax}.`,
+        });
+      } else if (inheritedState === "unavailable") {
+        definitionDriftError =
+          "Could not verify whether the systemd user manager inherits MALLOC_ARENA_MAX; allocator check is incomplete and automatic repair was skipped. Inspect the user manager environment or verify the running Gateway's MALLOC_ARENA_MAX setting before retrying.";
+      }
     }
   }
 

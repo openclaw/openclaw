@@ -990,6 +990,123 @@ describe("maybeRepairGatewayServiceConfig", () => {
       expectNoServiceWrite("stage", "install");
     });
   });
+
+  it.each([
+    {
+      mode: "doctor --non-interactive",
+      options: { nonInteractive: true },
+      isTTY: false,
+      withKillMode: false,
+    },
+    {
+      mode: "doctor --fix --non-interactive",
+      options: { repair: true, nonInteractive: true },
+      isTTY: false,
+      withKillMode: false,
+    },
+    {
+      mode: "interactive doctor --fix",
+      options: { repair: true },
+      isTTY: true,
+      withKillMode: false,
+    },
+    {
+      mode: "doctor --fix --non-interactive with KillMode drift",
+      options: { repair: true, nonInteractive: true },
+      isTTY: false,
+      withKillMode: true,
+    },
+  ])(
+    "reports unverified inherited MALLOC_ARENA_MAX without rewriting in $mode",
+    async ({ options, isTTY, withKillMode }) => {
+      mockProcessPlatform("linux");
+      Object.defineProperty(process.stdin, "isTTY", { value: isTTY, configurable: true });
+      await withTempDir("openclaw-doctor-malloc-unverified-", async (tmp) => {
+        const pkgRoot = path.join(tmp, "pkg");
+        const stateDir = path.join(tmp, "state");
+        const unitPath = path.join(tmp, ".config/systemd/user/openclaw-gateway.service");
+        await fs.mkdir(path.join(pkgRoot, "dist"), { recursive: true });
+        await fs.mkdir(stateDir, { recursive: true });
+        await fs.mkdir(path.dirname(unitPath), { recursive: true });
+        await fs.writeFile(
+          path.join(pkgRoot, "package.json"),
+          JSON.stringify({ name: "openclaw", version: "2026.12.25" }),
+        );
+        const entrypoint = path.join(pkgRoot, "dist/index.js");
+        await fs.writeFile(entrypoint, "export {};\n");
+        await fs.writeFile(unitPath, "[Service]\nExecStart=/usr/bin/node gateway\n");
+
+        const command = {
+          ...createGatewayCommand(entrypoint),
+          sourcePath: unitPath,
+          definitionPaths: [unitPath],
+        };
+        const plan = {
+          ...createGatewayCommand(entrypoint),
+          workingDirectory: tmp,
+          environment: { PATH: "/usr/bin:/bin", MALLOC_ARENA_MAX: "2" },
+          environmentValueSources: { PATH: "inline" as const, MALLOC_ARENA_MAX: "inline" as const },
+        };
+        const diagnostic =
+          "Could not verify whether the systemd user manager inherits MALLOC_ARENA_MAX; allocator check is incomplete and automatic repair was skipped. Inspect the user manager environment or verify the running Gateway's MALLOC_ARENA_MAX setting before retrying.";
+        mocks.readCommand.mockResolvedValue(command);
+        mocks.readRuntime.mockResolvedValue({ status: "running" });
+        mocks.buildGatewayInstallPlan.mockResolvedValue(plan);
+        mocks.auditGatewayServiceConfig.mockResolvedValue({
+          ok: !withKillMode,
+          issues: withKillMode
+            ? [
+                {
+                  code: "systemd-kill-mode-control-group",
+                  message: "KillMode=mixed is required",
+                  level: "recommended",
+                },
+              ]
+            : [],
+          ...(withKillMode
+            ? {
+                definitionDrift: [
+                  {
+                    kind: "outdated" as const,
+                    key: "Service.KillMode",
+                    current: "control-group",
+                    expected: "mixed",
+                    sourcePath: unitPath,
+                    message: "Systemd Service.KillMode differs from the installer value mixed.",
+                  },
+                ],
+              }
+            : {}),
+          definitionDriftError: diagnostic,
+        });
+
+        const runtime = makeDoctorIo();
+        const prompter = createDoctorPrompter({ runtime, options });
+        const confirmSpy = vi.spyOn(prompter, "confirmRuntimeRepair");
+        await withEnvAsync(
+          {
+            HOME: tmp,
+            XDG_CONFIG_HOME: undefined,
+            OPENCLAW_PROFILE: undefined,
+            OPENCLAW_SYSTEMD_UNIT: undefined,
+            OPENCLAW_STATE_DIR: stateDir,
+          },
+          async () => {
+            await maybeRepairGatewayServiceConfig({ gateway: {} }, "local", runtime, prompter, {
+              writeConfig: mocks.writeConfig,
+            });
+          },
+        );
+
+        expect(runtime.error).not.toHaveBeenCalled();
+        expectNoteContaining(diagnostic, "Gateway service definition");
+        if (!withKillMode) {
+          expect(confirmSpy).not.toHaveBeenCalled();
+        }
+        expectNoServiceWrite("stage", "install");
+      });
+    },
+  );
 });
 
 describe("maybeResolveDuelingSystemdGatewayScopes", () => {
