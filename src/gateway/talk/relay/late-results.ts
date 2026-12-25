@@ -86,7 +86,7 @@ export class RelayLateResults {
   private discardOwed(): void {
     this.waiting = [];
     for (const [runId, run] of this.runs) {
-      if (run.answered || run.late) {
+      if (run.answered || run.late || run.reply) {
         this.runs.delete(runId);
       }
     }

@@ -3064,6 +3064,17 @@ describe("talk realtime gateway relay", () => {
     });
   }
 
+  function resetChat(sessionKey: string) {
+    const identity = { sessionId: "session-1", sessionKeys: [sessionKey] };
+    emitSessionIdentityMutation({
+      agentId: "main",
+      databaseIdentity: "test",
+      kind: "reset",
+      previous: identity,
+      current: identity,
+    });
+  }
+
   it("speaks a result once when a finished command starts the turn that brings it", async () => {
     const sendUserMessage = vi.fn();
     const submitToolResult = vi.fn();
@@ -3158,6 +3169,8 @@ describe("talk realtime gateway relay", () => {
   it.each([
     { label: "after the current speech", action: undefined, spoken: 1 },
     { label: "after the person talks over it", action: "barge-in", spoken: 1 },
+    { label: "after push-to-talk", action: "android-push-to-talk", spoken: 1 },
+    { label: "after push-to-talk quiets playback", action: "android-stop-tts", spoken: 1 },
     { label: "never after Stop", action: "user", spoken: 0 },
     { label: "after a Stop for an older turn", action: "stale-stop", spoken: 1 },
     { label: "never after Stop in its chat", action: "chat-stop", spoken: 0 },
@@ -3201,14 +3214,7 @@ describe("talk realtime gateway relay", () => {
           true,
         );
       } else if (action === "chat-reset" || action === "other-chat-reset") {
-        const sessionKeys = [action === "chat-reset" ? "agent:main:main" : "agent:main:other"];
-        emitSessionIdentityMutation({
-          agentId: "main",
-          databaseIdentity: "test",
-          kind: "reset",
-          previous: { sessionId: "session-1", sessionKeys },
-          current: { sessionId: "session-1", sessionKeys },
-        });
+        resetChat(action === "chat-reset" ? "agent:main:main" : "agent:main:other");
       } else if (action === "chat-stop" || action === "other-chat-stop") {
         const sessionKey = action === "chat-stop" ? "agent:main:main" : "agent:main:other";
         notifySessionRunStopped({
@@ -3220,7 +3226,11 @@ describe("talk realtime gateway relay", () => {
         cancelled = fixture.cancel(action);
       }
       captured.request?.onResponseDone?.({
-        status: action === "barge-in" || action === "user" ? "cancelled" : "completed",
+        status: ["barge-in", "android-push-to-talk", "android-stop-tts", "user"].includes(
+          action ?? "",
+        )
+          ? "cancelled"
+          : "completed",
         responseId: "speech-1",
       });
       await cancelled;
@@ -3245,7 +3255,8 @@ describe("talk realtime gateway relay", () => {
   it.each([
     { label: "after the provider accepts the request's answer", accepted: true, spoken: 1 },
     { label: "never when the provider rejects it", accepted: false, spoken: 0 },
-  ])("speaks a result that is ready early $label", async ({ accepted, spoken }) => {
+    { label: "never when the chat is reset first", accepted: true, reset: true, spoken: 0 },
+  ])("speaks a result that is ready early $label", async ({ accepted, reset, spoken }) => {
     const sendUserMessage = vi.fn();
     const submission = createDeferred();
     const { captured, ...fixture } = await createRunRelay({
@@ -3257,6 +3268,9 @@ describe("talk realtime gateway relay", () => {
     commitAnswer("run-1", "42 tests passed");
     await nextEventLoopTurn();
     expect(sendUserMessage).not.toHaveBeenCalled();
+    if (reset) {
+      resetChat("agent:main:main");
+    }
     if (accepted) {
       submission.resolve();
       await submitted;
@@ -3329,19 +3343,30 @@ describe("talk realtime gateway relay", () => {
   });
 
   it.each([
-    { label: "an older turn", older: true, spoken: 1 },
-    { label: "the last turn", older: false, spoken: 0 },
-  ])("handles a Stop for $label while the voice is quiet", async ({ older, spoken }) => {
+    { label: "an older turn", turn: "older-turn", status: "idle", spoken: 1 },
+    { label: "the last turn heard", status: "idle", spoken: 0 },
+    {
+      label: "the last turn heard once the microphone opened a new one",
+      status: "stale",
+      spoken: 0,
+    },
+  ])("handles a Stop for $label", async ({ turn, status, spoken }) => {
     const sendUserMessage = vi.fn();
     const { captured, ...fixture } = await createRunRelay({ sendUserMessage });
     askForTests(captured.request);
     await fixture.submit({ error: "OpenClaw tool call timed out" });
     const lastTurn = ensureActiveRelayTurnId(fixture.session.relaySessionId);
     providerEvent(captured.request, "response.created", { responseId: "speech-1" });
+    captured.request?.onAudio(Buffer.alloc(480));
     captured.request?.onResponseDone?.({ status: "completed", responseId: "speech-1" });
-    await expect(
-      cancelTurn(fixture.session, older ? "older-turn" : lastTurn, "user"),
-    ).resolves.toEqual({ status: "idle" });
+    if (status === "stale") {
+      relaySessions
+        .get(fixture.session.relaySessionId)
+        ?.harness.talk.startTurn({ turnId: "microphone-turn" });
+    }
+    await expect(cancelTurn(fixture.session, turn ?? lastTurn, "user")).resolves.toEqual({
+      status,
+    });
     commitAnswer("run-1", "42 tests passed");
     expect(sendUserMessage).toHaveBeenCalledTimes(spoken);
   });

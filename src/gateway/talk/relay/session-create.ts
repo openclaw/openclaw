@@ -286,6 +286,7 @@ export function createTalkRealtimeRelaySession(
             Math.min(offset + RELAY_OUTPUT_AUDIO_FRAME_BYTES, audio.byteLength),
           );
           playbackTurnId = outputTurnId;
+          outputOwnership.heardTurnId = outputTurnId;
           emit(
             {
               type: "audio",

@@ -608,6 +608,13 @@ export function prepareTalkRealtimeRelayAgentControl(
   };
 }
 
+const INTERRUPTION_REASONS = new Set([
+  "barge-in",
+  "android-push-to-talk",
+  "android-stop-tts",
+  "playback-overflow",
+]);
+
 export async function cancelTalkRealtimeRelayTurn(params: {
   relaySessionId: string;
   connId: string;
@@ -618,11 +625,15 @@ export async function cancelTalkRealtimeRelayTurn(params: {
   const reason = params.reason ?? "client-cancelled";
   const turnId = session.harness.talk.activeTurnId;
   const requestedTurnId = normalizeOptionalString(params.turnId);
+  if (
+    !INTERRUPTION_REASONS.has(reason) &&
+    (!requestedTurnId ||
+      requestedTurnId === turnId ||
+      requestedTurnId === session.outputOwnership.heardTurnId)
+  ) {
+    session.lateResults.discard();
+  }
   if (!turnId) {
-    const lastTurnId = session.harness.talk.recentEvents.findLast((event) => event.turnId)?.turnId;
-    if (reason !== "barge-in" && (!requestedTurnId || requestedTurnId === lastTurnId)) {
-      session.lateResults.discard();
-    }
     return { status: "idle" as const };
   }
   if (requestedTurnId && turnId !== requestedTurnId) {
@@ -632,7 +643,6 @@ export async function cancelTalkRealtimeRelayTurn(params: {
     return { status: "stale" as const };
   }
   if (reason !== "barge-in") {
-    session.lateResults.discard();
     cancelTalkVoiceSessionChange(session.id, session.connId, session.sessionTarget.agentId);
   }
   if (
