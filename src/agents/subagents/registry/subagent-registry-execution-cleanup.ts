@@ -590,25 +590,33 @@ export function captureSubagentRetainedWork() {
   const scanDescendants = (root: string) => {
     const parents = new Map<string, string[]>([[root, []]]);
     const live = new Set<string>();
-    for (const key of parents.keys()) {
-      const found = subagentRuns.readLookup.someController(key, (id) => {
-        const child = subagentRuns.get(id);
-        if (!child) {
-          return false;
-        }
-        const next = child.childSessionKey;
-        if (hasDirectWork(child) || descendantWork.get(next)) {
-          return true;
-        }
-        if (!descendantWork.has(next)) {
-          const incoming = parents.get(next) ?? [];
-          incoming.push(key);
-          parents.set(next, incoming);
-        }
-        return false;
-      });
-      if (found) {
+    const open = (key: string) => ({ key, rows: subagentRuns.readLookup.controllerCacheKeys(key) });
+    const stack = [open(root)];
+    while (stack.length) {
+      const { key, rows } = stack.at(-1)!;
+      const row = rows.next();
+      if (row.done) {
+        stack.pop();
+        continue;
+      }
+      const child = subagentRuns.get(row.value);
+      if (!child) {
+        continue;
+      }
+      const next = child.childSessionKey;
+      if (hasDirectWork(child) || descendantWork.get(next)) {
         live.add(key);
+        break;
+      }
+      if (descendantWork.has(next)) {
+        continue;
+      }
+      const incoming = parents.get(next);
+      if (incoming) {
+        incoming.push(key);
+      } else {
+        parents.set(next, [key]);
+        stack.push(open(next));
       }
     }
     for (const key of live) {

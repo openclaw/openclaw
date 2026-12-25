@@ -161,22 +161,42 @@ it("promotes a deferred root when a sibling preparation publishes a late complet
   expect(subagentRuns.get("deferred")?.lateExecCompletion?.settled).toBe(true);
 });
 
+function addHistoryRun(id: string, parent: string, status: "terminal" | "queued" = "terminal") {
+  const run = createSubagentRunRecord({
+    runId: id,
+    childSessionKey: "agent:main:subagent:" + id,
+    controllerSessionKey: "agent:main:subagent:" + parent,
+    execution: status === "queued" ? { status } : { status, endedAt: 2 },
+    createdAt: 1,
+  });
+  subagentRuns.set(id, run);
+  return run;
+}
+
+it("stops at a live descendant and leaves later branches for their own selection", () => {
+  const root = addHistoryRun("root", "owner");
+  addHistoryRun("first", "root");
+  addHistoryRun("deeper", "first");
+  addHistoryRun("live", "deeper", "queued");
+  const later = addHistoryRun("later", "root");
+  addHistoryRun("other-live", "later", "queued");
+
+  using reads = vi.spyOn(subagentRuns, "get");
+  const retained = captureSubagentRetainedWork();
+  expect(retained(root)).toBe(true);
+  expect(reads).toHaveBeenCalledWith("live");
+  expect(reads).not.toHaveBeenCalledWith("later");
+  expect(reads).not.toHaveBeenCalledWith("other-live");
+
+  expect(retained(later)).toBe(true);
+  expect(reads).toHaveBeenCalledWith("other-live");
+});
+
 it("propagates a live exit back through a cycle but not into an inert sibling", () => {
-  const add = (id: string, parent: string) => {
-    const run = createSubagentRunRecord({
-      runId: id,
-      childSessionKey: "agent:main:subagent:" + id,
-      controllerSessionKey: "agent:main:subagent:" + parent,
-      endedAt: 2,
-      createdAt: 1,
-    });
-    subagentRuns.set(id, run);
-    return run;
-  };
-  const a = add("a", "b");
-  const b = add("b", "a");
-  const inert = add("inert", "a");
-  const exit = add("exit", "b");
+  const a = addHistoryRun("a", "b");
+  const b = addHistoryRun("b", "a");
+  const inert = addHistoryRun("inert", "a");
+  const exit = addHistoryRun("exit", "b");
   expect(captureSubagentRetainedWork()(a)).toBe(false);
   const queued = { ...exit, generation: 2, execution: { status: "queued" as const } };
   subagentRuns.set(exit.runId, queued);

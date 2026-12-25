@@ -319,14 +319,12 @@ export class SubagentSessionReadLookup {
     return this.#select(this.#sessions.byChild, childKeys, additionalCacheKeys);
   }
 
-  someController(key: string, matches: (cacheKey: string) => boolean): boolean {
+  *controllerCacheKeys(key: string): IterableIterator<string> {
     for (const row of this.#byControllerOrSwarmRequester.get(key) ?? []) {
-      const id = row.cacheKey;
-      if (row.controller === key && this.#memberships.get(id) === row && matches(id)) {
-        return true;
+      if (row.controller === key && this.#memberships.get(row.cacheKey) === row) {
+        yield row.cacheKey;
       }
     }
-    return false;
   }
 
   selectControllers(
