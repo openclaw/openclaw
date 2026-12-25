@@ -10,6 +10,7 @@ import {
   forkSessionEntryFromParentTargetWithPatch,
   prepareSessionForkTranscript,
 } from "../../config/sessions/session-accessor.sqlite-parent-session.js";
+import { decideParentForkFromTail } from "../../config/sessions/session-parent-fork.js";
 import type { ParentForkEntryPatch } from "../../config/sessions/session-parent-fork.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -61,11 +62,12 @@ export async function resolveParentForkDecision(
   params: ParentForkDecisionParams,
 ): Promise<SessionParentForkDecision> {
   assertModelSelectionUnlocked(params.parentEntry, MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE);
-  return await resolveSessionParentForkDecision({
+  const planned = structuredClone({
     parentEntry: params.parentEntry,
     parentSessionKey: params.parentSessionKey,
     storePath: resolveParentForkStorePath(params),
   });
+  return (await decideParentForkFromTail(planned)) ?? resolveSessionParentForkDecision(planned);
 }
 
 function resolveParentForkParams(params: ForkSessionFromParentParams) {
@@ -92,10 +94,20 @@ export async function forkSessionFromParent(
 }
 
 export async function prepareSessionForkFromParent(params: ForkSessionFromParentParams) {
+  const { commitGuard, ...input } = resolveParentForkParams(params);
+  const source = structuredClone(input);
+  const maxTokens = params.maxTokens;
+  commitGuard?.();
+  const decision = await decideParentForkFromTail({ ...source, maxTokens });
+  commitGuard?.();
+  if (decision?.status === "skip") {
+    return { status: "too-large" as const, decision };
+  }
   return await prepareSessionForkTranscript({
-    ...resolveParentForkParams(params),
+    ...source,
+    commitGuard,
     enforceTokenLimit: true,
-    ...(params.maxTokens ? { maxTokens: params.maxTokens } : {}),
+    ...(maxTokens ? { maxTokens } : {}),
   });
 }
 
