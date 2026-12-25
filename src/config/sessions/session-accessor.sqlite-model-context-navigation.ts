@@ -44,6 +44,7 @@ import { parseSessionTranscriptTreeEntry } from "./transcript-tree.js";
 
 export const MODEL_CONTEXT_PAYLOAD_BATCH_SIZE = 400;
 const MAX_VERIFIED_PREFIXES = 512;
+const RESET_MODEL_LOOKUP_BATCHES = [1, 4, 16, 64, 256];
 
 type VerifiedPrefix = {
   token: string;
@@ -444,14 +445,40 @@ export function readCompactedModelContextNavigation(
           .where("identity.event_type", "is not", null)
           .clearOrderBy()
           .orderBy("active.active_position", "desc");
-        for (const row of iterateSqliteQuerySync(database.db, candidates)) {
-          const [candidate] = readRows(row.event_seq - 1, row.event_seq);
-          const isSource = candidate !== undefined && isModelContextSource(candidate.entry);
+        const carry = (row: (typeof window)[number], entry: ContextEntry | undefined) => {
+          const isSource = entry !== undefined && isModelContextSource(entry);
           if (forkTail || isSource) {
             tail.set(row.event_id!, row);
           }
-          if (isSource && (!forkTail || isMessage(candidate.entry))) {
-            break;
+          return isSource && (!forkTail || isMessage(entry));
+        };
+        if (boundary.event_type === "reset") {
+          // Leave a longer run without a reply to the full read.
+          let offset = 0;
+          let found = false;
+          for (const size of RESET_MODEL_LOOKUP_BATCHES) {
+            const batch = Array.from(
+              iterateSqliteQuerySync(database.db, candidates.limit(size).offset(offset)),
+            );
+            const sequences = batch.map((row) => row.event_seq);
+            const entriesBySeq = new Map(
+              Array.from(readRows(-1, lastSeq, sequences), ({ entry }) => [entry.seq, entry]),
+            );
+            found = batch.some((row) => carry(row, entriesBySeq.get(row.event_seq)));
+            if (found || batch.length < size) {
+              break;
+            }
+            offset += size;
+          }
+          if (!found) {
+            return undefined;
+          }
+        } else {
+          for (const row of iterateSqliteQuerySync(database.db, candidates)) {
+            const [candidate] = readRows(row.event_seq - 1, row.event_seq);
+            if (carry(row, candidate?.entry)) {
+              break;
+            }
           }
         }
       }

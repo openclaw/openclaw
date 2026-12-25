@@ -136,7 +136,6 @@ const cases = [
   "reset-in-place",
   "reset-placed",
   "reset-side-thinking",
-  "reset-artifact-prefix",
   "reset-order",
   "reset-malformed-prefix",
   "branch",
@@ -255,7 +254,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
               });
               message(`assistant-${turn}`, {
                 role: "assistant",
-                provider: kind === "reset-artifact-prefix" && turn > 76 ? "openclaw" : "openai",
+                provider: "openai",
                 model: "synthetic",
                 timestamp: turn,
                 content: [{ type: "toolCall", id: `call-${turn}`, name: "read", arguments: {} }],
@@ -454,7 +453,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                     ? "reset"
                     : "compaction",
                 firstKeptEntryId:
-                  kind === "reset-in-place" || kind === "reset-artifact-prefix"
+                  kind === "reset-in-place"
                     ? undefined
                     : kind === "prefix-model"
                       ? "boundary"
@@ -802,7 +801,6 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         "compaction",
         "reset",
         "reset-in-place",
-        "reset-artifact-prefix",
         "reset-placed",
         "reset-side-thinking",
         "prefix-model",
@@ -1333,6 +1331,57 @@ it("skips compacted history for messages and admitted-key seed reads while prese
     expect(seed!.admittedKeyQueries).toBeGreaterThan(0);
     expect(seed!.unboundedAdmittedKeyQueries).toBe(0);
   }));
+
+it.each([
+  { notices: 200, hasReply: true, maxRows: 600 },
+  { notices: 1000, hasReply: false, maxRows: 1400 },
+])("limits the model lookup across $notices notices before a reset", (scenario) =>
+  withOpenClawTestState({ label: `reset-notices-${scenario.notices}` }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "reset-notices",
+      sessionKey: "agent:main:reset-notices",
+      storePath: state.statePath("transcript.sqlite"),
+    };
+    await importSqliteSessionRowsBatch([
+      {
+        ...scope,
+        entry: { sessionId: scope.sessionId, updatedAt: 1 },
+        transcriptMtimeMs: 1,
+        readTranscriptEvents(append) {
+          append({ ...header, id: scope.sessionId });
+          let parentId: string | null = null;
+          const add = (id: string, event: Record<string, unknown>) => {
+            append({ id, parentId, timestamp, ...event });
+            parentId = id;
+          };
+          const message = (id: string, value: Record<string, unknown>) =>
+            add(id, { type: "message", message: { timestamp: 1, content: "Synthetic", ...value } });
+          if (scenario.hasReply) {
+            for (let index = 0; index < 1000; index++) {
+              message(`old-${index}`, { role: "user" });
+            }
+            message("reply", { role: "assistant", provider: "openai", model: "latest" });
+          }
+          for (let index = 0; index < scenario.notices; index++) {
+            const model = "delivery-mirror";
+            message(`notice-${index}`, { role: "assistant", provider: "openclaw", model });
+          }
+          add("reset", { type: "reset", reason: "new" });
+        },
+      },
+    ]);
+    const limits = { maxBytes: 65_536, maxEvents: 64 };
+    const actual = await readWorker({ scope, requests: [{ limits }, { mode: "fork" }] });
+    const context = (json: string) => buildSessionContext(JSON.parse(json).events);
+    const full = JSON.stringify(readSessionTranscriptModelContext(scope, undefined, limits));
+    expect(actual[0]!.json).toBe(full);
+    expect(context(actual[1]!.json)).toEqual(context(full));
+    for (const { navigationRows } of actual) {
+      expect(navigationRows).toBeLessThan(scenario.maxRows);
+    }
+  }),
+);
 
 it.each(["compaction", "reset"])("skips old history until the first reply after %s", (boundary) =>
   withOpenClawTestState({ label: `${boundary}-before-reply` }, async (state) => {
