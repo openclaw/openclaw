@@ -12,7 +12,11 @@ import { listen } from "../../lib/reactive/listener.ts";
 import type { Overlay } from "../overlay-lifecycle.ts";
 import { containsComposed } from "../overlay-registry.ts";
 import { revealInScrollRegion } from "../scroll-state.ts";
-import { focusMenuRow, MENU_FORM_CONTROL_SELECTOR } from "./menu-form-controls.ts";
+import {
+  focusMenuRow,
+  MENU_FORM_CONTROL_SELECTOR,
+  preventMenuTriggerPointerFocus,
+} from "./menu-form-controls.ts";
 import { menuPropNormalizer } from "./menu-runtime-props.ts";
 
 type MenuNavigationItem = { value: string; disabled?: boolean; label?: string };
@@ -141,9 +145,6 @@ export function createMenuRuntime(
     (params) => {
       const rows = virtualCatalog();
       if (!rows) {
-        if (options.surface === "listbox" && params.context.get("highlightedValue") === "") {
-          params.context.set("highlightedValue", `${params.scope.id}:`);
-        }
         actions?.[forward ? "highlightNextItem" : "highlightPrevItem"]?.(params);
         return;
       }
@@ -584,6 +585,12 @@ export function createMenuRuntime(
         ...result,
         "aria-disabled": disabled ? "true" : undefined,
         "data-disabled": disabled ? "" : undefined,
+        onPointerDown: (event: PointerEvent) => {
+          if (!disabled) {
+            result.onPointerDown?.(event);
+            preventMenuTriggerPointerFocus(event);
+          }
+        },
         onClick: (event: MouseEvent) => {
           if (disabled) {
             return;

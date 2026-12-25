@@ -12,6 +12,7 @@ import {
   compareMenuElements,
   MENU_FORM_CONTROL_SELECTOR,
   ownsMenuTarget,
+  preventMenuTriggerPointerFocus,
 } from "./menu-form-controls.ts";
 import type { MenuKeySource, PendingMenuHover, PendingMenuIntent } from "./menu-navigation.ts";
 import type { MenuNavigationOptions, MenuRuntime } from "./menu-runtime.ts";
@@ -347,15 +348,9 @@ export function useMenuMachine(
         "aria-disabled": disabled ? "true" : undefined,
         "data-disabled": disabled ? "" : undefined,
         onPointerDown: (event: PointerEvent) => {
-          if (
-            disabled ||
-            event.pointerType === "touch" ||
-            event.button === 2 ||
-            (event.button === 0 && event.ctrlKey && /^Mac/i.test(navigator.platform))
-          ) {
-            return;
+          if (!disabled) {
+            preventMenuTriggerPointerFocus(event);
           }
-          event.preventDefault();
         },
         onClick: (event: MouseEvent) => {
           if (disabled || event.defaultPrevented) {
@@ -419,7 +414,6 @@ export function useMenuMachine(
         "data-part": "list",
         "data-ownedby": overlay.id,
         role: "presentation",
-        ...current()?.read().getListProps(),
       };
     },
   };
