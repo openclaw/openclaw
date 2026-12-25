@@ -3,8 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { makeTempDir } from "../../test/helpers/temp-dir.js";
+import { describe, expect, it, vi } from "vitest";
 import {
   encodeSessionArchiveContent,
   SESSION_ARCHIVE_ZSTD_SUFFIX,
@@ -14,6 +13,7 @@ import {
   resolveRegisteredSqliteTranscriptArchiveName,
 } from "../config/sessions/session-accessor.sqlite-archive-artifact.js";
 import { resolveSqliteTranscriptArchiveDirectory } from "../config/sessions/session-accessor.sqlite-scope.js";
+import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import { withAgentDatabaseMaintenanceLease } from "../state/openclaw-agent-db-maintenance-lease.js";
 import {
   closeOpenClawAgentDatabasesForTest,
@@ -24,7 +24,6 @@ import { requireNodeSqlite } from "./node-sqlite.js";
 import { withSqliteReadOnlyWorkerScope } from "./sqlite-readonly-worker.js";
 import { transformMediaArchiveContent } from "./state-migrations.media-persistence-transform.js";
 import { migrateLegacyMediaPersistence } from "./state-migrations.media-persistence.js";
-import { cleanupMediaPersistenceFixtures } from "./state-migrations.media-persistence.test-support.js";
 import { migrateCanonicalTranscriptArchives } from "./state-migrations.transcript-directives-archives.js";
 import { migrateHistoricalTranscriptDirectives } from "./state-migrations.transcript-directives.js";
 
@@ -42,7 +41,9 @@ type ArchiveRow = {
   published_at: number | null;
 };
 
-const tempDirs: string[] = [];
+const tempDirs = useAgentDatabaseDirectories(() => {
+  vi.restoreAllMocks();
+});
 const sessionId = "archived-media";
 const generation = "retained-generation";
 const publishedAt = 1234;
@@ -104,7 +105,7 @@ function fixture(
     digest?: string;
   } = {},
 ) {
-  const stateDir = makeTempDir(tempDirs, "media-canonical-archive-");
+  const stateDir = tempDirs.make("media-canonical-archive-");
   const env = { OPENCLAW_STATE_DIR: stateDir };
   const opened = openOpenClawAgentDatabase({ agentId: "main", env });
   ensureSessionTranscriptArchiveSchema(opened.db);
@@ -206,11 +207,6 @@ function expectPreservedIdentity(before: ArchiveRow, after: ArchiveRow): void {
   }: ArchiveRow) => rest;
   expect(identity(after)).toEqual(identity(before));
 }
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  cleanupMediaPersistenceFixtures(tempDirs);
-});
 
 describe("media migration of canonical SQLite transcript archives", () => {
   it.each(["identity", "zstd"] as const)(
@@ -542,7 +538,7 @@ describe("media migration of canonical SQLite transcript archives", () => {
   });
 
   it("accepts a current-schema database without the optional archive table", async () => {
-    const stateDir = makeTempDir(tempDirs, "media-without-canonical-archives-");
+    const stateDir = tempDirs.make("media-without-canonical-archives-");
     const env = { OPENCLAW_STATE_DIR: stateDir };
     const opened = openOpenClawAgentDatabase({ agentId: "main", env });
     const databasePath = opened.path;
