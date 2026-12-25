@@ -435,6 +435,48 @@ describe("CLI message send evidence", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps a separate silent checkpoint when the interim answer has a native row: %s",
+    (hasOriginal) => {
+      const { context, tracking, send } = startSteeredTurn();
+      tracking.onInputSubmitted({ getPersistedMessage: () => undefined } as never);
+      send("Steered answer", true);
+      const output = tracking.withExecutionEvidence({
+        text: "Original answer\nNO_REPLY",
+        textParts: ["Original answer", "NO_REPLY"],
+        answerTextParts: [0],
+        rawFinalText: "NO_REPLY",
+        resumeCheckpointId: "closing",
+      });
+      const prepared = prepareCliRunTerminalReply(context, output);
+      const closing = {
+        cliSessionId: "session",
+        externalId: "closing",
+        text: "NO_REPLY",
+        timestamp: 2,
+      };
+      const original = {
+        ...closing,
+        externalId: "original",
+        text: "Original answer",
+        timestamp: 1,
+      };
+      const nativeReplies = hasOriginal ? [original, closing] : [closing];
+      const rows = resolveCliAssistantRows({
+        output,
+        cliSessionId: "session",
+        nativeReplies,
+        nativeFallbackText: prepared.nativeFallbackText,
+        finalMessageText: prepared.nativeFinalText,
+        sourceReplyWasDelivered: prepared.sourceReplyMirror.delivered,
+      });
+      expect(rows.nativeReplies).toEqual(nativeReplies);
+      expect(rows.nativeIdentity?.externalId).toBe("closing");
+      expect(rows.text).toBe("NO_REPLY");
+      expect(rows.interimAnswer).toBe(hasOriginal ? undefined : "Original answer");
+    },
+  );
+
   it("keeps a final send that repeats an earlier progress send", () => {
     const tracking = createCliToolTracking(buildPreparedCliRunContext());
     const name = "mcp__openclaw__message";

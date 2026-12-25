@@ -281,6 +281,7 @@ export async function persistCliAssistantTranscript(params: {
   nativeIdentity?: { cliSessionId: string; externalId: string };
   sourceReplyCheckpointKey?: string;
   interim?: true;
+  interimAnswer?: string;
   phase?: "commentary";
   timestamp?: number;
   nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
@@ -324,6 +325,17 @@ export async function persistCliAssistantTranscript(params: {
       } catch (error) {
         log.warn(`CLI source reply checkpoint persistence failed: ${formatErrorMessage(error)}`);
       }
+    }
+    if (params.interimAnswer) {
+      await persistCliAssistantTranscript({
+        runParams,
+        modelId: params.modelId,
+        text: params.interimAnswer,
+        interim: true,
+        stopReason: params.stopReason,
+        tainted: params.tainted,
+        contextHandoff: params.contextHandoff,
+      });
     }
     const finalNativeItem = params.nativeIdentity
       ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
@@ -372,8 +384,10 @@ export async function persistCliAssistantTranscript(params: {
     ? cliUsageItemId(runParams.runId)
     : params.narrationOffset !== undefined
       ? `${cliAssistantItemId(runParams.runId)}:narration:${params.narrationOffset}`
-      : params.interim && params.nativeIdentity
-        ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
+      : params.interim
+        ? params.nativeIdentity
+          ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
+          : `${cliAssistantItemId(runParams.runId)}:interim`
         : cliAssistantItemId(runParams.runId);
   const narration =
     params.narrationOffset === undefined ? undefined : { endTurn: false, excludeFromContext: true };

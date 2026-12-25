@@ -74,6 +74,7 @@ export function resolveCliAssistantRows(params: {
   nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId">;
   nativeReplies: (CliNativeReply | CliPreToolText)[];
   sourceReplyCheckpointKey?: string;
+  interimAnswer?: string;
 } {
   const { output } = params;
   let replies = output.yielded ? [] : [...params.nativeReplies];
@@ -138,6 +139,18 @@ export function resolveCliAssistantRows(params: {
       replies = replies.filter((reply) => !matches(reply));
     }
   }
+  const interimAnswer =
+    params.nativeFallbackText &&
+    terminal &&
+    !params.sourceReplyWasDelivered &&
+    !output.terminalInterruption &&
+    replies.every(
+      (reply) =>
+        prepareAgentRunTerminalReply({ rawText: reply.text }).terminalReply.disposition ===
+        "silent",
+    )
+      ? params.nativeFallbackText
+      : undefined;
   const fallbackText = output.pendingUserReply
     ? (params.nativeFallbackText ?? params.finalMessageText ?? output.text)
     : output.text;
@@ -148,6 +161,7 @@ export function resolveCliAssistantRows(params: {
     ...(terminal
       ? { nativeIdentity: { cliSessionId: terminal.cliSessionId, externalId: terminal.externalId } }
       : {}),
+    ...(interimAnswer ? { interimAnswer } : {}),
     ...(terminal && receipt ? { sourceReplyCheckpointKey: receipt.mirrorKey } : {}),
     nativeReplies:
       terminal &&
