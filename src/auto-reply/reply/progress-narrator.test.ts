@@ -50,6 +50,8 @@ async function flushNarrations() {
   }
 }
 
+const run = { config: narratorCfg, agentId: "main", provider: "test", model: "chat" };
+
 function narratorHarness(params?: {
   texts?: Array<string | null>;
   abortSignal?: AbortSignal;
@@ -79,8 +81,7 @@ function narratorHarness(params?: {
   }
   const lifecycle: { current?: Lifecycle } = {};
   const wrapped = attachNarrator({
-    cfg: narratorCfg,
-    agentId: "main",
+    run,
     userMessage: "change the default model",
     opts: {
       onNarrationUpdate: onUpdate,
@@ -506,7 +507,8 @@ it.each([
   { name: "model-locked session", cfg: narratorCfg, disabled: true },
 ])("returns options unchanged: $name", ({ cfg, disabled }) => {
   const opts: ReplyOptions = { onNarrationUpdate: vi.fn(), onToolStart: vi.fn() };
-  expect(attachNarrator({ cfg, disabled, agentId: "main", opts })).toBe(opts);
+  const lockedRun = { ...run, config: cfg, modelSelectionLocked: disabled };
+  expect(attachNarrator({ run: lockedRun, opts })).toBe(opts);
 });
 
 it("returns options unchanged when the turn's role refuses every utility model", () => {
@@ -530,14 +532,14 @@ it("returns options unchanged when the turn's role refuses every utility model",
     onToolStart: vi.fn(),
     operatorAuthority,
   };
-  expect(attachNarrator({ cfg, agentId: "main", opts })).toBe(opts);
+  expect(attachNarrator({ run: { ...run, config: cfg }, opts })).toBe(opts);
 });
 
 it("tees tool events while preserving the channel callback results", async () => {
   const onToolStart = vi.fn(async () => {});
   const onItemEvent = vi.fn(() => false as const);
   const opts: ReplyOptions = { onNarrationUpdate: vi.fn(), onToolStart, onItemEvent };
-  const wrapped = attachNarrator({ cfg: narratorCfg, agentId: "main", opts });
+  const wrapped = attachNarrator({ run, opts });
 
   expect(wrapped).not.toBe(opts);
   await wrapped?.onToolStart?.({ name: "message", phase: "start" });

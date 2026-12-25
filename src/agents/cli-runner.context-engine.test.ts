@@ -178,8 +178,13 @@ describe("runPreparedCliAgent context engine lifecycle", () => {
 
     expect((await runCliAgent(context.params)).payloads).toBeUndefined();
     expect(executeMock).toHaveBeenCalledWith(context, undefined, undefined);
-    expect(hookRunnerMock).toHaveBeenCalledOnce();
-    expectNoCalls(beforeReplyMock, hookHistoryMock, historyMock, ...Object.values(hooks));
+    expectNoCalls(
+      beforeReplyMock,
+      hookRunnerMock,
+      hookHistoryMock,
+      historyMock,
+      ...Object.values(hooks),
+    );
   });
 
   it("publishes the generated response before backend cleanup can throw", async () => {

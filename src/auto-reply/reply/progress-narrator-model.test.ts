@@ -57,15 +57,9 @@ it.each([
     model: "primary/chat@work",
     utilityModel: fallback ? { fallbacks: [fallback] } : undefined,
   };
-  const params = {
-    cfg: { agents: { defaults } },
-    agentId: "main",
-    model: { provider, model: "chat" },
-    authProfileId,
-    userMessage: "Check the invoice",
-    opts: original,
-  };
-  const opts = attachProgressNarratorToReplyOptions(params);
+  const config = { agents: { defaults } };
+  const run = { config, agentId: "main", provider, model: "chat", authProfileId };
+  const opts = attachProgressNarratorToReplyOptions({ run, opts: original });
   await opts?.onToolStart?.({ name: "read", phase: "start" });
   if (provider === "plain" && !fallback) {
     expect(opts).toBe(original);

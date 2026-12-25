@@ -33,6 +33,7 @@ import {
   buildRecoverablePendingFinalDeliveryText,
   normalizePendingFinalDeliveryPayloads,
 } from "./pending-final-delivery.js";
+import { attachProgressNarratorToReplyOptions } from "./progress-narrator.js";
 import { claimNextQueuedFollowupRequestFrom, enqueueFollowupRun } from "./queue.js";
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
 import type { PendingReplyDelivery } from "./reply-input-admission.js";
@@ -282,7 +283,11 @@ async function executePreparedReplyAgentRunWithCompletion(
         traceAgentPhase("reply.run_agent_turn", () =>
           executeAgentTurn({
             ...context,
-            opts: executionOpts,
+            opts: attachProgressNarratorToReplyOptions({
+              run: followupRun.run,
+              userMessage: sessionCtx.agentText,
+              opts: executionOpts,
+            }),
             resolveVisibleReplyDelivery: context.resolveVisibleReplyDelivery,
             replyThreading: replyThreadingOverride ?? sessionCtx.ReplyThreading,
           }),

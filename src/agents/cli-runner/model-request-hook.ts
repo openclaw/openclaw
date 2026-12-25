@@ -162,32 +162,29 @@ export function createCliRunModelRequestGate(params: {
     | "inputProvenance"
     | "senderIsOwner"
     | "userTurnTranscriptRecorder"
-    | "isolatedCompletion"
     | "controlOperation"
     | "cliForkHistorySource"
     | "beforePrompt"
   >;
   model: string;
   prompt: string;
+  requestKind?: "background";
   history: () => readonly unknown[];
 }): CliModelRequestGate | undefined {
   if (!params.hookRunner?.hasHooks("before_model_request")) {
     return undefined;
   }
-  const { run, hookContext } = params;
-  const context = run.isolatedCompletion ? { agentId: hookContext.agentId } : hookContext;
+  const { run } = params;
   let currentTurn: Promise<unknown> | undefined;
   return createCliModelRequestGate({
     hookRunner: params.hookRunner,
-    hookContext: { ...context, modelProviderId: run.provider, modelId: params.model },
+    hookContext: { ...params.hookContext, modelProviderId: run.provider, modelId: params.model },
     provider: run.provider,
     model: params.model,
     beforePrompt: run.beforePrompt,
-    requestKind: run.isolatedCompletion
-      ? "background"
-      : run.cliForkHistorySource || run.controlOperation === "fork"
-        ? "side_question"
-        : "turn",
+    requestKind:
+      params.requestKind ??
+      (run.cliForkHistorySource || run.controlOperation === "fork" ? "side_question" : "turn"),
     messages: async () => {
       currentTurn ??= Promise.resolve(run.userTurnTranscriptRecorder?.resolveMessage()).then(
         (message) =>

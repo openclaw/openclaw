@@ -9,7 +9,6 @@ import { resolveUtilityModelSelectionForAgent } from "../../agents/utility-model
 import { PROGRESS_STATUS_PREAMBLE_FRESH_MS } from "../../channels/progress-draft-compositor.js";
 import { sanitizeProgressStatusText } from "../../channels/progress-draft-status-text.js";
 import { isChannelProgressDraftWorkToolName } from "../../channels/streaming.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import type { AgentEventPayload, AgentEventStream } from "../../infra/agent-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -20,6 +19,7 @@ import {
   prepareNarrationModel,
   type ProgressNarrationInput,
 } from "./progress-narrator-model.js";
+import type { FollowupRun } from "./queue/types.js";
 
 const narratorLog = createSubsystemLogger("auto-reply/progress-narrator");
 
@@ -44,35 +44,33 @@ function normalizeNarrationText(raw: string): string {
 }
 
 export function attachProgressNarratorToReplyOptions(params: {
-  cfg: OpenClawConfig;
-  agentId: string;
-  model?: { provider: string; model: string };
-  authProfileId?: string;
+  run: Pick<
+    FollowupRun["run"],
+    "config" | "agentId" | "provider" | "model" | "authProfileId" | "modelSelectionLocked"
+  >;
   userMessage?: string;
   opts?: InternalGetReplyOptions;
-  disabled?: boolean;
 }): InternalGetReplyOptions | undefined {
-  const opts = params.opts;
+  const { opts, run } = params;
   const onNarrationUpdate = opts?.onNarrationUpdate;
-  if (!opts || !onNarrationUpdate || params.disabled === true) {
+  if (!opts || !onNarrationUpdate || run.modelSelectionLocked === true) {
     return opts;
   }
-  const { model: selected, authProfileId: profile } = params;
-  const sessionPrimary = selected && {
-    primaryProvider: selected.provider,
-    primaryModelId: selected.model,
-    primaryModelRef: selected.provider + "/" + selected.model + (profile ? "@" + profile : ""),
+  const { config: cfg, agentId, authProfileId: profile } = run;
+  const sessionPrimary = {
+    primaryProvider: run.provider,
+    primaryModelId: run.model,
+    primaryModelRef: run.provider + "/" + run.model + (profile ? "@" + profile : ""),
   };
   const utility = resolveUtilityModelSelectionForAgent({
     ...sessionPrimary,
-    cfg: params.cfg,
-    agentId: params.agentId,
+    cfg,
+    agentId,
     modelPolicy: opts.operatorAuthority?.modelPolicy,
   });
   if (!("modelRef" in utility)) {
     return opts;
   }
-  const { cfg, agentId } = params;
   const { abortSignal, isProgressDraftVisible } = opts;
   const hideCommandText = opts.narrationHideCommandText === true;
   const onUpdate = onNarrationUpdate;

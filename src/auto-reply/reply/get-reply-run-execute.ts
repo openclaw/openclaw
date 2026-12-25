@@ -68,7 +68,6 @@ import {
 import { hasInboundAudio } from "./inbound-media.js";
 import { normalizeMessageTimestampMs } from "./message-timestamp.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
-import { attachProgressNarratorToReplyOptions } from "./progress-narrator.js";
 import {
   canOfferLogs,
   prepareProviderFailurePayload,
@@ -793,15 +792,6 @@ export async function executePreparedReplyRun(
     : undefined;
   const cronCreatorAuthorityCapability =
     inheritedCronCreatorAuthorityCapability ?? createdCronCreatorAuthorityCapability;
-  const narratedOpts = attachProgressNarratorToReplyOptions({
-    cfg,
-    agentId,
-    model: { provider, model },
-    authProfileId,
-    userMessage: ctx.agentText,
-    opts,
-    disabled: preparedSessionState.sessionEntry?.modelSelectionLocked,
-  });
   const execute = async () => {
     const result = await runReplyAgent({
       ...params,
@@ -824,12 +814,12 @@ export async function executePreparedReplyRun(
       opts:
         authorityRunId || cronCreatorAuthorityCapability || providerNotice
           ? {
-              ...narratedOpts,
+              ...opts,
               ...(authorityRunId ? { runId: authorityRunId } : {}),
               ...(cronCreatorAuthorityCapability ? { cronCreatorAuthorityCapability } : {}),
               ...(providerNotice ? { providerNotice } : {}),
             }
-          : narratedOpts,
+          : opts,
       sessionEntry: preparedSessionState.sessionEntry,
       runtimePolicySessionKey,
       resolvedVerboseLevel: resolvedVerboseLevel ?? "off",

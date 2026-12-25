@@ -33,6 +33,7 @@ import { resolveTurnCommentaryProgressOwner } from "./commentary-progress-owner.
 import { requiresDurableToolResultDelivery } from "./dispatch-from-config.payloads.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { drainPendingToolTasks } from "./pending-tool-task-drain.js";
+import { attachProgressNarratorToReplyOptions } from "./progress-narrator.js";
 import { consumePendingGroupHistory } from "./queue/ambient-context.js";
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
 import { createReplyInputAdmission } from "./reply-input-admission.js";
@@ -125,7 +126,10 @@ export async function executeFollowupTurn(params: {
   onExecRequestOwnersCaptured?: InternalGetReplyOptions["onExecRequestOwnersCaptured"];
 }): Promise<FollowupExecutionResult> {
   const { turn, defaults } = params;
-  const sourceOpts = defaults.opts;
+  const sourceOpts = attachProgressNarratorToReplyOptions({
+    run: turn.queued.run,
+    opts: defaults.opts,
+  });
   const terminalReplyExpectation = resolveFollowupReplyExpectation(turn);
   turn.queued.run.terminalReplyExpectation = terminalReplyExpectation;
   const roomEvent = turn.queued.currentInboundEventKind === "room_event";
