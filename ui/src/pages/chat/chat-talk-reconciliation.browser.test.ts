@@ -1880,9 +1880,15 @@ it("keeps a spoken turn ahead of a reply to an earlier typed prompt", async () =
   expect(order()).toEqual([...expected, next]);
 });
 
-it.each(["Rewind to here", "Fork from here"])(
-  "previews the saved history cut for %s after a late save",
-  async (action) => {
+const historyCuts = [
+  ["Rewind to here", "links"],
+  ["Fork from here", "links"],
+  ["Rewind to here", "earlier"],
+  ["Fork from here", "earlier"],
+];
+it.each(historyCuts)(
+  "checks the saved history cut for %s at %s after a late save",
+  async (action, entryId) => {
     await page.viewport(390, 820);
     fixture = createComposerContainer();
     fixture.style.cssText = "display:block;height:820px;width:100%";
@@ -1901,6 +1907,8 @@ it.each(["Rewind to here", "Fork from here"])(
         requests.push("fork:" + id);
       },
       messages: [
+        { role: "assistant", content: "HEARTBEAT_OK", __openclaw: { id: "heartbeat" } },
+        { role: "user", content: "Earlier question.", __openclaw: { id: "earlier" } },
         { role: "assistant", content: "Earlier news.", __openclaw: { id: "news" } },
         {
           role: "assistant",
@@ -1925,8 +1933,10 @@ it.each(["Rewind to here", "Fork from here"])(
     const texts = () => [...fixture!.querySelectorAll(".chat-text")];
     await expect
       .poll(() => texts().map((e) => e.textContent?.trim()))
-      .toEqual(["Earlier news.", "Focus on Europe.", "Add links."]);
-    const target = texts().at(-1)!.closest<HTMLElement>(".chat-bubble")!;
+      .toEqual(["Earlier question.", "Earlier news.", "Focus on Europe.", "Add links."]);
+    const target = texts()
+      .at(entryId === "earlier" ? 0 : -1)!
+      .closest<HTMLElement>(".chat-bubble")!;
     target.dispatchEvent(
       new MouseEvent("contextmenu", {
         bubbles: true,
@@ -1942,6 +1952,17 @@ it.each(["Rewind to here", "Fork from here"])(
       );
     await expect.poll(menuAction).toBeTruthy();
     menuAction()!.click();
+    if (entryId === "earlier") {
+      // A filtered heartbeat before this cut does not move any visible turn across it.
+      if (action.startsWith("Fork")) {
+        expect(requests).toEqual(["fork:earlier"]);
+      } else {
+        expect(document.querySelector(".chat-confirm-popover input")).not.toBeNull();
+        document.querySelector<HTMLButtonElement>(".chat-confirm-popover__yes")!.click();
+        expect(requests).toEqual(["rewind:earlier"]);
+      }
+      return;
+    }
     expect(requests).toEqual([]);
     const dialog = document.querySelector<HTMLElement>(".chat-confirm-popover")!;
     expect(dialog.textContent).not.toContain("Hidden activity");
