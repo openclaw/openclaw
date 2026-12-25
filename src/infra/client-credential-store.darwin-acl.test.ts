@@ -17,11 +17,11 @@ afterEach(() => vi.restoreAllMocks());
 const cases: [DarwinAclInspection, string][] = [
   [
     { kind: "unknown", reason: "helper-unavailable" },
-    "Check that the Node runtime starting the Gateway can load the native ACL helper.",
+    "Client credential ACL inspection did not complete.",
   ],
   [
     { kind: "unknown", reason: "EACCES: permission denied" },
-    "Check that the user running the Gateway can read the credential directory and file.",
+    "Client credential ACL inspection did not complete.",
   ],
   [
     { kind: "present", inheritsToFiles: false, inheritsToDirectories: false },

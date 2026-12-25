@@ -85,9 +85,7 @@ function assertPrivateAcl(pathname: string): void {
   const acl = inspectDarwinAcl(pathname);
   if (acl.kind === "unknown") {
     throw new Error(
-      acl.reason === "helper-unavailable"
-        ? "Client credential ACL inspection is unavailable. Check that the Node runtime starting the Gateway can load the native ACL helper."
-        : "Client credential ACL inspection failed. Check that the user running the Gateway can read the credential directory and file.",
+      "Client credential ACL inspection did not complete. Check that the Node runtime starting the Gateway can load the native ACL helper, and that the Gateway user can read the credential directory and file.",
     );
   }
   if (acl.kind !== "none") {
