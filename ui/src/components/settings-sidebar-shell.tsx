@@ -172,7 +172,6 @@ export function ShellSettingsSidebar(props: {
           ? context.agents.listRead
           : null,
       agentIdentity: context.agentIdentity,
-      settingsAgentSelection: context.settingsAgentSelection,
       activePathname: host.routeState.location?.pathname ?? "",
       activeSearch: host.routeState.location?.search ?? "",
       activeHash: host.routeState.location?.hash ?? "",

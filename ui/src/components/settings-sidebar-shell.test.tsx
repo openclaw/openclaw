@@ -43,6 +43,7 @@ function mountSearchSidebar(
         host={owner}
         sidebarProps={{
           activeRouteId: "appearance",
+          settingsAgentSelection: runtime.context.settingsAgentSelection,
           connectionStatus: null,
           onExit: () => {},
           canAdmin: true,
@@ -304,6 +305,7 @@ async function setup() {
         sidebarProps={{
           presentation: "embed-page",
           activeRouteId: "appearance",
+          settingsAgentSelection: runtime.context.settingsAgentSelection,
           connectionStatus: null,
           onExit: () => {},
           canAdmin: true,
