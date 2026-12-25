@@ -2270,7 +2270,15 @@ it("checks saved sign-ins only for returned rows on cold and shared cron pages",
       ids.push(job.id);
     }
     const checks = vi.spyOn(await import("../cron-operator-source.js"), "readCronSourceRefusal");
-    const list = vi.spyOn(cron, "listPage");
+    const cold = createPolicyFixture(context.cronStorePath);
+    await using cleanup = new AsyncDisposableStack();
+    cleanup.defer(async () => {
+      cold.cron.stop();
+      await cold.scheduler.stop();
+    });
+    const readContext = { ...context, cron: cold.cron };
+    expect(cold.cron.getLoadedJobs()).toBeUndefined();
+    const list = vi.spyOn(cold.cron, "listPage");
     const read = async (query: string, offset = 0) => {
       checks.mockClear();
       const respond = vi.fn<RespondFn>();
@@ -2288,7 +2296,7 @@ it("checks saved sign-ins only for returned rows on cold and shared cron pages",
             offset,
           },
           client,
-          context,
+          context: readContext,
           hasCurrentClientAuthority: () => true,
           respond,
           isWebchatConnect: () => false,
