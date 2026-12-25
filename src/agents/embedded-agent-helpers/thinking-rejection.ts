@@ -224,9 +224,9 @@ export function selectProviderRejection(
       return { kind: "item-conflict" };
     }
     const content = readValidationContent(headline);
-    // A quoted object, even a truncated one, is not a plain-text offer.
-    // Keep a specific outer field authoritative without scanning its trace.
-    const inline = /^[{[<]|\{\s*"/u.test(content);
+    // A withheld or clipped envelope is still structured. Treating it as
+    // empty prose can suggest resetting the conversation on a proxy error.
+    const inline = (content === "" && headline !== "") || /^[{[<]|\{\s*"/u.test(content);
     if (!inline && content !== headline) {
       return specific ? { ...specific, explanation: content } : classifySelected(selected, content);
     }

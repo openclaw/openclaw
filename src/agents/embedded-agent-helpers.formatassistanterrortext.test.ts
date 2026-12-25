@@ -273,6 +273,30 @@ describe("formatAssistantErrorText", () => {
     },
   );
 
+  it("keeps an ambiguous proxy error from suggesting a conversation reset", () => {
+    const detail = { param: "reasoning.effort", message: "Reasoning is required." };
+    const message = "422 Invalid parameters: " + JSON.stringify({ error: detail });
+    const headline = "Invalid request.";
+    const error = Object.assign(new Error(headline), {
+      status: 400,
+      body: {
+        message: headline,
+        attempts: [{ status: 422, details: { error: { param: "reasoning", message } } }],
+      },
+    });
+    const projected = projectProviderError(error);
+    const assistant = makeAssistantMessageFixture(projected);
+    const reply = formatUserFacingAssistantErrorText(assistant);
+    expect(reply).toBeTruthy();
+    expect(reply).not.toMatch(/\/new|\/think|Reasoning is required/);
+    expect(
+      pickFallbackThinkingLevel({
+        ...captureApiRejection(projected.errorMessage, assistant),
+        attempted: new Set(["off"]),
+      }),
+    ).toBeUndefined();
+  });
+
   it.each(["thinking", "reasoning.effort"])(
     "does not treat incomplete JSON, traces or quoted rejections on %s as an effort offer",
     (param) => {
