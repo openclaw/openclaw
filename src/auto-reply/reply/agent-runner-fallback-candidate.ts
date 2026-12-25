@@ -71,8 +71,23 @@ type FallbackContinuationRecord = FallbackContinuationMetadata & {
   result: EmbeddedAgentRunResult;
 };
 
+const continuationMetadataKey = Symbol("fallback-continuation-metadata");
+
+type ResultWithContinuation = EmbeddedAgentRunResult & {
+  [continuationMetadataKey]?: FallbackContinuationMetadata;
+};
+
+export function recordFallbackContinuation(
+  records: FallbackContinuationRecord[],
+  record: FallbackContinuationRecord,
+): void {
+  const { result, ...metadata } = record;
+  (result as ResultWithContinuation)[continuationMetadataKey] = metadata;
+  records.push(record);
+}
+
 export function selectFallbackContinuationMetadata(
-  selectedResult: EmbeddedAgentRunResult,
+  selectedResult: ResultWithContinuation,
   records: readonly FallbackContinuationRecord[],
 ): FallbackContinuationMetadata {
   const selectedRecord =
@@ -82,7 +97,8 @@ export function selectFallbackContinuationMetadata(
       : undefined) ??
     (selectedResult.meta.error
       ? records.findLast((record) => record.result.meta.error === selectedResult.meta.error)
-      : undefined);
+      : undefined) ??
+    selectedResult[continuationMetadataKey];
   return {
     continueWorkRequests: selectedRecord?.continueWorkRequests,
     compactionTraceparent: selectedRecord?.compactionTraceparent,
@@ -534,7 +550,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             params.state.compactionRequestBudget = candidate.compactionRequestBudget;
             // Continuation metadata is selected per winning candidate after all
             // candidates settle, so record this attempt's before returning it.
-            continuationRecords.push({
+            recordFallbackContinuation(continuationRecords, {
               result: candidate.result,
               continueWorkRequests: candidate.continueWorkRequests,
               compactionTraceparent: candidate.compactionTraceparent,

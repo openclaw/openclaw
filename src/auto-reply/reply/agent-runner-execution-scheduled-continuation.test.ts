@@ -16,6 +16,39 @@ import {
 
 const state = await setupAgentRunnerExecutionTestState();
 
+describe("turn answered only through message", () => {
+  it("carries its continue_work election to the settled turn", async () => {
+    const sessionKey = "agent:main:discord:channel:room";
+    await useProductionEmbeddedRunExecutionParamsForTest();
+    state.runWithModelFallbackMock.mockImplementationOnce((params: FallbackRunnerParams) =>
+      runFallbackCandidate(params, "anthropic", "claude"),
+    );
+    state.runEmbeddedAgentMock.mockImplementationOnce(
+      async (runParams: RunEmbeddedAgentInternalParams) => {
+        runParams.continueWorkOpts?.requestContinuation({
+          reason: "next step",
+          delaySeconds: 30,
+        });
+        return { payloads: undefined, meta: {} };
+      },
+    );
+    const params = createMinimalRunAgentTurnParams({
+      followupRun: createFollowupRun({
+        sessionKey,
+        config: { agents: { defaults: { continuation: { enabled: true } } } },
+      }),
+    });
+    params.sessionKey = sessionKey;
+
+    const result = await (await getExecuteAgentTurnForTest())(params);
+
+    expect(result).toMatchObject({
+      kind: "success",
+      continueWorkRequests: [{ reason: "next step", delaySeconds: 30 }],
+    });
+  });
+});
+
 describe("scheduled turn in a shared session", () => {
   // A main or session:<key> job runs as a reply turn of that session (the room heartbeat): the
   // reply pipeline settles its continue_work elections and drains its delegates after the turn.

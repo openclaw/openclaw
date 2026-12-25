@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { mergeRunEntryExecutionTrace } from "../../agents/embedded-agent-runner/run-entry-terminal.js";
 import type { EmbeddedAgentRunResult } from "./agent-runner-execution.types.js";
-import { selectFallbackContinuationMetadata } from "./agent-runner-fallback-candidate.js";
+import {
+  recordFallbackContinuation,
+  selectFallbackContinuationMetadata,
+} from "./agent-runner-fallback-candidate.js";
 
 function createResult(text: string): EmbeddedAgentRunResult {
   return {
@@ -16,6 +20,33 @@ function createResult(text: string): EmbeddedAgentRunResult {
 }
 
 describe("selectFallbackContinuationMetadata", () => {
+  it("keeps the request of a clean turn that has neither payloads nor an error", () => {
+    const records: Parameters<typeof recordFallbackContinuation>[0] = [];
+    const result: EmbeddedAgentRunResult = { payloads: undefined, meta: { durationMs: 1 } };
+    const continueWorkRequests = [{ reason: "next step", delaySeconds: 30 }];
+    recordFallbackContinuation(records, {
+      result: { payloads: undefined, meta: { durationMs: 1 } },
+      continueWorkRequests: [{ reason: "an earlier candidate", delaySeconds: 5 }],
+    });
+    recordFallbackContinuation(records, { result, continueWorkRequests });
+
+    const finished = mergeRunEntryExecutionTrace({
+      result,
+      config: {},
+      terminalStatus: "ok",
+      provider: "openai",
+      model: "gpt",
+      requestedProvider: "openai",
+      requestedModel: "gpt",
+      fallbackAttempts: [],
+    });
+
+    expect(finished).not.toBe(result);
+    expect(selectFallbackContinuationMetadata(finished, records).continueWorkRequests).toBe(
+      continueWorkRequests,
+    );
+  });
+
   it("keeps requests from an earlier preferred result after exhausted-result merging", () => {
     const preferredResult = createResult("preferred");
     const latestResult = createResult("latest");
