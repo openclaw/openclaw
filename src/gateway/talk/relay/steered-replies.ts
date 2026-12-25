@@ -2,10 +2,7 @@ import { onAgentEventForRun } from "../../../infra/agent-events.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { resolveClientVoiceRunBinding } from "../../../talk/client-voice-session.js";
 import { resolveOwnedActiveTalkRunTarget } from "../run-ownership.js";
-import {
-  buildAlreadyDeliveredToolResult,
-  buildForcedConsultSpeechPrompt,
-} from "./forced-consults.js";
+import { buildAlreadyDeliveredToolResult, speakConsultReply } from "./forced-consults.js";
 import { submitTalkRealtimeRelayToolResult } from "./operations.js";
 import { suppressedToolResultOptions } from "./provider-results.js";
 import { relaySessions, type RelaySession } from "./state.js";
@@ -15,7 +12,7 @@ async function submitRelayResult(
   callId: string,
   result: unknown,
   options: Parameters<typeof submitTalkRealtimeRelayToolResult>[0]["options"],
-): Promise<boolean> {
+): Promise<void> {
   try {
     await submitTalkRealtimeRelayToolResult({
       relaySessionId: session.id,
@@ -24,12 +21,10 @@ async function submitRelayResult(
       result,
       options,
     });
-    return true;
   } catch (error) {
     session.context.logGateway.warn(
       `realtime relay steered reply was not delivered: ${formatErrorMessage(error)}`,
     );
-    return false;
   }
 }
 
@@ -61,13 +56,14 @@ export function streamSteeredRelayReplies(session: RelaySession): void {
   if (registration.steeredReplies) {
     return;
   }
-  const replies: string[] = (registration.steeredReplies = []);
+  const replies: string[] = [];
+  registration.steeredReplies = replies;
   const { signal } = target;
   const epoch = session.toolResultEpoch;
   if (!forcedConsult && session.bridge.bridge.supportsToolResultSuppression) {
     registration.speakSteeredResult = (text) =>
       session.outputOwnership.speak(
-        () => session.bridge.sendUserMessage(buildForcedConsultSpeechPrompt(text)),
+        () => speakConsultReply(session, text, replies),
         () =>
           !signal.aborted &&
           session.toolResultEpoch === epoch &&
@@ -75,16 +71,8 @@ export function streamSteeredRelayReplies(session: RelaySession): void {
       );
   }
   const deliver = (text: string) => {
-    const reply = text.trim();
-    if (reply) {
-      replies.push(reply);
-      void submitRelayResult(session, callId, { result: text }, { willContinue: true }).then(
-        (sent) => {
-          if (!sent) {
-            replies.splice(replies.indexOf(reply), 1);
-          }
-        },
-      );
+    if (text.trim()) {
+      void submitRelayResult(session, callId, { result: text }, { willContinue: true });
     }
   };
   let cursor: { itemId?: string; text: string; start: number } | undefined;

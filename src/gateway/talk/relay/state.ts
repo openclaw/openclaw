@@ -113,6 +113,7 @@ export class TalkRealtimeRelayOutputOwnership {
   private speechPending = false;
   private outputInterrupted = false;
   private speechQueue: Array<{ send: () => void; isCurrent: () => boolean }> = [];
+  private speechLost?: () => void;
 
   constructor(
     private readonly activeTurnId: () => string | undefined,
@@ -141,7 +142,15 @@ export class TalkRealtimeRelayOutputOwnership {
     this.sendNextSpeech();
   }
 
+  onSpeechLost(callback: () => void): void {
+    this.speechLost = callback;
+  }
+
   providerReady(): void {
+    if (this.speechPending) {
+      this.speechLost?.();
+    }
+    this.speechLost = undefined;
     this.speechPending = false;
     if (this.orderedSpeech && this.phase === "owned" && this.mode === "exact-response") {
       this.finish(this.responseId);
@@ -173,6 +182,7 @@ export class TalkRealtimeRelayOutputOwnership {
   }
 
   private releaseSpeech(): void {
+    this.speechLost = undefined;
     this.speechPending = false;
     this.outputInterrupted = false;
     queueMicrotask(() => this.sendNextSpeech());

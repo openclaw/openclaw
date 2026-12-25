@@ -1914,6 +1914,33 @@ describe("talk realtime gateway relay", () => {
       expect(sent).toEqual([{ result: "Checking" }, { result: last }]);
     });
 
+    it.each(["refused", "lost on reconnect"] as const)(
+      "keeps an unheard reply in the final answer (%s)",
+      async (mode) => {
+        const fixture = await createSteered("forced");
+        const send = fixture.sendUserMessage.getMockImplementation()!;
+        fixture.sendUserMessage.mockImplementation((text: string) => {
+          if (mode === "refused" && text.endsWith("\n\nforty-two")) {
+            throw new Error("send rejected");
+          }
+          send(text);
+        });
+        fixture.followUp();
+        fixture.reply("Checking");
+        fixture.reply("forty-two");
+        await fixture.finalAnswer("Checking\n\nforty-two\n\nOriginal done");
+        await fixture.finishSpeaking();
+        if (mode === "lost on reconnect") {
+          fixture.loseSpeech();
+          fixture.request?.onReady?.();
+        }
+        await fixture.finishSpeaking();
+        expect(fixture.sendUserMessage).toHaveBeenLastCalledWith(
+          expect.stringMatching(/internal routing\.\n\nforty-two\n\nOriginal done$/),
+        );
+      },
+    );
+
     it("keeps streamed reply boundaries across tool calls and cumulative snapshots", async () => {
       const fixture = await createSteered("forced");
       const emit = (stream: string, data: Record<string, unknown>) =>

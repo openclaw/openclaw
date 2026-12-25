@@ -37,13 +37,35 @@ const FORCED_CONSULT_CHECKING_PROMPT = [
   "Do not answer the request yet. Wait for the OpenClaw result before giving the actual answer.",
 ].join(" ");
 
-export function buildForcedConsultSpeechPrompt(text: string): string {
+function buildForcedConsultSpeechPrompt(text: string): string {
   return [
     "OpenClaw finished checking. Speak this result naturally and concisely.",
     "Do not mention tool calls, JSON, or internal routing.",
     "",
     text,
   ].join("\n");
+}
+
+export function omitSpokenReplies(text: string, replies: readonly string[] = []): string {
+  const remaining = replies
+    .reduce((rest, reply) => rest.replace(`\n\n${reply}\n\n`, "\n\n"), `\n\n${text}\n\n`)
+    .trim();
+  return remaining || text;
+}
+
+export function speakConsultReply(
+  session: RelaySession,
+  text: string,
+  replies?: string[],
+  maxChars = Number.MAX_SAFE_INTEGER,
+): void {
+  const reply =
+    readSpeakableRealtimeVoiceToolResult(omitSpokenReplies(text, replies), { maxChars }) ?? text;
+  session.bridge.sendUserMessage(buildForcedConsultSpeechPrompt(reply));
+  if (replies) {
+    replies.push(reply);
+    session.outputOwnership.onSpeechLost(() => replies.splice(replies.lastIndexOf(reply), 1));
+  }
 }
 
 export function buildAlreadyDeliveredToolResult(): Record<string, string> {
@@ -305,7 +327,7 @@ export function submitRealtimeAgentConsultWorkingResponse(
 function speakForcedConsult(
   session: RelaySession,
   consult: RealtimeVoiceForcedConsultHandle,
-  prompt: string,
+  send: () => void,
 ): void {
   const epoch = session.toolResultEpoch;
   const run = session.activeAgentToolCalls.get(consult.id)?.run;
@@ -313,7 +335,7 @@ function speakForcedConsult(
     run &&
     getRpcSourceForGateway(run.runId, session.context.resolveGatewayContext)?.input.abortSignal;
   session.outputOwnership.speak(
-    () => session.bridge.sendUserMessage(prompt),
+    send,
     () =>
       relaySessions.get(session.id) === session &&
       session.toolResultEpoch === epoch &&
@@ -380,8 +402,13 @@ export function submitForcedTalkRealtimeRelayToolResult(
   const suppressResponse = params.options?.suppressResponse === true;
   const final = params.options?.willContinue !== true;
   const text = readSpeakableRealtimeVoiceToolResult(params.result, {
-    maxChars: FORCED_CONSULT_RESULT_MAX_CHARS,
+    maxChars: Number.MAX_SAFE_INTEGER,
   });
+  const replies = session.activeAgentToolCalls.get(callId)?.steeredReplies;
+  const speakReply = (reply: string) =>
+    speakForcedConsult(session, forcedConsult, () =>
+      speakConsultReply(session, reply, replies, FORCED_CONSULT_RESULT_MAX_CHARS),
+    );
   const providerOptions = suppressedToolResultOptions(session);
   const openNativeCallIds = session.harness.forcedConsults
     .nativeCallIds(forcedConsult)
@@ -393,10 +420,12 @@ export function submitForcedTalkRealtimeRelayToolResult(
     const working = asOptionalRecord(params.result)?.status === "working";
     const submissions: Array<void | Promise<void>> = [];
     if (!suppressResponse && working) {
-      speakForcedConsult(session, forcedConsult, FORCED_CONSULT_CHECKING_PROMPT);
+      speakForcedConsult(session, forcedConsult, () =>
+        session.bridge.sendUserMessage(FORCED_CONSULT_CHECKING_PROMPT),
+      );
     } else if (!suppressResponse && text) {
       if (providerOptions || openNativeCallIds.length === 0) {
-        speakForcedConsult(session, forcedConsult, buildForcedConsultSpeechPrompt(text));
+        speakReply(text);
       } else {
         for (const id of openNativeCallIds) {
           submissions.push(
@@ -407,17 +436,24 @@ export function submitForcedTalkRealtimeRelayToolResult(
         }
       }
     }
-    return completeAfterToolResultSubmissions(session, submissions, () =>
+    return completeAfterToolResultSubmissions(session, submissions, () => {
+      if (text && submissions.length > 0) {
+        replies?.push(text);
+      }
       broadcastToolResultToOwner(session, {
         callId,
         turnId,
         result: params.result,
         forced: true,
         final: false,
-      }),
-    );
+      });
+    });
   }
-  const providerResult = providerOptions ? buildAlreadyDeliveredToolResult() : params.result;
+  const providerResult = providerOptions
+    ? buildAlreadyDeliveredToolResult()
+    : text && replies?.length
+      ? { result: omitSpokenReplies(text, replies) }
+      : params.result;
   const terminal: ForcedTerminalProviderResult = {
     result: providerResult,
     options: providerOptions,
@@ -436,7 +472,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
       return;
     }
     if (!suppressResponse && text && (openNativeCallIds.length === 0 || providerOptions)) {
-      speakForcedConsult(session, forcedConsult, buildForcedConsultSpeechPrompt(text));
+      speakReply(text);
     }
     broadcastToolResultToOwner(session, {
       callId,
