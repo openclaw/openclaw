@@ -23,7 +23,6 @@ import {
   createDeliveryState,
   deliverFallback,
   finalizePendingAnswerBlockDraft,
-  withMediaDownloadNotice,
 } from "./bot-message-dispatch-delivery.js";
 import { cleanupDrafts, createDraftState } from "./bot-message-dispatch-draft.js";
 import { createProgressState, settleTelegramReplyNotice } from "./bot-message-dispatch-progress.js";
@@ -435,7 +434,7 @@ export const dispatchTelegramMessage = async (
       : EMPTY_RESPONSE_FALLBACK;
     const result = await deliverFallback(
       turn,
-      withMediaDownloadNotice(turn, { text: fallbackText }),
+      { text: fallbackText },
       telegramCfg.silentErrorReplies === true &&
         Boolean(terminalFailure || turn.hadErrorReplyFailureOrSkip),
     );

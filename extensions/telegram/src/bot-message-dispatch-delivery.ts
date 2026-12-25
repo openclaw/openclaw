@@ -575,23 +575,6 @@ export async function finalizePendingAnswerBlockDraft(turn: Turn): Promise<void>
   turn.activeAnswerBlockDelivery = undefined;
 }
 
-export function withMediaDownloadNotice(turn: Turn, reply: ReplyPayload): ReplyPayload {
-  const notice = turn.context.mediaDownloadNotice;
-  if (
-    !notice ||
-    turn.deliveryState.snapshot().delivered ||
-    turn.context.ctxPayload.InboundEventKind === "room_event"
-  ) {
-    return reply;
-  }
-  return copyReplyPayloadMetadata(reply, {
-    ...reply,
-    ...notice,
-    replyToCurrent: true,
-    text: reply.text ? `${notice.text}\n\n${reply.text}` : notice.text,
-  });
-}
-
 export async function deliverFallback(turn: Turn, reply: ReplyPayload, silent: boolean) {
   try {
     const result = await deliverReplies({

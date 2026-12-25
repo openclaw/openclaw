@@ -170,7 +170,7 @@ describe("oversized Telegram attachments", () => {
     ]);
   });
 
-  it("combines the file limit and delivery error when Telegram rejects the answer", async () => {
+  it("sends only the delivery error when Telegram rejects the answer", async () => {
     const bot = await setup();
     const message_id = nextTelegramTestMessageId();
     harness.replySpy.mockResolvedValueOnce({ text: "The answer" });
@@ -187,10 +187,7 @@ describe("oversized Telegram attachments", () => {
       caption: "Review this",
     });
     expect(apiPayloads("sendMessage")).toEqual([
-      expect.objectContaining({
-        reply_to_message_id: message_id,
-        text: expect.stringMatching(/8MB limit.*\n\nI couldn't deliver my reply/u),
-      }),
+      expect.objectContaining({ text: "I couldn't deliver my reply. Please ask again." }),
     ]);
   });
 });
