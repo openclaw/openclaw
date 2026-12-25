@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { unwrapToolCallForDisplay } from "../../../../src/agents/tool-display-call.js";
 import {
   browserTabKey,
   type BrowserTabSelection,
@@ -15,6 +16,39 @@ const latestTabsByHistory = new WeakMap<
   { toolMessages: readonly unknown[]; latest: ReadonlyMap<string, BrowserTabSelection> }
 >();
 const emptyBrowserTabs: ReadonlyMap<string, BrowserTabSelection> = new Map();
+
+const browserHistoryByHistory = new WeakMap<
+  readonly unknown[],
+  { toolMessages: readonly unknown[]; result: boolean }
+>();
+
+// Saved Claude Code chats keep the browser call but not the tab details of its
+// result, so tab previews alone cannot tell that the browser was used.
+export function hasBrowserToolHistory(
+  messages: readonly unknown[],
+  toolMessages: readonly unknown[],
+): boolean {
+  const cached = browserHistoryByHistory.get(messages);
+  if (cached?.toolMessages === toolMessages) {
+    return cached.result;
+  }
+  let result = false;
+  outer: for (const source of [messages, toolMessages]) {
+    for (const message of source) {
+      if (!isRecord(message)) {
+        continue;
+      }
+      for (const card of extractToolCardsCached(message)) {
+        if (unwrapToolCallForDisplay(card).name === "browser") {
+          result = true;
+          break outer;
+        }
+      }
+    }
+  }
+  browserHistoryByHistory.set(messages, { toolMessages, result });
+  return result;
+}
 
 export function latestBrowserTabCards(
   messages: readonly unknown[],
