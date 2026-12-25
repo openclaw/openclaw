@@ -427,8 +427,8 @@ async function matchesDeferredStore(
   return capturePath
     ? matchedCaptureManifest(capturePath, directory, schema, storeId)
         .then(Boolean)
-        .catch(() => false)
-    : false;
+        .catch(() => undefined)
+    : undefined;
 }
 
 async function assertCaptureHasNoExternalDependents(client: Client, schema: string) {
@@ -546,7 +546,19 @@ export async function pruneOrphanedPostgresCaptures(
   } = {},
 ) {
   let manualOnly = params.manualOnly;
-  let checkedCapacity = false;
+  let hasControl: boolean | undefined;
+  const checkCapacity = async () => {
+    if (hasControl === undefined) {
+      const available = reserveControl ? await reserveControl() : true;
+      if (!available) {
+        manualOnly ??= "capacity";
+      } else if (!manualOnly) {
+        await preparePostgresCaptureCatalog(client);
+      }
+      hasControl = available;
+    }
+    return hasControl;
+  };
   const assertCurrent = async () => {
     await params.assertCurrent();
     params.signal?.throwIfAborted();
@@ -625,13 +637,8 @@ export async function pruneOrphanedPostgresCaptures(
         continue;
       }
       const needsAutomaticCleanup = Boolean(existing || automatic);
-      if (!checkedCapacity && !(manualOnly && needsAutomaticCleanup)) {
-        if (reserveControl && !(await reserveControl())) {
-          manualOnly ??= "capacity";
-        } else if (!manualOnly) {
-          await preparePostgresCaptureCatalog(client);
-        }
-        checkedCapacity = true;
+      if (!manualOnly || !needsAutomaticCleanup) {
+        await checkCapacity();
       }
       if (manualOnly && needsAutomaticCleanup) {
         if (manualOnly === "startup") {
@@ -651,6 +658,8 @@ export async function pruneOrphanedPostgresCaptures(
             existing && params.retained ? path.dirname(directory) : cleanupTarget,
             retry,
           );
+        } else if (matches === undefined && manualOnly === "update" && (await checkCapacity())) {
+          deferred.set(`${cleanupTarget} (store identity unavailable)`, retry);
         }
         continue;
       }

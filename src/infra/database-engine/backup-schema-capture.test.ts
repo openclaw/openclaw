@@ -2387,16 +2387,29 @@ it.skipIf(!connection)(
       await admin.query(
         `COMMENT ON SCHEMA "${schemas.predecessor}" IS ${admin.escapeLiteral(prior.rows[0]!.note)}`,
       );
-      await admin.query(
-        `BEGIN; LOCK TABLE "${schemas.predecessor}".openclaw_schema_meta IN ACCESS EXCLUSIVE MODE`,
-      );
-      try {
-        await expect(reclaim()).resolves.toEqual([]);
-        expect(warn).not.toHaveBeenCalled();
-        await expect(reclaim(undefined, "update")).resolves.toEqual([]);
-        expect(warn).not.toHaveBeenCalled();
-      } finally {
-        await admin.query("ROLLBACK");
+      for (const slots of [1, 2]) {
+        await admin.query(`ALTER ROLE "${runtime}" CONNECTION LIMIT ${slots}`);
+        await admin.query(
+          `BEGIN; LOCK TABLE "${schemas.predecessor}".openclaw_schema_meta IN ACCESS EXCLUSIVE MODE`,
+        );
+        try {
+          if (slots === 1) {
+            await expect(reclaim()).resolves.toEqual([]);
+            expect(warn).not.toHaveBeenCalled();
+          }
+          await expect(reclaim(undefined, "update")).resolves.toEqual([]);
+          if (slots === 1) {
+            expect(warn).not.toHaveBeenCalled();
+          } else {
+            expect(warn).toHaveBeenCalledExactlyOnceWith(
+              expect.stringContaining(`${unverified} (store identity unavailable)`),
+              expect.objectContaining({ message: expect.stringContaining("during an update") }),
+              "retirement",
+            );
+          }
+        } finally {
+          await admin.query("ROLLBACK");
+        }
       }
     } finally {
       await client.end().catch(() => {});
