@@ -366,6 +366,21 @@ describe("failover user copy", () => {
       '429: Google Interactions API error HTTP 429: {"error":{"type":"rate_limit_error"}}; Retry-After: Infinity seconds';
     expect(rate(infiniteWait)).toBe(retryCopy);
 
+    const plainTextGuidance =
+      "429: Reduce the number of parallel requests.; Retry-After: 30 seconds";
+    expect(rate(plainTextGuidance)).toBe(
+      "⚠️ Reduce the number of parallel requests.; Retry-After: 30 seconds",
+    );
+    expect(
+      reply({
+        message: "All models failed (1)",
+        reason: "rate_limit",
+        attempts: [
+          { provider: "stub1", model: "m1", reason: "rate_limit", error: plainTextGuidance },
+        ],
+      }),
+    ).toBe("⚠️ Reduce the number of parallel requests.; Retry-After: 30 seconds");
+
     expect(
       reply({
         message: "All models failed (2)",

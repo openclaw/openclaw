@@ -129,10 +129,9 @@ function renderShortBreakWaitCopy(seconds: number): string {
 function extractProviderRateLimitMessage(raw: string): string | undefined {
   const withoutPrefix = raw.replace(ERROR_PREFIX_RE, "").trim();
   const info = parseDisplayApiErrorInfo(raw) ?? parseDisplayApiErrorInfo(withoutPrefix);
-  const withoutRetryAfter = stripRetryTiming(withoutPrefix);
   const candidate = info
     ? info.message
-    : extractLeadingHttpStatus(withoutRetryAfter)?.rest || withoutRetryAfter;
+    : extractLeadingHttpStatus(withoutPrefix)?.rest || withoutPrefix;
   if (!candidate || !RATE_LIMIT_SPECIFIC_HINT_RE.test(candidate)) {
     return undefined;
   }
@@ -147,8 +146,7 @@ function extractProviderRateLimitMessage(raw: string): string | undefined {
   ) {
     return undefined;
   }
-  const retryAfterSuffix = info?.retryAfterSuffix || withoutPrefix.slice(withoutRetryAfter.length);
-  return `⚠️ ${trimmed}${retryAfterSuffix}`;
+  return `⚠️ ${trimmed}${info ? info.retryAfterSuffix : ""}`;
 }
 
 function renderProviderPromptSizeLimitCopy(raw: string): string | undefined {

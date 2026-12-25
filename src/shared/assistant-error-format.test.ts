@@ -293,6 +293,16 @@ it("unwraps provider HTTP error prefixes and preserves Retry-After tails for dis
   expect(formatError("429 Too Many Requests; Retry-After: 30 seconds")).toBe(
     "HTTP 429: Too Many Requests; Retry-After: 30 seconds",
   );
+  expect(
+    formatError(
+      '429: Google Interactions API error HTTP 429: {"error":{"type":"rate_limit_error"}}; Retry-After: 30 seconds',
+    ),
+  ).toBe("HTTP 429: rate_limit_error; Retry-After: 30 seconds");
+  expect(
+    formatError(
+      '429: Google Interactions API error HTTP 429: {"type":"error","error":{}}; Retry-After: 30 seconds',
+    ),
+  ).toBe("HTTP 429: rate limit; Retry-After: 30 seconds");
 
   const invalidStatus =
     'Google Interactions API error HTTP 999: {"error":{"message":"Quota exceeded."}}';

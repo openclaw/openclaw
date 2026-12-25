@@ -390,10 +390,17 @@ export function formatRawAssistantErrorForUi(raw?: string, code?: unknown, body?
       ? apiErrorInfo(payload, statusCode)
       : null
     : parseApiErrorInfo(withoutRetryAfter);
-  if (info?.message) {
+  if (info) {
     const prefix = info.httpCode ? `HTTP ${info.httpCode}` : "LLM error";
-    const type = info.type ? ` ${info.type}` : "";
-    return `${prefix}${type}: ${info.message}${retryAfterSuffix}`;
+    if (info.message) {
+      const type = info.type ? ` ${info.type}` : "";
+      return `${prefix}${type}: ${info.message}${retryAfterSuffix}`;
+    }
+    const label = (info.type && info.type !== "error" ? info.type : undefined) ?? info.code;
+    const detail = label ?? (info.httpCode === "429" ? "rate limit" : info.type);
+    if (detail) {
+      return `${prefix}: ${detail}${retryAfterSuffix}`;
+    }
   }
 
   if (!afterLeading.startsWith("{")) {
