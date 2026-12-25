@@ -37,6 +37,7 @@ ACP sessions are an exception: when a chat message triggers a daily or idle rese
 - **Automatic forks** for threads and subagents copy the active branch. If that branch is over 100K tokens, the child starts with isolated context instead. This limit is not configurable.
 - **Operator forks**: `sessions.create { parentSessionKey, fork: true }` branches from the parent's current state.
   - It is refused while the parent has an active run. Add `forkFrom: "last-completed"` to copy only through the last completed assistant message.
+  - Add `surface: "side-chat"` to copy only the current model context: the latest compaction summary or reset, any messages it kept, and everything after it. The whole branch is copied when it cannot be shortened safely, for example if it has no compaction or reset, if the session is incognito, or if imported messages are stored out of order.
   - It is rejected when the history is too large for the child's model.
   - The child inherits the parent's model unless you pass one. The response sets `forkedFromParent`, and token counters start fresh.
 - **Message forks**: `sessions.fork { sessionKey, entryId }` creates a child from the history before the selected user message and returns that message for editing. The parent is unchanged. A fork of an incognito session is also incognito, and a Gateway restart removes both. See [Rewind and fork](/web/control-ui/chat#rewind-fork-and-versions).

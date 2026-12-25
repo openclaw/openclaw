@@ -632,6 +632,11 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "session-identity-evidence", ...input }),
     (value) => value.evidence,
   ),
+  scanProjections: reader(
+    "projection-scan",
+    (input) => ({ kind: "projection-scan", ...input }),
+    (value) => value.page,
+  ),
   readProjectionStatus: reader(
     "projection-status",
     (input) => ({ kind: "projection-status", ...input }),

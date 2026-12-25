@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { accessSync, constants } from "node:fs";
+import path from "node:path";
 import { isSupported as isSystemdSupported } from "@openclaw/proc-safe/systemd";
 import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
 import { scheduleDetachedLaunchdRestartHandoff } from "../daemon/launchd-restart-handoff.js";
@@ -11,10 +12,12 @@ import {
   readWindowsTaskSupervisorRestartExitCode,
 } from "../daemon/windows-task-supervisor-contract.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
+import { LAUNCHER_NODE_RECOVERY, LAUNCHER_NODE_UNAVAILABLE } from "../shared/update-outcome.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import {
   probeChildRuntimeExecutable,
   registerChildRuntimeRecovery,
+  type RuntimeProbe,
 } from "./child-runtime-viability.js";
 import { isContainerEnvironment } from "./container-environment.js";
 import { isTruthyEnvValue } from "./env.js";
@@ -35,6 +38,7 @@ import {
 import { rewritePnpmVersionedOpenClawEntryPath } from "./openclaw-root.js";
 import type { GatewayRestartIntent } from "./restart-lifecycle.types.js";
 import { requestGatewayRestartWithSignalAdmission, triggerOpenClawRestart } from "./restart.js";
+import { isSupportedBunVersion, isSupportedNodeVersion } from "./runtime-guard.js";
 import { detectGatewayRespawnSupervisor, type RespawnSupervisor } from "./supervisor-markers.js";
 
 type GatewayRespawnResult = {
@@ -92,7 +96,14 @@ export function resolveGatewayRestartDecision(): GatewayRestartDecision {
   return { mode: "disabled", reason: "unmanaged", detail };
 }
 
-export function resolveGatewayUpdateRefusal(): { reason: string; message: string } | undefined {
+function answersWithSupportedVersion({ error, status, stdout }: RuntimeProbe): boolean {
+  const version = !error && status === 0 ? stdout.trim() : "";
+  return /^\d/.test(version) ? isSupportedBunVersion(version) : isSupportedNodeVersion(version);
+}
+
+export async function resolveGatewayUpdateRefusal(): Promise<
+  { reason: string; message: string } | undefined
+> {
   if (isGatewayExternallySupervised()) {
     return {
       reason: EXTERNAL_SUPERVISOR_UPDATE_REQUIRED_REASON,
@@ -107,6 +118,19 @@ export function resolveGatewayUpdateRefusal(): { reason: string; message: string
       message:
         "This Gateway cannot restart because OPENCLAW_NO_RESPAWN is enabled. Stop the Gateway, run openclaw update, then start it again. To allow updates from the Gateway, relaunch it without OPENCLAW_NO_RESPAWN.",
     };
+  }
+  if (decision.mode === "supervised" && decision.supervisor === "launcher") {
+    const runtime = path.isAbsolute(process.argv0) ? process.argv0 : process.execPath;
+    const refusal = { reason: LAUNCHER_NODE_UNAVAILABLE, message: LAUNCHER_NODE_RECOVERY };
+    try {
+      accessSync(runtime, constants.X_OK);
+    } catch {
+      return refusal;
+    }
+    const probe = await probeChildRuntimeExecutable(runtime).catch(() => undefined);
+    if (probe && !probe.inconclusive && !answersWithSupportedVersion(probe)) {
+      return refusal;
+    }
   }
   return undefined;
 }
@@ -193,9 +217,9 @@ export function registerGatewayRuntimeRecovery(params: {
       env: service.env,
       cwd: service.command?.workingDirectory,
     });
-    if (probe.error || probe.status !== 0 || !/^v\d+\.\d+\.\d+\s*$/.test(probe.stdout)) {
+    if (!answersWithSupportedVersion(probe)) {
       return reportGatewayRuntimeRecoveryOnly(
-        "the service Node cannot start. Repair the service runtime, then restart the Gateway.",
+        "the service Node cannot run OpenClaw. Repair the service runtime, then restart the Gateway.",
       );
     }
     if (!active || !params.isCurrent()) {
