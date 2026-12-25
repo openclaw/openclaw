@@ -43,6 +43,7 @@ export function createNewSessionTitle(
   let title: string | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let active = false;
+  let editedWhileActive = false;
   let pending = false;
   let readyAt = 0;
   let disposed = false;
@@ -80,9 +81,14 @@ export function createNewSessionTitle(
         ? input
         : null;
     if (sameDraft(current, next)) {
-      if (pending && messageChanged) {
+      if (next && messageChanged && (pending || active || !title?.trim())) {
         clearTimeout(timer);
         readyAt = Date.now() + 1_000;
+        if (active) {
+          editedWhileActive = true;
+        } else {
+          pending = true;
+        }
         schedule();
       }
       return;
@@ -109,6 +115,7 @@ export function createNewSessionTitle(
     }
     pending = false;
     active = true;
+    editedWhileActive = false;
     try {
       const result = await preparing.client.request<{ title: string | null }>(
         "sessions.title.prepare",
@@ -124,6 +131,9 @@ export function createNewSessionTitle(
       }
     } catch {
     } finally {
+      if (current === preparing && !title?.trim() && editedWhileActive) {
+        pending = true;
+      }
       active = false;
       schedule();
     }

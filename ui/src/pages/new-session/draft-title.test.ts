@@ -84,6 +84,55 @@ it("retains a prepared title when edits only change text beyond the request cap"
   expect(titles.takePreparedTitle()).toBe("Prepared");
 });
 
+it.each(["empty", "failure"])("retries a %s title after a later tail edit", async (outcome) => {
+  const { edit, prepare, titles, synchronizeTitles } = fixture();
+  if (outcome === "empty") {
+    prepare.mockResolvedValueOnce({ title: "" });
+  } else {
+    prepare.mockRejectedValueOnce(new Error("provider unavailable"));
+  }
+  const opening = "review the release checklist ".repeat(40);
+  edit(opening);
+  await vi.advanceTimersByTimeAsync(1_000);
+  synchronizeTitles();
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(prepare).toHaveBeenCalledOnce();
+  edit(`${opening} more details`);
+  await vi.advanceTimersByTimeAsync(999);
+  expect(prepare).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(prepare).toHaveBeenCalledTimes(2);
+  expect(titles.takePreparedTitle()).toBe("Prepared");
+});
+
+it("retries an empty in-flight title only if the draft changed while waiting", async () => {
+  const { edit, prepare, titles, finish } = fixture(true);
+  const opening = "review the release checklist ".repeat(40);
+  edit(opening);
+  await vi.advanceTimersByTimeAsync(1_000);
+  edit(`${opening} more details`);
+  await vi.advanceTimersByTimeAsync(600);
+  finish({ title: "" });
+  await vi.advanceTimersByTimeAsync(399);
+  expect(prepare).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(prepare).toHaveBeenCalledTimes(2);
+  expect(titles.takePreparedTitle()).toBe("Prepared");
+});
+
+it("cancels an empty-result retry when the draft switches to incognito", async () => {
+  const { edit, flow, prepare, finish, synchronizeTitles } = fixture(true);
+  const opening = "review the release checklist ".repeat(40);
+  edit(opening);
+  await vi.advanceTimersByTimeAsync(1_000);
+  edit(`${opening} more details`);
+  flow.setVisibility("incognito");
+  synchronizeTitles();
+  finish({ title: "" });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(prepare).toHaveBeenCalledOnce();
+});
+
 it("waits a full idle second after tail edits before sending the first request", async () => {
   const { edit, prepare } = fixture();
   const opening = "review the release checklist ".repeat(40);
