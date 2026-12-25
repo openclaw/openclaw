@@ -565,7 +565,7 @@ PostgreSQL needs more round trips than SQLite, so keep the server close to the G
 
 ### Observe database work
 
-In `pg_stat_database`, successful read-only snapshots count toward `xact_commit`, not `xact_rollback`. Failed snapshots still roll back.
+In `pg_stat_database`, successful runtime snapshots count toward `xact_commit`. Failed reads and offline database port snapshots still count toward `xact_rollback`.
 
 Subscribe to `openclaw.database.statement`, `openclaw.database.slow_statement` and `openclaw.database.request` in each Node.js process or worker you measure.
 

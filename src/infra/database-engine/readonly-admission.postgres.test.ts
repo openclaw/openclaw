@@ -1,6 +1,6 @@
 import path from "node:path";
 import { getEnvironmentData } from "node:worker_threads";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { PostgresSyncConnection } from "../postgres-sync/connection.js";
@@ -131,9 +131,13 @@ describe.skipIf(!connection)("read-only PostgreSQL admission", () => {
         expect(() => reader.exec("ALTER TABLE items ADD COLUMN forbidden TEXT")).toThrow(
           /read.only/i,
         );
+        using queries = vi.spyOn(reader, "query");
         reader.runTransaction(() => {
           expect(() => reader.exec("SET TRANSACTION READ WRITE")).toThrow(/transaction/i);
         });
+        expect(queries.mock.calls.at(-1)).toEqual(["ROLLBACK"]);
+        reader.runTransaction(() => reader.exec("SELECT 1"));
+        expect(queries.mock.calls.at(-1)).toEqual(["COMMIT"]);
         reader.exec("SET default_transaction_read_only = off");
         expect(() => reader.exec("INSERT INTO items VALUES (3, 'override-denied')")).toThrow(
           /read.only/i,

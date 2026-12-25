@@ -189,8 +189,9 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
                 .prepare("SELECT pg_export_snapshot() AS snapshot")
                 .get()?.snapshot;
             const response = await channel.request(snapshot);
+            const readSucceeded = response.input === true;
             response.consumed();
-            success = true;
+            success = readSucceeded;
           } finally {
             try {
               if (db.isTransaction) {

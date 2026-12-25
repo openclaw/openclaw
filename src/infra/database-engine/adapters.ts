@@ -201,7 +201,7 @@ export function runEngineStoreReadSnapshot<T>(
 }
 
 export function beginEngineStoreReadSnapshot(db: DatabaseSync | PostgresSqlConnection): {
-  close: (success: boolean) => void;
+  close: () => void;
 } {
   if (db.isTransaction) {
     throw new Error("Streaming read snapshot requires a dedicated connection");
@@ -213,10 +213,10 @@ export function beginEngineStoreReadSnapshot(db: DatabaseSync | PostgresSqlConne
       : "BEGIN DEFERRED",
   );
   return {
-    close(success) {
+    close() {
       if (db.isTransaction) {
         // sqlite-allow-raw: A read snapshot never publishes writes.
-        db.exec(success && isPostgresSqlConnection(db) ? "COMMIT" : "ROLLBACK");
+        db.exec("ROLLBACK");
       }
     },
   };

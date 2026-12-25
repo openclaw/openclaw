@@ -66,7 +66,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   private readonly bridgeParameters: Parameters<typeof createPostgresBridge>[0];
   private failure: Error | undefined;
   private outcomeUnknown = true;
-  private readOnlyTransaction = false;
+  private readOnlyTransaction?: "active" | "failed";
   private pendingWrite = false;
   private readonly mainThread = threadId === 0;
   private readonly reuseKey?: string;
@@ -277,8 +277,10 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       }
       if (request.operation === "query" && /^\s*COMMIT\b/i.test(request.sql)) {
         this.isTransaction = false;
-        this.readOnlyTransaction = false;
+        this.readOnlyTransaction = undefined;
         this.finishWrite();
+      } else if (this.readOnlyTransaction) {
+        this.readOnlyTransaction = "failed";
       }
       throw decodePostgresError(reply.error);
     }
@@ -314,8 +316,9 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     const wasReadOnlyTransaction = this.readOnlyTransaction;
     this.isTransaction = result.inTransaction;
     this.readOnlyTransaction =
-      this.isTransaction &&
-      (wasReadOnlyTransaction || /^\s*BEGIN\b[^;]*\bREAD\s+ONLY\b/i.test(sql));
+      this.isTransaction && (wasReadOnlyTransaction || /^\s*BEGIN\b[^;]*\bREAD\s+ONLY\b/i.test(sql))
+        ? "active"
+        : undefined;
     if (/^\s*COMMIT\s*;?\s*$/i.test(sql) && result.command !== "COMMIT") {
       this.finishWrite();
       throw new Error("PostgreSQL transaction rolled back instead of committing");
@@ -347,7 +350,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   }
 
   exec(sql: string): void {
-    this.query(sql);
+    this.query(this.readOnlyTransaction === "failed" && sql === "COMMIT" ? "ROLLBACK" : sql);
   }
 
   prepare(sql: string): SqlStatement {

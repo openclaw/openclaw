@@ -1,6 +1,6 @@
 import { sql } from "kysely";
-import { beginEngineStoreReadSnapshot } from "../../infra/database-engine/adapters.js";
 import { jsonPickObject, jsonValid } from "../../infra/database-engine/json-values.js";
+import { beginStreamingReadSnapshot } from "../../infra/database-engine/streaming-read-snapshot.js";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -78,7 +78,7 @@ function* readHistoryCandidateRows(
     return;
   }
   const bounded = select.limit(CANDIDATE_BATCH_SIZE);
-  const snapshot = beginEngineStoreReadSnapshot(db);
+  const endSnapshot = beginStreamingReadSnapshot(db);
   let success = false;
   try {
     let cursor: { createdAt: number; id: string } | undefined;
@@ -101,7 +101,7 @@ function* readHistoryCandidateRows(
       cursor = { createdAt: last.created_at, id: last.task_id };
     }
   } finally {
-    snapshot.close(success);
+    endSnapshot(success);
   }
 }
 
