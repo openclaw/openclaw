@@ -366,7 +366,7 @@ Runtime startup and control operations have 120 seconds by default. For a slower
 openclaw config set plugins.entries.acpx.config.timeoutSeconds 180
 ```
 
-Turns use OpenClaw's agent and run timeouts instead, including `/acp timeout`, and can run longer than this limit. `sessions_spawn` has no per-call timeout; set `agents.defaults.subagents.runTimeoutSeconds`.
+Turns use OpenClaw's agent and run timeouts instead, including `/acp timeout`, and can run longer than this limit. For `sessions_spawn`, use [`runTimeoutSeconds`](/tools/acp-agents/sessions) to limit each turn, including later turns in a persistent session. Omit it to use `agents.defaults.subagents.runTimeoutSeconds`. A value of `0` leaves the normal ACP agent timeout in effect.
 
 ### Idle agent processes
 
