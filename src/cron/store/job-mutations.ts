@@ -4,6 +4,7 @@ import {
   sessionCreatorProfileId,
   sessionIsolationProfileId,
 } from "../../config/sessions/session-entry-provenance.js";
+import { decodeGatewayOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { assertCronBindApplies } from "../bind-parent.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
@@ -35,6 +36,7 @@ import {
   requiresCronRecreation,
   suspendedCronProfile,
 } from "../service/openclaw-id-impact.js";
+import { applyStandaloneCronJob } from "../standalone.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../stream-exec-authority.js";
 import { decodeCronStreamOperatorSource } from "../stream-operator-source.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
@@ -369,6 +371,35 @@ export function planCronJobMutation(
         throw new TypeError("This automation is no longer offered to you. Refresh and try again.");
       }
       nextJob = cloneCronJobForMutation(previousJob);
+      if (options.makeStandalone) {
+        if (
+          Object.keys(mutation.patch).length > 0 ||
+          options.sourceConversation ||
+          options.bindSourceConversation ||
+          options.offerOwnerProfileId !== undefined ||
+          options.adoptPersonalOwner ||
+          options.runtimeAuthority ||
+          options.toolsAllowProvenance ||
+          options.requireOwnerReauthorization ||
+          options.watchedCommandExited
+        ) {
+          throw new TypeError("Make this automation standalone separately from other edits.");
+        }
+        applyStandaloneCronJob(nextJob, { cronConfig, defaultAgentId });
+        const source =
+          options.operatorSource && decodeGatewayOperatorRecoverySource(options.operatorSource);
+        if (
+          !options.operatorSourceCaptured ||
+          source?.kind !== "gateway" ||
+          source.snapshot.participationCeiling ||
+          source.snapshot.profileId !== nextJob.ownerProfileId ||
+          options.operatorSourceExecutionRevision !== resolveCronOperatorExecutionRevision(nextJob)
+        ) {
+          throw new TypeError(
+            "Making an automation standalone requires fresh independent authorization from its current owner.",
+          );
+        }
+      }
       if (previousJob.openClawIdSuspension) {
         const captured = options.operatorSource;
         const profileId = suspendedCronProfile(previousJob);
@@ -422,7 +453,9 @@ export function planCronJobMutation(
         const { ownerProfileId: _proposed, ...otherEdits } = mutation.patch;
         patch = otherEdits;
       }
-      applyJobPatch(nextJob, patch, { ...validation, scheduleValidationNowMs: now });
+      if (!options.makeStandalone) {
+        applyJobPatch(nextJob, patch, { ...validation, scheduleValidationNowMs: now });
+      }
       if (options.sourceConversation) {
         nextJob.sourceConversation = options.sourceConversation;
       }
@@ -437,7 +470,9 @@ export function planCronJobMutation(
         nextJob.sourceConversation = { ...options.bindSourceConversation };
       }
       applyCronStreamSandboxTarget(nextJob, options.streamSandbox);
-      prepareDelivery?.(previousJob, nextJob);
+      if (!options.makeStandalone) {
+        prepareDelivery?.(previousJob, nextJob);
+      }
       if (options.operatorSource) {
         requestedExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
       }
@@ -447,23 +482,27 @@ export function planCronJobMutation(
         source: options.streamOperatorSource,
         patch: mutation.patch,
       });
-      finalizeUpdatedJob({
-        job: previousJob,
-        nextJob,
-        now,
-        schedulingInputsRequested:
-          mutation.patch.schedule !== undefined ||
-          options.streamSandbox !== undefined ||
-          mutation.patch.enabled !== undefined ||
-          "trigger" in mutation.patch ||
-          "pacing" in mutation.patch,
-        scheduleChanged: mutation.patch.schedule !== undefined,
-        disableRequested: patch.enabled === false,
-        explicitTriggerState: mutation.patch.state,
-        streamRestartExhaustedRequested: mutation.patch.state?.streamRestartExhausted === true,
-        isJobActive: () => previousJob?.state.runningAtMs !== undefined,
-        userTimezone,
-      });
+      if (options.makeStandalone) {
+        nextJob.updatedAtMs = now;
+      } else {
+        finalizeUpdatedJob({
+          job: previousJob,
+          nextJob,
+          now,
+          schedulingInputsRequested:
+            mutation.patch.schedule !== undefined ||
+            options.streamSandbox !== undefined ||
+            mutation.patch.enabled !== undefined ||
+            "trigger" in mutation.patch ||
+            "pacing" in mutation.patch,
+          scheduleChanged: mutation.patch.schedule !== undefined,
+          disableRequested: patch.enabled === false,
+          explicitTriggerState: mutation.patch.state,
+          streamRestartExhaustedRequested: mutation.patch.state?.streamRestartExhausted === true,
+          isJobActive: () => previousJob?.state.runningAtMs !== undefined,
+          userTimezone,
+        });
+      }
       if (options.watchedCommandExited) {
         nextJob.state.oneShotEnded = true;
       }
@@ -512,8 +551,9 @@ export function planCronJobMutation(
     }
     reconcileCronChannelRequesterAuthority({
       job: nextJob,
-      previousJob:
-        previousJob && options.bindSourceConversation
+      previousJob: options.makeStandalone
+        ? undefined
+        : previousJob && options.bindSourceConversation
           ? { ...previousJob, sourceConversation: nextJob.sourceConversation }
           : previousJob,
       toolsAllowProvenance: options.toolsAllowProvenance,
@@ -534,7 +574,7 @@ export function planCronJobMutation(
       }
       reconcileCronOperatorSource({
         job: nextJob,
-        previousJob,
+        previousJob: options.makeStandalone ? undefined : previousJob,
         captured: options.operatorSource,
         requestedExecutionRevision,
         capturedExecutionRevision:
@@ -543,6 +583,11 @@ export function planCronJobMutation(
             : options.operatorSourceExecutionRevision,
         defaultAgentId,
       });
+    }
+    if (options.makeStandalone && nextJob.operatorSource?.source !== options.operatorSource) {
+      throw new TypeError(
+        "The automation definition changed during standalone authorization. Refresh and retry.",
+      );
     }
     if (
       previousJob?.openClawIdSuspension &&

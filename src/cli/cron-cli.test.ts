@@ -835,6 +835,27 @@ it.each([
   });
 });
 
+it("asks for standalone creation and detaches the exact stored revision without a replacement job", async () => {
+  expect(await namedAdd("--message", "summary", "--no-deliver", "--standalone")).toMatchObject({
+    standalone: true,
+    sessionTarget: "isolated",
+    delivery: { mode: "none" },
+  });
+  resetGatewayMock();
+  callGatewayFromCli.mockResolvedValueOnce({
+    ...createCronJob("job-1", "Existing"),
+    configRevision: "reviewed",
+  });
+  await parse([...EDIT, "--standalone"]);
+  expect(rpcParams("cron.get")).toEqual({ id: "job-1" });
+  expect(rpcParams("cron.update")).toEqual({
+    id: "job-1",
+    patch: {},
+    standalone: true,
+    expectedConfigRevision: "reviewed",
+  });
+});
+
 it("applies exact mode without replacing the cron expression", async () => {
   expect(
     await editSchedule(

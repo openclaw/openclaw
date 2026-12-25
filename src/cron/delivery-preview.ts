@@ -7,6 +7,7 @@ import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admis
 import { SessionMetadataUnavailableError } from "../state/session-metadata-unavailable-error.js";
 import {
   CRON_AGENT_SELECTION_REQUIRED_MESSAGE,
+  resolveCronJobEffectiveAgentId,
   tryResolveCronJobEffectiveAgentId,
 } from "./agent-id.js";
 import { resolveCronDeliveryDefaultsScope } from "./delivery-defaults.js";
@@ -195,6 +196,43 @@ async function resolvePreparedCronDeliveryPreview(
               ? `resolved from last, session ${deliverySessionKey}`
               : "resolved from last, main session",
   };
+}
+
+export async function assertStandaloneDeliveryUnchanged(
+  cfg: OpenClawConfig,
+  previous: CronStoredJob,
+  standalone: CronStoredJob,
+  defaultAgentId?: string,
+) {
+  const delivery = previous.delivery;
+  if (delivery?.mode !== "announce") {
+    return;
+  }
+  const resolve = (job: CronStoredJob) =>
+    resolveDeliveryTarget(
+      cfg,
+      resolveCronJobEffectiveAgentId(job, defaultAgentId),
+      {
+        ...delivery,
+        sessionTarget: job.sessionTarget,
+        sessionKey: resolveCronDeliverySessionKey(job),
+        sourceConversation: job.sourceConversation,
+      },
+      { dryRun: true },
+    );
+  const [before, after] = await Promise.all([resolve(previous), resolve(standalone)]);
+  if (
+    !before.ok ||
+    !after.ok ||
+    before.channel !== after.channel ||
+    before.to !== after.to ||
+    before.accountId !== after.accountId ||
+    before.threadId !== after.threadId
+  ) {
+    throw new TypeError(
+      "The destination could change without this conversation. Specify the delivery account, recipient, and any thread before detaching.",
+    );
+  }
 }
 
 export async function resolveCronDeliveryPreview(
