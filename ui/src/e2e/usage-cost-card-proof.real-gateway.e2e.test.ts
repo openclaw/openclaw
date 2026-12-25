@@ -4,6 +4,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.js";
+import { CHAT_SNAPSHOT_PROJECTION_VERSION } from "../pages/chat/session-snapshot-record.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
@@ -364,10 +365,11 @@ suite.define(() => {
                       const rawLeaf = sessionInfo.activeLeafEntryId;
                       const hasActiveLeaf = typeof rawLeaf === "string" && rawLeaf.length > 0;
                       const leafAdvanced = hasActiveLeaf && rawLeaf !== lastHistoryLeafEntryId;
+                      const isFullHistory = !Object.hasOwn(payload, "kind");
                       if (hasActiveLeaf) {
                         lastHistoryLeafEntryId = rawLeaf;
                       }
-                      if (leafAdvanced && commandSent) {
+                      if (leafAdvanced && isFullHistory && commandSent && frame.ok === true) {
                         authoritativeHistorySeen = true;
                       }
                       trace.push({
@@ -376,9 +378,11 @@ suite.define(() => {
                         count: list.length,
                         hasActiveLeaf,
                         leafAdvanced,
+                        full: isFullHistory,
+                        ok: frame.ok === true,
                       });
                       note(
-                        `chat.history res count=${list.length} hasActiveLeaf=${hasActiveLeaf} leafAdvanced=${leafAdvanced}`,
+                        `chat.history res count=${list.length} full=${isFullHistory} ok=${String(frame.ok === true)} hasActiveLeaf=${hasActiveLeaf} leafAdvanced=${leafAdvanced}`,
                       );
                       setTimeout(() => {
                         void chatControls(page)
@@ -962,13 +966,7 @@ suite.define(() => {
             await aItem.click();
             await expect
               .poll(
-                async () => {
-                  const text = await paneText();
-                  return (
-                    text.includes("Usage totals may be incomplete") ||
-                    text.includes(`Last 30 days: $${AGENT_COST.toFixed(2)}`)
-                  );
-                },
+                async () => (await paneText()).includes(`Last 30 days: $${AGENT_COST.toFixed(2)}`),
                 { timeout: 15_000, interval: 250 },
               )
               .toBe(true);
@@ -979,9 +977,9 @@ suite.define(() => {
               .getByRole("button", { name: "Retry queued message" })
               .count();
             note(
-              `back on thread A: card note=${noteOnA} fresh=${freshOnA} (either acceptable), retryQueuedItems=${retryOnA}`,
+              `back on thread A: card note=${noteOnA} fresh=${freshOnA}, retryQueuedItems=${retryOnA}`,
             );
-            expect(noteOnA || freshOnA).toBe(true);
+            expect(freshOnA).toBe(true);
             expect(retryOnB).toBe(0);
             expect(retryOnA).toBe(0);
             expect(pageErrors).toBe(0);
@@ -1032,12 +1030,120 @@ suite.define(() => {
       const ROW_ONE = "upgrade-row-one";
       const ROW_TWO = "upgrade-row-two";
       const ROW_THREE = "upgrade-row-three";
+      let releaseHeldHistory: (() => void) | null = null;
+      let releaseHeldWindow: (() => void) | null = null;
       try {
         await waitForControlUiAssetsReady(suite.server.baseUrl);
         await suite.withPage(
           { locale: "en-US", timezoneId: "UTC", viewport, serviceWorkers: "block" },
           async ({ page }) => {
+            let holdHistory = false;
+            let partialCardPhase = false;
+            let windowReadCount = 0;
+            let heldHistoryCount = 0;
+            let historyRequestsInHoldWindow = 0;
             await pairFixture(page, instance);
+            await page.routeWebSocket(
+              (url) => String(url.port) === String(instance.port),
+              (ws) => {
+                const server = ws.connectToServer();
+                const requests = new Map<
+                  string,
+                  { method: string; params: Record<string, unknown> }
+                >();
+                ws.onMessage((message) => {
+                  const frame = tryParseFrame(message);
+                  if (frame?.type === "req") {
+                    const method = String(frame.method);
+                    const params = asRecord(frame.params);
+                    const id = typeof frame.id === "string" ? frame.id : undefined;
+                    if (id !== undefined) {
+                      requests.set(id, { method, params });
+                    }
+                    if (holdHistory && (method === "chat.startup" || method === "chat.history")) {
+                      historyRequestsInHoldWindow += 1;
+                    }
+                    if (
+                      partialCardPhase &&
+                      method === "sessions.usage" &&
+                      params.projection === "overview" &&
+                      id !== undefined
+                    ) {
+                      windowReadCount += 1;
+                      if (windowReadCount >= 2) {
+                        note(`HELD refresh window read request id=${id.slice(0, 8)}`);
+                        trace.push({
+                          atMs: elapsed(),
+                          dir: "page>gw",
+                          kind: "req-held",
+                          method,
+                          id,
+                        });
+                        releaseHeldWindow = () => {
+                          note("releasing held refresh window read request");
+                          server.send(message);
+                          releaseHeldWindow = null;
+                        };
+                        return;
+                      }
+                    }
+                  }
+                  server.send(message);
+                });
+                server.onMessage((message) => {
+                  const frame = tryParseFrame(message);
+                  const meta = frame?.type === "res" ? requests.get(String(frame.id)) : undefined;
+                  if (
+                    holdHistory &&
+                    frame?.type === "res" &&
+                    (meta?.method === "chat.history" || meta?.method === "chat.startup")
+                  ) {
+                    if (meta.params.sessionKey === sessionKey) {
+                      heldHistoryCount += 1;
+                      note(
+                        `HELD ${String(meta.method)} response id=${String(frame.id).slice(0, 8)}`,
+                      );
+                      trace.push({
+                        atMs: elapsed(),
+                        dir: "gw>page",
+                        kind: "res-held",
+                        method: String(meta.method),
+                      });
+                      releaseHeldHistory = () => {
+                        note("releasing held chat.history response");
+                        ws.send(message);
+                        releaseHeldHistory = null;
+                      };
+                      return;
+                    }
+                  }
+                  if (
+                    partialCardPhase &&
+                    frame?.type === "res" &&
+                    meta?.method === "sessions.usage" &&
+                    meta.params.projection === "overview" &&
+                    windowReadCount === 1
+                  ) {
+                    const payload = asRecord(frame.payload);
+                    note("substituting partial cacheStatus on the command window read");
+                    trace.push({
+                      atMs: elapsed(),
+                      dir: "gw>page",
+                      kind: "res-partial-substituted",
+                      method: "sessions.usage",
+                    });
+                    ws.send(
+                      JSON.stringify({
+                        ...frame,
+                        payload: { ...payload, cacheStatus: PARTIAL_CACHE },
+                      }),
+                    );
+                    return;
+                  }
+                  ws.send(message);
+                });
+              },
+            );
             await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
             await waitForControlUiGatewayReady(page);
             const controls = chatControls(page);
@@ -1144,7 +1250,7 @@ suite.define(() => {
                   const record = await readSnapshotRecord();
                   return (
                     record !== null &&
-                    record.projectionVersion === 20 &&
+                    record.projectionVersion === CHAT_SNAPSHOT_PROJECTION_VERSION &&
                     snapshotMessages(record).length >= 2
                   );
                 },
@@ -1156,7 +1262,7 @@ suite.define(() => {
               .toBe(true);
             const compatibleRecord = (await readSnapshotRecord()) as Record<string, unknown>;
             note(
-              `app wrote a compatible version-20 snapshot (${snapshotMessages(compatibleRecord).length} rows)`,
+              `app wrote a compatible snapshot (version ${CHAT_SNAPSHOT_PROJECTION_VERSION}, ${snapshotMessages(compatibleRecord).length} rows)`,
             );
             trace.push({
               atMs: elapsed(),
@@ -1241,7 +1347,10 @@ suite.define(() => {
             const postEvictionRecord = await readSnapshotRecord();
             const postEvictionVersion =
               postEvictionRecord === null ? null : postEvictionRecord.projectionVersion;
-            expect(postEvictionVersion === null || postEvictionVersion === 20).toBe(true);
+            expect(
+              postEvictionVersion === null ||
+                postEvictionVersion === CHAT_SNAPSHOT_PROJECTION_VERSION,
+            ).toBe(true);
             note(
               `version-19 record retired (post-reload version=${postEvictionVersion ?? "absent"}); rows restored in order from Gateway history`,
             );
@@ -1256,7 +1365,9 @@ suite.define(() => {
               .poll(
                 async () => {
                   const record = await readSnapshotRecord();
-                  return record !== null && record.projectionVersion === 20;
+                  return (
+                    record !== null && record.projectionVersion === CHAT_SNAPSHOT_PROJECTION_VERSION
+                  );
                 },
                 {
                   timeout: 30_000,
@@ -1266,8 +1377,38 @@ suite.define(() => {
               .toBe(true);
             const restoredRecord = (await readSnapshotRecord()) as Record<string, unknown>;
             const savedAtBefore = restoredRecord.savedAt;
+            holdHistory = true;
             await page.reload();
             await waitForControlUiGatewayReady(page);
+            await expect
+              .poll(
+                async () => {
+                  const text = await paneText();
+                  return text.includes(ROW_ONE) && text.includes(ROW_TWO);
+                },
+                {
+                  timeout: 20_000,
+                  interval: 250,
+                },
+              )
+              .toBe(true);
+            await new Promise((resolve) => {
+              setTimeout(resolve, 4_000);
+            });
+            const heldText = await paneText();
+            expect(heldText.indexOf(ROW_TWO)).toBeGreaterThan(heldText.indexOf(ROW_ONE));
+            note(
+              `compatible snapshot restored rows in order (history requests in window: ${historyRequestsInHoldWindow}, held responses: ${heldHistoryCount})`,
+            );
+            trace.push({
+              atMs: elapsed(),
+              phase: "compatible-restored-under-held-history",
+              rowsInOrderWhileHeld: true,
+              historyRequestsInHoldWindow,
+              heldHistoryResponses: heldHistoryCount,
+            });
+            holdHistory = false;
+            releaseHeldHistory?.();
             await expect
               .poll(
                 async () => {
@@ -1284,18 +1425,23 @@ suite.define(() => {
             expect(restoredText.indexOf(ROW_TWO)).toBeGreaterThan(restoredText.indexOf(ROW_ONE));
             const restoredRecordAfter = await readSnapshotRecord();
             expect(restoredRecordAfter).not.toBeNull();
-            expect((restoredRecordAfter as Record<string, unknown>).projectionVersion).toBe(20);
-            note("compatible version-20 snapshot survived reload and restored rows in order");
+            expect((restoredRecordAfter as Record<string, unknown>).projectionVersion).toBe(
+              CHAT_SNAPSHOT_PROJECTION_VERSION,
+            );
+            note(
+              `compatible version-${CHAT_SNAPSHOT_PROJECTION_VERSION} snapshot survived reload and restored rows in order`,
+            );
             trace.push({
               atMs: elapsed(),
               phase: "compatible-snapshot-restored",
               recordSurvived: true,
-              projectionVersion: 20,
+              projectionVersion: CHAT_SNAPSHOT_PROJECTION_VERSION,
               savedAtAdvanced:
                 (restoredRecordAfter as Record<string, unknown>).savedAt !== savedAtBefore,
               rowsInOrder: true,
             });
 
+            partialCardPhase = true;
             await controls.composer.fill("/usage cost");
             await controls.composer.press("Control+Enter");
             await expect
@@ -1304,7 +1450,19 @@ suite.define(() => {
                 interval: 250,
               })
               .toBe(true);
-            note("usage cost card is live in the pane");
+            await expect
+              .poll(async () => (await paneText()).includes(CACHE_NOTE), {
+                timeout: 30_000,
+                interval: 250,
+              })
+              .toBe(true);
+            note("usage cost card is live in the pane and visibly partial");
+            trace.push({
+              atMs: elapsed(),
+              phase: "partial-card-visible",
+              visiblyPartial: true,
+              heldWindowReads: windowReadCount >= 2 ? 1 : 0,
+            });
 
             await controls.composer.fill(ROW_THREE);
             await controls.send.click();
@@ -1329,7 +1487,7 @@ suite.define(() => {
             const finalRecord = (await readSnapshotRecord()) as Record<string, unknown>;
             const finalMessages = snapshotMessages(finalRecord);
             const cardExcluded = !hasLocalPresentationCard(finalMessages);
-            expect(finalRecord.projectionVersion).toBe(20);
+            expect(finalRecord.projectionVersion).toBe(CHAT_SNAPSHOT_PROJECTION_VERSION);
             expect(cardExcluded).toBe(true);
             const paneStillHasCard = (await paneText()).includes("Usage cost");
             expect(paneStillHasCard).toBe(true);
@@ -1342,8 +1500,10 @@ suite.define(() => {
               projectionVersion: finalRecord.projectionVersion,
               cardExcludedFromSnapshot: cardExcluded,
               cardLiveInPane: paneStillHasCard,
+              visiblyPartial: true,
               persistedRowCount: finalMessages.length,
             });
+            releaseHeldWindow?.();
           },
         );
       } finally {
