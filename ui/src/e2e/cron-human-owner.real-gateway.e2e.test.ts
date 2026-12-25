@@ -636,9 +636,11 @@ suite.define(() => {
     await member.goto(new URL("automations", urls[1]).toString());
     await waitForControlUiGatewayReady(member);
     const other = "agent:main:garden-other-sign-in";
-    for (const key of [firstSignInParent, other]) {
-      await rpc(member, "sessions.create", { key, agentId: "main" });
-    }
+    const parent = await rpc<{ key: string; sessionId: string }>(member, "sessions.create", {
+      key: firstSignInParent,
+      agentId: "main",
+    });
+    await rpc(member, "sessions.create", { key: other, agentId: "main" });
     const before = await rpc<CronJob>(member, "cron.get", { id: firstSignInJobId });
     const readStoredJobs = async () =>
       (
@@ -676,7 +678,7 @@ suite.define(() => {
     });
     const stored = await readStoredJobs();
     expect(stored.find((job) => job.id === firstSignInJobId)).toMatchObject({
-      sourceConversation: { sessionKey: firstSignInParent },
+      sourceConversation: { sessionKey: parent.key, sessionId: parent.sessionId },
       operatorSource: { source: { snapshot: { profileId: profiles[1] } } },
     });
     expect(stored.find((job) => job.id === independentSignInJobId)).toMatchObject({
