@@ -2917,6 +2917,10 @@ describe("shared chat history transient recovery", () => {
     "disconnect",
     "history",
     "history without page",
+    "reset own first",
+    "reset answer first",
+    "reset during",
+    "reset with queue",
     "answer first",
     "answer first then queue",
     "answer first then hide",
@@ -2937,6 +2941,8 @@ describe("shared chat history transient recovery", () => {
         currentSessionId: "s",
         chatRunId: "run",
       });
+      const reset = kind.startsWith("reset ");
+      const duringReset = kind === "reset during" || kind === "reset with queue";
       const info = { key: "main", sessionId: "s", sharingRole: "member", invitedAccess: "send" };
       const history = () => reads().filter((frame) => frame.method === "chat.history");
       const lookups = () => reads().filter((frame) => frame.method === own);
@@ -2944,6 +2950,7 @@ describe("shared chat history transient recovery", () => {
       socket.emitMessage(
         gatewaySuccessFrame(history()[0].id, {
           sessionInfo: { ...info, status: "running", hasActiveRun: true },
+          ...(reset ? { deltaCursor: "rejected" } : {}),
           messages: [],
           inFlightRun: { runId: "run", startedAt: 1, events: [] },
           pendingInputs: { items: [], total: 0, queuedCount: 0 },
@@ -2964,7 +2971,7 @@ describe("shared chat history transient recovery", () => {
       const { first, later } = queuedPair();
       const page = { items: [later], total: 1, queuedCount: 1 };
       const revoked = { ...first, state: "cancelled", queued: undefined, endCause: "revoked" };
-      const delayed = kind.startsWith("answer first");
+      const delayed = kind.startsWith("answer first") || kind === "reset answer first";
       const deliverOwn = async () => {
         socket.emitMessage(
           gatewaySuccessFrame(lookups()[0].id, {
@@ -2974,15 +2981,19 @@ describe("shared chat history transient recovery", () => {
         );
         await vi.advanceTimersByTimeAsync(0);
       };
-      if (!delayed) {
+      if (!delayed && !duringReset) {
         await deliverOwn();
         expect(client.connected).toBe(true);
         expect(getChatPendingInputs(state)?.page.items).toMatchObject([
           { id: "first", state: "cancelled", endCause: "revoked" },
         ]);
       }
-      const omitted = kind === "history without page" || delayed;
-      const recovered = kind === "history" || omitted;
+      const omitted =
+        kind === "history without page" ||
+        delayed ||
+        kind === "reset during" ||
+        kind === "reset own first";
+      const recovered = kind === "history" || omitted || reset;
       const live = kind.startsWith("live");
       if (kind === "new queue") {
         applyChatPendingInputs(state, page);
@@ -3007,7 +3018,21 @@ describe("shared chat history transient recovery", () => {
           message: { role: "assistant", content: "Live answer" },
         });
       }
-      const id = history()[2].id;
+      if (reset) {
+        expect(history()[2].params.cursor).toBe("rejected");
+        socket.emitMessage(gatewaySuccessFrame(history()[2].id, { kind: "reset" }));
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.dynamicImportSettled();
+        expect(history()).toHaveLength(4);
+        expect(history()[3].params.cursor).toBeUndefined();
+        if (duringReset) {
+          await deliverOwn();
+          expect(getChatPendingInputs(state)?.page.items).toMatchObject([
+            { id: "first", endCause: "revoked" },
+          ]);
+        }
+      }
+      const id = history().at(-1)!.id;
       if (kind === "disconnect") {
         await vi.advanceTimersByTimeAsync(31_000);
         expect(socket.lastClose?.reason).toBe("gateway first reply timeout");
@@ -3071,7 +3096,8 @@ describe("shared chat history transient recovery", () => {
         kind === "history" ||
         kind === "new queue" ||
         kind === "live" ||
-        kind === "answer first then queue"
+        kind === "answer first then queue" ||
+        kind === "reset with queue"
       ) {
         expect(view?.queuedInputs.map((item) => item.id)).toEqual(["later"]);
         expect(view?.ownOnly).toBeUndefined();
@@ -3087,7 +3113,7 @@ describe("shared chat history transient recovery", () => {
         live ? "idle" : recovered ? "committed" : "failed",
       );
       expect(lookups()).toHaveLength(paging ? 2 : 1);
-      expect(history()).toHaveLength(3);
+      expect(history()).toHaveLength(reset ? 4 : 3);
       expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
     },
   );
