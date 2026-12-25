@@ -866,8 +866,9 @@ const reviewedOperations = new Map([
         operations: [
           "readSessionTranscriptVisibleMessageDeltaCore",
           "resolveVisibleDeltaRange",
+          "readTouchedFilesVisibleDeltaPage",
           "readVisibleDeltaMetadata",
-          "readVisibleDeltaPayload",
+          "readVisibleDeltaPayloadRows",
         ],
         evidence:
           "Visible delta has only session-history-read-operation.worker.ts and the registered execution-worker visibleDelta operation as callers; the accessor reexport adds no native value caller. Its private range, metadata, and payload helpers are called only by the visible delta core.",
@@ -3713,6 +3714,7 @@ const workerModules = new Set([
   "src/config/sessions/session-transcript-replay.kernel.ts",
   "src/plugins/installed-plugin-snapshot-candidates.kernel.ts",
   "src/config/sessions/session-accessor.sqlite-compaction.ts",
+  "src/config/sessions/session-accessor.sqlite-parent-fork-read.ts",
   "src/agents/sandbox/persistent-exec-store.kernel.ts",
   "src/state/openclaw-agent-execution-maintenance.ts",
   "src/config/sessions/session-accessor.sqlite-entry-identity.ts",

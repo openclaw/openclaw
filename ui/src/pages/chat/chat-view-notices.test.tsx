@@ -457,7 +457,7 @@ describe("chat view notice integration", () => {
       expect(notice.textContent).toContain("+4 more paths");
       expect(notice.textContent).toContain(conflict.stagedResultRef);
       expect(notice.textContent).toContain("Git Bash on Windows");
-      expect(notice.textContent).toContain("file/directory conflict");
+      expect(notice.textContent).toContain("leaves your file unchanged");
       expect(notice.textContent).toContain("cloud deleted it");
       expect(notice.textContent).toContain("staged ref is missing");
 
@@ -466,20 +466,20 @@ describe("chat view notice integration", () => {
       );
       expect(commands).toEqual([
         "git show 'refs/openclaw/worker-results/claim-123:src/[path]-1.ts'",
-        "git checkout 'refs/openclaw/worker-results/claim-123' -- ':(top,literal)src/[path]-1.ts'",
+        expect.stringContaining("mkdir -- 'src/[path]-1.ts.cloud-laim-123'"),
       ]);
       expect(
         notice.querySelector<HTMLButtonElement>('[aria-label="Copy cloud inspect command"]'),
       ).toBeInstanceOf(HTMLButtonElement);
       expect(
-        notice.querySelector<HTMLButtonElement>('[aria-label="Copy take-cloud command"]'),
+        notice.querySelector<HTMLButtonElement>('[aria-label="Copy keep-both command"]'),
       ).toBeInstanceOf(HTMLButtonElement);
 
       const rows = notice.querySelectorAll(".chat-workspace-conflict-paths li");
       rows[1]?.querySelectorAll<HTMLButtonElement>("button")[1]?.click();
       await Promise.resolve();
       expect(writeText).toHaveBeenCalledWith(
-        "git checkout 'refs/openclaw/worker-results/claim-123' -- ':(top,literal)src/path-2.ts'",
+        expect.stringContaining("mkdir -- 'src/path-2.ts.cloud-laim-123'"),
       );
 
       notice

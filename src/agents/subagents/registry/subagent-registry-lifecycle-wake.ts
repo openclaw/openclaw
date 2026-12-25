@@ -556,18 +556,24 @@ export function scheduleRequesterSettleWake(
     if (Boolean(admittedWake?.pauseNotice) !== Boolean(entry.requesterSettleWake?.pauseNotice)) {
       return;
     }
-    settleObserved = createRequesterWakeSettlement({
+    const covered = batch.some((member) => isSameSubagentRunOwner(member, entry))
+      ? undefined
+      : batch[0];
+    const settle = createRequesterWakeSettlement({
       context,
-      scope,
+      scope: covered ? requesterSettleWakeScope(covered) : scope,
       batch,
       rearmGeneration,
       outcome,
       onCommitted,
       stateContext,
-      admittedWake,
+      admittedWake: covered ? covered.requesterSettleWake : admittedWake,
       release: (members) => releaseRequesterSettleWakeBatch(context, members, rearmGeneration),
     });
-    await settleObserved();
+    if (!covered) {
+      settleObserved = settle;
+    }
+    await settle();
   };
   runWithoutOwnedSessionTranscriptWrites(() => {
     void context

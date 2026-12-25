@@ -16,6 +16,7 @@ import {
   type AuthCredentialReasonCode,
 } from "./credential-state.js";
 import { resolveExplicitAuthOrderSelection } from "./explicit-order.js";
+import { isAgentKeyProfileId } from "./identity.js";
 import { isPendingOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import { dedupeProfileIds } from "./profile-list.js";
 import { isSetupCredentialAccessible } from "./setup-access.js";
@@ -195,8 +196,11 @@ function resolveAuthProfileCandidateOrder(
     Object.entries(profiles)
       .filter(([, profile]) => matchesStoredProvider(profile.provider))
       .map(([profileId]) => profileId);
-  const explicitProfiles = compatibleProfileIds(cfg?.auth?.profiles ?? {});
   const storeProfiles = compatibleProfileIds(store.profiles);
+  const explicitProfiles = [
+    ...compatibleProfileIds(cfg?.auth?.profiles ?? {}),
+    ...storeProfiles.filter(isAgentKeyProfileId),
+  ];
   const baseOrder =
     explicitOrder ?? (explicitProfiles.length > 0 ? explicitProfiles : storeProfiles);
   const repairedFallbackToStoreProfiles =
@@ -249,14 +253,15 @@ function resolveAuthProfileCandidateOrder(
         pendingKeyOrder = explicitOrder;
       }
     }
-    if (automatic || pendingKeyOrder) {
+    const local = store.runtimeLocalProfileIds;
+    const agentKeysOnly = candidates.every((id) => isAgentKeyProfileId(id) && local?.includes(id));
+    if ((automatic && !agentKeysOnly) || pendingKeyOrder) {
       if (!keyMode && !signIns.length) {
         signIns = storeProfiles.filter(isSignIn);
       }
       if (pendingKeyOrder && !signIns.length) {
         signIns = pendingKeyOrder.filter((id) => !store.profiles[id]);
       }
-      const local = store.runtimeLocalProfileIds;
       const ownKeys =
         !signIns.length && local?.length && storeProfiles.some((id) => !local.includes(id))
           ? storeProfiles.filter(

@@ -144,6 +144,21 @@ describe("resolveAuthProfileOrder", () => {
     expect(resolveAuthProfileOrder({ ...request, cfg })).toEqual(["openai:work"]);
   });
 
+  it("keeps a newly saved agent key ahead of unlisted accounts after use", () => {
+    const key = "openai:agent-key-92ab9c12-0ea3-4797-90e0-c3abc1234def";
+    const store = {
+      ...storeWith({
+        "openai:plan": oauth(),
+        "openai:old": createApiKeyCredential("openai", "old"),
+        [key]: createApiKeyCredential("openai", "new"),
+      }),
+      runtimeLocalProfileIds: ["openai:old", key],
+      usageStats: { [key]: { lastUsed: 1 } },
+    };
+    const request = { store, provider: "openai", forModel: "gpt-5.5" };
+    expect(resolveAuthProfileOrder(request)).toEqual([key]);
+  });
+
   it("includes pending OAuth refresh only for settlement-aware runtime resolution", () => {
     const profileId = "openai:pending";
     const pending = createOAuthRefreshFence({
