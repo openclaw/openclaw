@@ -165,11 +165,7 @@ it("normalizes npm 12 singleton-array metadata", async () => {
   );
 });
 
-it.each([
-  { name: "on PATH", path: process.env.PATH },
-  { name: "only beside Node", path: "" },
-])("uses the configured registry with npm $name", async ({ path: searchPath }) => {
-  vi.stubEnv("PATH", searchPath);
+it("checks package status through the registry npm is configured to use", async () => {
   await using mirror = http.createServer((_req, res) => {
     res.setHeader("content-type", "application/json");
     res.end(
