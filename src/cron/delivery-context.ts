@@ -50,15 +50,13 @@ export async function resolveCronStoredDeliveryContext(params: {
   cfg: OpenClawConfig;
   agentId?: string;
   sessionKey?: string;
+  onReadError?: (error: unknown) => void;
 }): Promise<DeliveryContext | undefined> {
   const sessionKey = params.sessionKey?.trim();
   if (!sessionKey) {
     return undefined;
   }
-  const { deliveryContext, threadId } = await extractDeliveryInfo(sessionKey, {
-    cfg: params.cfg,
-    agentId: params.agentId,
-  });
+  const { deliveryContext, threadId } = await extractDeliveryInfo(sessionKey, params);
   if (deliveryContext && threadId) {
     return { ...deliveryContext, threadId };
   }

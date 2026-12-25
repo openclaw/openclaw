@@ -58,6 +58,7 @@ export function registerWorkerPromptTests({ setup, modelRef: MODEL_REF }: Worker
       const finalizationPrompt = JSON.stringify(gateway.inferenceRequests[2]?.context.messages);
       expect(finalizationPrompt).toContain(instruction);
       expect(finalizationPrompt).toContain(silence);
+      expect(gateway.inferenceRequests[2]?.context.tools ?? []).toEqual([]);
     },
   );
 

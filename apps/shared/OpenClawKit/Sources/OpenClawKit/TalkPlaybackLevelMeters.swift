@@ -116,11 +116,13 @@ public final class PCMPlaybackEnvelope {
         return AsyncThrowingStream { continuation in
             let task = Task { @MainActor [weak self] in
                 do {
+                    var hasSample = false
                     for try await chunk in stream {
+                        hasSample = hasSample || chunk.count >= MemoryLayout<Int16>.size
                         self?.append(chunk)
                         continuation.yield(chunk)
                     }
-                    continuation.finish()
+                    continuation.finish(throwing: hasSample ? nil : URLError(.zeroByteResource))
                 } catch {
                     continuation.finish(throwing: error)
                 }

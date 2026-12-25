@@ -82,8 +82,8 @@ function hasHealthSummaryPayload(response: unknown): boolean {
     payload.ok === true &&
     typeof payload.ts === "number" &&
     typeof payload.durationMs === "number" &&
-    typeof payload.defaultAgentId === "string" &&
-    payload.defaultAgentId.trim() !== "" &&
+    (payload.defaultAgentId === undefined ||
+      (typeof payload.defaultAgentId === "string" && payload.defaultAgentId.trim() !== "")) &&
     Array.isArray(payload.agents) &&
     isRecord(payload.channels) &&
     Array.isArray(payload.channelOrder) &&

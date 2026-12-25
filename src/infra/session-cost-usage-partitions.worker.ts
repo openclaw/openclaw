@@ -45,6 +45,7 @@ import {
   type UsageCostFreshnessCheckpoint,
   type UsageCostRollupFacts,
 } from "./session-cost-usage-rollup-codec.js";
+import type { SessionUsageRollupContribution } from "./session-cost-usage-rollup.js";
 import {
   MESSAGE_COLUMNS,
   TOTAL_COLUMNS,
@@ -52,7 +53,11 @@ import {
   type SessionUsageRows,
   type UsageTotalsColumns,
 } from "./session-cost-usage-rows.js";
-import { repairTranscriptUsageTailInTransaction } from "./session-cost-usage-write-through.js";
+import {
+  priceCountedUsageInTransaction,
+  repairTranscriptUsageTailInTransaction,
+  UNPRICED_ROWS_FINGERPRINT,
+} from "./session-cost-usage-write-through.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 
 type CacheDatabase = Pick<DB, "cache_entries">;
@@ -143,6 +148,7 @@ export type SessionUsageRowsWrite = {
   replace: boolean;
   untimestamped: SessionUsageRows;
   recount?: true;
+  tailCosts?: SessionUsageRollupContribution[];
 };
 
 export function writeSessionUsageRowsInDatabase(
@@ -183,18 +189,25 @@ export function writeSessionUsageRowsInDatabase(
         .select(["applied_seq", "checkpoint_generation", "pricing_fingerprint", "rollup_facts"])
         .where("rollup_key", "=", write.rollupId),
     ).rows[0];
+    const unpricedTail =
+      stored?.pricing_fingerprint === UNPRICED_ROWS_FINGERPRINT &&
+      stored.applied_seq === factColumns.applied_seq
+        ? write.tailCosts
+        : undefined;
     const ownedAppliedSeq =
       !write.recount &&
       stored?.applied_seq != null &&
       factColumns.applied_seq !== null &&
       stored.applied_seq >= factColumns.applied_seq &&
       stored.checkpoint_generation === factColumns.checkpoint_generation &&
-      stored.pricing_fingerprint === write.pricingFingerprint &&
+      (unpricedTail || stored.pricing_fingerprint === write.pricingFingerprint) &&
       USAGE_COST_ROLLUP_FACTS_PREFIXES.some((prefix) => stored.rollup_facts?.startsWith(prefix))
         ? stored.applied_seq
         : undefined;
     if (ownedAppliedSeq !== undefined) {
       factColumns.applied_seq = ownedAppliedSeq;
+    } else if (write.tailCosts) {
+      continue;
     }
     const sourceId = executeSqliteQuerySync(
       db,
@@ -225,6 +238,7 @@ export function writeSessionUsageRowsInDatabase(
     ).rows[0]!.source_id;
     sourceIds.push(sourceId);
     if (ownedAppliedSeq !== undefined) {
+      priceCountedUsageInTransaction(db, sourceId, unpricedTail ?? []);
       repairTranscriptUsageTailInTransaction(db, sourceId);
       continue;
     }
@@ -864,6 +878,21 @@ export type SessionUsageSourceCheckpoint = {
   rollupFacts: string | null;
 };
 
+export function readNonSqliteSessionUsageUpdatesInDatabase(
+  db: EngineConnection,
+  checkProgress?: () => void,
+): Map<string, number> | undefined {
+  if (
+    isPostgresSqlConnection(db) ||
+    !hasSessionUsageTables(db) ||
+    !tableHasColumn(db, "session_usage_sources", "rollup_facts") ||
+    !tableHasColumn(db, "session_usage_sources", "checkpoint_mtime_ms")
+  ) {
+    return undefined;
+  }
+  return readSessionUsageArchiveUpdatesInDatabase(db, undefined, checkProgress);
+}
+
 export function readSessionUsageSourceCheckpointsInDatabase(
   db: EngineConnection,
   rollupKeys?: readonly string[],
@@ -959,49 +988,73 @@ export function readSessionUsageSourceFactsInDatabase(
   );
 }
 
-export function readSessionUsageSourceCheckpointsByPrefixInDatabase(
+// A replacement file can predate the requested range even when its previous
+// contents contributed usage there. Only reopen files with overlapping quarters.
+export function readUsageFileKeysInRange(
   db: EngineConnection,
-  prefix: string,
-): SessionUsageSourceCheckpoint[] {
-  if (
-    isPostgresSqlConnection(db) ||
-    !hasSessionUsageTables(db) ||
-    !tableHasColumn(db, "session_usage_sources", "rollup_facts") ||
-    !tableHasColumn(db, "session_usage_sources", "checkpoint_mtime_ms")
-  ) {
-    return [];
+  keys: string[],
+  startMs: number,
+  checkProgress?: () => void,
+): Set<string> {
+  const overlapping = new Set<string>();
+  if (!keys.length || isPostgresSqlConnection(db) || !hasSessionUsageTables(db)) {
+    return overlapping;
   }
   const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
-  const withAppliedSeq = tableHasColumn(db, "session_usage_sources", "applied_seq");
-  const query = kysely
-    .selectFrom("session_usage_sources")
-    .select([
-      "rollup_key",
-      "rollup_updated_at",
-      "pricing_fingerprint",
-      "checkpoint_mtime_ms",
-      "checkpoint_generation",
-      "timed",
-      "rollup_facts",
-    ])
-    .select((eb) => (withAppliedSeq ? eb.ref("applied_seq") : eb.val(null)).as("applied_seq"))
-    .where("rollup_key", ">=", prefix)
-    .where("rollup_key", "<", `${prefix}\uffff`);
-  const rows: SessionUsageSourceCheckpoint[] = [];
-  for (const row of iterateSqliteQuerySync(db, query)) {
-    rows.push({
-      rollupKey: row.rollup_key,
-      updatedAt: row.rollup_updated_at,
-      pricingFingerprint: row.pricing_fingerprint,
-      checkpointMtimeMs: row.checkpoint_mtime_ms,
-      checkpointGeneration: row.checkpoint_generation,
-      appliedSeq: row.applied_seq,
-      timed: row.timed,
-      factsValid: row.rollup_facts !== null,
-      rollupFacts: row.rollup_facts,
-    });
+  for (const batch of chunkItems(keys, 200)) {
+    checkProgress?.();
+    const query = kysely
+      .selectFrom("session_usage_sources as s")
+      .select("s.rollup_key")
+      .where("s.rollup_key", "in", batch)
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom("session_usage_quarters as q")
+            .select("q.source_id")
+            .whereRef("q.source_id", "=", "s.source_id")
+            .where("q.quarter_time", ">", startMs - QUARTER_MS),
+        ),
+      );
+    for (const row of iterateSqliteQuerySync(db, query)) {
+      overlapping.add(row.rollup_key);
+    }
   }
-  return rows;
+  return overlapping;
+}
+
+export function readSessionUsageArchiveUpdatesInDatabase(
+  db: EngineConnection,
+  archive?: {
+    currentKey: (key: string) => string | undefined;
+    readonly exactKeys: readonly string[] | undefined;
+  },
+  checkProgress?: () => void,
+): Map<string, number> {
+  const updates = new Map<string, number>();
+  if (isPostgresSqlConnection(db) || !hasSessionUsageTables(db)) {
+    return updates;
+  }
+  const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
+    .selectFrom("session_usage_sources")
+    .select(["rollup_key", "rollup_updated_at"]);
+  const keys = archive?.exactKeys;
+  checkProgress?.();
+  const ranges = keys
+    ? [query.where("rollup_key", "in", sqliteStringSet(keys)).orderBy("rollup_key")]
+    : [query.where("rollup_key", "<", "sqlite:"), query.where("rollup_key", ">=", "sqlite;")];
+  let scanned = 0;
+  for (const range of ranges) {
+    for (const row of iterateSqliteQuerySync(db, range)) {
+      if (++scanned % 256 === 0) {
+        checkProgress?.();
+      }
+      if (!archive || archive.currentKey(row.rollup_key)) {
+        updates.set(row.rollup_key, row.rollup_updated_at);
+      }
+    }
+  }
+  return updates;
 }
 
 export function deleteSessionUsageSourcesInDatabase(

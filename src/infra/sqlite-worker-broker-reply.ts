@@ -20,6 +20,7 @@ import { runWithMainThreadTask } from "./main-thread-stall.js";
 import { installSqliteNativeRuntimeAdmission } from "./node-sqlite.js";
 import { resolveIdentityPathViaExistingAncestor } from "./path-existence.js";
 import { createPostgresPoolEndpoints, postgresPoolTransferList } from "./postgres-sync/pool.js";
+import { readProcessTimeMs } from "./process-clock.js";
 import {
   captureSqliteDatabaseAdmissions,
   createSqliteDatabaseAdmissionCursor,
@@ -275,6 +276,9 @@ export async function dispatchSqliteWorkerJob(
     if (!slot.postgresPoolSent && (request.type === "open" || selection)) {
       request.postgresPool = createPostgresPoolEndpoints(selection);
     }
+    if (job.observation.postgresTrace && (slot.postgresPoolSent || request.postgresPool)) {
+      request.postgresTrace = job.observation.postgresTrace;
+    }
     assertStateAccess?.();
     job.custody.accept();
     job.detach();
@@ -283,7 +287,7 @@ export async function dispatchSqliteWorkerJob(
     }
     job.custody.post();
     if (request.timing) {
-      request.timing.posted = performance.now();
+      request.timing.posted = readProcessTimeMs();
     }
     slot.worker.postMessage(request, [
       ...postgresPoolTransferList(request.postgresPool),
@@ -299,7 +303,7 @@ export async function dispatchSqliteWorkerJob(
       actor.deliveredStateContext = deliveredStateContext;
     }
     if (request.timing) {
-      request.timing.postFinished = performance.now();
+      request.timing.postFinished = readProcessTimeMs();
     }
   } catch (error) {
     slot.databaseAdmissionCursor = createSqliteDatabaseAdmissionCursor();
@@ -370,7 +374,9 @@ export function receiveSqliteWorkerReply(
     job.observation.recordTransactions?.(reply.transactionCount);
   }
   if (job.observation.timing && reply.timing) {
-    Object.assign(job.observation.timing, reply.timing, { replyReceived: performance.now() });
+    job.observation.postgresStatements ??= reply.postgresStatements;
+    Object.assign(job.observation.timing, reply.timing, { replyReceived: readProcessTimeMs() });
+    job.observation.lockHolderOperation ??= reply.lockHolderOperation;
   }
   publishSqliteWorkerWalCheckpoint(job, slot.actors, reply.walCheckpoint);
   if (!reply.ok) {
@@ -687,6 +693,9 @@ export function settleSqliteWorkerJob(
     job.transfer = undefined;
     job.detach();
     if (failure !== undefined) {
+      if (job.observation.postgresStatements) {
+        job.observation.postgresStatements.failed = true;
+      }
       job.reject(failure);
     } else {
       job.resolve(value);

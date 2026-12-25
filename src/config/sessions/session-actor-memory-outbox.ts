@@ -11,6 +11,7 @@ import type {
 } from "./session-actor-memory-side-effects-contract.js";
 import { resolveSessionActorMemoryWindow } from "./session-actor-memory-state.js";
 import type { SessionActorMemoryStorageContext } from "./session-actor-memory-storage-context.js";
+import { storedTranscriptTurnAnchors } from "./transcript-entry-anchor.js";
 
 type Query = Extract<SessionActorMemorySideEffectsQuery, { type: `session.outbox.${string}` }>;
 type Command = Extract<SessionActorMemorySideEffectsCommand, { type: `session.outbox.${string}` }>;
@@ -67,8 +68,9 @@ export function readSessionActorMemoryOutbox(
 function writePayload(
   context: SessionActorMemoryStorageContext,
   filter: ContextEngineTurnOutboxFilter,
-  payload: ContextEngineTurnOutboxPayload,
+  intent: ContextEngineTurnOutboxPayload,
 ) {
+  const payload = storedTranscriptTurnAnchors(intent);
   const admission = payload.state === "admitted" ? payload.admission : payload.boundary.admission;
   if (
     admission.agentId !== context.agentId ||

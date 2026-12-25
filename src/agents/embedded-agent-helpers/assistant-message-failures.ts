@@ -1,3 +1,4 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import type { AssistantHistoryMessage } from "../../llm/types.js";
 import { isTerminalAssistantError } from "../../llm/utils/retry.js";
@@ -11,6 +12,7 @@ import {
 } from "../failover/classify.js";
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
 import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
+import { serviceFailures } from "../failover/service-failures.generated.js";
 import { extractFailoverSignalDetails } from "../failover/signal-details.js";
 import type { FailoverReason, FailoverSignal } from "../failover/signal.js";
 export function buildAssistantFailoverSignal(
@@ -41,6 +43,27 @@ export function classifyAssistantFailoverReason(
   return resolveAssistantFailoverFacts(msg, opts)?.reason ?? null;
 }
 
+function matchesServiceFailure(signal: FailoverSignal, errorBody: string | undefined): boolean {
+  const rule = serviceFailures.find((candidate) => candidate.provider === signal.provider);
+  if (
+    !rule ||
+    signal.status !== rule.status ||
+    (signal.code !== undefined && signal.code !== rule.code) ||
+    signal.errorType?.trim().toLowerCase() === rule.excludedErrorType
+  ) {
+    return false;
+  }
+  const body = signal.message?.match(rule.messageBody)?.[1];
+  const detail = body ? safeParseJsonRecord(body)?.detail : undefined;
+  const response = safeParseJsonRecord(errorBody ?? "");
+  return (
+    typeof detail === "string" &&
+    response?.detail === detail &&
+    (response?.param === undefined || response.param === null) &&
+    rule.detail.test(detail)
+  );
+}
+
 export function resolveAssistantFailoverFacts(
   msg: AssistantHistoryMessage | undefined,
   opts?: { provider?: string; providerOwner?: PreparedProviderFailoverOwner | null },
@@ -54,9 +77,13 @@ export function resolveAssistantFailoverFacts(
     provider: providerOwner?.id ?? opts?.provider,
     nowMs,
   });
-  const reason = failoverReasonFromClassification(
+  const classifiedReason = failoverReasonFromClassification(
     classifyFailoverSignal(signal, { providerPlugin: providerOwner }),
   );
+  const reason =
+    classifiedReason === "format" && matchesServiceFailure(signal, msg.errorBody)
+      ? "server_error"
+      : classifiedReason;
   const retryAfterMs = signal.retryAfterMs;
   return {
     reason,
@@ -76,6 +103,9 @@ export function isBillingAssistantError(msg: AssistantHistoryMessage | undefined
 export function isAuthAssistantError(msg: AssistantHistoryMessage | undefined): boolean {
   return msg?.stopReason === "error" && isAuthErrorMessage(msg.errorMessage ?? "");
 }
-export function isFailoverAssistantError(msg: AssistantHistoryMessage | undefined): boolean {
-  return classifyAssistantFailoverReason(msg) !== null;
+export function isFailoverAssistantError(
+  msg: AssistantHistoryMessage | undefined,
+  opts?: { provider?: string; providerOwner?: PreparedProviderFailoverOwner | null },
+): boolean {
+  return classifyAssistantFailoverReason(msg, opts) !== null;
 }

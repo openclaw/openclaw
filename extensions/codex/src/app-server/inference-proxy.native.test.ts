@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import {
   type ClientOptions,
@@ -107,7 +108,12 @@ vi.mock("openclaw/plugin-sdk/websocket-runtime", async (original) => {
 });
 
 async function prepareNative(context: TestContext, prefix: string) {
-  const tempDirs = useAutoCleanupTempDirTracker(context.onTestFinished);
+  const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+    context.onTestFinished(async () => {
+      await closeOpenClawStateDatabaseAsync();
+      cleanup();
+    }),
+  );
   const root = await fs.realpath(tempDirs.make(prefix));
   const native = await createCodexNativeTestState(root);
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));

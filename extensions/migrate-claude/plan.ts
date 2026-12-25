@@ -80,7 +80,12 @@ async function collectMcpSources(source: ClaudeSource): Promise<MappedMcpSource[
   );
 
   const claudeJson = await readJsonObject(source.userClaudeJsonPath);
-  add("user-claude-json", "user ~/.claude.json", source.userClaudeJsonPath, claudeJson.mcpServers);
+  add(
+    "user-claude-json",
+    `user ${source.userClaudeJsonPath}`,
+    source.userClaudeJsonPath,
+    claudeJson.mcpServers,
+  );
 
   if (source.projectDir) {
     const projectRecord = asNonArrayRecord(

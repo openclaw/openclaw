@@ -42,7 +42,9 @@ export type PreparedModelThinkingCapability = Readonly<{
   compat: ModelThinkingCompat;
 }>;
 
-export function projectModelThinkingCompat(compat: unknown): ModelThinkingCompat | undefined {
+// Prepared overlays carry transport facts only. Replaying a full profile here
+// would overwrite the policy selected for the actual runtime model.
+function projectModelThinkingCompat(compat: unknown): ModelThinkingCompat | undefined {
   const record = asOptionalRecord(compat);
   if (!record) {
     return undefined;
@@ -130,15 +132,15 @@ export function resolvePreparedModelThinkingCompat(params: {
   };
 }
 
-export function prepareModelRunCapabilities(
-  [catalog, configuredCatalog]: readonly [
-    readonly ModelRunCapabilityEntry[] | undefined,
-    readonly ModelRunCapabilityEntry[],
-  ],
-  [provider, modelId, agentRuntime]: readonly [string, string, string],
-) {
-  const entry = findModelInCatalog(catalog ?? [], provider, modelId);
-  const configuredEntry = findModelInCatalog(configuredCatalog, provider, modelId);
+export function prepareModelRunCapabilities({
+  entry,
+  configuredEntry,
+  agentRuntime,
+}: {
+  entry: ModelRunCapabilityEntry | undefined;
+  configuredEntry?: ModelRunCapabilityEntry;
+  agentRuntime: string;
+}) {
   const route = agentRuntime === "openclaw" ? configuredEntry : undefined;
   // Visibility can retain a discovered variant even when the provider selects another endpoint.
   // Never attach that variant's thinking controls to the configured transport.
@@ -175,6 +177,19 @@ export function createCapturedModelLookup(
     return undefined;
   }
   return (provider: string, id: string) => byIdentity.get(keyOf({ provider, id }));
+}
+
+export function findSelectedCatalogEntry<
+  T extends Pick<ModelCatalogEntry, "provider" | "id">,
+>(params: { catalog?: readonly T[]; provider: string; model: string }): T | undefined {
+  const normalizedProvider = normalizeProviderId(params.provider);
+  // Selection already resolved the provider. A repeated prefix can be
+  // literal, so a partial refresh must not substitute a different model.
+  const modelId = params.model.trim();
+  return params.catalog?.find(
+    (entry) =>
+      normalizeProviderId(entry.provider) === normalizedProvider && entry.id.trim() === modelId,
+  );
 }
 
 export function findModelInCatalog<T extends Pick<ModelCatalogEntry, "provider" | "id">>(

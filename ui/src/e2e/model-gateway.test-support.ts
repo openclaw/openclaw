@@ -1,5 +1,6 @@
 import { createServer, type Server } from "node:http";
 import { buffer } from "node:stream/consumers";
+import { setTimeout as delay } from "node:timers/promises";
 import { expect } from "vitest";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.ts";
 import {
@@ -8,9 +9,13 @@ import {
 } from "../../../test/helpers/openclaw-test-instance.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
-export function createModelChatUpstream(modelId: string, requests: { hasAuth: boolean }[]) {
+export function createModelChatUpstream(
+  modelId: string,
+  requests: { hasAuth: boolean }[],
+  replyDelayMs = 0,
+) {
   return createServer((request, response) => {
-    void buffer(request).then((raw) => {
+    void buffer(request).then(async (raw) => {
       if (request.url === "/v1/models") {
         response.writeHead(200, { "content-type": "application/json" });
         response.end(JSON.stringify({ data: [{ id: modelId }] }));
@@ -22,6 +27,9 @@ export function createModelChatUpstream(modelId: string, requests: { hasAuth: bo
       }
       requests.push({ hasAuth: Boolean(request.headers.authorization) });
       const model = JSON.parse(raw.toString() || "{}").model;
+      if (replyDelayMs > 0) {
+        await delay(replyDelayMs);
+      }
       const chunk = (delta: Record<string, unknown>, finish: string | null = null) =>
         `data: ${JSON.stringify({ id: "chatcmpl-fixture", object: "chat.completion.chunk", created: 0, model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
       response.writeHead(200, { "content-type": "text/event-stream" });

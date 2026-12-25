@@ -95,7 +95,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
   const archiveActor = gatewayClientSessionCreator(client);
   const callerScopes = client?.connect.scopes ?? [];
   const callerIsAdmin = client === null || callerScopes.includes(ADMIN_SCOPE);
-  const directPermissionSelection = client !== null && !isSyntheticGatewayCaller(client);
+  const directClient = client !== null && !isSyntheticGatewayCaller(client);
   const commandSelection = getGatewayToolCallerIdentity();
   const pluginOwnerId = client?.internal?.pluginRuntimeOwnerId;
   const discovery = await discoverSessionPatchTargets(cfg, params);
@@ -457,7 +457,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           patch: target.fullPatch,
                           recordFullAccessConsent:
                             callerIsAdmin &&
-                            (directPermissionSelection ||
+                            (directClient ||
                               isSessionPermissionSelectionTarget(
                                 commandSelection,
                                 target.targetAgentId,
@@ -658,7 +658,10 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                 const groupStore = {
                   includeArchiveUndoMarkers: Boolean(params.archiveUndo),
                   ...(storage ? { env: storage.env, retainedExecution: storage.execution } : {}),
-                  onLifecycleCommitted: () => afterLifecycleCommit.forEach((apply) => apply()),
+                  onLifecycleCommitted: () => {
+                    afterLifecycleCommit.forEach((apply) => apply());
+                    params.onLabelCommitted?.();
+                  },
                   afterCommitted: patchEffects.createSessionPatchCategoryRegistration(params),
                   assertCommitAllowed,
                   sessionKeys: selectedSessionKeys,
@@ -696,7 +699,9 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   if (outcome.ok && outcome.applied) {
                     modelSelection.refreshSessionPatchQueuedSelection({
                       cfg,
+                      operatorPolicy: operatorAuthority?.modelPolicy,
                       entry: outcome.entry,
+                      directClient,
                       patch: target.fullPatch,
                       target: byPatch.get(target)!,
                       agentId: target.targetAgentId,
@@ -779,6 +784,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
   return {
     ok: true as const,
     archivedSessionsCommitted,
+    operatorPolicy: operatorAuthority?.modelPolicy,
     cfg,
     outcomes: outcomes as MutationOutcome[],
     preparedByIndex,

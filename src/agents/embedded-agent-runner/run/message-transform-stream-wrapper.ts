@@ -4,6 +4,10 @@ import {
   type ProviderStreamOptions,
 } from "@openclaw/ai/provider-types";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
+import {
+  readPersistedMediaFacts,
+  readRuntimePromptMediaFacts,
+} from "../../../media/media-facts.js";
 import type { AgentMessage } from "../../runtime/index.js";
 
 type MessageTransform = (
@@ -41,6 +45,14 @@ export function wrapStreamFnWithMessageTransform(
         signal: options?.signal,
       }));
     };
+    handoff.hasAudio = () =>
+      nextContext.messages.some(
+        (message) =>
+          message.role === "user" &&
+          (readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message))?.some(
+            (fact) => fact.nativeAudio === true,
+          ),
+      );
     return streamFn(model, nextContext, {
       ...options,
       [PROVIDER_CONTEXT_HANDOFF]: handoff,

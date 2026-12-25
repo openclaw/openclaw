@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ChatType } from "../channels/chat-type.js";
@@ -7,19 +8,20 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentBootstrapHookContext } from "../hooks/internal-hook-types.js";
 import { createInternalHookEvent, triggerInternalHook } from "../hooks/internal-hooks.js";
 import { rememberBoundedKey } from "../infra/dedupe.js";
-import { isMemoryOriginEligibleForAutomaticInjection } from "../memory-host-sdk/host/types.js";
-import { classifyActiveMemoryWorkspacePaths } from "../plugins/memory-runtime.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import { settleCurrentReadPreparations } from "../shared/current-read-authority.js";
 import { resolveUserPath } from "../utils.js";
 import {
   resolveAgentConfig,
   resolveAgentWorkspaceDir,
-  resolveDefaultAgentId,
   resolveSessionAgentId,
 } from "./agent-scope.js";
 import type { BootstrapContextRunKind } from "./bootstrap-mode.js";
-import { buildBootstrapContextForFiles } from "./embedded-agent-helpers/bootstrap.js";
+import {
+  buildBootstrapContextForFiles,
+  resolveBootstrapFileLimits,
+  type BootstrapProfileBudget,
+} from "./embedded-agent-helpers/bootstrap.js";
 import type { EmbeddedContextFile } from "./embedded-agent-helpers/context-file.js";
 import type { AgentRunSessionTarget } from "./run-session-target.types.js";
 import { getAgentWorkspaceAccess } from "./workspace-access.js";
@@ -27,6 +29,7 @@ import {
   resolveWorkspaceBootstrapPath,
   WORKSPACE_BOOTSTRAP_FILENAMES,
 } from "./workspace-bootstrap-policy.js";
+import { isUnreadableWorkspaceBootstrapFile } from "./workspace-bootstrap-read.js";
 import { loadPersonalUserBootstrapFile } from "./workspace-personal-bootstrap.js";
 import { isFileMemoryStarter, loadOptionalWorkspaceTemplate } from "./workspace-template-load.js";
 import {
@@ -35,7 +38,6 @@ import {
   DEFAULT_MEMORY_FILENAME,
   DEFAULT_USER_FILENAME,
   filterBootstrapFilesForSession,
-  getWorkspaceFileSourceRelativePath,
   isWorkspaceSetupCompleted,
   loadWorkspaceBootstrapFiles,
   type WorkspaceBootstrapFile,
@@ -140,87 +142,8 @@ async function isWorkspaceSetupCompletedForContext(
   }
 }
 
-async function resolveIneligibleAutomaticMemoryFiles(params: {
-  files: WorkspaceBootstrapFile[];
-  workspaceDir: string;
-  config?: OpenClawConfig;
-  agentId?: string;
-  warn?: (message: string) => void;
-}): Promise<WorkspaceBootstrapFile[]> {
-  const candidates = params.files.filter(
-    (file) =>
-      !file.missing &&
-      (file.name === DEFAULT_MEMORY_FILENAME || file.name === DEFAULT_USER_FILENAME),
-  );
-  if (candidates.length === 0 || !params.config) {
-    return [];
-  }
-  let agentId: string;
-  try {
-    agentId = params.agentId ?? resolveDefaultAgentId(params.config);
-  } catch (error) {
-    params.warn?.(`excluding automatic memory context: ${String(error)}`);
-    return candidates;
-  }
-  const relativePaths = candidates.map((file) =>
-    path.relative(resolveUserPath(params.workspaceDir), file.path).replaceAll(path.sep, "/"),
-  );
-  let classificationResult: Awaited<ReturnType<typeof classifyActiveMemoryWorkspacePaths>>;
-  try {
-    const access = getAgentWorkspaceAccess(params.workspaceDir);
-    classificationResult = await classifyActiveMemoryWorkspacePaths({
-      cfg: params.config,
-      agentId,
-      workspaceDir: params.workspaceDir,
-      relativePaths,
-      ...(access
-        ? {
-            readSources: candidates.map((file, index) => ({
-              relativePath: relativePaths[index]!,
-              canonicalRelativePath: getWorkspaceFileSourceRelativePath(file),
-            })),
-          }
-        : {}),
-    });
-    if (access && getAgentWorkspaceAccess(params.workspaceDir) !== access) {
-      throw new Error("Workspace access changed during memory classification");
-    }
-  } catch (error) {
-    params.warn?.(`excluding automatic memory context: ${String(error)}`);
-    return candidates;
-  }
-  if (classificationResult.status === "unavailable") {
-    return [];
-  }
-  if (classificationResult.status === "unsupported") {
-    params.warn?.(
-      "excluding automatic memory context: selected memory runtime does not support provenance classification",
-    );
-    return candidates;
-  }
-  const origins = new Map(
-    classificationResult.classifications.map((entry) => [entry.relativePath, entry.originClass]),
-  );
-  return candidates.filter((_file, index) => {
-    const relativePath = relativePaths[index]!;
-    const originClass = origins.get(relativePath);
-    if (isMemoryOriginEligibleForAutomaticInjection(originClass)) {
-      return false;
-    }
-    const warningKey = `memory-provenance-exclusion\u0000${resolveUserPath(params.workspaceDir)}\u0000${relativePath}\u0000${originClass ?? ""}`;
-    if (
-      params.warn &&
-      rememberBoundedKey(seenBootstrapWarnings, warningKey, BOOTSTRAP_WARNING_DEDUPE_LIMIT)
-    ) {
-      params.warn(
-        `excluding ${relativePath} from automatic memory context: memory provenance is ${originClass ?? "unclassified"}; run \`openclaw doctor\` for the last recorded write`,
-      );
-    }
-    return true;
-  });
-}
-
 type BootstrapFileResolutionParams = {
+  profileBudget?: BootstrapProfileBudget;
   bootstrapUserProfileId?: string;
   workspaceDir: string;
   executionWorkspaceDir?: string;
@@ -234,6 +157,36 @@ type BootstrapFileResolutionParams = {
   runKind?: BootstrapContextRunKind;
   readOnlyState?: boolean;
 };
+
+// Every runtime renders the file content, so the precedence travels with it.
+const SHARED_AGENTS_NOTICE =
+  "These instructions are shared by several agents. The agent workspace AGENTS.md overrides them where they conflict.";
+
+async function loadSharedAgentsFile(
+  sharedAgentsDir: string,
+  warn?: (message: string) => void,
+): Promise<WorkspaceBootstrapFile | undefined> {
+  // The operator chose this file, and ~/.agents/AGENTS.md is commonly a dotfiles symlink.
+  // Read it from its real directory because the guarded loader rejects links that leave theirs.
+  const realPath = await fs
+    .realpath(path.join(sharedAgentsDir, DEFAULT_AGENTS_FILENAME))
+    .catch(() => undefined);
+  const rootPath = realPath && path.dirname(realPath);
+  const file =
+    rootPath && path.basename(realPath) === DEFAULT_AGENTS_FILENAME
+      ? (await loadWorkspaceBootstrapFiles(rootPath, [DEFAULT_AGENTS_FILENAME]))[0]
+      : undefined;
+  if (!file || file.missing) {
+    warn?.(`shared AGENTS.md not found in ${sharedAgentsDir}`);
+    return undefined;
+  }
+  file.origin = { kind: "other", rootPath };
+  file.sharedAgents = true;
+  if (file.content?.trim() && !isUnreadableWorkspaceBootstrapFile(file)) {
+    file.content = `${SHARED_AGENTS_NOTICE}\n\n${file.content}`;
+  }
+  return file;
+}
 
 type BootstrapHookApplication = "none" | "registered" | { projected: WorkspaceBootstrapFile[] };
 
@@ -252,7 +205,12 @@ export async function resolveBootstrapFilesForRun(
   if (executionWorkspaceDir && executionWorkspaceDir !== resolveUserPath(params.workspaceDir)) {
     const executionAgentsPath = path.join(executionWorkspaceDir, DEFAULT_AGENTS_FILENAME);
     for (const file of await resolveBootstrapFiles(
-      { ...params, workspaceDir: executionWorkspaceDir, bootstrapUserProfileId: undefined },
+      {
+        ...params,
+        workspaceDir: executionWorkspaceDir,
+        bootstrapUserProfileId: undefined,
+        profileBudget: undefined,
+      },
       "registered",
     )) {
       if (
@@ -295,12 +253,12 @@ async function resolveBootstrapFiles(
   const sessionAgentId =
     params.agentId ??
     (params.sessionKey ? resolveAgentIdFromSessionKey(params.sessionKey) : undefined);
-  const configuredSharedUserDir =
-    params.config && sessionAgentId
-      ? resolveAgentConfig(params.config, sessionAgentId)?.sharedUserDir
-      : undefined;
-  const sharedUserDir = configuredSharedUserDir && resolveUserPath(configuredSharedUserDir);
-  const [workspaceSetupCompleted, rawFiles, sharedUserFiles, personalFile] =
+  const agentConfig =
+    params.config && sessionAgentId ? resolveAgentConfig(params.config, sessionAgentId) : undefined;
+  const sharedUserDir = agentConfig?.sharedUserDir && resolveUserPath(agentConfig.sharedUserDir);
+  const sharedAgentsDir =
+    agentConfig?.sharedAgentsDir && resolveUserPath(agentConfig.sharedAgentsDir);
+  const [workspaceSetupCompleted, rawFiles, sharedUserFiles, sharedAgentsFile, personalFile] =
     await settleCurrentReadPreparations([
       isWorkspaceSetupCompletedForContext(params.workspaceDir, params.readOnlyState),
       loadWorkspaceBootstrapFiles(
@@ -310,6 +268,7 @@ async function resolveBootstrapFiles(
           : undefined,
       ),
       sharedUserDir ? loadWorkspaceBootstrapFiles(sharedUserDir, [DEFAULT_USER_FILENAME]) : [],
+      sharedAgentsDir ? loadSharedAgentsFile(sharedAgentsDir, params.warn) : undefined,
       loadPersonalUserBootstrapFile(
         personalWorkspaceDir,
         params.bootstrapUserProfileId,
@@ -335,27 +294,8 @@ async function resolveBootstrapFiles(
   if (personalFile) {
     rawFiles.splice(userIndex < 0 ? rawFiles.length : userIndex + 1, 0, personalFile);
   }
-  const ineligibleAutomaticMemoryFiles = await resolveIneligibleAutomaticMemoryFiles({
-    files: rawFiles.filter(
-      (file) =>
-        file !== sharedUserFile &&
-        !(file === personalFile && personalWorkspaceDir !== resolveUserPath(params.workspaceDir)),
-    ),
-    workspaceDir: params.workspaceDir,
-    config: params.config,
-    agentId: params.agentId,
-    warn: params.warn,
-  });
-  if (personalFile && personalWorkspaceDir !== resolveUserPath(params.workspaceDir)) {
-    ineligibleAutomaticMemoryFiles.push(
-      ...(await resolveIneligibleAutomaticMemoryFiles({
-        files: [personalFile],
-        workspaceDir: personalWorkspaceDir,
-        config: params.config,
-        agentId: params.agentId,
-        warn: params.warn,
-      })),
-    );
+  if (sharedAgentsFile) {
+    rawFiles.push(sharedAgentsFile);
   }
   const rootMemoryFile = rawFiles.find(
     (file) => file.name === DEFAULT_MEMORY_FILENAME && !file.missing,
@@ -364,22 +304,23 @@ async function resolveBootstrapFiles(
     rootMemoryFile && filterBootstrapFilesForSession([rootMemoryFile], session).length === 0
       ? rootMemoryFile
       : undefined;
-  const protectedFiles = [
-    ...(protectedRootMemoryFile ? [protectedRootMemoryFile] : []),
-    ...ineligibleAutomaticMemoryFiles,
-  ];
+  const protectedFiles = protectedRootMemoryFile ? [protectedRootMemoryFile] : [];
   const sessionFiles = filterCompletedWorkspaceBootstrapFile(
-    filterBootstrapFilesForSession(rawFiles, session).filter(
-      (file) =>
-        !ineligibleAutomaticMemoryFiles.some((ineligible) =>
-          workspaceFilesShareSourceIdentity(file, ineligible),
-        ),
-    ),
+    filterBootstrapFilesForSession(rawFiles, session),
     workspaceSetupCompleted,
     params.workspaceDir,
   );
   const bootstrapFiles = params.contextMode === "lightweight" ? [] : sessionFiles;
 
+  // Hooks can restore a lightweight slot, replace its object or mutate it in place.
+  // Snapshot eligible sources before exposing them to hooks.
+  const slots = sessionFiles.map((source) => ({
+    source,
+    path: source.path,
+    name: source.name,
+    origin: source.origin && { ...source.origin },
+  }));
+  const byPath = new Map(slots.map((slot) => [slot.path, slot]));
   let hooked = bootstrapFiles;
   if (hooks === "registered") {
     const hookSessionKey = params.sessionKey ?? params.sessionId ?? "unknown";
@@ -438,13 +379,31 @@ async function resolveBootstrapFiles(
       );
       continue;
     }
-    const resolvedPath = resolveWorkspaceBootstrapPath(workspaceRoot, pathValue);
+    let resolvedPath = resolveWorkspaceBootstrapPath(workspaceRoot, pathValue);
+    let slot = byPath.get(resolvedPath);
+    if (!slot && params.profileBudget) {
+      // Check the loader's source identity before spreading the object. A directory
+      // alias must share the root file's slot, but nested files keep their own paths.
+      const alias = slots.find(
+        (candidate) =>
+          candidate.origin?.kind === "agent-workspace" &&
+          workspaceFilesShareSourceIdentity(file, candidate.source),
+      );
+      const defaults = alias && resolveBootstrapFileLimits(params).profileBudget?.defaults;
+      if (alias && defaults && Object.hasOwn(defaults.files, alias.name)) {
+        slot = alias;
+        resolvedPath = alias.path;
+      }
+    }
     const dedupeKey = path.normalize(path.relative(workspaceRoot, resolvedPath));
     if (seenPaths.has(dedupeKey)) {
       continue;
     }
     seenPaths.add(dedupeKey);
     const projected = { ...file, path: resolvedPath };
+    if (slot?.origin) {
+      projected.origin = slot.origin;
+    }
     if (file.content && isFileMemoryStarter(file.name, file.content)) {
       projected.content = (await loadOptionalWorkspaceTemplate(file.name)) ?? file.content;
     }

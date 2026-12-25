@@ -78,7 +78,6 @@ describe("AppSidebar gateway footer subtitle", () => {
       }
       await settleRoster(sidebar);
       const home = q(".sidebar-footer-bar__home")!;
-      expect(home).not.toBeNull();
       expect(home.querySelector(".session-glyph__ring")).toBeNull();
       const prepare = vi.spyOn(getAppSidebarOwner(sidebar.hostElement)!, "prepareRender");
       const current = sessions.sessions.state.result!;
@@ -157,7 +156,6 @@ describe("AppSidebar gateway footer subtitle", () => {
       expect(label()).toBe(
         `Identity and app menu for Owner: ${changed ? "Remote Gateway" : "Local Gateway, primary"}`,
       );
-      expect(label()).not.toContain("git@e8cbc62");
       expect(detail?.querySelector(".sidebar-gateway-primary")?.textContent ?? null).toBe(
         changed ? null : "primary",
       );

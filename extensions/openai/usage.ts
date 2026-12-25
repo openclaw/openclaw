@@ -132,8 +132,10 @@ export async function fetchOpenAIUsage(
         const totalInputTokens = parseProviderUsageNonNegativeInteger(result.input_tokens);
         const cacheReadTokens = parseProviderUsageNonNegativeInteger(result.input_cached_tokens);
         const cacheWriteTokens =
-          parseProviderUsageNonNegativeInteger(result.input_cache_write_tokens) +
-          parseProviderUsageNonNegativeInteger(result.input_cache_write_12h_tokens);
+          parseProviderUsageNumber(result.input_cache_write_tokens) === undefined
+            ? parseProviderUsageNonNegativeInteger(result.input_cache_write_30m_tokens) +
+              parseProviderUsageNonNegativeInteger(result.input_cache_write_12h_tokens)
+            : parseProviderUsageNonNegativeInteger(result.input_cache_write_tokens);
         const inputTokens = Math.max(0, totalInputTokens - cacheReadTokens - cacheWriteTokens);
         const outputTokens = parseProviderUsageNonNegativeInteger(result.output_tokens);
         const totalTokens = totalInputTokens + outputTokens;

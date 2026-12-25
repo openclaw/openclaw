@@ -199,8 +199,8 @@ function expectRetargeted(deployment: unknown, source: string, snapshot: string)
   });
 }
 
-function writeSystemLaunchDaemonFixture(contents: string, name = "fixture.plist") {
-  const file = path.join(tempDirs.make("updater-plist-"), name);
+function writeSystemLaunchDaemonFixture(contents: string) {
+  const file = path.join(tempDirs.make("updater-plist-"), "fixture.plist");
   writeFileSync(file, contents);
   return path.relative("/Library/LaunchDaemons", file);
 }

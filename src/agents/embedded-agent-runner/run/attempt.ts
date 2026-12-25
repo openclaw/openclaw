@@ -42,7 +42,7 @@ import {
 } from "../../tool-usage-recorder.js";
 import { log } from "../logger.js";
 import { remapSkillReferencePaths } from "../sandbox-skills.js";
-import { selectSessionForkToolSupport } from "../session-fork-request.js";
+import { selectCompatibleSessionFork } from "../session-fork-request.js";
 import { prepareEmbeddedSkills } from "../skill-runtime.js";
 import { prepareEmbeddedAttemptBootstrap } from "./attempt-bootstrap-prepare.js";
 import { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
@@ -130,7 +130,7 @@ async function runEmbeddedAttemptOwned(
 ): Promise<EmbeddedRunAttemptResult> {
   let params = input;
   if (input.sessionForkRequest) {
-    const fork = selectSessionForkToolSupport(input.sessionForkRequest, input.model);
+    const fork = selectCompatibleSessionFork(input.sessionForkRequest, input.model);
     if (fork !== input.sessionForkRequest) {
       params = { ...input, sessionForkRequest: fork };
     }
@@ -151,7 +151,6 @@ async function runEmbeddedAttemptOwned(
     sessionAgentId,
   } = setup;
 
-  let restoreSkillEnv: (() => void) | undefined;
   const executionState: EmbeddedAttemptExecutionState = {
     beforeAgentRunBlockedBy: undefined,
     terminal: params.abortSignal?.aborted
@@ -239,10 +238,10 @@ async function runEmbeddedAttemptOwned(
         sessionAgentId,
       }),
     );
-    restoreSkillEnv = preparedSkills.restoreSkillEnv;
     const {
       codeModeSkills,
       installedSkills,
+      skillEnv,
       skillReadResources,
       skillUsagePaths,
       skillsPrompt,
@@ -314,6 +313,7 @@ async function runEmbeddedAttemptOwned(
         skillUsagePaths,
         skillReadResources,
         skillsSnapshot: skillsSnapshotForRun,
+        skillEnv,
         codeModeSkills,
         installedSkills,
         getCurrentUserMessages: sessionResources.getCurrentUserMessages,
@@ -343,6 +343,7 @@ async function runEmbeddedAttemptOwned(
     const preparedBootstrap = await prepare("attempt.bootstrap", () =>
       prepareEmbeddedAttemptBootstrap({
         attempt: params,
+        modelProfile: params.runtimePlan?.modelProfile,
         setup,
         hasReadTool: toolsEnabled && toolsRaw.some((tool) => tool.name === "read"),
         isRawModelRun,
@@ -398,16 +399,12 @@ async function runEmbeddedAttemptOwned(
     const { effectiveTools, toolSearch, toolSearchRunPlan, deferredDirectoryToolsCallable } =
       preparedToolCatalog;
     toolSearchCatalogApplied = toolSearch.catalogRegistered;
-    const prepareSystemPrompt = (
-      getUsageRanking: () =>
-        | import("../../tool-usage-ranking.js").ToolUsageRankingSnapshot
-        | undefined,
-      readTurnInstructionReferenceSupport: () => Promise<boolean | undefined>,
-    ) =>
+    const prepareSystemPrompt: Parameters<
+      typeof prepareEmbeddedAttemptSessionRuntime
+    >[0]["prepareSystemPrompt"] = (promptInputs) =>
       prepare("attempt.system-prompt", () =>
         prepareEmbeddedAttemptSystemPrompt({
-          getUsageRanking,
-          readTurnInstructionReferenceSupport,
+          ...promptInputs,
           activeContextEngine,
           attempt: params,
           setup,
@@ -711,6 +708,5 @@ async function runEmbeddedAttemptOwned(
       terminal.aborted ? "aborted" : "error",
       terminal.promptError ?? new Error("run exited before diagnostic completion"),
     );
-    restoreSkillEnv?.();
   }
 }

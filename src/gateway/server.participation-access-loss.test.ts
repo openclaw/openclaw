@@ -1,31 +1,41 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, assert, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { listRunningSessions } from "../agents/bash-process-registry.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
 import * as descendants from "../agents/subagents/cancel-descendants.js";
 import * as agentExecution from "../auto-reply/reply/agent-runner-execution.js";
+import { getFollowupQueueDepth } from "../auto-reply/reply/queue/enqueue.js";
+import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import * as withdrawal from "../config/sessions/session-pending-input-withdrawal.js";
 import type * as TranscriptLease from "../config/sessions/transcript-lease.js";
 import { waitForAbortSignal } from "../infra/abort-signal.js";
+import {
+  getGatewayContextResolver,
+  withPluginRuntimeGatewayRequestScope,
+} from "../plugins/runtime/gateway-request-scope.js";
+import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import {
   getRpcSource,
   getRpcSourceStartedAt,
+  listRpcSourceEntries,
   requestRpcSourceCancellation,
 } from "../sessions/session-controller.rpc-sources.js";
 import { hasReplyOperationExecutionStarted } from "../sessions/session-controller.state.js";
 import { STOPPED_PARTIAL_MODEL_TAG } from "../shared/transcript-only-openclaw-assistant.js";
 import type * as ChatAbortLifecycle from "./chat-abort-lifecycle-internal.js";
+import { stopWorkStartedBy } from "./chat-abort-stop-work.js";
+import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 import * as abortMetadata from "./server-methods/chat-aborted-partial.js";
 import * as ChatInject from "./server-methods/chat-inject.js";
 import * as chatDispatch from "./server-methods/chat-send-agent-dispatch.js";
 import * as transcriptPersistence from "./server-methods/chat-transcript-persistence.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
 import {
   chatEvents,
   holdReplies,
@@ -505,13 +515,11 @@ it.for([
           const handoff = delayed.mock.results[0]?.value;
           assert.isDefined(handoff);
           if (order === "after a refused withdrawal") {
-            const entered = createDeferred();
-            const refuse = createDeferred();
+            const enteredGate = createEnteredGate();
             using _ = vi
               .spyOn(withdrawal, "discardSessionPendingInput")
               .mockImplementationOnce(async () => {
-                entered.resolve();
-                await refuse.promise;
+                await enteredGate.hold();
                 return false;
               });
             const removal = fixture.invited.request(
@@ -520,14 +528,11 @@ it.for([
               { signal },
             );
             try {
-              await withinTest(
-                awaitGateBeforeSettlement(entered.promise, removal, "withdrawal was not attempted"),
-                signal,
-              );
+              await enteredGate.waitForEntry(removal, "withdrawal was not attempted", signal);
               expect(source.input.withdrawalHolds).toBe(1);
               await downgrade();
             } finally {
-              refuse.resolve();
+              enteredGate.release();
               await expect(removal).resolves.toMatchObject({ aborted: false, runIds: [] });
             }
             expect(source.input.withdrawalHolds).toBe(0);
@@ -537,18 +542,16 @@ it.for([
               ok: false,
               error: new Error("unavailable notice snapshot"),
             });
-            const entered = createDeferred();
-            const resume = createDeferred();
+            const enteredGate = createEnteredGate();
             const inject = ChatInject.injectGatewayAssistantMessage;
             using delayedNotice = vi.spyOn(ChatInject, "injectGatewayAssistantMessage");
             delayedNotice.mockImplementationOnce(async (...args) => {
-              entered.resolve();
-              await resume.promise;
+              await enteredGate.hold();
               return await inject(...args);
             });
             const change = downgrade();
             try {
-              await withinTest(Promise.race([change, entered.promise]), signal);
+              await withinTest(Promise.race([change, enteredGate.entered]), signal);
               release.resolve();
               await handoff;
               await fixture.sender.request(
@@ -557,26 +560,21 @@ it.for([
                 { signal },
               );
             } finally {
-              resume.resolve();
+              enteredGate.release();
               await change;
             }
             expect(await historyText(fixture, signal, sessionKey)).not.toContain(STOPPED_CAROL);
           } else if (order === "after claiming but before starting execution") {
-            const claimed = createDeferred();
-            const start = createDeferred();
+            const claimedGate = createEnteredGate();
             const execute = agentExecution.executeAgentTurn;
             using delayedStart = vi.spyOn(agentExecution, "executeAgentTurn");
             delayedStart.mockImplementationOnce(async (params) => {
-              claimed.resolve();
-              await start.promise;
+              await claimedGate.hold();
               return await execute(params);
             });
             release.resolve();
             try {
-              await withinTest(
-                awaitGateBeforeSettlement(claimed.promise, handoff, "send never claimed its turn"),
-                signal,
-              );
+              await claimedGate.waitForEntry(handoff, "send never claimed its turn", signal);
               const operation = source.input.claim?.operation;
               assert.isDefined(operation);
               expect(hasReplyOperationExecutionStarted(operation)).toBe(false);
@@ -591,14 +589,14 @@ it.for([
               const change = downgrade();
               try {
                 await published();
-                start.resolve();
+                claimedGate.release();
                 await withinTest(waitForAbortSignal(source.input.abortSignal, handoff), signal);
               } finally {
                 proceed.resolve();
                 await change;
               }
             } finally {
-              start.resolve();
+              claimedGate.release();
             }
           } else if (order === "while the notice read is held") {
             const metadata = createDeferred();
@@ -783,6 +781,197 @@ it("stops nothing on an equal access write or a role upgrade, the lowered sessio
   );
 });
 
+it("stops a worker, a woken turn and an automation running with a lowered person's rights, and nobody else's", async ({
+  signal,
+}) => {
+  await withInvitedGuestGateway(
+    signal,
+    async (fixture) => {
+      const replies = holdReplies(fixture);
+      const reply = fixture.providerReplies.reply!;
+      fixture.providerReplies.reply = (body, response) => {
+        const start = /Start (hold-[a-z-]+) in ([a-z0-9:-]+)/.exec(body);
+        const automation = /Reply to hold-([a-z]+)-automation/.exec(body);
+        if (automation && !body.includes("function_call_output")) {
+          writeToolCall(response, "exec", {
+            command: `echo ${automation[1]}; sleep 300`,
+            background: true,
+          });
+        } else if (!start || body.includes("Generate a concise session title")) {
+          reply(body, response);
+        } else if (body.includes("function_call_output")) {
+          writeOpenAiResponsesText(response, { text: "Done.", messageId: "m", responseId: "r" });
+        } else {
+          writeToolCall(response, "sessions_send", {
+            sessionKey: start[2],
+            message: `Reply to ${start[1]}`,
+            timeoutSeconds: 0,
+          });
+        }
+      };
+      const automations = new Map<string, string>();
+      let gatewayContext: GatewayRequestContext | undefined;
+      try {
+        for (const [who, name] of [
+          ["invited", "carol"],
+          ["sender", "alice"],
+        ] as const) {
+          const create = async () =>
+            (
+              await fixture[who].request<{ key: string }>(
+                "sessions.create",
+                { agentId: "main" },
+                { signal },
+              )
+            ).key;
+          await fixture[who].request(
+            "chat.send",
+            {
+              agentId: "main",
+              sessionKey: await create(),
+              message: `Start hold-${name}-worker in ${await create()}`,
+              idempotencyKey: `start-${name}`,
+            },
+            { signal },
+          );
+          await until(() => replies.held(`hold-${name}-worker`), `${name}'s worker`);
+          const [source] = listRpcSourceEntries();
+          assert.isDefined(source);
+          const resolveGatewayContext = getGatewayContextResolver(source[1].input);
+          gatewayContext = resolveGatewayContext?.();
+          const sessionKey = await create();
+          await withPluginRuntimeGatewayRequestScope(
+            {
+              resolveGatewayContext,
+              isWebchatConnect: () => false,
+            },
+            async () => {
+              enqueueSessionEventForHost(`Reply to hold-${name}-wake`, {
+                agentId: "main",
+                source: "plugin",
+                sessionKey,
+              });
+            },
+          );
+          const { id } = await fixture[who].request<{ id: string }>(
+            "cron.add",
+            {
+              name: `${name} automation`,
+              agentId: "main",
+              schedule: { kind: "every", everyMs: 86_400_000 },
+              sessionTarget: "isolated",
+              wakeMode: "now",
+              delivery: { mode: "none" },
+              payload: { kind: "agentTurn", message: `Reply to hold-${name}-automation` },
+            },
+            { signal },
+          );
+          automations.set(name, id);
+          await fixture[who].request("cron.run", { id, mode: "force" }, { signal });
+        }
+        const held = (name: string) =>
+          ["worker", "wake", "automation"].map((work) => replies.held(`hold-${name}-${work}`));
+        const commandRunning = (name: string) =>
+          listRunningSessions().some((session) => session.command.includes(`echo ${name}`));
+        await until(() => [...held("carol"), ...held("alice")].every(Boolean), "running work");
+        await startHeld(fixture, signal, "sender", "agent:main:main", "hold-main-chat");
+        await until(() => replies.held("hold-main-chat"), "Alice's reply in the main chat");
+        const { id: waitingId } = await fixture.invited.request<{ id: string }>(
+          "cron.add",
+          {
+            name: "carol waiting",
+            agentId: "main",
+            schedule: { kind: "every", everyMs: 86_400_000 },
+            sessionTarget: "main",
+            wakeMode: "now",
+            payload: { kind: "systemEvent", text: "Reply to hold-carol-waiting" },
+          },
+          { signal },
+        );
+        automations.set("waiting", waitingId);
+        await fixture.invited.request("cron.run", { id: waitingId, mode: "force" }, { signal });
+        await until(
+          () => getFollowupQueueDepth("agent:main:main") === 1,
+          "Carol's automation waiting for the main chat",
+        );
+        expect(["carol", "alice"].map(commandRunning)).toEqual([true, true]);
+
+        await fixture.sender.request(
+          "users.setRole",
+          { profileId: fixture.carol.id, role: "creator" },
+          { signal },
+        );
+        await until(() => !held("carol").some(Boolean), "Carol's work stopped");
+        expect(held("alice")).toEqual([true, true, true]);
+        await until(() => !commandRunning("carol"), "Carol's background command stopped");
+        expect(commandRunning("alice")).toBe(true);
+        const lastRun = async (name: string) =>
+          (
+            await fixture.sender.request<{ entries: { error?: string }[] }>(
+              "cron.runs",
+              { id: automations.get(name), limit: 1 },
+              { signal },
+            )
+          ).entries[0];
+        const expectStopReason = (name: string) =>
+          vi.waitFor(
+            async () =>
+              expect((await lastRun(name))?.error).toContain(
+                "the role of the person this automation runs as was lowered",
+              ),
+            { timeout: 10_000 },
+          );
+        await expectStopReason("carol");
+        expect(await lastRun("alice")).toBeUndefined();
+        expect(await lastRun("waiting")).toBeUndefined();
+
+        replies.release("hold-main-chat");
+        await until(() => replies.held("hold-carol-waiting"), "the waiting automation to run");
+        await fixture.sender.request(
+          "users.setRole",
+          { profileId: fixture.carol.id, role: "guest" },
+          { signal },
+        );
+        await expectStopReason("waiting");
+
+        const { profile } = await fixture.sender.request<{ profile: { id: string } }>(
+          "users.self",
+          {},
+          { signal },
+        );
+        await stopWorkStartedBy(gatewayContext!, {
+          profileId: profile.id,
+          stopReason: "access-removed",
+        });
+        expect(held("alice")).toEqual([false, false, true]);
+        expect(commandRunning("alice")).toBe(true);
+      } finally {
+        replies.release("hold-main-chat");
+        replies.release("hold-carol-waiting");
+        for (const name of ["alice", "carol"]) {
+          replies.release(`hold-${name}-automation`);
+          replies.release(`hold-${name}-worker`);
+          replies.release(`hold-${name}-wake`);
+        }
+        for (const session of listRunningSessions()) {
+          getProcessSupervisor().cancel(session.id, "manual-cancel");
+        }
+      }
+    },
+    {
+      cronEnabled: true,
+      carolRole: "administrator",
+      invitedScopes: ["operator.admin"],
+      tools: {
+        profile: "minimal",
+        alsoAllow: ["sessions_send", "exec", "process"],
+        exec: { host: "gateway", security: "full", ask: "off" },
+        sessions: { visibility: "all" },
+      },
+    },
+  );
+});
+
 const assistantTexts = (events: unknown[]) =>
   events.flatMap((event) => {
     const message = (event as { message?: { role?: string; content?: unknown } }).message;
@@ -917,14 +1106,12 @@ it("runs the next turn only after the stopped reply's partial is saved", async (
       const sessionKey = await sharedSession(fixture, signal, "Next turn after Stop");
       await startHeld(fixture, signal, "sender", sessionKey, "hold-first");
       await until(() => replies.held("hold-first"), "streaming run");
-      const entered = createDeferred();
-      const release = createDeferred();
+      const enteredGate = createEnteredGate();
       const save = transcriptPersistence.persistAbortedPartial;
       using _ = vi
         .spyOn(transcriptPersistence, "persistAbortedPartial")
         .mockImplementation(async (params) => {
-          entered.resolve();
-          await release.promise;
+          await enteredGate.hold();
           return await save(params);
         });
       try {
@@ -933,13 +1120,13 @@ it("runs the next turn only after the stopped reply's partial is saved", async (
           { agentId: "main", sessionKey, runId: "hold-first" },
           { signal },
         );
-        await entered.promise;
+        await enteredGate.entered;
         await startHeld(fixture, signal, "sender", sessionKey, "hold-next");
         await new Promise((resolve) => {
           setTimeout(resolve, 2_000);
         });
         expect(replies.held("hold-next")).toBe(false);
-        release.resolve();
+        enteredGate.release();
         await until(() => replies.held("hold-next"), "next turn streaming");
         const { storePath, entry } = await loadSessionEntryAsync(sessionKey);
         assert.isDefined(entry);
@@ -958,7 +1145,7 @@ it("runs the next turn only after the stopped reply's partial is saved", async (
         expect(partial).toBeGreaterThan(-1);
         expect(next).toBeGreaterThan(partial);
       } finally {
-        release.resolve();
+        enteredGate.release();
         replies.release("hold-next");
       }
     },

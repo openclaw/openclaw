@@ -8,14 +8,21 @@ import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw
 import { hasSessionReadAccessChanged } from "../session-sharing-policy.js";
 import { resolveSessionStoreIdentity } from "../session-store-key.js";
 import { retainGatewaySessionEntryReadOnly } from "../session-utils-read-lifetime.js";
+import { resolveGatewaySessionTurnModelRef } from "../session-utils-store-lineage.js";
 import { withGatewaySessionEntry } from "../session-utils-store.js";
-import { chatMetadataSessionFields } from "./chat-metadata-contract.js";
+import {
+  chatMetadataSessionFields,
+  readChatMetadataSessionField,
+} from "./chat-metadata-contract.js";
 
 function sameMetadataEntry(previous: SessionEntry | undefined, current: SessionEntry | undefined) {
   return previous && current
     ? !hasSessionReadAccessChanged(previous, current) &&
         chatMetadataSessionFields.every((field) =>
-          isDeepStrictEqual(previous[field], current[field]),
+          isDeepStrictEqual(
+            readChatMetadataSessionField(previous, field),
+            readChatMetadataSessionField(current, field),
+          ),
         )
     : previous === current;
 }
@@ -53,6 +60,13 @@ export async function prepareChatMetadataSessionRead(params: {
       throw changed();
     }
   };
+  const resolveTurnModel = (sessionKey: string, entry: SessionEntry | undefined) =>
+    resolveGatewaySessionTurnModelRef({
+      cfg: params.cfg,
+      agentId: params.agentId,
+      sessionKey,
+      entry,
+    });
   const options = { agentId: params.agentId, projection: [] };
   try {
     if (isIncognitoSessionKey(resolveSessionStoreIdentity(params).canonicalKey)) {
@@ -72,6 +86,7 @@ export async function prepareChatMetadataSessionRead(params: {
       assertNativeCurrent();
       return {
         selected,
+        resolveTurnModel: () => resolveTurnModel(selected.canonicalKey, selected.entry),
         isCurrent: selected.isCurrent,
         assertCurrent: assertNativeCurrent,
         beforeRequest: assertNativeCurrent,
@@ -135,6 +150,7 @@ export async function prepareChatMetadataSessionRead(params: {
       sameMetadataEntry(selected.entry, current.entry);
     return {
       selected,
+      resolveTurnModel: () => resolveTurnModel(selected.canonicalKey, selected.entry),
       isCurrent,
       assertCurrent,
       beforeRequest: assertCurrent,

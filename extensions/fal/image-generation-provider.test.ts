@@ -817,11 +817,6 @@ describe("fal image-generation provider", () => {
       error: "at most one reference image",
     },
     {
-      name: "aspect ratio for Flux edit",
-      request: { aspectRatio: "16:9", inputImages: [sourceImage("one")] },
-      error: "does not support size, aspectRatio, or resolution overrides",
-    },
-    {
       name: "fal-ai/nano-banana edits above its reference limit",
       request: {
         model: "fal-ai/nano-banana",

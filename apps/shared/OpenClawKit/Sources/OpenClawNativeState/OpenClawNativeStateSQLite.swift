@@ -12,6 +12,9 @@ public struct OpenClawNativeStateError: Error, LocalizedError, Sendable {
 
     public let message: String
     public let code: Code
+    /// State admission fails immediately. A busy credential database has already
+    /// waited for SQLite's timeout and must not enter another automatic wait.
+    public private(set) var isStateOwnerBusy = false
 
     public var errorDescription: String? {
         self.message
@@ -20,6 +23,11 @@ public struct OpenClawNativeStateError: Error, LocalizedError, Sendable {
     public init(_ message: String, code: Code = .failure) {
         self.message = message
         self.code = code
+    }
+
+    init(stateOwnerBusy message: String) {
+        self.init(message, code: .busy)
+        self.isStateOwnerBusy = true
     }
 }
 
@@ -51,7 +59,7 @@ public enum OpenClawNativeStateSQLiteValueType: Equatable, Sendable {
 }
 
 public final class OpenClawNativeStateSQLite: @unchecked Sendable {
-    private static let maximumSupportedSchemaVersion: Int64 = 42
+    private static let maximumSupportedSchemaVersion: Int64 = 43
     private static let defaultBusyTimeoutMilliseconds: Int32 = 5000
 
     private struct SchemaObject: Hashable {

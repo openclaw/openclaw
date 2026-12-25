@@ -67,9 +67,7 @@ async function createRegion(
     definitions ??
     sidebarPanelDefinitions().map((definition) =>
       Object.assign(definition, {
-        available: ["detail", "terminal", "workspace", "companion", "dashboard"].includes(
-          definition.slot,
-        ),
+        available: ["detail", "terminal", "workspace", "dashboard"].includes(definition.slot),
         content: content[definition.slot] ?? null,
       }),
     );
@@ -292,12 +290,8 @@ describe("chat sidebar region", () => {
   it.each([false, true])(
     "claims native Close for the focused side tab and preserves its neighbor (mobile=%s)",
     async (mobile) => {
-      const region = await createRegion(slots("workspace", "companion"));
-      await mountPanel(
-        region,
-        "companion",
-        element('<textarea aria-label="Side chat"></textarea>'),
-      );
+      const region = await createRegion(slots("workspace", "terminal"));
+      await mountPanel(region, "terminal", element('<textarea aria-label="Terminal"></textarea>'));
       const mobileHost = mobile ? mobilePanelHost(region) : undefined;
       region.callbacks!.closeSlot = (slot) => {
         region.layout = closeSlot(region.layout, slot);
@@ -471,7 +465,6 @@ describe("chat sidebar region", () => {
     const params = sidebarPanelFixtureParams(state, {
       paneId: "fixture",
       panePresentationId: "fixture-main",
-      connected: false,
       workspace: undefined,
       isPluginPanelPresented: () => true,
     });
@@ -616,7 +609,16 @@ describe("chat sidebar region", () => {
 
     expect(divider.orientation).toBe("horizontal");
     resize(divider, 0.5);
-    expect(region.callbacks?.resizePanel).toHaveBeenCalledWith(region.layout.columns[0]!.id, 400);
+    expect(region.callbacks?.resizePanel).toHaveBeenCalledWith(region.layout.columns[0]!.id, 400, {
+      persist: false,
+    });
+    expect(region.callbacks?.resizePanel).toHaveBeenCalledTimes(1);
+    divider.dispatchEvent(new CustomEvent("resize-end", { bubbles: true }));
+    expect(region.callbacks?.resizePanel).toHaveBeenCalledTimes(2);
+    expect(region.callbacks?.resizePanel).toHaveBeenLastCalledWith(
+      region.layout.columns[0]!.id,
+      400,
+    );
     await update(region, { layout: setSidebarDock(region.layout, "left") });
     primary.getBoundingClientRect = () => ({ width: 800 }) as DOMRect;
     panel.getBoundingClientRect = () => ({ width: 400 }) as DOMRect;
@@ -626,6 +628,7 @@ describe("chat sidebar region", () => {
     expect(region.callbacks?.resizePanel).toHaveBeenLastCalledWith(
       region.layout.columns[0]!.id,
       300,
+      { persist: false },
     );
   });
 

@@ -1,6 +1,7 @@
 import net from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 import { waitForGatewayPortRelease } from "./schtasks-port-diagnostics.js";
 
 vi.mock("../process/exec.js", async (importOriginal) => ({
@@ -12,10 +13,7 @@ vi.mock("../infra/ports-lsof.js", async (importOriginal) => ({
   resolveLsofCommand: async () => "lsof",
 }));
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-});
+afterEach(restoreMocksAndTimers);
 
 describe("Scheduled Task port settlement", () => {
   it.each([

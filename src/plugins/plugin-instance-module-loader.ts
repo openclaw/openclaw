@@ -22,10 +22,11 @@ import {
 import type { InspectionNativeEsmRetention, PluginModuleLoader } from "./plugin-cache-artifacts.js";
 import { bindPluginCacheRoot, getPluginCache, withPluginCache } from "./plugin-cache.js";
 import {
-  capturePluginGenerationArtifact,
+  capturePluginGenerationArtifactSteps,
   type PluginGenerationArtifact,
 } from "./plugin-generation-artifact.js";
 import { getPluginGenerationMetrics } from "./plugin-generation-metrics.js";
+import { drainPluginGenerationSteps } from "./plugin-generation-steps.js";
 import { pluginInstanceInvocation } from "./plugin-instance-invocation.js";
 import {
   registerPluginInstanceModuleResolver,
@@ -232,6 +233,12 @@ function retainedNativeEsmExecution(retained: RetainedNativeEsm) {
 }
 
 export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoaderParams): void {
+  drainPluginGenerationSteps(bindPluginInstanceModuleLoaderSteps(input));
+}
+
+function* bindPluginInstanceModuleLoaderSteps(
+  input: PluginInstanceModuleLoaderParams,
+): Generator<undefined, void, void> {
   const params = withBundledPluginReloadSource(input);
   const cache = getPluginCache();
   if (params.origin === "bundled" && !params.reloadBundledCode) {
@@ -258,6 +265,7 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
     bindSharedPluginModuleLoader({
       instance: params.instance,
       rootDir: params.rootDir,
+      sourcePath: params.source,
       preparedIdentity: params.preparedBundledIdentity,
       cache,
       loader,
@@ -269,7 +277,7 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
               source: params.source,
               devSourceRoot: params.devSourceRoot,
               pluginSdkResolution: params.pluginSdkResolution,
-              preparedArtifact: params.preparedArtifact?.artifact,
+              preparedArtifact: params.preparedArtifact,
             }),
     });
     return;
@@ -287,19 +295,27 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
     metrics.captureReuse++;
   }
   let artifact: PluginGenerationArtifact;
+  const aliases = preparePluginLoaderAliases({
+    modulePath: params.source,
+    argv1: process.argv[1],
+    moduleUrl: import.meta.url,
+    pluginSdkResolution: params.pluginSdkResolution,
+    devSourceRoot: params.devSourceRoot,
+  });
   try {
     params.preparedArtifact?.attachModuleSource(moduleSource);
     artifact =
       reusedArtifact ??
       params.preparedArtifact?.artifact ??
-      capturePluginGenerationArtifact(
+      (yield* capturePluginGenerationArtifactSteps(
         ...bundledPluginCaptureInputs(params),
         retained ? retainedNativeEsmExecution(retained) : (run) => params.instance.run(run),
         moduleSource,
         params.nativeRecovery,
         undefined,
         params.bundledReloadSource,
-      );
+        aliases.packageRoot ? { root: aliases.packageRoot } : undefined,
+      ));
     if (
       params.expectedSourceDigest !== undefined &&
       artifact.sourceDigest !== params.expectedSourceDigest
@@ -334,7 +350,7 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
   const bindRecoveredModuleLoader = preparePluginModuleLoaderRecovery(
     params,
     artifact,
-    bindPluginInstanceModuleLoader,
+    bindPluginInstanceModuleLoaderSteps,
   );
   const capturedEntry = retained && artifact.resolve(params.source);
   const bindModuleLoader: typeof bindRecoveredModuleLoader = (load, hasSource) =>
@@ -354,14 +370,12 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
       hasSource,
       (source) => (artifact.hasSource(source) ? artifact.resolve(source) : undefined),
     );
-  const aliases = preparePluginLoaderAliases({
-    modulePath: params.source,
-    argv1: process.argv[1],
-    moduleUrl: import.meta.url,
-    pluginSdkResolution: params.pluginSdkResolution,
-    devSourceRoot: params.devSourceRoot,
-  });
-  if (aliases.packageRoot && !reusedArtifact) {
+  if (
+    !reusedArtifact &&
+    params.preparedArtifact &&
+    !params.preparedArtifact.hostRoot &&
+    aliases.packageRoot
+  ) {
     artifact.linkHost(aliases.packageRoot);
   }
   bindPluginStateOperationModuleSource({ ...params, artifact });
@@ -390,6 +404,7 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
     }
     const bunNeedsNativeSource =
       Boolean(process.versions.bun) &&
+      !artifact.moduleFacts(capturedSource)?.nativeScope.modeSpecificImports &&
       supportsBunRuntimeOnResolveTargets() &&
       (bunSourceFacts?.hasComputedImport === true ||
         bunSourceFacts?.staticImports.some(

@@ -14,7 +14,9 @@ import {
   readStringValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
+import { requestBrowserLogin } from "./browser-login.js";
 import type { BrowserProxyRequest } from "./browser-node-proxy.js";
+import { browserLoginForTab } from "./browser-runtime-state.js";
 import type { createBrowserToolSessionTabs } from "./browser-tool-session-tabs.js";
 import { judgeBrowserPage } from "./browser-tool.judge.js";
 import type { BrowserToolCapabilities } from "./browser-tool.schema.js";
@@ -123,11 +125,17 @@ function formatBrowserExternalToolResult(params: {
   return textResult(wrapped.wrappedText, params.payload);
 }
 
+/** A browser request failed because its tab is gone, directly or as the cause. */
+export function isTabNotFoundError(err: unknown): boolean {
+  const record = asNullableRecord(err);
+  const notFound =
+    (record?.status === 404 || String(err).includes("404:")) &&
+    String(err).includes("tab not found");
+  return notFound || (record?.cause !== undefined && isTabNotFoundError(record.cause));
+}
+
 function isChromeStaleTargetError(usesChromeMcp: boolean, err: unknown): boolean {
-  const status = err && typeof err === "object" && "status" in err ? err.status : null;
-  const msg = String(err);
-  const isTabNotFound = (status === 404 || msg.includes("404:")) && msg.includes("tab not found");
-  return usesChromeMcp && isTabNotFound;
+  return usesChromeMcp && isTabNotFoundError(err);
 }
 
 function canRetryChromeActAfterSoleTargetRefresh(request: BrowserActRequest): boolean {
@@ -176,14 +184,20 @@ export async function executeBrowserTabAction(context: {
   profile?: string;
   proxyRequest: BrowserProxyRequest | null;
   nodeRoute?: Parameters<typeof createBrowserToolSessionTabs>[0]["nodeRoute"];
-  sessionTabs: ReturnType<typeof createBrowserToolSessionTabs>;
+  sessionTabs: Pick<
+    ReturnType<typeof createBrowserToolSessionTabs>,
+    "touch" | "untrack" | "trackOpened"
+  >;
+  /** A target the tool filled in from the session's last tab, not the caller. */
+  implicitTargetId?: string;
   capabilities: BrowserToolCapabilities;
   isUserBrowserProfile: boolean;
   boundTargetId?: string;
   toolTimeoutMs?: number;
   requestedTimeoutMs?: number;
   signal?: AbortSignal;
-  opts?: BrowserScreenshotOptions;
+  opts?: BrowserScreenshotOptions & { agentSessionKey?: string };
+  defaultProfile?: string;
   judgment?: { decisions: DecisionRuntimeV2; agentId: string };
   onTabActivity: (targetId: string | undefined, openedProfile?: string) => void | Promise<void>;
 }): Promise<AgentToolResult<unknown>> {
@@ -196,6 +210,7 @@ export async function executeBrowserTabAction(context: {
     proxyRequest,
     nodeRoute,
     sessionTabs,
+    implicitTargetId,
     capabilities,
     isUserBrowserProfile,
     toolTimeoutMs,
@@ -224,7 +239,9 @@ export async function executeBrowserTabAction(context: {
       signal,
     });
     const tabs = result.tabs.filter(
-      (tab) => !context.boundTargetId || readStringValue(tab.targetId) === context.boundTargetId,
+      (tab) =>
+        ((target && !proxyRequest?.isHostFallbackActive()) || !browserLoginForTab(tab.targetId)) &&
+        (!context.boundTargetId || readStringValue(tab.targetId) === context.boundTargetId),
     );
     const running = result.running;
     const formattedTabs = tabs.map(formatAgentTab);
@@ -448,7 +465,13 @@ export async function executeBrowserTabAction(context: {
           freshTargetId && normalizeOptionalString(effectiveRequest.targetId)
             ? { ...effectiveRequest, targetId: freshTargetId }
             : null;
-        if (retryRequest && canRetryChromeActAfterSoleTargetRefresh(effectiveRequest)) {
+        // Retarget only a caller's explicit tab: a session's remembered tab
+        // must not adopt whichever tab another session left open.
+        if (
+          retryRequest &&
+          effectiveRequest.targetId !== implicitTargetId &&
+          canRetryChromeActAfterSoleTargetRefresh(effectiveRequest)
+        ) {
           const retried = await dispatchAct(retryRequest);
           return await finishActResult(retried.result, retried.targetId);
         }
@@ -480,6 +503,29 @@ export async function executeBrowserTabAction(context: {
     return await finishActResult(dispatched.result, dispatched.targetId);
   }
   switch (action) {
+    case "requestLogin": {
+      const selectedProfile = profile ?? context.defaultProfile;
+      if (
+        target ||
+        context.boundTargetId ||
+        !opts?.agentSessionKey ||
+        !opts.agentId ||
+        !selectedProfile
+      ) {
+        throw new Error("Request sign-in on a host browser tab in this conversation.");
+      }
+      const result = await requestBrowserLogin({
+        agentId: opts.agentId,
+        sessionKey: opts.agentSessionKey,
+        profile: selectedProfile,
+        targetId: readStringParam(params, "targetId"),
+        listTabs: (name) => browserTabs(undefined, { profile: name, signal }),
+        targetUrl: readStringParam(params, "targetUrl") ?? readStringParam(params, "url"),
+        signal,
+      });
+      await touchTab(result.targetId);
+      return jsonResult(result);
+    }
     case "tabs":
       return await executeTabsAction();
     case "open": {
@@ -487,6 +533,7 @@ export async function executeBrowserTabAction(context: {
       const label = normalizeOptionalString(params.label);
       const opened = await browserOpenTab(target, targetUrl, {
         ...clientOptions,
+        muted: true,
         timeoutMs: requestedTimeoutMs,
         requestTimeoutMs: requestedTimeoutMs === undefined ? toolTimeoutMs : undefined,
         label,

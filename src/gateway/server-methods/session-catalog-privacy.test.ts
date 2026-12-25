@@ -4,6 +4,7 @@ import {
   type SessionCatalogHost,
   type SessionCatalogSession,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
@@ -29,6 +30,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { linkEmail } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createSessionRowProjection } from "../session-row-projection.js";
 import { sessionCatalogHandlers } from "./session-catalog.js";
@@ -77,18 +79,11 @@ async function createCatalog() {
   const caller = ensureProfileForEmail("catalog-caller@example.test");
   const other = ensureProfileForEmail("catalog-other@example.test");
   const config: OpenClawConfig = {
-    gateway: {
-      roles: {
-        default: "writer",
-        definitions: {
-          writer: {
-            sessions: { others: "write" },
-            agents: "*",
-            scopes: ["operator.read", "operator.write"],
-          },
-        },
-      },
-    },
+    gateway: gatewayWithRole("writer", {
+      sessions: { others: "write" },
+      agents: "*",
+      scopes: ["operator.read", "operator.write"],
+    }),
   };
   setRuntimeConfigSnapshot(config);
   for (const [id, profileId, source, visibility] of [
@@ -271,7 +266,6 @@ async function createCatalog() {
     provider: registry.sessionCatalogs[0]!.provider,
     changeForeign,
     replaceForeign,
-    enumerate,
     callerId: caller.id,
     foreignOwner,
     owner,
@@ -413,11 +407,9 @@ describe("catalog delivery uses current canonical privacy", () => {
       provider.audience = "session-viewers";
       const role = config.gateway!.roles!.definitions.writer!;
       role.sessions!.others = "view";
-      const entered = createDeferredCore();
-      const release = createDeferredCore();
+      const gate = createEnteredGate();
       read.mockImplementation(async ({ hostId, threadId }) => {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         return {
           hostId,
           threadId,
@@ -425,9 +417,9 @@ describe("catalog delivery uses current canonical privacy", () => {
         };
       });
       const pending = call("read");
-      await entered.promise;
+      await gate.entered;
       role.sessions!.others = "none";
-      release.resolve();
+      gate.release();
       const denied = await pending;
       expect(denied).toHaveBeenCalledExactlyOnceWith(
         false,
@@ -553,13 +545,11 @@ describe("catalog delivery uses current canonical privacy", () => {
 
   it("rechecks each follower at progress and final delivery after provider awaits", () =>
     withCatalog(async ({ call, changeForeign, owner, foreignOwner, host, list, provider }) => {
-      const entered = createDeferredCore();
-      const progress = createDeferredCore();
+      const gate = createEnteredGate();
       const finish = createDeferredCore();
       list.mockImplementation(async ({ sessionEntries, onHost }) => {
         sessionEntries?.entriesForCatalog?.();
-        entered.resolve();
-        await progress.promise;
+        await gate.hold();
         onHost?.(host);
         return [host];
       });
@@ -586,10 +576,10 @@ describe("catalog delivery uses current canonical privacy", () => {
         call("list", { progressId }, client, broadcast);
       const pending = [start(callers[0]!)];
       try {
-        await entered.promise;
+        await gate.entered;
         pending.push(...callers.slice(1).map(start));
         await changeForeign({ visibility: "draft" });
-        progress.resolve();
+        gate.release();
         await Promise.all(callers.map(({ promise }) => promise));
         for (const output of callers) {
           expect(output.broadcast).toHaveBeenCalledOnce();
@@ -602,7 +592,7 @@ describe("catalog delivery uses current canonical privacy", () => {
         expect.soft((await Promise.all(pending)).map(rows)).toEqual([["owned"], ["owned"], []]);
         expect(list).toHaveBeenCalledTimes(2);
       } finally {
-        progress.resolve();
+        gate.release();
         finish.resolve();
         await Promise.allSettled(pending);
       }

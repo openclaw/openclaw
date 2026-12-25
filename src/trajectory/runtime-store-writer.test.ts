@@ -17,6 +17,8 @@ import {
 import { sessionSharingTestContext } from "../gateway/server-methods/sessions-sharing.test-support.js";
 import { trajectoryArchiveHandlers } from "../gateway/server-methods/sessions-trajectory-archive.js";
 import type { RespondFn } from "../gateway/server-methods/types.js";
+import * as databaseEngine from "../infra/database-engine/context.js";
+import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import { createDiagnosticEmbeddedRunOwner } from "../logging/diagnostic-run-activity.js";
 import { fileLogTransport } from "../logging/logger-file-transport.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -25,12 +27,13 @@ import {
   getOpenClawAgentDatabaseIfOpen,
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
+import * as execution from "../state/openclaw-agent-execution.js";
 import { runOpenClawAgentWriteAdmission } from "../state/openclaw-agent-write-admission.js";
 import {
   type OpenClawTestState,
   withOpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { appendTrajectoryLog } from "./runtime-log-store.js";
+import { appendTrajectoryLog, maintainTrajectoryLogs } from "./runtime-log-store.js";
 import * as logs from "./runtime-log.js";
 import { createSqliteTrajectoryRuntimeSink } from "./runtime-store-writer.js";
 import {
@@ -321,6 +324,135 @@ it.each(["grows", "rolls out"])("retries a budget sweep when a selected run %s",
   });
 });
 
+it.each([10, 200])(
+  "records into a held archive log without rereading its %i rows",
+  async (count) => {
+    await withTrajectoryState("held", async ({ target }) => {
+      const { sessionId } = target;
+      const history = await Promise.all(
+        Array.from({ length: count }, (_, seq) => {
+          const row = createTrajectoryEvent({
+            sessionId,
+            runId: "old",
+            seq,
+            type: "tool.result",
+            payloadSize: 8192,
+          });
+          return logs.encodeLogRecord({ ...row, line: JSON.stringify(row) }, seq, Date.now());
+        }),
+      );
+      const file = logs.trajectoryLogPath(target.storePath, sessionId);
+      await logs.publishTrajectoryLog(file, { sessionId, records: history }, () => {});
+      setRuntimeConfigSnapshot({ session: { maintenance: { trajectoryArchiveGuard: true } } });
+      const recorder = await createRecorder(target, {
+        runId: "active",
+        maxRuntimeFileBytes: 65536,
+      });
+      recorder.recordEvent("first");
+      await recorder.flush();
+      await retention.accepted;
+      const read = vi.spyOn(logs, "readTrajectoryLog");
+      for (const type of ["second", "third"]) {
+        recorder.recordEvent(type);
+        await recorder.flush();
+      }
+      expect(read).not.toHaveBeenCalled();
+      expect((await logs.readTrajectoryLog(file))?.records.map((row) => row.seq)).toEqual(
+        Array.from({ length: count + 3 }, (_, seq) => seq),
+      );
+    });
+  },
+);
+
+it
+  .skipIf(process.platform === "win32")
+  .each([
+    "clone",
+    "ENOTSUP",
+    "EPERM",
+    "EDQUOT",
+    "symlink",
+    "cancelled",
+    "earlier removal",
+  ] as const)("keeps a guarded run intact while rolling the next run (%s)", async (scenario) => {
+  await withTrajectoryState("guarded-roll", async ({ target }) => {
+    const { sessionId, storePath, agentId } = target;
+    const file = logs.trajectoryLogPath(storePath, sessionId);
+    const event = (runId: string, seq: number, type = "tool.result") => {
+      const row = createTrajectoryEvent({ sessionId, runId, seq, type });
+      return { ...row, line: JSON.stringify(row) };
+    };
+    const history = await Promise.all(
+      [0, 1, 2].map((index) => logs.encodeLogRecord(event("previous", index), index, 1)),
+    );
+    const displaced = scenario === "earlier removal";
+    if (displaced) {
+      history[0]!.runId = null;
+    }
+    await logs.publishTrajectoryLog(file, { sessionId, records: history }, () => {});
+    const prefix = fs.readFileSync(file);
+    const active = await logs.encodeLogRecord(event("active", 3, "session.ended"), 3, 1);
+    await logs.appendLogBatch(file, [active], () => {});
+    const before = fs.readFileSync(file);
+    const linked = scenario === "symlink";
+    const original = file + ".original";
+    if (linked) {
+      fs.renameSync(file, original);
+      fs.symlinkSync(original, file);
+    }
+    const copy = fs.promises.copyFile;
+    // Exercise the real truncate, append and rename even on hosts without reflinks.
+    using clone = vi.spyOn(fs.promises, "copyFile").mockImplementationOnce(async (from, to) => {
+      if (scenario === "ENOTSUP" || scenario === "EPERM" || scenario === "EDQUOT") {
+        throw Object.assign(new Error("Reflinks unavailable"), { code: scenario });
+      }
+      await copy(from, to, fs.constants.COPYFILE_EXCL);
+    });
+    const next = event("active", 4);
+    const append = appendTrajectoryLog(
+      { agentId, path: storePath },
+      { sessionId, maxRuntimeBytes: Buffer.byteLength(next.line) + 1, events: [next] },
+      () => ({ trajectoryArchiveGuard: true }),
+      () => {
+        if (scenario === "cancelled") {
+          throw new Error("Session retired");
+        }
+      },
+    );
+    if (scenario === "cancelled") {
+      await expect(append).rejects.toThrow("Session retired");
+      expect(fs.readFileSync(file)).toEqual(before);
+    } else {
+      expect((await append).nextSeq).toBe(5);
+      const after = await logs.readTrajectoryLog(file);
+      expect(after?.records.slice(0, -1)).toEqual(displaced ? history.slice(1) : history);
+      expect(after?.records.at(-1)).toMatchObject({
+        seq: 4,
+        runId: "active",
+        completedAtMs: active.at,
+        payload: next.line,
+      });
+      if (scenario === "clone") {
+        expect(fs.readFileSync(file).subarray(0, prefix.length)).toEqual(prefix);
+      }
+    }
+    expect(fs.existsSync(file + ".tmp")).toBe(false);
+    if (linked) {
+      expect(fs.lstatSync(file).isFile()).toBe(true);
+      expect(fs.readFileSync(original)).toEqual(before);
+    }
+    if (displaced || linked) {
+      expect(clone).not.toHaveBeenCalled();
+    } else {
+      expect(clone).toHaveBeenCalledExactlyOnceWith(
+        file,
+        file + ".tmp",
+        fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE_FORCE,
+      );
+    }
+  });
+});
+
 it("trims only acknowledged log runs on the next write", async () => {
   await withTrajectoryState("current", async ({ target, state }) => {
     const history = { ...target, sessionId: "history", sessionKey: "agent:main:history" };
@@ -513,6 +645,109 @@ it("reuses committed trajectory facts across metadata writes and clears them aft
     expect(loadSqliteTrajectoryRuntimeEventRowsSync(target)).toEqual([
       { event: events[0], seq: 0 },
     ]);
+  });
+});
+
+it("rereads a chat's trajectory log only after its own lifecycle change", async () => {
+  await withTrajectoryState("trajectory-siblings", async ({ target, state }) => {
+    const sibling = { ...target, sessionId: "sibling", sessionKey: "agent:main:sibling" };
+    const remove = ({ sessionKey }: Target) =>
+      deleteSessionEntryLifecycle({
+        ...target,
+        target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+        archiveTranscript: false,
+        deleteTranscriptWithoutArchive: true,
+      });
+    const events = ["first", "created", "deleted", "recreated"].map((type) =>
+      createTrajectoryEvent({ type, sessionId: target.sessionId }),
+    );
+    const append = async (index: number) => {
+      const sink = await createSink(state, target);
+      sink.write(events[index]!, JSON.stringify(events[index]));
+      await sink.flush();
+      await retention.accepted;
+    };
+    await append(0);
+    const fullRead = vi.spyOn(logs, "readTrajectoryLog");
+    await replaceSessionEntry(sibling, { sessionId: sibling.sessionId, updatedAt: 2 });
+    await append(1);
+    await remove(sibling);
+    await append(2);
+    expect(fullRead).not.toHaveBeenCalled();
+    expect(await loadSqliteTrajectoryRuntimeEvents(target)).toEqual(events.slice(0, 3));
+
+    await remove(target);
+    await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 3 });
+    await append(3);
+    expect(loadSqliteTrajectoryRuntimeEventRowsSync(target)).toEqual([
+      { event: events[3], seq: 0 },
+    ]);
+  });
+});
+
+it.each([false, true])("appends on roll and hides expired events (guard %s)", async (guard) => {
+  await withTrajectoryState("rolling", async ({ target }) => {
+    const { sessionId, storePath, agentId } = target;
+    const event = (seq: number, runId = "active", ts = "2026-07-03T00:00:00.000Z") => {
+      const row = createTrajectoryEvent({ sessionId, runId, seq, ts, type: "tool.result" });
+      return { ...row, line: JSON.stringify(row) };
+    };
+    const prior = guard ? Array.from({ length: 32 }, (_, i) => event(i, "prior")) : [];
+    const active = Array.from({ length: 32 }, (_, i) => event(10 + i));
+    if (!guard) {
+      active[0] = event(10, "former", "2026-06-01T00:00:00.000Z");
+    }
+    const maxRuntimeBytes = active.reduce((sum, row) => sum + Buffer.byteLength(row.line) + 1, 0);
+    const append = (
+      events: typeof active,
+      windowFacts?: Awaited<ReturnType<typeof appendTrajectoryLog>>,
+    ) =>
+      appendTrajectoryLog(
+        { agentId, path: storePath },
+        { sessionId, maxRuntimeBytes, events, windowFacts },
+        () => ({ trajectoryArchiveGuard: guard }),
+        () => {},
+      );
+    let facts = await append(active, guard ? await append(prior) : undefined);
+    const file = logs.trajectoryLogPath(storePath, sessionId);
+    const before = fs.statSync(file);
+    for (const seq of [42, 43]) {
+      const next = event(seq);
+      facts = await append([next], facts);
+      expect(fs.statSync(file).ino).toBe(before.ino);
+      active.shift();
+      active.push(next);
+    }
+    expect(fs.statSync(file).size - before.size).toBeLessThanOrEqual(maxRuntimeBytes / 8);
+    fs.appendFileSync(file, '{"seq":99}\t{}\x1e{"seq":100');
+    const expected = [...prior, ...active].map((row) => row.line);
+    expect((await logs.readTrajectoryLog(file))?.records.map(logs.readLogRecord)).toEqual(expected);
+    const sync = logs.readTrajectoryLogSync(storePath, sessionId);
+    expect(sync?.records.map(logs.readLogRecord)).toEqual(expected);
+    if (!guard) {
+      expect(fs.readFileSync(file, "utf8")).toContain("former");
+      const invalidate = vi.fn();
+      await maintainTrajectoryLogs(
+        { agentId, path: storePath },
+        async () => {
+          throw new Error("Unexpected archive write");
+        },
+        () => {},
+        Date.parse("2026-07-04T00:00:00Z"),
+        {},
+        { sessionId: "other", invalidate },
+      );
+      expect(invalidate).not.toHaveBeenCalled();
+      expect(fs.readFileSync(file, "utf8")).not.toContain("former");
+    } else if (process.platform !== "win32") {
+      using clone = vi.spyOn(fs.promises, "copyFile");
+      const next = event(44);
+      await append([next]);
+      expect(clone).toHaveBeenCalledOnce();
+      expected.splice(prior.length, 1);
+      expected.push(next.line);
+    }
+    expect((await logs.readTrajectoryLog(file))?.records.map(logs.readLogRecord)).toEqual(expected);
   });
 });
 
@@ -724,6 +959,73 @@ it("preserves a run if the archive guard is enabled during cleanup", async () =>
     expect(await eventTypes(history)).toEqual(["session.ended"]);
   });
 });
+
+it.each(["committed", "unknown"] as const)(
+  "does not replay a SQL trajectory batch after a lost append response (%s)",
+  async (outcome) => {
+    await withTrajectoryState("trajectory-settlement", async ({ target }) => {
+      const selection = vi.spyOn(databaseEngine, "getDatabaseEngineSelection").mockReturnValue({
+        effectiveEngines: resolveDatabaseFamilyEngines({
+          database: { families: { agent: { engine: "postgres" } } },
+        }),
+      });
+      const recorder = await createRecorder(target).finally(() => selection.mockRestore());
+      const lost = new Error("Lost append response");
+      const capture = execution.captureOpenClawAgentDatabaseExecutionAsync;
+      vi.spyOn(execution, "captureOpenClawAgentDatabaseExecutionAsync").mockImplementationOnce(
+        async (...args) => {
+          const owner = await capture(...args);
+          return {
+            ...owner,
+            runExisting: (source, operation, options) =>
+              owner.runExisting(
+                {
+                  ...source,
+                  createAdmission(binding) {
+                    const create = source.createAdmission(binding);
+                    return (retained) => {
+                      if (outcome === "committed") {
+                        return create(retained);
+                      }
+                      const admission = create({
+                        settled: retained.settled.then(() => ({ kind: "unknown", error: lost })),
+                      });
+                      vi.spyOn(admission.admission, "committed", "get").mockReturnValue(undefined);
+                      return admission;
+                    };
+                  },
+                },
+                (worker) =>
+                  operation({
+                    execute: async (command, opts) => {
+                      await worker.execute(command, opts);
+                      throw lost;
+                    },
+                  }),
+                options,
+              ),
+          };
+        },
+      );
+      if (outcome === "committed") {
+        recorder.recordEvent("first");
+        await expect(recorder.flush()).rejects.toBe(lost);
+        recorder.recordEvent("later");
+        await recorder.flush();
+        expect(await eventTypes(target)).toEqual(["first", "later"]);
+      } else {
+        const batch = Array.from({ length: 32 }, (_, i) => `event-${i}`);
+        for (const event of batch) {
+          recorder.recordEvent(event);
+        }
+        await expect(recorder.flush()).rejects.toMatchObject({ code: "outcome-unknown" });
+        recorder.recordEvent("later");
+        await expect(recorder.flush()).rejects.toMatchObject({ code: "outcome-unknown" });
+        expect(await eventTypes(target)).toEqual(batch);
+      }
+    });
+  },
+);
 
 it("bounds 2,000 queued events while a background append awaits settlement", async () => {
   await withTrajectoryState("trajectory-long-run", async ({ target }) => {

@@ -158,6 +158,192 @@ it.each(["rolling", "deletion"])(
   },
 );
 
+it.each([
+  { spare: 0, refresh: false },
+  { spare: -1, refresh: true },
+])(
+  "asks for another sweep only when writes during this one pass the budget (spare $spare)",
+  async ({ spare, refresh }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const { seed, sweep, load } = fixture(state.statePath("history.sqlite"));
+      const event = (sessionId: string, runId: string, at: number) =>
+        createTrajectoryEvent({
+          sessionId,
+          runId,
+          type: "tool.result",
+          ts: new Date(at).toISOString(),
+        });
+      const recent = event("history", "recent", now - 2);
+      await seed("history", [event("history", "expired", now - 15 * 86_400_000), recent]);
+      const written = event("busy", "live", now - 1);
+      const read = logs.readTrajectoryLog;
+      using readLog = vi.spyOn(logs, "readTrajectoryLog");
+      readLog.mockImplementationOnce(async (file) => {
+        await seed("busy", [written]);
+        return read(file);
+      });
+      const result = await sweep(
+        trajectoryEventBytes([recent]) + trajectoryEventBytes([written]) + spare,
+      );
+      expect(result).toMatchObject({
+        deleted: 1,
+        refresh,
+        headroom: refresh ? undefined : spare,
+      });
+      expect(await load("history")).toEqual([recent]);
+      expect(await load("busy")).toEqual([written]);
+    });
+  },
+);
+
+it("charges a full log that rolls during the sweep only for the bytes it kept", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { seed, sweep, load } = fixture(state.statePath("history.sqlite"));
+    const event = (sessionId: string, at: number) =>
+      createTrajectoryEvent({
+        sessionId,
+        runId: "run",
+        type: "tool.result",
+        ts: new Date(at).toISOString(),
+      });
+    const rolled = event("busy", now - 1);
+    const limit = trajectoryEventBytes([rolled]);
+    await seed("history", [event("history", now - 15 * 86_400_000)]);
+    const facts = await seed("busy", [event("busy", now - 2)], limit);
+    const read = logs.readTrajectoryLog;
+    using readLog = vi.spyOn(logs, "readTrajectoryLog");
+    readLog.mockImplementationOnce(async (file) => {
+      await seed("busy", [rolled], limit, facts);
+      return read(file);
+    });
+    expect(await sweep(limit)).toMatchObject({ deleted: 1, refresh: false, headroom: 0 });
+    expect(await load("busy")).toEqual([rolled]);
+  });
+});
+
+it.each([
+  { spare: 0, refresh: false },
+  { spare: -1, refresh: true },
+])(
+  "keeps counting growth after another log shrinks during the sweep (spare $spare)",
+  async ({ spare, refresh }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const { seed, sweep, load } = fixture(state.statePath("history.sqlite"));
+      const event = (sessionId: string, at: number) =>
+        createTrajectoryEvent({
+          sessionId,
+          runId: "run",
+          type: "tool.result",
+          ts: new Date(at).toISOString(),
+        });
+      const growing = [6, 5, 4, 3, 2].map((age) => event("growing", now - age));
+      const rolled = event("rolling", now - 1);
+      await seed("history", [event("history", now - 15 * 86_400_000)]);
+      await seed("growing", growing.slice(0, 1));
+      const facts = await seed("rolling", [event("rolling", now - 3), event("rolling", now - 2)]);
+      const read = logs.readTrajectoryLog;
+      using readLog = vi.spyOn(logs, "readTrajectoryLog");
+      readLog.mockImplementationOnce(async (file) => {
+        await seed("growing", growing.slice(1, 2));
+        await seed("rolling", [rolled], trajectoryEventBytes([rolled]), facts);
+        await seed("growing", growing.slice(2));
+        return read(file);
+      });
+      const result = await sweep(trajectoryEventBytes([...growing, rolled]) + spare);
+      expect(result).toMatchObject({
+        deleted: 1,
+        refresh,
+        headroom: refresh ? undefined : 0,
+      });
+      expect(await load("rolling")).toEqual([rolled]);
+      expect(await load("growing")).toEqual(growing);
+    });
+  },
+);
+
+it("counts a write once when it lands before its log is read again", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { seed, sweep, load } = fixture(state.statePath("history.sqlite"));
+    const events = (sessionId: string) =>
+      [3, 2, 1].map((age) =>
+        createTrajectoryEvent({
+          sessionId,
+          runId: "run",
+          type: "tool.result",
+          ts: new Date(now - age).toISOString(),
+        }),
+      );
+    const one = events("one");
+    const two = events("two");
+    await seed("one", one.slice(0, 1));
+    await seed("two", two.slice(0, 1));
+    const visit = logs.visitTrajectoryLog;
+    let visits = 0;
+    using visitLog = vi.spyOn(logs, "visitTrajectoryLog");
+    visitLog.mockImplementation(async (...args) => {
+      const current = ++visits;
+      if (current === 3) {
+        // The first log is being read again; the second still waits for its turn.
+        await seed("two", two.slice(2));
+      }
+      const result = await visit(...args);
+      if (current === 2) {
+        await seed("one", one.slice(1));
+        await seed("two", two.slice(1, 2));
+      }
+      return result;
+    });
+    expect(await sweep(trajectoryEventBytes([...one, ...two]))).toMatchObject({
+      deleted: 0,
+      refresh: false,
+      headroom: 0,
+    });
+    expect(visits).toBe(4);
+    expect(await load("two")).toEqual(two);
+  });
+});
+
+it("asks for another sweep after any write to a UTF-16 database", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const storePath = state.statePath("history.sqlite");
+    {
+      using db = new DatabaseSync(storePath);
+      db.exec("PRAGMA encoding = 'UTF-16le'; CREATE TABLE seed(id); DROP TABLE seed;");
+    }
+    const { seed, sweep } = fixture(storePath);
+    const event = (sessionId: string, at: number) =>
+      createTrajectoryEvent({ sessionId, type: "tool.result", ts: new Date(at).toISOString() });
+    await seed("history", [event("history", now - 15 * 86_400_000)]);
+    const read = logs.readTrajectoryLog;
+    using readLog = vi.spyOn(logs, "readTrajectoryLog");
+    readLog.mockImplementationOnce(async (file) => {
+      await seed("busy", [event("busy", now)]);
+      return read(file);
+    });
+    expect(await sweep(10 * 1024 * 1024)).toMatchObject({ deleted: 1, refresh: true });
+  });
+});
+
+it("asks for another sweep when only the writing session has removable runs left", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { seed, sweep, load } = fixture(state.statePath("history.sqlite"));
+    const events = [
+      createTrajectoryEvent({
+        sessionId: "current",
+        type: "tool.result",
+        ts: new Date(now).toISOString(),
+      }),
+    ];
+    await seed("current", events);
+    expect(await sweep(1)).toMatchObject({
+      deleted: 0,
+      refresh: true,
+      headroom: 1 - trajectoryEventBytes(events),
+    });
+    expect(await load("current")).toEqual(events);
+  });
+});
+
 it("charges only the surviving prefix run after a concurrent roll", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const { seed, sweep, load } = fixture(state.statePath("history.sqlite"));

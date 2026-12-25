@@ -125,10 +125,12 @@ it("keeps credentials secret-backed and state writable under the read-only gatew
   expect(named(pod.get("volumes"), "config").getIn(["configMap", "name"])).toBe(
     config.getIn(["metadata", "name"]),
   );
-  expect(JSON.parse(String(config.getIn(["data", "openclaw.json"])))).toMatchObject({
+  const seed = JSON.parse(String(config.getIn(["data", "openclaw.json"])));
+  expect(seed).toMatchObject({
     gateway: { mode: "local", port: 18789, auth: { mode: "token" } },
     agents: { defaults: { workspace: "~/.openclaw/workspace" } },
   });
+  expect(seed.agents, "The pinned image rejects agents.entries").not.toHaveProperty("entries");
 });
 
 it.skipIf(process.platform === "win32")(

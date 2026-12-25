@@ -80,12 +80,12 @@ export async function beginAgentCommandSessionEffect(params: {
               })
           : sessionEntry;
       if (!currentEntry && preparedSessionId) {
-        throw createSessionWorkStartChangedError(sessionKey ?? sessionId);
+        throw createSessionWorkStartChangedError(sessionKey ?? sessionId, "session removed");
       }
       const matchesIntentionalRollover =
         isNewSession && currentEntry?.sessionId === preparedSessionId;
       if (currentEntry && currentEntry.sessionId !== sessionId && !matchesIntentionalRollover) {
-        throw createSessionWorkStartChangedError(sessionKey ?? sessionId);
+        throw createSessionWorkStartChangedError(sessionKey ?? sessionId, "session replaced");
       }
       const archivedSessionError = resolveSessionWorkStartBlock(
         sessionKey ?? sessionId,

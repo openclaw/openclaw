@@ -1,5 +1,4 @@
 import fs from "node:fs/promises";
-import type { ThinkLevel, ThinkingCatalogEntry } from "../../auto-reply/thinking.js";
 import {
   createDiagnosticTraceContext,
   freezeDiagnosticTraceContext,
@@ -21,7 +20,6 @@ import { hasAgentRosterProperty, resolveAgentWorkspaceDir } from "../agent-scope
 import { resolveAgentDir, resolveSessionAgentIds } from "../agent-scope.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { MissingProviderAuthError } from "../model-auth.js";
-import { projectModelThinkingCompat } from "../model-catalog-lookup.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
 import { applyPreparedRuntimeAuthToModel } from "../provider-request-config.js";
 import { protectPreparedProviderRuntimeAuth } from "../provider-runtime-auth-protection.js";
@@ -41,7 +39,7 @@ import {
   resolveCompactionFailure,
 } from "./compact-reasons.js";
 import type { CompactEmbeddedAgentSessionParams } from "./compact.types.js";
-import { resolveEmbeddedCompactionThinkingLevel } from "./compaction-runtime-context.js";
+import { prepareEmbeddedCompactionThinking } from "./compaction-runtime-context.js";
 import {
   prepareCompactionHarnessAuth,
   resolveCompactionRuntimeSelection,
@@ -68,6 +66,7 @@ export async function hydratePersistedCompactionSkillsSnapshot(
     !persistedSnapshot ||
     persistedSnapshot.resolvedSkills !== undefined ||
     !(
+      typeof persistedSnapshot.prompt !== "string" ||
       persistedSnapshot.prompt.trim() ||
       persistedSnapshot.discoverySkills?.length ||
       persistedSnapshot.librarySelections?.length
@@ -318,7 +317,7 @@ export async function prepareDirectCompactionAttempt(
       });
       runtimeModel = applyPreparedRuntimeAuthToModel(runtimeModel, preparedAuth);
       runtimeApiKey = preparedAuth?.apiKey ?? apiKeyInfo.apiKey;
-      hasRuntimeAuthExchange = Boolean(preparedAuth?.apiKey);
+      hasRuntimeAuthExchange = Boolean(preparedAuth?.apiKey) && preparedAuth?.exchanged !== false;
       if (!runtimeApiKey) {
         throw new Error(`Provider "${runtimeModel.provider}" runtime auth returned no apiKey.`);
       }
@@ -329,22 +328,9 @@ export async function prepareDirectCompactionAttempt(
   } catch (err) {
     return { ok: false as const, result: fail(formatErrorMessage(err), err) };
   }
-  const thinkingCompat = projectModelThinkingCompat(runtimeModel.compat);
-  const thinkingCatalogEntry = {
-    provider: runtimeModel.provider,
-    id: runtimeModel.id,
-    api: runtimeModel.api,
-    reasoning: runtimeModel.reasoning,
-    ...(runtimeModel.thinkingLevelMap ? { thinkingLevelMap: runtimeModel.thinkingLevelMap } : {}),
-    params: runtimeModel.params,
-    ...(thinkingCompat ? { compat: thinkingCompat } : {}),
-  } satisfies ThinkingCatalogEntry;
-  const thinkLevel = resolveEmbeddedCompactionThinkingLevel({
+  const thinking = prepareEmbeddedCompactionThinking({
     config: params.config,
-    provider: runtimeModel.provider,
-    modelId: runtimeModel.id,
-    compactionThinkingDefault: runtimeModel.compactionThinkingDefault,
-    catalog: [thinkingCatalogEntry],
+    model: runtimeModel,
     agentId: runtimePolicyAgentId,
     sessionKey: runtimePolicySessionKey,
     agentRuntime: preparedHarnessRuntime,
@@ -414,8 +400,7 @@ export async function prepareDirectCompactionAttempt(
         contextConfigProvider,
         modelId,
         preparedHarnessRuntime,
-        thinkLevel,
-        attemptedThinking: new Set<ThinkLevel>(),
+        thinking,
         fail,
         authStorage,
         modelRegistry,

@@ -50,7 +50,6 @@ const packageManifestContractTests: PackageManifestContractParams[] = [
       "@matrix-org/matrix-sdk-crypto-wasm",
       "fake-indexeddb",
       "matrix-js-sdk",
-      "music-metadata",
     ],
     minHostVersionBaseline: "2026.3.22",
   },

@@ -541,7 +541,7 @@ export function closeOpenClawStateDatabaseByPath(
   );
 }
 
-export function sealOpenClawStateDatabaseByPath(pathname: string): boolean {
+export function retireOpenClawStateDatabaseByPath(pathname: string): boolean {
   const resolvedPath = resolveDatabasePath({ path: pathname });
   const identity = asyncResources.identity(pathname);
   if (
@@ -661,7 +661,7 @@ export const openClawStateDatabaseCache = {
   clearOpenClawStateDatabaseOpenFailure,
   closeOpenClawStateDatabase,
   closeOpenClawStateDatabaseByPath,
-  sealOpenClawStateDatabaseByPath,
+  retireOpenClawStateDatabaseByPath,
   closeOpenClawStateDatabaseForTest,
   closeOpenClawStateDatabaseHandle,
   closeUnpublishedOpenClawStateDatabaseHandle,

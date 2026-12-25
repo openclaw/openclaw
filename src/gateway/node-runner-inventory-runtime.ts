@@ -8,9 +8,11 @@ import {
   NODE_WORKER_ENVIRONMENT_SESSION_VERSION,
   NODE_WORKER_STATUS_WAIT_VERSION,
   NODE_WORKER_PREPARED_WORKSPACE_VERSION,
+  NODE_WORKER_SANDBOX_EXEC_VERSION,
   NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION,
   NODE_WORKSPACE_GIT_INSPECTION_VERSION,
   NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE,
+  resolveNodeSandboxExecIssue,
   resolveNodeWorkerExecutionIssue,
   type NodeRunnerInventoryIssue,
   type NodeRunnerInventoryDeclaration,
@@ -190,6 +192,7 @@ export function collectNodeRunnerCatalogState(params: {
     getNode: (nodeId: string) => NodeRunnerRegistrySession | undefined;
     runnerInventoryByConn: ReadonlyMap<string, NodeRunnerInventoryRecord>;
     bundleStatusByConn: ReadonlyMap<string, NodeWorkerBundleStatusObservation>;
+    isEnvironmentOwnedNode?: (nodeId: string) => boolean;
   };
 }) {
   const sessionHostNodeIds = new Set<string>();
@@ -211,9 +214,12 @@ export function collectNodeRunnerCatalogState(params: {
       requesterProcessStopByNodeId.set(
         node.nodeId,
         proof.workerHost.requesterProcessStop === 1 &&
-          installed?.status.status === "installed" &&
-          installed.protocolFeatures?.includes(WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE) ===
-            true,
+          (installed
+            ? installed.status.status === "installed" &&
+              installed.protocolFeatures?.includes(
+                WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE,
+              ) === true
+            : state.isEnvironmentOwnedNode?.(node.nodeId) === false),
       );
       if (proof.workerHost.deviceFolders === true) {
         deviceFolderNodeIds.add(node.nodeId);
@@ -221,8 +227,8 @@ export function collectNodeRunnerCatalogState(params: {
     }
     const issue =
       resolveNodeRunnerInventoryIssue(current, state.runnerInventoryByConn) ??
-      (params.requireWorkerExecution && proof
-        ? resolveNodeWorkerExecutionIssue(proof.workerHost)
+      (params.requireWorkerExecution && proof?.workerHost.enabled
+        ? resolveNodeSandboxExecIssue(proof.workerHost)
         : undefined);
     if (issue) {
       issuesByNodeId.set(node.nodeId, [issue]);
@@ -332,6 +338,7 @@ export function isNodeWorkerSupervisorProofCurrent(
     statusWait?: boolean;
     preparedWorkspace?: boolean;
     capturedExecPolicy?: boolean;
+    sandboxExec?: boolean;
     workspaceQuiescence?: boolean;
     workspaceGitInspection?: boolean;
   } = {},
@@ -354,6 +361,8 @@ export function isNodeWorkerSupervisorProofCurrent(
     (!requirements.preparedWorkspace ||
       current.workerHost.preparedWorkspace === NODE_WORKER_PREPARED_WORKSPACE_VERSION) &&
     (!requirements.capturedExecPolicy || !resolveNodeWorkerExecutionIssue(current.workerHost)) &&
+    (!requirements.sandboxExec ||
+      current.workerHost.sandboxExec === NODE_WORKER_SANDBOX_EXEC_VERSION) &&
     (!requirements.workspaceQuiescence ||
       current.workerHost.workspaceQuiescence === NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION) &&
     (!requirements.workspaceGitInspection ||

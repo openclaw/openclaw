@@ -563,6 +563,7 @@ export function defineInstallerNpmRetryContract(installer: InstallerContract) {
     ]);
     const output = installer.prefix ? result.stdout : `${result.stdout}\n${result.stderr}`;
     expect(output).toContain("npm install did not produce a usable OpenClaw package");
+    expect(output).toContain("npm view openclaw dist-tags");
     expect(output).not.toContain("openclaw@next");
     if (installer.prefix) {
       expect(result.stdout).not.toContain('"status":"ok"');
@@ -593,7 +594,7 @@ export function defineInstallerNpmFreshnessContract({
       const installPrefix = join(root, "prefix");
       const home = join(root, "home");
       const project = join(root, "project");
-      const nodeDir = join(installPrefix, "tools", "node-v24.22.1");
+      const nodeDir = join(installPrefix, "tools", "node-v24.24.0");
       const bin = prefix ? join(nodeDir, "bin") : join(root, "bin");
       const argsLog = join(root, "npm-args.log");
       if (prefix) {
