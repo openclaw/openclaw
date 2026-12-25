@@ -79,7 +79,7 @@ internal fun PreparedChatHistory.projectToolActivity(
     val liveKey = liveDisclosureKeys[scope] ?: scope
     val group =
       visible ?: hiddenOwner?.let { owner ->
-        groups[owner.disclosureKey] ?: owner.copy(tools = listOf(owner.tools.first { it.identity == key }))
+        groups[owner.disclosureKey] ?: owner.copy(tools = listOf(owner.tools.first { it.identity == key }), savedAtMs = null)
       } ?: groups[liveKey] ?: ChatTimelineItem.ToolActivity(liveKey, emptyList(), toolScope = scope)
     var index = group.tools.indexOfFirst { it.identity == key }
     val tools = group.tools.toMutableList()
@@ -133,7 +133,7 @@ internal fun PreparedChatHistory.projectToolActivity(
         }
       }
       if (item is ChatTimelineItem.ToolActivity) {
-        if (emitted.add(item.disclosureKey)) add(groups.getValue(item.disclosureKey))
+        if (emitted.add(item.disclosureKey)) add(groups.getValue(item.disclosureKey).copy(savedAtMs = item.savedAtMs))
       } else {
         add(item)
       }
