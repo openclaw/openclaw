@@ -741,6 +741,34 @@ describe("durable continuation_work dispatch", () => {
         }),
       }),
     ]);
+    expect(turnGrants[0]).not.toHaveProperty("options.replyExpectation");
+  });
+
+  it("lets a session's own wake end without a reply", async () => {
+    const sessionKey = "agent:main:own-wake-may-stay-silent";
+    mockSessionStore[sessionKey] = { sessionKey };
+    await enqueuePendingWork({
+      sessionKey,
+      hop: 1,
+      delayMs: 0,
+      electedAt: Date.now(),
+      dueAt: Date.now(),
+      maxChainLength: 8,
+      reason: "nobody is waiting for this turn",
+    });
+
+    const result = await dispatchPendingContinuationWork({ sessionKey });
+
+    expect(result).toEqual({ dispatched: 1, failed: 0, reaped: 0 });
+    expect((await custodyRecords())[0]).toMatchObject({ status: "succeeded" });
+    expect(turnGrants).toEqual([
+      expect.objectContaining({
+        options: expect.objectContaining({
+          continuationTrigger: "work-wake",
+          replyExpectation: "optional",
+        }),
+      }),
+    ]);
   });
 
   it("recovers only stale running continuation work", async () => {

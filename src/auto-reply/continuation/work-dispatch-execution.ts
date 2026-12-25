@@ -328,6 +328,9 @@ async function driveContinuationTurn(
           abortSignal: signal,
           parentRunId: work.parentRunId,
           lane: continuationLane,
+          ...(isSubagentSessionKey(work.sessionKey)
+            ? {}
+            : { replyExpectation: "optional" as const }),
           typingPolicy: "system_event",
           suppressTyping: true,
           onPreparedAgentRunStart: ({ runId }) => {
