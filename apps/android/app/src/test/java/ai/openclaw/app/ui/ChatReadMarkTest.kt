@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.CompletableDeferred
@@ -179,7 +180,10 @@ class ChatReadMarkTest {
     leaveApp()
     publishUnread(CHAT)
     publishUnread(OTHER_CHAT)
-    model.openConversationNotification(ConversationNotificationTarget(gateway.endpoint.stableId, "main", OTHER_CHAT, "run"))
+    val target = ConversationNotificationTarget(gateway.endpoint.stableId, "main", OTHER_CHAT, "run")
+    composeRule.activity.lifecycle.addObserver(
+      LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_START) model.openConversationNotification(target) },
+    )
     returnToApp()
     awaitMarkedRead(OTHER_CHAT)
   }
