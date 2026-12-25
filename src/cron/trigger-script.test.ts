@@ -12,6 +12,9 @@ import { clearToolSearchCatalog } from "../agents/tool-search.js";
 import { jsonResult, type AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createScheduledGatewayRunner } from "../gateway/scheduled-run-gateway-context.js";
+import { makeCronJob } from "./delivery.test-helpers.js";
+import { TEST_SCHEDULED_EXECUTION } from "./scheduled-occurrence.test-support.js";
+import { createCronScriptRuntime as createRawCronScriptRuntime } from "./trigger-script.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
 
 type EvaluatorDeps = Parameters<typeof createCronScriptRuntime>[0];
@@ -794,9 +797,10 @@ it.each([
   });
 });
 
-it("resolves agents.defaults.systemAgent.agentId for ownerless triggers under explicit ownership", async () => {
+it("uses the scheduler-resolved agentId for ownerless triggers under explicit ownership", async () => {
   const workspace = tempDirs.make("openclaw-cron-system-agent-");
-  const runtime = createCronScriptRuntime({
+  const mintedAgents: string[] = [];
+  const runtime = createRawCronScriptRuntime({
     config: {
       agents: {
         ownership: "explicit",
@@ -807,36 +811,28 @@ it("resolves agents.defaults.systemAgent.agentId for ownerless triggers under ex
         list: [{ id: "main", workspace }, { id: "other" }],
       },
     },
-    runHeadless: async () => completed({ fire: false }),
+    runHeadless: async () => completed({ fire: false, state: "checked" }),
   });
 
   await expect(
     runtime.evaluateTrigger({
       occurrence: {
-        kind: "scheduled",
+        admitRequester: async () => {},
         mint: async ({ agentId }) => {
-          expect(agentId).toBe("main");
-          return { ok: false, reason: "test-probe" } as never;
+          mintedAgents.push(agentId);
+          return TEST_SCHEDULED_EXECUTION;
         },
-      } as never,
+        release() {},
+      },
       deliveryAttemptFence: null,
-      job: {
+      job: makeCronJob({
         id: "system-agent-trigger",
-        name: "system-agent-trigger",
-        enabled: true,
-        createdAtMs: 0,
-        updatedAtMs: 0,
-        schedule: { kind: "every", everyMs: 60_000 },
-        sessionTarget: "isolated",
-        wakeMode: "now",
-        payload: { kind: "agentTurn", message: "hello" },
-        state: {},
-      } as never,
+        payload: { kind: "agentTurn", message: "condition payload" },
+      }),
+      agentId: "main",
       script: "return { fire: false };",
       state: null,
     }),
-  ).resolves.not.toMatchObject({
-    kind: "error",
-    error: expect.stringContaining("AGENT_SELECTION_REQUIRED"),
-  });
+  ).resolves.toEqual({ kind: "evaluated", fire: false, state: "checked" });
+  expect(mintedAgents).toEqual(["main"]);
 });
