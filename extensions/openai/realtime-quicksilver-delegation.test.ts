@@ -326,7 +326,7 @@ it("consumes aborted ownership before starting the pending replacement", async (
   });
 });
 
-it("ignores a reissued item only for the same delivered voice turn and input", async () => {
+it("replays a bound answer for a new item on the same voice turn without rerunning the task", async () => {
   const runAgentConsult = vi.fn<ConsultRunner>().mockResolvedValue({
     text: "Here are the links.",
     runId: "run",
@@ -352,10 +352,19 @@ it("ignores a reissued item only for the same delivered voice turn and input", a
   request("first", "voice-1");
   await waitForAppend(socket, "first", "Here are the links.");
   request("retry", "voice-1");
+  request("retry", "voice-1");
   await nextEventLoopTurn();
   expect(runAgentConsult).toHaveBeenCalledOnce();
-  expect(onDelegationConsultDelivery).toHaveBeenCalledOnce();
-  expect(readAppends(socket)).toHaveLength(1);
+  expect(readAppends(socket)).toEqual([
+    delegationAppend("first", "Here are the links."),
+    delegationAppend("retry", "Here are the links."),
+  ]);
+  expect(onDelegationConsultDelivery).toHaveBeenCalledTimes(2);
+  expect(onDelegationConsultDelivery).toHaveBeenLastCalledWith({
+    delegationItemId: "retry",
+    runId: "run",
+    messageId: "answer",
+  });
   request("next", "voice-2");
   await waitForAppend(socket, "next", "Here are the links.");
   request("change", "voice-2", "Include article links");

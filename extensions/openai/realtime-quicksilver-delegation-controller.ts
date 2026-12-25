@@ -42,6 +42,8 @@ const NATURAL_DELEGATION_ACK_MESSAGE = [
   "Do not guess an answer or promise one.",
 ].join("\n");
 
+type ConsultBinding = { runId: string; messageId: string };
+
 type PendingDelegation = {
   id: string;
   prompt: string;
@@ -130,7 +132,12 @@ export class OpenAIQuicksilverDelegationController {
     const reason = this.options.signal.reason;
     this.stop(reason instanceof Error ? reason : new Error("GPT-Live session stopped"));
   };
-  private lastVoiceRequest?: { id: string; turn: string; input: string; delivered: boolean };
+  private lastVoiceRequest?: {
+    id: string;
+    turn: string;
+    input: string;
+    answer?: { text: string; binding: ConsultBinding };
+  };
   private pendingDelegation: PendingDelegation | undefined;
   private requesterFinalOwner: { delegationId: string; generation: number } | undefined;
   private steeringPromise: Promise<void> | undefined;
@@ -265,10 +272,15 @@ export class OpenAIQuicksilverDelegationController {
         );
         return;
       }
-      // A provider can issue a new item for the same spoken request after
-      // accepting its answer. A new user turn may intentionally repeat it.
+      // A socket write does not confirm acceptance. Rebind the saved answer
+      // to the new item without repeating the user's action on the same turn.
       const last = this.lastVoiceRequest;
-      if (last?.delivered && last.turn === event.userTurnId && last.input === input) {
+      if (last?.answer && last.turn === event.userTurnId && last.input === input) {
+        try {
+          this.appendConsultResult(event.id, last.answer.text, last.answer.binding);
+        } catch (error) {
+          this.fail(toErrorObject(error, "OpenAI GPT-Live answer replay failed"));
+        }
         return;
       }
       this.lastVoiceRequest =
@@ -276,7 +288,7 @@ export class OpenAIQuicksilverDelegationController {
         event.userTurnId &&
         event.prompt &&
         Buffer.byteLength(input) <= OPENAI_QUICKSILVER_CONTEXT_MAX_UTF8_BYTES
-          ? { id: event.id, turn: event.userTurnId, input, delivered: false }
+          ? { id: event.id, turn: event.userTurnId, input }
           : undefined;
       this.startDelegation(event.id, input);
     }
@@ -476,6 +488,7 @@ export class OpenAIQuicksilverDelegationController {
     this.revokeRequesterFinal();
     this.options.signal.removeEventListener("abort", this.onSessionAbort);
     this.pendingDelegation = undefined;
+    this.lastVoiceRequest = undefined;
     this.transcript.clear();
     return true;
   }
@@ -487,7 +500,7 @@ export class OpenAIQuicksilverDelegationController {
   ): Promise<void> {
     let text: string;
     let failed = false;
-    let binding: { runId: string; messageId: string } | undefined;
+    let binding: ConsultBinding | undefined;
     const runner = this.options.runAgentConsult;
     try {
       if (this.options.handleDelegationInput) {
@@ -556,13 +569,17 @@ export class OpenAIQuicksilverDelegationController {
       this.revokeRequesterFinal();
       return;
     }
+    this.appendConsultResult(delegationId, text, binding);
+  }
+
+  private appendConsultResult(delegationId: string, text: string, binding?: ConsultBinding): void {
     if (!this.sendAppend(text, "speakable", delegationId)) {
       this.revokeRequesterFinal();
     } else if (binding) {
       // A successful steer keeps the run but changes the item that receives
-      // its answer. Bind the readback to the same item as the accepted append.
+      // its answer. Bind the readback to the same item as the outgoing append.
       if (this.lastVoiceRequest?.id === delegationId) {
-        this.lastVoiceRequest.delivered = true;
+        this.lastVoiceRequest.answer = { text, binding };
       }
       this.options.onDelegationConsultDelivery?.({ delegationItemId: delegationId, ...binding });
     }
