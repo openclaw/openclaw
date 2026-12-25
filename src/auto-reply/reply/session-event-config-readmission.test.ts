@@ -211,11 +211,13 @@ it.for(["before", "after"] as const)(
         staged?.relinquish();
         await staged?.settled?.();
         const task = expectDefined(await readUnreadSubagentTask(scope, runId), "unread task");
+        const started = createDeferred();
         const release = createDeferred();
         const rows: unknown[] = [];
         runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
           await startEmbeddedTurn(params, "reply admission");
           if (params.prompt.includes("Earlier work")) {
+            started.resolve();
             await withinTest(release.promise, signal);
           } else {
             rows.push(
@@ -242,7 +244,7 @@ it.for(["before", "after"] as const)(
         try {
           if (change === "after") {
             receipts.push(enqueue("Earlier work", { source: "task" }));
-            await vi.waitFor(() => expect(runEmbeddedAgentMock).toHaveBeenCalledOnce());
+            await withinTest(started.promise, signal);
           }
           const resumed = enqueue(task.text, { recoverQueuedInput: task.row });
           receipts.push(resumed);
