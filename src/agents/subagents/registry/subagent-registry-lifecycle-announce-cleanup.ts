@@ -15,10 +15,7 @@ import {
   resolveRecordedRequester,
   resolveSubagentChildAuthority,
 } from "./subagent-child-owner-match.js";
-import {
-  settleRetiredSubagentControllerInput,
-  subagentResultHolds,
-} from "./subagent-controller-inputs.js";
+import { settleRetiredSubagentControllerInput } from "./subagent-controller-inputs.js";
 import {
   ensureDeliveryState,
   isSubagentDeliveryClosed,
@@ -64,6 +61,7 @@ import { hasRequesterCompletionCohort } from "./subagent-requester-settle-identi
 import { hasRequesterTurnYielded } from "./subagent-requester-turn-custody.js";
 import { isClaimedByLiveRequesterTurn } from "./subagent-requester-turn-liveness.js";
 import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
+import { findSubagentStopMarks } from "./subagent-stop-mark.js";
 
 type RunSubagentAnnounceFlow =
   (typeof import("../announce/subagent-announce.js"))["runSubagentAnnounceFlow"];
@@ -497,7 +495,7 @@ export const startSubagentAnnounceCleanupFlow = (
       if (entry.expectsCompletionMessage === true && !requesterOwnsCompletion()) {
         controllerInput = await reserveSubagentCompletionControllerSource(entry, undefined, {
           signal: deadline.signal,
-          pendingHolds: () => subagentResultHolds.pending(entry.runId),
+          pendingHolds: () => findSubagentStopMarks(entry).map((mark) => mark.lifted),
           isOwed: () =>
             getCurrentSubagentRunOwner(params.runs, entry)?.suppressCompletionDelivery !== true,
         });

@@ -9,15 +9,10 @@ import {
   createEmbeddedRunHandle,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
 import type { AgentHarness } from "../../agents/harness/types.js";
-import * as cancelDescendants from "../../agents/subagents/cancel-descendants.js";
+import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import { writeSubagentSessionEntry } from "../../agents/subagents/registry/subagent-registry.persistence.test-support.js";
-import { waitForUnaddedSubagentResultsNotice } from "../../agents/subagents/registry/subagent-unadded-results-notice.js";
 import { getRuntimeConfig } from "../../config/config.js";
-import {
-  loadSessionEntry,
-  loadTranscriptEvents,
-  replaceSessionEntry,
-} from "../../config/sessions/session-accessor.js";
+import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -140,42 +135,6 @@ it.each([
   expect(respond.mock.calls[0]?.[0], JSON.stringify(respond.mock.calls[0]?.[2])).toBe(true);
   expect(parent.input.abortSignal.aborted).toBe(true);
   expect(cancel).toHaveBeenCalledOnce();
-});
-
-it("session Stop reports success when it only dropped waiting results", async () => {
-  await writeSubagentSessionEntry({
-    stateDir: fixture.stateDir,
-    ...target,
-    defaultSessionId: sessionId,
-    lifecycleRevision,
-  });
-  const stopDescendants = vi
-    .spyOn(cancelDescendants, "abortControlledSubagents")
-    .mockResolvedValue({
-      status: "ok",
-      killed: 0,
-      labels: [],
-      cancelledRequesters: [],
-      execAborted: false,
-      unaddedResults: 2,
-    });
-  try {
-    const respond = vi.fn<RespondFn>();
-    await stopSession(
-      sessionKey,
-      respond,
-      abortContext(),
-      {},
-      { connect: { scopes: ["operator.admin"] } },
-    );
-    expect(respond.mock.calls[0]?.slice(0, 2)).toMatchObject([true, { status: "aborted" }]);
-    await waitForUnaddedSubagentResultsNotice(sessionKey, target.agentId);
-    expect(JSON.stringify(await loadTranscriptEvents({ ...target, sessionId }))).toContain(
-      "2 finished subagents",
-    );
-  } finally {
-    stopDescendants.mockRestore();
-  }
 });
 
 it("session Stop does not select another chat that shares its transcript id", async () => {
@@ -461,7 +420,7 @@ it.each(["declined", "prepared"] as const)(
           },
     );
     const beforeKill = vi.fn(() => false);
-    const stop = cancelDescendants.abortControlledSubagents({
+    const stop = abortControlledSubagents({
       cfg: getRuntimeConfig(),
       ...requester,
       beforeKill,

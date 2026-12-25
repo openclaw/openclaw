@@ -20,10 +20,6 @@ import type { AgentHarness } from "../../agents/harness/types.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
 import * as chatAbortDescendants from "../../agents/subagents/cancel-descendants.js";
 import { getSubagentRunByChildSessionKey } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
-import {
-  recordUnaddedSubagentResults,
-  waitForUnaddedSubagentResultsNotice,
-} from "../../agents/subagents/registry/subagent-unadded-results-notice.js";
 import { releaseSwarmRun } from "../../agents/subagents/swarm/swarm-scheduler.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { loadSessionEntry, loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
@@ -308,56 +304,6 @@ describe("descendant cascade ownership", () => {
         peekSystemEventEntries(mainIdentity.sessionKey),
       );
     }
-  });
-
-  it("adds one note for the results a Stop of several turns left out", async () => {
-    await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
-    const stopDescendants = vi
-      .spyOn(chatAbortDescendants, "abortControlledSubagents")
-      .mockImplementation(async (params) => ({
-        status: "ok",
-        killed: 0,
-        labels: [],
-        cancelledRequesters: [],
-        execAborted: false,
-        unaddedResults: params.requesterTurnRunId === "first-turn" ? 1 : 2,
-      }));
-    try {
-      const respond = await stop({
-        context: createChatAbortContext({
-          sources: ["first-turn", "second-turn"].map((runId) => [
-            runId,
-            mainRun({ connId: "request-owner" }),
-          ]),
-        }),
-        request: { sessionKey: mainIdentity.sessionKey },
-        client: requestOwner,
-      });
-      expect(requireLastRespondCall(respond)[0]).toBe(true);
-      expect(stopDescendants).toHaveBeenCalledTimes(2);
-      await waitForUnaddedSubagentResultsNotice(mainIdentity.sessionKey, mainIdentity.agentId);
-      const events = await loadTranscriptEvents(mainIdentity);
-      expect(
-        events.filter(
-          (event) => asOptionalRecord(event)?.customType === "subagent-results-not-added",
-        ),
-      ).toMatchObject([{ content: expect.stringContaining("3 finished subagents") }]);
-    } finally {
-      stopDescendants.mockRestore();
-    }
-  });
-
-  it("writes no note into a chat that was reset after the Stop", async () => {
-    await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
-    await recordUnaddedSubagentResults({
-      requesterSessionKey: mainIdentity.sessionKey,
-      requesterAgentId: mainIdentity.agentId,
-      transcript: { sessionId: "before-the-reset" },
-      count: 1,
-    });
-    expect(JSON.stringify(await loadTranscriptEvents(mainIdentity))).not.toContain(
-      "subagent-results-not-added",
-    );
   });
 
   it("still cancels the stopped turn's children when a hidden run blocks a whole-session Stop", async () => {
@@ -1022,6 +968,7 @@ describe("descendant cascade ownership", () => {
     const registerChild = () =>
       registerDescendant("cascade-queued", childKey, {
         requesterSessionKey: late ? orchestratorKey : sessionKey,
+        requesterTurnRunId: late ? "orchestrator" : undefined,
         requesterDisplayKey: sessionKey,
         queued: true,
       });
@@ -1038,7 +985,9 @@ describe("descendant cascade ownership", () => {
     const start = vi.fn(async () => {
       dispatched.resolve();
     });
-    queueChild("cascade-ownership", "cascade-queued", "capacity", start);
+    if (!late) {
+      queueChild("cascade-ownership", "cascade-queued", "capacity", start);
+    }
     const entered = createDeferred();
     const proceed = createDeferred();
     const admission = late
@@ -1093,7 +1042,7 @@ describe("descendant cascade ownership", () => {
           expect(
             (await getSubagentRunByChildSessionKey(orchestratorKey))?.execution.endedAt,
           ).toBeUndefined();
-          await registerChild();
+          await expect(registerChild()).rejects.toThrow("its chat is being stopped");
         }
         if (canCascade) {
           expect(
@@ -1126,7 +1075,9 @@ describe("descendant cascade ownership", () => {
         expect(rpcSourceTesting.get("run-foreign")).toBe(foreign);
       }
       const child = await getSubagentRunByChildSessionKey(childKey);
-      if (canCascade) {
+      if (late) {
+        expect(child).toBeFalsy();
+      } else if (canCascade) {
         expect(child).toMatchObject({
           endedReason: "subagent-killed",
           execution: { status: "terminal" },

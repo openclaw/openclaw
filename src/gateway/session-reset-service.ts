@@ -344,7 +344,6 @@ async function performPreparedGatewaySessionReset({
               sessionKey: resetTarget.target.canonicalKey,
               agentId: resetTarget.target.agentId,
               storePath: resetTarget.storePath,
-              transcript: preparedResetEntry,
               assertCurrent: cleanup.assertCurrent,
               beforeKill: applyParentStop,
               onSaveWait,

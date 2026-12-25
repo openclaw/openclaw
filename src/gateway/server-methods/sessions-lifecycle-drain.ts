@@ -7,10 +7,6 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import {
-  recordUnaddedSubagentResults,
-  waitForUnaddedSubagentResultsNotice,
-} from "../../agents/subagents/registry/subagent-unadded-results-notice.js";
-import {
   captureSessionTarget,
   closeSessionControllerAdmission,
   hasSessionControllerQueuedWork,
@@ -69,7 +65,6 @@ export type SessionLifecycleDrain = {
   handoffToMutation(): void;
   release(): void;
   hasAuthoritativeWork(): boolean;
-  recordUnaddedResults(): Promise<void>;
 };
 
 export class SessionLifecycleDrainError extends Error {
@@ -123,18 +118,6 @@ export async function prepareSessionLifecycleDrain(
   let admittedWork: Promise<void> | undefined;
   let releaseAdmissions = () => {};
   let released = false;
-  let unaddedResults = 0;
-  const recordUnaddedResults = async () => {
-    const count = unaddedResults;
-    unaddedResults = 0;
-    await recordUnaddedSubagentResults({
-      requesterSessionKey: params.sessionKey,
-      requesterAgentId: params.agentId,
-      storePath: params.storePath,
-      transcript: params.session?.ok ? params.session.value.entry : undefined,
-      count,
-    });
-  };
   let controllerTargets: Parameters<typeof waitForChatAbortControllerRemoval>[0]["targets"] = [];
   const blocked = (message: string, cause?: unknown) =>
     new SessionLifecycleDrainError(
@@ -272,7 +255,6 @@ export async function prepareSessionLifecycleDrain(
       },
     });
     const abortResult = await prepared.cancellation;
-    unaddedResults = abortResult.descendants?.unaddedResults ?? 0;
     if (abortResult.unauthorized) {
       throw new Error("Session cancellation lost ownership");
     }
@@ -409,13 +391,6 @@ export async function prepareSessionLifecycleDrain(
     }
     await (reclaimed ?? prepared.workerStop.stop());
     await waitForDrain(admittedWork, "cleanup of pending session work");
-    await settlesWithin(
-      waitForUnaddedSubagentResultsNotice(params.sessionKey, params.agentId),
-      timeoutMs,
-    );
-    if (params.action === "archive") {
-      await settlesWithin(recordUnaddedResults(), timeoutMs);
-    }
     const placementTarget = { context: params.context, sessionId: params.sessionId };
     const assertPlacementCurrent =
       params.action === "archive"
@@ -424,7 +399,6 @@ export async function prepareSessionLifecycleDrain(
     return {
       handoffToMutation: () => releaseAdmissions(),
       release,
-      recordUnaddedResults,
       hasAuthoritativeWork: () => {
         try {
           assertPlacementCurrent();
@@ -435,7 +409,6 @@ export async function prepareSessionLifecycleDrain(
       },
     };
   } catch (error) {
-    void recordUnaddedResults();
     const settled = await Promise.allSettled([reclaimed, workerDrained]);
     const failures = new Set([
       error,

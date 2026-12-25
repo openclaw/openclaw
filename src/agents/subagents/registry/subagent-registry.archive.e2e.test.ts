@@ -5,10 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { getRuntimeConfig } from "../../../config/config.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
-import {
-  deleteSessionEntryLifecycle,
-  replaceSessionEntry,
-} from "../../../config/sessions/session-accessor.js";
+import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
 import {
   resolvePhysicalSessionStorePath,
   resolveSessionStorePathForScope,
@@ -25,10 +22,7 @@ import {
   captureSubagentCompletionReply,
   runSubagentAnnounceFlow,
 } from "../announce/subagent-announce.js";
-import {
-  releaseKeptSubagentResults,
-  releaseOrphanedSubagentResults,
-} from "./subagent-kept-results.js";
+import { releaseKeptSubagentResults } from "./subagent-kept-results.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
@@ -417,39 +411,6 @@ describe("subagent registry archive behavior", () => {
     expectSingleDelete();
     await waitForNoRequesterRuns();
   });
-
-  it.each(["agent:main:main", "global"])(
-    "removes a result Stop left out after a restart only when its parent chat %s is gone",
-    async (parentKey) => {
-      currentConfig = { agents: { defaults: { subagents: { archiveAfterMinutes: 0 } } } };
-      setRuntimeConfigSnapshot(currentConfig);
-      const parent = { agentId: "main", sessionKey: parentKey };
-      const storePath = resolvePhysicalSessionStorePath(parent);
-      await addExpiredRun({
-        requesterSessionKey: parentKey,
-        requesterAgentId: parent.agentId,
-        requesterStorePath: storePath,
-        delivery: { status: "not_required", discardedAt: Date.now() },
-        cleanupCompletedAt: Date.now(),
-        archiveAtMs: undefined,
-      });
-      await replaceSessionEntry(parent, { sessionId: "parent-session", updatedAt: Date.now() });
-      await releaseOrphanedSubagentResults();
-      expect(subagentRuns.get("run-expired")?.delivery?.discardedAt).toBeDefined();
-
-      await deleteSessionEntryLifecycle({
-        agentId: parent.agentId,
-        storePath,
-        archiveTranscript: false,
-        target: { canonicalKey: parent.sessionKey, storeKeys: [parent.sessionKey] },
-      });
-      await releaseOrphanedSubagentResults();
-      await restoreSubagentRunMetadata(subagentRuns, captureOpenClawStateWorkerContext(), noop);
-      await sweepAndSettleCleanup();
-      expectSingleDelete();
-      await waitForNoRequesterRuns();
-    },
-  );
 
   it("keeps archived delete-mode runs for retry when sessions.delete fails", async () => {
     const onSubagentEnded = vi.fn(async () => undefined);

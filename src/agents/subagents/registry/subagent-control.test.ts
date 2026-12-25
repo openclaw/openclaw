@@ -19,7 +19,6 @@ import {
 } from "../../../config/config.js";
 import {
   loadSessionEntry,
-  loadTranscriptEvents,
   replaceSessionEntrySync,
 } from "../../../config/sessions/session-accessor.js";
 import { applySessionEntryExactReplacements } from "../../../config/sessions/session-accessor.sqlite-replacement-projection.js";
@@ -69,6 +68,7 @@ import * as announceSources from "../announce/subagent-announce-controller-sourc
 import * as announceDelivery from "../announce/subagent-announce-delivery.runtime.js";
 import { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
 import { setSubagentAnnounceDeliveryDepsForTest } from "../announce/subagent-announce-overrides.test-support.js";
+import * as completionAdmission from "../completion/subagent-completion-admission.store.js";
 import { killSessionSubagentRuns } from "./subagent-control-kill.js";
 import { startControlProducer as startProducer } from "./subagent-control-native.test-support.js";
 import * as killSession from "./subagent-control-session.js";
@@ -115,7 +115,7 @@ import {
   getSubagentRunByChildSessionKey as latestRun,
 } from "./subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { recordUnaddedSubagentResults } from "./subagent-unadded-results-notice.js";
+import { markSubagentsStopping } from "./subagent-stop-mark.js";
 
 const fixture = useSubagentControlFixture({ reuseStateDir: true });
 const { cfgWithSessionStore, writeSessionStoreFixture: writeSessionStore } =
@@ -2017,30 +2017,115 @@ describe("killSubagentRunAdmin", () => {
     }
   });
 
-  it("reports a waiting result it could not drop", async () => {
-    const { run, storePath } = await storedRun("drop-rejected", {
+  it.each(["waiting", "waking the parent"])(
+    "reports a result %s it could not drop",
+    async (state) => {
+      const { run, storePath } = await storedRun(`drop-rejected-${state.split(" ")[0]}`, {
+        ...adminOwner,
+        ...pendingCompletion(Date.now() - 1_000, "retained result"),
+        ...(state === "waiting"
+          ? {}
+          : { requesterSettleWake: { status: "pending" as const, attemptCount: 0 } }),
+      });
+      fixture.rejectRegistryWrites(
+        (row) => row.suppressCompletionDelivery === true,
+        "drop write rejected",
+      );
+      const result = await killSessionSubagentRuns({
+        cfg: cfgWithSessionStore(storePath),
+        sessionKey: run.requesterSessionKey,
+        agentId: "main",
+      });
+      expect(result).toMatchObject({
+        status: "error",
+        failed: 1,
+        error: expect.stringContaining("drop write rejected"),
+      });
+      expect(result).toMatchObject({ undroppedResults: 1 });
+      expect(result.unaddedResults).toBeUndefined();
+    },
+  );
+
+  it.each([
+    { origin: "the stopped subagent", dropped: true },
+    { origin: "its replacement after a reset", revision: "after-reset", dropped: false },
+    { origin: "a session without a recorded version", revision: undefined, dropped: false },
+    { origin: "a turn that reports to another chat", requester: "other", dropped: false },
+  ])("drops a nested result only if it came from $origin: $dropped", async (testCase) => {
+    const { run, storePath, childSessionKey } = await storedRun("reset-subagent", {
       ...adminOwner,
-      ...pendingCompletion(Date.now() - 1_000, "retained result"),
+      endedAt: Date.now() - 3_000,
+      cleanupCompletedAt: Date.now() - 2_000,
     });
-    fixture.rejectRegistryWrites(
-      (row) => row.delivery?.status === "not_required",
-      "drop write rejected",
+    const identity = run.childSessionIdentity!;
+    const nested = await addRun(
+      runFixture("reset-subagent-helper", {
+        ...runOwner(childSessionKey, testCase.requester && otherOwner.requesterSessionKey),
+        ...pendingCompletion(Date.now() - 500),
+        requesterTurnRunId: "a-later-turn",
+        completionRequesterSessionId: identity.sessionId,
+        completionRequesterLifecycleRevision:
+          "revision" in testCase ? testCase.revision : identity.lifecycleRevision,
+      }),
     );
     const result = await killSessionSubagentRuns({
       cfg: cfgWithSessionStore(storePath),
       sessionKey: run.requesterSessionKey,
       agentId: "main",
     });
-    expect(result).toMatchObject({
-      status: "error",
-      failed: 1,
-      error: expect.stringContaining("drop write rejected"),
-    });
-    expect(result).toMatchObject({ undroppedResults: 1 });
-    expect(result.unaddedResults).toBeUndefined();
+    expect(result.status).toBe("ok");
+    expect(subagentRuns.get(nested.runId)?.delivery?.status).toBe(
+      testCase.dropped ? "not_required" : "pending",
+    );
   });
 
-  it("leaves the results of a newer run, a separate chat and another store alone", async () => {
+  it("drops a result that finishes after Stop cleared the waiting ones", async () => {
+    const inputs = [
+      runFixture("finished-first", { ...adminOwner, ...pendingCompletion(Date.now() - 1_000) }),
+      runFixture("finishes-late", { ...adminOwner }),
+    ] as const;
+    const storePath = await writeSessionStoreFixture(
+      "finishes-late",
+      Object.fromEntries(
+        inputs.map((input) => [
+          input.childSessionKey,
+          { ...input.childSessionIdentity, updatedAt: Date.now() },
+        ]),
+      ),
+    );
+    const waiting = await addRun(inputs[0]);
+    const running = await addRun(inputs[1]);
+    const settleSaves = vi
+      .spyOn(completionAdmission, "waitForSubagentHistorySaves")
+      .mockImplementationOnce(async () => {
+        await publishRun(running.runId, (current) => ({
+          ...current,
+          endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+          expectsCompletionMessage: true,
+          completion: { required: true, resultText: "late result", capturedAt: Date.now() },
+          delivery: { status: "pending" },
+          execution: {
+            ...current.execution,
+            status: "terminal",
+            endedAt: Date.now(),
+            outcome: { status: "ok" },
+          },
+        }));
+      });
+    onTestFinished(() => settleSaves.mockRestore());
+    const result = await killSessionSubagentRuns({
+      cfg: cfgWithSessionStore(storePath),
+      sessionKey: waiting.requesterSessionKey,
+      agentId: "main",
+    });
+    expect(result).toMatchObject({ status: "ok", killed: 0, unaddedResults: 2 });
+    expect(subagentRuns.get(running.runId)).toMatchObject({
+      delivery: { status: "not_required" },
+      completion: { resultText: "late result" },
+    });
+  });
+
+  it("leaves results of a newer run, a replaced or separate chat and another store alone", async () => {
     const { run, storePath, childSessionKey } = await storedRun("reused-subagent", {
       ...adminOwner,
       ...pendingCompletion(Date.now() - 3_000),
@@ -2054,17 +2139,30 @@ describe("killSubagentRunAdmin", () => {
         startedAt: Date.now() - 1_000,
       }),
     );
-    const nested = (suffix: string, requesterTurnRunId: string, controllerStorePath?: string) =>
+    const nested = (
+      suffix: string,
+      requesterTurnRunId: string,
+      controllerStorePath?: string,
+      completionRequesterLifecycleRevision?: string,
+    ) =>
       addRun(
         runFixture(suffix, {
           ...runOwner(childSessionKey),
           controllerStorePath,
+          completionRequesterSessionId: run.childSessionIdentity?.sessionId,
+          completionRequesterLifecycleRevision,
           ...pendingCompletion(Date.now() - 500),
           requesterTurnRunId,
         }),
       );
     const own = await nested("reused-subagent-own-result", run.runId);
     const foreign = await nested("reused-subagent-newer-result", successor.runId);
+    const replaced = await nested(
+      "replaced-subagent-result",
+      run.runId,
+      undefined,
+      "replacement-revision",
+    );
     const chatKey = "agent:main:dashboard:own-chat";
     await addRun(
       runFixture("own-chat", {
@@ -2100,26 +2198,10 @@ describe("killSubagentRunAdmin", () => {
     expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
     expect(subagentRuns.get(own.runId)?.delivery?.status).toBe("not_required");
     expect(subagentRuns.get(foreign.runId)?.delivery?.status).toBe("pending");
+    expect(subagentRuns.get(replaced.runId)?.delivery?.status).toBe("pending");
     expect(subagentRuns.get(elsewhere.runId)?.delivery?.status).toBe("pending");
     expect(subagentRuns.get(earlierStore.runId)?.delivery?.status).toBe("pending");
     expect(subagentRuns.get(helper.runId)?.delivery?.status).toBe("pending");
-  });
-
-  it("writes the note into the configured session store", async () => {
-    const target = { agentId: "main", sessionKey: "agent:main:main", sessionId: "stopped-chat" };
-    const storePath = await writeSession("note-store", target.sessionKey, {
-      sessionId: target.sessionId,
-      updatedAt: Date.now(),
-    });
-    setRuntimeConfigSnapshot(cfgWithSessionStore(storePath));
-    await recordUnaddedSubagentResults({
-      requesterSessionKey: target.sessionKey,
-      requesterAgentId: target.agentId,
-      count: 2,
-    });
-    expect(JSON.stringify(await loadTranscriptEvents({ ...target, storePath }))).toContain(
-      "2 finished subagents",
-    );
   });
 
   it("counts a finished result that was queued to wake the stopped parent", async () => {
@@ -3205,6 +3287,105 @@ describe("killAllControlledSubagentRuns", () => {
     ).toEqual({ stopped: 1, failed: 1 });
     expect((await latestRun(first.childSessionKey))?.execution.endedAt).toBeUndefined();
     expect((await latestRun(second.childSessionKey))?.execution.endedAt).toBeTypeOf("number");
+  });
+
+  it.each(["still running", "just finished"] as const)(
+    "stops a waiting subagent whose task resumed while Stop began and is %s",
+    async (state) => {
+      const { run, storePath, childSessionKey } = await storedRun(`resumed-${state}`, {
+        ...adminOwner,
+        createdAt: Date.now() - 9_000,
+        startedAt: Date.now() - 8_000,
+        endedAt: Date.now() - 2_000,
+        pauseReason: "sessions_yield",
+      });
+      const resumedRunId = `${run.runId}-resumed`;
+      const result = await killSessionSubagentRuns({
+        cfg: cfgWithSessionStore(storePath),
+        sessionKey: run.requesterSessionKey,
+        agentId: "main",
+        beforeKill: async () => {
+          expect(
+            await subagentRegistry.replaceSubagentRunAfterSteerCore({
+              previousRunId: run.runId,
+              nextRunId: resumedRunId,
+              expected: run,
+              allowEndedSource: true,
+              preserveRequesterSettleWake: true,
+            }),
+          ).toBe(true);
+          if (state === "just finished") {
+            await publishRun(resumedRunId, (current) => ({
+              ...current,
+              endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+              expectsCompletionMessage: true,
+              completion: { required: true, resultText: "late result", capturedAt: Date.now() },
+              delivery: { status: "pending" },
+              execution: {
+                ...current.execution,
+                status: "terminal",
+                endedAt: Date.now(),
+                outcome: { status: "ok" },
+              },
+            }));
+          }
+          return true;
+        },
+      });
+      const current = await latestRun(childSessionKey);
+      expect(current?.runId).toBe(resumedRunId);
+      expect(current?.execution.status).toBe("terminal");
+      if (state === "still running") {
+        expect(result).toMatchObject({ status: "ok", killed: 1 });
+        expect(current?.endedReason).toBe(SUBAGENT_ENDED_REASON_KILLED);
+      } else {
+        expect(result).toMatchObject({ status: "ok", killed: 0, unaddedResults: 1 });
+        expect(current?.delivery?.status).toBe("not_required");
+        expect(current?.completion?.resultText).toBe("late result");
+      }
+    },
+  );
+
+  it("refuses resumes and starts in a stopped tree, but not new work", async () => {
+    const { run, childSessionKey } = await storedRun("stop-mark", {
+      ...adminOwner,
+      createdAt: Date.now() - 9_000,
+      startedAt: Date.now() - 8_000,
+      endedAt: Date.now() - 2_000,
+      pauseReason: "sessions_yield",
+    });
+    const start = (suffix: string, requesterSessionKey: string) =>
+      subagentRegistry.registerSubagentRun({
+        runId: `run-${suffix}`,
+        childSessionKey: `agent:main:subagent:${suffix}`,
+        childAgentId: "main",
+        sessionEntry: { sessionId: `session-${suffix}` },
+        requesterSessionKey,
+        requesterAgentId: "main",
+        requesterDisplayKey: requesterSessionKey,
+        completionRequesterSessionId: run.childSessionIdentity?.sessionId,
+        completionRequesterLifecycleRevision: run.childSessionIdentity?.lifecycleRevision,
+        task: "work",
+        cleanup: "keep",
+      });
+    const resume = () =>
+      subagentRegistry.replaceSubagentRunAfterSteerCore({
+        previousRunId: run.runId,
+        nextRunId: `${run.runId}-resumed`,
+        expected: run,
+        allowEndedSource: true,
+      });
+    const mark = markSubagentsStopping([run], {});
+    onTestFinished(() => mark.lift());
+
+    await start("before-stop", childSessionKey);
+    mark.accept();
+    expect(await resume()).toBe(false);
+    await expect(start("after-stop", childSessionKey)).rejects.toThrow("is being stopped");
+    await start("other-work", run.requesterSessionKey);
+    mark.lift();
+
+    expect(await resume()).toBe(true);
   });
 
   it("does not let a stale bulk entry suppress the current yielded entry", async () => {

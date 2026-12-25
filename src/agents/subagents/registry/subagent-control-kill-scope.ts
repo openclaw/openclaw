@@ -111,17 +111,6 @@ async function settleKillBatches<T>(
   return failures;
 }
 
-export function canTraverseToChildRun(
-  parent: SubagentRunRecord,
-  child: SubagentRunRecord,
-  selection: Pick<KillSelection, "cfg" | "exactRunSelection">,
-): boolean {
-  return (
-    (!selection.exactRunSelection && isCurrentSubagentRun(parent, selection.cfg)) ||
-    child.requesterTurnRunId === parent.runId
-  );
-}
-
 function hasClaimedKill(entry: SubagentRunRecord | undefined): boolean {
   return (
     entry?.killIntent !== undefined || entry?.killReconciliation?.taskCancellationAccepted === true
@@ -179,7 +168,11 @@ export async function withSubagentKillScope<T>(
     const controller = owner ? { ...owner } : undefined;
     for (const snapshot of runs) {
       assertCurrent();
-      if (parent && !canTraverseToChildRun(parent.entry, snapshot, params)) {
+      if (
+        parent &&
+        (params.exactRunSelection || !isCurrentSubagentRun(parent.entry, params.cfg)) &&
+        snapshot.requesterTurnRunId !== parent.entry.runId
+      ) {
         continue;
       }
       const detachRequester =

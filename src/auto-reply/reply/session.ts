@@ -245,7 +245,6 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
                 sessionKey: candidate.sessionKey,
                 agentId: attemptContext.agentId,
                 storePath: attemptContext.storePath,
-                transcript: current,
                 assertCurrent: cleanup.assertCurrent,
                 beforeKill: async () => {
                   assertOperatorAccessProgramAllowed(

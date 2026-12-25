@@ -9,7 +9,6 @@ import { captureExecRequestSubagentSelection } from "../../agents/subagents/regi
 import { killAllControlledSubagentRuns } from "../../agents/subagents/registry/subagent-control.js";
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
 import { enqueueStoppedSubagentsNotice } from "../../agents/subagents/registry/subagent-stop-notice.js";
-import { recordUnaddedSubagentResults } from "../../agents/subagents/registry/subagent-unadded-results-notice.js";
 import {
   resolveInternalSessionKey,
   resolveMainSessionAlias,
@@ -380,7 +379,6 @@ export async function stopSubagentsForRequester(params: {
         }
       : undefined;
   const preparation = params.prepareRequesterSession;
-  let requesterSession = params.requesterSession;
   let selected = captureExecRequestSubagentSelection({
     ...selectionParams,
     sessionOrigin: sessionOrigin(params.requesterSession),
@@ -403,10 +401,9 @@ export async function stopSubagentsForRequester(params: {
     },
     prepare: preparation
       ? async () => {
-          requesterSession = await preparation();
           selected = captureExecRequestSubagentSelection({
             ...selectionParams,
-            sessionOrigin: sessionOrigin(requesterSession),
+            sessionOrigin: sessionOrigin(await preparation()),
           });
         }
       : undefined,
@@ -431,20 +428,14 @@ export async function stopSubagentsForRequester(params: {
       requesterAgentId: controllerAgentId,
       killed: result.killed,
       labels: result.labels,
+      unaddedResults: result.unaddedResults,
     });
   }
-  void recordUnaddedSubagentResults({
-    requesterSessionKey: requesterKey,
-    requesterAgentId: controllerAgentId,
-    storePath: requesterSession?.storePath,
-    transcript: requesterSession,
-    count: result.unaddedResults ?? 0,
-  });
   return {
     stopped: result.killed,
     failed: result.status === "error" ? result.failed : 0,
     ...(result.execAborted ? { execAborted: true } : {}),
-    ...(result.continuationRetired || result.unaddedResults ? { continuationRetired: true } : {}),
+    ...(result.continuationRetired ? { continuationRetired: true } : {}),
   };
 }
 

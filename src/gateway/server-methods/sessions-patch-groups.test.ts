@@ -40,7 +40,6 @@ function target(index: number, agentId: string, depth?: number): PreparedPatchTa
         handoffToMutation() {},
         release() {},
         hasAuthoritativeWork: () => false,
-        recordUnaddedResults: async () => {},
       },
     },
   };

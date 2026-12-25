@@ -3,11 +3,9 @@ import { stopSessionExecProcesses } from "../../agents/bash-process-control.js";
 import { clearPromptCacheObservations } from "../../agents/embedded-agent-runner/prompt-cache-observability.js";
 import { clearEmbeddedSessionPromptStates } from "../../agents/embedded-agent-runner/session-prompt-state.js";
 import { killSessionSubagentRuns } from "../../agents/subagents/registry/subagent-control-kill.js";
-import { recordUnaddedSubagentResults } from "../../agents/subagents/registry/subagent-unadded-results-notice.js";
 import { stopRetainedSessionSends } from "../../agents/tools/sessions-send-self-hold.js";
 import { retainPreparedSessionGenerationFacts } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { projectSessionSharingEntry } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
-import type { TranscriptPin } from "../../config/sessions/session-delivery-generation.types.js";
 import { withSessionEntriesFromStoreInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { captureSessionEntryMetadataRead } from "../../config/sessions/session-entry-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -101,8 +99,6 @@ export async function prepareSessionResetCleanupGuard(params: {
 
 export async function stopSessionResetSubagents(
   params: Parameters<typeof killSessionSubagentRuns>[0] & {
-    storePath: string;
-    transcript?: TranscriptPin;
     assertCurrent: () => void;
     beforeKill?: () => boolean | Promise<boolean>;
   },
@@ -112,13 +108,6 @@ export async function stopSessionResetSubagents(
     const result = await killSessionSubagentRuns(params);
     params.assertCurrent();
     if (result.status === "error") {
-      void recordUnaddedSubagentResults({
-        requesterSessionKey: params.sessionKey,
-        requesterAgentId: params.agentId,
-        storePath: params.storePath,
-        transcript: params.transcript,
-        count: result.unaddedResults ?? 0,
-      });
       throw new Error(result.error);
     }
     return { stopped: result.killed, failed: 0 };

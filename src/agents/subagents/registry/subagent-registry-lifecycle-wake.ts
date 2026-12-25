@@ -78,6 +78,7 @@ import {
   isSameSubagentRunOwner,
 } from "./subagent-run-generation.js";
 import { hasSubagentRunEnded, isRequesterSettleMemberReady } from "./subagent-run-liveness.js";
+import { findSubagentStopMarks, type SubagentStopMark } from "./subagent-stop-mark.js";
 
 const pendingRequesterTransitions = new WeakMap<
   object,
@@ -508,6 +509,24 @@ export function scheduleRequesterSettleWake(
   ) {
     return;
   }
+  let waitsForStop = false;
+  const resumeAfterStop = (marks: readonly SubagentStopMark[]) => {
+    if (waitsForStop) {
+      return;
+    }
+    waitsForStop = true;
+    void Promise.all(marks.map((mark) => mark.lifted)).then(() => {
+      const current = getCurrentSubagentRunOwner(params.runs, entry);
+      if (current) {
+        scheduleRequesterSettleWake(context, current.runId, current, originalContext, resume);
+      }
+    });
+  };
+  const stopMarks = findSubagentStopMarks(entry);
+  if (stopMarks.length > 0) {
+    resumeAfterStop(stopMarks);
+    return;
+  }
   const active = context.activeRequesterSettleWakes.get(scope);
   if (
     active &&
@@ -537,6 +556,11 @@ export function scheduleRequesterSettleWake(
       );
       if (pendingSettlement?.scope === scope && pendingSettlement.receipt.committed) {
         return hasPendingRequesterSettlement(context, entry);
+      }
+      const accepted = findSubagentStopMarks(entry).filter((mark) => mark.accepted);
+      if (accepted.length > 0) {
+        resumeAfterStop(accepted);
+        return false;
       }
       return (
         params.runs.get(entry.runId) === entry &&

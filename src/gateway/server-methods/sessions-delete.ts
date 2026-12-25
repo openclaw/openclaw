@@ -619,9 +619,6 @@ async function deleteGatewaySessionInScope(
             return result;
           },
         });
-      } catch (error) {
-        void drain?.recordUnaddedResults();
-        throw error;
       } finally {
         drain?.release();
       }

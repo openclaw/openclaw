@@ -208,11 +208,7 @@ export async function handleChatAbortRequestWithLifecycle(
       respondError(respond, ErrorCodes.INVALID_REQUEST, "unauthorized");
       return;
     }
-    if (
-      res.descendants?.killed ||
-      res.descendants?.continuationRetired ||
-      res.descendants?.unaddedResults
-    ) {
+    if (res.descendants?.killed || res.descendants?.continuationRetired) {
       lifecycle.onDescendantsCancelled?.(res.descendants);
     }
     const error = res.error ?? descendantAbortError(res.descendants, "Session");

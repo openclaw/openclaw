@@ -17,7 +17,6 @@ import {
   isSameSubagentRunOwner,
 } from "./registry/subagent-run-generation.js";
 import { enqueueStoppedSubagentsNotice } from "./registry/subagent-stop-notice.js";
-import { recordUnaddedSubagentResults } from "./registry/subagent-unadded-results-notice.js";
 
 export async function abortControlledSubagents(params: {
   cfg: OpenClawConfig;
@@ -34,7 +33,6 @@ export async function abortControlledSubagents(params: {
   stopParentAfterCapture?: boolean;
   parentStopAccepted?: () => boolean;
   stopSource?: ExplicitRunStopSource | "talk";
-  deferUnaddedResultsNotice?: boolean;
   prepareSelection?: {
     acceptsRequest: SubagentRequestSessionOrigin["acceptsRequest"];
     prepare: () => Promise<{
@@ -282,17 +280,7 @@ export async function abortControlledSubagents(params: {
       requesterAgentId: controller.controllerAgentId,
       killed,
       labels: descendants?.labels ?? [],
-    });
-  }
-  const unaddedResults = descendants?.unaddedResults ?? 0;
-  if (!params.deferUnaddedResultsNotice) {
-    void recordUnaddedSubagentResults({
-      requesterSessionKey: controller.controllerSessionKey,
-      requesterAgentId: controller.controllerAgentId,
-      transcript: params.sessionId
-        ? { sessionId: params.sessionId, lifecycleRevision: params.lifecycleRevision }
-        : undefined,
-      count: unaddedResults,
+      unaddedResults: descendants?.unaddedResults,
     });
   }
   if (failure && !settledNative && !descendants && !execAborted && !params.parentStopAccepted?.()) {

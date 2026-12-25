@@ -7,8 +7,6 @@ import {
 import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
 import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import { captureDormantSubagentStop } from "../../agents/subagents/dormant-stop.js";
-import { resolveSubagentControllerIdentity } from "../../agents/subagents/registry/subagent-control-scope.js";
-import { recordUnaddedSubagentResults } from "../../agents/subagents/registry/subagent-unadded-results-notice.js";
 import { isAgentEventLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import {
   getRpcSourceForGateway,
@@ -232,9 +230,7 @@ function mergeDescendantStops(merged: DescendantStop, next: DescendantStop): Des
   if (!merged || !next) {
     return merged ?? next;
   }
-  const unaddedResults = (merged.unaddedResults ?? 0) + (next.unaddedResults ?? 0);
   const combined = {
-    ...(unaddedResults > 0 ? { unaddedResults } : {}),
     killed: merged.killed + next.killed,
     labels: [...merged.labels, ...next.labels],
     cancelledRequesters: [...merged.cancelledRequesters, ...next.cancelledRequesters],
@@ -322,7 +318,6 @@ export async function abortChatRunsForSessionKeyWithPartials(
           plan.abort();
           return plan.canCascade;
         },
-        deferUnaddedResultsNotice: true,
         stopSource: isExplicitRunStopSource(params.stopSource) ? params.stopSource : undefined,
       });
     } else {
@@ -358,7 +353,6 @@ export async function abortChatRunsForSessionKeyWithPartials(
             ? params.session.value.entry?.lifecycleRevision
             : undefined,
           assertCurrent: params.assertCurrent,
-          deferUnaddedResultsNotice: true,
           stopSource: isExplicitRunStopSource(params.stopSource) ? params.stopSource : undefined,
         });
         descendants = mergeDescendantStops(descendants, next);
@@ -371,28 +365,10 @@ export async function abortChatRunsForSessionKeyWithPartials(
   } catch (error) {
     failure = { error };
   }
-  if (descendants?.unaddedResults && params.stopSource !== "mutation") {
-    const requester = resolveSubagentControllerIdentity({
-      cfg: params.session?.ok ? params.session.value.cfg : params.context.getRuntimeConfig(),
-      agentSessionKey: params.sessionKey,
-      agentId: params.agentId,
-    });
-    void recordUnaddedSubagentResults({
-      requesterSessionKey: requester.controllerSessionKey,
-      requesterAgentId: requester.controllerAgentId,
-      storePath: params.session?.ok ? params.session.value.storePath : undefined,
-      transcript: params.session?.ok ? params.session.value.entry : undefined,
-      count: descendants.unaddedResults,
-    });
-  }
   await settleChatAbortPersistence(() => plan.finish(), failure);
   return {
     ...result,
-    aborted:
-      result.aborted ||
-      Boolean(
-        descendants?.killed || descendants?.continuationRetired || descendants?.unaddedResults,
-      ),
+    aborted: result.aborted || Boolean(descendants?.killed || descendants?.continuationRetired),
     descendants,
   };
 }

@@ -7,7 +7,6 @@ import {
   sessionControllerMailboxes,
   type SessionControllerInput,
 } from "../../../sessions/session-controller.mailbox.js";
-import { createKeyedPendingPromiseTracker } from "../../../shared/pending-promises.js";
 import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
 import {
   matchesSubagentChildSessionOwner,
@@ -110,8 +109,6 @@ function* subagentControllerInputs(
 
 export const hasSubagentControllerInput = (entry: SubagentRunRecord): boolean =>
   !subagentControllerInputs(entry).next().done;
-
-export const subagentResultHolds = createKeyedPendingPromiseTracker<void>();
 
 export function settleRetiredSubagentControllerInput(input: SessionControllerInput): void {
   const isCurrent = () =>
