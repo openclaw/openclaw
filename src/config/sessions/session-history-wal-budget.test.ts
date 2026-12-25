@@ -558,6 +558,7 @@ it("waits for a checkpoint running on another connection instead of giving up", 
     remainingFreePages: null,
     checkpoint: {
       ...complete.checkpoint,
+      observedAtNs: complete.checkpoint.observedAtNs + 1n,
       health: {
         ...complete.checkpoint.health,
         state: "blocked" as const,
