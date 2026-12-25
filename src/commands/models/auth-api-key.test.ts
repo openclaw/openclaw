@@ -792,6 +792,7 @@ it.each([
   ["export SAMPLE_API_KEY='$synthetic\\';# note", "$synthetic\\"],
   ['export SAMPLE_API_KEY="synthetic&1"&& note', "synthetic&1"],
   ["export SAMPLE_API_KEY=synthetic| note", "synthetic"],
+  ["export SAMPLE_API_KEY=synthetic\u00a0\n", "synthetic"],
   ["tenant=synthetic # export A=1;", "tenant=synthetic # export A=1;"],
   ["export synthetic-literal;", "export synthetic-literal;"],
   ["\u00e9export SAMPLE_API_KEY=synthetic", "\u00e9export SAMPLE_API_KEY=synthetic"],
