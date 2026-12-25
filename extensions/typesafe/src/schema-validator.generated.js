@@ -52,7 +52,7 @@ var isEvaluationInput = (() => {
         /(^type$|^instructions$|^criteria$)/u,
         /(?!)/u,
         /(?!)/u,
-        /^[a-zA-Z0-9._/-]+$/u,
+        /^[a-zA-Z0-9._/:-]+$/u,
       ],
       check_0 = (value) =>
         typeof value == "object" &&
@@ -235,7 +235,7 @@ var isEvaluationInput = (() => {
     return (value) => check_0(value);
   })(),
   isEvaluation = (() => {
-    let External = [/^[a-zA-Z0-9._/-]+$/u, /(?!)/u, /(?!)/u, /(?!)/u, /(?!)/u, /(?!)/u],
+    let External = [/^[a-zA-Z0-9._/:-]+$/u, /(?!)/u, /(?!)/u, /(?!)/u, /(?!)/u, /(?!)/u],
       check_0 = (value) =>
         typeof value == "object" &&
         value !== null &&

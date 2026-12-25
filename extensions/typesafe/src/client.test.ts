@@ -66,6 +66,28 @@ it("encodes local Kev requests, strips latency and never sends a hosted key", as
   expect(body).toEqual(kev(mixedFixture.localInput));
 });
 
+it("preserves a tagged model ID in local System One requests and responses", async () => {
+  const model = "fixture/nimble:q4-nx16";
+  const fetch = mockJsonResponse({ ...mixedFixture.localResponse, model });
+  const provider = registered({
+    models: {
+      providers: {
+        typesafe: {
+          baseUrl: "https://decision.example.com/v1",
+          apiKey: "synthetic-key",
+          models: [],
+        },
+      },
+    },
+  });
+
+  await expect(provider.evaluate(batch, context(model))).resolves.toEqual({
+    ...result,
+    result: { ...result.result, model },
+  });
+  expect(sent(fetch).body).toMatchObject({ model });
+});
+
 it.each([-1, "15"])("rejects invalid local latency metadata %s", async (latency_ms) => {
   mockJsonResponse(kev({ ...mixedFixture.localResponse, latency_ms }));
   await expect(
