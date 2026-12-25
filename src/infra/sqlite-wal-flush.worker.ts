@@ -1,5 +1,6 @@
 import { workerData } from "node:worker_threads";
 import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "./node-sqlite.js";
+import { readSqliteUserVersion } from "./sqlite-user-version.js";
 import { flushSqliteWal } from "./sqlite-wal-checkpoint.js";
 import { guardSqliteWalWriteback } from "./sqlite-wal.js";
 
@@ -10,8 +11,8 @@ try {
     databasePath,
     databaseLabel: "openclaw-agent",
   });
-  // sqlite-allow-raw -- The first read takes the shared lock that keeps other closes from removing the log.
-  database.prepare("PRAGMA schema_version;").get();
+  // SQLite locks the database on the first read; until then another close can delete the log.
+  readSqliteUserVersion(database);
   flushSqliteWal(database, sidecars.check);
 } finally {
   database.close();
