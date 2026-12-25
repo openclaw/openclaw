@@ -13,7 +13,7 @@ export async function resolveSessionToolPreviewSandboxPolicy(params: {
   agentId: string;
   sessionKey: string;
   sessionEntry:
-    | Pick<SessionEntry, "sessionId" | "sandbox" | "sandboxMode" | "createdActor">
+    | (Pick<SessionEntry, "sandbox" | "sandboxMode" | "createdActor"> & { sessionId?: string })
     | undefined;
   context?: SessionWorkerPlacementContext;
   /** Effective agent runtime; OpenClaw (or unset) runs the native runner. */
