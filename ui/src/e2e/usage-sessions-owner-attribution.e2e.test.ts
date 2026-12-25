@@ -20,11 +20,66 @@ import {
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { deviceGatewayEnv } from "./device-gateway-env.test-support.ts";
 
+let fixture: OpenClawTestState | undefined;
+let gateway: Promise<GatewayServer> | undefined;
+let port: number;
 const suite = createControlUiE2eSuite({
   name: "Control UI usage sessions owner attribution",
   startServerBeforeBrowser: true,
   unavailableMessage: (executablePath) =>
     `Playwright Chromium is not available at ${executablePath}`,
+  resources: {
+    retainedState: () => fixture?.root,
+    close: async () => {
+      await (await gateway)?.close({ reason: "usage detail instance e2e cleanup" });
+    },
+    release: async () => {
+      await fixture?.cleanup();
+      resetLogger();
+    },
+    run: async (signal) => {
+      port = await getFreePort();
+      signal.throwIfAborted();
+      const state = await createOpenClawTestState({
+        label: "usage-detail-instance",
+        env: { ...deviceGatewayEnv },
+      });
+      fixture = state;
+      setLoggerOverride({
+        file: state.path("gateway.log"),
+        level: "silent",
+        consoleLevel: "silent",
+      });
+      signal.throwIfAborted();
+      await state.writeConfig({
+        agents: {
+          ownership: "explicit",
+          defaults: { workspace: state.workspaceDir },
+          entries: { main: {}, opus: {} },
+        },
+        gateway: {
+          mode: "local",
+          port,
+          bind: "loopback",
+          auth: { mode: "none" },
+          controlUi: { enabled: false },
+        },
+        plugins: { enabled: false },
+      });
+      const { startGatewayServer } = await import("../../../src/gateway/server.js");
+      const { ensureGatewayOwnerProfile } = await import("../../../src/state/user-profiles.js");
+      ensureGatewayOwnerProfile("Usage Proof", { env: state.env });
+      signal.throwIfAborted();
+      gateway = startGatewayServer(port, {
+        auth: { mode: "none" },
+        bind: "loopback",
+        controlUiEnabled: false,
+        sidecarStartup: "defer",
+      });
+      await gateway;
+      signal.throwIfAborted();
+    },
+  },
 });
 
 const captureUiProof = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
@@ -340,67 +395,33 @@ suite.define(() => {
   it.for([1, 2])(
     "clears ranges after session recreation (%s points)",
     async (pointCount, context) => {
-      let fixture: OpenClawTestState | undefined;
-      let gateway: Promise<GatewayServer> | undefined;
+      const state = fixture;
+      if (!state) {
+        throw new Error("Usage detail Gateway fixture is not running");
+      }
+      const key = `agent:opus:usage-instance-proof-${pointCount}`;
+      const originalLabel = `Original usage session ${pointCount}`;
+      const replacementLabel = `Replacement usage session ${pointCount}`;
+      let activeSessionId: string | undefined;
+      const deleteSession = async (page: Page, sessionId: string) => {
+        const deleted = await requestGateway<{ deleted: boolean }>(page, "sessions.delete", {
+          key,
+          agentId: "opus",
+          expectedSessionId: sessionId,
+          deleteTranscript: true,
+        });
+        expect(deleted.deleted).toBe(true);
+      };
       await suite.runScenario(context, {
-        retainedState: () => fixture?.root,
-        close: async () => {
-          await (await gateway)?.close({ reason: "usage detail instance e2e cleanup" });
-        },
-        release: async () => {
-          await fixture?.cleanup();
-          resetLogger();
-        },
         run: async (signal) => {
-          const port = await getFreePort();
-          signal.throwIfAborted();
-          const state = await createOpenClawTestState({
-            label: "usage-detail-instance",
-            env: { ...deviceGatewayEnv },
-          });
-          fixture = state;
-          setLoggerOverride({
-            file: state.path("gateway.log"),
-            level: "silent",
-            consoleLevel: "silent",
-          });
-          signal.throwIfAborted();
-          await state.writeConfig({
-            agents: {
-              ownership: "explicit",
-              defaults: { workspace: state.workspaceDir },
-              entries: { main: {}, opus: {} },
-            },
-            gateway: {
-              mode: "local",
-              port,
-              bind: "loopback",
-              auth: { mode: "none" },
-              controlUi: { enabled: false },
-            },
-            plugins: { enabled: false },
-          });
-          const { startGatewayServer } = await import("../../../src/gateway/server.js");
           const { persistSessionTranscriptTurn } =
             await import("../../../src/config/sessions/session-accessor.js");
-          const { ensureGatewayOwnerProfile } = await import("../../../src/state/user-profiles.js");
-          ensureGatewayOwnerProfile("Usage Proof", { env: state.env });
-          signal.throwIfAborted();
-          gateway = startGatewayServer(port, {
-            auth: { mode: "none" },
-            bind: "loopback",
-            controlUiEnabled: false,
-            sidecarStartup: "defer",
-          });
-          await gateway;
-          signal.throwIfAborted();
-
           await suite.withPage(
             { locale: "en-US", timezoneId: "UTC", serviceWorkers: "block", viewport },
             async ({ page }) => {
-              const key = "agent:opus:usage-instance-proof";
               const gatewayUrl = new URL(`ws://127.0.0.1:${port}`).href;
               const pageErrors: string[] = [];
+              let pendingRequests = new Set<string>();
               const overviewRequests = new Map<string, Record<string, unknown>>();
               const observedOverviews: Array<{
                 requestId: string;
@@ -414,6 +435,8 @@ suite.define(() => {
                   return;
                 }
                 connections++;
+                const pending = new Set<string>();
+                pendingRequests = pending;
                 socket.on("framesent", ({ payload }) => {
                   const frame: {
                     type: string;
@@ -421,6 +444,9 @@ suite.define(() => {
                     method?: string;
                     params?: Record<string, unknown>;
                   } = JSON.parse(payload.toString());
+                  if (frame.type === "req") {
+                    pending.add(frame.id);
+                  }
                   if (
                     frame.type === "req" &&
                     frame.method === "sessions.usage" &&
@@ -437,6 +463,9 @@ suite.define(() => {
                     ok?: boolean;
                     payload?: SessionsUsageResult;
                   } = JSON.parse(payload.toString());
+                  if (frame.type === "res") {
+                    pending.delete(frame.id);
+                  }
                   const params = overviewRequests.get(frame.id);
                   if (frame.type !== "res" || !frame.ok || !params || !frame.payload) {
                     return;
@@ -477,11 +506,12 @@ suite.define(() => {
                 }>(page, "sessions.create", {
                   key,
                   agentId: "opus",
-                  label: `${label} usage session`,
+                  label,
                 });
                 expect(created.ok).toBe(true);
                 expect(created.key).toBe(key);
                 expect(created.sessionId).toBeTruthy();
+                activeSessionId = created.sessionId;
                 signal.throwIfAborted();
                 await persistSessionTranscriptTurn(
                   {
@@ -523,7 +553,7 @@ suite.define(() => {
                 );
                 return created.sessionId;
               };
-              const originalId = await createSession("Original", 100, [
+              const originalId = await createSession(originalLabel, 100, [
                 timestamp,
                 timestamp + 1_000,
               ]);
@@ -533,7 +563,7 @@ suite.define(() => {
               await agentScope.locator(".agent-select__trigger").click();
               await agentScope.locator('[data-agent-option][value="opus"]').click();
               const selected = page.getByRole("button", {
-                name: "Original usage session",
+                name: originalLabel,
                 exact: true,
               });
               await selected.click();
@@ -562,15 +592,10 @@ suite.define(() => {
               await capture(page, "01-original-instance-details.png");
               const selectedConnections = connections;
 
-              const deleted = await requestGateway<{ deleted: boolean }>(page, "sessions.delete", {
-                key,
-                agentId: "opus",
-                expectedSessionId: originalId,
-                deleteTranscript: true,
-              });
-              expect(deleted.deleted).toBe(true);
+              await deleteSession(page, originalId);
+              activeSessionId = undefined;
               const replacementId = await createSession(
-                "Replacement",
+                replacementLabel,
                 300,
                 Array.from(
                   { length: pointCount },
@@ -593,6 +618,8 @@ suite.define(() => {
                 .toEqual({ sessionId: replacementId, tokens: pointCount * 300 });
               const focusOverviewStart = observedOverviews.length;
 
+              // A wall-clock jump ages any outstanding RPC past the first-reply watchdog.
+              await expect.poll(() => [...pendingRequests]).toEqual([]);
               const browserNow = await page.evaluate(() => Date.now());
               await page.clock.setFixedTime(new Date(browserNow + 310_000));
               await requestGateway(page, "health", {});
@@ -600,7 +627,7 @@ suite.define(() => {
               await page.evaluate(() => window.dispatchEvent(new Event("focus")));
               await expect
                 .poll(() => panel.locator(".session-detail-title").textContent())
-                .toContain("Replacement usage session");
+                .toContain(replacementLabel);
               await expect
                 .poll(() => panel.locator(".session-detail-stats").textContent())
                 .toContain(String(pointCount * 300));
@@ -609,9 +636,7 @@ suite.define(() => {
               );
               expect(await selectedReplacement.count()).toBe(1);
               expect(await selectedReplacement.getAttribute("aria-pressed")).toBe("true");
-              expect(await selectedReplacement.getAttribute("aria-label")).toBe(
-                "Replacement usage session",
-              );
+              expect(await selectedReplacement.getAttribute("aria-label")).toBe(replacementLabel);
               await expect
                 .poll(() =>
                   observedOverviews
@@ -678,6 +703,11 @@ suite.define(() => {
               }
               expect(connections).toBe(selectedConnections);
               expect(pageErrors).toEqual([]);
+            },
+            async ({ page }) => {
+              if (activeSessionId) {
+                await deleteSession(page, activeSessionId);
+              }
             },
           );
         },
