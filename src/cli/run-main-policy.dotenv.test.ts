@@ -22,7 +22,8 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     fs.mkdirSync(path.join(root, "work"));
     vi.spyOn(process, "cwd").mockReturnValue(path.join(root, "work"));
     vi.stubEnv("HOME", path.join(root, "home"));
-    vi.stubEnv("OPENCLAW_HOME", "");
+    vi.stubEnv("OPENCLAW_HOME", undefined);
+    vi.stubEnv("OPENCLAW_WORKSPACE_DIR", undefined);
     vi.stubEnv("OPENCLAW_PROFILE", undefined);
     vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
     vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
@@ -74,7 +75,7 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "home", ".openclaw"));
     writeHomeFile(".openclaw/.env", "OPENCLAW_PROFILE=work\n");
     expect(doctorHint()).toBe(
-      "openclaw doctor --fix (only in the same shell and directory with OPENCLAW_PROFILE unset)",
+      "openclaw doctor --fix (only in the same shell and directory with OPENCLAW_PROFILE unset and OPENCLAW_STATE_DIR unchanged)",
     );
   });
 
@@ -108,7 +109,7 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
       }
 
       expect(doctorHint()).toBe(
-        "openclaw doctor --fix (only in the same shell and directory with OPENCLAW_PROFILE=work)",
+        "openclaw doctor --fix (only in the same shell and directory with OPENCLAW_PROFILE=work and OPENCLAW_CONFIG_PATH unchanged)",
       );
       expect(resolveConfigDir()).toBe(restatesState ? standard : separate);
       expect(resolveGatewayPort(config)).toBe(mode === "absent" ? 19901 : 19902);
@@ -130,7 +131,7 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     writeHomeFile("separate/.env", `OPENCLAW_STATE_DIR=${redirected}\n`);
 
     expect(doctorHint()).toBe(
-      "openclaw doctor --fix (only in the same shell and directory with OPENCLAW_PROFILE=work)",
+      "openclaw doctor --fix (only in the same shell and directory with OPENCLAW_PROFILE=work and OPENCLAW_CONFIG_PATH unchanged)",
     );
     expect(resolveStateDir()).toBe(redirected);
 
@@ -139,6 +140,18 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
       "openclaw --profile work doctor --fix (only in the same shell and directory with OPENCLAW_CONFIG_PATH unchanged)",
     );
     expect(resolveStateDir()).toBe(path.join(root, "home", ".openclaw-work"));
+  });
+
+  it("names command-local config and workspace overrides without revealing paths", () => {
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "private", "openclaw.json"));
+    vi.stubEnv("OPENCLAW_WORKSPACE_DIR", path.join(root, "private workspace"));
+    expect(doctorHint()).toBe(
+      "openclaw doctor --fix (only in the same shell and directory with OPENCLAW_PROFILE=work and OPENCLAW_CONFIG_PATH and OPENCLAW_WORKSPACE_DIR unchanged)",
+    );
+    expect(doctorHint("work")).toBe(
+      "openclaw --profile work doctor --fix (only in the same shell and directory with OPENCLAW_CONFIG_PATH and OPENCLAW_WORKSPACE_DIR unchanged)",
+    );
   });
 
   it.each([undefined, "work"])(
@@ -202,7 +215,7 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
 
     expect(doctorHint()).toBe(
       key === "OPENCLAW_CONFIG_PATH"
-        ? `openclaw doctor --fix (only in the same shell and directory with OPENCLAW_PROFILE=${profile})`
+        ? `openclaw doctor --fix (only in the same shell and directory with OPENCLAW_PROFILE=${profile} and OPENCLAW_CONFIG_PATH unchanged)`
         : `openclaw --profile ${profile} doctor --fix (only in the same shell and directory with ${key} unchanged)`,
     );
     vi.stubEnv(key, undefined);

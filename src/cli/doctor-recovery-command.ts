@@ -29,9 +29,10 @@ export function withDoctorRecoveryContext<T>(
     "OPENCLAW_STATE_DIR",
     "OPENCLAW_CONFIG_PATH",
     "OPENCLAW_GATEWAY_PORT",
+    "OPENCLAW_WORKSPACE_DIR",
   ].filter((key) => {
     const inherited = resolveEnvironmentValue(shellEnv, key);
-    return inherited?.trim() && inherited === process.env[key];
+    return inherited !== undefined && inherited === process.env[key];
   });
   return recovery.run(
     {
@@ -72,14 +73,21 @@ export function formatDoctorRecoveryCommand(
   if (targeted !== command) {
     return targeted;
   }
-  if (!preserveProfileEnv && !inheritedDev) {
-    const scoped = formatRecoveryCommand(command, env);
-    const overrides = initial?.inheritedOverrides;
-    return overrides?.length
-      ? `${scoped} (only in the same shell and directory with ${overrides.join(" and ")} unchanged)`
-      : scoped;
+  const keepProfile = preserveProfileEnv || inheritedDev;
+  const scoped = keepProfile ? command : formatRecoveryCommand(command, env);
+  const requirements: string[] = [];
+  if (keepProfile) {
+    const selection = initial && !initial.profile ? " unset" : `=${profile}`;
+    requirements.push(`OPENCLAW_PROFILE${selection}`);
   }
-  const port = inheritedDev ? " and OPENCLAW_GATEWAY_PORT unchanged" : "";
-  const selection = preserveProfileEnv && !initial.profile ? " unset" : `=${profile}`;
-  return `${command} (only in the same shell and directory with OPENCLAW_PROFILE${selection}${port})`;
+  const overrides = new Set(initial?.inheritedOverrides);
+  if (inheritedDev) {
+    overrides.add("OPENCLAW_GATEWAY_PORT");
+  }
+  if (overrides.size) {
+    requirements.push(`${[...overrides].join(" and ")} unchanged`);
+  }
+  return requirements.length
+    ? `${scoped} (only in the same shell and directory with ${requirements.join(" and ")})`
+    : scoped;
 }
