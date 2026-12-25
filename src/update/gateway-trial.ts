@@ -169,18 +169,14 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
 }
 
 async function attachInstallerGitWrapper(previous: string, prefix: string): Promise<void> {
-  try {
-    const { error } = await retireStandaloneGitWrapper({
-      previousRoot: path.resolve(prefix, previous),
-      replacementRoot: path.join(prefix, "openclaw"),
-    });
-    if (error) {
-      log.warn(error);
-    }
-  } catch (error) {
-    log.warn(
-      `Could not attach the installer Git wrapper to the release launcher: ${String(error)}`,
-    );
+  const { error } = await retireStandaloneGitWrapper({
+    previousRoot: path.resolve(prefix, previous),
+    replacementRoot: path.join(prefix, "openclaw"),
+  }).catch((e: unknown) => ({
+    error: `Could not attach the installer Git wrapper to the release launcher: ${String(e)}`,
+  }));
+  if (error) {
+    log.warn(error);
   }
 }
 
