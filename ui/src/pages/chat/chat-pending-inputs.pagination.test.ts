@@ -1186,6 +1186,73 @@ describe("server-owned pending input pagination", () => {
     },
   );
 
+  it.each(["Latest", "direct Latest", "discovery"] as const)(
+    "keeps a consumed outbox input retired during %s navigation",
+    async (kind) => {
+      const history = createDeferred<unknown>();
+      const stale = createDeferred<unknown>();
+      const earlier = { items: [input], total: 21, queuedCount: 0 };
+      const latest = { items: [], total: 22, queuedCount: 2, nextBefore: 11 };
+      const host = makeHost((query: { limit: number; pendingBefore?: number }) => {
+        if (query.limit !== 20) {
+          return history.promise;
+        }
+        if (query.pendingBefore === 21) {
+          return { sessionId, pendingInputs: earlier };
+        }
+        return kind === "discovery" && !query.pendingBefore
+          ? { sessionId, pendingInputs: latest }
+          : stale.promise;
+      });
+      applyChatPendingInputs(host, { items: [], total: 21, queuedCount: 0, nextBefore: 21 });
+      if (kind === "direct Latest") {
+        await loadChatPendingInputs(host, 21);
+      }
+      expect(
+        admitQueuedMessageForSession(
+          host,
+          captureChatOutboxAdmission(host, sessionKey),
+          retainedSource("first"),
+        ),
+      ).toBe(true);
+      const loading = loadChatHistory(host, { deferBranches: true });
+      expect(host.request.mock.calls.at(-1)?.[1]).toMatchObject({ inputRunIds: ["first"] });
+      if (kind !== "direct Latest") {
+        await loadChatPendingInputs(host, 21);
+      }
+      expectPage(host, earlier, 21);
+      const returning = loadChatPendingInputs(host);
+      await vi.dynamicImportSettled();
+      const count = kind === "discovery" ? 4 : 3;
+      expect(host.request).toHaveBeenCalledTimes(count);
+      expect(host.request.mock.calls.at(-1)?.[1]).toMatchObject({
+        limit: 20,
+        inputRunIds: ["first"],
+      });
+      history.resolve({
+        sessionId,
+        messages: [],
+        inputReceipts: [{ runId: "first", state: "consumed", consumedByEventId: "saved" }],
+      });
+      await loading;
+      expect(host.chatQueue).toEqual([]);
+      const later = queuedInput("later", 2);
+      stale.resolve({
+        sessionId,
+        pendingInputs: { items: [queuedInput("first", 1), later], total: 2, queuedCount: 2 },
+        inputReceipts: [{ runId: "first", state: "pending", queued: true }],
+      });
+      await returning;
+      expect(readChatInputRunIds(host)).toEqual(["later"]);
+      expect(getChatPendingInputs(host)?.queuedCount).toBe(1);
+      expectPage(
+        host,
+        kind === "discovery" ? latest : { items: [later], total: 1, queuedCount: 1 },
+      );
+      expect(host.request).toHaveBeenCalledTimes(count);
+    },
+  );
+
   it.each(["connection", "owner", "own-only"] as const)(
     "does not refresh a selected cursor outside the original page owner (%s)",
     async (kind) => {

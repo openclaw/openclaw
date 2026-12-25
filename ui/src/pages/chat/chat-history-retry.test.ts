@@ -1318,6 +1318,8 @@ describe("shared chat history transient recovery", () => {
     "earlier page",
     "live final",
     "live receipt",
+    "current live row",
+    "current live receipt",
     "detached",
     "own-only",
     "absent",
@@ -1331,7 +1333,9 @@ describe("shared chat history transient recovery", () => {
       const pending = (runId: string) => ({ runId, state: "pending", queued: true });
       const cancelled = { ...first, state: "cancelled", queued: undefined };
       const receipt = { runId: "first", state: "pending", cancelled: true };
-      const selectedBefore = kind === "earlier page" ? 11 : undefined;
+      const currentLive = kind === "current live row" || kind === "current live receipt";
+      const selectedBefore =
+        kind === "earlier page" || kind === "current live receipt" ? 11 : undefined;
       const selected = {
         items: [first, later],
         total: 22,
@@ -1356,16 +1360,25 @@ describe("shared chat history transient recovery", () => {
       };
       await navigate(21);
       const loading = loadChatHistory(state, { deferBranches: true });
-      await vi.advanceTimersByTimeAsync(31_000);
+      if (currentLive) {
+        await vi.advanceTimersByTimeAsync(30_200);
+        await navigate(selectedBefore);
+      }
+      await vi.advanceTimersByTimeAsync(currentLive ? 800 : 31_000);
       const [initial, retry] = history().filter((frame) => frame.params.limit === 80);
       expect(retry.params.inputRunIds).toEqual(["first"]);
       reply(initial.id, []);
-      await navigate(selectedBefore);
-      if (kind === "live final" || kind === "live receipt") {
+      if (!currentLive) {
+        await navigate(selectedBefore);
+      }
+      if (kind === "live final" || kind === "live receipt" || kind === "current live row") {
         finish();
       }
       await vi.advanceTimersByTimeAsync(29_125);
       await loading;
+      if (kind === "current live receipt") {
+        finish();
+      }
       if (kind === "detached") {
         retireChatHistoryRead(state);
       }
@@ -1389,11 +1402,12 @@ describe("shared chat history transient recovery", () => {
             kind === "absent" ||
             kind === "pending" ||
             kind === "consumed" ||
-            kind === "live receipt"
+            kind === "live receipt" ||
+            kind === "current live receipt"
               ? undefined
               : { items: [cancelled], queuedCount: 0, total: 1 },
           inputReceipts:
-            kind === "absent"
+            kind === "absent" || kind === "current live row"
               ? undefined
               : kind === "pending"
                 ? [pending("first")]
@@ -1411,9 +1425,11 @@ describe("shared chat history transient recovery", () => {
       expect(view.queuedInputs.map((item) => item.id)).toEqual(
         kind === "own-only" ? [] : kind === "consumed" ? ["later"] : ["first", "later"],
       );
-      if (kind === "committed" || kind === "earlier page") {
-        expect(getChatHistoryLoadState(state).phase).toBe("committed");
-        expect(state.chatMessages.at(-1)).toMatchObject({ content: "Saved" });
+      if (kind === "committed" || kind === "earlier page" || currentLive) {
+        expect(getChatHistoryLoadState(state).phase).toBe(currentLive ? "idle" : "committed");
+        expect(state.chatMessages.at(-1)).toMatchObject({
+          content: currentLive ? "Live" : "Saved",
+        });
         expect(history()).toHaveLength(prior.length + 1);
         const refresh = history().at(-1)!;
         expect(refresh.params).toMatchObject({ limit: 20, inputRunIds: ["first", "later"] });
@@ -1440,6 +1456,9 @@ describe("shared chat history transient recovery", () => {
         }
       }
       expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+      if (kind === "current live receipt" && state.chatRunStatusClearTimer) {
+        clearTimeout(state.chatRunStatusClearTimer);
+      }
     },
   );
 

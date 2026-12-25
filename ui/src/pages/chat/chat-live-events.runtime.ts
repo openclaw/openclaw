@@ -96,7 +96,7 @@ function replayPendingSessionMessageReload(
     return false;
   }
   state.pendingSessionMessageReloadSessionKey = null;
-  refreshChatEventHistory(state, presentation(), undefined, completedRunId);
+  refreshChatEventHistory(state, presentation(), completedRunId ? true : undefined, completedRunId);
   return true;
 }
 

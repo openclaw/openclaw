@@ -221,7 +221,7 @@ export function applyChatPendingInputs(
   );
   if (merge && !page) {
     const unchanged = queuedInputs.length === (view?.queuedInputs.length ?? 0);
-    if (view?.request?.kind === "refresh" && receipts?.length) {
+    if (view?.request && receipts?.length) {
       const runIds = view.request.settled?.runIds ?? new Set<string>();
       for (const receipt of receipts) {
         if (receipt.state === "consumed") {

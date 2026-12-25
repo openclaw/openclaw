@@ -128,13 +128,12 @@ function captureInputs(state: ChatHistoryHost) {
   const view = getChatPendingInputs(state);
   const request = view?.request;
   const owned = () => view === getChatPendingInputs(state) && !view?.ownOnly;
-  const newerRefresh = () => view?.request?.kind === "refresh" && view.request !== request;
   const snapshot = () => {
     const queued = view?.queuedInputs;
     const page = view?.page;
     return () =>
       view === getChatPendingInputs(state) &&
-      !newerRefresh() &&
+      (!view?.request || view.request === request) &&
       ((view?.queuedInputs === queued && view?.page === page) ||
         (request?.accepted !== undefined &&
           view?.page === request.accepted.page &&
@@ -158,15 +157,15 @@ function captureInputs(state: ChatHistoryHost) {
           if (!owned()) {
             return;
           }
-          const page = issued?.() ? result.pendingInputs : undefined;
+          const current = issued?.();
+          const page = current ? result.pendingInputs : undefined;
           const items = page?.items.filter((input) => input.queued);
           const pending = (key: "id" | "runId", value: string) =>
             view?.page.items.some((item) => item.state === "queued" && item[key] === value) ||
             (view?.before === undefined && view?.queuedInputs.some((item) => item[key] === value));
           if (
-            commit &&
+            (commit || current) &&
             view &&
-            !newerRefresh() &&
             ((commit === "foreground" && view.before !== undefined) ||
               result.pendingInputs?.items.some(
                 (row) => row.state === "cancelled" && pending("id", row.id),
