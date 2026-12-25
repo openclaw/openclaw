@@ -252,15 +252,7 @@ it.runIf(process.platform !== "win32")(
       await using fixture = maintenanceFixture();
       fixture.clock.setTime(now);
       fixture.start().request();
-      const running = fixture.run();
-      await vi.waitFor(
-        async () => {
-          await fixture.clock.advanceBy(100);
-          expect(fixture.onComplete).toHaveBeenCalled();
-        },
-        { timeout: 20_000 },
-      );
-      await running;
+      await fixture.runToEnd();
       expect(fixture.onError).not.toHaveBeenCalled();
       for (const file of expired) {
         await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
@@ -315,7 +307,7 @@ it.runIf(process.platform !== "win32").each(["own store", "shared store", "held 
     });
     fixture.clock.setTime(now);
     fixture.start().request();
-    await fixture.run();
+    await fixture.runToEnd();
     expect(fixture.onError).toHaveBeenCalledWith(
       expect.stringContaining("sessions of other cannot be read"),
     );
@@ -375,6 +367,17 @@ function maintenanceFixture(config: OpenClawConfig = {}) {
       const running = clock.advanceBy(0);
       pending.push(running);
       return running;
+    },
+    async runToEnd() {
+      const running = this.run();
+      await vi.waitFor(
+        async () => {
+          await clock.advanceBy(100);
+          expect(params.onComplete).toHaveBeenCalled();
+        },
+        { timeout: 20_000 },
+      );
+      await running;
     },
     hold(repeat = false, onRun = () => {}) {
       const held = holdGc(repeat, onRun);
