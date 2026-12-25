@@ -15,8 +15,8 @@ import {
   SettingsStatus,
 } from "../../components/solid/settings-ui.tsx";
 import { reefDeclineApproval } from "../../lib/channels/index.ts";
-import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { formatChannelAge } from "./channel-time.ts";
 import { ChannelRefresh } from "./view.shared.tsx";
 import type {
   ChannelPairingLinkTargets,
@@ -30,7 +30,7 @@ function accountName(account: Pick<ChannelsPairingAccount, "accountLabel" | "acc
 
 function formatRequestTime(value: string): string {
   const time = Date.parse(value);
-  return Number.isFinite(time) ? formatRelativeTimestamp(time) : value;
+  return Number.isFinite(time) ? formatChannelAge(time) : value;
 }
 
 function renderFilters(props: ChannelsProps) {

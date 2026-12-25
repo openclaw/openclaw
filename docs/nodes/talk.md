@@ -67,7 +67,8 @@ Rules:
 
 - First non-empty line only. The JSON line is stripped before TTS playback.
 - Unknown keys are ignored.
-- `once: true` applies to the current reply only. Without it, the voice becomes the new Talk mode default. On macOS and iOS, persistent voice and model overrides last until the speech provider changes; refreshing the same provider keeps them.
+- `once: true` changes the voice for one reply. Otherwise, Talk keeps the new voice for later replies.
+- On macOS and iOS, if ElevenLabs rejects a voice, Talk keeps the last working voice for later replies. Refreshing the same speech provider keeps voice and model overrides. Switching providers clears them.
 
 Supported keys: `voice` / `voice_id` / `voiceId`, `model` / `model_id` / `modelId`, `speed`, `rate` (WPM), `stability`, `similarity`, `style`, `speakerBoost`, `seed`, `normalize`, `lang`, `output_format`, `latency_tier`, `once`.
 

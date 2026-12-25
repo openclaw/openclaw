@@ -1,7 +1,9 @@
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
+import { performance } from "node:perf_hooks";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
   createQueueSettings,
@@ -10,7 +12,14 @@ import {
 import { enqueueFollowupRun } from "../../auto-reply/reply/queue/enqueue.js";
 import { getExistingFollowupQueue } from "../../auto-reply/reply/queue/state.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/config.js";
-import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import {
+  patchSessionEntryCore,
+  replaceSessionEntrySync,
+  upsertSessionEntryCore,
+} from "../../config/sessions/session-accessor.js";
+import { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
+import { addSessionMember } from "../../config/sessions/session-sharing-store.native.js";
+import * as sessionWorker from "../../config/sessions/session-transcript-worker-resources.js";
 import { enqueueCommandInLane, getQueueSize } from "../../process/command-queue.js";
 import {
   beginSessionEffect,
@@ -18,19 +27,30 @@ import {
 } from "../../sessions/session-controller.lifecycle.js";
 import {
   beginSessionControllerSourceInjection,
+  claimSessionControllerTask,
   retireSessionControllerInput,
   releaseSessionControllerClaim,
   trackSessionControllerSourceWork,
 } from "../../sessions/session-controller.mailbox.js";
 import { getRpcSource, registerRpcSource } from "../../sessions/session-controller.rpc-sources.js";
+import type { OperatorScope } from "../operator-scopes.js";
 import { gatewayRequest } from "../request-frame.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "../server-methods.js";
+import {
+  createDispatchTestHarness,
+  createOperatorWsClient,
+  requestFrame,
+} from "../server/ws-connection/authenticated-request-dispatch.test-support.js";
+import { bindSessionRowProjection } from "../session-row-projection-access.js";
+import { createSessionRowProjection } from "../session-row-projection.js";
 import {
   roleClient,
   rolePolicyConfig,
   sharingPolicyClient,
 } from "../session-sharing.test-utils.js";
+import { captureChatAbortAuthority } from "./chat-abort-authorization.js";
+import { handleChatAbortRequest } from "./chat-abort-handler.js";
 import { createActiveRun } from "./chat.abort.test-helpers.js";
 import { sessionAbortHandlers } from "./sessions-abort.js";
 import { revocableAuthority } from "./sessions.abort-lifecycle.test-support.js";
@@ -52,12 +72,16 @@ afterEach(async () => {
 
 async function setup(
   params: { clearQueued?: true } = { clearQueued: true },
-  activeState: "running" | "preparing" = "running",
+  options: { roleScopes?: readonly OperatorScope[]; activeState?: "running" | "preparing" } = {},
 ) {
+  const { roleScopes, activeState = "running" } = options;
   const client = roleClient("view", "queued-stop-owner");
   client.connId = "queued-stop-connection";
   client.connect.scopes = ["operator.sessions.write"];
   const cfg = { ...getRuntimeConfig(), ...rolePolicyConfig() };
+  if (roleScopes) {
+    cfg.gateway!.roles!.definitions.view!.scopes = [...roleScopes];
+  }
   setRuntimeConfigSnapshot(cfg);
   await upsertSessionEntryCore(
     { agentId: "main", sessionKey: key },
@@ -217,7 +241,7 @@ it.each([
 ] as const)(
   "Stop without clearQueued ends $activeState work and keeps queued input (agent RPC: $queuedAgent)",
   async ({ activeState, queuedAgent }) => {
-    const fixture = await setup({}, activeState);
+    const fixture = await setup({}, { activeState });
     if (queuedAgent) {
       fixture.queued.adapter.kind = "agent";
     }
@@ -259,7 +283,7 @@ it.each([
 );
 
 it("Stop without clearQueued preserves an agent request waiting for compaction", async () => {
-  const fixture = await setup({}, "preparing");
+  const fixture = await setup({}, { activeState: "preparing" });
   const target = expectDefined(fixture.active.input.target, "compacting target");
   const gate = createEnteredGate();
   const mutation = runSessionMutation({
@@ -300,6 +324,459 @@ it("Stop without clearQueued preserves an agent request waiting for compaction",
   } finally {
     gate.release();
     await Promise.allSettled([mutation, preparation]);
+  }
+});
+
+it.each([
+  { caller: "narrow", incarnation: "current", scopes: ["operator.sessions.write"] },
+  { caller: "key-only owner", incarnation: "current", scopes: ["operator.sessions.write"] },
+  { caller: "narrow", incarnation: "replaced", scopes: ["operator.sessions.write"] },
+  { caller: "nonowner", incarnation: "current", scopes: ["operator.sessions.write"] },
+  { caller: "revoked", incarnation: "current", scopes: ["operator.sessions.write"] },
+  { caller: "ordinary", incarnation: "current", scopes: ["operator.read", "operator.write"] },
+  {
+    caller: "admin",
+    incarnation: "current",
+    scopes: ["operator.read", "operator.write", "operator.admin"],
+  },
+] as const)(
+  "checks the $incarnation resident incarnation for the $caller browser while the ordinary session store pool is held",
+  async ({ caller, incarnation, scopes }) => {
+    const fixture = await setup({}, { roleScopes: scopes });
+    const cfg = fixture.context.getRuntimeConfig();
+    const scope = { sessionKey: key, agentId: "main" };
+    await patchSessionEntryCore(scope, () => ({ lifecycleRevision: "stop-original" }));
+    const projection = await createSessionRowProjection({ cfg });
+    using resources = new DisposableStack();
+    resources.defer(() => projection.dispose());
+    await projection.ensureMaterialized();
+    const resident = expectDefined(
+      projection.exactSharingTarget(cfg, { agentId: "main", key }),
+      "resident Stop target",
+    );
+    expect(resident.entry.sessionId).toBe(sessionId);
+    expect(resident.entry.lifecycleRevision).toBe("stop-original");
+    expect(resident.entry.createdActor?.id).toBe(
+      fixture.client.authenticatedUserProfile?.profileId,
+    );
+    expect(projection.readSource({ agentId: "main", key })).toMatchObject({
+      path: resident.storePath,
+      databaseIdentity: expect.any(String),
+      databaseBirthtime: expect.any(String),
+    });
+    const context = bindSessionRowProjection(fixture.context, () => projection);
+    const authority = new AbortController();
+    const client = Object.assign(
+      createOperatorWsClient(),
+      caller === "nonowner" ? roleClient("view", "other-stop-requester") : fixture.client,
+    );
+    client.connect.scopes = [...scopes];
+    client.internal = {
+      ...client.internal,
+      authenticatedOperator: true,
+      authenticatedControlUi: true,
+      operatorAccessAuthority: {
+        signal: authority.signal,
+        assertCurrent: () => authority.signal.throwIfAborted(),
+      },
+      ...(caller === "admin" ? { controlUiAdmin: true as const } : {}),
+    };
+    expect(client.preparedSessionProfile?.profileId).toBe(
+      client.authenticatedUserProfile?.profileId,
+    );
+    let phase: "admission" | "handler" = "admission";
+    const harness = createDispatchTestHarness({
+      connId: client.connId,
+      buildRequestContext: () => context,
+      extraHandlers: {
+        "sessions.abort": (options) => {
+          expect(captureChatAbortAuthority(options).narrow).toBe(
+            scopes.some((value) => value === "operator.sessions.write"),
+          );
+          if (caller === "revoked") {
+            authority.abort(new Error("Fixture access revoked"));
+          }
+          phase = "handler";
+          if (incarnation === "replaced") {
+            replaceSessionEntrySync(scope, {
+              ...resident.entry,
+              lifecycleRevision: "stop-successor",
+            });
+          }
+          return sessionAbortHandlers["sessions.abort"]!(options);
+        },
+      },
+    });
+    const signalled = Promise.withResolvers<void>();
+    fixture.active.input.abortSignal.addEventListener("abort", () => signalled.resolve(), {
+      once: true,
+    });
+    using preparations = vi.spyOn(sessionWorker, "prepareSessionStoreCandidatesInWorker");
+    const store = await holdOrdinaryStore(resident.storePath);
+    let ordinaryDone = false;
+    const ordinary = store.done.then(() => {
+      ordinaryDone = true;
+    });
+    preparations.mockClear();
+    const done = harness.dispatcher.dispatch(
+      requestFrame(
+        "stop",
+        "sessions.abort",
+        caller === "key-only owner" ? { key } : { key, userInitiated: true },
+      ),
+      client,
+    );
+    try {
+      const outcome = await Promise.race([
+        done.then(() => "settled"),
+        signalled.promise.then(() => "signalled"),
+        store.blocked.then(() => "blocked"),
+      ]);
+      expect(outcome).not.toBe("blocked");
+      expect(ordinaryDone).toBe(false);
+      expect(preparations).not.toHaveBeenCalled();
+      expect(aborted(fixture.queued)).toBe(false);
+      expect(getRpcSource("queued")).toBe(fixture.queued);
+      if (caller === "revoked") {
+        expect(phase).toBe("handler");
+        expect(aborted(fixture.active)).toBe(false);
+        expect(client.invalidated).toBe(true);
+        return;
+      }
+      if (incarnation === "current" && caller !== "nonowner") {
+        expect(aborted(fixture.active)).toBe(true);
+      }
+      store.release();
+      const response = await harness.awaitResponseFrame("stop");
+      if (caller === "nonowner") {
+        expect(phase).toBe("admission");
+        expect(response.ok).toBe(false);
+        expect(response.error?.code).toBe("INVALID_REQUEST");
+        expect(aborted(fixture.active)).toBe(false);
+        return;
+      }
+      if (incarnation === "replaced") {
+        expect(response.ok).toBe(false);
+        expect(response.error?.message).toMatch(/session changed/i);
+        expect(aborted(fixture.active)).toBe(false);
+        expect(aborted(fixture.queued)).toBe(false);
+        return;
+      }
+      expect(response.error).toBeUndefined();
+      expect(response).toMatchObject({
+        ok: true,
+        payload: { status: "aborted", abortedRunId: "active" },
+      });
+      expect(aborted(fixture.active)).toBe(true);
+      expect(aborted(fixture.queued)).toBe(false);
+    } finally {
+      store.release();
+      await Promise.all([done, ordinary]);
+    }
+  },
+);
+
+async function holdOrdinaryStore(storePath: string) {
+  const held = createEnteredGate();
+  const blocked = createEnteredGate();
+  const { pool } = sessionWorker.sessionStoreLane;
+  const run = pool.run.bind(pool);
+  let first = true;
+  const spy = vi.spyOn(pool, "run").mockImplementation(async (input, options) => {
+    if (!options?.pointRead) {
+      const gate = first ? held : blocked;
+      first = false;
+      await gate.wait();
+    }
+    return run(input, options);
+  });
+  const ordinary = sessionWorker.prepareSessionStoreCandidatesInWorker({ storePath });
+  const release = () => {
+    spy.mockRestore();
+    held.release();
+    blocked.release();
+  };
+  try {
+    await held.waitForEntry(ordinary, "ordinary store read did not enter");
+    return { blocked: blocked.entered, release, done: ordinary };
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
+it.each(["participant", "a different starter", "session owner"] as const)(
+  "checks exact browser Stop for %s while an ordinary store read is held",
+  async (caller) => {
+    const fixture = await setup({});
+    const cfg = fixture.context.getRuntimeConfig();
+    const role = cfg.gateway!.roles!.definitions.invited!;
+    role.sessions.maxInvitedAccess = "send";
+    role.scopes = ["operator.read"];
+    const participant = roleClient("invited", "invited-sender");
+    participant.connect.scopes = ["operator.read"];
+    const profileId = participant.authenticatedUserProfile!.profileId;
+    const scope = { agentId: "main", sessionKey: key };
+    await patchSessionEntryCore(scope, () => ({ visibility: "shared" }));
+    const ownerId = fixture.client.authenticatedUserProfile!.profileId;
+    addSessionMember(scope, { identityId: profileId, access: "send", addedBy: ownerId });
+    fixture.active.adapter.initiatingPersonalOperator = createTestOperatorAuthority({
+      profileId: caller === "a different starter" ? ownerId : profileId,
+      canonicalIdentity: null,
+      scopes: [],
+    });
+    const client = Object.assign(
+      createOperatorWsClient(),
+      caller === "session owner" ? fixture.client : participant,
+    );
+    client.internal = {
+      ...client.internal,
+      authenticatedOperator: true,
+      authenticatedControlUi: true,
+    };
+    const chat = caller !== "session owner";
+    const method = chat ? "chat.abort" : "sessions.abort";
+    const harness = createDispatchTestHarness({
+      connId: client.connId,
+      buildRequestContext: () => fixture.context,
+      extraHandlers: {
+        [method]: (options) => {
+          if (chat) {
+            expect(captureChatAbortAuthority(options).requester.participationOnly).toBe(true);
+            return handleChatAbortRequest(options);
+          }
+          return sessionAbortHandlers["sessions.abort"]!(options);
+        },
+      },
+    });
+    const store = await holdOrdinaryStore(fixture.active.input.target!.storeScope);
+    const signal = Promise.withResolvers<void>();
+    fixture.active.input.abortSignal.addEventListener("abort", () => signal.resolve(), {
+      once: true,
+    });
+    const done = harness.dispatcher.dispatch(
+      requestFrame(
+        "stop",
+        method,
+        chat ? { sessionKey: key, runId: "active", userInitiated: true } : { key, runId: "active" },
+      ),
+      client,
+    );
+    try {
+      expect(
+        await Promise.race([
+          store.blocked.then(() => "blocked"),
+          signal.promise.then(() => "signal"),
+          done.then(() => "settled"),
+        ]),
+      ).toBe(caller === "a different starter" ? "settled" : "signal");
+      expect(aborted(fixture.queued)).toBe(false);
+      expect(aborted(fixture.active)).toBe(caller !== "a different starter");
+      store.release();
+      const response = await harness.awaitResponseFrame("stop");
+      if (caller === "a different starter") {
+        expect(response).toMatchObject({ ok: false, error: { message: "unauthorized" } });
+      } else {
+        expect(response).toMatchObject({
+          ok: true,
+          payload: chat
+            ? { aborted: true, runIds: ["active"] }
+            : { status: "aborted", abortedRunId: "active" },
+        });
+      }
+    } finally {
+      store.release();
+      await Promise.all([done, store.done]);
+    }
+  },
+);
+
+it.each([
+  ["native Stop", "sessions.abort", { key, userInitiated: true }, "active"],
+  [
+    "exact chat Stop",
+    "chat.abort",
+    { sessionKey: key, runId: "active", userInitiated: true },
+    "active",
+  ],
+  [
+    "withdrawal",
+    "chat.abort",
+    { sessionKey: key, runId: "queued", discardPendingInput: true },
+    "queued",
+  ],
+  ["inferred exact run", "sessions.abort", { runId: "queued" }, "queued"],
+  ["whole chat clear", "chat.abort", { sessionKey: key }, "queued"],
+] as const)(
+  "admits an owner's %s with a parked roster snapshot and bounded browser store reads",
+  async (kind, method, stopParams, target) => {
+    const fixture = await setup({});
+    const client = Object.assign(createOperatorWsClient(), fixture.client);
+    client.connect.scopes = ["operator.read", "operator.sessions.write"];
+    if (kind !== "native Stop") {
+      client.internal = {
+        ...client.internal,
+        authenticatedOperator: true,
+        authenticatedControlUi: true,
+      };
+    }
+    const held = createEnteredGate();
+    const harness = createDispatchTestHarness({
+      connId: client.connId,
+      buildRequestContext: () => fixture.context,
+      extraHandlers: {
+        "sessions.subscribe": async ({ respond }) => {
+          respond(true);
+          await held.wait();
+        },
+        health: ({ respond }) => respond(true),
+        "chat.abort": handleChatAbortRequest,
+        "sessions.abort": sessionAbortHandlers["sessions.abort"]!,
+      },
+    });
+    const calls: Promise<unknown>[] = [];
+    const dispatch = (id: string, rpcMethod: string, params = {}) => {
+      calls.push(harness.dispatcher.dispatch(requestFrame(id, rpcMethod, params), client));
+      return harness.awaitResponseFrame(id);
+    };
+    const receipt =
+      kind === "withdrawal"
+        ? expectDefined(
+            await stageSessionPendingInput(
+              { agentId: "main", sessionKey: key, sessionId },
+              {
+                runId: "queued",
+                message: {
+                  role: "user",
+                  content: "queued prompt",
+                  timestamp: 1,
+                  idempotencyKey: "queued:user",
+                },
+                requestFingerprint: "f".repeat(64),
+                assertCurrent: () => {},
+              },
+            ),
+            "expected accepted input custody",
+          )
+        : undefined;
+    let store: Awaited<ReturnType<typeof holdOrdinaryStore>> | undefined;
+    try {
+      for (let i = 0; i < 4; i++) {
+        expect(await dispatch(`snapshot-${i}`, "sessions.subscribe", { limit: 1 })).toMatchObject({
+          ok: true,
+        });
+      }
+      if (kind !== "native Stop") {
+        store = await holdOrdinaryStore(fixture[target].input.target!.storeScope);
+      }
+      const cancelled = Promise.withResolvers<void>();
+      fixture[target].input.abortSignal.addEventListener("abort", () => cancelled.resolve(), {
+        once: true,
+      });
+      const parked = dispatch("parked", "sessions.subscribe", { limit: 1 });
+      const stop = dispatch("stop", method, stopParams);
+      expect(await dispatch("marker", "health")).toMatchObject({ ok: true });
+      const deadline = performance.now() + 30_001;
+      using clock = vi.spyOn(performance, "now").mockReturnValue(deadline);
+      void clock;
+      await dispatch("wake", "health");
+      expect(await parked).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+      if (store) {
+        expect(
+          await Promise.race([
+            store.blocked.then(() => "ordinary store"),
+            cancelled.promise.then(() => "cancelled"),
+            stop.then(() => "response"),
+          ]),
+        ).toBe("cancelled");
+        store.release();
+      }
+      expect(await stop).toMatchObject({
+        ok: true,
+        payload:
+          method === "sessions.abort"
+            ? { ok: true, status: "aborted", abortedRunId: target }
+            : {
+                ok: true,
+                aborted: true,
+                runIds:
+                  kind === "whole chat clear"
+                    ? expect.arrayContaining(["active", "queued"])
+                    : [target],
+              },
+      });
+      expect(aborted(fixture.active)).toBe(target === "active" || kind === "whole chat clear");
+      expect(aborted(fixture.queued)).toBe(target === "queued");
+    } finally {
+      held.release();
+      store?.release();
+      await Promise.allSettled([...calls, store?.done]);
+      receipt?.finish("cancelled", "failed");
+      await receipt?.settled?.();
+    }
+  },
+);
+
+it("applies an earlier browser queue clear before a later plain Stop can start the follow-up", async () => {
+  const fixture = await setup({});
+  const client = Object.assign(createOperatorWsClient(), fixture.client);
+  client.internal = {
+    ...client.internal,
+    authenticatedOperator: true,
+    authenticatedControlUi: true,
+  };
+  const harness = createDispatchTestHarness({
+    connId: client.connId,
+    buildRequestContext: () => fixture.context,
+    extraHandlers: sessionAbortHandlers,
+  });
+  const store = await holdOrdinaryStore(fixture.active.input.target!.storeScope);
+  const persistence = Promise.withResolvers<void>();
+  fixture.queued.adapter.projectSessionTerminalPersistence = persistence.promise;
+  let starts = 0;
+  const admission = claimSessionControllerTask(fixture.queued.input, (claim) => {
+    starts++;
+    releaseSessionControllerClaim(claim);
+  }).then(
+    () => "started",
+    () => "cancelled",
+  );
+  expect(starts).toBe(0);
+  const dispatch = (id: string, params: Record<string, unknown>) =>
+    harness.dispatcher.dispatch(requestFrame(id, "sessions.abort", { key, ...params }), client);
+  let clearResponded = false;
+  void harness.awaitResponseFrame("clear").then(() => {
+    clearResponded = true;
+  });
+  const clear = dispatch("clear", { clearQueued: true });
+  const stop = dispatch("stop", { userInitiated: true });
+  try {
+    const outcome = await Promise.race([admission, store.blocked.then(() => "blocked")]);
+    const replacement = createActiveRun(key, {
+      runId: "replacement",
+      sessionId,
+      agentId: "main",
+      queued: true,
+      owner: { connId: client.connId },
+    });
+    registerRpcSource("replacement", replacement);
+    store.release();
+    expect(await harness.awaitResponseFrame("stop")).toMatchObject({ ok: true });
+    expect(clearResponded).toBe(false);
+    persistence.resolve();
+    await Promise.all([clear, stop]);
+    expect.soft(outcome).toBe("cancelled");
+    expect.soft(starts).toBe(0);
+    expect.soft(fixture.active.adapter.abortDiagnosticReason).toBe("rpc");
+    expect.soft(aborted(replacement)).toBe(false);
+    expect(await harness.awaitResponseFrame("clear")).toMatchObject({
+      ok: true,
+      payload: { status: "aborted", abortedRunId: "queued" },
+    });
+  } finally {
+    persistence.resolve();
+    store.release();
+    await Promise.all([clear, stop, store.done]);
   }
 });
 

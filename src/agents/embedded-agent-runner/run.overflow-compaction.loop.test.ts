@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import type { ThinkLevel } from "../../auto-reply/thinking.shared.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
@@ -17,6 +18,7 @@ import { createSubscribedSessionHarness } from "../embedded-agent-subscribe.e2e-
 import { createAgentHarnessHostCapabilities } from "../harness/host-capability.js";
 import { hasAgentHarnessThinkingLevel } from "../harness/types.js";
 import { createOpenClawTools } from "../openclaw-tools.js";
+import { clearProviderPromptState } from "./provider-prompt-state.js";
 import {
   createEmbeddedRunReplayState,
   type EmbeddedRunReplayState,
@@ -93,6 +95,7 @@ vi.mock("../subagents/registry/subagent-registry.js", () => ({
   settleRequesterAfterSessionSpawns: mocks.settleRequesterAfterSessionSpawns,
 }));
 
+const runId = "run-1";
 let admittedRunContext: AdmittedRunContext;
 
 function makeDispatchInput(
@@ -106,7 +109,7 @@ function makeDispatchInput(
     sessionFile: "agent:main:session-1",
     workspaceDir,
     prompt: "hello",
-    runId: "run-1",
+    runId,
     timeoutMs: 30_000,
     config: {},
     disableTrajectory: true,
@@ -132,6 +135,7 @@ function makeDispatchInput(
       api: "openai-responses",
       contextWindow: 200_000,
     },
+    attemptedThinking: new Set<ThinkLevel>(),
     thinkLevel: "off",
     thinking: { kind: "resolved", level: "off" },
     apiKeyInfo: null,
@@ -228,11 +232,12 @@ describe("embedded run retry dispatch", () => {
     setRuntimeConfigSnapshot({});
     mocks.runAttempt.mockReset().mockResolvedValue({ terminal: { kind: "ok" } });
     mocks.settleRequesterAfterSessionSpawns.mockReset();
-    admission = prepareSystemAgentRunAdmission({}, "run-1", "main", "dispatch-test");
+    admission = prepareSystemAgentRunAdmission({}, runId, "main", "dispatch-test");
     admittedRunContext = await admission.admit("plugin-harness", "dispatch-test");
   });
   afterEach(() => {
     admission.close();
+    clearProviderPromptState(runId);
     clearRuntimeConfigSnapshot();
   });
 
@@ -445,7 +450,7 @@ describe("embedded run retry dispatch", () => {
     for (const continuation of [false, true]) {
       if (continuation) {
         admission.close();
-        admission = prepareSystemAgentRunAdmission({}, "run-1", "main", "dispatch-test");
+        admission = prepareSystemAgentRunAdmission({}, runId, "main", "dispatch-test");
         admittedRunContext = await admission.admit("plugin-harness", "dispatch-test");
       }
       bindGatewayContextResolver(admittedRunContext, () => gateway);

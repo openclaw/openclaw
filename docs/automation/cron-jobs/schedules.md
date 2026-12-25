@@ -27,6 +27,7 @@ These flags work with both `openclaw automations add` and `openclaw automations 
 
 - Timestamps without a timezone are UTC. Cron expressions without `--tz` use the Gateway host timezone.
 - `--tz America/New_York` applies to an offset-less `--at` datetime or a cron expression. It is not valid with `--every` or `--on-exit`.
+- A daily cron job skips the day if the clocks jump past its scheduled time and runs only at the first occurrence if that time repeats. To run every day, choose a time outside the gap or use `--tz UTC`.
 - The `automations` tool accepts a local time with an IANA zone, for example `{kind:"at", at:"2026-12-06T13:00", tz:"Pacific/Kiritimati"}`. If daylight saving skips that time, choose another; if it occurs twice, say which occurrence.
 - The Control UI's **Run at** field uses your browser's timezone and the first occurrence of a repeated time.
 
@@ -35,6 +36,8 @@ These flags work with both `openclaw automations add` and `openclaw automations 
 **On-exit:** The job runs once, then disables itself; re-enable it to watch again. If you lose permission to run host commands, the watch records an error; recreate it from an authorized account. If the Gateway cannot confirm that the watched processes stopped, it refuses to watch again: stop any remaining processes, then restart the Gateway.
 
 **Control UI hours:** **Hourly → Between hours** includes the last hour: 08:00–22:00 runs at 22:00. **Run now** works outside that range unless you enable **Only run during set hours**, which can use its own time zone.
+
+**Missed runs:** After a restart, sleep, or delayed wake, up to five overdue jobs run immediately. The rest wait for that batch, then start 5 seconds apart, so a long run can push them past their shown next-run times. Pacing happens before condition checks. At startup, missed agent turns and main-session events wait about two minutes. `openclaw automations run <job-id> --due` runs only if the job is due; both `--due` and forced runs check the condition first.
 
 ### Heartbeat task migration
 

@@ -137,7 +137,7 @@ If the revision does not match one you hold, reconnect without these tokens.
 
 **Setup check.** `openclaw.setup.verify` returns `{ ok: false, status: "unavailable", error }` while saved settings or a restart are pending. Keep the selected model and retry afterwards.
 
-**Setup codes.** A QR or setup-code connection returns a node token plus one limited operator token:
+**Setup codes.** A QR or setup-code connection returns a node token and, unless the code is node-only, one operator token. This example is for a limited code; a full-access code adds `operator.admin`:
 
 ```json validate=false
 {
@@ -149,7 +149,13 @@ If the revision does not match one you hold, reconnect without these tokens.
       {
         "deviceToken": "…",
         "role": "operator",
-        "scopes": ["operator.approvals", "operator.read", "operator.talk.secrets", "operator.write"]
+        "scopes": [
+          "operator.approvals",
+          "operator.questions",
+          "operator.read",
+          "operator.talk.secrets",
+          "operator.write"
+        ]
       }
     ]
   }
@@ -162,7 +168,7 @@ See [Device tokens](/gateway/protocol/auth#device-tokens) for how to store them.
 
 ### Worker role and closed protocol
 
-Cloud workers use a separate protocol on `/__openclaw__/worker`, or on a loopback port that the Gateway reaches through its own SSH tunnel. The Gateway starts them through [`openclaw worker`](/cli/worker). You cannot register a worker by hand, and a worker connection cannot call operator, node or plugin methods.
+Cloud workers use a separate protocol on `/__openclaw__/worker`, or on a loopback port that the Gateway reaches through its own SSH tunnel. You cannot register a worker by hand, and a worker connection cannot call operator, node or plugin methods.
 
 A worker signs in with a short-lived credential, and its build must match the Gateway's. A refused worker sees only `admission-rejected`. The Gateway log has the reason.
 
