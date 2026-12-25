@@ -29,6 +29,7 @@ import {
   attachHistoryActivity,
 } from "./chat-history-snapshot.ts";
 import { matchesChatHistoryTarget, type InitialChatHistoryReceipt } from "./chat-history-state.ts";
+import { currentPendingInputRevision } from "./chat-pending-inputs.ts";
 import type { ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
 import type { ChatHistoryState } from "./chat-transcript-metadata.ts";
 import type { ChatHistoryRunObservation } from "./run-lifecycle.ts";
@@ -201,7 +202,13 @@ export function requestSharedHistory(
       }
       const observation =
         initial?.observation ??
-        (sessions ? { owner: sessions, reconcile: sessions.captureReconcile() } : undefined);
+        (sessions
+          ? {
+              owner: sessions,
+              reconcile: sessions.captureReconcile(),
+              pendingInputRevision: currentPendingInputRevision(),
+            }
+          : undefined);
       if (initial && !initial.result.ok) {
         throw new GatewayRequestError(initial.result.error);
       }

@@ -547,10 +547,13 @@ export async function hydrateChatHistory(
     let applyPartial:
       | ReturnType<typeof import("./chat-pending-inputs.runtime.ts").preparePartialInputs>["apply"]
       | undefined;
-    if (
-      previousSessionId === nextSessionId &&
-      (!inputSnapshot.current() || (inputSnapshot.view && !inputSnapshot.issued()))
-    ) {
+    const dispatchedAt = response.observation.pendingInputRevision;
+    const newerInputs =
+      dispatchedAt !== undefined &&
+      inputSnapshot.view &&
+      inputSnapshot.view.revision > dispatchedAt &&
+      !inputSnapshot.issued();
+    if (previousSessionId === nextSessionId && (!inputSnapshot.current() || newerInputs)) {
       const { preparePartialInputs } =
         loadPendingInputRuntime.peek() ?? (await loadPendingInputRuntime());
       if (!isCurrent() || (state.currentSessionId ?? null) !== previousSessionId) {

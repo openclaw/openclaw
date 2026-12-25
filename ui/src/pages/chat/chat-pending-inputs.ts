@@ -40,6 +40,12 @@ function importPendingInputRuntime() {
 
 export const loadPendingInputRuntime = lazyModule(importPendingInputRuntime);
 
+let pendingInputRevision = 0;
+
+export function currentPendingInputRevision(): number {
+  return pendingInputRevision;
+}
+
 export function isPendingInputDismissHidden(view: ChatPendingInputView, id: string): boolean {
   return Boolean(view.dismissing?.has(id) || view.dismissed?.has(id));
 }
@@ -143,11 +149,12 @@ export function readChatInputRunIds(state: ChatState): string[] {
   return collectChatInputRunIds(state).slice(0, CHAT_INPUT_RECEIPT_MAX_RUN_IDS).toSorted();
 }
 
-export function rotateInputReceipts(
+export function recordPendingInputUpdate(
   state: ChatState,
   view: ChatPendingInputView,
   queriedRunIds: readonly string[] = [],
 ): void {
+  view.revision = ++pendingInputRevision;
   const observed = new Set(queriedRunIds);
   view.receiptRunIds = collectChatInputRunIds(state).toSorted(
     (left, right) => Number(observed.has(left)) - Number(observed.has(right)),
@@ -232,6 +239,7 @@ export function createPendingInputView(
     sessionId: state.currentSessionId ?? null,
     agentId: resolveUiSelectedSessionAgentId(state),
     page: displayPage,
+    revision: pendingInputRevision,
     queuedInputs,
     receiptRunIds: [],
     queuedCount: displayPage.queuedCount ?? 0,
@@ -298,7 +306,7 @@ export function publishPendingInputs(
   view: ChatPendingInputView,
   queriedRunIds?: readonly string[],
 ) {
-  rotateInputReceipts(state, view, queriedRunIds);
+  recordPendingInputUpdate(state, view, queriedRunIds);
   if (
     !view.request &&
     view.queuedInputs.length < view.queuedCount &&

@@ -2515,6 +2515,7 @@ describe("shared chat history transient recovery", () => {
     [30_750, "timely", "none"],
     [30_750, "late", "none"],
     [30_750, "late", "queued"],
+    [30_750, "late", "omitted"],
     [30_750, "late", "consumed"],
   ] as const)(
     "keeps a cancellation confirmed on Latest before joining shared history (%i ms, %s, %s)",
@@ -2545,6 +2546,21 @@ describe("shared chat history transient recovery", () => {
         });
       }
       const history = () => reads().filter((frame) => frame.method === "chat.history");
+      if (receipt === "omitted") {
+        applyChatPendingInputs(a, { items: [], total: 0, queuedCount: 0 });
+        a.chatQueue = [
+          {
+            id: "outbox",
+            text: "later",
+            createdAt: 1,
+            sendAttempts: 1,
+            sendRunId: "later",
+            sendState: "waiting-reconnect",
+            sessionKey: "main",
+            sessionId: "s",
+          },
+        ];
+      }
       const initial = loadChatHistory(a, { deferBranches: true });
       await vi.advanceTimersByTimeAsync(joinAt);
       const shared = history();
@@ -2583,11 +2599,13 @@ describe("shared chat history transient recovery", () => {
           inputReceipts:
             receipt === "none"
               ? undefined
-              : [
-                  receipt === "consumed"
-                    ? { runId: "later", state: "consumed", consumedByEventId: "saved" }
-                    : { runId: "later", state: "pending", queued: true },
-                ],
+              : receipt === "omitted"
+                ? []
+                : [
+                    receipt === "consumed"
+                      ? { runId: "later", state: "consumed", consumedByEventId: "saved" }
+                      : { runId: "later", state: "pending", queued: true },
+                  ],
           deltaCursor: "next",
           stateRevision: { pendingInputs: "old" },
         }),
@@ -2602,7 +2620,7 @@ describe("shared chat history transient recovery", () => {
       );
       expect(getChatPendingInputs(b)?.page).toEqual(latest);
       expect(getChatPendingInputs(b)?.queuedInputs.map((item) => item.runId)).toEqual(
-        receipt === "queued" ? ["later"] : [],
+        receipt === "queued" || receipt === "omitted" ? ["later"] : [],
       );
       expect(readChatHistoryState(b, "next")?.stateRevision.pendingInputs).toBeUndefined();
       expect(history()).toHaveLength(shared.length + 1);
