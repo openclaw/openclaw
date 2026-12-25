@@ -14,7 +14,11 @@ import * as ttsConfig from "../../tts/tts-config.js";
 import { maybeApplyTtsToPayloadCore } from "../../tts/tts-payload.js";
 import * as ttsProviderResolution from "../../tts/tts-provider-resolution.js";
 import * as ttsSynthesis from "../../tts/tts-synthesis.js";
-import { setReplyPayloadMetadata, type ReplyPayload } from "../reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  setReplyPayloadMetadata,
+  type ReplyPayload,
+} from "../reply-payload.js";
 import { resolveTerminalReplyDelivery } from "./agent-runner-core.js";
 import { createBlockReplyPipeline } from "./block-reply-pipeline.js";
 import {
@@ -443,5 +447,100 @@ describe.each(["off", "tagged"] as const)("earlier block with parsed speech, tts
       ...(followUpFails ? [createMissingReplyNotice().text] : []),
     ]);
     expect(result.noVisibleReplyFallbackDelivered === true).toBe(followUpFails);
+  });
+});
+
+describe.each(["all", "final"] as const)("earlier block with parsed speech, mode %s", (mode) => {
+  const long = "Close it with `[[/tts:text]]`, then read the full report.";
+  it.each([
+    { auto: "always", shown: "Done." },
+    { auto: "always", shown: "The report is done." },
+    { auto: "always", shown: undefined },
+    { auto: "tagged", shown: "Done." },
+    { auto: "tagged", shown: undefined },
+    { auto: "inbound", shown: "Done." },
+  ] as const)("speaks it once with auto $auto and caption $shown", async ({ auto, shown }) => {
+    await dispatchReplyFromConfig({
+      ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
+      cfg: { tts: { auto, mode, provider: "openai" } },
+      dispatcher,
+      replyResolver: async (_ctx, opts) => {
+        await opts?.onBlockReply?.(
+          setReplyPayloadMetadata(
+            { text: shown },
+            {
+              assistantMessageIndex: 0,
+              precedingInputAnswer: true,
+              tts: { tagged: true, text: long, visibleText: shown },
+            },
+          ),
+        );
+        return setReplyPayloadMetadata({ text: "Bye." }, { assistantMessageIndex: 1 });
+      },
+    });
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+
+    const spoken = auto === "inbound" ? [] : [long];
+    expect(
+      vi.mocked(ttsSynthesis.textToSpeechCore).mock.calls.map(([request]) => request.text),
+    ).toEqual(spoken);
+    expect(delivered.filter((payload) => payload.mediaUrl)).toHaveLength(spoken.length);
+    expect(delivered.flatMap((payload) => (payload.text ? [payload.text] : []))).toEqual([
+      ...(shown ? [shown] : []),
+      "Bye.",
+    ]);
+  });
+});
+
+describe.each(["all", "first"] as const)("recovered speech reply target (mode: %s)", (mode) => {
+  const target = { replyToId: "42", replyToCurrent: true };
+  const metadata = {
+    assistantMessageIndex: 0,
+    precedingInputAnswer: true,
+    replyToIdExplicit: true,
+    replyDelivery: { replyToMode: mode },
+  } as const;
+  it.each([
+    { name: "a failed audio send", shown: undefined, final: true, quoted: true },
+    { name: "an earlier shown block", shown: "Done.", final: false, quoted: mode === "all" },
+    { name: "an earlier hidden block", shown: undefined, final: false, quoted: true },
+  ])("is kept after $name", async ({ shown, final, quoted }) => {
+    const attempts: ReplyPayload[] = [];
+    dispatcher = createReplyDispatcher({
+      deliver: async (payload) => {
+        attempts.push(payload);
+        if (final && attempts.length === 1) {
+          throw notSent;
+        }
+      },
+    });
+    await dispatchReplyFromConfig({
+      ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
+      cfg: { tts: { auto: "tagged", provider: "openai" } },
+      dispatcher,
+      replyResolver: async (_ctx, opts) => {
+        const tts = { tagged: true as const, text: speech, visibleText: shown };
+        await opts?.onBlockReply?.(
+          final
+            ? setReplyPayloadMetadata(
+                { text: `[[tts:text]]${speech}[[/tts:text]]` },
+                { assistantMessageIndex: 0 },
+              )
+            : setReplyPayloadMetadata({ text: shown, ...target }, { ...metadata, tts }),
+        );
+        return [
+          ...(final ? [setReplyPayloadMetadata({ ...target }, { ...metadata, tts })] : []),
+          setReplyPayloadMetadata({ text: "Bye." }, { assistantMessageIndex: 1 }),
+        ];
+      },
+    });
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+
+    const recovered = attempts.at(-1);
+    expect(recovered?.mediaUrl).toBe(audioPath);
+    expect(recovered?.replyToId).toBe(quoted ? "42" : undefined);
+    expect(getReplyPayloadMetadata(recovered ?? {})?.replyTargetSuppressed === true).toBe(!quoted);
   });
 });
