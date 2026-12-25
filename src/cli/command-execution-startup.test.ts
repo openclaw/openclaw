@@ -107,10 +107,9 @@ describe("command-execution-startup", () => {
     ["loadGlobalRuntimeDotEnvFilesAsync", "warn"],
     ["loadGlobalRuntimeDotEnvFiles", "error"],
   ] as const)("reports UTF-16 text seen by %s once at log level %s", async (loader, level) => {
-    const [dotenv, { withUtf16DotEnvPaths }, { createWarnLogCapture }] = await Promise.all([
+    const [dotenv, { withUtf16DotEnvPaths }] = await Promise.all([
       import("../infra/dotenv-global.js"),
       import("../infra/dotenv-global-paths.js"),
-      import("../logging/test-helpers/warn-log-capture.js"),
     ]);
     const root = tempDirs.make("openclaw-cli-utf16-dotenv-");
     const stateEnvPath = path.join(root, ".env");
@@ -123,14 +122,15 @@ describe("command-execution-startup", () => {
         startupPolicy: startupPolicy(),
       });
     const warns = async (run: () => unknown) => {
-      const logs = createWarnLogCapture("openclaw-cli-utf16-dotenv");
+      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
       try {
         await run();
-        return (await logs.findText(`${stateEnvPath} seems to contain UTF-16 text`)) !== undefined;
+        return stderr.mock.calls.join("").includes(`${stateEnvPath} seems to contain UTF-16 text`);
       } finally {
-        logs.cleanup();
+        stderr.mockRestore();
       }
     };
+    vi.stubEnv("OPENCLAW_LOG_LEVEL", level);
     await withUtf16DotEnvPaths(async () => {
       fs.writeFileSync(stateEnvPath, "API_KEY=secret\r\n");
       await load();
@@ -138,7 +138,6 @@ describe("command-execution-startup", () => {
 
       fs.appendFileSync(stateEnvPath, "OTHER_KEY=value\r\n", "utf16le");
       expect(await warns(load)).toBe(false);
-      vi.stubEnv("OPENCLAW_LOG_LEVEL", level);
       ensureConfigReadyMock.mockRejectedValueOnce(new Error("invalid config"));
       expect(await warns(() => expect(bootstrap()).rejects.toThrow("invalid config"))).toBe(
         level === "warn",
@@ -158,59 +157,58 @@ describe("command-execution-startup", () => {
     "reports UTF-16 text only on the terminal before openclaw %s runs (%s)",
     async (command, reported) => {
       const [
-        { noteUtf16DotEnvPath, withUtf16DotEnvPaths },
+        { loadGlobalRuntimeDotEnvFiles },
+        { withUtf16DotEnvPaths },
         { registerPreActionHooks },
         { tryRouteCli },
         { getConsoleSettings },
         { flushLogger, resetLogger, setLoggerOverride },
-        { loggingState },
+        { createDiagnosticLogRecordCapture },
       ] = await Promise.all([
+        import("../infra/dotenv-global.js"),
         import("../infra/dotenv-global-paths.js"),
         import("./program/preaction.js"),
         import("./route.js"),
         import("../logging/console.js"),
         import("../logging/logger.js"),
-        import("../logging/state.js"),
+        import("../logging/test-helpers/diagnostic-log-capture.js"),
       ]);
       vi.stubEnv("OPENCLAW_LOG_LEVEL", undefined);
       const program = new Command().name("openclaw").option("--log-level <level>");
       program.command("config").action(runCommandMock);
       registerPreActionHooks(program, "1.2.3");
-      const file = path.join(tempDirs.make("openclaw-cli-utf16-log-"), "openclaw.log");
-      const print = vi.fn();
-      const readSettings = () => [loggingState.cachedSettings, loggingState.cachedConsoleSettings];
-      let printed: unknown[] | undefined;
-      let settings: unknown[] | undefined;
+      const root = tempDirs.make("openclaw-cli-utf16-log-");
+      const stateEnvPath = path.join(root, ".env");
+      const file = path.join(root, "openclaw.log");
+      fs.writeFileSync(stateEnvPath, "API_KEY=secret\r\n", "utf16le");
+      const logs = createDiagnosticLogRecordCapture();
+      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      let printed = "";
       runCommandMock.mockImplementationOnce(async () => {
-        printed = print.mock.calls.flat();
-        settings = readSettings();
+        printed = stderr.mock.calls.join("");
       });
       const originalArgv = process.argv;
-      const originalConsole = loggingState.rawConsole;
       process.argv = ["node", "openclaw", ...command.split(" ")];
-      loggingState.rawConsole = { log: print, info: print, warn: print, error: print };
       setLoggerOverride({ level: "warn", consoleLevel: "warn", file });
-      if (!reported) {
-        getConsoleSettings();
-      }
-      const earlierSettings = readSettings();
+      getConsoleSettings();
       try {
         await withUtf16DotEnvPaths(async () => {
-          noteUtf16DotEnvPath("/state/.env");
+          loadGlobalRuntimeDotEnvFiles({ env: { HOME: root }, stateEnvPath });
           if (!(await tryRouteCli(process.argv))) {
             await program.parseAsync(process.argv);
           }
         });
-        await flushLogger();
+        await Promise.all([flushLogger(), logs.flush()]);
       } finally {
         process.argv = originalArgv;
-        loggingState.rawConsole = originalConsole;
+        stderr.mockRestore();
+        logs.cleanup();
         setLoggerOverride(null);
         resetLogger();
       }
-      const message = expect.stringContaining("/state/.env seems to contain UTF-16 text");
-      expect(printed).toEqual(reported ? [message] : []);
-      expect(settings).toEqual(earlierSettings);
+      expect(runCommandMock).toHaveBeenCalledOnce();
+      expect(logs.records).toEqual([]);
+      expect(printed.includes(`${stateEnvPath} seems to contain UTF-16 text`)).toBe(reported);
       expect(fs.existsSync(file)).toBe(false);
     },
   );
