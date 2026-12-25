@@ -17,6 +17,7 @@ import {
 } from "../sessions/transcript-anchor-page.js";
 import { createTranscriptDisplaySource } from "../sessions/transcript-display-position.js";
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import {
   dropPreSessionStartAnnouncePairs,
   isPreSessionStartAssistantMessage,
@@ -66,6 +67,7 @@ type CachedIndex = {
   leafEventId: string | null;
 };
 const indexes = new Map<string, CachedIndex>();
+const pendingBuilds = new Map<string, Promise<void>>();
 const MAX_INDEXES = 8;
 
 function retire(identity: string): void {
@@ -216,10 +218,20 @@ export async function prepareCliSessionHistoryReader(
     JSON.stringify([value.generation, value.updatedAt, value.indexedSeq, value.leafEventId]);
   const localRevision = revision ? revisionKey(revision) : undefined;
   const key = JSON.stringify([localRevision, source[1], params.entry?.sessionStartedAt]);
-  let cached = revision?.database ? indexes.get(identity) : undefined;
-  if (cached && (cached.database !== revision?.database || cached.key !== key)) {
-    retire(identity);
-    cached = undefined;
+  const findCached = () => {
+    const current = revision?.database ? indexes.get(identity) : undefined;
+    if (current && (current.database !== revision?.database || current.key !== key)) {
+      retire(identity);
+      return undefined;
+    }
+    return current;
+  };
+  const buildKey = revision?.database ? JSON.stringify([identity, key]) : undefined;
+  let cached = findCached();
+  const findPending = () => (buildKey ? pendingBuilds.get(buildKey) : undefined);
+  for (let pending = findPending(); !cached && pending; pending = findPending()) {
+    await pending;
+    cached = findCached();
   }
   const assertCurrent = async () => {
     if (!revision || !readRevision) {
@@ -238,6 +250,10 @@ export async function prepareCliSessionHistoryReader(
       params.entry?.incognito === true
         ? new MemoryCliSessionHistoryIndex()
         : new CliSessionHistoryIndex();
+    const build = createDeferredCore();
+    if (buildKey) {
+      pendingBuilds.set(buildKey, build.promise);
+    }
     try {
       const coverage = nativeAnswerCoverage();
       const complete = await visitClaudeCliSessionMessages(
@@ -340,6 +356,11 @@ export async function prepareCliSessionHistoryReader(
     } catch (error) {
       index.close();
       throw error;
+    } finally {
+      if (buildKey) {
+        pendingBuilds.delete(buildKey);
+      }
+      build.resolve();
     }
   }
   if (cached.database) {
