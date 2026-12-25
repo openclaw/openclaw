@@ -1236,8 +1236,8 @@ importers:
         specifier: 0.223.2
         version: 0.223.2(@opentelemetry/api@1.9.1)
       '@opentelemetry/propagator-b3':
-        specifier: 2.12.1
-        version: 2.12.1(@opentelemetry/api@1.9.1)
+        specifier: 3.2.0
+        version: 3.2.0(@opentelemetry/api@1.9.1)
       '@opentelemetry/propagator-jaeger':
         specifier: 2.12.1
         version: 2.12.1(@opentelemetry/api@1.9.1)
@@ -5626,6 +5626,12 @@ packages:
     engines: {node: ^18.19.0 || >=20.6.0}
     peerDependencies:
       '@opentelemetry/api': '>=1.0.0 <1.10.0'
+
+  '@opentelemetry/propagator-b3@3.2.0':
+    resolution: {integrity: sha512-tPsswTLrvqWNGG+YHEBf7BeOFmWijQaeWvPeL5tG2WZzgWB62UqjT+wJJcxKK1IYjsd4Y3NHi0JB6Rzih67PEw==}
+    engines: {node: '>=22.15.0'}
+    peerDependencies:
+      '@opentelemetry/api': '>=1.10.0 <1.11.0'
 
   '@opentelemetry/propagator-jaeger@2.12.1':
     resolution: {integrity: sha512-dLbaELQoQ3irP8FIVxB+7wkk+iqEKldEAVyg82yNG/F67pra74ud7dxPxIERBq5HBTyCxpfQn2a1UPdX4RAvjw==}
@@ -13651,6 +13657,11 @@ snapshots:
       '@opentelemetry/sdk-trace': 2.12.1(@opentelemetry/api@1.9.1)
 
   '@opentelemetry/propagator-b3@2.12.1(@opentelemetry/api@1.9.1)':
+    dependencies:
+      '@opentelemetry/api': 1.9.1
+      '@opentelemetry/core': 2.12.1(@opentelemetry/api@1.9.1)
+
+  '@opentelemetry/propagator-b3@3.2.0(@opentelemetry/api@1.9.1)':
     dependencies:
       '@opentelemetry/api': 1.9.1
       '@opentelemetry/core': 2.12.1(@opentelemetry/api@1.9.1)

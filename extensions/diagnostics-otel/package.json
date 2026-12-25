@@ -15,7 +15,7 @@
     "@opentelemetry/exporter-logs-otlp-proto": "0.223.2",
     "@opentelemetry/exporter-metrics-otlp-proto": "0.223.2",
     "@opentelemetry/exporter-trace-otlp-proto": "0.223.2",
-    "@opentelemetry/propagator-b3": "2.12.1",
+    "@opentelemetry/propagator-b3": "3.2.0",
     "@opentelemetry/propagator-jaeger": "2.12.1",
     "@opentelemetry/resources": "2.12.1",
     "@opentelemetry/sdk-logs": "0.223.2",
