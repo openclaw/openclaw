@@ -33,6 +33,23 @@ vi.mock("../auto-reply/reply/session-event-target.js", async (load) => {
   };
 });
 
+/** Runs when a turn was let in and before it reads its input. */
+const beforeTurnReads = vi.hoisted(() => ({ run: undefined as (() => Promise<void>) | undefined }));
+vi.mock("../auto-reply/reply/reply-source-admission.js", async (load) => {
+  const actual = await load<typeof import("../auto-reply/reply/reply-source-admission.js")>();
+  return {
+    ...actual,
+    prepareReplySystemPrincipalAuthority: async (
+      ...args: Parameters<typeof actual.prepareReplySystemPrincipalAuthority>
+    ) => {
+      const hook = beforeTurnReads.run;
+      beforeTurnReads.run = undefined;
+      await hook?.();
+      return actual.prepareReplySystemPrincipalAuthority(...args);
+    },
+  };
+});
+
 /** Runs after a reset stopped the chat's work and before it saves the new conversation. */
 const beforeResetSaved = vi.hoisted(() => ({
   run: undefined as (() => Promise<void>) | undefined,
@@ -235,6 +252,7 @@ async function withBackgroundCommands(
       () => {
         beforeTurnStart.run = undefined;
         beforeResetSaved.run = undefined;
+        beforeTurnReads.run = undefined;
         blockTurns(false);
         commands.forEach((command) => writeFileSync(release(command), ""));
         return fixture.close();
@@ -443,4 +461,37 @@ it.skipIf(process.platform === "win32")(
       await quiet(3_000);
       expect(chat.wakes()).toEqual([]);
     }),
+);
+
+it.skipIf(process.platform === "win32").each([
+  { name: "keeps a result when a refused reset stops", refused: true },
+  { name: "closes a result when a saved reset stops", refused: false },
+])("$name its turn before the result is read", { timeout: 300_000 }, ({ refused }) =>
+  withBackgroundCommands(`exec-wake-admitted-${refused}`, 1, async (chat) => {
+    const reset = Promise.withResolvers<{ saved: boolean }>();
+    if (refused) {
+      beforeResetSaved.run = async () => {
+        throw new Error("the reset was refused");
+      };
+    }
+    beforeTurnReads.run = async () => {
+      void chat.startOver().then(
+        () => reset.resolve({ saved: true }),
+        () => reset.resolve({ saved: false }),
+      );
+      await quiet(1_000);
+    };
+    chat.finish(1);
+    expect(await reset.promise).toEqual({ saved: !refused });
+    if (refused) {
+      await eventually(() => expect(chat.wakes()).toHaveLength(1));
+      expect(chat.seen(await chat.ask("Did the command finish?"))).toEqual([1]);
+      expect(await chat.waiting()).toBe(0);
+    } else {
+      expect(await chat.results()).toEqual([{ state: "cancelled", endCause: "reset" }]);
+      expect(chat.seen(await chat.ask("Something new."))).toEqual([0]);
+      await quiet(3_000);
+      expect(chat.wakes()).toEqual([]);
+    }
+  }),
 );

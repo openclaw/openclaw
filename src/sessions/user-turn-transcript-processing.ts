@@ -78,10 +78,12 @@ export function resolvePendingInputEndCause(
 
 export function resolveStoppedResultEndCause(reason: unknown): "revoked" | "user-stop" | undefined {
   const cause = readAgentRunAbortCause(reason);
-  if (cause === "restart") {
-    return undefined;
+  if (cause === "authority-revoked" || isAccessRefusal(reason)) {
+    return "revoked";
   }
-  return cause === "authority-revoked" || isAccessRefusal(reason) ? "revoked" : "user-stop";
+  return cause === "user-stop" || cause === "rpc" || cause === "stop" || cause === "external_signal"
+    ? "user-stop"
+    : undefined;
 }
 
 export async function settleUserTurnPendingInput(

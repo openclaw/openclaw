@@ -220,14 +220,18 @@ export function enqueueSessionEventForHost(
   let operation: ReplyOperation | undefined;
   let inputRecorder: UserTurnTranscriptRecorder | undefined;
   let queuedInputSignal: AbortSignal | undefined;
-  const staysOwed = () =>
-    options.execResultStored === true &&
-    !operation &&
-    !signal.aborted &&
-    isQueueClearedWithoutStop(queuedInputSignal?.reason);
+  let staysOwed = false;
   const leaveOwed = async (recorder: UserTurnTranscriptRecorder | undefined) => {
-    recorder?.relinquishPendingInput?.();
-    await recorder?.waitForPendingInputSettlement?.();
+    staysOwed ||=
+      options.execResultStored === true &&
+      !signal.aborted &&
+      !recorder?.isPendingInputConsumed?.() &&
+      isQueueClearedWithoutStop((operation?.abortSignal ?? queuedInputSignal)?.reason);
+    if (staysOwed) {
+      recorder?.relinquishPendingInput?.();
+      await recorder?.waitForPendingInputSettlement?.();
+    }
+    return staysOwed;
   };
   let conversationResultCommitted: true | undefined;
   let previouslyCommitted: true | undefined;
@@ -452,14 +456,12 @@ export function enqueueSessionEventForHost(
     const complete = async () => {
       let inputSettled = true;
       try {
-        if (staysOwed()) {
-          await leaveOwed(inputRecorder);
-        }
-        const stopped = [signal, operation ? undefined : queuedInputSignal].find(
+        const recorder = (await leaveOwed(inputRecorder)) ? undefined : inputRecorder;
+        const stopped = [signal, operation?.abortSignal ?? queuedInputSignal].find(
           (candidate) => candidate?.aborted,
         );
         await settleUserTurnPendingInput(
-          staysOwed() ? undefined : inputRecorder,
+          recorder,
           // A restart cancels waiting input before it has a turn; its saved row must stay queued.
           operation?.abortSignal ??
             (queuedInputSignal && isAgentRunRestartAbortReason(queuedInputSignal.reason)
@@ -577,11 +579,11 @@ export function enqueueSessionEventForHost(
         admissionDeferredReason:
           startedAtMs === undefined ? automationAdmission.admissionDeferredReason : undefined,
         admissionDeferred:
-          startedAtMs === undefined &&
-          (staysOwed() ||
-            automationAdmission.admissionDeferred ||
-            (operation?.result?.kind === "aborted" &&
-              operation.result.code === "aborted_for_supersession")),
+          staysOwed ||
+          (startedAtMs === undefined &&
+            (automationAdmission.admissionDeferred ||
+              (operation?.result?.kind === "aborted" &&
+                operation.result.code === "aborted_for_supersession"))),
         summary: delivery.summary,
         nextCheckMs,
         sourceDeliveryOutcome,
@@ -890,8 +892,7 @@ export function enqueueSessionEventForHost(
               assertInputCurrent();
               inputRecorder = recorder;
             } catch (error) {
-              if (staysOwed()) {
-                await leaveOwed(recorder);
+              if (await leaveOwed(recorder)) {
                 throw error;
               }
               await settleUserTurnPendingInput(

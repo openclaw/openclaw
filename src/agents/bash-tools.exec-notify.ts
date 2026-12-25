@@ -436,7 +436,7 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
   const endCause = (error: unknown) => {
     const cause = resolvePendingInputEndCause(undefined, error) ?? "failed";
     return cause === "failed" && isAbortError(error)
-      ? (resolveStoppedResultEndCause(error) ?? cause)
+      ? (resolveStoppedResultEndCause(error) ?? "user-stop")
       : cause;
   };
   const withdrawn = new AbortController();
