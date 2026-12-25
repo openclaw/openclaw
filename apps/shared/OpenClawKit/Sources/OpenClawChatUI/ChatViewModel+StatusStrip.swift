@@ -1,5 +1,29 @@
 import Foundation
 
+#if os(iOS)
+extension OpenClawChatStatus {
+    static let restoredDraftID = "chat-composer-restored-notice"
+}
+
+extension OpenClawChatViewModel {
+    var composerStatuses: (strip: OpenClawChatStatus?, pill: OpenClawChatStatus?) {
+        let current = self.statusStrip.current
+        guard case let .restored(text) = self.composerNoticesBySession[self.visibleComposerKey],
+              !ChatComposerReplacement.replacesComposer(self.activeSessionEntry())
+        else {
+            return (current, nil)
+        }
+        let draft = OpenClawChatStatus(
+            id: OpenClawChatStatus.restoredDraftID,
+            priority: 0,
+            text: text,
+            tone: .info,
+            systemImage: "arrow.uturn.backward")
+        return current == nil ? (draft, nil) : (current, draft)
+    }
+}
+#endif
+
 /// A chat setting change that failed. It is the outcome of something the person just did, so it answers
 /// in the app's toast, never in the status strip.
 extension OpenClawChatViewModel {

@@ -17,8 +17,10 @@ parentheses, then the `# HELP` text from the scrape.
 
 - **Type** is the Prometheus metric type. A histogram also exposes `_bucket`,
   `_sum`, and `_count` series.
-- **Label-set ceiling** is the maximum number of label sets the exporter keeps
-  for the family. All families also share a total cap of 16,576 label sets. See
+- **Label-set ceiling** is the maximum number of label sets per family within
+  the shared cap of 16,576. For the model-call counter and histogram, the listed
+  ceiling applies separately to ordinary calls and to all utility purposes combined.
+  The two utility allowances sit outside the shared cap. See
   [Series cap and overflow](/gateway/prometheus#series-cap-and-overflow).
 
 A family appears in a scrape only after its first observation. Labels appear in
