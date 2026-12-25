@@ -116,8 +116,9 @@ function isInterruptedTurnEntry(
   ) {
     return true;
   }
-  if (Reflect.get(message, "__openclaw")?.runId !== runId) {
-    return false;
+  const writer = readSessionTranscriptRunId(message);
+  if (writer !== runId) {
+    return Boolean(writer && message.role === "assistant" && message.openclawDelivery?.replyToId);
   }
   if (message.role !== "assistant") {
     return message.role === "toolResult";

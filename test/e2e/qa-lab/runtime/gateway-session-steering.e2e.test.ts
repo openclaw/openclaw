@@ -500,16 +500,67 @@ describe("session input lifecycle", () => {
       ]);
     },
   );
+  async function longChat(topic: string) {
+    const session = gateway.session();
+    for (const n of [1, 2, 3, 4]) {
+      gateway.model.script(reply(`${topic} answer ${n} ${"r".repeat(4_096)}`));
+      const earlier = await session.send(`${topic} question ${n} ${"u".repeat(4_096)}`);
+      expect(await session.wait(earlier.runId)).toMatchObject({ status: "ok" });
+    }
+    return session;
+  }
+
+  it.each(["alone", "after a newer answer"])(
+    "recovers a moved request %s when the context overflows",
+    { timeout: TEST_TIMEOUT_MS },
+    async (scenario) => {
+      const session = await longChat(scenario);
+      const overlap = scenario !== "alone";
+      const release = createDeferred();
+      const newer = "What is the return deadline?";
+      const deadline = "Friday is the deadline.";
+      const result = "Order MOSS-9.";
+      const summaries = gateway.model.summaryRequests;
+      gateway.model.onSummary(async (_request, response) =>
+        replyText(response, checkpointText({ Done: "- Earlier questions were answered." })),
+      );
+      gateway.model.script(
+        async (_request, response) => {
+          await release.promise;
+          writeContextOverflow(response);
+        },
+        ...(overlap ? [reply(deadline)] : []),
+        reply(result),
+      );
+      const question = overlap ? "Find my order number." : "Check my order number.";
+      const original = await session.send(question);
+      try {
+        await session.request(4);
+        await moveToBackground(session, original.runId);
+        if (overlap) {
+          const other = await session.send(newer);
+          expect(await session.finalReply(deadline)).toBe(other.runId);
+          expect(await session.wait(other.runId)).toMatchObject({ status: "ok" });
+        }
+      } finally {
+        release.resolve();
+      }
+      expect(await session.wait(original.runId)).toMatchObject({ status: "ok" });
+      expect(gateway.model.summaryRequests).toBeGreaterThan(summaries);
+      expect(deliveries(session, question).at(-1)).toBe(1);
+      expect(deliveries(session, newer).at(-1)).toBe(0);
+      const answers = overlap ? [deadline, result] : [result];
+      expect(roleTexts(await session.history(), "assistant").slice(-answers.length)).toEqual(
+        answers,
+      );
+    },
+  );
+
   it(
     "delivers a correction sent during recovery compaction to the same run once",
     { timeout: TEST_TIMEOUT_MS },
     async () => {
-      const session = gateway.session();
-      for (const n of [1, 2, 3, 4]) {
-        gateway.model.script(reply(`Earlier answer ${n} ${"r".repeat(4_096)}`));
-        const earlier = await session.send(`Earlier question ${n} ${"u".repeat(4_096)}`);
-        expect(await session.wait(earlier.runId)).toMatchObject({ status: "ok" });
-      }
+      const session = await longChat("Correction");
       const summaryHeld = createDeferred();
       const releaseSummary = createDeferred();
       gateway.model.onSummary(async (_request, response) => {

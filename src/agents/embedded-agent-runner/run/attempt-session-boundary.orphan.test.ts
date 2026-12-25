@@ -276,7 +276,7 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
     },
   );
 
-  it("keeps an unanswered turn current across a skipped-file notice until a reply", async () => {
+  it("keeps a turn pending across a skipped-file notice and an earlier request’s answer", async () => {
     await withPersistedOrphanBoundary(
       { parent: false, metadata: false, idempotencyKey: "workspace:user", selectedOwner: true },
       async ({ manager, orphanId, target }) => {
@@ -296,6 +296,14 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
             runId: "workspace",
           });
         await reportNote("Skipped large.bin", "first");
+        await manager.appendMessageAsync(
+          makeAssistantMessageFixture({
+            stopReason: "stop",
+            errorMessage: undefined,
+            openclawDelivery: { replyToId: "earlier-question" },
+            content: [{ type: "text", text: "The earlier command finished." }],
+          }),
+        );
         const replay = await prepare();
         assert(typeof replay === "function");
         const admit = await replay();

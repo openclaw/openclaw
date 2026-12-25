@@ -200,7 +200,7 @@ export async function completeEmbeddedAttemptAfterTurn(
   const { effectiveWorkspace, sessionAgentId } = input.setup;
   const { sessionRuntime, bootstrap, toolBase, promptToolPolicy } = input.prepared;
   const { sessionManager, cacheTrace, anthropicPayloadLogger } = sessionRuntime;
-  if (attempt.inputAlreadyDelivered || getBackgroundSessionOperation(attempt.replyOperation)) {
+  if (attempt.inputAlreadyDelivered) {
     await prompt.settleExecution?.();
     return;
   }
@@ -304,7 +304,11 @@ export async function completeEmbeddedAttemptAfterTurn(
       !compactionOccurredThisAttempt
     );
   };
-  if (!beforeAgentFinalizeRevisionReason && shouldPersistBootstrapCompletion()) {
+  if (
+    !beforeAgentFinalizeRevisionReason &&
+    !getBackgroundSessionOperation(attempt.replyOperation) &&
+    shouldPersistBootstrapCompletion()
+  ) {
     await withOwnedTranscriptWrite(() =>
       withSessionManagerAppend(sessionManager, async () => {
         if (!shouldPersistBootstrapCompletion()) {
