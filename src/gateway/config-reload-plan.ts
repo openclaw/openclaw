@@ -575,31 +575,38 @@ function extractAccountIdFromPath(channel: ChannelId, path: string): string | nu
   return id && id !== DEFAULT_ACCOUNT_ID ? id : null;
 }
 
-function resolveInspectableAccountId(params: {
+function resolveChangedAccountIds(params: {
   plugin: ChannelPlugin;
-  accountKey: string;
+  path: string;
   config: OpenClawConfig;
-}): string | null {
+  compareConfig: OpenClawConfig;
+  previousCompareConfig: OpenClawConfig | undefined;
+}): string[] {
+  const { id, config: adapter } = params.plugin;
   try {
-    const accountIds = params.plugin.config.listAccountIds(params.config);
-    const savedKeys = Object.keys(
-      params.config.channels?.[params.plugin.id]?.accounts ?? {},
-    ).filter((key) => `${key}.`.startsWith(`${params.accountKey}.`));
-    const accountId = [params.accountKey, ...savedKeys.map((key) => normalizeAccountId(key))].find(
-      (id) => accountIds.includes(id),
+    const previous = params.previousCompareConfig?.channels?.[id]?.accounts ?? {};
+    const saved = params.compareConfig.channels?.[id]?.accounts ?? {};
+    const keys = Object.keys({ ...previous, ...saved }).filter((key) =>
+      `${params.path}.`.startsWith(`channels.${id}.accounts.${key}.`),
     );
-    if (!accountId || accountId === DEFAULT_ACCOUNT_ID || savedKeys.length > 1) {
-      return null;
+    const changed = keys.filter((key) => !isDeepStrictEqual(previous[key], saved[key]));
+    const listed = adapter.listAccountIds(params.config);
+    const accountIds = (changed.length > 0 ? changed : keys).map((key) =>
+      listed.includes(key) || !Object.hasOwn(saved, key) ? key : normalizeAccountId(key),
+    );
+    if (
+      accountIds.some(
+        (accountId) => accountId === DEFAULT_ACCOUNT_ID || !listed.includes(accountId),
+      ) ||
+      (!adapter.inspectAccount && adapter.resolveAccountAsync)
+    ) {
+      return [];
     }
-    if (!params.plugin.config.inspectAccount && params.plugin.config.resolveAccountAsync) {
-      return null;
-    }
-    const inspectAccount =
-      params.plugin.config.inspectAccount ?? params.plugin.config.resolveAccount;
-    inspectAccount(params.config, accountId);
-    return accountId;
+    const inspectAccount = adapter.inspectAccount ?? adapter.resolveAccount;
+    accountIds.forEach((accountId) => inspectAccount(params.config, accountId));
+    return accountIds;
   } catch {
-    return null;
+    return [];
   }
 }
 
@@ -708,17 +715,23 @@ export function buildGatewayReloadPlan(
       }
     }
     for (const plugin of rule?.channels ?? []) {
-      const accountKey = rule?.accountScoped ? extractAccountIdFromPath(plugin.id, path) : null;
-      const accountId =
-        accountKey && options.candidateConfig
-          ? resolveInspectableAccountId({ plugin, accountKey, config: options.candidateConfig })
-          : accountKey;
-      if (accountId === null) {
+      const accountId = rule?.accountScoped ? extractAccountIdFromPath(plugin.id, path) : null;
+      let accountIds = accountId ? [accountId] : [];
+      if (accountId && options.candidateConfig) {
+        accountIds = resolveChangedAccountIds({
+          plugin,
+          path,
+          config: options.candidateConfig,
+          compareConfig: options.candidateCompareConfig ?? options.candidateConfig,
+          previousCompareConfig: options.previousCompareConfig ?? options.previousConfig,
+        });
+      }
+      if (accountIds.length === 0) {
         plan.restartChannels.add(plugin.id);
         continue;
       }
       const accounts = restartChannelAccounts.get(plugin.id) ?? new Set<string>();
-      accounts.add(accountId);
+      accountIds.forEach((id) => accounts.add(id));
       restartChannelAccounts.set(plugin.id, accounts);
     }
   }

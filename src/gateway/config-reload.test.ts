@@ -52,7 +52,6 @@ import {
   runWithGatewayIndependentRootWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
-import { normalizeAccountId } from "../routing/account-id.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { diffConfigPaths, diffGatewayReloadPaths } from "./config-diff.js";
@@ -591,42 +590,72 @@ describe("buildGatewayReloadPlan", () => {
   });
 
   it.each([
-    { key: "My Team", accountId: (id: string) => id, accounts: ["My Team"] },
-    { key: "My Team", accountId: normalizeAccountId, accounts: ["my-team"] },
-    { key: "op", accountId: normalizeAccountId, accounts: ["op"] },
-    { key: "Ops.EU", accountId: normalizeAccountId, accounts: ["ops-eu"] },
-    { key: "ops.EU", accountId: normalizeAccountId, accounts: [] },
-    { key: "Default", accountId: normalizeAccountId, accounts: [] },
-  ])("restarts accounts $accounts when the account saved as $key changes", (testCase) => {
-    const { key, accountId, accounts } = testCase;
-    const plugin: ChannelPlugin = {
-      ...mattermostPlugin,
-      config: {
-        ...mattermostPlugin.config,
-        listAccountIds: (cfg) =>
-          Object.keys(cfg.channels?.mattermost?.accounts ?? {}).map((id) => accountId(id)),
-      },
-    };
-    setActivePluginRegistry(
-      createTestRegistry([{ pluginId: "mattermost", plugin, source: "test" }]),
-    );
-    const configWithName = (name: string): OpenClawConfig => ({
-      channels: { mattermost: { accounts: { ops: { name: "ops" }, [key]: { name } } } },
-    });
-    const candidateConfig = configWithName("new");
-    const plan = buildGatewayReloadPlan(diffConfigPaths(configWithName("old"), candidateConfig), {
-      candidateConfig,
-    });
-    expect(plan.restartChannels).toEqual(new Set(accounts.length ? [] : ["mattermost"]));
-    expect(plan.restartChannelAccounts).toEqual(
-      new Map(accounts.length ? [["mattermost", new Set(accounts)]] : []),
-    );
-  });
+    { saved: ["My Team", "ops"], edited: ["My Team"], accounts: ["My Team"], rawIds: true },
+    { saved: ["My Team", "ops"], edited: ["My Team"], accounts: ["my-team"] },
+    { saved: ["ops", "ops.EU"], edited: ["ops"], accounts: ["ops"] },
+    { saved: ["ops", "ops.EU"], edited: ["ops.EU"], accounts: ["ops-eu"] },
+    { saved: ["ops", "ops.EU"], edited: ["ops", "ops.EU"], accounts: ["ops", "ops-eu"] },
+    { saved: ["ops", "ops.name"], edited: ["ops"], accounts: ["ops"] },
+    { saved: ["op", "ops", "ops.EU"], setting: "ops.botToken", accounts: ["ops"] },
+    { saved: ["ops", "ops.EU"], removed: "ops", accounts: [] },
+    { saved: ["ops", "ops.EU"], edited: ["ops"], removed: "ops.EU", accounts: [] },
+    { saved: ["My Team", "my-team"], removed: "My Team", accounts: [], rawIds: true },
+    { saved: ["Default", "ops"], edited: ["Default"], accounts: [] },
+  ])(
+    "restarts $accounts of $saved (edited: $edited, removed: $removed, same value: $setting)",
+    ({ saved, edited = [], removed, setting, accounts, rawIds }) => {
+      const plugin: ChannelPlugin = {
+        ...mattermostPlugin,
+        config: {
+          ...mattermostPlugin.config,
+          listAccountIds: (cfg) =>
+            Object.keys(cfg.channels?.mattermost?.accounts ?? {}).map((key) =>
+              rawIds ? key : key.toLowerCase().replace(/\W/g, "-"),
+            ),
+        },
+      };
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "mattermost", plugin, source: "test" }]),
+      );
+      const configWith = (
+        keys: string[],
+        renamed: string[],
+        botToken?: string,
+      ): OpenClawConfig => ({
+        channels: {
+          mattermost: {
+            accounts: Object.fromEntries(
+              keys.map((key) => [key, { name: renamed.includes(key) ? "new" : "old", botToken }]),
+            ),
+          },
+        },
+      });
+      const kept = saved.filter((key) => key !== removed);
+      const previousCompareConfig = configWith(saved, []);
+      const candidateCompareConfig = configWith(kept, edited);
+      const plan = buildGatewayReloadPlan(
+        setting
+          ? [`channels.mattermost.accounts.${setting}`]
+          : diffConfigPaths(previousCompareConfig, candidateCompareConfig),
+        {
+          previousConfig: configWith(saved, [], "activated"),
+          previousCompareConfig,
+          candidateConfig: configWith(kept, edited, "unresolved"),
+          candidateCompareConfig,
+        },
+      );
+      expect(plan.restartChannels).toEqual(new Set(accounts.length ? [] : ["mattermost"]));
+      expect(plan.restartChannelAccounts).toEqual(
+        new Map(accounts.length ? [["mattermost", new Set(accounts)]] : []),
+      );
+    },
+  );
 
   it.each([
     ["inspects unresolved account secrets", "available", false, true],
     ["promotes failed inspection without falling back to resolution", "throws", true, false],
     ["resolves accounts when inspection is unavailable", "absent", true, true],
+    ["promotes accounts that only resolve asynchronously", "async", true, false],
   ] as const)("%s", (_label, inspection, resolves, scoped) => {
     const plugin: ChannelPlugin = {
       ...mattermostPlugin,
@@ -638,7 +667,8 @@ describe("buildGatewayReloadPlan", () => {
           }
           return {};
         },
-        ...(inspection === "absent"
+        ...(inspection === "async" ? { resolveAccountAsync: async () => ({}) } : {}),
+        ...(inspection === "absent" || inspection === "async"
           ? {}
           : {
               inspectAccount: () => {

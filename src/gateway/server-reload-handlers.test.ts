@@ -1325,6 +1325,25 @@ describe("managed channel credential publication", () => {
     },
   );
 
+  it("reconnects only ada.eu after its edit and disconnects ada after its removal", async () => {
+    await withManagedChannelSecretFixture({}, async ({ initialSource, starts, stops, write }) => {
+      const { ada, root } = initialSource.channels!.mattermost!.accounts!;
+      const save = (accounts: Record<string, unknown>) =>
+        write({ ...initialSource, channels: { mattermost: { accounts } } });
+      expect(await save({ ada, root, "ada.eu": { botToken: "first" } })).toBe("applied");
+      expect(await save({ ada, root, "ada.eu": { botToken: "second" } })).toBe("applied");
+      expect(stops).toEqual(["ada.eu"]);
+      expect(starts).toEqual([
+        { accountId: "ada.eu", token: "first" },
+        { accountId: "ada.eu", token: "second" },
+      ]);
+      starts.length = 0;
+      expect(await save({ root, "ada.eu": { botToken: "second" } })).toBe("applied");
+      expect(stops).toContain("ada");
+      expect(starts.map(({ accountId }) => accountId).toSorted()).toEqual(["ada.eu", "root"]);
+    });
+  });
+
   it("prunes a removed account when its surviving sibling becomes cold", async () => {
     await withManagedChannelSecretFixture({}, async (fixture) => {
       const next = fixture.nextSource(fixture.missingPath);
