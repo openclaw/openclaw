@@ -360,7 +360,7 @@ test.runIf(process.platform !== "win32")(
   },
 );
 
-test("one reclamation pass leaves a large freelist for bounded later maintenance", async () => {
+test("history eviction leaves its freed pages to bounded later maintenance", async () => {
   const { database, plan, scopes } = createFixture();
   // sqlite-allow-raw -- synthetic disposable pages exercise the real vacuum boundary.
   database.db.exec(`CREATE TABLE reclamation_fixture (payload BLOB);
@@ -375,10 +375,7 @@ test("one reclamation pass leaves a large freelist for bounded later maintenance
     value: { deleted: true },
   });
 
-  const after = freePages();
-  expect(before - after).toBeGreaterThan(0);
-  expect(before - after).toBeLessThanOrEqual(512);
-  expect(after).toBeGreaterThan(0);
+  expect(freePages()).toBeGreaterThanOrEqual(before);
   for (const scope of scopes) {
     append(scope);
   }

@@ -11,6 +11,7 @@ import { waitForGate } from "../../agents/entered-gate.test-support.js";
 import { acquireStateDatabaseSchemaLease } from "../../infra/gateway-state-owner.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "../../infra/node-sqlite.js";
+import * as walTick from "../../infra/sqlite-wal-tick.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as workerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { drainAgentDatabaseResources } from "../../state/openclaw-agent-db-resources.js";
@@ -100,8 +101,8 @@ function interceptArchives(
       const [input, run] = args;
       return withPages(
         input,
-        (reclaim, assertCurrent, options, archives) =>
-          run(reclaim, assertCurrent, options, wrap(archives, options)),
+        (reclaim, assertCurrent, options, archives, identity) =>
+          run(reclaim, assertCurrent, options, wrap(archives, options), identity),
         args[2],
         args[3],
       );
@@ -533,6 +534,51 @@ it("admits queued foreground writes before the next archive page reclaim pass", 
       },
     ),
   );
+});
+
+it("copies the log into the database before page cleanup takes the writer or starts its time limit", async () => {
+  const options = { agentId: "main", env: state.env };
+  const database = openOpenClawAgentDatabase(options);
+  expect(database.walMaintenance.checkpoint()).toBe(true);
+  database.db.exec("PRAGMA wal_autocheckpoint = 0");
+  const bytes = 8 * 1024 * 1024;
+  const fileBefore = fs.statSync(database.path).size;
+  database.db
+    .prepare(
+      "INSERT INTO cache_entries(scope, key, blob, updated_at) VALUES ('copy', 'padding', zeroblob(?), 1)",
+    )
+    .run(bytes);
+  expect(fs.statSync(`${database.path}-wal`).size).toBeGreaterThan(bytes);
+  let copiedAt = Infinity;
+  const runWalTick = walTick.runWalTick;
+  vi.spyOn(walTick, "runWalTick").mockImplementationOnce(async (...args) => {
+    const result = await runWalTick(...args);
+    copiedAt = performance.now();
+    return result;
+  });
+  const maxElapsedMs = 60_000;
+  const deadlines: Array<number | undefined> = [];
+  await expect(
+    own(
+      pageReclamation.withSqliteSessionPageReclamation(
+        options,
+        (reclaim, assertCurrent, prepared, _archives, identity) =>
+          reclaimSqliteFreePages(prepared, undefined, {
+            reclaimPages: async (maxPages, deadline) => {
+              if (deadlines.length === 0) {
+                expect(fs.statSync(database.path).size).toBeGreaterThan(fileBefore + bytes);
+              }
+              deadlines.push(deadline);
+              return reclaim(maxPages, deadline);
+            },
+            databaseIdentity: identity,
+            assertCurrent,
+            maxElapsedMs,
+          }),
+      ),
+    ),
+  ).resolves.toBe(true);
+  expect(deadlines[0]! - maxElapsedMs).toBeGreaterThanOrEqual(copiedAt);
 });
 
 it("bounds broker page reclamation and stops when its owner is revoked between units", async () => {
