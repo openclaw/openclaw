@@ -712,6 +712,46 @@ describe("runReplyAgent :: continuation.work span", () => {
     expect(run.sessionEntry.continuationChainCount).toBe(1);
   });
 
+  it("stores a continue_work election when the turn was answered only through message", async () => {
+    vi.useFakeTimers();
+    const run = createContinuationRun({ sessionKey: "continuation-work-message-only-reply" });
+    runEmbeddedAgentMock.mockImplementationOnce(async (args: unknown) => {
+      const options = args as {
+        continueWorkOpts?: {
+          requestContinuation?: (request: { reason: string; delaySeconds: number }) => void;
+        };
+      };
+      options.continueWorkOpts?.requestContinuation?.({
+        reason: "tool requested more work",
+        delaySeconds: 1,
+      });
+      return {
+        payloads: undefined,
+        meta: { agentMeta: { usage: { input: 2, output: 3 } } },
+      };
+    });
+    runWithModelFallbackMock.mockImplementationOnce(
+      async (params: {
+        provider: string;
+        model: string;
+        runCandidate: (provider: string, model: string) => Promise<{ meta: object }>;
+      }) => {
+        const result = await params.runCandidate(params.provider, params.model);
+        return {
+          result: { ...result, meta: { ...result.meta } },
+          provider: params.provider,
+          model: params.model,
+          attempts: [],
+        };
+      },
+    );
+
+    await runWorkTurn(run, { [run.sessionKey]: run.sessionEntry }, "");
+
+    expect(await listCustodyRecordsForTest({ ownerSessionKey: run.sessionKey })).toHaveLength(1);
+    expect(run.sessionEntry.continuationChainCount).toBe(1);
+  });
+
   it("reuses chain.id across consecutive accepted steps (mint-at-0→1, reuse-for-step-2)", async () => {
     vi.useFakeTimers();
     const { tracer, spans } = createRecordingTracer();
