@@ -458,6 +458,7 @@ it("keeps the scheduling owner's read-only policy when refreshing destination to
   await using fixture = await createFixture({
     admittedRunContext: await admission.admit("embedded"),
     permissionMode: "read-only",
+    execOverrides: { mode: "full" },
   });
   for (const mode of ["workspace", null] as const) {
     await fixture.result.refreshPermissionMode(mode, () => {});
@@ -465,6 +466,8 @@ it("keeps the scheduling owner's read-only policy when refreshing destination to
     assert(options);
     expect(prepareCoreToolPolicy(options).readOnly).toBe(true);
     expect(fixture.attempt.permissionMode).toBe("read-only");
+    expect(fixture.attempt.execOverrides?.mode).toBe("deny");
+    expect(options.exec?.mode).toBe("deny");
   }
 });
 
