@@ -202,6 +202,7 @@ export function appendTranscriptEventInTransaction(
             database.db,
             scope.sessionId,
             { state: initial.projection },
+            options.pathSelection,
           );
         }
         cursor.initialized = true;
@@ -300,6 +301,8 @@ export function appendTranscriptEventInTransaction(
         cursor.appendToIndex ??= createTranscriptIndexAppenderInTransaction(
           database.db,
           scope.sessionId,
+          undefined,
+          options.pathSelection,
         );
         const repointed =
           isLeafControl &&

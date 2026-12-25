@@ -330,6 +330,8 @@ function deleteActiveEventRows(db: EngineConnection, sessionId: string): void {
   );
 }
 
+export type TranscriptPathSelection = { selected?: boolean };
+
 export function isUnreadableTranscriptError(error: unknown): boolean {
   return (
     error instanceof SyntaxError ||
@@ -369,6 +371,7 @@ export function createTranscriptIndexAppenderInTransaction(
   db: EngineConnection,
   sessionId: string,
   prepared?: { state: ReturnType<typeof readSessionTranscriptProjectionState> },
+  pathSelection: TranscriptPathSelection = {},
 ): {
   append: (params: TranscriptIndexAppend) => boolean;
   repoint: (
@@ -393,8 +396,7 @@ export function createTranscriptIndexAppenderInTransaction(
   let persisted = initial !== undefined;
   let pendingUpdatedAt: number | undefined;
   let forward = true;
-  let pathSelected: boolean | undefined;
-  const hasSelectedPath = () => (pathSelected ??= firstEntrySelectsPath(db, sessionId));
+  const hasSelectedPath = () => (pathSelection.selected ??= firstEntrySelectsPath(db, sessionId));
   const pendingActiveRows: PreparedSessionTranscriptProjection["activeRows"] = [];
   const pendingFtsRows: TranscriptIndexEntry[] = [];
   const flushPostgres = isPostgresSqlConnection(db)
