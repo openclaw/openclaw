@@ -1,5 +1,6 @@
-import { open, realpath } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import { Worker } from "node:worker_threads";
+import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { hasErrnoCode } from "./errno.js";
 import { formatErrorMessage } from "./errors.js";
@@ -8,6 +9,7 @@ import {
   resolveRuntimeWorkerThreadExecArgv,
   resolveRuntimeWorkerUrl,
 } from "./runtime-worker-url.js";
+import { readDatabasePathIdentity, type DatabasePathIdentity } from "./sqlite-worker-identity.js";
 
 const SQLITE_WAL_FLUSH_MIN_BYTES = 4 * 1024 * 1024;
 const WAL_HEADER_BYTES = 32;
@@ -36,15 +38,15 @@ async function isSqliteWalLarge(walPath: string): Promise<boolean> {
   }
 }
 
-async function runFlushWorker(databasePath: string): Promise<void> {
+async function runFlushWorker(database: DatabasePathIdentity): Promise<void> {
   const url = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.sqliteWalFlush);
   const worker = new Worker(url, {
-    workerData: databasePath,
+    workerData: database,
     execArgv: resolveRuntimeWorkerThreadExecArgv(url),
   });
-  let failure: unknown;
+  let failure: Error | undefined;
   worker.once("error", (error) => {
-    failure = error;
+    failure = toErrorObject(error, "SQLite log flush worker failed");
   });
   const code = await new Promise<number>((resolve) => {
     worker.once("exit", resolve);
@@ -57,27 +59,35 @@ async function runFlushWorker(databasePath: string): Promise<void> {
   }
 }
 
+function reportFlushFailure(error: unknown): undefined {
+  if (!hasErrnoCode(error, "ENOENT")) {
+    createSubsystemLogger("infra/sqlite-wal").warn(
+      `SQLite log flush failed: ${formatErrorMessage(error)}`,
+    );
+  }
+}
+
+async function findLargeWalDatabase(
+  databasePath: string,
+): Promise<DatabasePathIdentity | undefined> {
+  const database = await readDatabasePathIdentity(databasePath);
+  return (await isSqliteWalLarge(`${database.canonicalPath}-wal`)) ? database : undefined;
+}
+
 export async function flushLargeSqliteWal(
   databasePath: string,
-  retain?: () => (() => void) | undefined,
+  admit?: () => (() => void) | undefined,
 ): Promise<void> {
-  let release: (() => void) | undefined;
+  const database = await findLargeWalDatabase(databasePath).catch(reportFlushFailure);
+  if (!database) {
+    return;
+  }
+  const release = admit?.();
+  if (admit && !release) {
+    return;
+  }
   try {
-    const physicalPath = await realpath(databasePath);
-    if (!(await isSqliteWalLarge(`${physicalPath}-wal`))) {
-      return;
-    }
-    release = retain?.();
-    if (retain && !release) {
-      return;
-    }
-    await runFlushWorker(physicalPath);
-  } catch (error) {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      createSubsystemLogger("infra/sqlite-wal").warn(
-        `SQLite log flush failed: ${formatErrorMessage(error)}`,
-      );
-    }
+    await runFlushWorker(database).catch(reportFlushFailure);
   } finally {
     release?.();
   }

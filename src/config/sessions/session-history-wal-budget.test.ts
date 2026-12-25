@@ -578,6 +578,24 @@ it("waits for a checkpoint running on another connection instead of giving up", 
     }),
   ).resolves.toBe(false);
   expect(diagnostics.checkpointIncomplete).toBe(1);
+
+  const freed = { ...running, freePagesBefore: 100, remainingFreePages: 100 };
+  const limited = [
+    { ...freed, vacuumPasses: 1, vacuumPagesRequested: 6 },
+    { ...freed, vacuumPasses: 1, vacuumPagesRequested: 4 },
+    { ...complete, freePagesBefore: null, remainingFreePages: null },
+  ];
+  const requested: Array<number | undefined> = [];
+  await expect(
+    reclaimSqliteFreePages(options, undefined, {
+      reclaimPages: async (maxPages) => {
+        requested.push(maxPages);
+        return limited.shift() ?? complete;
+      },
+      maxPages: 10,
+    }),
+  ).resolves.toBe(true);
+  expect(requested).toEqual([10, 4, 0]);
 });
 
 it.each(["brief", "held"] as const)(

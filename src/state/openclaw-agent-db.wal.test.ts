@@ -1,7 +1,8 @@
 import fs from "node:fs";
+import type { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sqliteSchedulerClock } from "../infra/sqlite-maintenance-fixture.test-support.js";
-import { flushLargeSqliteWal } from "../infra/sqlite-wal-flush.js";
+import * as walFlush from "../infra/sqlite-wal-flush.js";
 import * as walWriteAdmission from "../infra/sqlite-wal-write-admission.js";
 import { EMERGENCY_SQLITE_WAL_BYTES } from "../infra/sqlite-wal.js";
 import { flushLogger, setLoggerOverride } from "../logging/logger.js";
@@ -31,9 +32,18 @@ it("copies a large log off the writer before its checkpoint tick, once per log",
   insert.run("large", bytes);
   const borrowers = () => agentDatabaseBorrowers.borrowers.get(db)?.size ?? 0;
   const before = borrowers();
-  let duringCopy = 0;
-  process.once("worker", () => {
-    duringCopy = borrowers();
+  const sizes: number[] = [];
+  const retain = agentDatabaseBorrowers.borrowers.set.bind(agentDatabaseBorrowers.borrowers);
+  vi.spyOn(agentDatabaseBorrowers.borrowers, "set").mockImplementation((owner, holders) => {
+    if (owner === db) {
+      sizes.push(fs.statSync(path).size);
+      const release = holders.delete.bind(holders);
+      vi.spyOn(holders, "delete").mockImplementationOnce((holder) => {
+        sizes.push(fs.statSync(path).size);
+        return release(holder);
+      });
+    }
+    return retain(owner, holders);
   });
   const copiedBeforeCheckpoint: number[] = [];
   const prepare = db.prepare.bind(db);
@@ -46,14 +56,15 @@ it("copies a large log off the writer before its checkpoint tick, once per log",
 
   await clock.advanceBy(10_000);
   expect(copiedBeforeCheckpoint[0]).toBeGreaterThan(bytes);
-  expect(duringCopy).toBe(before + 1);
+  expect(sizes[0]).toBeLessThan(bytes);
+  expect(sizes[1]).toBeGreaterThan(bytes);
   expect(borrowers()).toBe(before);
 
   insert.run("small", 1);
   expect(fs.statSync(`${path}-wal`).size).toBeGreaterThan(bytes);
   const modified = () => fs.statSync(path, { bigint: true }).mtimeNs;
   const modifiedBefore = modified();
-  await flushLargeSqliteWal(path);
+  await walFlush.flushLargeSqliteWal(path);
   expect(modified()).toBe(modifiedBefore);
   await walMaintenance.stop();
 });
@@ -67,20 +78,68 @@ it("settles when a log flush fails so the checkpoint tick can continue", async (
   fs.writeFileSync(path, "not a database".repeat(100));
   fs.writeFileSync(`${path}-wal`, log);
   let exited = false;
-  process.once("worker", (worker) => {
+  const onWorker = (worker: Worker) => {
     worker.once("exit", () => {
       exited = true;
     });
-  });
+  };
+  process.once("worker", onWorker);
   setLoggerOverride({ level: "warn", consoleLevel: "silent", file });
   try {
-    await flushLargeSqliteWal(path);
+    await walFlush.flushLargeSqliteWal(path);
     expect(exited).toBe(true);
     await flushLogger();
     expect(fs.readFileSync(file, "utf8")).toContain("SQLite log flush failed");
   } finally {
+    process.off("worker", onWorker);
     setLoggerOverride(null);
   }
+});
+
+it("does not copy the log once maintenance stops during the size check", async () => {
+  const clock = sqliteSchedulerClock();
+  const env = { OPENCLAW_STATE_DIR: roots.make("agent-wal-flush-stop-") };
+  const { db, walMaintenance } = openOpenClawAgentDatabase({ agentId: "main", env });
+  const admissions: boolean[] = [];
+  let stopping: Promise<void> | undefined;
+  vi.spyOn(walFlush, "flushLargeSqliteWal").mockImplementationOnce(async (_path, admit) => {
+    for (const stop of [false, true]) {
+      if (stop) {
+        stopping = walMaintenance.stop();
+      }
+      const release = admit?.();
+      admissions.push(release !== undefined);
+      release?.();
+    }
+  });
+  db.exec("INSERT INTO cache_entries(scope, key, updated_at) VALUES ('flush', 'stop', 1)");
+
+  await clock.advanceBy(10_000);
+  await stopping;
+  expect(db.isOpen).toBe(true);
+  expect(admissions).toEqual([true, false]);
+});
+
+it("refuses to copy when another file replaces the database after the size check", async () => {
+  const env = { OPENCLAW_STATE_DIR: roots.make("agent-wal-flush-replaced-") };
+  const { db, path, walMaintenance } = openOpenClawAgentDatabase({ agentId: "main", env });
+  expect(walMaintenance.checkpoint()).toBe(true);
+  db.prepare(
+    "INSERT INTO cache_entries(scope, key, blob, updated_at) VALUES ('flush', 'large', zeroblob(?), 1)",
+  ).run(8 * 1024 * 1024);
+  const copy = `${path}.copy`;
+  const replacement = `${path}.replacement`;
+  fs.copyFileSync(path, copy);
+  fs.copyFileSync(path, replacement);
+  fs.copyFileSync(`${path}-wal`, `${copy}-wal`);
+  const size = fs.statSync(path).size;
+
+  await walFlush.flushLargeSqliteWal(copy, () => {
+    fs.renameSync(copy, `${path}.original`);
+    fs.renameSync(replacement, copy);
+    return () => {};
+  });
+  expect(fs.statSync(copy).size).toBe(size);
 });
 
 describe("openclaw agent WAL maintenance priority", () => {

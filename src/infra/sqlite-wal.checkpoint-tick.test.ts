@@ -111,18 +111,24 @@ describe("sqlite WAL checkpoint tick", () => {
     const { db, dbPath } = createDatabase();
     const gate = createEnteredGate();
     resources.retain(gate.release);
+    let ownerIsCurrent = () => false;
     const maintenance = resources.maintain(db, {
       checkpointIntervalMs: 60_000,
       databasePath: dbPath,
-      flushLargeWal: () => gate.wait(),
+      flushLargeWal: (isCurrent) => {
+        ownerIsCurrent = isCurrent;
+        return gate.wait();
+      },
     });
     db.exec("CREATE TABLE payload (value BLOB NOT NULL);");
 
     const tick = clock.advanceBy(10_000);
     await gate.entered;
     expect(maintenance.health).toBeUndefined();
+    expect(ownerIsCurrent()).toBe(true);
     const stopped = vi.fn();
     const stopping = maintenance.stop().then(stopped);
+    expect(ownerIsCurrent()).toBe(false);
     await setImmediate();
     expect(stopped).not.toHaveBeenCalled();
 

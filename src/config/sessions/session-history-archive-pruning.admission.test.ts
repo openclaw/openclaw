@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import type { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Compilable } from "kysely";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -547,20 +548,31 @@ it("flushes a large log before page cleanup asks for the writer or starts its ti
       "INSERT INTO cache_entries(scope, key, blob, updated_at) VALUES ('flush', 'padding', zeroblob(?), 1)",
     )
     .run(bytes);
+  const assertCurrent = () => {
+    throw new Error("page cleanup owner stopped");
+  };
+  await expect(
+    own(reclaimSqliteFreePages(options, undefined, { reclaimPages: vi.fn(), assertCurrent })),
+  ).rejects.toThrow("page cleanup owner stopped");
   expect(fs.statSync(database.path).size).toBeLessThan(bytes);
   let flushedAt = Infinity;
-  process.once("worker", (worker) => {
+  const onWorker = (worker: Worker) => {
     worker.once("exit", () => {
       flushedAt = performance.now();
     });
-  });
+  };
+  process.once("worker", onWorker);
   const maxElapsedMs = 60_000;
   const reclaimPages = vi.fn(async (_maxPages?: number, deadline?: number) => {
     expect(fs.statSync(database.path).size).toBeGreaterThan(bytes);
     expect(deadline! - maxElapsedMs).toBeGreaterThanOrEqual(flushedAt);
     return createSqliteWalReclamationResult();
   });
-  await own(reclaimSqliteFreePages(options, undefined, { reclaimPages, maxElapsedMs }));
+  try {
+    await own(reclaimSqliteFreePages(options, undefined, { reclaimPages, maxElapsedMs }));
+  } finally {
+    process.off("worker", onWorker);
+  }
   expect(reclaimPages).toHaveBeenCalledOnce();
 });
 

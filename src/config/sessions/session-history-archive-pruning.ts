@@ -87,13 +87,17 @@ export async function reclaimSqliteFreePages(
   let remaining = limits?.maxPages;
   let retries = 0;
   let runningCheckpointSince: number | undefined;
+  let checkpointPending = false;
   if (remaining === undefined || remaining > 0) {
-    await flushLargeSqliteWal(resolveOpenClawAgentSqlitePath(databaseOptions));
+    await flushLargeSqliteWal(resolveOpenClawAgentSqlitePath(databaseOptions), () => {
+      limits?.assertCurrent?.();
+      return () => {};
+    });
   }
   const deadline =
     limits?.maxElapsedMs === undefined ? undefined : performance.now() + limits.maxElapsedMs;
   const gate = limits?.checkpointGate ?? { afterNs: readProcessClockNs(), completedAtNs: 0n };
-  for (let pass = 0; remaining === undefined || remaining > 0; pass++) {
+  for (let pass = 0; checkpointPending || remaining === undefined || remaining > 0; pass++) {
     if (pass > 0) {
       await setImmediate();
     }
@@ -131,6 +135,10 @@ export async function reclaimSqliteFreePages(
       );
       diagnostics.checkpoint = result.checkpoint?.health;
       diagnostics.checkpointIncomplete ??= 0;
+    }
+    checkpointPending = !checkpointCompleted;
+    if (checkpointPending && remaining !== undefined) {
+      remaining = Math.max(0, remaining - result.vacuumPagesRequested);
     }
     if (checkpointRunning) {
       const now = performance.now();

@@ -81,7 +81,7 @@ export function createSqliteWalMaintenanceScheduler(
   onError: (error: unknown) => void,
   inspect: ((scan: SqliteWalScan) => Promise<boolean>) | undefined,
   stopCheckpointTick: () => void,
-  flushLargeWal?: () => Promise<void>,
+  flushLargeWal?: (isCurrent: () => boolean) => Promise<void>,
 ) {
   const existingAdmission = admissions.get(database);
   admissions.set(database, { ...existingAdmission, stopCheckpointTick });
@@ -89,7 +89,7 @@ export function createSqliteWalMaintenanceScheduler(
   let requestedPages = 0;
   const run = async () => {
     if (flushLargeWal && prepare(0)) {
-      await flushLargeWal();
+      await flushLargeWal(() => prepare(0) !== undefined);
     }
     // A deferred worker must queue before its scan yields. It checks synchronously
     // when the next write lease flushes the operation.

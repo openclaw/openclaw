@@ -178,7 +178,7 @@ export type SqliteWalMaintenanceOptions = SqliteWalCheckpointOptions & {
   checkpointMode?: SqliteWalCheckpointMode;
   runMaintenance?: (operation: () => boolean) => boolean;
   isScheduledMaintenanceSuspended?: () => boolean;
-  flushLargeWal?: () => Promise<void>;
+  flushLargeWal?: (isCurrent: () => boolean) => Promise<void>;
 };
 
 export type SqliteConnectionPragmaOptions = SqliteWalMaintenanceOptions & {

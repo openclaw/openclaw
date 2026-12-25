@@ -3,10 +3,15 @@ import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "./node-sql
 import { readSqliteUserVersion } from "./sqlite-user-version.js";
 import { flushSqliteWal } from "./sqlite-wal-checkpoint.js";
 import { guardSqliteWalWriteback } from "./sqlite-wal.js";
+import {
+  assertExistingDatabaseIdentity,
+  type DatabasePathIdentity,
+} from "./sqlite-worker-identity.js";
 
-const databasePath: string = workerData;
+const { canonicalPath: databasePath, key, birthtime }: DatabasePathIdentity = workerData;
 const database = openNodeSqliteDatabase(resolveExistingSqliteFileUri(databasePath));
 try {
+  assertExistingDatabaseIdentity(databasePath, key, birthtime);
   const sidecars = guardSqliteWalWriteback(database, {
     databasePath,
     databaseLabel: "openclaw-agent",
