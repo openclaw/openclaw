@@ -933,10 +933,11 @@ it.each(["decision", "event"] as const)(
         const exact = await Promise.all(statements.map((row: { id: string }) => s.detail(row.id)));
         const matching = exact.filter((record) => record.body === text);
         expect(matching).toHaveLength(2);
-        expect(matching.map((record) => record.metadata.subject_hint).toSorted()).toEqual([
-          "Entrance signs",
-          "Exit signs",
-        ]);
+        expect(
+          matching
+            .map((record) => record.metadata.subject_hint)
+            .toSorted((a, b) => String(a).localeCompare(String(b))),
+        ).toEqual(["Entrance signs", "Exit signs"]);
         if (independentHint) {
           expect(matching.find((record) => record.metadata.subject_hint === "Exit signs")?.id).toBe(
             existing!.id,
