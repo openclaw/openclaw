@@ -88,9 +88,29 @@ describe("flattenMarkdownToPlainText", () => {
     ],
     ["a lazy quote continuation", "> Use `one\n[docs](guide.md)`.", "Use one [docs](guide.md)."],
     [
+      "a quoted soft break inside a list item",
+      "- > Use `one\n  > [docs](u)`. See [more](v).",
+      "Use one [docs](u). See more.",
+    ],
+    [
+      "alternating quotes and ordered items with a wrapped code example",
+      "> 1. > Use ``one `two`\r\n>    > ![pic](p)``.",
+      "Use one `two` ![pic](p).",
+    ],
+    [
+      "new items and deeper quotes interrupt code even at the same overall indentation",
+      "- > First `one\n- > [two](u)`\n- > Third `three\n  >> [four](v)`",
+      "First `one two` Third `three four`",
+    ],
+    [
       "an ordinal that cannot start a list mid-paragraph",
-      "Use `one\n2. [docs](guide.md)`.",
-      "Use one 2. [docs](guide.md).",
+      "Use `one\n*\n1.\n2. [docs](guide.md)`.",
+      "Use one * 1. 2. [docs](guide.md).",
+    ],
+    [
+      "indented code at the start of a quoted list item",
+      "> -     # keep\n\n-     > literal\n\nSee `x`.",
+      "# keep > literal See x.",
     ],
     [
       "indented punctuation on continuation lines",
@@ -213,9 +233,27 @@ describe("flattenMarkdownToPlainText", () => {
       "Command Meaning Use a | [x](u) Example Try a `b` | ![x](u) here help Also | [x](u) [y](v) | here",
     ],
     [
+      "short rows with complete code and following table cells",
+      [
+        "Command | Meaning",
+        "--- | ---",
+        "| Show ` | [docs](u)` inline |",
+        "Show `` | ![pic](p)``.",
+        "| ` | [docs](u) ` |",
+        "| [next](v) | OK |",
+      ].join("\n"),
+      "Command Meaning Show | [docs](u) inline Show | ![pic](p). | [docs](u) next OK",
+    ],
+    [
       "unmatched table runs next to a complete code cell",
-      "A | B | C\n--- | --- | ---\n| First `` | [docs](u) `` | ``a | b`` |",
-      "A B C First `` docs `` a | b",
+      [
+        "A | B | C",
+        "--- | --- | ---",
+        "| First `` | [docs](u) `` | ``a | b`` |",
+        "| First ` | `[docs](u)` |",
+        "| Show ` | `. | `[docs](u)` |",
+      ].join("\n"),
+      "A B C First `` docs `` a | b First ` [docs](u) Show | . [docs](u)",
     ],
     [
       "table separators outside link destinations and titles",
@@ -310,9 +348,14 @@ describe("flattenMarkdownToPlainText", () => {
 describe("stripInlineLinks", () => {
   it.each([
     [
-      "A | B\n--- | ---\n`![x](u) | ` | [docs](v)\nFirst ` | ![pic](p)`",
-      "A | B\n--- | ---\n`![x](u) | ` | docs\nFirst ` | pic`",
-      "A | B\n--- | ---\n`![x](u) | ` | docs\nFirst ` | `",
+      "- > Use `one\n  > ![pic](p)` with [docs](u).",
+      "- > Use `one\n  > ![pic](p)` with docs.",
+      "- > Use `one\n  > ![pic](p)` with docs.",
+    ],
+    [
+      "A | B\n--- | ---\n`![x](u) | ` | [docs](v)\nFirst ` | ![pic](p)`\nNext ` | ![pic](p) `",
+      "A | B\n--- | ---\n`![x](u) | ` | docs\nFirst ` | ![pic](p)`\nNext ` | pic `",
+      "A | B\n--- | ---\n`![x](u) | ` | docs\nFirst ` | ![pic](p)`\nNext ` |  `",
     ],
     [
       "- First ``\n- ![plot](plot.png)\n- Last ``",
