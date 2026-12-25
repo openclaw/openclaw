@@ -51,6 +51,7 @@ import type { GatewayContextResolver } from "../gateway/server-methods/types.js"
 import { formatErrorMessageWithCode } from "../infra/errors.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { logWarn } from "../logger.js";
+import { RuntimeChannelOwnerChangedError } from "../plugins/channel-registry-adoption.js";
 import {
   capturePluginLifecycleAuthority,
   isPluginRegistryRecordSetAdmitting,
@@ -668,7 +669,9 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
           ? "timeout"
           : error instanceof CodeModeHeadlessAbortError
             ? "aborted"
-            : prAutoFixFailureCode(params, error),
+            : !admission && error instanceof RuntimeChannelOwnerChangedError
+              ? "runtime_unavailable"
+              : prAutoFixFailureCode(params, error),
       );
     } finally {
       try {
