@@ -579,7 +579,7 @@ function renderThinkingFailureCopy(failure: ApiRejection, options?: FailureCopyO
 export function renderAssistantFormatFailureCopy(
   message: AssistantFormatFailure,
   reason?: FailoverReason | null,
-  options?: FailureCopyOptions & { providerError?: unknown },
+  options?: FailureCopyOptions & { failure?: ApiRejection },
 ): string | undefined {
   const recovery = renderAssistantRequestFailureCopy({
     code: typeof message.errorCode === "string" ? message.errorCode : undefined,
@@ -597,11 +597,11 @@ export function renderAssistantFormatFailureCopy(
   if (!raw) {
     return undefined;
   }
-  const failure = captureApiRejection(raw, options?.providerError ?? message);
+  const failure = options?.failure ?? captureApiRejection(raw, message);
   for (let depth = 0; depth <= MAX_PROVIDER_ERROR_DEPTH; depth++) {
     const selected = failure.rejection;
     const text = selected?.message ?? raw;
-    const status = extractErrorHttpStatus(text);
+    const status = extractErrorHttpStatus(text, "rejection");
     if (
       selected?.code === "item_conflict" ||
       /^(?:LLM request rejected: )?An input item conflicts with an existing record\.$/u.test(

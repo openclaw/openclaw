@@ -74,7 +74,7 @@ function nonValidationStatus(status?: number, message?: string, labels?: (string
   if (isNonValidationStatus(status)) {
     return status;
   }
-  const code = message ? extractErrorHttpStatus(message)?.code : undefined;
+  const code = message ? extractErrorHttpStatus(message, "rejection")?.code : undefined;
   return isNonValidationStatus(code)
     ? code
     : labels

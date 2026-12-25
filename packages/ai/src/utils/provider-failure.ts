@@ -79,13 +79,22 @@ export function extractProviderWrappedHttpStatus(
   return extractHttpStatusMatch(raw.match(PROVIDER_WRAPPED_HTTP_STATUS_RE));
 }
 
-export function extractErrorHttpStatus(raw: string): { code: number; rest: string } | null {
+export function extractErrorHttpStatus(
+  raw: string,
+  purpose: ErrorDetailPurpose = "display",
+): { code: number; rest: string } | null {
   const candidate = raw.trim().replace(ERROR_STATUS_ENVELOPE_RE, "");
-  return (
+  const outer =
     extractLeadingHttpStatus(candidate) ??
     extractProviderWrappedHttpStatus(candidate) ??
-    extractHttpStatusMatch(candidate.match(LABELED_HTTP_STATUS_RE))
-  );
+    extractHttpStatusMatch(candidate.match(LABELED_HTTP_STATUS_RE));
+  if (purpose !== "rejection" || !outer) {
+    return outer;
+  }
+  const inner = extractErrorHttpStatus(outer.rest);
+  return inner && isErrorStatus(inner.code)
+    ? { code: isNonValidationStatus(outer.code) ? outer.code : inner.code, rest: inner.rest }
+    : outer;
 }
 
 // The transport appends timing after a complete body. Leave the original
@@ -103,7 +112,9 @@ export function parseApiErrorInfo(raw?: string, purpose: ErrorDetailPurpose = "d
   }
 
   const httpPrefix =
-    purpose === "rejection" ? extractErrorHttpStatus(trimmed) : extractLeadingHttpStatus(trimmed);
+    purpose === "rejection"
+      ? extractErrorHttpStatus(trimmed, purpose)
+      : extractLeadingHttpStatus(trimmed);
   const body = stripRetryTiming(httpPrefix?.rest ?? trimmed);
   // An SDK can print the inner object without the usual error envelope.
   // Never interpret a trace or superseded attempt in JSON as plain prose.
@@ -372,7 +383,7 @@ export function captureApiRejection(
     result.status = status;
   }
   const text = (value: string) =>
-    stripRetryTiming(extractErrorHttpStatus(value)?.rest ?? value.trim());
+    stripRetryTiming(extractErrorHttpStatus(value, "rejection")?.rest ?? value.trim());
   const actual = text(message);
   // A proxy attempt is self-contained. Prefer the complete SDK attempt
   // when available since a bounded preview may contain only its labels.

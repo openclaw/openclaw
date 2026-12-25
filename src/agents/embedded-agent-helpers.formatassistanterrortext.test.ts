@@ -4,6 +4,7 @@ import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
 import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
 import {
+  captureApiRejection,
   formatRawAssistantErrorForUi,
   MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE,
 } from "../shared/assistant-error-format.js";
@@ -17,7 +18,9 @@ import {
   formatUserFacingAssistantErrorText,
   GENERIC_ASSISTANT_ERROR_TEXT,
 } from "./embedded-agent-helpers/error-text.js";
+import { pickFallbackThinkingLevel } from "./embedded-agent-helpers/thinking.js";
 import { renderUserFacingText } from "./embedded-agent-helpers/user-facing-text.js";
+import { renderRecordedAssistantFailureCopy } from "./failover/assistant-request-failure-copy.js";
 import {
   formatBillingErrorMessage,
   getApiErrorPayloadFingerprint,
@@ -183,6 +186,45 @@ describe("formatAssistantErrorText", () => {
       expect(render("reasoning.summary")).toContain("reasoning summary setting");
       expect(render("reasoning.summary")).not.toContain("/think minimal");
       expect(render("reasoning.effort")).toContain("/think minimal");
+    },
+  );
+
+  it.each([
+    [400, 400, "reasoning.summary", "reasoning summary setting", undefined],
+    [400, 422, "reasoning.effort", "/think minimal", "minimal"],
+    [422, 400, "service_tier", "Reasoning is required", undefined],
+    [400, 503, "reasoning.effort", undefined, undefined],
+    [503, 400, "reasoning.effort", undefined, undefined],
+  ] as const)(
+    "keeps a wrapped HTTP rejection consistent across retry and display (%i, %i, %s)",
+    (status, upstream, param, advice, retry) => {
+      const message = "Reasoning is required.";
+      const providerError = Object.assign(new Error(`OpenAI API error (${upstream}): ${message}`), {
+        status,
+        body: { error: { message, param, type: "invalid_request_error" } },
+      });
+      const projected = projectProviderError(providerError);
+      const assistant = makeAssistantMessageFixture(projected);
+      const saved = structuredClone(assistant);
+      for (const failure of [
+        captureApiRejection(providerError.message, providerError, projected),
+        captureApiRejection(projected.errorMessage, assistant),
+        captureApiRejection(projected.errorMessage, saved),
+      ]) {
+        expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["off"]) })).toBe(retry);
+      }
+      for (const reply of [
+        formatUserFacingAssistantErrorText(assistant),
+        renderRecordedAssistantFailureCopy(saved),
+      ]) {
+        expect(reply).toBeTruthy();
+        if (advice) {
+          expect(reply).toContain(advice);
+        }
+        if (!retry) {
+          expect(reply).not.toContain("/think");
+        }
+      }
     },
   );
 
