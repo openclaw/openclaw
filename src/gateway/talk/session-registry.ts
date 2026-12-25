@@ -142,7 +142,7 @@ export function prepareTalkConnectionClose(
 ) {
   const persistence = prepareClientVoiceSessionClose();
   let pending: Promise<void> | undefined;
-  const beginClose = () => {
+  const beginProviderClose = () => {
     if (pending) {
       return;
     }
@@ -159,10 +159,14 @@ export function prepareTalkConnectionClose(
       throw error;
     });
     void pending.catch((error: unknown) => log.warn(`Talk cleanup failed: ${formatError(error)}`));
+  };
+  const beginClose = () => {
+    beginProviderClose();
     persistence.beginClose();
   };
   return {
     beginClose,
+    beginProviderClose,
     async drain() {
       try {
         beginClose();
