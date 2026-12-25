@@ -105,11 +105,12 @@ Ask the agent to list, inspect, update, run, or remove automations. What it can 
 
 A job belongs to the person who created it, and runs as them. It does not store their sign-in, so signing out, removing a device, or changing the Gateway token or password does not stop it.
 
-Each run checks the owner's current role, `gateway.auth.identityScopes` entry, and access-policy plugin:
+Each run checks the owner's current sign-in, role, and access-policy plugin:
 
-- If the owner has less access than before, the next run has less access too.
+- If the owner's role allows less than before, the next run has less access too.
+- Without roles, a job keeps the access its owner had when it was last saved, even if you remove their `gateway.auth.identityScopes` entry later. To stop it, edit, switch off, or delete the job, or set up [roles](/concepts/multi-user), which are checked at every run.
 - If the owner can no longer sign in, the run is skipped and the job stays on. It works again when their sign-in returns.
-- If the owner can sign in but no longer has `operator.write`, jobs that run commands or scripts on the host are switched off. Turn them on again after restoring access.
+- If the owner can sign in but their role no longer includes `operator.write`, jobs that run commands or scripts on the host are switched off. Turn them on again after restoring access.
 - To stop a person's jobs, lower their role, delete their profile, or disable the jobs. Removing only their device is not enough.
 - Limits on which models a role may use apply to conversations, not to automations. Set the job's model with `--model`.
 
