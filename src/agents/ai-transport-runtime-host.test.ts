@@ -20,7 +20,6 @@ import {
   wrapStreamFnWithProviderPromptState,
 } from "./embedded-agent-runner/provider-prompt-state.js";
 import { applySessionForkRequest } from "./embedded-agent-runner/session-fork-request.js";
-import { readRecordedModelServingContextLimit } from "./model-serving-context.js";
 import { attachModelProviderLocalServiceReconciler as attachReconciler } from "./provider-local-service-reconcile.js";
 import {
   attachModelProviderLocalService,
@@ -204,34 +203,20 @@ it("reconciles the current source before fetching with a structured-cloned proje
 });
 
 type Payload = { max_tokens?: number };
-type RejectedTurn = {
-  configured?: number;
-  window?: number;
-  limit?: number;
-  edit?: Payload | "remove";
-  hook?: Payload;
-};
+type RejectedTurn = { configured?: number; edit?: Payload | "remove"; hook?: Payload };
 
 // The server rejects every request. The last column has the cap of a fork started during each one.
-// The estimate is 13,750 tokens, about that of an empty chat with the default prompt.
 it.each<[string, RejectedTurn, unknown[], unknown[]]>([
-  // A limit is remembered only if it also leaves later chats room for a longer first message.
-  ["remembers a wide limit", { limit: 40_960 }, [32_768, 26_959, 13_479], [32_768, 5_000, 5_000]],
-  ["ignores a tight limit", { window: 16_384 }, [32_768, 2_383, 1_191], [32_768, 5_000, 5_000]],
+  ["clears a rejected cap from forks", {}, [32_768, 26_959, 13_479], [32_768, 5_000, 5_000]],
   // An unsent retry must not replace the rejected attempt, which guards against an identical one.
-  ["blocks a restored cap", { limit: 40_960, hook: { max_tokens: 32_768 } }, [32_768], [32_768]],
+  ["blocks a restored cap", { hook: { max_tokens: 32_768 } }, [32_768], [32_768]],
   // 45,000 - 1 - 13,750: an automatic cap fits only its own request, so a fork uses its own.
-  [
-    "keeps an automatic cap from forks",
-    { configured: 45_000, limit: 40_960 },
-    [31_249, 26_959, 13_479],
-    [5_000, 5_000, 5_000],
-  ],
+  ["clears a fitted cap", { configured: 45_000 }, [31_249, 26_959, 13_479], [5_000, 5_000, 5_000]],
   // Otherwise a fork replays the parent's cap, or the lack of one.
-  ["ignores the limit for a fixed cap", { edit: { max_tokens: 30_000 } }, [30_000], [30_000]],
+  ["keeps a fixed cap", { edit: { max_tokens: 30_000 } }, [30_000], [30_000]],
   ["adds no cap to a fork", { edit: "remove" }, [undefined], [undefined]],
 ])("after a context rejection, %s", async (id, turn, caps, forks) => {
-  const { configured = 128_000, window = 40_960, limit, edit, hook } = turn;
+  const { configured = 128_000, edit, hook } = turn;
   const originalHost = getAiTransportHost();
   const model = {
     ...makeProviderModelFixture<"openai-completions">({
@@ -244,7 +229,8 @@ it.each<[string, RejectedTurn, unknown[], unknown[]]>([
     }),
     compat: { maxTokensField: "max_tokens" as const },
   };
-  const message = `This model's maximum context length is ${window} tokens and your request has 14000 input tokens.`;
+  const message =
+    "This model's maximum context length is 40960 tokens and your request has 14000 input tokens.";
   const state = getProviderPromptState(id);
   let sentAttempt: typeof state.lastAttempt;
   const sentCaps: unknown[] = [];
@@ -289,9 +275,6 @@ it.each<[string, RejectedTurn, unknown[], unknown[]]>([
     expect(sentCaps).toEqual(caps);
     expect(state.lastAttempt).toBe(sentAttempt);
     expect(forkCaps).toEqual(forks);
-    expect(readRecordedModelServingContextLimit(model)?.tokens).toBe(limit);
-    const moved = { ...model, baseUrl: "http://127.0.0.1:12347/v1" };
-    expect(readRecordedModelServingContextLimit(moved)).toBeUndefined();
   } finally {
     clearProviderPromptState(id);
     configureAiTransportHost(originalHost);

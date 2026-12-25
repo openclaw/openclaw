@@ -51,6 +51,7 @@ import {
   buildOpenAICompletionsRequest,
   resolveCompletionsContextOutputBudget,
   readCompletionsOutputCap,
+  readLearnedContextLimit,
   resolveContextRejection,
   assertCompletionsPrewarmable,
   withPrewarmOutputCap,
@@ -480,12 +481,16 @@ export function streamOpenAICompletionsRequest(
                 sawStreamDONE: doneDetector.sawDone,
               };
             })();
+      let contextLimit = readLearnedContextLimit(model);
+      // Recovery reads the limit from this text. Redaction can remove it from the server's own.
+      const limitNote = () =>
+        contextLimit ? ` This model's maximum context length is ${contextLimit} tokens.` : "";
       const builtParams = buildOpenAICompletionsRequest(model, requestContext, options, policy);
       const outputField = getCompat(model).maxTokensField;
       // extra_body edits this object in place, so keep the generated cap for comparison.
       const generatedOutputCap = Number(builtParams[outputField]);
       let params = builtParams;
-      let sentPayload: typeof params | undefined;
+      let sent: typeof params | undefined;
       let rejected: { error: unknown; cap: number } | undefined;
       let contextOutputBudget: number | undefined;
       // Hooks and request policy can replace or mutate the payload after construction.
@@ -498,7 +503,7 @@ export function streamOpenAICompletionsRequest(
         }
         // A cap set by a hook is not an automatic budget, so its "length" stop stands.
         contextOutputBudget = cap === automaticCap ? automaticCap : undefined;
-        sentPayload = mode === "managed" ? payload : undefined;
+        sent = mode === "managed" ? payload : undefined;
         return payload;
       });
       const nextParams = await awaitProviderLifecycleCallback(
@@ -532,7 +537,6 @@ export function streamOpenAICompletionsRequest(
       let automaticCap = resolveCompletionsContextOutputBudget(builtParams, params);
       const emitReasoning = shouldEmitOpenAICompletionsReasoning(model, options, mode);
       const abort = (firstEventAbort = createFirstStreamEventAbortController(options?.signal));
-      let contextLimitNote = "";
       const send = async () => {
         const requestOptions =
           mode === "direct"
@@ -585,24 +589,23 @@ export function streamOpenAICompletionsRequest(
         deleteReasoningField(params.messages, rejectedField);
         return send();
       });
-      const resend = async (error: unknown, resendsLeft: number): ReturnType<typeof send> => {
+      const resend = async (error: unknown, retries: number): ReturnType<typeof send> => {
         const text = isRecord(error) && error.status === 400 ? String(error.message) : "";
         const ownCap = automaticCap ?? generatedOutputCap;
-        const { contextWindow, cap } = resolveContextRejection(model, sentPayload, ownCap, text);
+        const { contextWindow, cap } = resolveContextRejection(model, sent, ownCap, text, retries);
         if (!contextWindow) {
           throw error;
         }
-        // Recovery reads the limit from this text. Redaction can remove it from the server's own.
-        contextLimitNote = ` This model's maximum context length is ${contextWindow} tokens.`;
-        if (cap === undefined || resendsLeft === 0) {
-          throw new Error(`Context length exceeded:${contextLimitNote} ${text}`);
+        contextLimit = contextWindow;
+        if (cap === undefined || retries === 0) {
+          throw new Error(`Context length exceeded:${limitNote()} ${text}`);
         }
         automaticCap = cap;
         rejected = { error, cap: ownCap };
         params = { ...params, [outputField]: cap };
-        return send().catch((next: unknown) => resend(next, resendsLeft - 1));
+        return send().catch((next: unknown) => resend(next, retries - 1));
       };
-      const { request, response } = await firstSend.catch((error: unknown) => resend(error, 2));
+      const { request, response } = await firstSend.catch((error: unknown) => resend(error, 3));
       const responseStream = {
         async *[Symbol.asyncIterator]() {
           if (!params.stream) {
@@ -751,7 +754,7 @@ export function streamOpenAICompletionsRequest(
         );
         if (discardCandidate) {
           throw new Error(
-            `Context length exceeded: automatic output budget of ${contextOutputBudget} tokens exhausted before completion.${contextLimitNote}`,
+            `Context length exceeded: automatic output budget of ${contextOutputBudget} tokens exhausted before completion.${limitNote()}`,
           );
         }
         if (directEvents) {

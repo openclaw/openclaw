@@ -8,6 +8,7 @@ import type { ContextEngine } from "../../../context-engine/types.js";
 import { getAgentRunLifecycleGeneration } from "../../../infra/agent-run-registry.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { clearBoundaryMaintenance, isEngineCompactionDeclined } from "../../context-pressure.js";
+import { readRecordedModelServingContextLimit } from "../../model-serving-context.js";
 import { sessionManagerReadToolResultProjectionEntries } from "../../sessions/session-manager-view-types.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { buildEmbeddedRunnerAssistant } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
@@ -713,6 +714,23 @@ describe("request body too large (#194854)", () => {
       expect(compact).toHaveBeenCalledOnce();
       expect(prepareCompactedTranscriptRetry).toHaveBeenCalledOnce();
       expect(JSON.stringify(sentToolResults(manager))).not.toContain("not sent");
+    });
+  });
+
+  it.each([
+    ["automatic output budget of 2048 tokens exhausted before completion.", undefined],
+    ["The server rejected the request.", 40_960], // Also passes without the fix.
+  ])("records the limit of a rejection, not of a full reply: %s", async (cause, tokens) => {
+    const requestModel = { ...visionModel, id: `limit-${tokens}` };
+    const manager = SessionManager.inMemory("/tmp/workspace");
+    await withRecovery(manager, requestModel.id, async (input) => {
+      input.contextEngine.compact = async () => ({ ok: true, compacted: false });
+      const attempt = makeAttemptResult({ replayMetadata: replaySafe });
+      const promptError = new Error(
+        `Context length exceeded: ${cause} This model's maximum context length is 40960 tokens.`,
+      );
+      await recoverEmbeddedRunOverflow({ ...input, promptError, attempt, requestModel });
+      expect(readRecordedModelServingContextLimit(requestModel)?.tokens).toBe(tokens);
     });
   });
 });

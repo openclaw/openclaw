@@ -146,12 +146,8 @@ export interface AiTransportHost {
     model?: object;
   }): ModelRequestHeaders | undefined;
   isLocalGenerationModel?(model: Model, responseModel?: string): boolean;
-  /** Reads a server's context rejection. Remembers its limit if at least `minimumWindow`. */
-  observeContextRejection?(
-    model: Pick<Model, "api" | "baseUrl" | "id" | "provider">,
-    errorMessage: string,
-    minimumWindow: number,
-  ): { contextWindow?: number; inputTokens?: number };
+  /** Reads the limit and any exact input count from a server's context rejection. */
+  readContextRejection?(errorMessage: string): { contextWindow?: number; inputTokens?: number };
   resolveModelRequestTimeoutMs(model: Model): number | undefined;
   requiresManagedTransport(model: Model, scope?: "fetch"): boolean;
   inheritManagedTransport(source: Model, target: Model): Model;

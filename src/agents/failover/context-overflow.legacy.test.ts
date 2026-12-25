@@ -84,10 +84,8 @@ describe("extractObservedOverflowTokenCount", () => {
 describe("self-hosted overflow observations", () => {
   // Length rejections of SGLang v0.5.5 to v1.0.1 and vLLM v0.8.5 to v0.35.0. A missed limit
   // skips the retry. A lower bound read as a count makes the retry too long.
-  it.each<[string, number | undefined, number | undefined, string[]]>([
+  it.each<[number | undefined, string[]]>([
     [
-      "a limit without a usable count",
-      40960,
       undefined,
       [
         "max_completion_tokens is too large: 65536.This model supports at most 40960 completion tokens.",
@@ -98,8 +96,6 @@ describe("self-hosted overflow observations", () => {
       ],
     ],
     [
-      "a limit and an input that leaves room",
-      40960,
       11000,
       [
         "Requested token count exceeds the model's maximum context length. This model's maximum context length is 40960 tokens on this server. You requested a total of 43768 tokens: 11000 tokens from the input messages and 32768 tokens for the completion.",
@@ -109,8 +105,6 @@ describe("self-hosted overflow observations", () => {
       ],
     ],
     [
-      "a limit and an input over it",
-      40960,
       45000,
       [
         "The input (45000 tokens) is longer than the model's context length (40960 tokens).",
@@ -121,19 +115,17 @@ describe("self-hosted overflow observations", () => {
         "The decoder prompt (length 45000) is longer than the maximum model length of 40960.",
       ],
     ],
-    [
-      "nothing from OpenAI's limit on the reply alone",
-      undefined,
-      undefined,
-      [
-        "max_completion_tokens is too large: 32768. This model supports at most 16384 completion tokens, whereas you provided 32768.",
-      ],
-    ],
-  ])("reads %s", (_name, limit, inputTokens, texts) => {
+  ])("reads the limit and an input count of %s", (inputTokens, texts) => {
     for (const text of texts) {
-      expect(extractObservedOverflowContextWindow(text), text).toBe(limit);
+      expect(extractObservedOverflowContextWindow(text), text).toBe(40960);
       expect(extractObservedOverflowInputTokens(text), text).toBe(inputTokens);
     }
+  });
+
+  it("does not read OpenAI's limit on the reply alone", () => {
+    const text =
+      "max_completion_tokens is too large: 32768. This model supports at most 16384 completion tokens, whereas you provided 32768.";
+    expect(extractObservedOverflowContextWindow(text)).toBeUndefined(); // Also passes without the change.
   });
 
   it.each<[string, number, number]>([

@@ -232,7 +232,8 @@ export async function recoverEmbeddedRunOverflow(
       : undefined);
   const contextTokenBudget = Math.min(input.contextTokenBudget, statedContextWindow ?? Infinity);
   if (statedContextWindow !== undefined && statedContextWindow < input.contextTokenBudget) {
-    const requestModel = input.requestModel;
+    // A full reply does not prove that later inputs cannot fit, so its limit is not recorded.
+    const requestModel = errorText.includes("output budget of") ? undefined : input.requestModel;
     if (reportedWindow !== undefined && requestModel?.baseUrl) {
       recordLiveServingContextLimit(
         {

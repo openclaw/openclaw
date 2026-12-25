@@ -333,27 +333,45 @@ export function readCompletionsOutputCap(model: OpenAIModeModel, payload: Comple
   return payload[otherField] === undefined ? payload[field] : undefined;
 }
 
+// Limits that servers named when they rejected our cap. For five minutes they can shorten later
+// replies, but never refuse a request: the input size is only estimated.
+const learnedLimits = new Map<string, { tokens: number; until: number }>();
+const limitKey = ({ provider, id, baseUrl }: OpenAIModeModel) =>
+  JSON.stringify([provider, id, baseUrl]);
+
+export function readLearnedContextLimit(model: OpenAIModeModel): number | undefined {
+  const learned = learnedLimits.get(limitKey(model));
+  return learned && Date.now() < learned.until ? learned.tokens : undefined;
+}
+
 /** Reads a context rejection of our own cap. Any other error has no `contextWindow`. */
 export function resolveContextRejection(
   model: OpenAIModeModel,
   payload: CompletionsRequest | undefined,
   ownCap: number,
   text: string,
+  retries: number,
 ): { contextWindow?: number; cap?: number } {
   const budget = resolveProxyContextBudget(model, detectOpenAICompletionsCompat(model));
   if (!payload || !text || !budget || readCompletionsOutputCap(model, payload) !== ownCap) {
     return {};
   }
-  const estimate = estimateOpenAICompletionsInputTokens(payload);
+  const { contextWindow, inputTokens } = getAiTransportHost().readContextRejection?.(text) ?? {};
+  if (!contextWindow) {
+    return {};
+  }
+  learnedLimits.set(limitKey(model), { tokens: contextWindow, until: Date.now() + 5 * 60_000 });
+  const input = inputTokens ?? estimateOpenAICompletionsInputTokens(payload);
+  const available = Math.min(budget.usable, contextWindow - 1) - input;
   const hasTools = Boolean(payload.tools?.length && payload.tool_choice !== "none");
   const minimum = minimumCompletionsOutput(model.maxTokens, hasTools);
-  // A remembered limit also binds new chats. Leave room for a first message longer than this one.
-  const { contextWindow = 0, inputTokens = estimate } =
-    getAiTransportHost().observeContextRejection?.(model, text, estimate + minimum + 4_096) ?? {};
-  const available = Math.min(budget.usable, contextWindow - 1) - inputTokens;
-  // If the rejected cap seems to fit, the input estimate is too low, so halve the cap instead.
-  const cap = available < ownCap ? available : Math.max(minimum, Math.floor(ownCap / 2));
-  return { contextWindow, cap: available >= minimum && cap < ownCap ? cap : undefined };
+  // If the rejected cap seems to fit, the estimate is too low. Halve the cap, then use the minimum.
+  const halved = retries > 1 ? Math.floor(ownCap / 2) : 0;
+  const shorter = available < ownCap ? available : halved;
+  // Only the server's own count can show that no useful reply fits.
+  const useful = inputTokens === undefined ? minimumCompletionsOutput(model.maxTokens, true) : 0;
+  const cap = shorter < minimum ? useful : shorter;
+  return { contextWindow, cap: cap >= minimum && cap < ownCap ? cap : undefined };
 }
 
 function resolveRequestFormat(
@@ -667,6 +685,11 @@ export function buildOpenAICompletionsRequest(
           : undefined;
       const estimatedInputTokens =
         measuredInputTokens ?? estimateOpenAICompletionsInputTokens(params);
+      const room = (readLearnedContextLimit(model) ?? 0) - 1 - estimatedInputTokens;
+      if (room >= 2_048 && room < clampedMaxTokens) {
+        clampedMaxTokens = room;
+        contextOutputCap = room;
+      }
       const remainingBudget = Math.max(0, budget.usable - estimatedInputTokens);
       if (clampedMaxTokens > remainingBudget) {
         const minimumOutputTokens = minimumCompletionsOutput(
