@@ -411,6 +411,42 @@ it("settles a correction held by a stationary touch when the finger lifts", asyn
   expect(Math.abs(reader.getBoundingClientRect().top - top)).toBeLessThanOrEqual(1);
 });
 
+it("waits for the finger to lift before mounting more rows at the end", async () => {
+  const idle: IdleRequestCallback[] = [];
+  vi.spyOn(window, "requestIdleCallback").mockImplementation((callback) => idle.push(callback));
+  vi.spyOn(window, "cancelIdleCallback").mockImplementation(() => {});
+  const runIdle = async () => {
+    for (const callback of idle.splice(0)) {
+      callback({ didTimeout: false, timeRemaining: () => 10 });
+    }
+    await settleLayout();
+  };
+  const { host, viewport } = await mountPane(true, 128);
+  await settleLayout();
+  const mounted = () => host.querySelectorAll(".chat-virtual-row").length;
+  const last = requireElement(host, '.chat-virtual-row[data-index="99"]');
+  const rows = mounted();
+  const offset = viewport.scrollTop;
+  const top = last.getBoundingClientRect().top;
+  expect(idle.length).toBeGreaterThan(0);
+
+  const touch = new Touch({ identifier: 1, target: viewport, clientY: 100 });
+  viewport.dispatchEvent(
+    new TouchEvent("touchstart", { touches: [touch], changedTouches: [touch], bubbles: true }),
+  );
+  await runIdle();
+  expect(viewport.scrollTop).toBe(offset);
+  expect(last.getBoundingClientRect().top).toBeCloseTo(top, 0);
+
+  viewport.dispatchEvent(
+    new TouchEvent("touchend", { touches: [], changedTouches: [touch], bubbles: true }),
+  );
+  await settleLayout();
+  await runIdle();
+  expect(mounted()).toBeGreaterThan(rows);
+  expect(last.getBoundingClientRect().top).toBeCloseTo(top, 0);
+});
+
 it("opens at the end without moving the last message while earlier rows mount", async () => {
   const tops = new Set<number>();
   const rows = new Set<number>();

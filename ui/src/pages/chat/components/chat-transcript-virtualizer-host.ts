@@ -177,6 +177,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       () => this.#presentation.measureRowsWithoutScrollAdjustment(),
       this.#position.rowsMeasured,
       (index, mode) => this.renderer.prewarmRow(index, mode),
+      () => !this.offsetState.touchActive || !this.followsEnd,
     );
     this.#mcpAppUnmountGate = createMcpAppUnmountGate(invalidate);
     this.#positionRail = createPositionRailGutter(
@@ -419,7 +420,10 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     }
     if (measurements.length) {
       const visibleStart = virtualizer.range?.startIndex ?? 0;
-      const holdsEnd = this.followsEnd && measurements.every(({ index }) => index < visibleStart);
+      const holdsEnd =
+        !this.offsetState.touchActive &&
+        this.followsEnd &&
+        measurements.every(({ index }) => index < visibleStart);
       this.#measuringRows = true;
       for (const { index, height } of measurements) {
         virtualizer.resizeItem(index, height);

@@ -275,15 +275,28 @@ suite.define(() => {
           element.scrollTop = element.scrollHeight * share;
         }, position);
         await page.waitForTimeout(500);
-        for (let step = 0; step < 100; step++) {
-          void page.mouse.wheel(0, step < 50 ? -12 : 12).catch(() => {});
-          await page.waitForTimeout(16);
+        const reader = await thread.evaluateHandle((element) => {
+          const box = element.getBoundingClientRect();
+          return document
+            .elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)!
+            .closest(".chat-virtual-row")!;
+        });
+        const readerTop = () => reader.evaluate((row) => row.getBoundingClientRect().top);
+        for (const delta of [-12, 12]) {
+          const before = await readerTop();
+          const wheels: Promise<void>[] = [];
+          for (let step = 0; step < 50; step++) {
+            wheels.push(page.mouse.wheel(0, delta));
+            await page.waitForTimeout(16);
+          }
+          const moved = await Promise.race([
+            Promise.all(wheels).then(async () => (before - (await readerTop())) * Math.sign(delta)),
+            page.waitForTimeout(5000).then(() => null),
+          ]);
+          expect(moved, `Scrolling by ${delta} at ${position} of the transcript`).toBeGreaterThan(
+            300,
+          );
         }
-        const responded = await Promise.race([
-          thread.evaluate(() => true),
-          page.waitForTimeout(5000).then(() => false),
-        ]);
-        expect(responded, `Scrolling at ${position} of the transcript`).toBe(true);
       }
     });
   });
