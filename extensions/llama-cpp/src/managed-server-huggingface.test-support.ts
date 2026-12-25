@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
@@ -11,6 +12,7 @@ export async function withHuggingFaceMetadataFixture(
   endpoint: "manifest" | "file" | "tree",
   run: (params: {
     cacheDir: string;
+    setContents: (contents: string) => void;
     setMetadataAvailable: (available: boolean) => void;
     setPadding: (target: "manifest" | "file" | "tree", padding: string) => void;
     pathInfoBodies: unknown[];
@@ -23,6 +25,7 @@ export async function withHuggingFaceMetadataFixture(
   await fs.writeFile(path.join(cacheDir, "hf_owner_repo_model.gguf"), "GGUF");
   let padding = "x".repeat(1024 * 1024);
   let metadataAvailable = true;
+  let published = { size: 4, lfs: { oid: TEST_GGUF_SHA256 } };
   const pathInfoBodies: unknown[] = [];
   const requestedUrls: string[] = [];
   const server = http.createServer((req, res) => {
@@ -49,7 +52,7 @@ export async function withHuggingFaceMetadataFixture(
         pathInfoBodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
         res.end(
           JSON.stringify([
-            { path: "model.gguf", size: 4, lfs: { oid: TEST_GGUF_SHA256 } },
+            { path: "model.gguf", ...published },
             ...(endpoint === "file" ? [padding] : []),
           ]),
         );
@@ -81,6 +84,10 @@ export async function withHuggingFaceMetadataFixture(
   try {
     await run({
       cacheDir,
+      setContents: (contents) => {
+        const oid = createHash("sha256").update(contents).digest("hex");
+        published = { size: Buffer.byteLength(contents), lfs: { oid } };
+      },
       setMetadataAvailable: (available) => {
         metadataAvailable = available;
       },
