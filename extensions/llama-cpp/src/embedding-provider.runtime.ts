@@ -56,6 +56,7 @@ async function prepareEmbeddingServer(
     source: embeddingSource,
     cacheDir,
     download: true,
+    refreshChanged: true,
   });
   const pin = resolveKnownLlamaCppModelArtifact(canonicalSource)?.expectedSha256;
   const sha256 =

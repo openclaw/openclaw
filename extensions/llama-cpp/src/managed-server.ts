@@ -378,6 +378,7 @@ export async function ensureLlamaCppModel(params: {
   source: string;
   cacheDir: string;
   download: boolean;
+  refreshChanged?: boolean;
   signal?: AbortSignal;
   onProgress?: LlamaDownloadProgress;
 }): Promise<string> {
@@ -399,7 +400,7 @@ export async function ensureLlamaCppModel(params: {
     const shared = (async () => {
       let artifact = resolved;
       let verified = await hasVerifiedModel(destination, artifact);
-      if (!verified && remembered && params.download && artifact.expectedSha256) {
+      if (!verified && remembered && params.refreshChanged && artifact.expectedSha256) {
         const current = await resolveModelArtifact(localSource).catch(() => undefined);
         if (current?.fileName === artifact.fileName) {
           artifact = current;
