@@ -56,10 +56,11 @@ export function isPendingChatRecovery(error: unknown): boolean {
   );
 }
 
-/** The requester may not use this session. Trying again later cannot help. */
-export class SessionAccessRefusedError extends Error {
-  override name = "SessionAccessRefusedError";
-}
+/**
+ * The requester may not use this session. Trying again later cannot help.
+ * It keeps the plain "Error" name because automations show the text to people.
+ */
+export class SessionAccessRefusedError extends Error {}
 
 type OperatorAuthorityFailure = {
   operatorAuthorityReason:
