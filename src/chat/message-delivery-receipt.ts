@@ -70,6 +70,9 @@ function readTargetState(entry: Record<string, unknown>): DeliveryTargetState {
   if (entry.sentBeforeError === true) {
     return "unknown";
   }
+  if (receipt.status === "suppressed" || payload?.status === "suppressed") {
+    return "suppressed";
+  }
   if (entry.ok !== true) {
     return "failed";
   }
