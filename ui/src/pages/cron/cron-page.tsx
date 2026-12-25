@@ -1,30 +1,23 @@
-import { createEffect, createMemo, Loading } from "solid-js";
+import { createEffect, createMemo, Loading, Show } from "solid-js";
 import type { CronJob } from "../../api/types.ts";
-import { pathForRoute } from "../../app-route-paths.ts";
 import type { SolidRouteProps } from "../../app-route-types.tsx";
+import { isNativeEmbedHost } from "../../app/native-web-chrome.ts";
 import { AgentScopeControl } from "../../components/agent-scope-control.tsx";
+import { AutomationsFilter } from "../../components/app-sidebar-automations-filter.tsx";
+import { createCronInventory } from "../../components/app-sidebar-automations.tsx";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
-import { shouldHandleNavigationClick } from "../../lib/navigation-click.ts";
 import { profileDirectory } from "../../lib/profile-directory.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
-import { i18nRevision, t } from "../../lib/reactive/i18n.ts";
-import { createMediaQuery } from "../../lib/reactive/platform.ts";
+import { i18nRevision } from "../../lib/reactive/i18n.ts";
+import { rememberSectionLocation, sectionLocation } from "../../lib/section-navigation.ts";
 import { createCronPage } from "./cron-page-state.ts";
-import { CronRunTranscriptView } from "./run-transcript.tsx";
+import { resolveCronRouteData } from "./route-model.ts";
 import { buildCronViewProps } from "./view-props.ts";
 import { CronView } from "./view.tsx";
 
-const PHONE_LAYOUT_QUERY = "(max-width: 560px)";
-
 export function CronPageContent(props: { page: ReturnType<typeof createCronPage> }) {
-  const phoneLayout = createMediaQuery(
-    PHONE_LAYOUT_QUERY,
-    globalThis.matchMedia?.(PHONE_LAYOUT_QUERY).matches ?? false,
-  );
   const revision = () => i18nRevision() + props.page.revision();
-  // Search publications must not invalidate the retained rows' permission branches.
-  // Sample values because Gateway auth and identity snapshots can be mutated in place.
   const permissionFacts = createMemo(
     () => {
       revision();
@@ -68,55 +61,51 @@ export function CronPageContent(props: { page: ReturnType<typeof createCronPage>
     revision();
     const page = props.page;
     return {
-      filtered: Boolean(page.cron().cronSessionFilter),
       agents: page.inventories.agents.read().agentsList?.agents ?? [],
       selectedAgentId: page.context().agentSelection.state.scopeId,
     };
   };
-  const scopeControl = () => (
-    <AgentScopeControl
-      agents={pageHeader().agents}
-      selection={props.page.context().agentSelection}
-      selectedId={pageHeader().selectedAgentId}
-    />
+  const listsJobs = isNativeEmbedHost();
+  const agentId = createMemo(() => {
+    revision();
+    return props.page.cron().cronAgentId;
+  });
+  const { inventory } = createCronInventory(agentId);
+  const running = createMemo(
+    () => inventory().jobs.filter((job) => job.runningAtMs !== undefined),
+    { loadingValue: [] },
   );
-  // The phone list seats the scope beside its create action; detail views keep it here.
-  const phoneList = () => phoneLayout() && !viewProps().editingJob && !viewProps().createOpen;
   return (
     <>
-      <HubPageHeader
-        active="cron"
-        subtitle={pageHeader().filtered ? t("cron.list.sessionFilter") : undefined}
-        docsUrl="https://docs.openclaw.ai/automation/cron-jobs"
-        actions={
-          pageHeader().filtered ? (
-            <a
-              class="btn"
-              href={pathForRoute("cron", props.page.context().basePath)}
-              onClick={(event: MouseEvent) => {
-                if (shouldHandleNavigationClick(event)) {
-                  event.preventDefault();
-                  props.page.context().navigate("cron", { search: "" });
-                }
-              }}
-            >
-              {t("cron.list.showAll")}
-            </a>
-          ) : phoneList() ? undefined : (
-            scopeControl()
-          )
-        }
-      />
-      <CronRunTranscriptView transcript={props.page.runTranscript} revision={revision} />
+      <Show when={listsJobs}>
+        <HubPageHeader
+          active="cron"
+          docsUrl="https://docs.openclaw.ai/automation/cron-jobs"
+          actions={
+            <>
+              <AgentScopeControl
+                agents={pageHeader().agents}
+                selection={props.page.context().agentSelection}
+                selectedId={pageHeader().selectedAgentId}
+              />
+              <AutomationsFilter />
+            </>
+          }
+        />
+      </Show>
       <SettingsWorkspace>
         <CronView
           {...viewProps()}
+          listsJobs={listsJobs}
+          runsInProgress={running()}
+          onClosePanel={() => {
+            viewProps().onClosePanel();
+            const context = props.page.context();
+            rememberSectionLocation(context.gateway, "automations", null);
+            context.replace("cron", { search: "" });
+          }}
           canManageJob={canPresentJob}
           canCreate={canPresentCreate()}
-          phoneLayout={phoneList()}
-          toolbarScope={phoneList() && !pageHeader().filtered ? scopeControl() : undefined}
-          busy={props.page.saving() || viewProps().busy}
-          toggleSavingJobId={props.page.toggleSavingJobId()}
         />
       </SettingsWorkspace>
     </>
@@ -129,10 +118,38 @@ function CronPageBody(props: { routeSearch?: string; host: HTMLElement }) {
     () => context,
     () => props.host,
   );
-  // Route changes retire the cron owner's transcript reads and retarget Gateway job queries.
+  const routeSearch = createMemo(() => (page.revision() > 0 ? props.routeSearch : undefined));
   createEffect(
-    () => props.routeSearch ?? "",
-    (search) => page.setRouteSearch(search),
+    () => routeSearch(),
+    (search) => {
+      if (search === undefined) {
+        return;
+      }
+      const route = resolveCronRouteData(search);
+      const opened = sectionLocation(context.gateway, "automations");
+      if (!search && opened) {
+        context.replace(opened.route, opened.options);
+        return;
+      }
+      rememberSectionLocation(
+        context.gateway,
+        "automations",
+        route.jobId
+          ? { route: "cron", options: { search: `?job=${encodeURIComponent(route.jobId)}` } }
+          : route.activity
+            ? { route: "cron", options: { search: "?activity" } }
+            : null,
+      );
+      page.setRouteSearch(search);
+      if (route.create) {
+        page.actions.onOpenCreate();
+      } else if (
+        (!search || route.activity || search === "?paused") &&
+        (page.cron().cronEditingJob || page.cron().cronCreateOpen)
+      ) {
+        page.actions.onClosePanel();
+      }
+    },
   );
   return <CronPageContent page={page} />;
 }
@@ -149,7 +166,7 @@ function CronPage(props: { routeSearch?: string }) {
 export function renderSolid(props: SolidRouteProps) {
   return (
     <Loading>
-      <CronPage routeSearch={typeof props.data === "string" ? props.data : ""} />
+      <CronPage routeSearch={typeof props.data === "string" ? props.data : undefined} />
     </Loading>
   );
 }

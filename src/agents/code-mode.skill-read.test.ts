@@ -1,19 +1,31 @@
+import { execFile } from "node:child_process";
+import syncFs from "node:fs";
 import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveSkillsPrompt } from "../skills/loading/workspace-skill-prompt.js";
+import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
+import { WorkerTaskPool } from "../infra/worker-task-pool.js";
+import { setPluginToolMeta } from "../plugins/tool-metadata.js";
+import {
+  buildSkillSnapshot,
+  resolveSkillsPrompt,
+} from "../skills/loading/workspace-skill-prompt.js";
 import {
   createCanonicalFixtureSkill,
   createFixtureSkillEntry,
 } from "../skills/test-support/test-helpers.js";
+import { markAgentToolExecutionUnavailable } from "./agent-tool-availability.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { resolveCodeModeSkills } from "./code-mode-skills.js";
 import {
   applyCodeModeCatalog,
   buildCodeModeCatalogPrompt,
   createCodeModeTools,
+  hasCallableCodeModeShell,
 } from "./code-mode.js";
 import { createCatalogCodeModeHarness, resetCodeModeTestState } from "./code-mode.test-support.js";
 import { bindHostSkillCatalog } from "./harness/host-skills.js";
@@ -22,11 +34,81 @@ import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "./tool-search-catalog.js";
+import { createCronTool } from "./tools/cron-tool.js";
 import { createInstalledSkillTools } from "./tools/installed-skill-tools.js";
+import { createProgressCardTool } from "./tools/progress-card-tool.js";
 import { registerAgentWorkspaceAccess } from "./workspace-access.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(resetCodeModeTestState);
+
+it("preserves native filesystem policy across companion reads in a reused worker", async () => {
+  const home = tempDirs.make("skill-companion-native-policy-");
+  await promisify(execFile)(
+    process.execPath,
+    [
+      "--no-addons",
+      "--conditions=openclaw-custom",
+      ...resolveRuntimeWorkerArgv(
+        new URL("./code-mode.skill-read.native-policy.test-support.ts", import.meta.url),
+      ),
+      home,
+    ],
+    {
+      timeout: 60_000,
+      env: {
+        PATH: process.env.PATH,
+        SystemRoot: process.env.SystemRoot,
+        HOME: home,
+        USERPROFILE: home,
+        TMPDIR: home,
+        OPENCLAW_STATE_DIR: home,
+        FS_SAFE_NATIVE_MODE: "auto",
+        NODE_OPTIONS: "--no-addons",
+      },
+    },
+  );
+});
+
+it("carries prepared skill directory identities without filesystem lookups or worker tasks", async () => {
+  const dir = tempDirs.make("skill-resource-admission-");
+  const linked = `${dir}-linked`;
+  await fs.symlink(dir, linked, "dir");
+  onTestFinished(() => fs.unlink(linked));
+  const skill = createCanonicalFixtureSkill({
+    name: "guide",
+    description: "Guide",
+    filePath: path.join(linked, "SKILL.md"),
+    baseDir: linked,
+    source: "bundled",
+  });
+  const snapshot = await buildSkillSnapshot(dir, {
+    entries: [
+      skill,
+      { ...skill, name: "missing", filePath: path.join(dir, "missing", "SKILL.md") },
+    ].map((candidate) => ({ skill: candidate, frontmatter: {} })),
+  });
+  const workerTasks = vi.spyOn(WorkerTaskPool.prototype, "run");
+  const stat = vi.spyOn(syncFs, "statSync");
+  const realpath = vi.spyOn(syncFs.realpathSync, "native");
+  syncBuiltinESMExports();
+  try {
+    const catalog = prepareInstalledSkillCatalog({
+      snapshot,
+      workspaceDir: dir,
+    });
+    await catalog[0]!.resourceRoot;
+    await expect(catalog[1]!.resourceRoot).rejects.toThrow();
+    expect(stat).not.toHaveBeenCalled();
+    expect(realpath).not.toHaveBeenCalled();
+    expect(workerTasks).not.toHaveBeenCalled();
+  } finally {
+    stat.mockRestore();
+    realpath.mockRestore();
+    workerTasks.mockRestore();
+    syncBuiltinESMExports();
+  }
+});
 
 it("reads local skill companions through the worker without exposing escaped, binary or oversized files", async () => {
   const dir = tempDirs.make("code-mode-skill-resources-");
@@ -49,14 +131,7 @@ it("reads local skill companions through the worker without exposing escaped, bi
     baseDir: root,
     source: "bundled",
   });
-  const snapshot = {
-    prompt: await resolveSkillsPrompt({
-      workspaceDir: dir,
-      entries: [{ skill, frontmatter: {} }],
-    }),
-    skills: [{ name: "guide" }],
-    discoverySkills: [skill],
-  };
+  const snapshot = await buildSkillSnapshot(dir, { entries: [{ skill, frontmatter: {} }] });
   let active = true;
   const catalog = prepareInstalledSkillCatalog({
     snapshot,
@@ -115,10 +190,26 @@ it("reads local skill companions through the worker without exposing escaped, bi
     },
   });
   const read = tools.find((tool) => tool.name === "skills_read")!;
-  expect(
-    (await read.execute("native", { name: "guide", relativePath: "references/workflow.md" }))
-      .content,
-  ).toEqual([{ type: "text", text: "Companion text 😀" }]);
+  const syncLookups = [
+    vi.spyOn(syncFs, "statSync"),
+    vi.spyOn(syncFs, "lstatSync"),
+    vi.spyOn(syncFs, "fstatSync"),
+    vi.spyOn(syncFs, "openSync"),
+    vi.spyOn(syncFs.realpathSync, "native"),
+  ];
+  syncBuiltinESMExports();
+  try {
+    expect(
+      (await read.execute("native", { name: "guide", relativePath: "references/workflow.md" }))
+        .content,
+    ).toEqual([{ type: "text", text: "Companion text 😀" }]);
+    for (const lookup of syncLookups) {
+      expect(lookup).not.toHaveBeenCalled();
+    }
+  } finally {
+    syncLookups.forEach((lookup) => lookup.mockRestore());
+    syncBuiltinESMExports();
+  }
   const resourceRoot = (await catalog[0]!.resourceRoot)!;
   const readFile = resourceRoot.read.bind(resourceRoot);
   for (const cancel of [false, true]) {
@@ -143,11 +234,56 @@ it("reads local skill companions through the worker without exposing escaped, bi
     spy.mockRestore();
     active = true;
   }
+  const unreadCatalog = prepareInstalledSkillCatalog({ snapshot, workspaceDir: dir });
+  await unreadCatalog[0]!.resourceRoot;
   await fs.rename(root, `${root}-old`);
   await fs.mkdir(root);
   await fs.writeFile(path.join(root, "SKILL.md"), "Replacement marker");
   expect(await h.complete('return await skills.read("guide", "SKILL.md");')).toMatchObject({
     status: "failed",
+  });
+  await expect(
+    createInstalledSkillTools(unreadCatalog)
+      .find((tool) => tool.name === "skills_read")!
+      .execute("replaced-before-read", { name: "guide", relativePath: "SKILL.md" }),
+  ).rejects.toThrow();
+});
+
+it("finds installed skills by a Chinese word inside a longer phrase", async () => {
+  const dir = tempDirs.make("code-mode-skill-chinese-");
+  const entries = [
+    ["amap", "高德导航，规划驾车路线"],
+    ["forecast", "查询天气预报"],
+  ].map(([name, description]) => {
+    const baseDir = path.join(dir, name!);
+    return {
+      skill: createCanonicalFixtureSkill({
+        name: name!,
+        description: description!,
+        filePath: path.join(baseDir, "SKILL.md"),
+        baseDir,
+        source: "bundled",
+      }),
+      frontmatter: {},
+    };
+  });
+  const snapshot = await buildSkillSnapshot(dir, { entries });
+  const catalog = prepareInstalledSkillCatalog({ snapshot, workspaceDir: dir });
+  const h = createCatalogCodeModeHarness(createInstalledSkillTools(catalog), {
+    codeModeSkills: catalog,
+  });
+
+  const result = await h.complete(`
+    const found = {};
+    for (const query of ["高德导航", "导航", "天气", "网盘"]) {
+      found[query] = (await skills.search(query, 3)).skills.map((skill) => skill.name);
+    }
+    return found;
+  `);
+
+  expect(result).toMatchObject({
+    status: "completed",
+    value: { 高德导航: ["amap"], 导航: ["amap"], 天气: ["forecast"], 网盘: [] },
   });
 });
 
@@ -299,6 +435,45 @@ it("keeps tool schemas stable across run catalogs", () => {
   expect(serializeRun("second", "lookup")).toBe(serializeRun("first", "exec"));
 });
 
+it("keeps shell guidance off when a client owns the exec binding", () => {
+  const { ctx, catalogRef } = createCatalogCodeModeHarness([createStubTool("exec")]);
+  onTestFinished(() => clearToolSearchCatalog(ctx));
+  const entries = catalogRef.current!.entries;
+  const shell = entries.find((entry) => entry.name === "exec")!;
+  expect(hasCallableCodeModeShell(entries)).toBe(true);
+  const shadowed = [...entries, { ...shell, id: "client:exec", source: "client" as const }];
+  expect(hasCallableCodeModeShell(shadowed)).toBe(false);
+  expect(buildCodeModeCatalogPrompt(ctx, shadowed)).not.toContain("Use the shell tool");
+});
+
+it("only recommends skill helpers for callable OpenClaw bindings", () => {
+  const { ctx, catalogRef } = createCatalogCodeModeHarness([
+    createStubTool("skills_search"),
+    createStubTool("skills_read"),
+  ]);
+  onTestFinished(() => clearToolSearchCatalog(ctx));
+  const entries = catalogRef.current!.entries;
+  const search = entries.find((entry) => entry.name === "skills_search")!;
+  const render = () => buildCodeModeCatalogPrompt(ctx, entries);
+  const first = render();
+  expect(first).toContain("await skills.list()");
+  expect(first).toContain("await skills.read(name)");
+  markAgentToolExecutionUnavailable(search.tool);
+  expect(render()).not.toContain("await skills.search(");
+  expect(render()).not.toContain("await skills.list()");
+  expect(render()).toContain("await skills.read(name)");
+  const shadow = buildCodeModeCatalogPrompt(ctx, [
+    ...entries,
+    {
+      ...entries.find((entry) => entry.name === "skills_read")!,
+      id: "client:skills_read",
+      source: "client",
+    },
+  ]);
+  expect(shadow).not.toContain("await skills.read(name)");
+  expect(shadow).toContain("- skills_read ");
+});
+
 it("keeps core signatures visible when the catalog overflows", () => {
   const targets = createOpenClawCodingTools({
     config: { tools: { codeMode: true, exec: { mode: "full" } } },
@@ -319,6 +494,10 @@ it("keeps core signatures visible when the catalog overflows", () => {
   const render = () => buildCodeModeCatalogPrompt(ctx, catalogRef.current?.entries ?? []);
   onTestFinished(() => clearToolSearchCatalog(ctx));
   const description = render();
+  expect(description).toContain(
+    "for file changes instead of shell/Python rewriting with nested escaping",
+  );
+  expect(description).toContain('exec({command:["pwd","git diff --check"].join("\\n")})');
   const index = description.slice(description.indexOf("Enabled async tool globals"));
   expect(index).toContain("additional tools omitted");
   expect(index.length).toBeLessThanOrEqual(8_000);
@@ -335,4 +514,51 @@ it("keeps core signatures visible when the catalog overflows", () => {
   expect(lines.some((line) => line.startsWith("- read "))).toBe(true);
   applyCodeModeCatalog({ ...ctx, tools: [...controls, ...targets.toReversed()] });
   expect(render()).toBe(description);
+  applyCodeModeCatalog({
+    ...ctx,
+    tools: [
+      ...controls,
+      ...targets.filter((tool) => !["exec", "edit", "apply_patch"].includes(tool.name)),
+    ],
+  });
+  expect(render()).not.toContain("for file changes instead of shell/Python rewriting");
+  expect(render()).not.toContain("For multiline commands");
+});
+
+it.each([
+  { name: "native scheduler", create: createCronTool },
+  { name: "progress card", create: createProgressCardTool },
+])("keeps the admitted $name visible in a crowded catalog", ({ create }) => {
+  const fillers = Array.from({ length: 150 }, (_, i) => {
+    const tool = createStubTool(`a_${i}_${"x".repeat(44)}`);
+    return { ...tool, outputSchema: tool.parameters };
+  });
+  const scheduler = create();
+  const pluginTool = { ...scheduler };
+  setPluginToolMeta(pluginTool, { pluginId: "fixture", optional: false });
+  for (const candidate of [scheduler, pluginTool, undefined]) {
+    const targets = candidate ? [...fillers, candidate] : fillers;
+    const { ctx, catalogRef } = createCatalogCodeModeHarness(targets);
+    onTestFinished(() => clearToolSearchCatalog(ctx));
+    const entries = catalogRef.current?.entries ?? [];
+    const ranking = {
+      version: 1 as const,
+      at: 1,
+      orderedToolIds: entries
+        .filter((entry) => entry.name.startsWith("a_"))
+        .map((entry) => entry.id),
+    };
+    for (const usage of [undefined, ranking]) {
+      const prompt = buildCodeModeCatalogPrompt(ctx, entries, usage);
+      expect(prompt).toContain("additional tools omitted");
+      const index = prompt.slice(prompt.indexOf("Enabled async tool globals"));
+      const firstFiller = index.indexOf("\n- a_");
+      const schedulerRow = index.indexOf(`\n- ${scheduler.name} `);
+      expect(firstFiller).toBeGreaterThan(0);
+      expect(schedulerRow >= 0 && schedulerRow < firstFiller).toBe(candidate === scheduler);
+      if (!candidate) {
+        expect(schedulerRow).toBe(-1);
+      }
+    }
+  }
 });

@@ -8,7 +8,7 @@ const scheduled = { kind: "internal_system", sourceTool: "cron_execution" } as c
 const project = (message: AgentMessage, inputProvenance?: InputProvenance) =>
   projectAgentHarnessTranscriptMessageForDisplay({ hidden: false, inputProvenance, message });
 
-it("hides scheduled artifacts without a run registry, but preserves errors and ordinary replies", () => {
+it("hides scheduled and internal plugin artifacts without a run registry, but preserves errors and ordinary replies", () => {
   const input = { role: "user", content: "Check the queue", timestamp: 1 } as const;
   const reply = makeAgentAssistantMessage({ content: [{ type: "text", text: "Still waiting." }] });
   const call = makeAgentAssistantMessage({
@@ -24,9 +24,18 @@ it("hides scheduled artifacts without a run registry, but preserves errors and o
     isError: false,
     timestamp: 0,
   };
+  const internal = {
+    kind: "internal_system",
+    sourceTool: "plugin",
+    internalPluginId: "fixture",
+  } as const;
   for (const message of [input, reply, call, result]) {
     expect(project(message, scheduled)).toMatchObject({ display: false });
+    expect(project(message, internal)).toMatchObject({ display: false });
   }
+  const human = { ...input, provenance: { kind: "external_user" } };
+  expect(project(human, internal)).toBe(human);
+  expect(project(reply, { kind: "internal_system", sourceTool: "plugin" })).toBe(reply);
   expect(Reflect.get(reply, "display")).toBeUndefined();
   for (const stopReason of ["error", "aborted"] as const) {
     const error = makeAgentAssistantMessage({
@@ -34,6 +43,9 @@ it("hides scheduled artifacts without a run registry, but preserves errors and o
       stopReason,
     });
     expect(project(error, scheduled)).toBe(error);
+    expect(project(error, internal)).toBe(error);
+    const failedCall = { ...call, stopReason };
+    expect(project(failedCall, internal)).toBe(failedCall);
   }
   const errorResult = { ...result, isError: true };
   expect(project(errorResult, scheduled)).toBe(errorResult);
@@ -59,4 +71,48 @@ it("hides steered refresh input using its own provenance", () => {
     provenance: refresh,
   } as AgentMessage;
   expect(project(input)).toMatchObject({ display: false });
+});
+
+it("keeps only the final reply of a private completion turn out of later context", () => {
+  const text = { type: "text", text: "1. Ask first. 2. Drop it." } as const;
+  const reply = makeAgentAssistantMessage({ content: [text] });
+  const call = makeAgentAssistantMessage({
+    content: [text, { type: "toolCall", id: "call-1", name: "message", arguments: {} }],
+    stopReason: "toolUse",
+  });
+  const error = makeAgentAssistantMessage({ content: [text], stopReason: "error" });
+  const intermediate = [
+    makeAgentAssistantMessage({
+      content: [
+        { ...text, textSignature: JSON.stringify({ v: 1, id: "note-1", phase: "commentary" }) },
+      ],
+    }),
+    makeAgentAssistantMessage({
+      content: [{ type: "thinking", thinking: "Compare both results." }],
+    }),
+    { ...reply, endTurn: false },
+    { ...reply, openclawAsyncDelivery: { itemId: "async-1" } },
+    { ...reply, openclawStreamFallback: { source: "segment", itemId: "segment-1" } },
+  ] as AgentMessage[];
+  const projectPrivate = (message: AgentMessage) =>
+    projectAgentHarnessTranscriptMessageForDisplay({
+      hidden: true,
+      privateCompletion: true,
+      message,
+    });
+
+  expect(projectPrivate(reply)).toEqual({
+    ...reply,
+    display: false,
+    excludeFromContext: true,
+  });
+  expect(projectPrivate(call)).toEqual({ ...call, display: false });
+  expect(projectPrivate(error)).toEqual({ ...error, display: false });
+  for (const message of intermediate) {
+    expect(projectPrivate(message)).toEqual({ ...message, display: false });
+  }
+  expect(projectAgentHarnessTranscriptMessageForDisplay({ hidden: true, message: reply })).toEqual({
+    ...reply,
+    display: false,
+  });
 });

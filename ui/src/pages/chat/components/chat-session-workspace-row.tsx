@@ -17,13 +17,17 @@ import {
   onSettled,
   Show,
 } from "solid-js";
+import { CopyButton } from "../../../components/solid/copy-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { StrokeIcon } from "../../../components/solid/stroke-icon.tsx";
 import { formatUiError } from "../../../lib/format-error.ts";
+import { formatByteSize } from "../../../lib/format.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
 import { isSessionWorkspaceFileSelected } from "../../../lib/sessions/workspace.ts";
+import { nativeListener } from "../../../lib/solid-native-listener.ts";
 import { AttachmentFileIcon } from "./chat-attachment-file-icon-solid.tsx";
+import { FileDownloadButton } from "./chat-file-download-button.tsx";
 import {
   splitWorkspaceFilename,
   type WorkspaceCatalogFile,
@@ -31,6 +35,18 @@ import {
 } from "./chat-session-workspace-catalog.ts";
 import type { SessionWorkspaceProps } from "./chat-sidebar-view-types.ts";
 import { FileDisclosure } from "./file-disclosure.tsx";
+
+function formatWorkspaceFileSize(size: number | undefined): string {
+  return typeof size !== "number" || !Number.isFinite(size) || size < 0
+    ? ""
+    : formatByteSize(size, {
+        style: "legacy-binary",
+        maxUnit: "mega",
+        separator: " ",
+        fractionDigits: (value, unit) =>
+          unit === "byte" ? null : Math.round(value * 10) % 10 ? 1 : 0,
+      });
+}
 
 export function WorkspaceFilename(props: { name: string }) {
   const parts = createMemo(() => splitWorkspaceFilename(props.name));
@@ -59,7 +75,6 @@ export function WorkspaceFilename(props: { name: string }) {
   );
 }
 
-/** Shared tile face: admitted image pixels or the large file icon, with an optional name. */
 export function WorkspaceTileBody(props: {
   name: string;
   mimeType?: string;
@@ -69,7 +84,6 @@ export function WorkspaceTileBody(props: {
   activity?: string;
   changed?: boolean;
 }) {
-  // A preview that fails to decode falls back to the file icon instead of a broken image.
   const [failedUrl, setFailedUrl] = createSignal<string>();
   const previewUrl = () =>
     props.previewUrl && props.previewUrl !== failedUrl() ? props.previewUrl : undefined;
@@ -125,13 +139,15 @@ export function RailRow(props: {
   searching?: boolean;
   position?: number;
   setSize?: number;
-  /** Session files can render as tiles; tree rows and search results stay rows. */
   view?: "list" | "grid";
   onToggle?: (instant: boolean) => void;
+  onDownloadStart?: () => () => void;
 }) {
   const selected = createMemo(() =>
     props.file.artifactId ||
-    (props.file.origin === "session" && props.file.workspacePath === undefined)
+    (props.workspace.presentation !== undefined &&
+      props.file.origin === "session" &&
+      props.file.workspacePath === undefined)
       ? props.workspace.activeId === props.file.key
       : isSessionWorkspaceFileSelected(
           props.workspace.activeId,
@@ -141,7 +157,11 @@ export function RailRow(props: {
           props.file.workspacePath,
         ),
   );
-  const onOpen = (disposition: "preview" | "pinned" = "preview") => {
+  const onOpen = (
+    disposition: "preview" | "pinned" | undefined = props.workspace.presentation === "desktop"
+      ? "preview"
+      : undefined,
+  ) => {
     if (props.file.artifactId) {
       props.workspace.onOpenArtifact(props.file.artifactId, disposition);
     } else {
@@ -160,7 +180,13 @@ export function RailRow(props: {
       fallback={
         <div
           role="listitem"
-          class="workspace-desktop__item"
+          class={[
+            "workspace-desktop__item",
+            {
+              "workspace-desktop__item--actions":
+                props.workspace.presentation === undefined && !props.directory,
+            },
+          ]}
           aria-posinset={props.position}
           aria-setsize={props.setSize}
         >
@@ -173,7 +199,13 @@ export function RailRow(props: {
             aria-label={props.file.path}
             aria-description={activity()}
             aria-current={selected() ? "true" : undefined}
-            aria-expanded={props.directory ? (props.expanded ? "true" : "false") : undefined}
+            aria-expanded={
+              props.directory && props.workspace.presentation !== undefined
+                ? props.expanded
+                  ? "true"
+                  : "false"
+                : undefined
+            }
             onClick={(event) => {
               if (props.directory) {
                 props.onToggle?.(event.detail === 0);
@@ -199,7 +231,7 @@ export function RailRow(props: {
             >
               <span class="workspace-desktop__folder-icon">
                 <Show when={props.expanded} fallback={<Icon name="folder" />}>
-                  {/* Lucide folder-open, the approved Files glyph (ISC). */}
+                  {}
                   <StrokeIcon aria-hidden="true">
                     <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" />
                   </StrokeIcon>
@@ -220,15 +252,73 @@ export function RailRow(props: {
                   />
                 </Show>
               </span>
-              <Show when={props.searching}>
+              <Show when={props.searching || props.workspace.presentation === undefined}>
                 <span class="workspace-desktop__location">
                   {props.file.artifactId
                     ? t("chat.workspaceFiles.desktop.sessionFiles")
                     : (props.file.workspacePath ?? props.file.path)}
                 </span>
               </Show>
+              <Show when={props.workspace.presentation === undefined}>
+                <span class="workspace-desktop__location">
+                  {[
+                    props.file.artifactId ? props.file.mimeType : undefined,
+                    formatWorkspaceFileSize(props.file.size),
+                  ]
+                    .filter(Boolean)
+                    .join(" / ")}
+                </span>
+                <Show when={props.file.missing}>
+                  <span class="workspace-desktop__location">
+                    {t("chat.workspaceFiles.missing")}
+                  </span>
+                </Show>
+              </Show>
             </span>
           </button>
+          <Show when={props.workspace.presentation === undefined && !props.directory}>
+            <span
+              class="workspace-desktop__actions"
+              role="group"
+              aria-label={t("chat.workspaceFiles.actions")}
+            >
+              <button
+                class="workspace-desktop__action"
+                type="button"
+                aria-label={t("chat.workspaceFiles.preview")}
+                ref={nativeListener("click", (event) => {
+                  event.stopPropagation();
+                  onOpen();
+                })}
+              >
+                <Icon name="eye" />
+              </button>
+              <Show when={!props.file.artifactId}>
+                <Show when={props.workspace.onDownloadFile}>
+                  {(download) => (
+                    <FileDownloadButton
+                      scopeKey={JSON.stringify([
+                        props.workspace.sessionKey,
+                        props.file.origin,
+                        props.file.path,
+                        props.workspace.connectionEpoch,
+                      ])}
+                      download={(signal) => download()(props.file.path, props.file.origin, signal)}
+                      disabled={props.file.missing}
+                      onDownloadStart={props.onDownloadStart}
+                      class="workspace-desktop__action"
+                    />
+                  )}
+                </Show>
+                <span ref={nativeListener("click", (event) => event.stopPropagation())}>
+                  <CopyButton
+                    text={props.file.path}
+                    idleLabel={t("chat.workspaceFiles.copyPath")}
+                  />
+                </span>
+              </Show>
+            </span>
+          </Show>
         </div>
       }
     >
@@ -268,9 +358,18 @@ export function WorkspaceRows(props: {
   let list: HTMLDivElement;
   const mountedRows = new Set<HTMLDivElement>();
   const [focusedKey, setFocusedKey] = createSignal<string>();
+  const [downloads, setDownloads] = createSignal<ReadonlySet<string>>(new Set());
+  const retainDownload = (key: string) => {
+    setDownloads((keys) => new Set([...keys, key]));
+    return () =>
+      setDownloads((keys) => {
+        const next = new Set(keys);
+        next.delete(key);
+        return next;
+      });
+  };
   const [window, setWindow] = createSignal<{ items: VirtualItem[]; height: number }>();
   const rowsActive = createMemo(() => props.active);
-  // Keep a 250 -> 125 Changed filter windowed; small and mixed lists stay eager.
   const windowed = createMemo(
     () => props.rows.length >= 100 && props.rows.every((row) => !row.directory),
   );
@@ -279,7 +378,6 @@ export function WorkspaceRows(props: {
   );
   const getItemKey = createMemo(() => {
     const rows = props.rows;
-    // Geometry updates reuse positions; replacing rows invalidates the key mapping.
     return (index: number) => rows[index]!.key;
   });
   const activeId = createMemo(() => props.workspace.activeId);
@@ -298,9 +396,10 @@ export function WorkspaceRows(props: {
   const pinned = createMemo(() => {
     const focused = rowIndexes().get(focusedKey() ?? "");
     const selected = rowIndexes().get(selectedKey() ?? "");
-    // Endpoints admit native Tab from either direction; neighbors let it keep
-    // advancing without intercepting keys or creating a second focus owner.
     const indexes = [0, props.rows.length - 1, selected];
+    for (const key of downloads()) {
+      indexes.push(rowIndexes().get(key));
+    }
     if (focused !== undefined) {
       indexes.push(focused - 1, focused, focused + 1);
     }
@@ -313,8 +412,6 @@ export function WorkspaceRows(props: {
       return;
     }
     const items = virtualizer.getVirtualItems();
-    // A revealed scroller can still carry its last hidden (zero-height) rect
-    // until ResizeObserver runs. Keep retained rows through that empty range.
     if (items.length) {
       setWindow({ items, height: virtualizer.getTotalSize() });
     }
@@ -348,11 +445,9 @@ export function WorkspaceRows(props: {
     (next) => {
       const scroller = props.viewport;
       if (!next?.active || !scroller) {
-        // Hidden rows report zero height; do not overwrite measured sizes.
         virtualizer.setOptions({ ...virtualizer.options, useCachedMeasurements: true });
         return;
       }
-      // The virtualizer keeps removed keys; retain sizes only for current files.
       for (const key of virtualizer.itemSizeCache.keys()) {
         if (!next.indexes.has(key)) {
           virtualizer.itemSizeCache.delete(key);
@@ -456,12 +551,17 @@ export function WorkspaceRows(props: {
     return (
       <div class="workspace-desktop__branch">
         <Show
-          when={childProps.row.directory}
+          when={childProps.row.directory && props.workspace.presentation !== undefined}
           fallback={
             <RailRow
               file={childProps.row}
               workspace={props.workspace}
               depth={props.depth}
+              directory={childProps.row.directory}
+              onDownloadStart={() => retainDownload(childProps.row.key)}
+              onToggle={() =>
+                props.workspace.onBrowsePath(childProps.row.workspacePath ?? childProps.row.path)
+              }
               position={childProps.position}
               setSize={childProps.setSize}
             />
@@ -517,29 +617,31 @@ export function WorkspaceRows(props: {
                   active={active()}
                   instant={instant()}
                 >
-                  <Errored
-                    fallback={(error) => (
-                      <div class="workspace-desktop__notice" role="alert">
-                        {formatUiError(error())}
-                      </div>
-                    )}
-                  >
-                    <Loading
-                      on={directory()}
-                      fallback={
-                        <div class="workspace-desktop__notice" role="status">
-                          {t("chat.workspaceFiles.loading")}
+                  <Show when={!browser()}>
+                    <Errored
+                      fallback={(error) => (
+                        <div class="workspace-desktop__notice" role="alert">
+                          {formatUiError(error())}
                         </div>
-                      }
+                      )}
                     >
-                      {latest(read)}
-                      <Show when={isPending(read)}>
-                        <div class="workspace-desktop__notice" role="status">
-                          {t("chat.workspaceFiles.loading")}
-                        </div>
-                      </Show>
-                    </Loading>
-                  </Errored>
+                      <Loading
+                        on={directory()}
+                        fallback={
+                          <div class="workspace-desktop__notice" role="status">
+                            {t("chat.workspaceFiles.loading")}
+                          </div>
+                        }
+                      >
+                        {latest(read)}
+                        <Show when={isPending(read)}>
+                          <div class="workspace-desktop__notice" role="status">
+                            {t("chat.workspaceFiles.loading")}
+                          </div>
+                        </Show>
+                      </Loading>
+                    </Errored>
+                  </Show>
                   <Show when={browser()?.truncated}>
                     <div class="workspace-desktop__notice" role="status">
                       {t("chat.workspaceFiles.truncated")}

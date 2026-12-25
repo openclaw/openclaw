@@ -7,7 +7,7 @@ read_when:
 title: "Raspberry Pi"
 ---
 
-Run a persistent, always-on OpenClaw Gateway on a Raspberry Pi. Since the Pi is just the gateway (models run in the cloud via API), even a modest Pi handles the workload well -- typical hardware cost is **$35-80 one-time**, no monthly fees.
+Run an always-on OpenClaw Gateway on a Raspberry Pi. Models run in the cloud, so even a modest Pi works. Hardware typically costs **$35-80 one-time**.
 
 ## Hardware compatibility
 
@@ -25,11 +25,9 @@ Run a persistent, always-on OpenClaw Gateway on a Raspberry Pi. Since the Pi is 
 
 ## Prerequisites
 
-- Raspberry Pi 4 or 5 with 2 GB+ RAM (4 GB recommended)
-- MicroSD card (16 GB+) or USB SSD (better performance)
+- Raspberry Pi and storage from the list above
 - Official Pi power supply
 - Network connection (Ethernet or WiFi)
-- 64-bit Raspberry Pi OS (required -- do not use 32-bit)
 - About 30 minutes
 
 ## Setup
@@ -114,40 +112,41 @@ Run a persistent, always-on OpenClaw Gateway on a Raspberry Pi. Since the Pi is 
   </Step>
 
   <Step title="Access the Control UI">
-    On your computer, get a dashboard URL from the Pi:
+    Keep the Gateway bound to loopback. On your computer, start an [SSH tunnel](/gateway/remote)
+    and leave it running:
 
     ```bash
-    ssh user@gateway-host 'openclaw dashboard --no-open'
+    ssh -N -L 127.0.0.1:18789:127.0.0.1:18789 user@gateway-host
     ```
 
-    Then create an SSH tunnel in another terminal:
+    In a second terminal on your computer, get a one-time pairing link from the Pi:
 
     ```bash
-    ssh -N -L 18789:127.0.0.1:18789 user@gateway-host
+    ssh user@gateway-host 'openclaw dashboard --json --browser-only'
     ```
 
-    Open the printed URL in your local browser. For always-on remote access, see [Tailscale integration](/gateway/tailscale).
+    Open the full `browserUrl` from the JSON output in your local browser within ten minutes.
+    The tunnel provides network access, but the plain dashboard URL does not pair a new browser.
+    Treat the pairing link and JSON output as credentials: do not share them in logs or support requests.
+
+    See [Dashboard](/web/dashboard) for pairing details and [Tailscale integration](/gateway/tailscale)
+    for always-on remote access.
 
   </Step>
 </Steps>
 
 ## Performance tips
 
-**Use a USB SSD** -- SD cards are slow and wear out. A USB SSD dramatically improves performance and survives more write cycles; use it for `OPENCLAW_STATE_DIR` if you keep the OS on SD. See the [Pi USB boot guide](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#usb-mass-storage-boot).
+**Use a USB SSD** -- SD cards are slow and wear out. Use a USB SSD for `OPENCLAW_STATE_DIR` if you keep the OS on SD. See the [Pi USB boot guide](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#usb-mass-storage-boot).
 
-**Enable module compile cache** -- Speeds up repeated CLI invocations on lower-power Pi hosts. `OPENCLAW_NO_RESPAWN=1` keeps routine Gateway restarts in-process, avoiding extra process handoffs and keeping PID tracking simple on small hosts:
+**Speed up CLI commands** -- Set a compile cache for the command, not for the Gateway service:
 
 ```bash
-grep -q 'NODE_COMPILE_CACHE=/var/tmp/openclaw-compile-cache' ~/.bashrc || cat >> ~/.bashrc <<'EOF'
-export NODE_COMPILE_CACHE=/var/tmp/openclaw-compile-cache
 mkdir -p /var/tmp/openclaw-compile-cache
-export OPENCLAW_NO_RESPAWN=1
-EOF
-source ~/.bashrc
+NODE_COMPILE_CACHE=/var/tmp/openclaw-compile-cache openclaw status
 ```
 
-Use `/var/tmp`, not `/tmp` -- some distros clear `/tmp` on boot, which drops the warmed cache.
-The Gateway main thread stays uncached to avoid synchronous cache writes delaying startup or shutdown. Workers retain the cache; see the [Gateway cache policy](/gateway#module-compile-cache).
+Use `/var/tmp`, because some distros clear `/tmp` on boot.
 
 **Reduce memory usage** -- For headless setups, free GPU memory and disable unused services:
 
@@ -156,7 +155,7 @@ echo 'gpu_mem=16' | sudo tee -a /boot/config.txt
 sudo systemctl disable bluetooth
 ```
 
-**systemd drop-in for host-specific startup tuning** -- The managed unit owns the generic restart policy (`Restart=always`, `RestartSec=5`). If this Pi is mostly running OpenClaw, add a service drop-in for host-specific startup settings only:
+**Allow a slower start** -- If the Gateway times out while starting, raise the limit in a systemd drop-in:
 
 ```bash
 systemctl --user edit openclaw-gateway.service
@@ -164,16 +163,18 @@ systemctl --user edit openclaw-gateway.service
 
 ```ini
 [Service]
-Environment=OPENCLAW_NO_RESPAWN=1
-Environment=NODE_COMPILE_CACHE=/var/tmp/openclaw-compile-cache
 TimeoutStartSec=90
 ```
 
-Then `systemctl --user daemon-reload && systemctl --user restart openclaw-gateway.service`. On a headless Pi, also enable lingering once so the user service survives logout: `sudo loginctl enable-linger "$(whoami)"`.
+Then `systemctl --user daemon-reload && systemctl --user restart openclaw-gateway.service`. On a headless Pi, enable lingering once so the service survives logout: `sudo loginctl enable-linger "$(whoami)"`.
+
+Keep `OPENCLAW_NO_RESPAWN` and `NODE_COMPILE_CACHE` out of the Gateway service
+environment and shell startup files. They can make updates fail; see
+[the recovery steps](/install/updating#startup-tuning-blocks-updates).
 
 ## Recommended model setup
 
-Since the Pi only runs the gateway, use cloud-hosted API models -- do not run local LLMs on a Pi, even small models are too slow to be useful:
+Use cloud-hosted models. Even small local models are too slow on a Pi:
 
 ```json
 {
@@ -190,7 +191,7 @@ Since the Pi only runs the gateway, use cloud-hosted API models -- do not run lo
 
 ## ARM binary notes
 
-Most OpenClaw features work on ARM64 without changes (Node.js, Telegram, WhatsApp/Baileys, Chromium). The binaries that occasionally lack ARM builds are typically optional Go/Rust CLI tools shipped by skills. Verify architecture with `uname -m` (should show `aarch64`), then check a missing binary's release page for `linux-arm64` / `aarch64` artifacts before falling back to building from source.
+Most OpenClaw features work on ARM64. Optional CLI tools shipped by skills sometimes lack ARM builds. Check the architecture with `uname -m` (should show `aarch64`), then look for a `linux-arm64` / `aarch64` release before building from source.
 
 ## Persistence and backups
 
@@ -199,20 +200,16 @@ OpenClaw state lives under:
 - `~/.openclaw/` -- `openclaw.json`, shared and per-agent SQLite auth stores, channel/provider state, sessions.
 - `~/.openclaw/workspace/` -- agent workspace (SOUL.md, memory, artifacts).
 
-These survive reboots and benefit from SSD over SD card for both performance and longevity. Create a backup archive with:
+These survive reboots. Create a backup archive with:
 
 ```bash
 openclaw backup create
 openclaw backup restore <archive.tar.gz> --target <fresh-directory>
 ```
 
-Absolute symbolic links keep their original target locations, including links
-to separately backed-up config or credentials. Review these links before
-activating state on another host or at another path; see the
-[backup symbolic-link caveat](/cli/backup#what-gets-backed-up).
-Restore verifies and extracts into a fresh staging directory; activation is a
-separate offline step. See [Restore a full archive](/install/backups#restore-a-full-archive)
-for the rollback warnings and activation sequence.
+Restore extracts into a fresh staging directory and does not activate it. Follow
+[Restore a full archive](/install/backups#restore-a-full-archive) for the remaining
+steps, rollback warnings, and symbolic-link checks.
 
 ## Troubleshooting
 
@@ -222,7 +219,7 @@ for the rollback warnings and activation sequence.
 
 **Service will not start** -- Check logs with `journalctl --user -u openclaw-gateway.service --no-pager -n 100` and run `openclaw doctor --non-interactive`. If this is a headless Pi, also verify lingering is enabled: `sudo loginctl enable-linger "$(whoami)"`.
 
-**ARM binary issues** -- If a skill fails with "exec format error", check whether the binary has an ARM64 build. Verify architecture with `uname -m` (should show `aarch64`).
+**ARM binary issues** -- If a skill fails with "exec format error", check whether the binary has an ARM64 build.
 
 **WiFi drops** -- Disable WiFi power management: `sudo iwconfig wlan0 power off`.
 

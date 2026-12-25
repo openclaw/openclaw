@@ -29,7 +29,6 @@ function namespaceHasValue(node: ts.ModuleDeclaration): boolean {
   });
 }
 
-/** Prove the exact default node:fs binding permitted by the restart preflight. */
 export function createLegacyStorePreflightBindingProof(sourceFile: ts.SourceFile) {
   const hasFsImport = sourceFile.statements.some(
     (statement) =>
@@ -71,7 +70,6 @@ export function createLegacyStorePreflightBindingProof(sourceFile: ts.SourceFile
       ) {
         shadows.add(node);
       }
-      // Body vars do not bind references in parameter default expressions.
       node.forEachChild((child) => visit(child, node, node));
       return;
     }
@@ -125,8 +123,6 @@ export function createLegacyStorePreflightBindingProof(sourceFile: ts.SourceFile
       return false;
     }
     for (let scope: ts.Node | undefined = identifier.parent; scope; scope = scope.parent) {
-      // The native binding query preserves the import even with conflicting
-      // declarations at module scope; inner value declarations shadow it.
       if (scope === sourceFile) {
         return true;
       }

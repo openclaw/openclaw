@@ -121,7 +121,7 @@ enum ApplicationRelocator {
         let plistURL: URL
     }
 
-    private struct BundleReplacementSnapshot: Sendable {
+    struct BundleReplacementSnapshot: Sendable {
         let bundleURL: URL
         let bundleIdentifier: String
         let codeDirectoryHash: Data
@@ -141,7 +141,8 @@ enum ApplicationRelocator {
 
     private static let logger = Logger(subsystem: "ai.openclaw", category: "app-relocation")
     private static var bundleReplacementSnapshot: BundleReplacementSnapshot?
-    private static var bundleReplacementSource: DispatchSourceFileSystemObject?
+    private static var bundleReplacementWatcher: CoalescingFSEventsWatcher?
+    private static var linkedBundleWatcher: (url: URL, watcher: CoalescingFSEventsWatcher)?
     private static var bundleReplacementRecoveryTask: Task<Void, Never>?
     private static var bundleReplacementCheckPending = false
     private static var bundleReplacementHandoffInProgress = false
@@ -605,30 +606,78 @@ extension ApplicationRelocator {
             codeDirectoryHash: runningIdentity.codeDirectoryHash,
             requirementData: runningIdentity.requirementData)
 
-        let descriptor = open(bundleURL.deletingLastPathComponent().path, O_EVTONLY | O_CLOEXEC)
-        guard descriptor >= 0 else {
-            self.logger.error("Could not monitor installed app directory: errno \(errno)")
+        let watcher = self.installedBundleWatcher(at: bundleURL, onChange: self.enqueueBundleChange)
+        guard let watcher, watcher.start() else {
+            self.logger.error("Could not monitor the installed app for replacement")
             self.bundleReplacementSnapshot = nil
             return
         }
-        let source = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: descriptor,
-            eventMask: [.write, .delete, .rename, .revoke],
-            queue: .main)
-        source.setEventHandler {
-            Task { @MainActor in
-                ApplicationRelocator.bundleDirectoryDidChange()
-            }
-        }
-        source.setCancelHandler {
-            Darwin.close(descriptor)
-        }
-        self.bundleReplacementSource = source
-        source.resume()
+        self.bundleReplacementWatcher = watcher
         // Reconcile once after arming. This closes the launch-to-watch window even
         // when the directory event coalesced before the source became active.
         self.bundleDirectoryDidChange()
         self.logger.notice("Monitoring the installed app for signed replacement")
+    }
+
+    static func installedBundleWatcher(
+        at bundleURL: URL,
+        onChange: @escaping @Sendable () -> Void) -> CoalescingFSEventsWatcher?
+    {
+        // The parent stays installed while an updater moves the old bundle aside.
+        let parent = bundleURL.deletingLastPathComponent()
+        // FSEvents reports physical paths. Foundation can shorten /private/var back to /var.
+        var ancestor = parent
+        var missingComponents: [String] = []
+        var resolved = realpath(ancestor.path, nil)
+        // WatchRoot also reports creation of a directory that a published link points into.
+        while resolved == nil, errno == ENOENT, ancestor.path != "/" {
+            missingComponents.append(ancestor.lastPathComponent)
+            ancestor.deleteLastPathComponent()
+            resolved = realpath(ancestor.path, nil)
+        }
+        guard let resolved else { return nil }
+        defer { free(resolved) }
+        let parentPath = missingComponents.reversed().reduce(String(cString: resolved)) {
+            ($0 as NSString).appendingPathComponent($1)
+        }
+        let volume = try? ancestor.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+        let caseSensitive = volume?.volumeSupportsCaseSensitiveNames == true
+        @Sendable func comparisonPath(_ path: String) -> String {
+            caseSensitive ? path : path.folding(options: .caseInsensitive, locale: nil)
+        }
+        let bundlePath = comparisonPath((parentPath as NSString).appendingPathComponent(bundleURL.lastPathComponent))
+        let descendantPrefix = bundlePath + "/"
+        return CoalescingFSEventsWatcher(
+            paths: [parentPath],
+            queue: DispatchQueue(label: "ai.openclaw.app-replacement"),
+            shouldNotify: { eventPath, mustScanSubdirectories in
+                let path = comparisonPath(eventPath)
+                if path == bundlePath || path.hasPrefix(descendantPrefix) { return true }
+                // A coalesced subtree can contain the bundle even when its own path is absent.
+                return mustScanSubdirectories && (path == "/" || bundlePath.hasPrefix(path + "/"))
+            },
+            onChange: onChange)
+    }
+
+    private nonisolated static func enqueueBundleChange() {
+        Task { @MainActor in self.bundleDirectoryDidChange() }
+    }
+
+    private static func observeLinkedBundle(at bundleURL: URL) {
+        // A publisher may switch the installed symlink before finishing its target elsewhere.
+        let destination = try? FileManager.default.destinationOfSymbolicLink(atPath: bundleURL.path)
+        let target = destination.map {
+            URL(fileURLWithPath: $0, relativeTo: bundleURL.deletingLastPathComponent()).resolvingSymlinksInPath()
+        }
+        guard target != self.linkedBundleWatcher?.url else { return }
+        self.linkedBundleWatcher?.watcher.stop()
+        self.linkedBundleWatcher = nil
+        guard let target else { return }
+        if let watcher = self.installedBundleWatcher(at: target, onChange: self.enqueueBundleChange), watcher.start() {
+            self.linkedBundleWatcher = (target, watcher)
+        } else {
+            self.logger.warning("Could not monitor the linked app target for changes")
+        }
     }
 
     private static func bundleDirectoryDidChange() {
@@ -639,67 +688,50 @@ extension ApplicationRelocator {
         else { return }
 
         self.bundleReplacementRecoveryTask = Task { @MainActor in
-            defer {
-                self.bundleReplacementRecoveryTask = nil
-                if self.bundleReplacementCheckPending {
-                    self.bundleDirectoryDidChange()
-                }
+            self.bundleReplacementCheckPending = false
+            await self.reconcileInstalledBundle(snapshot)
+            self.bundleReplacementRecoveryTask = nil
+            if self.bundleReplacementCheckPending {
+                self.bundleDirectoryDidChange()
             }
+        }
+    }
 
-            // Atomic replacements can briefly remove the bundle or expose it before
-            // code-signature validation is complete. Keep the old process alive until
-            // the complete replacement is present and trusted.
-            var attempt = 0
-            while !Task.isCancelled {
-                self.bundleReplacementCheckPending = false
-                let evaluation = await Task.detached(priority: .utility) {
-                    self.replacementEvaluationOnDisk(for: snapshot)
-                }.value
-                switch evaluation {
-                case .unchanged:
-                    self.bundleReplacementHandoffAttempt = 0
-                    self.bundleReplacementHandoffTargetHash = nil
-                    if self.bundleReplacementCheckPending {
-                        continue
-                    }
-                    return
-                case .waitForTrustedReplacement:
-                    if attempt == 120 {
-                        self.logger.warning(
-                            "Installed app is still incomplete or untrusted; continuing replacement recovery")
-                    }
-                    let retryDelay: Duration = attempt < 120 ? .milliseconds(250) : .seconds(5)
-                    attempt += 1
-                    try? await Task.sleep(for: retryDelay)
-                    guard !Task.isCancelled else { return }
-                case let .relaunch(launchReference, launchCodeDirectoryHash):
-                    if self.bundleReplacementHandoffTargetHash != launchCodeDirectoryHash {
-                        self.bundleReplacementHandoffTargetHash = launchCodeDirectoryHash
-                        self.bundleReplacementHandoffAttempt = 0
-                    }
-                    self.bundleReplacementHandoffAttempt += 1
-                    let handoffAttempt = self.bundleReplacementHandoffAttempt
-                    let maximumAttempts = ReplacementHandoffPolicy.maximumAttempts
-                    self.bundleReplacementCheckPending = false
-                    self.logger.notice(
-                        "Relaunching trusted replacement (attempt \(handoffAttempt)/\(maximumAttempts))")
-                    self.bundleReplacementHandoffInProgress = true
-                    let scheduleResult = self.scheduleReplacementRelaunch(
-                        at: snapshot.bundleURL,
-                        launchReference: launchReference,
-                        codeDirectoryHash: launchCodeDirectoryHash,
-                        attempt: handoffAttempt)
-                    if case let .failed(supervisor) = scheduleResult {
-                        await self.handleReplacementHandoffFailure(
-                            attempt: handoffAttempt,
-                            targetCodeDirectoryHash: launchCodeDirectoryHash,
-                            supervisor: supervisor,
-                            reason: "Could not spawn the trusted replacement")
-                    }
-                    // The task defer clears recovery ownership before draining the
-                    // retry check queued by the failure handler.
-                    return
-                }
+    static func reconcileInstalledBundle(_ snapshot: BundleReplacementSnapshot) async {
+        self.observeLinkedBundle(at: snapshot.bundleURL)
+        let evaluation = await Task.detached(priority: .utility) {
+            self.replacementEvaluationOnDisk(for: snapshot)
+        }.value
+        guard !Task.isCancelled else { return }
+        switch evaluation {
+        case .unchanged:
+            self.bundleReplacementHandoffAttempt = 0
+            self.bundleReplacementHandoffTargetHash = nil
+        case .waitForTrustedReplacement:
+            self.logger.warning("Waiting for the incomplete or untrusted installed app to change")
+        case let .relaunch(launchReference, launchCodeDirectoryHash):
+            if self.bundleReplacementHandoffTargetHash != launchCodeDirectoryHash {
+                self.bundleReplacementHandoffTargetHash = launchCodeDirectoryHash
+                self.bundleReplacementHandoffAttempt = 0
+            }
+            self.bundleReplacementHandoffAttempt += 1
+            let handoffAttempt = self.bundleReplacementHandoffAttempt
+            let maximumAttempts = ReplacementHandoffPolicy.maximumAttempts
+            self.bundleReplacementCheckPending = false
+            self.logger.notice(
+                "Relaunching trusted replacement (attempt \(handoffAttempt)/\(maximumAttempts))")
+            self.bundleReplacementHandoffInProgress = true
+            let scheduleResult = self.scheduleReplacementRelaunch(
+                at: snapshot.bundleURL,
+                launchReference: launchReference,
+                codeDirectoryHash: launchCodeDirectoryHash,
+                attempt: handoffAttempt)
+            if case let .failed(supervisor) = scheduleResult {
+                await self.handleReplacementHandoffFailure(
+                    attempt: handoffAttempt,
+                    targetCodeDirectoryHash: launchCodeDirectoryHash,
+                    supervisor: supervisor,
+                    reason: "Could not spawn the trusted replacement")
             }
         }
     }
@@ -1143,8 +1175,10 @@ extension ApplicationRelocator {
     }
 
     private static func disableBundleReplacementMonitoring() {
-        self.bundleReplacementSource?.cancel()
-        self.bundleReplacementSource = nil
+        self.bundleReplacementWatcher?.stop()
+        self.bundleReplacementWatcher = nil
+        self.linkedBundleWatcher?.watcher.stop()
+        self.linkedBundleWatcher = nil
         self.bundleReplacementSnapshot = nil
         self.bundleReplacementCheckPending = false
         self.bundleReplacementHandoffInProgress = false

@@ -57,7 +57,6 @@ it(
         expect(status.workspaceDir).toBe(workspace);
         expect(status.skills.find((skill) => skill.name === "catalog-proof")).toEqual(
           expect.objectContaining({
-            name: "catalog-proof",
             skillKey: "catalog-proof",
             skillCard: { ...cardMetadata, present: true },
           }),

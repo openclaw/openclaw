@@ -61,7 +61,6 @@ function retryManagedAttachment(
   const available =
     candidate?.expiresAt !== undefined && candidate.expiresAt <= now ? null : candidate;
   if (refreshAttempts >= ASSISTANT_ATTACHMENT_MEDIA_TICKET_MAX_REFRESH_RETRIES) {
-    // Exhaustion stops renewal, not playback: retain a valid ticket only until its expiry.
     return available?.expiresAt
       ? { ...available, refreshAfter: available.expiresAt, refreshAttempts }
       : unavailableManagedAttachment();
@@ -130,7 +129,6 @@ export function prepareManagedAttachmentGrant(
   if (signal.aborted) {
     release();
   }
-  // Holding the native resource distinguishes retirement/recreation from an unchanged miss.
   return {
     sessionKey: scope.sessionKey,
     artifactId: scope.artifactId,
@@ -199,7 +197,6 @@ function resolveManagedAttachmentAvailability(
     attachment.url,
   );
   if (onMediaChange) {
-    // The reader adopts prepared idle retention and resumes the normal subscriber lifecycle.
     resource.retainUntil = undefined;
   }
   const cached = resource.value;
@@ -383,7 +380,10 @@ export function resolveAttachmentSource(
   if (!src) {
     return { status: "checking" as const, reason: undefined, onRetry: undefined };
   }
-  const playback = assistantAvailability.playback ?? attachment.playback ?? "native";
+  const playback =
+    assistantAvailability.playback ??
+    attachment.playback ??
+    (isManagedOutgoingMediaSource(attachment.url) ? "transcode" : "native");
   return {
     status: "available" as const,
     source: {
@@ -418,7 +418,6 @@ export function resolveAttachmentSidebarSource(
     : { status: "unavailable", onRetry: next.onRetry };
 }
 
-/** Resolve fresh authorization at the media owner, then read within the caller's attachment budget. */
 export async function readAttachmentSource(
   attachment: AttachmentItem["attachment"],
   options: ImageRenderOptions,

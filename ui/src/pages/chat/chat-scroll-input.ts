@@ -37,7 +37,7 @@ export function forwardChatWheelToTranscript(
     if (
       /^(auto|scroll)$/.test(style.overflowY) &&
       ((target.scrollHeight > target.clientHeight &&
-        (!target.closest(".chat-footer__context") || contextCanScroll)) ||
+        (!target.matches(".chat-footer__context") || contextCanScroll)) ||
         style.overscrollBehaviorY === "contain" ||
         style.overscrollBehaviorY === "none")
     ) {
@@ -45,8 +45,6 @@ export function forwardChatWheelToTranscript(
     }
   }
 
-  // Deliver intent to the existing history and reader-takeover owners before
-  // moving: setting scrollTop alone leaves queued follow/reveal work active.
   const forwarded = new WheelEvent("wheel", {
     deltaX: event.deltaX,
     deltaY: event.deltaY,
@@ -67,33 +65,70 @@ export function forwardChatWheelToTranscript(
   transcript.scrollBy({ top: event.deltaY * unit, behavior: "instant" });
 }
 
-export function isTranscriptScrollKey(event: KeyboardEvent): boolean {
+export function isTranscriptScrollWheel(event: WheelEvent, transcript: HTMLElement): boolean {
+  if (
+    event.defaultPrevented ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey ||
+    event.shiftKey ||
+    !event.deltaY ||
+    Math.abs(event.deltaX) > Math.abs(event.deltaY)
+  ) {
+    return false;
+  }
+  return scrollReachesTranscript(event, transcript, event.deltaY);
+}
+
+function scrollReachesTranscript(event: Event, transcript: HTMLElement, deltaY: number): boolean {
+  for (const target of event.composedPath()) {
+    if (target === transcript) {
+      break;
+    }
+    if (!(target instanceof HTMLElement)) {
+      continue;
+    }
+    const style = getComputedStyle(target);
+    if (
+      /^(auto|scroll)$/.test(style.overflowY) &&
+      ((deltaY < 0
+        ? target.scrollTop > 0
+        : target.scrollTop < target.scrollHeight - target.clientHeight) ||
+        style.overscrollBehaviorY === "contain" ||
+        style.overscrollBehaviorY === "none")
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isUpwardScrollKey(event: KeyboardEvent): boolean {
+  return (
+    event.key === "ArrowUp" ||
+    event.key === "PageUp" ||
+    event.key === "Home" ||
+    (event.key === " " && event.shiftKey)
+  );
+}
+
+export function isTranscriptScrollKey(event: KeyboardEvent, transcript: HTMLElement): boolean {
   if (event.defaultPrevented || !SCROLL_KEYS.has(event.key)) {
     return false;
   }
   const editingKey = event.key === " " || event.key === "ArrowUp" || event.key === "ArrowDown";
   const pagingKey = !editingKey && !event.shiftKey && !event.altKey && !event.metaKey;
   const applePlatform = isApplePlatform();
-  // macOS forwards plain paging to scrolling; native caret/selection bindings
-  // must not interrupt restoration. Single-line PageUp/Down also bubble elsewhere.
   const nativePaging = pagingKey && !event.ctrlKey && applePlatform;
-  const upward =
-    event.key === "ArrowUp" ||
-    event.key === "PageUp" ||
-    event.key === "Home" ||
-    (event.key === " " && event.shiftKey);
+  const upward = isUpwardScrollKey(event);
   let editabilityResolved = false;
-  // Inspect the composed path so native controls inside shadow roots keep
-  // their navigation keys without cancelling transcript restoration or follow.
   for (const target of event.composedPath()) {
-    if (target === event.currentTarget) {
+    if (target === transcript) {
       break;
     }
     if (!(target instanceof HTMLElement)) {
       continue;
     }
-    // Native media handles playback, volume, and seeking without preventDefault;
-    // only PageUp/Down on the host yield to transcript scrolling.
     if (target instanceof HTMLMediaElement && target.controls && !event.key.startsWith("Page")) {
       return false;
     }
@@ -133,11 +168,14 @@ export function isTranscriptScrollKey(event: KeyboardEvent): boolean {
     if (event.key === " " && target.matches("button, summary")) {
       return false;
     }
-    // Native paging stays in a nested scrollport until its directional edge,
-    // then chains to the transcript. Only the latter is transcript input.
+    const style = getComputedStyle(target);
     if (
-      /^(auto|scroll)$/.test(getComputedStyle(target).overflowY) &&
-      (upward ? target.scrollTop > 0 : target.scrollTop < target.scrollHeight - target.clientHeight)
+      /^(auto|scroll)$/.test(style.overflowY) &&
+      ((upward
+        ? target.scrollTop > 0
+        : target.scrollTop < target.scrollHeight - target.clientHeight) ||
+        style.overscrollBehaviorY === "contain" ||
+        style.overscrollBehaviorY === "none")
     ) {
       return false;
     }
@@ -146,37 +184,44 @@ export function isTranscriptScrollKey(event: KeyboardEvent): boolean {
 }
 
 const HISTORY_TOUCH_INTENT_PX = 8;
-const HISTORY_UPWARD_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
 
 export class TranscriptHistoryInput {
-  private touchY: number | null = null;
+  private touchOrigin: { x: number; y: number } | null = null;
 
   reset(): void {
-    this.touchY = null;
+    this.touchOrigin = null;
   }
 
-  isUpward(event: Event): boolean {
+  isUpward(event: Event, transcript: HTMLElement): boolean {
     let upward =
-      (event instanceof WheelEvent && event.deltaY < 0) ||
+      (event instanceof WheelEvent &&
+        event.deltaY < 0 &&
+        isTranscriptScrollWheel(event, transcript)) ||
       (event instanceof KeyboardEvent &&
-        HISTORY_UPWARD_KEYS.has(event.key) &&
-        isTranscriptScrollKey(event));
+        isUpwardScrollKey(event) &&
+        isTranscriptScrollKey(event, transcript));
     if (typeof TouchEvent !== "undefined" && event instanceof TouchEvent) {
-      const touchY = event.touches[0]?.clientY ?? null;
+      const touch = event.touches[0];
       if (event.type === "touchstart") {
-        this.touchY = touchY;
+        this.touchOrigin = touch ? { x: touch.clientX, y: touch.clientY } : null;
         return false;
       }
       if (event.type === "touchend" || event.type === "touchcancel") {
-        this.touchY = null;
+        this.reset();
         return false;
       }
-      const previousTouchY = this.touchY;
-      if (touchY !== null && previousTouchY !== null) {
-        upward = touchY - previousTouchY >= HISTORY_TOUCH_INTENT_PX;
-        if (upward || touchY < previousTouchY) {
-          this.touchY = touchY;
+      const origin = this.touchOrigin;
+      if (touch && origin) {
+        const dy = touch.clientY - origin.y;
+        if (Math.abs(touch.clientX - origin.x) > Math.abs(dy)) {
+          return false;
         }
+        upward = dy >= HISTORY_TOUCH_INTENT_PX;
+        if (upward || dy < 0) {
+          origin.x = touch.clientX;
+          origin.y = touch.clientY;
+        }
+        return upward && scrollReachesTranscript(event, transcript, -dy);
       }
     }
     return upward;

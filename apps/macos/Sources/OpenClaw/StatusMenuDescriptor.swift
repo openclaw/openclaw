@@ -5,6 +5,7 @@ struct StatusMenuDescriptor {
     struct Snapshot {
         var isPaused = false
         var connection: Connection = .connected
+        var showsTokenHelp = false
         var quickChatEnabled = false
         var debugEnabled = false
         var updateReady = false
@@ -15,6 +16,11 @@ struct StatusMenuDescriptor {
         var mainSessionKey = "main"
         var approvals: [ExecApprovalQueueItem] = []
         var gateways: [DashboardGatewayMenuItem] = []
+        var removal: MacOpenClawIDRemoval?
+        var openClawIDAvailable = false
+        /// This Mac's OpenClaw ID claw needs a new sign-in before it can reconnect.
+        var openClawIDSignInEnded = false
+        var openClawIDIssue: MacOpenClawIDConnectionIssue?
         var now = Date()
     }
 
@@ -23,6 +29,7 @@ struct StatusMenuDescriptor {
         case disconnected
         case connecting
         case connected
+        case dashboardOnly
         case degraded
     }
 
@@ -52,6 +59,8 @@ struct StatusMenuDescriptor {
                 "placeholder"
             case let .action(action):
                 "action.\(action.rawValue)"
+            case let .openClawID(issue):
+                "openclaw-id.\(issue.action.rawValue)"
             case let .summary(summary):
                 "summary.\(summary.rawValue)"
             case let .gateway(gateway, isAlternate):
@@ -69,6 +78,7 @@ struct StatusMenuDescriptor {
         case approval(ExecApprovalQueueItem)
         case placeholder(String)
         case action(Action)
+        case openClawID(MacOpenClawIDConnectionIssue)
         case summary(Summary)
         case gateway(DashboardGatewayMenuItem, isAlternate: Bool)
         case updateReady
@@ -76,11 +86,14 @@ struct StatusMenuDescriptor {
 
     enum Action: String {
         case dashboard
+        case openClawIDSignIn
+        case openClawIDSignInAgain
         case quickChat
         case talkMode
         case allSessions
         case settings
         case connection
+        case localGatewayCredentialHelp
         case debug
         case about
         case quit
@@ -98,7 +111,11 @@ struct StatusMenuDescriptor {
     var sections: [Section]
 
     static func build(from snapshot: Snapshot) -> StatusMenuDescriptor {
-        var sections = [Section(id: "header", entries: [Entry(.header)])]
+        var header = [Entry(.header)]
+        if snapshot.showsTokenHelp {
+            header.append(Entry(.action(.localGatewayCredentialHelp)))
+        }
+        var sections = [Section(id: "header", entries: header)]
         sections.append(self.sessionSection(from: snapshot))
         sections.append(self.actionSection(from: snapshot))
         sections.append(self.summarySection(from: snapshot))
@@ -138,6 +155,9 @@ struct StatusMenuDescriptor {
     private static func sessionSection(from snapshot: Snapshot) -> Section {
         guard snapshot.connection == .connected else {
             let approvals = snapshot.approvals.map { Entry(.approval($0)) }
+            if snapshot.connection == .unconfigured, snapshot.removal != nil {
+                return Section(id: "sessions", entries: approvals)
+            }
             return Section(id: "sessions", entries: approvals + [Entry(.placeholder(
                 self.connectionMessage(snapshot.connection)))])
         }
@@ -173,7 +193,15 @@ struct StatusMenuDescriptor {
     }
 
     private static func actionSection(from snapshot: Snapshot) -> Section {
-        var entries = [Entry(.action(.dashboard))]
+        var entries: [Entry] = []
+        if let issue = snapshot.openClawIDIssue {
+            entries.append(Entry(.openClawID(issue)))
+        } else if snapshot.connection == .unconfigured, snapshot.openClawIDAvailable {
+            entries.append(Entry(.action(.openClawIDSignIn)))
+        } else if snapshot.connection != .unconfigured, snapshot.openClawIDSignInEnded {
+            entries.append(Entry(.action(.openClawIDSignInAgain)))
+        }
+        entries.append(Entry(.action(.dashboard)))
         if snapshot.quickChatEnabled {
             entries.append(Entry(.action(.quickChat)))
         }
@@ -211,6 +239,8 @@ struct StatusMenuDescriptor {
             String(localized: "Gateway disconnected")
         case .connecting:
             String(localized: "Connecting…")
+        case .dashboardOnly:
+            GatewayConnectionPresentation(state: .connected).statusLine
         case .connected:
             String(localized: "No recent sessions")
         case .degraded:

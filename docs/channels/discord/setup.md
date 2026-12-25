@@ -9,6 +9,16 @@ sidebarTitle: "Setup"
 
 Everything needed to get a Discord bot running: create the application, grant intents, invite it to a server, pair it, and prepare a guild workspace.
 
+## Install
+
+If the Discord plugin is not installed yet, run:
+
+```bash
+openclaw plugins install @openclaw/discord
+```
+
+See [Plugins](/tools/plugin) for install options.
+
 ## Quick setup
 
 Create a Discord application with a bot, add the bot to your server, and pair it with OpenClaw. Use a private server if you can; [create one first](https://support.discord.com/hc/en-us/articles/204849977-How-do-I-create-a-server) (**Create My Own > For me and my friends**) if needed.
@@ -33,9 +43,7 @@ Create a Discord application with a bot, add the bot to your server, and pair it
   <Step title="Copy your bot token">
     On the **Bot** page, click **Reset Token** and copy the token.
 
-    <Note>
-    Despite the name, this generates your first token — nothing is being "reset."
-    </Note>
+    On a new bot, this generates your first token.
 
   </Step>
 
@@ -57,7 +65,7 @@ Create a Discord application with a bot, add the bot to your server, and pair it
       - Attach Files
       - Add Reactions (optional)
 
-    That is the baseline for normal text channels. If the bot will post in threads — including forum or media channel workflows that create or continue a thread — also enable **Send Messages in Threads**.
+    If the bot will post in threads, including forum or media channels, also enable **Send Messages in Threads**.
 
     Copy the generated URL, open it in a browser, select your server, and click **Continue**. The bot should now appear in your server.
 
@@ -102,9 +110,9 @@ openclaw config patch --file ./discord.patch.json5
 openclaw gateway
 ```
 
-    If OpenClaw already runs as a background service, restart it via the OpenClaw Mac app or by stopping and restarting the `openclaw gateway run` process.
-    For managed service installs, run `openclaw gateway install` from a shell where `DISCORD_BOT_TOKEN` is set, or store the variable in `~/.openclaw/.env` so the service can resolve the env SecretRef after restart.
-    If your host is blocked or rate-limited by Discord's startup application lookup, set the application/client ID from the Developer Portal so startup can skip that REST call: `channels.discord.applicationId` for the default account, or `channels.discord.accounts.<accountId>.applicationId` per bot.
+    If OpenClaw already runs, restart it instead of starting a second Gateway. For a managed service, store `DISCORD_BOT_TOKEN` in `~/.openclaw/.env`, or run `openclaw gateway install` from a shell where it is set.
+
+    If Discord blocks or rate-limits the application lookup at startup, set `channels.discord.applicationId` to the application ID from the Developer Portal. For a named account, use `channels.discord.accounts.<accountId>.applicationId`.
 
   </Step>
 
@@ -117,32 +125,9 @@ openclaw gateway
         > "I already set my Discord bot token in config. Please finish Discord setup with User ID `<user_id>` and Server ID `<server_id>`."
       </Tab>
       <Tab title="CLI / config">
-        File-based config:
+        The patch from the previous step is all a single bot needs. `channels.discord.token` accepts a plaintext string or an env, file, exec, or store SecretRef. See [Secrets Management](/gateway/secrets).
 
-```json5
-{
-  channels: {
-    discord: {
-      enabled: true,
-      token: {
-        source: "env",
-        provider: "default",
-        id: "DISCORD_BOT_TOKEN",
-      },
-    },
-  },
-}
-```
-
-        Env fallback for the default account:
-
-```bash
-DISCORD_BOT_TOKEN=...
-```
-
-        For scripted or remote setup, write the same JSON5 block with `openclaw config patch --file ./discord.patch.json5 --dry-run`, then rerun without `--dry-run`. Plaintext `token` strings work too, and SecretRef values are supported for `channels.discord.token` across env/file/exec/store providers. See [Secrets Management](/gateway/secrets).
-
-        For multiple Discord bots, keep each bot token and application ID under its account. A top-level `channels.discord.applicationId` is inherited by accounts, so only set it there when every account uses the same application ID.
+        For multiple Discord bots, keep each bot token and application ID under its account. Set `channels.discord.applicationId` at the top level only when every account uses the same application.
 
 ```json5
 {
@@ -193,16 +178,13 @@ openclaw pairing approve discord <CODE>
   </Step>
 </Steps>
 
-If Discord cannot grant Message Content Intent, OpenClaw can still operate in DMs and in
-guild channels where users explicitly mention the bot. Set
-`channels.discord.intents.messageContent: false` so the Gateway does not request the
-unavailable privileged intent, and keep `requireMention: true` on every configured guild
-channel. Discord omits user-authored content from other guild messages in this mode.
+If Discord cannot grant Message Content Intent, OpenClaw still works in DMs and in guild
+channels where users mention the bot. Set `channels.discord.intents.messageContent: false`
+and keep `requireMention: true` on every configured guild channel.
 
 <Note>
-Token resolution is account-aware. Config token values win over the env fallback, and `DISCORD_BOT_TOKEN` is only used for the default account.
-If two enabled Discord accounts resolve to the same bot token, OpenClaw starts only one gateway monitor for that token: a config-sourced token wins over the env fallback; otherwise the first enabled account wins and the duplicate account is reported disabled with reason `duplicate bot token`.
-For advanced outbound calls (message tool/channel actions), an explicit per-call `token` is used for that call. This applies to send and read/check-style actions (read/search/fetch/thread/pins/permissions). Account policy/retry settings still come from the selected account in the active runtime snapshot.
+A token in config wins over `DISCORD_BOT_TOKEN`, which applies only to the default account.
+If two enabled accounts use the same bot token, only one starts. The other is reported disabled with reason `duplicate bot token`.
 </Note>
 
 ## Recommended: Set up a guild workspace
@@ -218,6 +200,10 @@ Once DMs work, you can turn your server into a full workspace where each channel
         > "Add my Discord Server ID `<server_id>` to the guild allowlist"
       </Tab>
       <Tab title="Config">
+        Merge these keys into the existing `channels.discord` object in
+        `~/.openclaw/openclaw.json` (or the path printed by `openclaw config file`).
+        Keep your token and other settings. Replace `YOUR_SERVER_ID` and
+        `YOUR_USER_ID` with the IDs you copied.
 
 ```json5
 {
@@ -243,37 +229,23 @@ Once DMs work, you can turn your server into a full workspace where each channel
   <Step title="Allow responses without @mention">
     By default, the agent only responds in guild channels when @mentioned. On a private server you probably want it to respond to every message.
 
-    In guild channels, normal replies post automatically by default. For shared always-on rooms, opt into `messages.groupChat.visibleReplies: "message_tool"` so the agent can lurk and only post when it decides a channel reply is useful. This works best with latest-generation, tool-reliable models such as GPT-6 Astra. Ambient room events stay quiet unless the tool sends. See [Ambient room events](/channels/ambient-room-events) for the full lurk-mode config.
-
-    If Discord shows typing and the logs show token usage but no posted message, check whether the turn was configured as an ambient room event or opted into message-tool visible replies.
-
-    Session-busy notices also respect this reply policy. For ambient events and message-tool replies, Discord records the failure and suppressed notice in Gateway logs without posting to the room.
-
     <Tabs>
       <Tab title="Ask your agent">
         > "Allow my agent to respond on this server without having to be @mentioned"
       </Tab>
       <Tab title="Config">
-        Set `requireMention: false` in your guild config:
+        Run this on the Gateway host, with your server ID in place of `YOUR_SERVER_ID`:
 
-```json5
-{
-  channels: {
-    discord: {
-      guilds: {
-        YOUR_SERVER_ID: {
-          requireMention: false,
-        },
-      },
-    },
-  },
-}
+```bash
+openclaw config set 'channels.discord.guilds.YOUR_SERVER_ID.requireMention' false
 ```
-
-        To require message-tool sends for visible group/channel replies, set `messages.groupChat.visibleReplies: "message_tool"`.
 
       </Tab>
     </Tabs>
+
+    To let the agent stay quiet unless it decides a reply is useful, set `messages.groupChat.visibleReplies: "message_tool"`. This needs a model that uses tools reliably. See [Ambient room events](/channels/ambient-room-events).
+
+    If Discord shows typing and the logs show token usage but nothing is posted, check whether this setting or an ambient room event is active.
 
   </Step>
 
@@ -292,4 +264,4 @@ Once DMs work, you can turn your server into a full workspace where each channel
   </Step>
 </Steps>
 
-Now create channels and start chatting. The agent sees the channel name, and each channel is an isolated session — set up `#coding`, `#home`, `#research`, or whatever fits your workflow.
+Now create channels such as `#coding` or `#home` and start chatting. The agent sees the channel name, and each channel is a separate session.

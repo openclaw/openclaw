@@ -1,6 +1,9 @@
 import { requireGitCommandOutput, type GitCommandOptions } from "../../infra/git-exec.js";
+import { appendGitConfig } from "../../infra/git-maintenance-env.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { withIsolatedWorktreeGitTransport } from "./base-fetch.js";
 import { requireGit, requireGitBuffer, runGit, WORKTREE_CHECKOUT_TIMEOUT_MS } from "./git.js";
+import { WorktreeObjectsUnavailableError } from "./repository-errors.js";
 
 const log = createSubsystemLogger("agents/worktrees");
 
@@ -34,7 +37,7 @@ async function readOptionalGitConfig(
 }
 
 export function missingObjectsError(commit: string, count: number): Error {
-  return new Error(
+  return new WorktreeObjectsUnavailableError(
     `Repository is missing ${count} objects for ${commit}; fetch or repair the clone.`,
   );
 }
@@ -59,30 +62,32 @@ export async function hydrateCommitObjects(
     if (!remote) {
       throw missingObjectsError(commit, missing.length);
     }
-    // Hydrate once under the checkout budget; objectsize must never fetch one blob at a time.
-    // Shared commits do not prove that their promised blobs are present.
-    // --refetch hints auto-maintenance to repack (gc.autoPackLimit=1); that repack must
-    // never run inside the allocation lease.
-    await requireGit(
+    await withIsolatedWorktreeGitTransport(
       repoRoot,
-      [
-        "fetch",
-        "--refetch",
-        // Even refetch's noop negotiator otherwise parses every local ref tip.
-        `--negotiation-tip=${commit}`,
-        "--no-auto-maintenance",
-        remote,
-        "--no-tags",
-        "--no-prune",
-        "--no-write-fetch-head",
-        "--recurse-submodules=no",
-        "--stdin",
-      ],
-      {
-        ...options,
-        input: Buffer.from(`${missing.join("\n")}\n`),
-        timeoutMs: WORKTREE_CHECKOUT_TIMEOUT_MS,
-      },
+      repoRoot,
+      options,
+      (transport) =>
+        requireGit(
+          repoRoot,
+          [
+            "fetch",
+            "--quiet",
+            "--no-auto-maintenance",
+            remote,
+            "--no-tags",
+            "--no-prune",
+            "--no-write-fetch-head",
+            "--recurse-submodules=no",
+            "--stdin",
+          ],
+          {
+            ...transport,
+            env: appendGitConfig(transport.env ?? {}, [["fetch.negotiationAlgorithm", "noop"]]),
+            input: Buffer.from(`${missing.join("\n")}\n`),
+            timeoutMs: WORKTREE_CHECKOUT_TIMEOUT_MS,
+          },
+        ),
+      remote,
     ).catch((error: unknown) => {
       log.warn(
         `worktree prefetch failed: ${missing.length} missing objects for ${commit}; check the promisor remote.`,

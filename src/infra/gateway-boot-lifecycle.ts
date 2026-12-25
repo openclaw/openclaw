@@ -1,4 +1,3 @@
-// Persists gateway boot outcomes for supervisor crash-loop decisions.
 import { formatCliCommand } from "../cli/command-format.js";
 import { createSubsystemLogger, type SubsystemLogger } from "../logging/subsystem.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -11,8 +10,9 @@ import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-
 import { resolveRuntimeServiceCommit, VERSION } from "../version.js";
 import {
   buildGatewayCrashLoopBreakerDecision,
-  maintenanceStartupReasons,
+  isRepairableMaintenanceStartupFailure,
 } from "./gateway-boot-lifecycle.kernel.js";
+import { recordGatewayBootRestart } from "./gateway-boot-restart.js";
 import {
   publishGatewayRecentCrashes,
   formatGatewayCrash,
@@ -35,7 +35,6 @@ export async function readGatewayRecentCrashesAsync(
   return reply?.crashes ?? [];
 }
 
-/** Reports the predecessor once, after startup, through the boot owner's worker. */
 export async function reportPreviousGatewayCrash(
   previous: GatewayCrashRecord,
   log: Pick<SubsystemLogger, "warn">,
@@ -56,9 +55,7 @@ export async function reportPreviousGatewayCrash(
       publishGatewayRecentCrashes(result.crashes);
       crash = result.crash ?? previous;
     }
-  } catch {
-    // Inspection and enrichment cannot erase the durable unclean-exit fact.
-  }
+  } catch {}
   log.warn(`previous Gateway run ended unexpectedly: ${formatGatewayCrash(crash)}`);
 }
 
@@ -76,11 +73,6 @@ export function formatGatewayRepeatedSignalHint(
 ): string {
   return `${observation} ${signal} ${count} times in 5 min: another supervisor may be managing this Gateway — see \`openclaw gateway status --deep\``;
 }
-/**
- * The breaker only self-clears after the full window drains. Operator surfaces name the manual
- * override command, not the internal RPC. Account hints carry accountId to avoid starting a
- * different default account than the warning named.
- */
 export function formatGatewayCrashLoopManualChannelStartHint(target?: {
   channelId: string;
   accountId?: string;
@@ -126,30 +118,46 @@ export type GatewayBootLifecycleStart = {
   previousCrash?: GatewayCrashRecord;
 };
 
-/** Inspection keeps snapshot preparation off the caller's event loop. */
-export async function readGatewayLastShutdownAsync(env = process.env) {
+async function readLastShutdownRecord(env: NodeJS.ProcessEnv, current?: boolean) {
   const reply = await executeExistingOpenClawStateRead(
     { env },
     { type: "gatewayBoot.lastShutdown", input: undefined },
-    { signal: getAsyncWorkSignal() },
+    { signal: getAsyncWorkSignal(), current },
   );
   return reply?.shutdown;
 }
 
+const isInstallationReplacement = (reason: string | null | undefined): reason is string =>
+  reason?.startsWith("gateway.installation_replaced:") === true;
+
+export async function readGatewayLastShutdownAsync(
+  env = process.env,
+  options?: { plannedRestartOnly: boolean },
+) {
+  const shutdown = await readLastShutdownRecord(env);
+  if (options?.plannedRestartOnly && shutdown?.outcome !== "planned_restart") {
+    return undefined;
+  }
+  return shutdown && { reason: shutdown.reason, completedAtMs: shutdown.completedAtMs };
+}
+
 export async function readGatewayLastInstallationReplacementAsync(env = process.env) {
   const lastShutdown = await readGatewayLastShutdownAsync(env);
-  return lastShutdown?.reason?.startsWith("gateway.installation_replaced:")
+  return isInstallationReplacement(lastShutdown?.reason)
     ? { reason: lastShutdown.reason, completedAtMs: lastShutdown.completedAtMs }
     : undefined;
 }
 
-/** Decide from prior boots, then record this boot in the existing lifecycle writer. */
+export async function didGatewayExitForReplacedInstallation(pid: number, env = process.env) {
+  const shutdown = await readLastShutdownRecord(env, true);
+  return shutdown?.pid === pid && isInstallationReplacement(shutdown.reason);
+}
+
 export async function beginGatewayBootLifecycle(
   env: NodeJS.ProcessEnv = process.env,
   nowMs = Date.now(),
   previousOwner?: { pid: number; heartbeatAt?: number },
 ): Promise<GatewayBootLifecycleStart> {
-  // A new startup owns the serving process's diagnostic projection, including failed admission.
   publishGatewayRecentCrashes([]);
   try {
     const context = captureOpenClawStateWorkerContext({ env });
@@ -167,13 +175,22 @@ export async function beginGatewayBootLifecycle(
               ? `Bun ${process.versions.bun}`
               : `Node ${process.versions.node}`,
             supervisor: supervisor ?? undefined,
-            systemdInvocationId: supervisor?.kind === "systemd" ? env.INVOCATION_ID : undefined,
+            systemdInvocationId:
+              supervisor?.kind === "systemd" ||
+              (supervisor?.kind === "external" &&
+                process.platform === "linux" &&
+                env.SYSTEMD_EXEC_PID === String(process.pid))
+                ? env.INVOCATION_ID
+                : undefined,
           },
         },
       }),
     );
     if (result.crashes) {
       publishGatewayRecentCrashes(result.crashes);
+    }
+    if (result.restart) {
+      recordGatewayBootRestart(result.restart, nowMs);
     }
     return result;
   } catch (err) {
@@ -182,7 +199,6 @@ export async function beginGatewayBootLifecycle(
   }
 }
 
-/** A completed agent pass retires only the crash intervals captured by that boot. */
 export async function completeGatewayAgentRestartRecovery(
   agentId: string,
   through: number,
@@ -194,7 +210,6 @@ export async function completeGatewayAgentRestartRecovery(
   );
 }
 
-/** Runtime readers share the boot owner's decision without opening SQLite on the main thread. */
 export async function inspectGatewayCrashLoopBreakerAsync(
   env: NodeJS.ProcessEnv = process.env,
   nowMs = Date.now(),
@@ -208,11 +223,6 @@ export async function inspectGatewayCrashLoopBreakerAsync(
   return reply?.decision ?? buildGatewayCrashLoopBreakerDecision({ uncleanBoots: 0 });
 }
 
-/**
- * Split a stable safe-mode lifetime before channel autostart resumes. A fresh
- * open row makes a process death during recovered channel startup count toward
- * the next breaker decision instead of aging out with the original boot.
- */
 export async function recordGatewayCrashLoopRecovery(
   bootId: string | undefined,
   env: NodeJS.ProcessEnv = process.env,
@@ -266,8 +276,6 @@ export async function completeGatewayBootLifecycle(
       }),
     );
     if (signal && recentStops !== undefined && recentStops >= 3) {
-      // A declared platform supervisor stops and replaces processes on purpose
-      // (Pod deletes, rollouts); repeated stops there are not a competing owner.
       const platformSupervisor = resolveGatewayPlatformSupervisor(env);
       if (platformSupervisor) {
         gatewayLifecycleLog.info(
@@ -282,6 +290,20 @@ export async function completeGatewayBootLifecycle(
   } catch (err) {
     gatewayLifecycleLog.warn(`failed to persist gateway boot outcome; fail-open: ${String(err)}`);
   }
+}
+
+export async function countRepairableGatewayMaintenanceStartupFailures(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<number> {
+  if (!pathMayExistSync(resolveOpenClawStateSqlitePath(env))) {
+    return 0;
+  }
+  const reply = await executeExistingOpenClawStateRead(
+    { env },
+    { type: "gatewayBoot.repairableMaintenanceFailures", input: undefined },
+    { signal: getAsyncWorkSignal(), current: true },
+  );
+  return reply?.count ?? 0;
 }
 
 export function repairGatewayMaintenanceStartupFailures(
@@ -299,8 +321,7 @@ export function repairGatewayMaintenanceStartupFailures(
           kysely
             .updateTable("gateway_boot_lifecycle")
             .set({ outcome: "startup_failure_repaired" })
-            .where("outcome", "=", "startup_failed")
-            .where("startup_reason", "in", maintenanceStartupReasons),
+            .where(isRepairableMaintenanceStartupFailure),
         );
         return Number(result.numAffectedRows ?? 0);
       },

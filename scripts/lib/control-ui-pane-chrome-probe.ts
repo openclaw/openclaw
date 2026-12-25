@@ -1,4 +1,3 @@
-/** Opt-in browser diagnostics, sampled by the existing warm-reload frame loop. */
 export function installPaneChromeProbe() {
   const selectors = {
     headerTrailing: ".chat-pane__header-trailing",
@@ -143,7 +142,6 @@ export function installPaneChromeProbe() {
       if (element instanceof HTMLImageElement) {
         add(element.getAttribute("src") ?? "");
       }
-      // SVG path count is implementation detail; the visible glyph is one node.
       if (element.localName === "svg") {
         add(element.innerHTML);
         return;

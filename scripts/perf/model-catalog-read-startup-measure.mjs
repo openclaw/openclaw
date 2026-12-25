@@ -1,14 +1,3 @@
-// Measure an already-built worker, without a TypeScript loader:
-// node scripts/perf/model-catalog-read-startup-measure.mjs --entry <worker.js> \
-//   --fixture disk-budget|attachment|catalog|code-mode-node --samples 5 --warm-samples 1000 --graph --output <json>
-// Fixtures are created under .local and removed afterward. Optional --input <json>
-// supplies an existing synthetic input instead (catalog expects 40 rows).
-// Omitting --fixture/--input preserves import-only measurements. Alternate base/candidate
-// runs; CPU/allocation cover import + first task, then warm tasks separately. RSS is the
-// whole-process delta, not worker-exclusive memory. --graph adds a separate fresh worker
-// after timing samples: inspector enumerates parsed file scripts after its first result.
-// Code Mode uses 40 synthetic plugin tools and checks fresh cell globals; its built
-// module-count regression uses --fixture code-mode-node --graph --max-modules 240.
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

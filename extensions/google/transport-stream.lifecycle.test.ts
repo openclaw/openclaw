@@ -1,8 +1,12 @@
-// Prepare worker-backed SDK fixtures before the timed first-stream lifecycle cases.
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import "openclaw/plugin-sdk/provider-transport-runtime";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeProviderModel } from "../../packages/ai/src/providers/provider-model.test-support.js";
+import { resetGoogleVertexAdcState } from "./google-oauth.test-support.js";
 import { buildGoogleProvider } from "./provider-registration.js";
+import { createGoogleVertexTransportStreamFn } from "./transport-stream.js";
 
 const { guardedFetch } = vi.hoisted(() => ({ guardedFetch: vi.fn() }));
 vi.mock("openclaw/plugin-sdk/provider-transport-runtime", async (importOriginal) => ({
@@ -131,4 +135,364 @@ describe("Google stream lifecycle", () => {
       JSON.parse(guardedFetch.mock.calls[1]?.[1].body).generationConfig.thinkingConfig,
     ).toEqual({ thinkingLevel: "LOW" });
   });
+});
+
+describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => {
+  const tempDirs: string[] = [];
+
+  async function makeAuthorizedUserAdcEnv(): Promise<string> {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "openclaw-vertex-reliability-"));
+    tempDirs.push(dir);
+    const adcPath = path.join(dir, "application_default_credentials.json");
+    await writeFile(
+      adcPath,
+      JSON.stringify({
+        type: "authorized_user",
+        client_id: "test-client",
+        client_secret: "test-secret",
+        refresh_token: "test-refresh",
+      }),
+      "utf8",
+    );
+    vi.stubEnv("GOOGLE_APPLICATION_CREDENTIALS", adcPath);
+    vi.stubEnv("GOOGLE_CLOUD_PROJECT", "vertex-project");
+    vi.stubEnv("GOOGLE_CLOUD_LOCATION", "global");
+    vi.stubEnv("GOOGLE_CLOUD_QUOTA_PROJECT", "");
+    return adcPath;
+  }
+
+  function makeVertexModel(overrides?: Record<string, unknown>) {
+    return makeProviderModel("google-vertex", "google-vertex", "gemini-2.5-flash", {
+      baseUrl: "https://{location}-aiplatform.googleapis.com",
+      ...overrides,
+    });
+  }
+
+  beforeEach(() => {
+    guardedFetch.mockReset();
+    resetGoogleVertexAdcState();
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    resetGoogleVertexAdcState();
+    for (const dir of tempDirs.splice(0)) {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("retries pre-stream 503/429 when Retry-After fits within the local delay allowance", async () => {
+    vi.useFakeTimers();
+    await makeAuthorizedUserAdcEnv();
+    const tokenFetch = vi.fn(async () =>
+      Response.json({ access_token: "ya29.retry-token", token_type: "Bearer", expires_in: 3600 }),
+    );
+    guardedFetch
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { message: "temporarily unavailable" } }), {
+          status: 503,
+          headers: { "content-type": "application/json", "retry-after": "1" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ error: { message: "quota exceeded", status: "RESOURCE_EXHAUSTED" } }),
+          { status: 429, headers: { "content-type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(response([terminal]));
+
+    const streamFn = createGoogleVertexTransportStreamFn();
+    const stream = await streamFn(
+      makeVertexModel(),
+      { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+      {
+        apiKey: "gcp-vertex-credentials",
+        maxRetryDelayMs: 60_000,
+        fetch: tokenFetch,
+      } as never,
+    );
+    const resultPromise = stream.result();
+    await vi.advanceTimersByTimeAsync(2_200);
+    const result = await resultPromise;
+
+    expect(guardedFetch).toHaveBeenCalledTimes(3);
+    expect(result).toMatchObject(completedResponse);
+  });
+
+  it("does not shorten server Retry-After minimums that exceed the local delay cap", async () => {
+    vi.useFakeTimers();
+    await makeAuthorizedUserAdcEnv();
+    const tokenFetch = vi.fn(async () =>
+      Response.json({ access_token: "ya29.retry-token", token_type: "Bearer", expires_in: 3600 }),
+    );
+    guardedFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { message: "rate limited" } }), {
+        status: 429,
+        headers: { "content-type": "application/json", "retry-after": "3600" },
+      }),
+    );
+
+    const streamFn = createGoogleVertexTransportStreamFn();
+    const stream = await streamFn(
+      makeVertexModel(),
+      { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+      {
+        apiKey: "gcp-vertex-credentials",
+        maxRetryDelayMs: 60_000,
+        fetch: tokenFetch,
+      } as never,
+    );
+    const result = await stream.result();
+
+    expect(guardedFetch).toHaveBeenCalledTimes(1);
+    expect(result.stopReason).toBe("error");
+    expect(result.errorMessage).toContain("429");
+  });
+
+  it("defers headerless 429 responses whose google.rpc.RetryInfo delay exceeds the local cap", async () => {
+    await makeAuthorizedUserAdcEnv();
+    const tokenFetch = vi.fn(async () =>
+      Response.json({ access_token: "ya29.retry-token", token_type: "Bearer", expires_in: 3600 }),
+    );
+    guardedFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 429,
+            message: "Resource exhausted",
+            status: "RESOURCE_EXHAUSTED",
+            details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "32s" }],
+          },
+        }),
+        { status: 429, headers: { "content-type": "application/json" } },
+      ),
+    );
+
+    const streamFn = createGoogleVertexTransportStreamFn();
+    const stream = await streamFn(
+      makeVertexModel(),
+      { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+      {
+        apiKey: "gcp-vertex-credentials",
+        maxRetryDelayMs: 60_000,
+        fetch: tokenFetch,
+      } as never,
+    );
+    const result = await stream.result();
+
+    expect(guardedFetch).toHaveBeenCalledTimes(1);
+    expect(result.stopReason).toBe("error");
+    expect(result.errorMessage).toContain("429");
+  });
+
+  it("honors google.rpc.RetryInfo delay within the local cap before replaying", async () => {
+    vi.useFakeTimers();
+    await makeAuthorizedUserAdcEnv();
+    const tokenFetch = vi.fn(async () =>
+      Response.json({ access_token: "ya29.retry-token", token_type: "Bearer", expires_in: 3600 }),
+    );
+    guardedFetch
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 429,
+              message: "Resource exhausted",
+              status: "RESOURCE_EXHAUSTED",
+              details: [
+                { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "1.2s" },
+              ],
+            },
+          }),
+          { status: 429, headers: { "content-type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(response([terminal]));
+
+    const streamFn = createGoogleVertexTransportStreamFn();
+    const stream = await streamFn(
+      makeVertexModel(),
+      { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+      {
+        apiKey: "gcp-vertex-credentials",
+        maxRetryDelayMs: 60_000,
+        fetch: tokenFetch,
+      } as never,
+    );
+    const resultPromise = stream.result();
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(guardedFetch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(150);
+    const result = await resultPromise;
+
+    expect(guardedFetch).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject(completedResponse);
+  });
+
+  it("defers headerless 429 responses whose error.message retry guidance exceeds the local cap", async () => {
+    await makeAuthorizedUserAdcEnv();
+    const tokenFetch = vi.fn(async () =>
+      Response.json({ access_token: "ya29.retry-token", token_type: "Bearer", expires_in: 3600 }),
+    );
+    guardedFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 429,
+            message: "Quota exceeded. Please retry in 45s.",
+            status: "RESOURCE_EXHAUSTED",
+          },
+        }),
+        { status: 429, headers: { "content-type": "application/json" } },
+      ),
+    );
+
+    const streamFn = createGoogleVertexTransportStreamFn();
+    const stream = await streamFn(
+      makeVertexModel(),
+      { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+      {
+        apiKey: "gcp-vertex-credentials",
+        maxRetryDelayMs: 60_000,
+        fetch: tokenFetch,
+      } as never,
+    );
+    const result = await stream.result();
+
+    expect(guardedFetch).toHaveBeenCalledTimes(1);
+    expect(result.stopReason).toBe("error");
+    expect(result.errorMessage).toContain("429");
+  });
+
+  it("does not retry mid-stream SSE errors after the first chunk arrives", async () => {
+    await makeAuthorizedUserAdcEnv();
+    const tokenFetch = vi.fn(async () =>
+      Response.json({ access_token: "ya29.partial-token", token_type: "Bearer", expires_in: 3600 }),
+    );
+    guardedFetch.mockResolvedValueOnce(
+      new Response(
+        'data: {"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}\n\ndata: {bad json\n\n',
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+      ),
+    );
+
+    const streamFn = createGoogleVertexTransportStreamFn();
+    const stream = await streamFn(
+      makeVertexModel(),
+      { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+      {
+        apiKey: "gcp-vertex-credentials",
+        maxRetryDelayMs: 0,
+        fetch: tokenFetch,
+      } as never,
+    );
+    const result = await stream.result();
+
+    expect(guardedFetch).toHaveBeenCalledTimes(1);
+    expect(result.stopReason).toBe("error");
+    expect(result.content).toEqual([{ type: "text", text: "partial" }]);
+  });
+
+  it("clears cached ADC tokens and retries once on 401 when using effective ADC", async () => {
+    await makeAuthorizedUserAdcEnv();
+    const tokenFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({ access_token: "ya29.stale-token", token_type: "Bearer", expires_in: 3600 }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ access_token: "ya29.fresh-token", token_type: "Bearer", expires_in: 3600 }),
+      );
+    guardedFetch
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              message: "Request had invalid authentication credentials.",
+              status: "UNAUTHENTICATED",
+            },
+          }),
+          { status: 401, headers: { "content-type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(response([terminal]));
+
+    const streamFn = createGoogleVertexTransportStreamFn();
+    const stream = await streamFn(
+      makeVertexModel(),
+      { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+      {
+        apiKey: "gcp-vertex-credentials",
+        maxRetryDelayMs: 0,
+        fetch: tokenFetch,
+      } as never,
+    );
+    const result = await stream.result();
+
+    expect(tokenFetch).toHaveBeenCalledTimes(2);
+    expect(guardedFetch).toHaveBeenCalledTimes(2);
+    expect(new Headers(guardedFetch.mock.calls[0]?.[1]?.headers).get("authorization")).toBe(
+      "Bearer ya29.stale-token",
+    );
+    expect(new Headers(guardedFetch.mock.calls[1]?.[1]?.headers).get("authorization")).toBe(
+      "Bearer ya29.fresh-token",
+    );
+    expect(result).toMatchObject(completedResponse);
+  });
+
+  it.each([
+    ["literal API key", { apiKey: "literal-key" }, {}],
+    [
+      "caller Authorization header",
+      { apiKey: "gcp-vertex-credentials", headers: { Authorization: "Bearer caller" } },
+      {},
+    ],
+    [
+      "model Authorization header",
+      { apiKey: "gcp-vertex-credentials" },
+      { headers: { authorization: "Bearer model" } },
+    ],
+    [
+      "caller null Authorization override",
+      { apiKey: "gcp-vertex-credentials", headers: { Authorization: null } },
+      {},
+    ],
+  ])(
+    "does not clear ADC cache or replay 401 when auth is overridden via %s",
+    async (_label, extraOptions, modelOverrides) => {
+      await makeAuthorizedUserAdcEnv();
+      const tokenFetch = vi.fn(async () =>
+        Response.json({ access_token: "ya29.cached-adc", token_type: "Bearer", expires_in: 3600 }),
+      );
+      guardedFetch.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              message: "Request had invalid authentication credentials.",
+              status: "UNAUTHENTICATED",
+            },
+          }),
+          { status: 401, headers: { "content-type": "application/json" } },
+        ),
+      );
+
+      const streamFn = createGoogleVertexTransportStreamFn();
+      const stream = await streamFn(
+        makeVertexModel(modelOverrides),
+        { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+        {
+          maxRetryDelayMs: 0,
+          fetch: tokenFetch,
+          ...extraOptions,
+        } as never,
+      );
+      const result = await stream.result();
+
+      expect(guardedFetch).toHaveBeenCalledTimes(1);
+      expect(result.stopReason).toBe("error");
+      expect(tokenFetch.mock.calls.length).toBeLessThanOrEqual(1);
+    },
+  );
 });

@@ -12,7 +12,7 @@ import type { SessionAcpMeta } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { recordDeferredPluginMigrations } from "../../infra/deferred-plugin-migrations.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
-import { migrateLegacyAcpSessionMetadata } from "../../infra/state-migrations.session-store.js";
+import { migrateLegacyAcpSessionMetadata } from "../../infra/state-migrations.acp-session-metadata.js";
 import { EMPTY_LEGACY_SESSION_SURFACES } from "../../plugins/legacy-session-surfaces.types.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -116,7 +116,6 @@ async function seedRetainedSource(
   };
   const importCore = () =>
     runDoctorSessionSqlite({ cfg, env: state.env, allAgents: true, mode: "import" });
-  // Resolving the plugin lets the next core import archive and remove the retained originals.
   const archiveCoreSources = async () => {
     await recordDeferredPluginMigrations({
       env: state.env,
@@ -212,7 +211,6 @@ it.each(["initialize", "close"] as const)(
               isRecord(request.facts.facts) &&
               request.facts.facts.kind === "acp"
             ) {
-              // Both receipt and metadata writes precede this final admission.
               expect(request.facts.facts.acp).toEqual(nextMeta);
               observedCommit = true;
               current = false;

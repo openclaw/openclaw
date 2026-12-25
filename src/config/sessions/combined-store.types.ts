@@ -2,7 +2,7 @@ import type { AgentDatabaseDeletionSnapshot } from "../../state/agent-deletion-j
 import type { OpenClawConfig } from "../types.openclaw.js";
 import type { SessionEntryListScope, SessionEntrySummary } from "./session-accessor.types.js";
 import type { SessionStoreReadCandidate } from "./session-store-read-candidates.js";
-import type { SessionStoreTargetInventoryRequest } from "./session-store-target-inventory.js";
+import type { SessionStoreTargetInventoryRequest } from "./session-store-target-routing.js";
 import type { SessionStoreTarget } from "./targets-collision.js";
 
 export type GatewaySessionStoreDiscovery = {
@@ -20,9 +20,7 @@ export type GatewaySessionStoreOptions = {
   configuredAgentsOnly?: boolean;
   includeIncognito?: boolean;
   projection?: SessionEntryListScope["projection"];
-  /** Keep per-agent sentinel rows distinct internally; public reads restore their raw key. */
   preserveSentinelOwners?: boolean | "physical";
-  /** Durable stores may use resident entries; incognito retains its existing lifetime. */
   loadEntries?: (
     target: SessionStoreTarget,
     projection: GatewaySessionEntryProjection,

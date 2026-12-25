@@ -1,3 +1,5 @@
+import { serialize } from "node:v8";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
@@ -214,12 +216,9 @@ it.each(["matching", "stale"] as const)(
         kind: "rolled-back",
         error: { message: "Changed entry refused by live policy" },
       });
-      expect(snapshots[0]).toMatchObject({
-        snapshot:
-          revision === "matching"
-            ? { entryReference: initial.writeToken }
-            : { entry: initial.entry },
-      });
+      expect(snapshots.filter(Boolean)).toMatchObject([
+        { preimage: revision === "matching" ? true : { entry: initial.entry } },
+      ]);
       expect(f.nativeEntry()).toEqual(initial.entry);
     });
   },
@@ -288,7 +287,16 @@ it("installs native commits before reply, retains known commits after reply fail
     });
     expect(f.receipt()).toMatchObject({
       kind: "native-commit",
-      committed: { facts: { kind: "committed", receipt: committed.receipt } },
+      committed: {
+        facts: {
+          kind: "committed",
+          receipt: {
+            entryReference: true,
+            entryDelta: { values: [["updatedAt", 10]], removed: [] },
+            postimage: { entry: undefined },
+          },
+        },
+      },
     });
     expect(f.nativeEntry()?.updatedAt).toBe(10);
     delete f.hooks.afterTransaction;
@@ -404,7 +412,7 @@ it("evicts the least recently used settled actor and hydrates a new epoch after 
 it("adopts a run only under the exact lifecycle and current transaction and commit authority", () =>
   withActor(async (f) => {
     const initial = f.read();
-    const command: Mutation = {
+    const command = {
       type: "session.actor.adoptRun",
       input: {
         ...commandInput(initial, "adopt-first", "adoption"),
@@ -413,7 +421,7 @@ it("adopts a run only under the exact lifecycle and current transaction and comm
         runId: "current-run",
         lifecycle: { abortedLastRun: false, startedAt: 2 },
       },
-    };
+    } satisfies Mutation;
     await f.prepare(command);
     expect(f.mutate(command).kind).toBe("committed");
     const adopted = f.read();
@@ -422,7 +430,14 @@ it("adopts a run only under the exact lifecycle and current transaction and comm
       abortedLastRun: false,
     });
     expectRollback(
-      f.mutate({ ...command, input: { ...command.input, expected: adopted.version } }),
+      f.mutate({
+        ...command,
+        input: {
+          ...command.input,
+          expected: adopted.version,
+          expectedState: { ...command.input.expectedState, abortedLastRun: true },
+        },
+      }),
       "Session actor lifecycle changed before its durable phase",
     );
     const live = f.read();
@@ -457,6 +472,7 @@ it.each([
         (mode.cold ? f.nativeEntry() : before?.entry) ?? { sessionId, updatedAt: 1 },
       );
       const lifecycle = { status: undefined, startedAt: 2 };
+      const content = "accepted bytes ".repeat(256);
       const turn = {
         agentId: "main",
         sessionKey: target.sessionKey,
@@ -467,7 +483,7 @@ it.each([
           messages: [
             {
               eventId: "accepted-message",
-              message: { role: "user", content: "accepted bytes", idempotencyKey: "accepted-once" },
+              message: { role: "user", content, idempotencyKey: "accepted-once" },
             },
           ],
         },
@@ -486,15 +502,23 @@ it.each([
         mode.phase === "acceptInput"
           ? { type: "session.actor.acceptInput", input }
           : { type: "session.actor.adoptRun", input: { ...input, sessionId } };
+      const grants: unknown[] = [];
+      f.hooks.admit = (stage, facts) => {
+        if (stage === "commit" && isRecord(facts) && facts.final === true) {
+          grants.push(facts.publication);
+        }
+      };
       await f.prepare(command);
       const committed = restoreSessionActorCommittedOutcome(
         expectCommitted(f.mutate(command)),
         before,
       );
+      expect(grants).toMatchObject([{ kind: "session-turn" }]);
+      expect(serialize(grants[0]).byteLength).toBeLessThan(1024);
       expect(committed.receipt.postimage).toEqual(f.read(target));
       expect(committed.receipt.postimage).toMatchObject({
         entry: { sessionId, startedAt: 2 },
-        pendingInputs: [],
+        hasUnconsumedInputs: false,
       });
       expect(f.read(target)?.entry?.status).toBeUndefined();
       expect(
@@ -504,7 +528,7 @@ it.each([
         {
           type: "message",
           id: "accepted-message",
-          message: { content: "accepted bytes" },
+          message: { content },
         },
       ]);
     }),
@@ -561,8 +585,62 @@ it("stages queued custody without rewriting the active session lifecycle", () =>
         },
       }),
     );
-    expect(f.read().pendingInputs).toMatchObject([{ input_id: "queued-input" }]);
+    expect(f.read().hasUnconsumedInputs).toBe(true);
     expect(f.nativeEntry()).toEqual(before.entry);
+  }));
+it("keeps evicted append receipts independent of unconsumed inputs and flips on the last one", () =>
+  withActor(async (f) => {
+    seedConversation(f, {}, userEvent("event-0", "question"));
+    let count = 0;
+    const appendEvicted = async () => {
+      f.restartActor();
+      const parentId = `event-${count++}`;
+      const command: Mutation = {
+        type: "session.actor.appendTranscriptEvent",
+        input: {
+          target: f.target,
+          commandId: `append-${count}`,
+          phaseId: "model",
+          sessionId: f.scope.sessionId,
+          lifecycleRevision: null,
+          eventJson: JSON.stringify({
+            type: "model_change",
+            id: `event-${count}`,
+            parentId,
+            timestamp: "2026-01-01T00:00:02Z",
+            provider: "synthetic",
+            modelId: "test-model",
+          }),
+        },
+      };
+      await f.prepare(command);
+      const { postimage } = expectCommitted(f.mutate(command)).receipt;
+      return { bytes: serialize(postimage).byteLength, open: postimage.hasUnconsumedInputs };
+    };
+    const consume = (where: string) =>
+      f.database.db.exec(
+        `UPDATE session_pending_inputs SET consumed_event_id = 'event-0' WHERE ${where}`,
+      );
+
+    const empty = await appendEvicted();
+    f.database.db
+      .prepare(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1800)
+         INSERT INTO session_pending_inputs
+           (input_id, session_key, session_id, idempotency_key, run_id, request_hash,
+            message_json, lifecycle_generation, state, accepted_at)
+         SELECT 'input-' || i, ?, ?, 'key-' || i, 'run-' || i, 'hash-' || i, '{}', 'generation',
+           CASE WHEN i % 4 = 0 THEN 'queued' ELSE 'cancelled' END, i FROM n`,
+      )
+      .run(f.target.sessionKey, f.scope.sessionId);
+    const full = await appendEvicted();
+    expect(Math.abs(full.bytes - empty.bytes)).toBeLessThan(64);
+    expect([empty.open, full.open]).toEqual([false, true]);
+
+    consume("input_id <> 'input-1'");
+    expect((await appendEvicted()).open).toBe(true);
+    consume("input_id = 'input-1'");
+    expect((await appendEvicted()).open).toBe(false);
   }));
 it("rejects bookkeeping from a superseded writer without changing durable state", () =>
   withActor((f) => {

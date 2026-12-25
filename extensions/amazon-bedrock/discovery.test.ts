@@ -65,6 +65,23 @@ function profile(
   };
 }
 
+it.each([
+  ["anthropic.claude-opus-5-6", 4, 4.4, 0.2, 0.22],
+  ["anthropic.claude-sonnet-5-6", 2, 2.2, 0.1, 0.11],
+] as const)(
+  "prices %s on global and US inference profiles",
+  async (id, global, us, read, usRead) => {
+    mockDiscovery([foundation(id)], [profile(`global.${id}`, [id]), profile(`us.${id}`, [id])]);
+    const models = await discoverFresh();
+    expectModel(models, `global.${id}`, {
+      cost: expect.objectContaining({ input: global, cacheRead: read }),
+    });
+    expectModel(models, `us.${id}`, {
+      cost: expect.objectContaining({ input: us, cacheRead: usRead }),
+    });
+  },
+);
+
 const sonnetId = "anthropic.claude-sonnet-4-6";
 const opusId = "anthropic.claude-opus-4.8-v1:0";
 const fableId = "anthropic.claude-fable-5";
@@ -193,6 +210,27 @@ it.each([
   });
 });
 
+it("prices the discovered Ergo routes separately and inherits their text and reasoning limits", async () => {
+  const id = "amazon.ergo-1.0";
+  const models = await discoverFixture(
+    [foundation(id, { modelName: "Ergo-1.0", inferenceTypesSupported: ["INFERENCE_PROFILE"] })],
+    [profile(`global.${id}`, [id]), profile(`us.${id}`, [id])],
+  );
+  expect(models.map((model) => model.id)).toEqual([`global.${id}`, `us.${id}`]);
+  for (const [route, cost] of [
+    ["global", { input: 1, output: 3, cacheRead: 0.03, cacheWrite: 1.25 }],
+    ["us", { input: 1.1, output: 3.3, cacheRead: 0.033, cacheWrite: 1.375 }],
+  ] as const) {
+    expectModel(models, `${route}.${id}`, {
+      input: ["text"],
+      reasoning: true,
+      contextWindow: 1_048_568,
+      maxTokens: 131_072,
+      cost,
+    });
+  }
+});
+
 it("skips Mythos Preview inference profiles because Mantle owns that route", async () => {
   const models = await discoverFixture(
     [],
@@ -293,7 +331,10 @@ it("inherits profile capabilities from hidden foundations", async () => {
     maxTokens: 4096,
     params: { canonicalModelId: "claude-sonnet-4-6" },
   });
-  expect(models.find((model) => model.id === `us.${sonnetId}`)?.thinkingLevelMap).toBeUndefined();
+  expect(models.find((model) => model.id === `us.${sonnetId}`)?.thinkingLevelMap).toEqual({
+    xhigh: null,
+    max: "max",
+  });
   expectModel(models, `global.${sonnetId}`, { input: ["text", "image"] });
   expect(models.find((m) => m.id === `ap.${sonnetId}`)).toBeUndefined();
 });
@@ -393,15 +434,10 @@ it("uses the plugin default when both region env overrides are blank", async () 
   expectModel(provider?.models ?? [], "xai.grok-4.6", { contextWindow: 500_000, maxTokens: 4096 });
 });
 
-// Ported from #65449 by @alickgithub2 — extended to also cover apac. prefix
 it("resolves au. and apac. prefixes for regional inference profiles", async () => {
   const models = await discoverFixture(
     [sonnetSummary()],
-    [
-      // Empty model ARNs intentionally force the regional prefix fallback.
-      sonnetProfile("au", []),
-      sonnetProfile("apac", []),
-    ],
+    [sonnetProfile("au", []), sonnetProfile("apac", [])],
     { region: "ap-southeast-2" },
   );
   expect(models).toHaveLength(3);

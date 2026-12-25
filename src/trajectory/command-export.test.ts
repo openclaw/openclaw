@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { mainSessionTarget } from "../../test/helpers/main-session-target.js";
 import { exportTrajectoryCommand } from "../commands/export-trajectory.js";
 import { createTestRuntime } from "../commands/test-runtime-config-helpers.js";
 import { loadTranscriptEvents, replaceSessionEntry } from "../config/sessions/session-accessor.js";
@@ -20,12 +21,7 @@ async function seedSession(
   workspace = root,
   withMessage = false,
 ) {
-  const target = {
-    agentId: "main",
-    sessionId: id,
-    sessionKey,
-    storePath: path.join(root, "sessions.json"),
-  };
+  const target = mainSessionTarget(id, sessionKey, path.join(root, "sessions.json"));
   await replaceSessionEntry(target, { sessionId: id, updatedAt: 1 });
   await replaceTranscriptEvents(target, [
     sessionHeader(workspace, id),
@@ -38,7 +34,7 @@ async function seedSession(
 
 const tool = { name: "synthetic_read", description: "Read a synthetic document." };
 const complete = { systemPrompt: "Synthetic system prompt.", tools: [tool] };
-const oversized = { systemPrompt: "x".repeat(32_769), tools: [tool] };
+const oversized = { systemPrompt: "x".repeat(65_537), tools: [tool] };
 const cases: Array<
   [
     name: string,

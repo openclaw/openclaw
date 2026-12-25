@@ -4,13 +4,17 @@ import { mockNativeModuleExports } from "../../../test/helpers/native-module-moc
 import { forceFullGc } from "../../test-utils/retention.js";
 import type * as Catalog from "./prepared-model-catalog-inspection.js";
 
+type InspectionWorkerMessage = {
+  input?: Catalog.CatalogInspectionTask | "retire";
+  nativeSections?: SharedArrayBuffer;
+};
+
 const port = parentPort!;
 let task: Catalog.CatalogInspectionTask;
 let sqliteCopies = 0;
 let copyHookObserved: boolean | undefined;
 let plans: Catalog.CatalogInspection["plans"] = [];
 const sqlite = await import("../../infra/sqlite-snapshot-source.js");
-// Bun updates existing namespace bindings when a module is mocked.
 const copySqlite = sqlite.prepareSqliteReadOnlyLocationSync;
 const copySqliteAsync = sqlite.prepareSqliteReadOnlyLocation;
 mockNativeModuleExports(new URL("../../infra/sqlite-snapshot-source.ts", import.meta.url), {
@@ -24,11 +28,11 @@ mockNativeModuleExports(new URL("../../infra/sqlite-snapshot-source.ts", import.
     return copySqlite(...args);
   },
 });
-const models = await import("../models-config.js");
-const planModels = models.planOpenClawModelsJsonSource;
-mockNativeModuleExports(new URL("../models-config.ts", import.meta.url), {
+const models = await import("../models-config.core.js");
+const planModels = models.planOpenClawModelsJsonSourceWithInput;
+mockNativeModuleExports(new URL("../models-config.core.ts", import.meta.url), {
   ...models,
-  planOpenClawModelsJsonSource: async (...args: Parameters<typeof planModels>) => {
+  planOpenClawModelsJsonSourceWithInput: async (...args: Parameters<typeof planModels>) => {
     const plan = await planModels(...args);
     plans.push(plan);
     return plan;
@@ -59,14 +63,18 @@ const { resolveUsableCustomProviderApiKey } = await import("../model-auth-provid
 const { inspectSharedAuthLegacyRowsReadOnlyAsync } =
   await import("../auth-profiles/shared-store-bootstrap.js");
 
-// Observe input with the real handler so initialization cannot consume queued tasks early.
 const on = port.on.bind(port);
 port.on = (event, listener) => {
   if (event === "message") {
     port.on = on;
-    return on(event, (message: { input: Catalog.CatalogInspectionTask }) => {
+    return on(event, (message: InspectionWorkerMessage) => {
+      const { input } = message;
+      if (!message.nativeSections || !input || input === "retire") {
+        Reflect.apply(listener, port, [message]);
+        return;
+      }
       void (async () => {
-        task = message.input;
+        task = input;
         sqliteCopies = 0;
         plans = [];
         copyHookObserved = undefined;
@@ -83,8 +91,6 @@ port.on = (event, listener) => {
         }
         await Reflect.apply(listener, port, [message]);
       })().catch((error: unknown) => {
-        // Preprocessing failed before the real server could accept the task.
-        // Native worker failure rejects its pending pool request as well.
         queueMicrotask(() => {
           throw error;
         });
@@ -135,7 +141,6 @@ port.postMessage = (message: { status: string; value?: object }, transferList) =
       }
       if (task.inspection?.collectConfigCaptures) {
         configCaptures.push(new WeakRef(getRuntimeConfigSnapshot({ capture: true })!));
-        // Observe retired publications while the real worker still owns its registrations.
         for (let pass = 0; pass < 2; pass++) {
           await new Promise<void>((resolve) => {
             setImmediate(() => {
@@ -170,7 +175,6 @@ port.postMessage = (message: { status: string; value?: object }, transferList) =
       post(response, transferList);
     }
   })().catch((error: unknown) => {
-    // Failed inspection must reject the pending worker request instead of losing its reply.
     queueMicrotask(() => {
       throw error;
     });

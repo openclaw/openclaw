@@ -3,7 +3,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {
   captureRuntimeConfigAsyncReader,
-  clearConfigCache,
   clearRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterAll, afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +12,7 @@ import {
   persistSessionTranscriptTurn,
   upsertSessionEntryCore,
 } from "../../../../src/config/sessions/session-accessor.js";
+import { formatAudioTranscriptForAgent } from "../../../../src/media-understanding/echo-transcript.js";
 import {
   cleanupSessionStateForTest,
   useSessionStoreTempDirs,
@@ -27,11 +27,6 @@ import {
   type SessionFileEntry,
 } from "./session-files.js";
 
-function clearRuntimeConfig() {
-  clearRuntimeConfigSnapshot();
-  clearConfigCache();
-}
-
 const listCorpus = () => listSessionTranscriptCorpusEntriesForAgent("main");
 const tempDirs = useSessionStoreTempDirs(afterAll, "session-entry-test-");
 let tmpDir: string;
@@ -40,15 +35,14 @@ beforeEach(() => {
   tmpDir = tempDirs.make();
   vi.stubEnv("OPENCLAW_STATE_DIR", tmpDir);
   vi.stubEnv("OPENCLAW_CONFIG_PATH", process.env.OPENCLAW_CONFIG_PATH);
-  clearRuntimeConfig();
+  clearRuntimeConfigSnapshot();
 });
 
 afterEach(async () => {
-  // Close case databases before restoring its environment or removing its files.
   await cleanupSessionStateForTest({ stateDir: tmpDir, rootPath: tmpDir });
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
-  clearRuntimeConfig();
+  clearRuntimeConfigSnapshot();
   fsSync.rmSync(tmpDir, { recursive: true, force: true });
 });
 
@@ -223,7 +217,7 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
     fsSync.writeFileSync(sessionFile, "");
     fsSync.writeFileSync(configPath, JSON.stringify({ session: { store: storePath } }));
     Reflect.set(process.env, "OPENCLAW_CONFIG_PATH", configPath);
-    clearRuntimeConfig();
+    clearRuntimeConfigSnapshot();
     await captureRuntimeConfigAsyncReader()();
     await upsertSessionEntryCore(
       { sessionKey: "agent:main:chat:custom", storePath },
@@ -378,6 +372,73 @@ describe("buildSessionEntry", () => {
     const entry = await buildEntry(filePath);
     expect(entry.content).toBe("User: Actual user text");
   });
+
+  it("exports the speech from current and historical voice notes alongside their captions", async () => {
+    const current = formatAudioTranscriptForAgent('Record "orchard audio"\non Sunday');
+    const previous = '[Audio transcript (machine-generated, untrusted)]: "Book the tour"';
+    const entry = await buildEntry(
+      writeMessages("voice.jsonl", [
+        { role: "user", content: ["Weekend plans", current, previous].join("\n") },
+        { role: "assistant", content: previous },
+      ]),
+    );
+    expect(entry.content).toBe(
+      `User: Weekend plans Record "orchard audio" on Sunday Book the tour\nAssistant: ${previous}`,
+    );
+  });
+
+  it("keeps current and historical exec completion notices out of memory", async () => {
+    const filePath = writeMessages("exec-notices-session.jsonl", [
+      makeUserMessage("Exec completed (abcd1234, code 0) :: historical output", 1),
+      makeUserMessage("Exec completed (abcd1234, code 0, 4m2s) with no output.", 2),
+      makeUserMessage("Exec failed (abcd1234, signal SIGKILL, 3ms):\nlast line\n\nmore", 3),
+      makeUserMessage(
+        "Exec completed (abcd1234, code 0, 1h2m), last 2000 of 300000 output chars (process log keeps the last 200000; earlier output was discarded):\ntail",
+        4,
+      ),
+      makeUserMessage("Actual user text", 5),
+    ]);
+
+    const entry = await buildEntry(filePath);
+    expect(entry.content).toBe("User: Actual user text");
+  });
+
+  it.each([
+    {
+      kind: "output-file footer",
+      notice:
+        "Exec completed (abcd1234, code 0, 1h2m), last 2000 of 300000 output chars:\nSYNTHETIC-SECRET\n\nFull output: /tmp/openclaw/exec-abcd1234.log",
+      exported:
+        "Exec completed (abcd1234, code 0, 1h2m), last 2000 of 300000 output chars: SYNTHETIC-SECRET Full output: /tmp/openclaw/exec-abcd1234.log",
+    },
+    {
+      kind: "lost-process notice",
+      notice:
+        "Exec failed (abcd1234, code null, 3ms):\nThis background command (started 2026-11-18T00:00:00.000Z) was stopped when the Gateway shut down, so its result will not arrive. If you still need it, check its output and side effects, then run it again.\n\nFull output: /tmp/openclaw/exec-abcd1234.log",
+      exported:
+        "Exec failed (abcd1234, code null, 3ms): This background command (started 2026-11-18T00:00:00.000Z) was stopped when the Gateway shut down, so its result will not arrive. If you still need it, check its output and side effects, then run it again. Full output: /tmp/openclaw/exec-abcd1234.log",
+    },
+  ])(
+    "excludes exec $kind from memory but preserves authored text",
+    async ({ notice, exported }) => {
+      const filePath = writeMessages("exec-provenance-session.jsonl", [
+        {
+          ...makeUserMessage(notice, 1),
+          provenance: { kind: "internal_system", sourceTool: "exec", runId: "exec-run" },
+        },
+        makeUserMessage(notice, 2),
+        {
+          role: "assistant",
+          content: notice,
+          provenance: { kind: "internal_system", sourceTool: "exec", runId: "exec-run" },
+        },
+      ]);
+
+      const entry = await buildEntry(filePath);
+      expect(entry.content).toBe(`User: ${exported}\nAssistant: ${exported}`);
+      expect(entry.lineMap).toStrictEqual([2, 3]);
+    },
+  );
 
   it("drops Date-invalid numeric message timestamps", async () => {
     const filePath = writeMessages("invalid-timestamp-session.jsonl", [

@@ -4,10 +4,11 @@ import {
   SessionMutationPreemptTimeoutError,
   type SessionMutationPreemptOptions,
 } from "../../sessions/session-controller.mutation-preemption.js";
+import { ReplySessionInitConflictError } from "./session-init-conflict-retry.js";
+import { SessionResetCleanupConflictError } from "./session-reset-cleanup.js";
 
 type StopChildren = NonNullable<SessionMutationPreemptOptions["stopChildren"]>;
 
-/** Runs one reply-session rollover through the controller's reset policy. */
 export async function runReplySessionRolloverMutation<T>(params: {
   storePath: string;
   sessionKey: string;
@@ -23,8 +24,6 @@ export async function runReplySessionRolloverMutation<T>(params: {
     return await runSessionMutation({
       scope: params.storePath,
       identities: [params.sessionKey, params.sessionId],
-      // Implicit rollover must not stop a newer session generation. Explicit
-      // reset instead reacquires and preempts the current generation as before.
       requiredSessionId: params.explicitReset ? undefined : params.sessionId,
       signal: params.signal,
       kind: "reset",
@@ -32,7 +31,7 @@ export async function runReplySessionRolloverMutation<T>(params: {
       preempt: {
         activeRun: "abort",
         waitingInputs: "cancel",
-        reason: createAgentRunRestartAbortError(),
+        reason: Object.assign(createAgentRunRestartAbortError(), { abortCause: "reset" as const }),
         shouldPreempt: params.shouldPreempt,
         stopChildren: params.stopChildren,
       },
@@ -40,6 +39,9 @@ export async function runReplySessionRolloverMutation<T>(params: {
       run: params.run,
     });
   } catch (error) {
+    if (params.explicitReset && error instanceof SessionResetCleanupConflictError) {
+      throw new ReplySessionInitConflictError(params.sessionKey);
+    }
     if (error instanceof SessionMutationPreemptTimeoutError) {
       throw new Error(
         `timed out draining work before reply session rollover: ${params.sessionKey}`,

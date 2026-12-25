@@ -7,7 +7,6 @@ import type { ProjectRegistryIdentity } from "./project-registry.types.js";
 
 const log = createSubsystemLogger("projects/clone-history");
 
-/** History recovery is operator-owned: an unshallow can occupy the checkout lease for minutes. */
 export async function warnIfProjectCloneShallow(
   repoRoot: string,
   options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> & {
@@ -30,7 +29,7 @@ export async function warnIfProjectCloneShallow(
         await import("../state/openclaw-state-worker-store.js");
       if (
         !(await executeOpenClawStateWorker(context, {
-          type: "projects.findRoot",
+          type: "projects.findByRoot",
           input: { repoRoot, source: "cloned" },
         }))
       ) {
@@ -41,7 +40,6 @@ export async function warnIfProjectCloneShallow(
       `Managed project clone ${repoRoot} has shallow history; continuing without repair. Run openclaw doctor --fix during a maintenance window to restore full history while retaining blob:none.`,
     );
   } catch (error) {
-    // A diagnostic must not turn an otherwise usable checkout into a failed user turn.
     log.warn(
       `Could not inspect clone history at ${repoRoot}; continuing. Run openclaw doctor to diagnose.`,
       { error: String(error) },

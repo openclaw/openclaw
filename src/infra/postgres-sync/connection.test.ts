@@ -1,6 +1,8 @@
 import { MessageChannel, receiveMessageOnPort, threadId } from "node:worker_threads";
+import pg from "pg";
 import { expect, it, vi } from "vitest";
 import { withEngineStoreAdmission } from "../database-engine/admission-scope.js";
+import { createNamedPostgresClient } from "../postgres-application-name.js";
 import { readSqliteDatabaseScopedWriteToken as readToken } from "../sqlite-database-admission.js";
 import { stageSqliteTransactionState } from "../sqlite-post-commit.js";
 import { readSqliteNativeMutationRevision as readRevision } from "../sqlite-schema-facts.js";
@@ -27,6 +29,54 @@ import { observeStatementEvents } from "./sql.test-support.js";
 const harness = usePostgresFixture();
 const writeBegin = "BEGIN ISOLATION LEVEL READ COMMITTED; SELECT pg_advisory_xact_lock(-42)";
 
+it("keeps PGAPPNAME unless the driver recognizes a nonempty DSN label", () => {
+  vi.stubEnv("PGAPPNAME", "ops");
+  try {
+    const dsn = "postgresql://localhost/store?";
+    for (const [connectionString, expected] of [
+      ["/socket?application_name=west", ""],
+      [dsn + "application%5Fname=west office", ""],
+      [dsn + "application_name=", ""],
+      [dsn + "application_name=&application%5Fname=west office", ""],
+      [dsn + "application_name=ops", "ops"],
+      [dsn + "application%5Fname=west", "west"],
+    ] as const) {
+      const { client, startupName } = createNamedPostgresClient(pg.Client, { connectionString });
+      expect(startupName).toBe(expected);
+      expect(client).toMatchObject({
+        connectionParameters: { application_name: expected || "ops" },
+      });
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("preserves a Unix socket when extracting a label from a DSN with spaces", () => {
+  const { client, startupName } = createNamedPostgresClient(pg.Client, {
+    connectionString:
+      "postgresql://localhost/gateway state?application_name=old&host=/socket&sslmode=disable&application_name=west",
+  });
+  expect(client.host).toBe("/socket");
+  expect(client.database).toBe("gateway state");
+  expect(startupName).toBe("west");
+});
+
+it("preserves driver parsing when only the DSN label contains a space", () => {
+  const connectionString =
+    "postgresql://localhost/store?host=%2Fsocket&application_name=west office";
+  const original = new pg.Client({ connectionString });
+  const { client, startupName } = createNamedPostgresClient(pg.Client, { connectionString });
+  const owner = createNamedPostgresClient(pg.Client, {
+    connectionString,
+    application_name: "owner",
+  });
+  expect(startupName).toBe("west office");
+  expect(owner.startupName).toBe("owner");
+  expect(client.host).toBe(original.host);
+  expect(owner.client.host).toBe(original.host);
+});
+
 function transactionFixture() {
   const db = harness.connection();
   const statements: string[] = [];
@@ -42,7 +92,14 @@ function transactionFixture() {
 }
 
 function transportFixture(
-  initialMode: "normal" | "spurious" | "mismatched" | "missing" | "timeout" | "service-death",
+  initialMode:
+    | "normal"
+    | "spurious"
+    | "mismatched"
+    | "missing"
+    | "timeout"
+    | "service-death"
+    | "delayed",
 ) {
   let mode = initialMode;
   let command: string | undefined;
@@ -51,7 +108,6 @@ function transportFixture(
   const control = new Int32Array(new SharedArrayBuffer(8));
   control.set([1, 1]);
   const service = new Int32Array(new SharedArrayBuffer(8));
-  // Exercise the connection over real ports; live tests cover worker startup and admission.
   const db = harness.connection();
   Object.assign(db, {
     bridge: { port: port1, control, service, requestId: 1 },
@@ -59,6 +115,8 @@ function transportFixture(
   const sent = vi.spyOn(port1, "postMessage");
   const waits: Array<{ observed: number | bigint; timeout: number | undefined }> = [];
   let now = 0;
+  let wallNow = 0;
+  vi.spyOn(Date, "now").mockImplementation(() => wallNow);
   let wakes = 0;
   let pending: BridgeRequest | undefined;
   vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -77,6 +135,11 @@ function transportFixture(
     const query = pending.operation === "query" ? pending : undefined;
     if (query) {
       waits.push({ observed, timeout });
+      if (mode === "delayed") {
+        mode = "normal";
+        now += 121_000;
+        return "timed-out";
+      }
       if (mode === "spurious" && wakes++ === 0) {
         Atomics.notify(control, index);
         now += 1;
@@ -124,9 +187,7 @@ function transportFixture(
     mode = "normal";
     try {
       db.close();
-    } catch {
-      // The pre-fix implementation can also fail while retiring a poisoned fixture.
-    }
+    } catch {}
     port1.close();
     port2.close();
   });
@@ -134,9 +195,14 @@ function transportFixture(
     db,
     sent,
     waits,
-    elapse: (ms: number) => (now += ms),
+    elapse: (ms: number) => {
+      now += ms;
+      wallNow += ms;
+    },
+    suspend: (ms: number) => (wallNow += ms),
     normal: () => (mode = "normal"),
     dropReplies: () => (mode = "missing"),
+    delayNextReply: () => (mode = "delayed"),
     command: (value: string) => (command = value),
     rejectQuery: (error: PostgresErrorData) => (queryError = error),
   };
@@ -183,14 +249,65 @@ it.each([0, 999, 1000, 1001])("validates reuse after %d idle ms", (idleMs) => {
         reconnectIfIdle: true,
         ...(idleMs >= 1000 ? { validateIfIdle: true } : {}),
         id: 3,
+        deadlineMs: 120_000,
       },
-      { operation: "query", schema: "schema_b", sql: "SELECT 7 AS value", parameters: [], id: 4 },
+      {
+        operation: "query",
+        schema: "schema_b",
+        sql: "SELECT 7 AS value",
+        parameters: [],
+        reconnectIfIdle: true,
+        id: 4,
+        deadlineMs: 120_000,
+      },
     ]);
   } finally {
     next?.close();
     vi.advanceTimersByTime(3 * 60_000);
     vi.useRealTimers();
   }
+});
+
+it("lets maintenance finish beyond the runtime deadline, then restores runtime liveness", () => {
+  const fixture = transportFixture("normal");
+  fixture.command("COMMIT");
+  const result = fixture.db.runTransaction(
+    () => {
+      fixture.delayNextReply();
+      return fixture.db.prepare("SELECT 7 AS value").get();
+    },
+    { maintenance: true },
+  );
+  expect(result).toEqual({ value: 7 });
+  expect(fixture.db.isTransaction).toBe(false);
+  fixture.delayNextReply();
+  expect(() => fixture.db.exec("SELECT 7")).toThrow("PostgreSQL connection lost");
+  expect(fixture.db.isOpen).toBe(false);
+});
+
+it("validates retained idle connections after suspended wall time, never inside a transaction", () => {
+  const fixture = transportFixture("normal");
+  fixture.db.exec("SELECT 7");
+  fixture.suspend(2 * 60 * 60_000);
+  fixture.db.exec("BEGIN");
+  fixture.suspend(2 * 60 * 60_000);
+  fixture.db.exec("SELECT 8");
+  fixture.command("COMMIT");
+  fixture.db.exec("COMMIT");
+  fixture.db.exec("SELECT 9");
+  expect(
+    fixture.sent.mock.calls.map(([request]) => ({
+      sql: request.sql,
+      reconnect: request.reconnectIfIdle === true,
+      validate: request.validateIfIdle === true,
+    })),
+  ).toEqual([
+    { sql: "SELECT 7", reconnect: false, validate: false },
+    { sql: "BEGIN", reconnect: true, validate: true },
+    { sql: "SELECT 8", reconnect: false, validate: false },
+    { sql: "COMMIT", reconnect: false, validate: false },
+    { sql: "SELECT 9", reconnect: true, validate: false },
+  ]);
 });
 
 it("checks transport status after a query error instead of reusing an earlier idle reply", () => {
@@ -206,7 +323,7 @@ it("checks transport status after a query error instead of reusing an earlier id
     fixture.sent.mockClear();
     fixture.db.releaseIdleTransport();
     expect(fixture.sent.mock.calls.map(([request]) => request)).toEqual([
-      { operation: "release", id: 4 },
+      { operation: "release", id: 4, deadlineMs: 120_000 },
     ]);
   } finally {
     vi.advanceTimersByTime(3 * 60_000);

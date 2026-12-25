@@ -46,7 +46,6 @@ it("keeps a resolved account token when a command has only pinned its unresolved
   const token = { source: "env", provider: "default", id: "DISCORD_WORK_TOKEN" } as const;
   const sourceConfig = config({ accounts: { work: { token } } });
   const resolvedConfig = config({ accounts: { work: { token: "Bot resolved-work-token" } } });
-  // A pinned source config is not an activated secrets snapshot.
   setRuntimeConfigSnapshot(sourceConfig);
 
   const { rest, getMock, postMock } = makeDiscordRest();

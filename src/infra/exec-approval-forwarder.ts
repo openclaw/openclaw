@@ -48,8 +48,6 @@ import type {
   SystemAgentApprovalResolved,
 } from "./system-agent-approvals.js";
 
-// Approval forwarding mirrors foreground approvals into chat targets, then sends
-// resolution/expiry notices to the same targets.
 const log = createSubsystemLogger("gateway/exec-approvals");
 
 type ForwardTarget = ExecApprovalForwardTarget & { source: "session" | "target" };
@@ -76,16 +74,11 @@ type ApprovalRenderContext = {
 type ApprovalStrategy<TRequest, TResolved> = {
   kind: ChannelApprovalKind;
   config: (cfg: OpenClawConfig) => ExecApprovalForwardingConfig | undefined;
-  /** Omitted when the durable terminal publication owns expiry; no local timer runs. */
   buildExpiredText?: (request: TRequest) => string;
   buildPendingPayload: (
     params: ApprovalRenderContext & { request: TRequest; nowMs: number },
   ) => ReplyPayload;
   buildResolvedPayload: (params: ApprovalRenderContext & { resolved: TResolved }) => ReplyPayload;
-  /**
-   * Answer only the live messaging chat that made the request: no saved session
-   * route, and no terminal notice without this forwarder's own pending entry.
-   */
   liveOriginOnly?: boolean;
 };
 
@@ -100,7 +93,6 @@ export type ExecApprovalForwarder = {
 };
 
 type ExecApprovalForwarderDeps = {
-  /** The owning Gateway's coordinator, where its channel accounts register native handlers. */
   getNativeApprovalRouteCoordinator?: () => ApprovalNativeRouteCoordinator | undefined;
 };
 
@@ -137,8 +129,6 @@ function restoreApprovalRequestForSuppression(params: {
   if (!params.request) {
     return undefined;
   }
-  // The resolved snapshot retains its original payload; reconstruct only its
-  // owner so a cache-miss notice cannot route through an exec-shaped placeholder.
   const restored = {
     id: params.id,
     request: params.request,
@@ -340,8 +330,6 @@ function createApprovalHandlers<
         if (!channel) {
           return false;
         }
-        // Channel adapters can suppress generic fallback delivery when they already
-        // own native approval UX for the same target.
         const plugin = getLoadedChannelPlugin(channel);
         if (
           approvalKind === "plugin" &&
@@ -372,8 +360,6 @@ function createApprovalHandlers<
         if (!suppress || !plugin) {
           return false;
         }
-        // Suppression hands the chat to the native handler, so it holds only while the handler
-        // for the destination account runs; a target without one is delivered by the default.
         return hasActiveNativeApprovalRoute(nativeRouteCoordinator, {
           channel,
           accountId:
@@ -423,7 +409,6 @@ function createApprovalHandlers<
     const config = params.strategy.config(cfg);
     const requestId = request.id;
     const routeRequest = extractApprovalRouteRequest(request.request) ?? {};
-    // Register before route lookup so a fast resolution cannot overtake and resurrect delivery.
     const pendingEntry = pending.begin(requestId, { routeRequest, targets: [] });
     let filteredTargets: ForwardTarget[];
     try {
@@ -506,8 +491,6 @@ function createApprovalHandlers<
       await settled.terminal(settled.entry);
       return;
     }
-    // Only this forwarder's own entry proves the chat was asked; without it the
-    // request went to a native card or had no live chat to answer.
     if (!params.strategy.liveOriginOnly) {
       await deliverResolved(resolved);
     }
@@ -521,7 +504,6 @@ function createApprovalHandlers<
     stop: () => {
       if (!stopPromise) {
         stopped = true;
-        // Stop future expiry, but retain a genuine terminal queued behind an active delivery.
         pending.stopExpiryTimers();
         stopPromise = work.drain().then(() => pending.clear());
       }
@@ -546,16 +528,11 @@ const pluginApprovalStrategy = {
   buildResolvedPayload: buildForwardedPluginResolvedPayload,
 } satisfies ApprovalStrategy<PluginApprovalRequest, PluginApprovalResolved>;
 
-// A delegated OpenClaw change blocks the requesting tool until someone decides,
-// so the requesting messaging chat always gets a reply path. A native card for
-// the same target suppresses this text through the shared fallback check.
 const SYSTEM_AGENT_FORWARDING: ExecApprovalForwardingConfig = { enabled: true, mode: "session" };
 
 const systemAgentApprovalStrategy = {
   kind: "system-agent",
   config: () => SYSTEM_AGENT_FORWARDING,
-  // No local expiry timer: an approved change may still be applying at the
-  // deadline, so only the Gateway's recorded expiry reports a lapse.
   buildPendingPayload: buildForwardedSystemAgentPendingPayload,
   buildResolvedPayload: buildForwardedSystemAgentResolvedPayload,
   liveOriginOnly: true,

@@ -82,7 +82,6 @@ async function prepare(cfg: OpenClawConfig, adapter: SessionBindingAdapter, dire
       : createGuildEvent({ channelId, guildId: "guild-1", author, message }),
     client: createGuildTextClient(channelId),
   });
-  // Register after the maintained fixture's empty owner; it owns thread-manager cleanup.
   registerSessionBindingAdapter(adapter);
   onTestFinished(() => unregisterSessionBindingAdapter({ ...scope, adapter }));
   return resolveDiscordPreflightRoute({

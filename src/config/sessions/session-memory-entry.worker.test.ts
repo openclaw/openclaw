@@ -71,7 +71,6 @@ it("batches export metadata while observing committed appends, rewrites and cold
       }),
     ).toMatchObject({ ok: true });
     replace(scopes[1]!, [userEvent("replacement", "The rewritten preference.")]);
-    // This owner consumes the cold marker; archive restoration is covered by its own tests.
     runOpenClawAgentWriteTransaction(
       (database) => {
         const db = database.db;
@@ -129,7 +128,6 @@ it("keeps repeated sessions isolated by their admitted input bounds", async () =
         contentEntry("User: First.\nUser: Second."),
       ]);
       expect(bodyReads(observer.queries)).toHaveLength(1);
-      // Each admission range needs at most one session and one sequence bound.
       expect(payloadBindings).toBeLessThanOrEqual(4);
     } finally {
       observer.restore();
@@ -166,7 +164,6 @@ it("waits for delivery before reading later export batches and retries a failed 
         pending,
         "Export finished before delivery was acknowledged",
       );
-      // Two sources exceed the byte group: none of the later bodies may be prefetched.
       expect(bodyReads(observer.queries)).toHaveLength(1);
       resume.resolve();
       await expect(pending).rejects.toThrow("delivery unavailable");
@@ -175,7 +172,6 @@ it("waits for delivery before reading later export batches and retries a failed 
       await observed;
       observer.restore();
     }
-    // Above snapshot retention, each request renders and consumes its own export snapshot.
     replace(requests[2]!.options, [userEvent("newer", "Later. ".repeat(684_000))]);
     const delivered: number[] = [];
     expect(
@@ -189,5 +185,63 @@ it("waits for delivery before reading later export batches and retries a failed 
       }),
     ).toHaveLength(4);
     expect(delivered).toEqual([0, 1, 2, 3]);
+  });
+});
+
+it.each([true, false])("resets a changed sliced export (rendered pages: %s)", async (pages) => {
+  await withOpenClawTestState({ label: "session-memory-entry-restart" }, async (state) => {
+    const scope = scopeFor(path.join(state.sessionsDir(), "sessions.json"), "restart");
+    replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const rows = Array.from({ length: 6 }, (_, index) =>
+      userEvent(`row-${index}`, `row${index} `.repeat(200_000)),
+    );
+    replace(scope, rows);
+    const updates: string[] = [];
+    const observedMessages: string[] = [];
+    let appended = false;
+    const [exported] = await collectSessionMemoryEntries(
+      [{ absPath: scope.sessionKey, options: scope, pages, messages: !pages }],
+      undefined,
+      (_index, update) => {
+        updates.push("reset" in update ? "reset" : "page");
+        if ("reset" in update) {
+          observedMessages.length = 0;
+        } else if (!pages) {
+          expect(update.page.lines).toEqual([]);
+          for (const { message } of update.page.messages ?? []) {
+            assert(message && typeof message === "object" && "content" in message);
+            assert(typeof message.content === "string");
+            observedMessages.push(message.content.split(" ")[0]!);
+          }
+        }
+        if (!appended) {
+          appended = true;
+          expect(
+            appendTranscriptMessageSync(scope, {
+              eventId: "concurrent",
+              message: { role: "assistant", content: "Concurrent answer." },
+            }),
+          ).toMatchObject({ ok: true });
+        }
+      },
+    );
+    assert(exported && "entry" in exported && exported.entry, "Expected a hot export");
+    expect(updates).toContain("reset");
+    expect(updates.indexOf("reset")).toBeGreaterThan(0);
+    if (pages) {
+      expect(exported.entry.content.endsWith("\nAssistant: Concurrent answer.")).toBe(true);
+      expect(exported.entry.content.startsWith("User: row0 row0")).toBe(true);
+      expect(exported.entry.lineCount).toBe(exported.entry.content.split("\n").length);
+    } else {
+      expect(observedMessages).toEqual([
+        "row0",
+        "row1",
+        "row2",
+        "row3",
+        "row4",
+        "row5",
+        "Concurrent",
+      ]);
+    }
   });
 });

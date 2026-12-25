@@ -1,4 +1,3 @@
-// Channels CLI tests cover channel command registration and option parsing.
 import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChannelPluginCatalogEntry } from "../channels/plugins/catalog.js";
@@ -245,7 +244,6 @@ describe("registerChannelsCli", () => {
     expect(await registeredFlags("telegram")).toContain("--use-env");
     expect(await registeredFlags("signal")).not.toContain("--use-env");
     expect(await registeredFlags("irc")).toContain("--use-env");
-    // Unknown or unselected channels retain the generic hint.
     expect(channelOmitsEnvBackedSetupOption("signal")).toBe(true);
     expect(channelOmitsEnvBackedSetupOption("telegram")).toBe(false);
     expect(channelOmitsEnvBackedSetupOption("irc")).toBe(false);
@@ -343,6 +341,8 @@ describe("registerChannelsCli", () => {
 
   it.each([
     ["--token tok telegram", {}, 2],
+    ["--token tok -- telegram", {}, 2],
+    ["--name -- --token tok -- telegram", { name: "--" }, 2],
     ["--account work telegram --token tok", { account: "work" }, 1],
   ] as const)("finds a positional channel in %s", async (args, expected, reads) => {
     for (let read = 0; read < reads; read++) {

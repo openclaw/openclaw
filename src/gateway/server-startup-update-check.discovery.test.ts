@@ -7,7 +7,6 @@ import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createDeferredGatewayUpdateCheck } from "./server-startup-update-check.js";
 
 const command = vi.hoisted(() => vi.fn());
-// Observe the process boundary; keep update policy, discovery, and lifecycle real.
 vi.mock("../process/exec.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../process/exec.js")>()),
   runCommandWithTimeout: command,

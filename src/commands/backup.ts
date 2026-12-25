@@ -1,6 +1,13 @@
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { registerSignalExitGate } from "../cli/signal-exit-barrier.js";
-import { createBackupArchive, type BackupCreateOptions } from "../infra/backup-create.js";
+import {
+  createBackupArchive,
+  createBackupArchiveWithIntegrityReceipts,
+  type BackupCreateOptions,
+  type BackupCreatedSqliteIntegrityReceipt,
+} from "../infra/backup-create.js";
+import { createBackupProgressLogger } from "../infra/backup-progress.js";
 import { resolveBackupNamespace, type BackupRetentionOptions } from "../infra/backup-retention.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
@@ -27,16 +34,20 @@ export async function backupCreateCommand(
       (value) => value !== undefined,
     )
   ) {
-    throw new Error("--namespace, --claim-namespace, and retention flags require --to <location>.");
+    throwExpectedCliError(
+      "--namespace, --claim-namespace, and retention flags require --to <location>.",
+    );
   }
   let archivePath = opts.output ?? (opts.to === undefined ? process.cwd() : `storage://${opts.to}`);
   const releaseCustody = opts.dryRun ? undefined : beginLifecycleWriteCustody("backup");
   const finished = createDeferredCore();
   let stopArchive: (() => void) | undefined;
-  // In-process tar/gzip must stop and join before CLI shutdown releases custody.
+  let trustedSqliteContents = new Map<string, BackupCreatedSqliteIntegrityReceipt>();
   const releaseExitGate = registerSignalExitGate(finished.promise, () => stopArchive?.());
   let failure: unknown;
   let namespace = opts.namespace;
+  const progressLogger = createBackupProgressLogger((message) => runtime.log(message));
+  const onProgress = opts.onProgress ?? progressLogger;
   try {
     if (opts.to !== undefined) {
       namespace = resolveBackupNamespace(opts.namespace);
@@ -45,6 +56,7 @@ export async function backupCreateCommand(
       stopArchive = stop;
       const options = {
         ...opts,
+        onProgress,
         log:
           opts.log ??
           (opts.json ? undefined : (message: string) => runtime.log(terminalText`${message}`)),
@@ -53,12 +65,17 @@ export async function backupCreateCommand(
         const { createOffsiteBackupArchive } = await import("./backup-remote.js");
         return await createOffsiteBackupArchive({ ...options, to: opts.to, namespace });
       }
+      if (opts.verify && !opts.dryRun) {
+        const created = await createBackupArchiveWithIntegrityReceipts(options);
+        trustedSqliteContents = new Map(created.receipts);
+        return created.result;
+      }
       return await createBackupArchive(options);
     });
     archivePath = result.archivePath;
     if (opts.verify && !opts.dryRun && !result.verified) {
-      const { verifyBackupArchive } = await import("./backup-verify.js");
-      await verifyBackupArchive(result.archivePath);
+      const { verifyCreatedBackupArchive } = await import("./backup-verify.js");
+      await verifyCreatedBackupArchive(result.archivePath, trustedSqliteContents, onProgress);
       result.verified = true;
     }
     if (!opts.dryRun) {
@@ -146,6 +163,7 @@ export async function backupCreateCommand(
     }
     throw error;
   } finally {
+    progressLogger.finish();
     releaseCustody?.(failure);
     finished.resolve();
     releaseExitGate();

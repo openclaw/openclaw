@@ -16,7 +16,6 @@ function isNativeFrame(frame: Profiler.ProfileNode["callFrame"]) {
   );
 }
 
-/** Attributes native self samples without charging their JavaScript descendants twice. */
 export function attributeNativeCpuSamples(input: CpuProfileInput) {
   const profile = "profile" in input ? input.profile : input;
   const byId = new Map(profile.nodes.map((node) => [node.id, node]));
@@ -62,7 +61,6 @@ export function attributeNativeCpuSamples(input: CpuProfileInput) {
       ? `${parent.functionName || "(anonymous)"} ${parent.url || "[redacted]"}:${parent.lineNumber + 1}:${parent.columnNumber + 1}`
       : "(unattributed)";
     const micros = profile.timeDeltas[index]!;
-    // Only a diagnostics envelope identifies blocked start. Raw profiles retain all samples.
     const startup =
       index === 0 &&
       "profile" in input &&

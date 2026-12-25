@@ -7,7 +7,7 @@ title: "Troubleshooting"
 sidebarTitle: "Troubleshooting"
 ---
 
-This is the deep runbook. Start at [/help/troubleshooting](/help/troubleshooting) for the fast triage flow first.
+Start with the [quick checks](/help/troubleshooting). Use this page when you need more detail.
 
 ## Command ladder
 
@@ -29,8 +29,7 @@ Healthy signals:
 
 ## Symptom index
 
-This page is an index. The runbook sections are documented on six pages,
-grouped by symptom area. Open the page that matches what you are seeing.
+Open the page that matches what you see.
 
 | Page                                                                                  | Read it when                                                                                 |
 | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
@@ -43,9 +42,7 @@ grouped by symptom area. Open the page that matches what you are seeing.
 
 ## Where each section moved
 
-Every anchor this page used to publish is kept here, so an existing link such
-as `/gateway/troubleshooting#gateway-rejected-invalid-config` still resolves. Each entry points at
-the page that now holds the content.
+Links to old sections of this page still work. Each entry points to the section's new page.
 
 - <a id="after-an-update" />[After an update](/gateway/troubleshooting/updates-and-rollbacks#after-an-update)
 - <a id="prepared-model-runtime-publication-timeout" />[Prepared model runtime publication timeout](/gateway/troubleshooting/updates-and-rollbacks#prepared-model-runtime-publication-timeout)
@@ -93,7 +90,7 @@ the page that now holds the content.
 
 ## If you upgraded and something suddenly broke
 
-Most post-upgrade breakage is config drift or stricter defaults now being enforced.
+Most problems after an upgrade come from old config or stricter defaults.
 
 <AccordionGroup>
   <Accordion title="1. Auth and URL override behavior changed">
@@ -126,7 +123,7 @@ Most post-upgrade breakage is config drift or stricter defaults now being enforc
 
     What to check:
 
-    - Non-loopback binds (`lan`, `tailnet`, `custom`) need a valid gateway auth path: shared token/password auth, or a correctly configured non-loopback `trusted-proxy` deployment.
+    - Non-loopback binds (`lan`, `tailnet`, `custom`) need auth: a token, a password, or a correctly configured `trusted-proxy`.
     - Old keys like `gateway.token` do not replace `gateway.auth.token`.
 
     Common signatures:

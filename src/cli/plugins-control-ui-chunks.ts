@@ -4,7 +4,6 @@ import { parse } from "acorn";
 type Asset = { name: string; contents: Uint8Array };
 type Reference = { name: string; start: number; end: number };
 
-/** The immutable generation directory owns content identity; chunk names only own graph identity. */
 export function nameControlUiChunks(files: Asset[]): Asset[] {
   const assets = new Map(files.map((file) => [file.name, file]));
   const references = new Map<string, Reference[]>();
@@ -13,9 +12,16 @@ export function nameControlUiChunks(files: Asset[]): Asset[] {
       continue;
     }
     const found: Reference[] = [];
-    const visit = (node: unknown): void => {
+    const pending: unknown[] = [
+      parse(Buffer.from(file.contents).toString("utf8"), {
+        ecmaVersion: "latest",
+        sourceType: "module",
+      }),
+    ];
+    while (pending.length > 0) {
+      const node = pending.pop();
       if (!isRecord(node)) {
-        return;
+        continue;
       }
       if (
         node.type === "ImportDeclaration" ||
@@ -39,19 +45,13 @@ export function nameControlUiChunks(files: Asset[]): Asset[] {
       for (const value of Object.values(node)) {
         if (Array.isArray(value)) {
           for (const child of value) {
-            visit(child);
+            pending.push(child);
           }
         } else {
-          visit(value);
+          pending.push(value);
         }
       }
-    };
-    visit(
-      parse(Buffer.from(file.contents).toString("utf8"), {
-        ecmaVersion: "latest",
-        sourceType: "module",
-      }),
-    );
+    }
     references.set(
       file.name,
       found.toSorted((a, b) => a.start - b.start),
@@ -63,8 +63,6 @@ export function nameControlUiChunks(files: Asset[]): Asset[] {
     if (names.has(name)) {
       return;
     }
-    // Import order is observable, including distinct byte-identical modules.
-    // Assign before descent so cycles retain their exact module identities.
     names.set(name, name === "index.js" ? name : "chunk-" + names.size + ".js");
     for (const reference of references.get(name) ?? []) {
       visit(reference.name);

@@ -1,4 +1,3 @@
-/** Describes package-authored plugin install source metadata and pinning warnings. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeClawHubSha256Integrity } from "../infra/clawhub-integrity.js";
 import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
@@ -22,7 +21,6 @@ function normalizeExpectedPackageName(value: string | null | undefined): string 
   return parseRegistryNpmSpec(expected)?.name ?? expected;
 }
 
-/** Describes plugin install source metadata and warnings without mutating manifests. */
 export function describePluginInstallSource(
   install: PluginPackageInstall,
   options?: { expectedPackageName?: string | null },
@@ -96,7 +94,6 @@ export function describePluginInstallSource(
   ) {
     warnings.push("default-choice-missing-source");
   }
-  // Integrity belongs to npm when declared, otherwise to a ClawHub-only source.
   const hasClawHubIntegrity =
     !npmSpec && clawhub && expectedIntegrity && normalizeClawHubSha256Integrity(expectedIntegrity);
   if (expectedIntegrity && !npm && !hasClawHubIntegrity) {

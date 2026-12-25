@@ -1,10 +1,16 @@
+import assert from "node:assert/strict";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import * as protocol from "../../../packages/gateway-protocol/src/index.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
-import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import {
+  appendTranscriptMessage,
+  upsertSessionEntryCore,
+} from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -68,7 +74,7 @@ it.each(["ready", "busy", "failed"] as const)(
       const readHistory = historyPages.readChatHistoryPage;
       let observedDuringRead = false;
       const read = vi.spyOn(historyPages, "readChatHistoryPage").mockImplementation((...args) => {
-        observedDuringRead = subscribers.get(scope.sessionKey).has(client.connId);
+        observedDuringRead = subscribers.getLiveToolOutput(scope.sessionKey).has(client.connId);
         if (outcome !== "ready") {
           throw new WorkerTaskError(
             "synthetic history failure",
@@ -88,6 +94,7 @@ it.each(["ready", "busy", "failed"] as const)(
             params: {
               key: scope.sessionKey,
               subscriptionId: "foreground",
+              includeLiveToolOutput: true,
               initialHistory: { limit: 80, maxBytes: 256 * 1024, toolResultMaxChars: 2_000 },
             },
           },
@@ -124,10 +131,104 @@ it.each(["ready", "busy", "failed"] as const)(
           undefined,
         );
         expect(subscribers.get(scope.sessionKey)).toEqual(new Set([client.connId]));
+        expect(subscribers.getLiveToolOutput(scope.sessionKey)).toEqual(new Set([client.connId]));
         subscribers.unsubscribe(client.connId, scope.sessionKey, "foreground");
         expect(subscribers.get(scope.sessionKey).size).toBe(0);
+        expect(subscribers.getLiveToolOutput(scope.sessionKey).size).toBe(0);
       } finally {
         read.mockRestore();
+        await disposeSessionReadContexts();
+      }
+    });
+  },
+);
+
+it.each([false, true])(
+  "retains approval replay with compact delta capability=%s",
+  async (compact) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const { cfg, client, subscribers, runtime } = await prepareSubscriptionFixture(
+        state,
+        `compact-history-${compact}`,
+        "operator.read",
+      );
+      cfg.agents = { entries: { main: {} } };
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg);
+      client.connect.caps = compact ? [GATEWAY_CLIENT_CAPS.CHAT_HISTORY_COMPACT_DELTA] : [];
+      const scope = {
+        agentId: "main",
+        sessionKey: "agent:main:compact-subscription",
+        sessionId: "compact-subscription",
+      };
+      await upsertSessionEntryCore(scope, {
+        sessionId: scope.sessionId,
+        updatedAt: 1,
+        visibility: "shared",
+        createdActor: { type: "human", source: "profile", id: "history-owner" },
+      });
+      await seedHistoryTranscript(scope, [["first", { role: "user", content: "First" }]]);
+      const context = await createHistoryReadContext({
+        getRuntimeConfig: () => cfg,
+        subscribeSessionMessageEvents: subscribers.subscribe,
+        listSessionPendingApprovals: runtime.replay,
+        readChatStartupProjection: async () => ({ metadata: { swarmEnabled: false } }),
+      });
+      prepareGatewayRecipientProfile(client);
+      try {
+        const initial = await requestHistory(
+          "chat.history",
+          { sessionKey: scope.sessionKey },
+          context,
+          client,
+        );
+        const cursor = asOptionalRecord(initial.mock.calls[0]?.[1])?.deltaCursor;
+        assert(typeof cursor === "string");
+        await appendTranscriptMessage(scope, {
+          eventId: "second",
+          message: { role: "assistant", content: "Second" },
+        });
+        const respond = vi.fn<RespondFn>();
+        await handleGatewayRequest({
+          req: {
+            type: "req",
+            id: "compact-subscription",
+            method: "sessions.messages.subscribe",
+            params: {
+              key: scope.sessionKey,
+              subscriptionId: "foreground",
+              includeApprovals: true,
+              initialHistory: { cursor, limit: 80, maxBytes: 256 * 1024 },
+            },
+          },
+          client,
+          context,
+          respond,
+          isWebchatConnect: () => false,
+          extraHandlers: sessionSubscriptionHandlers,
+        });
+        expect(respond).toHaveBeenCalledExactlyOnceWith(
+          true,
+          expect.objectContaining({
+            approvalReplay: expect.objectContaining({ sessionKey: scope.sessionKey }),
+            initialHistory: expect.objectContaining({
+              ok: true,
+              payload: expect.objectContaining({
+                kind: "delta",
+                messages: [expect.objectContaining({ messageId: "second" })],
+              }),
+            }),
+          }),
+          undefined,
+        );
+        const response = asOptionalRecord(respond.mock.calls[0]?.[1]);
+        const history = asOptionalRecord(asOptionalRecord(response?.initialHistory)?.payload);
+        const rows = history?.messages;
+        assert(Array.isArray(rows));
+        expect(asOptionalRecord(rows[0])?.session !== undefined).toBe(!compact);
+        expect(subscribers.getApprovals(scope.sessionKey).has(client.connId)).toBe(true);
+      } finally {
+        subscribers.unsubscribeAll(client.connId);
         await disposeSessionReadContexts();
       }
     });

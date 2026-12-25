@@ -7,6 +7,34 @@ import WebKit
 @Suite(.serialized, .testWaitLimit)
 @MainActor
 struct DashboardSessionShortcutDeliveryTests {
+    @Test func `first tab reaches skip link after showing preloaded dashboard`() async throws {
+        _ = AppKitTestSupport.application
+        let server = try await DashboardHTTPFixture.start(html: """
+        <!doctype html><a id="skip" href="#main">Skip to main content</a>
+        <main id="main" tabindex="-1"><button>Next</button></main>
+        """)
+        defer { server.stop() }
+        let controller = DashboardWindowController(
+            url: server.url(), auth: .unauthenticated, websiteDataStore: .nonPersistent(),
+            windowAutosaveName: "", requestBrowserProfileImportOffer: { _ in false })
+        defer { controller.closeDashboard() }
+        controller.update(url: server.url(), auth: .unauthenticated)
+        try await DashboardTestWait.document(controller)
+        controller.show()
+        let window = try #require(controller.window)
+        #expect(try await controller.webView.evaluateJavaScript(
+            "document.activeElement === document.body") as? Bool == true)
+        let tab = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: "\t", charactersIgnoringModifiers: "\t",
+            isARepeat: false, keyCode: 48))
+        window.sendEvent(tab)
+        try await TestWait.state("first Tab leaves the document body") {
+            try await controller.webView.evaluateJavaScript("document.activeElement !== document.body") as? Bool == true
+        }
+        #expect(try await controller.webView.evaluateJavaScript("document.activeElement.id") as? String == "skip")
+    }
+
     @Test(arguments: [("o", UInt16(31)), ("a", UInt16(0))], ["body", "composer"])
     func `session chords reach the focused body and composer through the dashboard window`(
         chord: (key: String, keyCode: UInt16), target: String) async throws

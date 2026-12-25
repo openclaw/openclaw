@@ -1,10 +1,12 @@
 import { asNullableRecord, asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show, useContext } from "solid-js";
+import { isTranscriptArtifactProvider } from "../../../../../packages/agent-core/src/harness/session/transcript-model.js";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
+import { formatDurationCompact } from "../../../lib/format-duration.ts";
 import { formatCompactTokenCount, formatTimeAgo } from "../../../lib/format.ts";
-import { formatCost } from "../../../lib/reactive/format.ts";
+import { formatCost, formatCostLowerBound, formatNumber } from "../../../lib/reactive/format.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
@@ -44,7 +46,6 @@ function formatTimestamp(date: Date, format: keyof typeof timestampFormats, nowM
   const locale = getLocale();
   if (timestampFormatterMinute !== minute || timestampFormatterLocale !== locale) {
     timestampFormatters.clear();
-    // Locale changes apply immediately; system timezone changes apply in the next minute.
     timestampFormatterMinute = minute;
     timestampFormatterLocale = locale;
   }
@@ -56,8 +57,6 @@ function formatTimestamp(date: Date, format: keyof typeof timestampFormats, nowM
   return formatter.format(date);
 }
 
-// Shared relative-time copy is lowercase for mid-sentence use ("Updated just now");
-// the chat footer shows it alone, so it starts with a capital ("Just now").
 function capitalizeStandaloneLabel(value: string): string {
   return value.charAt(0).toLocaleUpperCase(getLocale()) + value.slice(1);
 }
@@ -79,7 +78,6 @@ function relativeTimestampLabel(timestamp: number, label: string) {
   const valid = Number.isFinite(date.getTime());
   const nowMs = Date.now();
   const ageMs = nowMs - date.getTime();
-  // Slightly-future messages clamp to "Just now"; older or distant-future ones use a date.
   return !valid
     ? label
     : ageMs >= -CHAT_RELATIVE_TIMESTAMP_FUTURE_SKEW_MS && ageMs < CHAT_RELATIVE_TIMESTAMP_MAX_AGE_MS
@@ -92,7 +90,6 @@ function relativeTimestampLabel(timestamp: number, label: string) {
 }
 
 function TimestampTime(props: { view: { dateTime: string; relativeLabel: string } }) {
-  // Usage-only refreshes must leave the native timestamp attributes untouched.
   const dateTime = createMemo(() => props.view.dateTime);
   return (
     <time class="chat-group-timestamp" datetime={dateTime()} aria-live="off">
@@ -106,7 +103,6 @@ export function ChatTimestamp(props: { timestamp: number; metadata?: JSX.Element
   const timestamp = createMemo(() => props.timestamp);
   const calendar = createMemo(() => prepareTimestamp(timestamp()));
   const view = createMemo(() => {
-    // Refresh relative copy without invalidating the surrounding message or Markdown.
     if (presented()) {
       readVisibleTime(60_000);
     }
@@ -148,11 +144,13 @@ export function ChatTimestamp(props: { timestamp: number; metadata?: JSX.Element
 
 type GroupMeta = {
   usageUnavailable?: true;
+  generationTokensPerSecond?: number;
   input: number;
   output: number;
   cacheRead: number;
   cacheWrite: number;
   cost: number;
+  costPartial?: true;
   model: string | null;
   contextPercent: number | null;
 };
@@ -166,12 +164,12 @@ export function extractGroupMeta(
   let cacheRead = 0;
   let cacheWrite = 0;
   let cost = 0;
+  let costPartial = false;
   let model: string | null = null;
   let hasUsage = false;
-  let maxPromptTokens = 0;
-  let maxLegacyPromptTokens = 0;
-  let hasContextUsage = false;
+  let promptTokens = 0;
   let usageUnavailable = false;
+  let generationTokensPerSecond: number | undefined;
 
   for (const { message } of group.messages) {
     // SAFETY: Grouped transcript entries are admitted message objects; the role is checked below.
@@ -179,55 +177,54 @@ export function extractGroupMeta(
     if (m.role !== "assistant") {
       continue;
     }
-    if (typeof m.model === "string" && m.model !== "gateway-injected") {
+    const usageRecord = asNullableRecord(m.usage);
+    // A transcript notice made no model call: it names no model and adds no usage. An interrupted
+    // partial is saved the same way and still reports that its usage is unavailable.
+    if (isTranscriptArtifactProvider(m.provider)) {
+      usageUnavailable ||= asNullableRecord(usageRecord?.usageReport)?.state === "unavailable";
+      continue;
+    }
+    if (typeof m.model === "string") {
       model = m.model;
     }
-    if (asNullableRecord(asNullableRecord(m.usage)?.usageReport)?.state === "unavailable") {
+    // SAFETY: Gateway display projection validates numeric usage, including the generation rate.
+    const usage = usageRecord as Record<string, number> | null;
+    generationTokensPerSecond =
+      group.isStreaming || m.stopReason === "error" || m.stopReason === "aborted"
+        ? undefined
+        : usage?.generationTokensPerSecond;
+    if (asNullableRecord(usageRecord?.usageReport)?.state === "unavailable") {
       usageUnavailable = true;
       continue;
     }
-    // SAFETY: The message producer supplies numeric token counts under these usage field names.
-    const usage = m.usage as Record<string, number> | undefined;
     if (usage) {
       hasUsage = true;
-      const callInput = usage.input ?? usage.inputTokens ?? 0;
-      const callOutput = usage.output ?? usage.outputTokens ?? 0;
-      const callCacheRead = usage.cacheRead ?? usage.cache_read_input_tokens ?? 0;
-      const callCacheWrite = usage.cacheWrite ?? usage.cache_creation_input_tokens ?? 0;
-      input += callInput;
-      output += callOutput;
-      cacheRead += callCacheRead;
-      cacheWrite += callCacheWrite;
-      // A context marker holds the latest call; the counters may cover a whole multi-call turn.
-      const context = asOptionalRecord(asOptionalRecord(m.usage)?.contextUsage);
+      input += usage.input ?? 0;
+      output += usage.output ?? 0;
+      cacheRead += usage.cacheRead ?? 0;
+      cacheWrite += usage.cacheWrite ?? 0;
+      // Context size is the reply's own snapshot, never billing totals (#173854). Replies saved
+      // without one show no context %.
+      const context = asOptionalRecord(usageRecord?.contextUsage);
       if (context?.state === "available" && typeof context.promptTokens === "number") {
-        hasContextUsage = true;
-        maxPromptTokens = Math.max(maxPromptTokens, context.promptTokens);
-      } else if (context?.state === "unavailable") {
-        hasContextUsage = true;
-      } else {
-        maxLegacyPromptTokens = Math.max(
-          maxLegacyPromptTokens,
-          callInput + callCacheRead + callCacheWrite,
-        );
+        promptTokens = Math.max(promptTokens, context.promptTokens);
       }
     }
-    // Producers write cost nested under usage.cost (the AssistantMessage
-    // shape); a bare message.cost never exists, so reading only it left the
-    // popover's $ line permanently dead.
     const c =
       // SAFETY: Assistant usage stores a structured cost separately from its numeric token fields.
-      (usage as { cost?: { total?: number } } | undefined)?.cost ??
+      (usage as { cost?: { total?: number; status?: string } } | undefined)?.cost ??
       // SAFETY: The fallback reads the same total-only cost shape as the usage metadata above.
-      (m.cost as Record<string, number> | undefined);
+      (m.cost as { total?: number; status?: string } | undefined);
     if (c?.total) {
       cost += c.total;
     }
+    costPartial ||= c?.status === "partial" || c?.status === "unavailable";
   }
 
   if (usageUnavailable) {
     return {
       usageUnavailable: true,
+      generationTokensPerSecond,
       input: 0,
       output: 0,
       cacheRead: 0,
@@ -241,41 +238,64 @@ export function extractGroupMeta(
     return null;
   }
 
-  // Legacy counters are an estimate only when the group has no explicit context snapshots.
-  const promptTokens = hasContextUsage ? maxPromptTokens : maxLegacyPromptTokens;
   const contextPercent =
     contextWindow && promptTokens > 0
       ? Math.min(Math.round((promptTokens / contextWindow) * 100), 100)
       : null;
 
-  return { input, output, cacheRead, cacheWrite, cost, model, contextPercent };
+  return {
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    cost,
+    ...(costPartial ? { costPartial } : {}),
+    model,
+    contextPercent,
+    generationTokensPerSecond,
+  };
 }
 
 const TOKEN_FIELDS = [
   ["input", "↑", "msg-meta__tokens"],
   ["output", "↓", "msg-meta__tokens"],
+  ["generationTokensPerSecond", "", "msg-meta__rate"],
   ["cacheRead", "R", "msg-meta__cache"],
   ["cacheWrite", "W", "msg-meta__cache"],
 ] as const;
 
-function MessageMetadata(props: { meta: GroupMeta | null }) {
+function MessageMetadata(props: { meta: GroupMeta | null; duration: string | undefined }) {
   return (
     <>
+      <Show when={props.duration}>
+        <span class="msg-meta__duration">
+          {t("chat.messages.turnDuration", { duration: props.duration ?? "" })}
+        </span>
+      </Show>
       <Show when={props.meta?.usageUnavailable}>
         <span class="msg-meta__tokens">{t("chat.messages.usageUnavailable")}</span>
       </Show>
       <For each={TOKEN_FIELDS} keyed={(entry) => entry[0]}>
         {(entry) => (
           <Show when={props.meta?.[entry()[0]]}>
-            <span class={entry()[2]}>
-              {entry()[1]}
-              {formatCompactTokenCount(props.meta?.[entry()[0]] ?? 0)}
-            </span>
+            {(value) => (
+              <span class={entry()[2]}>
+                {entry()[0] === "generationTokensPerSecond"
+                  ? t("chat.messages.generationRate", {
+                      rate: formatNumber(value(), { maximumSignificantDigits: 3 }),
+                    })
+                  : entry()[1] + formatCompactTokenCount(value())}
+              </span>
+            )}
           </Show>
         )}
       </For>
       <Show when={props.meta && props.meta.cost > 0}>
-        <span class="msg-meta__cost">{formatCost(props.meta?.cost ?? 0)}</span>
+        <span class="msg-meta__cost">
+          {props.meta?.costPartial
+            ? `≥ ${formatCostLowerBound(props.meta.cost)}`
+            : formatCost(props.meta?.cost ?? 0)}
+        </span>
       </Show>
       <Show when={props.meta && props.meta.contextPercent !== null}>
         <span
@@ -299,21 +319,28 @@ function MessageMetadata(props: { meta: GroupMeta | null }) {
   );
 }
 
-export function MessageMeta(props: { timestamp: number; meta: GroupMeta | null }) {
+export function MessageMeta(props: {
+  timestamp: number;
+  meta: GroupMeta | null;
+  durationMs?: number;
+}) {
+  const duration = createMemo(() => formatDurationCompact(props.durationMs));
   const hasMetadata = () =>
-    props.meta &&
-    Boolean(
-      props.meta.usageUnavailable ||
-      props.meta.input ||
-      props.meta.output ||
-      props.meta.cacheRead ||
-      props.meta.cacheWrite ||
-      props.meta.cost > 0 ||
-      props.meta.contextPercent !== null ||
-      props.meta.model,
-    );
+    duration() ||
+    (props.meta &&
+      Boolean(
+        props.meta.usageUnavailable ||
+        props.meta.generationTokensPerSecond ||
+        props.meta.input ||
+        props.meta.output ||
+        props.meta.cacheRead ||
+        props.meta.cacheWrite ||
+        props.meta.cost > 0 ||
+        props.meta.contextPercent !== null ||
+        props.meta.model,
+      ));
   const metadata = createMemo(() =>
-    hasMetadata() ? [<MessageMetadata meta={props.meta} />] : undefined,
+    hasMetadata() ? [<MessageMetadata meta={props.meta} duration={duration()} />] : undefined,
   );
   return <ChatTimestamp timestamp={props.timestamp} metadata={metadata()} />;
 }

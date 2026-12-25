@@ -18,6 +18,7 @@ import { logVerbose } from "../../globals.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
+import { dedupeByKey, indexFirstByKey } from "../../shared/dedupe-by-key.js";
 import { resolveSessionSkillExecutionWorkspace } from "../loading/workspace-skill-roots.js";
 import { prepareRemoteSkillConnections } from "../runtime/remote-skills.js";
 import { getRemoteSkillEligibility } from "../runtime/remote.js";
@@ -41,7 +42,12 @@ type WorkspaceSkillCommandParams = {
   sessionEntry?: ExecSessionDefaults &
     Pick<
       SessionEntry,
-      "skillLibrarySelections" | "skillsSnapshot" | "spawnedCwd" | "worktree" | "projectId"
+      | "skillLibrarySelections"
+      | "skillsSnapshot"
+      | "spawnedCwd"
+      | "worktree"
+      | "projectId"
+      | "toolOverrides"
     >;
   sessionKey?: string;
   execOverrides?: ExecPolicyOverrides;
@@ -51,16 +57,16 @@ type WorkspaceSkillCommandParams = {
   executionWorkspaceFileHost?: "gateway";
 };
 
-function resolveWorkspaceSkillCommandOptions(
-  params: WorkspaceSkillCommandParams,
+function resolveSkillCommandEligibility(
   nodeSkills: ReturnType<typeof resolveNodeExecEligibilityLegacy>,
 ) {
-  const eligibility = {
+  return {
     nodeSkills,
     remote: getRemoteSkillEligibility({ advertiseExecNode: nodeSkills.canExec }),
   };
-  // Invocation consumers receive only the session entry; resolve its execution skill
-  // root exactly as the runtime catalog does so listed commands are also invocable.
+}
+
+function resolveWorkspaceSkillCommandOptions(params: WorkspaceSkillCommandParams) {
   const execution =
     params.executionWorkspaceDir !== undefined
       ? {
@@ -74,8 +80,8 @@ function resolveWorkspaceSkillCommandOptions(
     config: params.cfg,
     agentId: params.agentId,
     skillFilter: params.skillFilter,
+    skillOverrides: params.sessionEntry?.toolOverrides?.skills,
     includeAllowlistHidden: params.includeAllowlistHidden,
-    eligibility,
     pluginMetadataSnapshot: params.pluginMetadataSnapshot,
     librarySelections: params.sessionEntry?.skillLibrarySelections,
     executionWorkspaceDir: execution.executionWorkspaceDir,
@@ -83,8 +89,6 @@ function resolveWorkspaceSkillCommandOptions(
   };
 }
 
-// Native menus use Gateway-owned Skills only when a workspace is remote. A stopped
-// binding still denotes a remote workspace; it must not expose a stale local copy.
 function hasRemoteWorkspace(workspaceDir: string): boolean {
   try {
     return Boolean(getAgentWorkspaceAccess(workspaceDir, "loadSkills")?.loadSkills);
@@ -106,7 +110,8 @@ export function listSkillCommandsForWorkspace(
     replacement: "prepareSkillCommandsForWorkspace",
   });
   return buildWorkspaceSkillCommandSpecs(params.workspaceDir, {
-    ...resolveWorkspaceSkillCommandOptions(params, resolveNodeExecEligibilityLegacy(params)),
+    ...resolveWorkspaceSkillCommandOptions(params),
+    eligibility: resolveSkillCommandEligibility(resolveNodeExecEligibilityLegacy(params)),
     reservedNames: listReservedChatSlashCommandNames(),
     gatewayOnly: hasRemoteWorkspace(params.workspaceDir),
   });
@@ -124,7 +129,8 @@ export async function prepareSkillCommandsForWorkspace(
   const commands = await prepareWorkspaceSkillCommandSpecs(
     params.workspaceDir,
     {
-      ...resolveWorkspaceSkillCommandOptions(params, nodeSkills),
+      ...resolveWorkspaceSkillCommandOptions(params),
+      eligibility: resolveSkillCommandEligibility(nodeSkills),
       reservedNames: listReservedChatSlashCommandNames(),
     },
     assertCurrent,
@@ -133,14 +139,14 @@ export async function prepareSkillCommandsForWorkspace(
   return commands;
 }
 
-/** Resolve Gateway-bundled commands with the active Harness eligibility checks. */
 export async function prepareBundledSkillCommandForWorkspace(
   params: WorkspaceSkillCommandParams & { skillName: string },
 ): Promise<SkillCommandSpec | undefined> {
   await prepareRemoteSkillConnections();
   const nodeSkills = await resolveNodeExecEligibilityAsync(params);
   const commands = await prepareWorkspaceSkillCommandSpecs(params.workspaceDir, {
-    ...resolveWorkspaceSkillCommandOptions(params, nodeSkills),
+    ...resolveWorkspaceSkillCommandOptions(params),
+    eligibility: resolveSkillCommandEligibility(nodeSkills),
     reservedNames: listReservedChatSlashCommandNames(),
     bundledSkillName: params.skillName,
   });
@@ -151,33 +157,41 @@ export async function prepareBundledSkillCommandForWorkspace(
   );
 }
 
-function finalizeSkillCommands(commands: SkillCommandSpec[]): SkillCommandSpec[] {
-  const seen = new Set<string>();
-  return commands
-    .filter((cmd) => {
-      const key = normalizeOptionalLowercaseString(cmd.skillName);
-      if (key && seen.has(key)) {
-        return false;
+function mergeSkillCommandCatalogs(
+  workspaces: SkillCommandSpec[][],
+  collectReservedNames?: Set<string>,
+): SkillCommandSpec[] {
+  const candidates = workspaces.flatMap((commands) =>
+    dedupeByKey(
+      commands,
+      (cmd) => cmd.sourceFilePath ?? normalizeOptionalLowercaseString(cmd.skillName) ?? cmd.name,
+    ),
+  );
+  const shared = indexFirstByKey(candidates, (cmd) => cmd.name);
+  for (const workspace of workspaces) {
+    for (const cmd of workspace) {
+      collectReservedNames?.add(cmd.name);
+      const listed = shared.get(cmd.name);
+      if (
+        listed &&
+        (listed.skillName !== cmd.skillName || listed.sourceFilePath !== cmd.sourceFilePath)
+      ) {
+        shared.delete(cmd.name);
       }
-      if (key) {
-        seen.add(key);
-      }
-      return true;
-    })
-    .toSorted((left, right) => left.skillName.localeCompare(right.skillName, "en"));
+    }
+  }
+  return [...shared.values()].toSorted((left, right) =>
+    left.skillName.localeCompare(right.skillName, "en"),
+  );
 }
 
 type AgentSkillCommandParams = {
   cfg: OpenClawConfig;
   agentIds?: string[];
-  sessionEntry?: ExecSessionDefaults &
-    Pick<
-      SessionEntry,
-      "skillLibrarySelections" | "skillsSnapshot" | "spawnedCwd" | "worktree" | "projectId"
-    >;
+  collectReservedNames?: Set<string>;
+  sessionEntry?: WorkspaceSkillCommandParams["sessionEntry"];
   sessionKey?: string;
   execOverrides?: ExecPolicyOverrides;
-  /** Admitted project root for a single-agent catalog; callers own its authorization. */
   executionWorkspaceDir?: string;
   executionWorkspaceFileHost?: "gateway";
 };
@@ -186,68 +200,54 @@ function* resolveAgentSkillCommandWorkspaces(params: AgentSkillCommandParams, al
   const agentIds = params.agentIds ?? listAgentIds(params.cfg);
   const hasSingleAgentContext = agentIds.length === 1;
   const workspaceAgents: Array<{
-    agentId: string;
     workspaceDir: string;
-    skillFilter?: string[];
+    params: WorkspaceSkillCommandParams;
+    options: ReturnType<typeof resolveWorkspaceSkillCommandOptions>;
+    libraryOnly: boolean;
     gatewayOnly: boolean;
   }> = [];
   for (const agentId of agentIds) {
     const workspaceDir = resolveAgentWorkspaceDir(params.cfg, agentId);
+    const workspaceParams = {
+      cfg: params.cfg,
+      agentId,
+      workspaceDir,
+      skillFilter: resolveEffectiveAgentSkillFilter(params.cfg, agentId),
+      ...(hasSingleAgentContext
+        ? {
+            sessionEntry: params.sessionEntry,
+            sessionKey: params.sessionKey,
+            execOverrides: params.execOverrides,
+            executionWorkspaceDir: params.executionWorkspaceDir,
+            executionWorkspaceFileHost: params.executionWorkspaceFileHost,
+          }
+        : {}),
+    };
+    const options = resolveWorkspaceSkillCommandOptions(workspaceParams);
     const remote = allowRemote
       ? Boolean(getAgentWorkspaceAccess(workspaceDir, "loadSkills")?.loadSkills)
       : hasRemoteWorkspace(workspaceDir);
-    if (!remote) {
-      if (!fs.existsSync(workspaceDir)) {
-        logVerbose(`Skipping agent "${agentId}": workspace does not exist: ${workspaceDir}`);
-        continue;
-      }
+    let libraryOnly = false;
+    if (!remote && !options.executionWorkspaceDir) {
       try {
         fs.realpathSync(workspaceDir);
       } catch {
-        logVerbose(`Skipping agent "${agentId}": cannot resolve workspace: ${workspaceDir}`);
-        continue;
+        if (!options.librarySelections?.length) {
+          logVerbose(`Skipping agent "${agentId}": cannot resolve workspace: ${workspaceDir}`);
+          continue;
+        }
+        libraryOnly = true;
       }
     }
     workspaceAgents.push({
-      agentId,
       workspaceDir,
+      params: workspaceParams,
+      options,
+      libraryOnly,
       gatewayOnly: remote && !allowRemote,
-      skillFilter: resolveEffectiveAgentSkillFilter(params.cfg, agentId),
     });
   }
-
-  for (const { agentId, workspaceDir, skillFilter, gatewayOnly } of workspaceAgents) {
-    yield {
-      workspaceDir,
-      params: {
-        cfg: params.cfg,
-        agentId,
-        workspaceDir,
-        skillFilter,
-        ...(hasSingleAgentContext
-          ? {
-              sessionEntry: params.sessionEntry,
-              sessionKey: params.sessionKey,
-              execOverrides: params.execOverrides,
-              executionWorkspaceDir: params.executionWorkspaceDir,
-              executionWorkspaceFileHost: params.executionWorkspaceFileHost,
-            }
-          : {}),
-      },
-      gatewayOnly,
-    };
-  }
-}
-
-function appendSkillCommands(
-  entries: SkillCommandSpec[],
-  used: Set<string>,
-  commands: SkillCommandSpec[],
-) {
-  for (const command of commands) {
-    used.add(command.name);
-    entries.push(command);
-  }
+  yield* workspaceAgents;
 }
 
 /** @deprecated Await prepareSkillCommandsForAgents; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
@@ -257,27 +257,28 @@ export function listSkillCommandsForAgents(params: AgentSkillCommandParams): Ski
     method: "listSkillCommandsForAgents",
     replacement: "prepareSkillCommandsForAgents",
   });
-  const used = listReservedChatSlashCommandNames();
-  const entries: SkillCommandSpec[] = [];
+  const reservedNames = listReservedChatSlashCommandNames();
+  const entries: SkillCommandSpec[][] = [];
   for (const {
     workspaceDir,
     params: workspaceParams,
+    options,
+    libraryOnly,
     gatewayOnly,
   } of resolveAgentSkillCommandWorkspaces(params)) {
-    appendSkillCommands(
-      entries,
-      used,
+    entries.push(
       buildWorkspaceSkillCommandSpecs(workspaceDir, {
-        ...resolveWorkspaceSkillCommandOptions(
-          workspaceParams,
-          resolveNodeExecEligibilityLegacy(workspaceParams),
+        ...options,
+        eligibility: resolveSkillCommandEligibility(
+          libraryOnly ? { canExec: false } : resolveNodeExecEligibilityLegacy(workspaceParams),
         ),
+        libraryOnly,
         gatewayOnly,
-        reservedNames: used,
+        reservedNames,
       }),
     );
   }
-  return finalizeSkillCommands(entries);
+  return mergeSkillCommandCatalogs(entries, params.collectReservedNames);
 }
 
 export async function prepareSkillCommandsForAgents(
@@ -286,25 +287,31 @@ export async function prepareSkillCommandsForAgents(
   params.signal?.throwIfAborted();
   await prepareRemoteSkillConnections();
   params.signal?.throwIfAborted();
-  const used = listReservedChatSlashCommandNames();
-  const entries: SkillCommandSpec[] = [];
+  const reservedNames = listReservedChatSlashCommandNames();
+  const entries: SkillCommandSpec[][] = [];
   for (const {
     workspaceDir,
     params: workspaceParams,
+    options,
+    libraryOnly,
     gatewayOnly,
   } of resolveAgentSkillCommandWorkspaces(params, true)) {
-    const nodeSkills = await resolveNodeExecEligibilityAsync(workspaceParams);
+    const nodeSkills = libraryOnly
+      ? { canExec: false }
+      : await resolveNodeExecEligibilityAsync(workspaceParams);
     params.signal?.throwIfAborted();
     const commands = await racePromiseWithAbortSignal(
       prepareWorkspaceSkillCommandSpecs(workspaceDir, {
-        ...resolveWorkspaceSkillCommandOptions(workspaceParams, nodeSkills),
+        ...options,
+        eligibility: resolveSkillCommandEligibility(nodeSkills),
+        libraryOnly,
         gatewayOnly,
-        reservedNames: used,
+        reservedNames,
       }),
       params.signal,
     );
     params.signal?.throwIfAborted();
-    appendSkillCommands(entries, used, commands);
+    entries.push(commands);
   }
-  return finalizeSkillCommands(entries);
+  return mergeSkillCommandCatalogs(entries, params.collectReservedNames);
 }

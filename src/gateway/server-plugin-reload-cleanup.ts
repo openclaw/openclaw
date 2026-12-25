@@ -1,8 +1,4 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import {
-  getPreparedModelRuntimeBorrowedSnapshot,
-  getPreparedModelRuntimePluginGeneration,
-} from "../agents/prepared-model-runtime-generation-scope.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -21,7 +17,6 @@ import {
   pluginInvocationContext,
   type PluginInstanceHandle,
 } from "../plugins/plugin-instance-scope.js";
-import { collectRegistryInvocationInstances } from "../plugins/plugin-invocation-scope.js";
 import { pluginHandsOverTurns } from "../plugins/plugin-turn-handover-eligibility.js";
 import { getPluginRegistryGatewayOwner } from "../plugins/registry-lifecycle.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
@@ -38,9 +33,10 @@ import {
 import { formatPluginReloadDrainReason } from "./plugin-reload-drain-reason.js";
 import type { GatewayPluginReloadStatus } from "./server-plugin-reload-status.types.js";
 
-const PLUGIN_RELOAD_ADMITTED_WORK_TIMEOUT_MS = 60_000;
+const PLUGIN_RELOAD_ADMITTED_WORK_TIMEOUT_MS = 20_000;
+const PLUGIN_RELOAD_EXTENDED_WAIT_MS = 10 * 60_000;
+const PLUGIN_RELOAD_RECOVERY_TIMEOUT_MS = 60_000;
 
-// Keep acquisition facts in raw logs; each egress applies its own redaction policy.
 function logRetainedReferences(
   instances: readonly PluginInstanceHandle[],
   phase: "queued" | "timeout",
@@ -55,10 +51,18 @@ function logRetainedReferences(
   );
 }
 
-export class PluginAdmittedWorkTimeoutError extends Error {
-  /** Instances from the current generation and blocking predecessor retirement transactions. */
-  readonly instances: readonly PluginInstanceHandle[];
+export class PluginAdmittedWorkDeferredError extends Error {
+  constructor(
+    message: string,
+    readonly instances: readonly PluginInstanceHandle[],
+    options?: ErrorOptions,
+    readonly retirements: readonly Promise<unknown>[] = [],
+  ) {
+    super(message, options);
+  }
+}
 
+export class PluginAdmittedWorkTimeoutError extends PluginAdmittedWorkDeferredError {
   constructor(
     pluginIds: ReadonlySet<string>,
     instances: readonly PluginInstanceHandle[],
@@ -67,14 +71,13 @@ export class PluginAdmittedWorkTimeoutError extends Error {
   ) {
     const ids = [...pluginIds].join(", ");
     super(
-      `plugin ${ids} admitted work did not settle within ${timeoutMs / 1_000}s; the previous plugin generation stays active. Retry \`openclaw plugins reload ${[...pluginIds].join(" ")}\` after the work finishes, or use --wait for a bounded 10-minute drain that blocks new agent runs. If an agent turn holds this plugin, end that turn first or use the plugins tool with action reloadAndResume; waiting inside the same turn cannot make progress.`,
+      `plugin ${ids} admitted work did not settle within ${timeoutMs / 1_000}s; the previous plugin generation stays active, and new versions or config changes apply once that work finishes. For edited source at the same version, retry after that work or use \`openclaw plugins reload ${[...pluginIds].join(" ")} --wait\` for a bounded 10-minute drain that blocks new agent runs. If an agent turn holds this plugin, end that turn first or use the plugins tool with action reloadAndResume; waiting inside the same turn cannot make progress.`,
+      instances,
       { cause },
     );
-    this.instances = instances;
   }
 }
 
-/** Owns resource handoff and rejected-registration cleanup for one reload transaction. */
 export function createPluginReloadCleanup({
   previousRegistry,
   changedPluginIds,
@@ -103,8 +106,9 @@ export function createPluginReloadCleanup({
   retainRetirement: (retire: () => Promise<PluginHostCleanupResult>) => void;
 }) {
   let pendingServiceCleanup: ReturnType<typeof getPluginServiceCleanupSettlement>;
-  // Match the existing ten-minute plugin lifecycle wait budget for an explicit wait.
-  const admittedWorkTimeoutMs = PLUGIN_RELOAD_ADMITTED_WORK_TIMEOUT_MS * (waitForDrain ? 10 : 1);
+  const admittedWorkTimeoutMs = waitForDrain
+    ? PLUGIN_RELOAD_EXTENDED_WAIT_MS
+    : PLUGIN_RELOAD_ADMITTED_WORK_TIMEOUT_MS;
   let admittedWorkDeadlineAtMs: number | undefined;
   let retainedWorkQueued = false;
   const quiescedInstances: PluginInstanceHandle[] = [];
@@ -136,7 +140,6 @@ export function createPluginReloadCleanup({
   };
   const admittedWorkDeadline = () =>
     (admittedWorkDeadlineAtMs ??= performance.now() + admittedWorkTimeoutMs);
-  // Budgets use the monotonic clock their timers run on; status reports a wall-clock deadline.
   const wallClockDeadline = (deadlineAtMs: number) => Date.now() + deadlineAtMs - performance.now();
   const observeDrain = async (
     label: string,
@@ -153,7 +156,6 @@ export function createPluginReloadCleanup({
         Math.max(0, deadlineAtMs - performance.now()),
       );
     } finally {
-      // Detach observers when the wait ends; admitted work keeps its own lifetime.
       observation.abort();
     }
   };
@@ -161,7 +163,7 @@ export function createPluginReloadCleanup({
     signal: AbortSignal,
     reportStatus: (status: GatewayPluginReloadStatus) => void,
   ) => {
-    const deadlineAtMs = performance.now() + PLUGIN_RELOAD_ADMITTED_WORK_TIMEOUT_MS;
+    const deadlineAtMs = performance.now() + PLUGIN_RELOAD_RECOVERY_TIMEOUT_MS;
     reportStatus({
       phase: "recovering",
       pluginIds: [...changedPluginIds],
@@ -267,8 +269,6 @@ export function createPluginReloadCleanup({
         (hook) => hook.pluginId === record.id && hook.hookName === "gateway_stop",
       );
       if (stopHooks.length) {
-        // Failed contributions disappear synchronously; declared cleanup remains with
-        // the instance until its asynchronous disposal settles.
         const cleanupRegistry = { ...registry, typedHooks: stopHooks };
         getPluginInstance(record)?.lifecycle.onDispose(() =>
           runLifecycleHooks(cleanupRegistry, false, config),
@@ -281,8 +281,6 @@ export function createPluginReloadCleanup({
     services: PluginServicesHandle | undefined,
   ) => {
     const errors: unknown[] = [];
-    // A caller's deadline cannot release rejected B/C ownership. Retain the raw
-    // completion with the Gateway, including failures that must block later retries.
     retainRetirement(async () => {
       const failures: unknown[] = [];
       await attempt(failures, async () => {
@@ -301,8 +299,6 @@ export function createPluginReloadCleanup({
     });
     for (const record of registry.plugins) {
       if (!previousRegistry.plugins.includes(record)) {
-        // Disposal joins admitted consumers before running the legacy stop hook,
-        // including when the caller's bounded cleanup observation times out.
         const instance = getPluginInstance(record);
         if (!instance?.disposing) {
           prepareRegistrationFailureCleanup(config)(registry, record);
@@ -343,8 +339,6 @@ export function createPluginReloadCleanup({
         const instance = getPluginInstance(record);
         return instance?.owner?.registry === registry ? [instance] : [];
       });
-      // One captured service-stop transaction owns all these instances. A changed
-      // instance may still depend on a sibling's holder before that transaction runs.
       return instances.some((instance) => changedPluginIds.has(instance.pluginId))
         ? [{ registry, instances }]
         : [];
@@ -362,7 +356,7 @@ export function createPluginReloadCleanup({
     const holds = instances.map((instance) => ({
       pluginId: instance.pluginId,
       count: instance.retainedWorkCount + (includeCalls ? instance.ordinaryCallCount : 0),
-      turnHandover: pluginHandsOverTurns([previousRegistry], instance.pluginId),
+      turnHandover: pluginHandsOverTurns(instance.owner?.record),
     }));
     const count = observedInstances.reduce(
       (total, instance) =>
@@ -453,8 +447,6 @@ export function createPluginReloadCleanup({
       ) {
         return false;
       }
-      // The old declaration authorizes its remaining lifetime; adding the flag to
-      // a successor cannot make an already-running exclusive predecessor safe.
       if (
         registries.some((registry) =>
           registry.plugins.some(
@@ -468,8 +460,6 @@ export function createPluginReloadCleanup({
       ) {
         return false;
       }
-      // These host owners retain shared or exclusive resources across plugin
-      // instances. Their existing drain/stop/start transaction stays serialized.
       return !registries.some((registry) =>
         [
           ...registry.channels,
@@ -497,6 +487,20 @@ export function createPluginReloadCleanup({
         pendingServiceCleanup = strict ? getPluginServiceCleanupSettlement(error) : undefined;
         throw error;
       }
+    },
+    busyReloadGroups: (groups: readonly (readonly string[])[]) => {
+      const busy = new Set<string>();
+      for (const instance of previousInstances(changedPluginIds)) {
+        const record = instance.owner?.record;
+        if (
+          instance.ordinaryCallCount ||
+          (instance.retainedWorkCount && !pluginHandsOverTurns(record)) ||
+          (record?.generationOverlap && instance.hasRetainedConsumers)
+        ) {
+          busy.add(instance.pluginId);
+        }
+      }
+      return groups.filter((ids) => ids.some((id) => busy.has(id)));
     },
     selectResourceHandoff: (nextRegistry: PluginRegistry, requestedIds: ReadonlySet<string>) => {
       const retainedRecords = new Set(nextRegistry.plugins);
@@ -531,8 +535,6 @@ export function createPluginReloadCleanup({
       !pendingServiceCleanup || error !== pendingServiceCleanup.error,
     rethrowServiceStopTimeout: () => {
       if (pendingServiceCleanup) {
-        // Replacement failed its stop deadline. Only recovery can observe the
-        // original settlement before disposal and fresh resource acquisition.
         throw pendingServiceCleanup.error;
       }
     },
@@ -540,28 +542,33 @@ export function createPluginReloadCleanup({
       pendingServiceCleanup && pendingServiceCleanup.error !== error
         ? new AggregateError([pendingServiceCleanup.error, error], "Previous plugin cleanup failed")
         : error,
-    assertResourceHandoff: (pluginIds: ReadonlySet<string>) => {
+    assertResourceHandoff: (pluginIds: ReadonlySet<string>, automatic = false) => {
       const releases: Array<() => void> = [];
-      const generation = getPreparedModelRuntimePluginGeneration();
-      const heldInstances =
-        generation && getPreparedModelRuntimeBorrowedSnapshot(generation)
-          ? new Set(
-              [generation.pluginRegistry, generation.inboundPluginRegistry].flatMap((registry) =>
-                registry ? Array.from(collectRegistryInvocationInstances(registry)) : [],
-              ),
-            )
-          : undefined;
-      for (const instance of [
+      const heldInstances = new Set(pluginInvocationContext.getStore()?.retainedInstances);
+      const predecessors = pendingPredecessors();
+      const instances = [
         ...previousInstances(pluginIds),
-        ...pendingPredecessors().flatMap((owner) => owner.instances),
-      ]) {
+        ...predecessors.flatMap((owner) => owner.instances),
+      ];
+      if (
+        automatic &&
+        (predecessors.length ||
+          instances.some((instance) => instance.retainedWorkCount || instance.ordinaryCallCount))
+      ) {
+        throw new PluginAdmittedWorkDeferredError(
+          `Plugin ${[...pluginIds].join(", ")} reload is waiting for retained work, calls, or previous-generation cleanup; the previous plugin configuration remains active.`,
+          instances,
+          undefined,
+          predecessors.map(({ registry }) => waitForPluginRegistryRetirement(registry)),
+        );
+      }
+      for (const instance of instances) {
         if (instance.hasActiveCall) {
           throw new Error(
             `Plugin ${instance.pluginId} cannot replace itself from its own active call; retry after the call finishes.`,
           );
         }
-        // A turn retains its instances between callbacks; waiting here would wait on itself.
-        if (heldInstances?.has(instance)) {
+        if (heldInstances.has(instance)) {
           throw new Error(
             `Plugin ${instance.pluginId} cannot replace itself from its own active turn; retry after the turn finishes.`,
           );
@@ -602,7 +609,6 @@ export function createPluginReloadCleanup({
       signal: AbortSignal,
       reportStatus: (status: GatewayPluginReloadStatus) => void,
     ) => {
-      // Admission is closed and sidecars drained; observe without quiescing again.
       await drainRetainedWork(pluginIds, signal, reportStatus, {
         includeConsumers: true,
         includeCalls: true,
@@ -624,8 +630,6 @@ async function collectResourceFailures(errors: readonly unknown[]): Promise<unkn
   const failures: unknown[] = [];
   for (const error of errors) {
     if (error instanceof PluginInstanceDrainTimeoutError) {
-      // Revoked tokens are not completion: retain the original diagnostic until
-      // its leases actually return, without forgiving any resource cleanup error.
       await error.settled;
     } else {
       failures.push(error);
@@ -634,11 +638,9 @@ async function collectResourceFailures(errors: readonly unknown[]): Promise<unkn
   return failures;
 }
 
-/** Keeps cleanup warnings bounded in receipts while retaining full diagnostic logs. */
 export function createPluginReloadDiagnostics(log: ReturnType<typeof createSubsystemLogger>) {
   const warnings = new Set<string>();
   const recordWarning = (warning: string) => {
-    // Keep tool/RPC results bounded; complete cleanup diagnostics remain in the log.
     if (warnings.size < 8) {
       warnings.add(truncateUtf16Safe(warning, 240));
     } else {

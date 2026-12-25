@@ -108,7 +108,6 @@ it("normalizes media references while preserving Unicode and delimiter modes", (
 });
 
 it("never splits a surrogate pair when truncating a status label", () => {
-  // Land an astral character exactly on the truncation boundary.
   const marker = "…[truncated]";
   const keep = 500 - marker.length;
   const event = completionEvent("result", {

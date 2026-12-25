@@ -4,11 +4,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { RawData } from "ws";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { readAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { getEmbeddedRunAttachment } from "../agents/embedded-agent-runner/run-state.js";
 import { prepareCatalogExecutor } from "../agents/embedded-agent-runner/run/attempt-stream-prepare.test-support.js";
@@ -17,6 +13,7 @@ import type {
   EmbeddedRunAttemptResult,
 } from "../agents/embedded-agent-runner/run/types.js";
 import { detachActiveEmbeddedRun } from "../agents/embedded-agent-runner/runs.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -51,8 +48,6 @@ const runAttempt = vi.hoisted(() =>
   vi.fn<(params: EmbeddedRunAttemptParams) => Promise<EmbeddedRunAttemptResult>>(),
 );
 
-// The real harness selects the runtime and binds its authority to the controller
-// operation before this model-execution boundary.
 vi.mock("../agents/embedded-agent-runner/run/attempt.js", () => ({
   runEmbeddedAttempt: runAttempt,
 }));
@@ -92,7 +87,7 @@ it.for(["browser", "system"] as const)(
   "keeps caller custody for browser corrections to a %s direct command",
   async (source, { signal }) => {
     const steered = source === "browser";
-    const expectedReply = steered ? "result-required" : "optional";
+    const expectedReply = steered ? "required" : "optional";
     const expectedAnswer = steered ? "Correction applied." : "Completed.";
     const sessionKey = `agent:main:direct-steering-${source}`;
     const sessionId = `direct-steering-session-${source}`;
@@ -163,7 +158,6 @@ it.for(["browser", "system"] as const)(
     const modelStarted = createDeferred();
     const sessionLifecycleState = await import("./session-lifecycle-state.js");
     const startCommitted = createDeferred();
-    // Persistence and model readiness must both settle before inspecting sharing facts.
     void startCommitted.promise.catch(() => undefined);
     const prepareLifecycle = sessionLifecycleState.prepareGatewaySessionLifecycleEvent;
     const lifecycleSpy = vi
@@ -327,12 +321,10 @@ it.for(["browser", "system"] as const)(
       if (accepted) {
         expect(await accepted).toMatchObject({ ok: true, payload: { status: "accepted" } });
       }
-      const { attempt, handle } = await withinTest(
-        awaitGateBeforeSettlement(
-          Promise.all([ownerReady.promise, startCommitted.promise]).then(([owner]) => owner),
-          original,
-          "Direct command finished before steering ownership and lifecycle start",
-        ),
+      const { attempt, handle } = await waitForGate(
+        Promise.all([ownerReady.promise, startCommitted.promise]).then(([owner]) => owner),
+        original,
+        "Direct command finished before steering ownership and lifecycle start",
         signal,
       );
       const registration = getEmbeddedRunAttachment(handle);
@@ -363,7 +355,6 @@ it.for(["browser", "system"] as const)(
       expect(handle.terminalReplyExpectation).toBe(expectedReply);
       expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(steered ? 0 : 1);
     } finally {
-      // The fixture prevents completion until release; only then does its response budget begin.
       const settled =
         source === "browser" && !browserTerminalObserved
           ? Promise.allSettled([onceMessage(harness.ws, isOriginalTerminal)])

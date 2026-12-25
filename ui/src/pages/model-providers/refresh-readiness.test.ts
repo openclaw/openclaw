@@ -1,8 +1,10 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { ModelCatalogResult } from "../../api/types.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
+import { profile } from "../../test-helpers/model-providers.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   appendPage,
@@ -14,11 +16,7 @@ import {
   waitForProviders,
 } from "./model-providers-page.test-support.tsx";
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true, realTimers: true });
 
 it.each(["refreshing", "error"] as const)(
   "recovers %s usage while the refreshed catalog remains pending",
@@ -32,7 +30,7 @@ it.each(["refreshing", "error"] as const)(
     let usageReads = 0;
     h.request.mockImplementation(async (method: string) => {
       if (method === "models.authStatus") {
-        return createAuthStatus();
+        return createAuthStatus([{ profiles: [profile("openai:one")] }]);
       }
       if (method === "models.list") {
         return refreshing ? pending.promise : catalog;
@@ -94,7 +92,13 @@ it.each(["agent", "reconnect"] as const)(
     let version = 1;
     h.request.mockImplementation(async (method: string, params?: { agentId?: string }) => {
       if (method === "models.authStatus") {
-        return createAuthStatus([{ displayName: `Confirmed ${params?.agentId} ${version}` }]);
+        return createAuthStatus([
+          { displayName: `Confirmed ${params?.agentId} ${version}` },
+          ...Array.from({ length: 6 }, (_, index) => ({
+            provider: `fixture-${index}`,
+            displayName: `Fixture ${index}`,
+          })),
+        ]);
       }
       if (method === "models.list") {
         return version === 1 ? catalog : pending.promise;
@@ -187,7 +191,8 @@ it("publishes refreshed auth before catalog completion without starting catalog 
       expect(page.view.props.refreshing).toBe(true);
       const refresh = page.querySelector<HTMLButtonElement>(".model-providers__refresh-button");
       expect(refresh?.disabled).toBe(true);
-      expect(refresh?.getAttribute("aria-label")).toBe("Refreshing…");
+      expect(refresh?.getAttribute("aria-label")).toBe("Refresh");
+      expect(refresh?.querySelector(".btn__spinner")).toBeNull();
     });
     expect(requestCount(h.request, "models.list")).toBe(catalogReads + 1);
   } finally {

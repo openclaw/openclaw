@@ -1,5 +1,3 @@
-// Gateway websocket E2E harness.
-// Starts an unauthenticated loopback gateway and opens connected test clients.
 import { WebSocket } from "ws";
 import { acquireGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
@@ -20,7 +18,6 @@ export type GatewayServerHarness = {
   close: () => Promise<void>;
 };
 
-/** Start a loopback Gateway server with a helper for opening authenticated test clients. */
 export async function startGatewayServerHarness(): Promise<GatewayServerHarness> {
   gatewayFixtureLifetime.assertAdmission();
   const reservation = await reserveGatewayTestListener();
@@ -49,7 +46,6 @@ export async function startGatewayServerHarness(): Promise<GatewayServerHarness>
         },
         reservation.closeUnadopted,
         () => {
-          // Failed startup must not restore over another closing owner.
           if (gatewayFixtureLifetime.canAdmit()) {
             envSnapshot.restore();
           }
@@ -74,8 +70,6 @@ export async function startGatewayServerHarness(): Promise<GatewayServerHarness>
 
   const close = async () => {
     const forceCloseTimer = setTimeout(() => {
-      // Tests often call ws.close() without waiting for the closing handshake.
-      // Force any stragglers down so suite teardown cannot block indefinitely.
       for (const ws of clients) {
         ws.terminate();
       }

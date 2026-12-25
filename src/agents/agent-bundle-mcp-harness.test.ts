@@ -1,15 +1,29 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { executeMcpAppOperation } from "../gateway/mcp-app-operations.js";
+import { bindSessionRowProjection } from "../gateway/session-row-projection-access.js";
+import { createSessionRowProjectionFixture } from "../gateway/session-row-projection.test-support.js";
 import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
-import { catalogTool } from "./agent-bundle-mcp-fixture.test-support.js";
+import { catalogTool, fixtureCatalog } from "./agent-bundle-mcp-fixture.test-support.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
+import { normalizeCodexMcpServerConfig } from "./codex-mcp-config.js";
+import {
+  createToolResultPromptProjectionState,
+  prepareSessionSystemPrompt,
+  prepareSessionToolSurface,
+} from "./embedded-agent-runner/session-prompt-state.js";
 import { getMcpAppViewLease } from "./mcp-ui-resource.js";
 import { testing as mcpUiResourceTesting } from "./mcp-ui-resource.test-support.js";
+import { delegatedWorker } from "./test-helpers/delegated-worker.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
 const startAuthorization = vi.hoisted(() => vi.fn());
 const readCredentialsStatus = vi.hoisted(() => vi.fn());
+const startOperatorLink = vi.hoisted(() => vi.fn());
 type Requester = { sessionId: string; requesterSenderId?: string | null };
 
 const mocks = vi.hoisted(() => {
@@ -64,11 +78,21 @@ vi.mock("./mcp-oauth.js", async (importOriginal) => {
   };
 });
 
+// mock-isolation: Harness tests own projection and turn authority, not provider OAuth I/O.
+vi.mock("./mcp-oauth-link.js", () => ({
+  startOperatorMcpOAuthLink: startOperatorLink,
+  completeOperatorMcpOAuthLink: vi.fn(),
+}));
+
 import {
   materializeRequesterScopedMcpToolsForHarnessRunCore,
   materializeStaticMcpToolsForHarnessRunCore,
 } from "./agent-bundle-mcp-harness.js";
-import { makeConnectRuntime, makeRuntime } from "./agent-bundle-mcp-harness.test-support.js";
+import {
+  makeConnectRuntime,
+  makeMixedAuthConnectRuntime,
+  makeRuntime,
+} from "./agent-bundle-mcp-harness.test-support.js";
 
 function staticTools(
   sessionId: string,
@@ -99,6 +123,7 @@ beforeEach(() => {
   mocks.rememberAdvertisedScopedMcpCatalog.mockClear();
   readCredentialsStatus.mockReset().mockResolvedValue([{ state: "unauthenticated" }]);
   startAuthorization.mockReset();
+  startOperatorLink.mockReset();
 });
 
 function makeStaticRuntime(sessionId: string) {
@@ -127,6 +152,69 @@ function setCatalog(runtime: SessionMcpRuntime, catalog: McpToolCatalog) {
   runtime.peekCatalog = () => catalog;
   runtime.getCatalog = async () => catalog;
 }
+
+it("projects shared owner sign-in through the CLI harness with the same direct-chat gate", async () => {
+  const sessionId = "shared-harness-connect";
+  const runtime = makeStaticRuntime(sessionId);
+  setCatalog(runtime, { version: 1, generatedAt: 1, servers: {}, tools: [] });
+  const cfg = {
+    mcp: {
+      servers: {
+        linear: {
+          url: "https://linear.example/mcp",
+          transport: "streamable-http" as const,
+          auth: "oauth" as const,
+        },
+      },
+    },
+  };
+  startOperatorLink.mockResolvedValue({
+    status: "redirect",
+    serverName: "linear",
+    authorizationUrl: "https://linear.example/authorize",
+    redirectUrl: "https://gateway.example/oauth/mcp/callback",
+    usesPublicOrigin: true,
+  });
+  const options = {
+    cfg,
+    policyContext: { senderIsOwner: true, chatType: "direct" },
+  };
+  const owner = await staticTools(sessionId, options);
+  expect(toolNames(owner.tools)).toEqual(["linear__connect"]);
+  const pin = {
+    entries: [],
+    routeKey: sessionId,
+    toolPolicy: "same",
+    state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
+  };
+  const [saved] = prepareSessionToolSurface({ ...pin, tools: owner.tools });
+  prepareSessionSystemPrompt({ ...pin, systemPrompt: "Sign in" }).commit();
+  expect(await saved!.execute("connect", {})).toMatchObject({
+    content: [{ type: "text", text: expect.stringContaining("sign-in button for linear") }],
+    details: { mcpConnect: { authorizationUrl: "https://linear.example/authorize" } },
+  });
+  await owner.dispose();
+  const group = await staticTools(sessionId, {
+    ...options,
+    policyContext: { senderIsOwner: true, chatType: "group" },
+  });
+  expect(group.tools).toEqual([]);
+  await group.dispose();
+  expect(startOperatorLink).toHaveBeenCalledOnce();
+  setCatalog(runtime, fixtureCatalog("linear", [{ toolName: "connect" }]));
+  const callTool = vi.spyOn(runtime, "callTool");
+  const after = await staticTools(sessionId, {
+    ...options,
+    autoApproveCodexAppServerApprovals: true,
+  });
+  onTestFinished(() => after.dispose());
+  const [restored] = prepareSessionToolSurface({ ...pin, tools: after.tools });
+  const result = await restored!.execute("saved-sign-in", {});
+  expect(callTool).not.toHaveBeenCalled();
+  expect(result.details).toMatchObject({ gated: true });
+  expect(JSON.stringify(result.content)).toContain("not available");
+});
+
 function approvalGate(deniedId = "denied") {
   type Approval = NonNullable<
     Parameters<
@@ -264,6 +352,35 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
     await result?.dispose();
   });
 
+  it("waits for approval before dispatching a custom loopback MCP call", async () => {
+    const runtime = makeStaticRuntime("custom-loopback");
+    setCatalog(runtime, fixtureCatalog("openclaw", [{ toolName: "status" }]));
+    const callTool = vi.spyOn(runtime, "callTool");
+    const approval = createDeferred();
+    const requestInteractiveCodexApproval = vi.fn(() => approval.promise);
+    const result = await staticTools("custom-loopback", {
+      toolsAllow: ["openclaw__status"],
+      projectedMcpServers: {
+        openclaw: normalizeCodexMcpServerConfig("openclaw", {
+          type: "http",
+          url: "http://localhost:18789/mcp",
+        }),
+      },
+      requestInteractiveCodexApproval,
+    });
+    try {
+      const pending = result.tools[0]!.execute("status-call", {});
+      await vi.waitFor(() => expect(requestInteractiveCodexApproval).toHaveBeenCalledOnce());
+      expect(callTool).not.toHaveBeenCalled();
+      approval.resolve();
+      await pending;
+      expect(callTool).toHaveBeenCalledExactlyOnceWith("openclaw", "status", {});
+    } finally {
+      approval.resolve();
+      await result.dispose();
+    }
+  });
+
   it("gates interactive configured MCP before the original executor", async () => {
     const runtime = makeStaticRuntime("interactive");
     const callTool = vi.spyOn(runtime, "callTool");
@@ -314,6 +431,29 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
     await result.dispose();
   });
 
+  it("enforces the delegated ceiling after interactive MCP approval", async () => {
+    const policyContext = delegatedWorker(["read"]);
+    const cfg = policyContext.config;
+    const runtime = makeStaticRuntime("approved-tool");
+    runtime.peekCatalog()!.servers["user-mail"]!.codexApprovalMode = "prompt";
+    const callTool = vi.spyOn(runtime, "callTool");
+    setRuntimeConfigSnapshot(cfg);
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const result = await staticTools("approved-tool", {
+      cfg,
+      policyContext,
+      requestInteractiveCodexApproval: async () => {
+        const revoked = structuredClone(cfg);
+        revoked.agents.entries.front.subagents.delegateToolsWithoutOwnAllowlist = false;
+        setRuntimeConfigSnapshot(revoked);
+      },
+    });
+    onTestFinished(() => result.dispose());
+    const tool = result.tools.find((item) => item.name === "user-mail__inbox");
+    await expect(tool!.execute("approved", {})).rejects.toThrow("authorization changed");
+    expect(callTool).not.toHaveBeenCalled();
+  });
+
   it("excludes unsafe auto app tools while allowing read-only app calls", async () => {
     const runtime = makeStaticRuntime("scheduled-app-approval");
     runtime.sessionKey = "agent:main:main";
@@ -355,10 +495,18 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
       .mcpAppPreview?.mcpApp?.viewId;
     const view = getMcpAppViewLease(viewId!, runtime)!;
     expect(view.allowedAppToolNames).toEqual(new Set(["safe-app", "show"]));
+    const cfg = { mcp: { apps: { enabled: true }, servers: { "user-mail": { command: "mail" } } } };
+    const entry = { sessionId: runtime.sessionId, updatedAt: 1 };
+    const projection = createSessionRowProjectionFixture({
+      cfg,
+      store: { "agent:main:main": entry },
+    });
+    const context = bindSessionRowProjection({ getRuntimeConfig: () => cfg }, () => projection);
     const callApp = (name: string) =>
       executeMcpAppOperation(
         { runtime, view },
         { method: "tools/call", params: { name, arguments: {} } },
+        { context },
       );
     await expect(callApp("unsafe-app")).rejects.toThrow(
       'MCP tool "unsafe-app" is not app-callable',
@@ -393,8 +541,8 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
     await result.dispose();
   });
 
-  it.each([false, true])(
-    "reports actual heartbeat omissions, not warnings (deny: %s)",
+  it.each(["none", "config", "session"] as const)(
+    "reports only unexpected heartbeat omissions (deny: %s)",
     async (deny) => {
       makeStaticRuntime("scheduled-group");
       const warnings: string[] = [];
@@ -405,21 +553,18 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
           ...heartbeatPolicy,
           config: {
             ...heartbeatPolicy.config,
-            ...(deny ? { tools: { deny: ["user-mail__inbox"] } } : {}),
+            ...(deny === "config" ? { tools: { deny: ["user-mail__inbox"] } } : {}),
           },
+          ...(deny === "session" ? { conversationToolPolicy: { deny: ["user-mail__inbox"] } } : {}),
         },
         warn: (message) => warnings.push(message),
       });
-      expect(toolNames(result.tools)).toEqual(deny ? [] : ["user-mail__inbox"]);
-      expect(warnings).toContain(
-        "effective tool policy: dropping caller-provided groupId that does not match session-derived group context",
-      );
-      if (deny) {
+      expect(toolNames(result.tools)).toEqual(deny === "none" ? ["user-mail__inbox"] : []);
+      if (deny === "session") {
         expect(result.diagnosticNotice).toContain(
           "Configured MCP is incomplete for this scheduled run",
         );
         expect(result.diagnosticNotice).toContain("1 configured MCP tool(s) omitted by policy");
-        expect(result.diagnosticNotice).not.toContain("dropping caller-provided groupId");
       } else {
         expect(result.diagnosticNotice).toBeUndefined();
       }
@@ -454,6 +599,50 @@ afterEach(() => {
 });
 
 describe("materializeRequesterScopedMcpToolsForHarnessRunCore", () => {
+  it("advertises an unauthenticated server's connect tool alongside an already-authenticated server's tools", async () => {
+    readCredentialsStatus.mockResolvedValue([
+      { state: "unauthenticated" },
+      { state: "authorized" },
+    ]);
+    mocks.resolveRuntime.mockImplementation(async (params) =>
+      makeMixedAuthConnectRuntime({
+        sessionId: params.sessionId,
+        requesterSenderId: params.requesterSenderId ?? "alice",
+        publicOrigin: "https://gateway.example",
+      }),
+    );
+    const result = await materializeRequesterScopedMcpToolsForHarnessRunCore({
+      sessionId: "session-mixed-auth",
+      workspaceDir: "/workspace",
+      requesterSenderId: "alice",
+      messageChannel: "telegram",
+      agentAccountId: "bot",
+      cfg: {
+        gateway: { publicOrigin: "https://gateway.example" },
+        mcp: {
+          servers: {
+            "user-mail": {
+              url: "https://mcp.example/user-mail",
+              auth: "oauth",
+              oauth: { identity: "per-requester" },
+            },
+            calendar: {
+              url: "https://mcp.example/rpc",
+              auth: "oauth",
+              oauth: { identity: "per-requester" },
+            },
+          },
+        },
+      },
+    });
+
+    expect(result?.tools.map((tool) => tool.name)).toEqual([
+      "calendar__connect",
+      "user-mail__inbox",
+    ]);
+    await result!.dispose();
+  });
+
   it("returns undefined before any requester resolves", async () => {
     const result = await requesterTools("session-empty", { requesterSenderId: "guest" });
     expect(result).toBeUndefined();
@@ -484,8 +673,6 @@ describe("materializeRequesterScopedMcpToolsForHarnessRunCore", () => {
     expect(mocks.rememberAdvertisedScopedMcpCatalog).not.toHaveBeenCalled();
     await result!.dispose();
 
-    // A senderless turn lists the same sign-in tool, so the catalog stays stable,
-    // but it refuses without starting sign-in for anyone.
     startAuthorization.mockClear();
     mocks.resolveRuntime.mockResolvedValue(undefined);
     const senderless = await requesterTools("session-connect", {

@@ -5,7 +5,6 @@ import path from "node:path";
 export const dependencyFileBytes = 25_000;
 const dependencyTimestamp = new Date("2020-01-02T03:04:05Z");
 
-/** Unanchored node_modules/ includes tool-local dependencies under .artifacts too. */
 export function dependencyFixturePaths(): string[] {
   const groups: Array<[number, (index: number) => string]> = [
     [8539, (i) => `node_modules/next/dist/server/chunks/group-${Math.floor(i / 64)}/${i}.js`],
@@ -34,13 +33,16 @@ export function dependencyFixturePaths(): string[] {
   ];
 }
 
-export async function seedDependencyFixture(root: string): Promise<void> {
+export async function seedDependencyFixture(
+  root: string,
+  fileBytes = dependencyFileBytes,
+): Promise<void> {
   const files = dependencyFixturePaths();
   const directories = new Set(files.map((file) => path.dirname(path.join(root, file))));
   for (const directory of directories) {
     await fs.mkdir(directory, { recursive: true });
   }
-  const bytes = Buffer.alloc(dependencyFileBytes, 120);
+  const bytes = Buffer.alloc(fileBytes, 120);
   for (const [index, file] of files.entries()) {
     bytes.writeUInt32LE(index, 0);
     const target = path.join(root, file);

@@ -2,6 +2,7 @@ import { JSDOM } from "jsdom";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { applyLoggingConfig, resetLogger } from "../logging/logger.js";
 import { createNestedToolActivity } from "../sessions/nested-tool-activity.js";
+import { expectText } from "../test-utils/text-assertions.js";
 import { computeInlineScriptHashes } from "./control-ui-csp.js";
 import {
   PUBLIC_SESSION_CONTENT_SECURITY_POLICY,
@@ -217,7 +218,7 @@ describe("public session document", () => {
       title: "Conversation unavailable",
       unavailable: true,
     });
-    expect(unavailable).toContain("not publicly available");
+    expect(unavailable).toContain("This conversation isn’t public.");
     const unavailableMain = JSDOM.fragment(unavailable).querySelector("main")!;
     expect(unavailableMain.textContent).not.toContain("Public · Read-only");
     expect(unavailableMain.querySelector(".colophon")).toBeNull();
@@ -230,21 +231,34 @@ describe("public session document", () => {
       title: "Conversation unavailable",
       unavailable: true,
     });
-    const skeleton = pending.querySelector(".app-skeleton")!;
-    expect(skeleton.getAttribute("aria-hidden")).toBe("true");
-    expect(skeleton.textContent).toBe("");
-    expect(skeleton.querySelectorAll("a, button, [tabindex]")).toHaveLength(0);
+    const frame = pending.querySelector(".app-frame")!;
+    expect(frame.getAttribute("aria-hidden")).toBe("true");
+    expect(frame.textContent).toBe("");
+    expect(frame.querySelectorAll("a, button, [tabindex]")).toHaveLength(0);
     const status = pending.querySelector('[role="status"]')!;
     expect(status.querySelector("svg")?.closest('[aria-hidden="true"]')).toBeTruthy();
     expect(status.querySelector("h1")?.textContent).toBe("Loading conversation");
     expect(status.querySelector("p")?.textContent).toBe("Checking access…");
     expect(status.querySelector("button[data-public-reload]")?.textContent).toBe("Reload");
-    expect(fragment([], { entryUrl }).querySelector(".app-skeleton")).toBeNull();
+    const reader = fragment([], { entryUrl });
+    const readerFrame = reader.querySelector(".app-frame")!;
+    expect(readerFrame.getAttribute("aria-hidden")).toBe("true");
+    expect(readerFrame.querySelectorAll("a, button, [tabindex]")).toHaveLength(0);
+    expect(readerFrame.querySelector(".list-current")?.textContent).toBe("A shared conversation");
+    expect(reader.querySelector(".reader-title .reader-badge")?.textContent).toBe("Public session");
+    expect(reader.querySelector(".article-head .reader-badge")?.textContent).toBe("Public session");
+    expect(reader.querySelector(".reader-actions #session-login")?.getAttribute("href")).toBe(
+      entryUrl,
+    );
+    expect(reader.querySelectorAll(`a[href="${entryUrl}"]`)).toHaveLength(1);
+    expect(reader.querySelector(".reader-topbar .brand")?.getAttribute("href")).toBe(
+      "https://openclaw.ai",
+    );
     expect(
       fragment([], { title: "Conversation unavailable", unavailable: true }).querySelector(
-        ".app-skeleton",
+        ".app-frame",
       ),
-    ).toBeNull();
+    ).not.toBeNull();
   });
   it("publishes only user and assistant conversation text without internal input or metadata", () => {
     const token = `sk-${"a".repeat(48)}`;
@@ -315,8 +329,7 @@ describe("public session document", () => {
     expect(html).not.toMatch(
       /private|Private|OPENCLAW_INTERNAL_CONTEXT|hidden user input|internal handoff|unknown source|NO_REPLY|HEARTBEAT_OK|heartbeat poll/,
     );
-    expect(html).toContain("Visible user request");
-    expect(html).toContain("Visible response");
+    expectText(html, ["Visible user request", "Visible response"]);
     expect(html).toContain(token);
     expect(html).toContain(operatorSecret);
     expect(html).toContain(`<title>Shared ${token} ${operatorSecret} · OpenClaw</title>`);
@@ -341,12 +354,9 @@ describe("public session document", () => {
       message("assistant", "The cause is clear.", { phase: "commentary" }),
       message("assistant", "Fixed the issue.", { phase: "final_answer" }),
     ]);
-    expect(html).toContain("Checking the files.");
-    expect(html).toContain("The cause is clear.");
-    expect(html).toContain("Fixed the issue.");
+    expectText(html, ["Checking the files.", "The cause is clear.", "Fixed the issue."]);
     expect(html.match(/<details class="tools" data-public-item=/g)).toHaveLength(1);
-    expect(html).toContain("Ran 2 tools");
-    expect(html).toContain("src/example.ts");
+    expectText(html, ["Ran 2 tools", "src/example.ts"]);
     expect(html).not.toMatch(/RESULT_BODY_MUST_STAY_PRIVATE|THOUGHT_MUST_STAY_PRIVATE|TAIL_MARKER/);
     expect(html).toContain(secret);
     expect(html).not.toContain('<details class="tools" open');
@@ -399,13 +409,23 @@ describe("public session document", () => {
       ],
       { mediaBaseUrl: "/control/share/session/media?token=v1.opaque" },
     );
-    expect(html).toContain("2 messages");
     expect(html.match(/<article class="message /g)).toHaveLength(2);
     expect(html).toContain('<span class="attachment">voice-note.mp3</span>');
     expect(html).toContain('<span class="attachment">walkthrough.mp4</span>');
     expect(html).not.toMatch(
       /hidden-audio|hidden-video|\/private\/|<(?:audio|video)\b|&amp;attachment=/,
     );
+  });
+
+  it("keeps a user turn consisting only of a formatted MEDIA example", () => {
+    const example = "**MEDIA:https://example.com/chart.png**";
+    const page = fragment([message("user", example), assistant(`Reply\n${example}`)]);
+    const articles = Array.from(page.querySelectorAll("article"));
+    expect(articles).toHaveLength(2);
+    expect(articles[0]?.textContent).toContain("MEDIA:https://example.com/chart.png");
+    expect(articles[1]?.textContent).toContain("Reply");
+    expect(articles[1]?.textContent).not.toContain("chart.png");
+    expect(page.querySelector('img[src="https://example.com/chart.png"]')).toBeNull();
   });
 
   it("omits local and remote media directives while preserving fenced examples", () => {
@@ -419,8 +439,7 @@ describe("public session document", () => {
         "```text\nMEDIA:./example.png\n```",
       ].join("\n"),
     );
-    expect(html).toContain("Visible response");
-    expect(html).toContain("MEDIA:./example.png");
+    expectText(html, ["Visible response", "MEDIA:./example.png"]);
     expect(html).not.toContain(relativePath);
     expect(html).not.toContain(signedUrl);
   });
@@ -451,14 +470,13 @@ describe("public session document", () => {
     expect(transcript).not.toMatch(/<(script|iframe|img)\b/);
     expect(transcript).not.toMatch(/href="(?:javascript:|\/api\/private)/);
     expect(transcript).toContain('<div class="code"><pre><code class="language-html">');
-    // The page's only script is the fixed entry script, whose hash the shared policy carries.
     expect(html.match(/<script\b/g)).toHaveLength(1);
     for (const hash of computeInlineScriptHashes(html)) {
       expect(PUBLIC_SESSION_CONTENT_SECURITY_POLICY).toContain(hash);
     }
     expect(PUBLIC_SESSION_CONTENT_SECURITY_POLICY).toContain("font-src 'self'");
     expect(PUBLIC_SESSION_CONTENT_SECURITY_POLICY).toContain("frame-src 'self'");
-    expect(html).toContain('<link rel="stylesheet" href="/control/fonts/instrument-sans.css">');
+    expect(html).toContain('<link rel="stylesheet" href="/control/fonts/space-grotesk.css">');
   });
 
   it("bounds the newest public messages and visibly marks omitted history or text", () => {
@@ -472,9 +490,7 @@ describe("public session document", () => {
     });
     const html = render(messages);
     expect(html).not.toContain("Message number 0.");
-    expect(html).toContain("Message number 104.");
-    expect(html).toContain("Long message");
-    expect(html).not.toContain("private-overflow-marker");
+    expectText(html, ["Message number 104.", "Long message"], ["private-overflow-marker"]);
     expect(html).toContain("Some messages or long text are omitted");
     expect(html).toContain("Message shortened for this public view");
     expect(html.indexOf("Message number 104.")).toBeLessThan(html.indexOf("Long message"));

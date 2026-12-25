@@ -1,3 +1,4 @@
+import { createAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   onTrustedInternalDiagnosticEvent,
@@ -15,6 +16,7 @@ import {
   startDiagnosticStabilityRecorder,
   stopDiagnosticStabilityRecorder,
 } from "../logging/diagnostic-stability.js";
+import { runHostPreparedIsolatedCompletion } from "./host-prepared-isolated-completion.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 import { createUsageFixture } from "./test-helpers/usage-fixtures.js";
@@ -23,7 +25,7 @@ const completeSimple = vi.hoisted(() => vi.fn());
 // mock-isolation: Supply deterministic provider outcomes without registering live transports.
 vi.mock("../llm/stream.js", () => ({ completeSimple }));
 // mock-isolation: Provider runtime bootstrap is outside this request-lifecycle boundary.
-vi.mock("./ai-transport-runtime-host.js", () => ({}));
+vi.mock("./ai-transport-runtime-host.js", () => ({ configureAiTransportRuntimeHost: () => {} }));
 import { completeWithPreparedSimpleCompletionModel } from "./simple-completion-execution.js";
 
 const model = makeProviderModelFixture({
@@ -41,11 +43,13 @@ const assistant = makeAssistantMessageFixture({
 });
 const messages = [{ role: "user" as const, content: "Generate a title", timestamp: 1 }];
 const complete = () =>
-  completeWithPreparedSimpleCompletionModel({
-    model,
-    auth: { apiKey: "synthetic", source: "test", mode: "api-key" },
-    context: { messages },
-  });
+  runWithAiTransportHost(createAiTransportHost(), () =>
+    completeWithPreparedSimpleCompletionModel({
+      model,
+      auth: { apiKey: "synthetic", source: "test", mode: "api-key" },
+      context: { messages },
+    }),
+  );
 let stop: (() => void) | undefined;
 beforeEach(() => {
   resetDiagnosticEventsForTest();
@@ -67,7 +71,15 @@ it("does not serialize prompts for the default activity and stability listeners"
   completeSimple.mockResolvedValue(assistant);
   using stringify = vi.spyOn(JSON, "stringify");
 
-  await complete();
+  const unrelatedHost = createAiTransportHost({
+    plugin: {
+      ...createAiTransportHost().plugin,
+      resolveProviderStream: () => {
+        throw new Error("Unrelated test provider runtime must not be used");
+      },
+    },
+  });
+  await runWithAiTransportHost(unrelatedHost, complete);
   await waitForDiagnosticEventsDrained();
   expect(stringify.mock.calls.filter(([value]) => value === messages)).toHaveLength(0);
 });
@@ -87,11 +99,29 @@ it.each(["success", "returned-error", "throw"] as const)(
           : { ...assistant, stopReason: "error", errorMessage: error.message },
       );
     }
-    const pending = complete();
+    const pending = runWithAiTransportHost(createAiTransportHost(), () =>
+      runHostPreparedIsolatedCompletion({
+        agentId: "main",
+        agentDir: ".",
+        workspaceDir: ".",
+        config: {},
+        provider: model.provider,
+        modelId: model.id,
+        authorization: {
+          owner: "host",
+          model,
+          auth: { apiKey: "synthetic", source: "test", mode: "api-key" },
+        },
+        purpose: "session-activity-summary",
+        systemPrompt: "Summarize",
+        prompt: "Synthetic conversation",
+        timeoutMs: 20_000,
+      }),
+    );
     if (outcome === "throw") {
       await expect(pending).rejects.toBe(error);
     } else {
-      await expect(pending).resolves.toMatchObject({ role: "assistant" });
+      await expect(pending).resolves.toMatchObject({ assistant: { role: "assistant" } });
     }
     await waitForDiagnosticEventsDrained();
     const calls = events.filter(
@@ -106,7 +136,11 @@ it.each(["success", "returned-error", "throw"] as const)(
     ]);
     expect(calls).toMatchObject([
       { provider: "test", model: "test-model", observationUnit: "request" },
-      { callId: calls[0]?.callId, durationMs: expect.any(Number) },
+      {
+        callId: calls[0]?.callId,
+        durationMs: expect.any(Number),
+        purpose: "session-activity-summary",
+      },
     ]);
     expect(events.filter((event) => event.type === "model.usage")).toEqual([]);
     expect(activityByRunId.size).toBe(0);

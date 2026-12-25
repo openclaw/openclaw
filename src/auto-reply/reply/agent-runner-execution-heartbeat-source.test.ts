@@ -1,8 +1,9 @@
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { extractMessagingToolSourceReplyPayload } from "../../agents/embedded-agent-messaging-extraction.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { createOpenClawToolsAsync } from "../../agents/openclaw-tools.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { deriveSessionMetaPatch } from "../../config/sessions/metadata.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
@@ -11,6 +12,7 @@ import {
   createFollowupRun,
   createMinimalRunAgentTurnParams,
   getExecuteAgentTurnForTest,
+  makeTestSessionStorePath,
   runFallbackCandidate,
   setupAgentRunnerExecutionTestState,
   useProductionEmbeddedRunExecutionParamsForTest,
@@ -45,6 +47,18 @@ describe.each(["cli", "embedded"] as const)("%s source delivery", (runtime) => {
       followupRun.originatingChannel = "webchat";
       followupRun.originatingTo = sessionKey;
       followupRun.originatingChatType = "direct";
+      setRuntimeConfigSnapshot(followupRun.run.config);
+      await replaceSessionEntry(
+        { agentId: followupRun.run.agentId, sessionKey },
+        {
+          sessionId: followupRun.run.sessionId,
+          updatedAt: 1,
+          ...deriveSessionMetaPatch({
+            sessionKey,
+            ctx: { Provider: "webchat", GatewayClientCaps: [] },
+          }),
+        },
+      );
       let sourceReply:
         | Awaited<
             ReturnType<Awaited<ReturnType<typeof createOpenClawToolsAsync>>[number]["execute"]>
@@ -52,7 +66,6 @@ describe.each(["cli", "embedded"] as const)("%s source delivery", (runtime) => {
         | undefined;
       let sendError: unknown;
       runAgent.mockImplementationOnce(async (runParams: RunEmbeddedAgentInternalParams) => {
-        // Exercise the actual runner policy and tool factory while the run owns delivery.
         const message = (
           await createOpenClawToolsAsync({
             config: runParams.config,
@@ -130,8 +143,6 @@ describe.each(["cli", "embedded"] as const)("%s source delivery", (runtime) => {
       } catch (error) {
         sourceFailure = error;
       }
-      // CLI is already admitted by its candidate owner; embedded admission is
-      // deferred to the runner. Both must retain the original live authority.
       if (!isCli) {
         try {
           await params.preparedRunAdmission!.admit(runtime, "source-test-runtime");
@@ -143,7 +154,7 @@ describe.each(["cli", "embedded"] as const)("%s source delivery", (runtime) => {
     });
     const execute = await getExecuteAgentTurnForTest();
     const params = createMinimalRunAgentTurnParams({ followupRun, opts: {} });
-    params.storePath = path.join(followupRun.run.workspaceDir, "sessions.json");
+    params.storePath = makeTestSessionStorePath();
     params.sessionKey = sessionKey;
     const target = {
       agentId: followupRun.run.agentId,

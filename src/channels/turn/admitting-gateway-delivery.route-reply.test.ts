@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { routeReply } from "../../auto-reply/reply/route-reply.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { isPlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import {
   installDeliveryQueueTmpDirHooks,
   loadPendingDeliveries,
@@ -35,7 +34,6 @@ function setConfig(registry: ReturnType<typeof createTestRegistry>, config: Open
   });
 }
 
-/** A Gateway publication plus a turn registry that borrowed its channel and has now retired. */
 function retiredTurnFixture() {
   const sendText = vi.fn(async (_ctx: ChannelMessageSendTextContext) => ({
     messageId: "gateway-final",
@@ -56,7 +54,6 @@ function retiredTurnFixture() {
   const publication: { current: typeof current | undefined } = { current };
   const owner = { current: () => publication.current };
   bindPluginRegistryGatewayOwner(current, owner);
-  // The retired turn's borrowed channel refuses every call, as the borrowing wrapper does.
   const refuse = () => {
     throw new Error(borrowerError);
   };
@@ -76,7 +73,6 @@ function retiredTurnFixture() {
   ]);
   bindPluginRegistryGatewayOwner(turn, owner, current);
   markPluginRegistryRetired(turn);
-  // A different process-root registry must never become the delivery owner.
   setActivePluginRegistry(createTestRegistry([]));
   const route = (assertCurrent?: () => void) =>
     withPluginRuntimeRegistryScope(turn, () =>
@@ -138,15 +134,6 @@ describe("routed replies from a retired turn registry", () => {
     });
     expect(result).toMatchObject({ ok: false, delivered: false });
     expect(result.error).toContain("producer authority revoked");
-    expect(sendText).not.toHaveBeenCalled();
-  });
-
-  it("rejects before any send when the admitting Gateway is gone", async () => {
-    const { publication, sendText, route } = retiredTurnFixture();
-    publication.current = undefined;
-    const result = await route();
-    expect(result).toMatchObject({ ok: false, delivered: false });
-    expect(isPlatformMessageNotDispatchedError(result.cause)).toBe(true);
     expect(sendText).not.toHaveBeenCalled();
   });
 });

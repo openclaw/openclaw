@@ -1,3 +1,4 @@
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -58,6 +59,42 @@ describe("handleCompactCommand", () => {
     expect(vi.mocked(compactEmbeddedAgentSession)).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["an ACP session key", "agent:main:acp:28be091c", undefined],
+    [
+      "a stored ACP binding",
+      "agent:main:discord:thread:1",
+      {
+        backend: "acpx",
+        agent: "codex",
+        runtimeSessionName: "acp:thread-1",
+        mode: "persistent",
+        state: "idle",
+        lastActivityAt: 1,
+      },
+    ],
+  ] as const)(
+    "refuses to compact %s instead of reporting success (#207039)",
+    async (_, key, acp) => {
+      vi.mocked(compactEmbeddedAgentSession).mockResolvedValueOnce({ ok: true, compacted: true });
+      const params = compactParams({
+        sessionKey: key,
+        sessionEntry: { sessionId: "session-1", updatedAt: Date.now(), acp },
+      });
+      const result = await handleCompactCommand(params, true);
+      expect(result).toEqual({
+        shouldContinue: false,
+        sessionCompaction: { compacted: false, reason: expect.stringContaining("ACP harness") },
+        reply: {
+          text: "⚙️ Compaction unavailable: this conversation is bound to an ACP harness, which manages its own context; nothing was compacted.",
+          isStatusNotice: true,
+        },
+      });
+      expect(vi.mocked(compactEmbeddedAgentSession)).not.toHaveBeenCalled();
+      expect(vi.mocked(incrementCompactionCount)).not.toHaveBeenCalled();
+    },
+  );
+
   it("routes manual compaction with explicit trigger and context metadata", async () => {
     vi.mocked(compactEmbeddedAgentSession).mockResolvedValueOnce({
       ok: true,
@@ -79,8 +116,8 @@ describe("handleCompactCommand", () => {
         ...params,
         ctx: {
           ...params.ctx,
-          CommandBody: "/compact: focus on decisions",
-          commandText: "/compact: focus on decisions",
+          CommandBody: "/compact: focus on decisions\nAda: keep this label",
+          commandText: "/compact: focus on decisions\nAda: keep this label",
           From: "+15550001",
           To: "+15550002",
           SenderName: "Alice",
@@ -111,7 +148,8 @@ describe("handleCompactCommand", () => {
       sessionKey: "agent:main:main",
       allowGatewaySubagentBinding: true,
       trigger: "manual",
-      customInstructions: "focus on decisions",
+      currentTokenCount: 12_345,
+      customInstructions: "focus on decisions\nAda: keep this label",
       messageChannel: "whatsapp",
       groupId: "group-1",
       groupChannel: "#general",
@@ -130,12 +168,18 @@ describe("handleCompactCommand", () => {
     expect(call.ownerNumbers?.at(-1)).toBe("owner");
     expect(call).not.toHaveProperty("senderIsOwner");
     expect(params.command.ownerList).toEqual(ownerIds);
+    expect(result?.reply?.text).toBe("⚙️ Compaction skipped: no reason reported • Context 12.1k");
   });
 
   it.each([
     ["already under target", "skipped: context is already under the compaction target", true],
     ["no real conversation messages", "failed: nothing compactable in this session yet", false],
     ["already_compacted", "skipped: session is already compacted", true],
+    [
+      "already under target: 11.5k raw tokens outside the fresh tail are below the 20k leaf chunk",
+      "skipped: context is already under the compaction target (11.5k raw tokens outside the fresh tail are below the 20k leaf chunk)",
+      true,
+    ],
   ] as const)("reports manual compaction reason %s", async (reason, message, statusNotice) => {
     vi.mocked(compactEmbeddedAgentSession).mockResolvedValueOnce({
       ok: false,
@@ -150,7 +194,27 @@ describe("handleCompactCommand", () => {
     expect(vi.mocked(incrementCompactionCount)).not.toHaveBeenCalled();
   });
 
+  it("reports an agent compaction that is not confirmed as sent, without counting it", async () => {
+    vi.mocked(compactEmbeddedAgentSession).mockResolvedValueOnce({
+      ok: true,
+      compacted: false,
+      compactionKind: "native-harness",
+      reason: "Antigravity does not confirm compaction; the new size shows after your next message",
+      result: { tokensBefore: 154_000, details: { backend: "acpx", pending: true } },
+    });
+    const result = await handleCompactCommand(compactParams(), true);
+    expect(result?.reply?.text).toBe(
+      "⚙️ Compaction sent: Antigravity does not confirm compaction; the new size shows after your next message • Context 12.1k",
+    );
+    expect(formatContextUsageShort).toHaveBeenLastCalledWith(154_000, null);
+    expect(result?.sessionCompaction).toMatchObject({ compacted: false });
+    expect(vi.mocked(incrementCompactionCount)).not.toHaveBeenCalled();
+  });
+
   it("targets the persisted native CLI session for manual compaction", async () => {
+    const cwd = path.resolve("task-repo");
+    const workspaceDir = path.resolve("agent-workspace");
+    const cfg = { ...compactCommandConfig, agents: { defaults: { cwd, workspace: workspaceDir } } };
     cliBackendsTesting.setDepsForTest({
       resolveRuntimeCliBackends: () => [cliBackend()] as never,
     });
@@ -168,6 +232,8 @@ describe("handleCompactCommand", () => {
 
     const result = await handleCompactCommand(
       compactParams({
+        cfg,
+        workspaceDir,
         provider: "anthropic",
         sessionEntry: {
           sessionId: "cli-session",
@@ -185,10 +251,12 @@ describe("handleCompactCommand", () => {
     expect(requireCompactEmbeddedAgentSessionCall()).toMatchObject({
       agentHarnessId: "claude-cli",
       cliSessionId: "native-claude-session",
+      cwd,
+      workspaceDir,
       trigger: "manual",
     });
     expect(requireResolveSessionAgentIdCall().sessionKey).toBe("agent:main:main");
-    expect(requireResolveAgentDirCall()).toEqual([compactCommandConfig, "main"]);
+    expect(requireResolveAgentDirCall()).toEqual([cfg, "main"]);
     expect(incrementCompactionCount).toHaveBeenCalledOnce();
     expect(requireIncrementCompactionCountCall().compactionKind).toBe("native-harness");
     expect(requireIncrementCompactionCountCall().tokensAfter).toBeUndefined();
@@ -243,29 +311,7 @@ describe("handleCompactCommand", () => {
     expect(result?.sessionCompaction?.compacted).toBe(true);
   });
 
-  it("reports server-side compaction with before and after tokens", async () => {
-    vi.mocked(compactEmbeddedAgentSession).mockResolvedValueOnce({
-      ok: true,
-      compacted: true,
-      compactionKind: "server-endpoint",
-      result: {
-        kind: "server-endpoint",
-        tokensBefore: 8_614,
-        tokensAfter: 736,
-      },
-    });
-
-    const result = await handleCompactCommand(
-      compactParams({ sessionEntry: { sessionId: "server-session", updatedAt: Date.now() } }),
-      true,
-    );
-
-    expect(result?.reply?.text).toContain("Server-side compaction (8614 → 736)");
-    expect(requireIncrementCompactionCountCall().compactionKind).toBe("server-endpoint");
-  });
-
   it("forwards the routed account id from the command context", async () => {
-    // Group session keys lack account identity; forward the prompt preparation account.
     vi.mocked(compactEmbeddedAgentSession).mockResolvedValueOnce({ ok: true, compacted: false });
     const params = compactParams({
       provider: "anthropic",

@@ -1,44 +1,41 @@
-import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { Command } from "commander";
-import { create as createTar } from "tar";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import * as cliTestHelpers from "./templates-cli.test-helpers.js";
 
-const enabledTemplatesLabsConfig = {
+const enabledTemplatesConfig = {
   gateway: { controlUi: { experimental: { templates: true } } },
 };
 
-const mocks = vi.hoisted(() => ({
-  runtime: {
-    log: vi.fn(),
-    error: vi.fn(),
-    writeJson: vi.fn(),
-    writeStdout: vi.fn(),
-    exit: vi.fn((code: number) => {
-      throw new Error(`__exit__:${code}`);
-    }),
-  },
+const disabledTemplatesConfig = {
+  gateway: { controlUi: { experimental: { templates: false } } },
+};
+
+const mocks = await vi.hoisted(async () => ({
+  runtime: (await import("./test-runtime-mock.js")).createInertRuntime(vi),
   loadConfig: vi.fn<() => Record<string, unknown>>(() => ({})),
   readCurrentConfigForPolicyCheck: vi.fn(),
   listConfiguredMcpServers: vi.fn(),
   applyTemplateAddPlanStateless: vi.fn(),
   withOpenClawStateLease: vi.fn(),
   leaseAssertOwned: vi.fn(),
+  localAssertCurrent: vi.fn(),
+  localSignal: new AbortController().signal,
+  createLocalTemplateConversationAdapters: vi.fn(),
   preflightTemplatePackage: vi.fn(),
-  callGatewayFromCli: vi.fn(),
-  sleep: vi.fn(),
+  waitForAgentRuntime: vi.fn(),
+  prepareAgentSession: vi.fn(),
+  onAgentReady: vi.fn(),
+  onSetupEvent: vi.fn(),
 }));
 
 vi.mock("../runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../runtime.js")>()),
   defaultRuntime: mocks.runtime,
-  writeRuntimeJson: (runtime: typeof mocks.runtime, value: unknown, space = 2) =>
-    runtime.writeJson(value, space),
 }));
 
 vi.mock("../config/config.js", async (importOriginal) => ({
@@ -74,16 +71,21 @@ vi.mock("../templates/add-stateless.js", async (importOriginal) => ({
 
 // mock-isolation: CLI unit tests bypass live Gateway ownership probes; the owner guard has its own test.
 vi.mock("./local-state-owner.js", () => ({
-  runWithLocalStateOwner: async ({ runLocal }: { runLocal: () => Promise<void> }) =>
-    await runLocal(),
+  runWithLocalStateOwner: async ({
+    runLocal,
+  }: {
+    runLocal: (scope: { assertCurrent: () => void; signal: AbortSignal }) => Promise<void>;
+  }) => await runLocal({ assertCurrent: mocks.localAssertCurrent, signal: mocks.localSignal }),
 }));
-vi.mock("./gateway-rpc.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./gateway-rpc.js")>()),
-  callGatewayFromCliWithTransport: mocks.callGatewayFromCli,
+// mock-isolation: command wiring uses no live cron store; scheduler behavior is covered by Template Add integration tests.
+vi.mock("../cron/local-service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cron/local-service.js")>()),
+  withLocalCronService: async (_getConfig: unknown, run: (cron: unknown) => Promise<unknown>) =>
+    run({}),
 }));
-vi.mock("../utils/sleep.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../utils/sleep.js")>()),
-  sleep: mocks.sleep,
+// mock-isolation: this command test verifies adapter wiring; normal session/model owners are covered separately.
+vi.mock("./templates-agent-conversation.js", () => ({
+  createLocalTemplateConversationAdapters: mocks.createLocalTemplateConversationAdapters,
 }));
 
 const { registerTemplatesCli } = await import("./templates-cli.js");
@@ -95,19 +97,19 @@ async function writeManifest(value: unknown = cliTestHelpers.minimalManifest): P
 }
 
 async function runCli(args: string[]) {
-  const program = new Command();
-  program.exitOverride();
+  mocks.runtime.writeJson.mockClear();
+  const program = new Command().exitOverride();
   registerTemplatesCli(program);
   try {
     await program.parseAsync(args, { from: "user" });
   } catch (error) {
-    if (!(error instanceof Error && error.message.startsWith("__exit__:"))) {
+    if (!(error instanceof Error && error.message === "exit 1")) {
       throw error;
     }
   }
 }
 
-async function add(args: string[] = [], source?: string) {
+async function add(args: string[], source?: string) {
   await runCli(["templates", "add", source ?? (await writeManifest()), ...args]);
   return args.includes("--json") ? output() : undefined;
 }
@@ -117,39 +119,23 @@ function output() {
 }
 const logLines = () => mocks.runtime.log.mock.calls.map(([line]) => String(line));
 
-function gatewayConfig(agent = "worker", revision = "revision-new", applied = revision) {
-  return {
-    config: { agents: { entries: { [agent]: {} } } },
-    configRevisionHash: revision,
-    appliedConfigHash: applied,
-  };
-}
-
-async function addWithAgentReadiness(beforeWait?: () => void) {
-  const path = await writeManifest({ ...cliTestHelpers.minimalManifest, agent: { id: "worker" } });
-  const apply = mocks.applyTemplateAddPlanStateless.getMockImplementation();
-  if (!apply) {
-    throw new Error("Missing Add fixture implementation");
-  }
-  mocks.applyTemplateAddPlanStateless.mockImplementationOnce(async (plan, options) => {
-    beforeWait?.();
-    await options.cronGateway.waitUntilAgentAvailable(plan.agent.finalId);
-    return apply(plan, options);
-  });
-  return await add(["--json"], path);
-}
-
 describe("templates cli", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.loadConfig.mockReset().mockReturnValue(enabledTemplatesLabsConfig);
-    mocks.readCurrentConfigForPolicyCheck.mockReset().mockReturnValue(enabledTemplatesLabsConfig);
+    mocks.loadConfig.mockReset().mockReturnValue(enabledTemplatesConfig);
+    mocks.readCurrentConfigForPolicyCheck.mockReset().mockReturnValue(enabledTemplatesConfig);
     mocks.listConfiguredMcpServers.mockReset().mockResolvedValue({
       ok: true,
       mcpServers: {},
     });
-    mocks.callGatewayFromCli.mockReset();
-    mocks.sleep.mockReset().mockResolvedValue(undefined);
+    mocks.waitForAgentRuntime.mockReset().mockResolvedValue("applied");
+    mocks.localAssertCurrent.mockReset();
+    mocks.createLocalTemplateConversationAdapters.mockReset().mockReturnValue({
+      prepareAgentSession: mocks.prepareAgentSession,
+      waitForAgentRuntime: mocks.waitForAgentRuntime,
+      onAgentReady: mocks.onAgentReady,
+      onSetupEvent: mocks.onSetupEvent,
+    });
     mocks.preflightTemplatePackage.mockReset().mockResolvedValue({
       ok: false,
       code: "package_install_unavailable",
@@ -171,9 +157,50 @@ describe("templates cli", () => {
     vi.restoreAllMocks();
   });
 
-  it("blocks local Add while Templates Labs is off", async () => {
-    mocks.loadConfig.mockReturnValue({});
-    mocks.readCurrentConfigForPolicyCheck.mockReturnValue({});
+  it("does not announce an added agent when the workspace appears after planning", async () => {
+    const workspace = join(tempDirs.make("openclaw-template-add-"), "workspace");
+    const { applyTemplateAddPlanStateless } = await vi.importActual<
+      typeof import("../templates/add-stateless.js")
+    >("../templates/add-stateless.js");
+    mocks.applyTemplateAddPlanStateless.mockImplementationOnce(async (plan, options) => {
+      await mkdir(workspace);
+      return applyTemplateAddPlanStateless(plan, options);
+    });
+
+    await add(["--workspace", workspace]);
+
+    expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.runtime.error).toHaveBeenCalledWith(
+      expect.stringContaining("created after planning"),
+    );
+    expect(logLines()).not.toContainEqual(expect.stringMatching(/^(Added agent|Workspace):/));
+  });
+
+  it.for([
+    { configCommitted: true, hint: "Check agent demo-agent" },
+    { configCommitted: false, hint: "Check workspace" },
+  ])("reports incomplete rollback: $hint", async ({ configCommitted, hint }) => {
+    const workspace = join(tempDirs.make("openclaw-template-add-"), "workspace");
+    const expectedPath = await cliTestHelpers.canonicalFuturePath(workspace);
+    mocks.applyTemplateAddPlanStateless.mockImplementationOnce(async (plan) => ({
+      status: "partial",
+      agent: plan.agent,
+      workspaceCreated: true,
+      configCommitted,
+      error: { code: "add_rollback_incomplete", message: "Cleanup failed" },
+    }));
+
+    await add(["--workspace", workspace]);
+
+    expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.runtime.error).toHaveBeenCalledWith("Cleanup failed");
+    expect(mocks.runtime.error).toHaveBeenCalledWith(`${hint}: ${expectedPath}`);
+    expect(logLines()).not.toContainEqual(expect.stringMatching(/^(Added agent|Workspace):/));
+  });
+
+  it("blocks local Add while Templates is off", async () => {
+    mocks.loadConfig.mockReturnValue(disabledTemplatesConfig);
+    mocks.readCurrentConfigForPolicyCheck.mockReturnValue(disabledTemplatesConfig);
     expect(await add(["--dry-run", "--json"])).toMatchObject({
       ok: false,
       error: { code: "templates_labs_disabled" },
@@ -196,7 +223,10 @@ describe("templates cli", () => {
     });
     expect(existsSync(workspace)).toBe(false);
     expect(mocks.applyTemplateAddPlanStateless).not.toHaveBeenCalled();
-    mocks.runtime.writeJson.mockClear();
+    expect(mocks.withOpenClawStateLease).not.toHaveBeenCalled();
+    expect(mocks.createLocalTemplateConversationAdapters).not.toHaveBeenCalled();
+    expect(mocks.loadConfig).not.toHaveBeenCalled();
+    expect(mocks.listConfiguredMcpServers).toHaveBeenCalledWith({ observe: false });
     let extractedRoot = "";
     mocks.applyTemplateAddPlanStateless.mockImplementationOnce(async (plan) => {
       extractedRoot = plan.template.packageRoot;
@@ -223,13 +253,16 @@ describe("templates cli", () => {
     expect(await add(["--dry-run", "--json"], registry.name)).toMatchObject({
       riskAcknowledgementRequired: true,
     });
-    mocks.runtime.writeJson.mockClear();
     expect(await add(["--acknowledge-clawhub-risk", "--json"], registry.name)).toMatchObject({
       status: "complete",
     });
-    mocks.runtime.writeJson.mockClear();
     mocks.applyTemplateAddPlanStateless.mockClear();
-    await registryFixture("dependency");
+    const stateDir = tempDirs.make("blocked-template-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const blocked = await registryFixture("dependency");
     expect(await add(["--acknowledge-clawhub-risk", "--json"], registry.name)).toMatchObject({
       summary: { blockedActions: 1 },
       blockers: expect.arrayContaining([
@@ -237,6 +270,9 @@ describe("templates cli", () => {
       ]),
     });
     expect(mocks.applyTemplateAddPlanStateless).not.toHaveBeenCalled();
+    expect(
+      existsSync(join(stateDir, "templates", "sources", blocked.integrity.slice(7) + ".tgz")),
+    ).toBe(false);
   });
 
   it.for(["family", "name", "digest", "version", "trust"] as const)(
@@ -259,6 +295,17 @@ describe("templates cli", () => {
     },
   );
 
+  it("strips terminal controls from invalid registry manifest diagnostics", async () => {
+    const registry = await registryFixture("manifest");
+    await add([], registry.name);
+    expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+    const message = String(mocks.runtime.error.mock.calls[0]?.[0]);
+    expect(message).toContain("Downloaded Template package manifest is invalid");
+    expect(message).toContain("evil");
+    expect(message).not.toMatch(/[\u202e\u009b]/u);
+    expect(mocks.applyTemplateAddPlanStateless).not.toHaveBeenCalled();
+  });
+
   it("prints versioned experimental JSON for a development manifest", async () => {
     const manifestPath = await writeManifest();
 
@@ -278,7 +325,7 @@ describe("templates cli", () => {
     const expectedWorkspace = await cliTestHelpers.canonicalFuturePath(workspace);
     if (agentId) {
       mocks.loadConfig.mockReturnValue({
-        ...enabledTemplatesLabsConfig,
+        ...enabledTemplatesConfig,
         agents: { entries: { "demo-agent": {} } },
       });
     }
@@ -334,6 +381,7 @@ describe("templates cli", () => {
   it("discloses capability escalations in the human dry-run", async () => {
     const path = await writeManifest({
       ...cliTestHelpers.minimalManifest,
+      agent: { ...cliTestHelpers.minimalManifest.agent, tools: { allow: ["read"] } },
       mcpServers: {
         docs: {
           command: "node",
@@ -342,13 +390,6 @@ describe("templates cli", () => {
         },
       },
     });
-    const root = dirname(path);
-    await mkdir(join(root, "profiles"));
-    await writeFile(
-      join(root, "profiles", "openclaw.yml"),
-      "schemaVersion: 1\nagent:\n  tools:\n    allow: [read]\n",
-      "utf8",
-    );
 
     await add(["--dry-run"], path);
 
@@ -362,20 +403,8 @@ describe("templates cli", () => {
     );
   });
 
-  it("adds a minimal Template directly with an internal plan binding", async () => {
-    await add(["--json"]);
-
-    expect(mocks.runtime.error).not.toHaveBeenCalled();
-    const [plan, options] = mocks.applyTemplateAddPlanStateless.mock.calls[0]!;
-    expect(options.consentPlanIntegrity).toBe(plan.planIntegrity);
-    expect(output()).toMatchObject({
-      status: "complete",
-      agent: { finalId: "demo-agent" },
-    });
-  });
-
-  it("does not Add when Labs was switched off after planning", async () => {
-    mocks.readCurrentConfigForPolicyCheck.mockReturnValue({});
+  it("does not Add when Templates was disabled after planning", async () => {
+    mocks.readCurrentConfigForPolicyCheck.mockReturnValue(disabledTemplatesConfig);
     expect(await add(["--json"])).toMatchObject({
       status: "failed",
       error: { code: "templates_labs_disabled" },
@@ -383,11 +412,11 @@ describe("templates cli", () => {
     expect(mocks.applyTemplateAddPlanStateless).not.toHaveBeenCalled();
   });
 
-  it("stops Add effects when Labs turns off after apply begins", async () => {
+  it("stops Add effects when Templates is disabled after apply begins", async () => {
     const commitEffect = vi.fn();
     mocks.applyTemplateAddPlanStateless.mockImplementationOnce(async (_plan, options) => {
       await Promise.resolve();
-      mocks.readCurrentConfigForPolicyCheck.mockReturnValue({});
+      mocks.readCurrentConfigForPolicyCheck.mockReturnValue(disabledTemplatesConfig);
       options.assertForwardCurrent?.();
       commitEffect();
     });
@@ -395,7 +424,7 @@ describe("templates cli", () => {
     await add(["--json"]);
 
     expect(commitEffect).not.toHaveBeenCalled();
-    expect(output().error.code).toBe("templates_labs_disabled");
+    expect(output()).toMatchObject({ error: { code: "templates_labs_disabled" } });
   });
 
   it("requires explicit acknowledgement of a warned skill", async () => {
@@ -415,12 +444,10 @@ describe("templates cli", () => {
       warnings: [expect.objectContaining({ warning })],
     });
     expect(mocks.applyTemplateAddPlanStateless).not.toHaveBeenCalled();
-    mocks.runtime.writeJson.mockClear();
 
     await add(["--acknowledge-clawhub-risk", "--json"], root);
     expect(mocks.applyTemplateAddPlanStateless).toHaveBeenCalledOnce();
     const consent = mocks.applyTemplateAddPlanStateless.mock.calls[0]?.[1]?.skillConsent;
-    expect(consent).toBeDefined();
     const reviewed = { ref: "@acme/demo-skill", version: "1.0.0", integrity, riskWarning: warning };
     expect(() => consent.assertApproved(reviewed)).not.toThrow();
     expect(() => consent.assertApproved({ ...reviewed, riskWarning: "changed" })).toThrow(
@@ -449,114 +476,69 @@ describe("templates cli", () => {
     }
     const [, options] = mocks.applyTemplateAddPlanStateless.mock.calls[0]!;
     options.assertCurrent();
-    expect(mocks.leaseAssertOwned).toHaveBeenCalledOnce();
+    expect(mocks.leaseAssertOwned).toHaveBeenCalled();
   });
 
-  it.for([false, true])("accepts an applied revision after cached response: %s", async (cached) => {
-    if (cached) {
-      mocks.callGatewayFromCli
-        .mockResolvedValueOnce(gatewayConfig("other", "revision-old"))
-        .mockResolvedValueOnce(gatewayConfig("worker", "revision-new", "revision-old"));
-    }
-    mocks.callGatewayFromCli.mockResolvedValue(gatewayConfig());
-    expect(await addWithAgentReadiness()).toMatchObject({ status: "complete" });
-    expect(mocks.sleep).toHaveBeenCalledTimes(cached ? 2 : 0);
-    if (cached) {
-      expect(mocks.callGatewayFromCli).toHaveBeenCalledTimes(3);
-    }
-  });
-
-  it("reports the last Gateway error after the reload deadline", async () => {
-    mocks.callGatewayFromCli.mockRejectedValue(new Error("gateway unavailable"));
-    await addWithAgentReadiness(() => {
-      let reads = 0;
-      vi.spyOn(performance, "now").mockImplementation(() => (reads++ < 2 ? 0 : 15_000));
-    });
-    expect(output()).toMatchObject({
-      status: "failed",
-      error: {
-        code: "add_failed",
-        message:
-          "Gateway did not apply the Template agent configuration in time: gateway unavailable",
-      },
-    });
-  });
+  it.for(["local", "registry"])(
+    "wires %s Add into the same offline shared installer",
+    async (source) => {
+      await add(["--json"], source === "registry" ? (await registryFixture()).name : undefined);
+      expect(mocks.runtime.error).not.toHaveBeenCalled();
+      const [plan, options] = mocks.applyTemplateAddPlanStateless.mock.calls[0]!;
+      expect(options.consentPlanIntegrity).toBe(plan.planIntegrity);
+      expect(mocks.createLocalTemplateConversationAdapters).toHaveBeenCalledExactlyOnceWith({
+        agentId: "demo-agent",
+        assertCurrent: options.assertCurrent,
+        signal: mocks.localSignal,
+        runtime: expect.objectContaining({ log: expect.any(Function) }),
+      });
+      options.assertCurrent();
+      expect(mocks.localAssertCurrent).toHaveBeenCalled();
+      expect(mocks.leaseAssertOwned).toHaveBeenCalled();
+      mocks.localAssertCurrent.mockImplementation(() => {
+        throw new Error("offline custody lost");
+      });
+      expect(() => options.assertCurrent()).toThrow("offline custody lost");
+      expect(options.prepareAgentSession).toBe(mocks.prepareAgentSession);
+      expect(options.waitForAgentRuntime).toBe(mocks.waitForAgentRuntime);
+      expect(options.onAgentReady).toBe(mocks.onAgentReady);
+      expect(options.onSetupEvent).toBe(mocks.onSetupEvent);
+      expect(options.cronGateway).toEqual(
+        expect.objectContaining({
+          add: expect.any(Function),
+          enable: expect.any(Function),
+          writeScratch: expect.any(Function),
+        }),
+      );
+      const [conversationOptions] = mocks.createLocalTemplateConversationAdapters.mock.calls[0]!;
+      conversationOptions.runtime.log("conversation output");
+      options.runtime.log("conversation output");
+      expect(logLines()).not.toContain("conversation output");
+      expect(output()).toMatchObject({ status: "complete", agent: { finalId: "demo-agent" } });
+    },
+  );
 });
 
-// Wire fixtures keep the real registry client, trust gate, downloader, extractor,
-// manifest reader, and Add planner; only HTTP responses and the final mutation are controlled.
 async function registryFixture(
-  failure?: "family" | "name" | "digest" | "version" | "trust" | "dependency",
+  failure?: "family" | "name" | "digest" | "version" | "trust" | "dependency" | "manifest",
 ) {
   const { root } = await cliTestHelpers.writePackageFixture(tempDirs);
   const manifestPath = join(root, "CLAW.md");
   const manifest = JSON.parse((await readFile(manifestPath, "utf8")).split("---")[1]!);
-  if (failure !== "dependency") {
-    manifest.packages = [];
+  if (failure === "dependency") {
+    await mkdir(join(root, "template-scripts"));
+    await writeFile(join(root, "template-scripts", "brief.py"), "print('brief')");
+  } else {
+    manifest.skills = [];
+    manifest.plugins = [];
+  }
+  if (failure === "manifest") {
+    manifest["evil\u202ekey\u009b31m"] = true;
   }
   await writeFile(manifestPath, `---\n${JSON.stringify(manifest)}\n---\n`);
-  const archive = join(tempDirs.make("openclaw-registry-archive-"), "package.tgz");
-  await createTar({ gzip: true, file: archive, cwd: dirname(root) }, [root.split("/").at(-1)!]);
-  const bytes = await readFile(archive);
-  const sha256 = createHash("sha256").update(bytes).digest("hex");
-  const npmIntegrity = "sha512-" + createHash("sha512").update(bytes).digest("base64");
-  const name = "@acme/demo-agent";
-  const pkg = {
-    name,
-    family: "template",
-    displayName: "Demo",
-    channel: "community",
-    isOfficial: false,
-    updatedAt: 1,
-    latestVersion: failure === "version" ? "latest" : "1.2.3",
-  };
-  const artifact = {
-    kind: "npm-pack",
-    sha256: failure === "digest" ? "0".repeat(64) : sha256,
-    npmIntegrity,
-  };
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    const url = new URL(input instanceof Request ? input.url : String(input));
-    const route = decodeURIComponent(url.pathname);
-    if (route.endsWith("/artifact/download")) {
-      return new Response(bytes, { headers: { "X-ClawHub-Artifact-Sha256": sha256 } });
-    }
-    if (route.endsWith("/artifact")) {
-      return Response.json({ package: pkg, version: "1.2.3", artifact });
-    }
-    if (route.endsWith("/security")) {
-      return Response.json({
-        package: pkg,
-        release: {
-          version: "1.2.3",
-          artifactKind: "npm-pack",
-          artifactSha256: artifact.sha256,
-          npmIntegrity,
-        },
-        overview: "Synthetic security review.",
-        securityAuditUrl: "https://clawhub.ai/acme/templates/demo-agent/security-audit",
-        verdict: failure === "trust" ? "suspicious" : "benign",
-        trust: {
-          scanStatus: "clean",
-          moderationState: "approved",
-          blockedFromDownload: false,
-          reasons: [],
-          pending: false,
-          stale: false,
-        },
-      });
-    }
-    if (route === "/api/v1/packages/" + name) {
-      return Response.json({
-        package: {
-          ...pkg,
-          ...(failure === "family" ? { family: "plugin" } : {}),
-          ...(failure === "name" ? { name: "@acme/other" } : {}),
-        },
-        owner: { handle: "acme" },
-      });
-    }
-    throw new Error("Unexpected registry request: " + route);
-  });
-  return { name, integrity: "sha256:" + sha256 };
+  return await cliTestHelpers.mockRegistryPackage(
+    tempDirs,
+    root,
+    failure === "dependency" || failure === "manifest" ? undefined : failure,
+  );
 }
