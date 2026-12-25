@@ -77,7 +77,7 @@ export type CommandsMessageResult = {
   hasPrev: boolean;
 };
 
-export type SkillsMessageResult = CommandsMessageResult & {
+type SkillsMessageResult = CommandsMessageResult & {
   skills: Array<{ name: string; label: string }>;
 };
 

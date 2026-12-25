@@ -7,5 +7,4 @@ export {
 export type {
   CommandsMessageOptions,
   CommandsMessageResult,
-  SkillsMessageResult,
 } from "../auto-reply/command-status-builders.js";
