@@ -77,6 +77,8 @@ export type SessionEventOutcome = {
 export type YieldedSourceReply = {
   deliver: QueuedFollowupReplyDelivery;
   finals: ReplyPayload[];
+  /** Hands `finals` to the waiting task; false when the task no longer waits for this wake. */
+  send: () => Promise<boolean>;
 };
 export type SessionEventReceipt = {
   id: string;

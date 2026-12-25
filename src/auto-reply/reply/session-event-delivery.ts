@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { formatErrorMessage } from "../../infra/errors.js";
 import type { ReplyPayload } from "../../shared/reply-payload.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -71,6 +72,7 @@ export function createSessionEventReplyDelivery(params: {
   const job = params.options.scheduledAutomation?.job;
   const runStartedAt = job?.state.runningAtMs ?? Date.now();
   let labeled = false;
+  let sourceAnswered = false;
   const state: {
     delivered: boolean;
     deliveryAttempted: boolean;
@@ -79,6 +81,7 @@ export function createSessionEventReplyDelivery(params: {
     summary?: string;
     readonly channelRoute: DeliveryContext | undefined;
     deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<void>;
+    confirmSources: () => Promise<void>;
   } = {
     delivered: false,
     deliveryAttempted: false,
@@ -92,6 +95,20 @@ export function createSessionEventReplyDelivery(params: {
         route.channel === INTERNAL_MESSAGE_CHANNEL
         ? undefined
         : route;
+    },
+    // A buffered answer counts only once the waiting task has stored it.
+    async confirmSources() {
+      const replies = [...(params.options.readYieldedSourceReplies?.() ?? [])];
+      const results = await Promise.allSettled(
+        replies.filter((reply) => reply.finals.length).map((reply) => reply.send()),
+      );
+      const failed = results.find((result) => result.status === "rejected");
+      state.delivered ||= results.some((result) => result.status === "fulfilled" && result.value);
+      if (failed) {
+        state.deliveryError = formatErrorMessage(failed.reason);
+      } else if (sourceAnswered && state.delivered) {
+        params.onDelivered?.();
+      }
     },
     async deliver(payload, kind) {
       await params.prepareCurrent();
@@ -111,10 +128,7 @@ export function createSessionEventReplyDelivery(params: {
       if (sourceReplies?.size) {
         if (kind === "final") {
           sourceReplies.forEach((reply) => reply.finals.push(payload));
-          state.delivered = true;
-          if (terminalAnswer) {
-            params.onDelivered?.();
-          }
+          sourceAnswered ||= terminalAnswer;
         }
         return;
       }

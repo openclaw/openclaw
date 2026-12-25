@@ -549,6 +549,9 @@ export function enqueueSessionEventForHost(
         return;
       }
       const { status } = terminal;
+      if (status === "completed") {
+        await delivery.confirmSources();
+      }
       if (
         options.scheduledAutomation &&
         status === "failed" &&

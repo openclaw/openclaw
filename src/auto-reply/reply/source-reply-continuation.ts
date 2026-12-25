@@ -111,8 +111,23 @@ export function prepareSourceReplyContinuation(
         await source.deliver({ ...batch, payloads });
       }
     };
+    const deliverAnswer = (answer: QueuedFollowupReplyBatch["completion"]) =>
+      deliver({
+        kind: "queued-followup",
+        runId,
+        originatingChannel: channel,
+        payloads: reply.finals,
+        completion: answer,
+      });
     const reply: YieldedSourceReply = {
       finals: [],
+      send: async () => {
+        if (passedOn || signal.aborted) {
+          return false;
+        }
+        await deliverAnswer({ kind: "completed" });
+        return true;
+      },
       deliver: Object.assign(deliver, {
         ownsCompletion: source.deliver.ownsCompletion,
         onYielded: () => {
@@ -131,15 +146,16 @@ export function prepareSourceReplyContinuation(
       if (passedOn) {
         return;
       }
-      await deliver({
-        kind: "queued-followup",
-        runId,
-        originatingChannel: channel,
-        payloads: reply.finals,
-        completion: resumed
+      await deliverAnswer(
+        resumed
           ? { kind: "completed" }
-          : { kind: "failed", error: "The command did not resume the chat." },
-      });
+          : {
+              kind: "failed",
+              error: "The command did not resume the chat.",
+              notice:
+                "The awaited command ended without an answer. Check its result before retrying.",
+            },
+      );
     };
   };
   completion.markAccepted(runId);

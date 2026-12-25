@@ -9,6 +9,7 @@ import {
 import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
 import type { QueuedFollowupReplyDelivery } from "../get-reply-options.types.js";
 import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js";
+import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
 import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
 import { createMockFollowupRun } from "./test-helpers.js";
 
@@ -61,9 +62,50 @@ it.each(["answers", "yields again", "is lost", "is shared"] as const)(
     await vi.waitFor(() => expect(source).toHaveBeenCalledOnce());
     expect(source.mock.calls[0]![0]).toMatchObject(
       wake === "is lost"
-        ? { payloads: [], completion: { kind: "failed" } }
+        ? { payloads: [], completion: { kind: "failed", notice: expect.stringContaining("retry") } }
         : { payloads: [{ text: "answer" }], completion: { kind: "completed" } },
     );
     expect(second).toHaveBeenCalledTimes(wake === "is shared" ? 1 : 0);
+  },
+);
+
+it.each(["stores", "rejects"] as const)(
+  "counts the wake's answer as delivered only when the task %s it",
+  async (store) => {
+    const stored = Promise.withResolvers<boolean>();
+    const onDelivered = vi.fn();
+    const sources = new Set([
+      { finals: [] as { text: string }[], deliver: vi.fn(), send: () => stored.promise },
+    ]);
+    const delivery = createSessionEventReplyDelivery({
+      options: {
+        agentId: "main",
+        sessionKey,
+        source: "exec",
+        readYieldedSourceReplies: () => sources,
+      },
+      agentId: "main",
+      sessionKey,
+      signal: new AbortController().signal,
+      target: () => undefined,
+      route: () => undefined,
+      prepareCurrent: async () => {},
+      assertCurrent: () => {},
+      assertEffectCurrent: () => {},
+      sourceReplyDelivered: () => false,
+      onDelivered,
+    });
+    await delivery.deliver({ text: "answer" }, "final");
+    const confirmed = delivery.confirmSources();
+    expect(delivery.delivered).toBe(false);
+    expect(onDelivered).not.toHaveBeenCalled();
+    if (store === "stores") {
+      stored.resolve(true);
+    } else {
+      stored.reject(new Error("store is full"));
+    }
+    await confirmed;
+    expect(delivery.delivered).toBe(store === "stores");
+    expect(onDelivered).toHaveBeenCalledTimes(store === "stores" ? 1 : 0);
   },
 );
