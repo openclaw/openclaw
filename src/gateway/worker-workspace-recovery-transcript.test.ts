@@ -271,17 +271,22 @@ it("persists bounded recovery failures and deduplicates identical consecutive at
   const waiting = { directory: "/device/workspace", chat: "waiting" } as const;
   await reportFailure(unreadable("/device/workspace/notes/it's private.txt"), waiting);
   await reportFailure(unreadable("notes/it's private.txt"), waiting);
+  await reportFailure("The device was offline.", { ...waiting, chat: "stopped" });
 
   expect(await readRecoveryEvents()).toMatchObject([
     {},
     { content: "Cloud workspace recovery attempt failed: snapshot verification failed" },
     {
       content:
-        "OpenClaw couldn’t save this chat’s latest files. They stay on the device in /device/workspace until a save works. Reason: permission denied, open 'private.txt'",
+        "OpenClaw couldn’t save this chat’s latest files. Reason: permission denied, open 'private.txt'. Fix the cause, then send a message to save them. Until then, they stay on the device. Folder on the device: /device/workspace",
     },
     {
       content:
-        "This chat is waiting until its latest files are saved. OpenClaw couldn’t save them yet and will try again. They are on the device in /device/workspace. To stop waiting, choose “Stop session on device”. The files then stay on the device for 7 days, and you can use the chat again once the device is connected. Reason: OpenClaw can’t read notes/it's private.txt on the device.",
+        "This chat is waiting until its latest files are saved. Reason: OpenClaw can’t read notes/it's private.txt on the device. OpenClaw will try again. To stop waiting, choose “Stop session on device”. The files then stay on the device for 7 days, and you can use the chat again once the device is connected. Folder on the device: /device/workspace",
+    },
+    {
+      content:
+        "OpenClaw couldn’t save this chat’s latest files. Reason: The device was offline. They stay on the device for 7 days. Copy the files you need from there. Folder on the device: /device/workspace",
     },
   ]);
 });

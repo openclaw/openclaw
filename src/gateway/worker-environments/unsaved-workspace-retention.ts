@@ -36,13 +36,16 @@ export function formatUnsavedWorkerWorkspace(
   error: string,
   { directory, chat }: UnsavedWorkerWorkspace,
 ): string {
-  const reason = describeSaveError(error, directory);
+  const cause = describeSaveError(error, directory);
+  const reason = `Reason: ${cause}${/[.!?]$/u.test(cause) ? "" : "."}`;
   if (chat === "waiting") {
-    return `This chat is waiting until its latest files are saved. OpenClaw couldn’t save them yet and will try again. They are on the device in ${directory}. To stop waiting, choose “Stop session on device”. The files then stay on the device for ${UNSAVED_WORKSPACE_RETENTION_DAYS} days, and you can use the chat again once the device is connected. Reason: ${reason}`;
+    return `This chat is waiting until its latest files are saved. ${reason} OpenClaw will try again. To stop waiting, choose “Stop session on device”. The files then stay on the device for ${UNSAVED_WORKSPACE_RETENTION_DAYS} days, and you can use the chat again once the device is connected. Folder on the device: ${directory}`;
   }
-  const until =
-    chat === "stopped" ? `for ${UNSAVED_WORKSPACE_RETENTION_DAYS} days` : "until a save works";
-  return `OpenClaw couldn’t save this chat’s latest files. They stay on the device in ${directory} ${until}. Reason: ${reason}`;
+  const next =
+    chat === "stopped"
+      ? `They stay on the device for ${UNSAVED_WORKSPACE_RETENTION_DAYS} days. Copy the files you need from there.`
+      : "Fix the cause, then send a message to save them. Until then, they stay on the device.";
+  return `OpenClaw couldn’t save this chat’s latest files. ${reason} ${next} Folder on the device: ${directory}`;
 }
 
 export function describeKeptUnsavedWorkspace(directory: string): string {
