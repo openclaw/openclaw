@@ -27,10 +27,10 @@ export function selectedMathHtml(range: Range, text: string) {
   const html = document.createElement("div");
   html.append(range.cloneContents());
   const copies = Array.from(html.getElementsByTagName("openclaw-markdown-math"));
-  if (copies.length === 0) {
+  const originals = selectedMathElements(range);
+  if (copies.length === 0 && originals.length > 0) {
     html.textContent = text;
   } else {
-    const originals = selectedMathElements(range);
     copies.forEach((copy, index) => {
       const source = getRenderedMarkdownMathSource(originals[index] ?? null);
       if (source) {

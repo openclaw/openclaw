@@ -7,12 +7,26 @@ export function beginClipboardCopy(): number {
   return ++clipboardWriteAttempt;
 }
 
-export function copySelection(): boolean {
+export function copySelection(data: { text: string; html: string }): boolean {
   beginClipboardCopy();
+  let wroteData = false;
+  const writeData = (event: ClipboardEvent) => {
+    if (!event.clipboardData) {
+      return;
+    }
+    event.clipboardData.setData("text/plain", data.text);
+    event.clipboardData.setData("text/html", data.html);
+    event.preventDefault();
+    wroteData = true;
+  };
+  document.addEventListener("copy", writeData, { capture: true });
   try {
-    return document.execCommand("copy");
+    const copied = document.execCommand("copy");
+    return copied && wroteData;
   } catch {
     return false;
+  } finally {
+    document.removeEventListener("copy", writeData, { capture: true });
   }
 }
 

@@ -31,6 +31,9 @@ const tableText = "Name\tValue\nalpha\t1\ncafé\t<ready>";
 const selectionParagraph = "Select just these words for the clipboard.";
 const fractionSentence = String.raw`The probability is \(\frac{1}{2}\) for this outcome.`;
 const linkedFractionSentence = String.raw`A linked fraction \(\frac{3}{4}\) stays intact.`;
+const richSelectionMarkdown =
+  "# Clipboard heading\n\n**Bold words** and [linked words](https://example.com/selection).\n\n| Item | Value |\n| --- | --- |\n| One | Two |";
+const nonbreakingCode = "A\u00a0B";
 const assistantMarkdown = [
   selectionParagraph,
   `[${linkedFractionSentence}](#copy-reference)`,
@@ -164,6 +167,12 @@ suite.define(() => {
           message("assistant", "copy-display", 3, [
             { type: "text", text: "Opening explanation.\n\n$$E=mc^2$$\n\nClosing explanation." },
           ]),
+          message("assistant", "copy-rich-selection", 4, [
+            { type: "text", text: richSelectionMarkdown },
+          ]),
+          message("assistant", "copy-nonbreaking-code", 5, [
+            { type: "text", text: `\`\`\`text\n${nonbreakingCode}\n\`\`\`` },
+          ]),
         ],
       });
       await page.goto(`${suite.server.baseUrl}chat`);
@@ -241,6 +250,38 @@ suite.define(() => {
         text: fractionSentence,
         href: "https://example.com/probability",
       });
+      const richSelection = page.locator('.chat-bubble[data-entry-id="copy-rich-selection"]');
+      await richSelection
+        .locator(".chat-text")
+        .evaluate((element) => window.getSelection()?.selectAllChildren(element));
+      await richSelection.locator("h1").click({ button: "right" });
+      await menu.getByRole("menuitem", { name: "Copy", exact: true }).click();
+      const ordinaryCopy = await page.evaluate(async () => {
+        const item = (await navigator.clipboard.read())[0]!;
+        const html = await (await item.getType("text/html")).text();
+        const content = new DOMParser().parseFromString(html, "text/html");
+        return {
+          heading: content.querySelector("h1")?.textContent,
+          bold: content.querySelector("strong")?.textContent,
+          href: content.querySelector("a")?.href,
+          cells: [...content.querySelectorAll("td")].map((cell) => cell.textContent),
+        };
+      });
+      expect(ordinaryCopy).toEqual({
+        heading: "Clipboard heading",
+        bold: "Bold words",
+        href: "https://example.com/selection",
+        cells: ["One", "Two"],
+      });
+      const codeWithNonbreakingSpace = page.locator(
+        '.chat-bubble[data-entry-id="copy-nonbreaking-code"]',
+      );
+      await codeWithNonbreakingSpace
+        .locator("code")
+        .evaluate((element) => window.getSelection()?.selectAllChildren(element));
+      await codeWithNonbreakingSpace.locator("code").click({ button: "right" });
+      await menu.getByRole("menuitem", { name: "Copy", exact: true }).click();
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(nonbreakingCode);
       await sentence.evaluate((element) => {
         const label = document
           .createTreeWalker(element.querySelector("a")!, NodeFilter.SHOW_TEXT)
