@@ -346,7 +346,16 @@ export function planRemember(
     const dependencies = resolved?.dependencies?.length
       ? resolved.dependencies.toSorted()
       : undefined;
-    const key = JSON.stringify([item.kind, text, entities, assertion, passage, dependencies]),
+    const required = resolved ? [...missingClaimFields(resolved, {}, true)].sort() : undefined;
+    const key = JSON.stringify([
+        item.kind,
+        text,
+        entities,
+        assertion,
+        passage,
+        dependencies,
+        required,
+      ]),
       earlier = keys.indexOf(key);
     keys.push(existing || (partialDate && passage === undefined) ? undefined : key);
     planned.push({

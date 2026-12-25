@@ -445,7 +445,11 @@ const invalidCorrectionRef =
   "Copy one active hit’s correctionRef unchanged, without id or expected fields, or supply the explicit fields from one verified record.";
 const CorrectionTarget = Type.Omit(CorrectToolInput, ["replacement"]);
 
-export function missingClaimFields(before: Partial<Envelope>, after: Envelope, quoted = false) {
+export function missingClaimFields(
+  before: Partial<Envelope>,
+  after: Partial<Envelope>,
+  quoted = false,
+) {
   const missing = new Set<string>();
   for (const [key, value] of Object.entries(before)) {
     if (

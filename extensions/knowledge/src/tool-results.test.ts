@@ -845,6 +845,46 @@ it.each(["decision", "event"] as const)(
         occurred_at: "2026-09-23",
       });
     }
+    const originals = [];
+    for (const subject_hint of [undefined, "Garden plan"]) {
+      originals.push(
+        await s.saveClaim({
+          title: "Another option B decision",
+          body: quote,
+          claim_kind: kind,
+          entities: [s.project.id, s.person.id],
+          ...(subject_hint ? { subject_hint } : {}),
+        }),
+      );
+    }
+    const hits = (await s.tool("knowledge_grep", { query: "option B", kind: "claim" })).hits;
+    const grouped = await s.tool("knowledge_finish_conversation", {
+      sessionKey: "agent:main:preserved-fields",
+      through: 2000,
+      lessons: originals.map((original, index) => ({
+        kind,
+        text: "The team chose option D.",
+        subject: index ? "Alex Rivera" : "Garden Pilot",
+        excerpt: "I approved option D instead of option B.",
+        replaces: [
+          {
+            correctionRef: hits.find((row: { id: string }) => row.id === original.id).correctionRef,
+            quote,
+          },
+        ],
+      })),
+    });
+    expect(grouped.items.filter((item: { key: string }) => item.key !== "checkpoint")).toHaveLength(
+      2,
+    );
+    for (const [index, original] of originals.entries()) {
+      const retired = await s.detail(original.id);
+      expect(retired.lifecycle).toBe("superseded");
+      const successor = await s.detail(retired.metadata.superseded_by);
+      expect(successor.body).toBe("The team chose option D.");
+      expect(successor.metadata.entities).toEqual([s.project.id, s.person.id]);
+      expect(successor.metadata.subject_hint).toBe(index ? "Garden plan" : undefined);
+    }
   },
 );
 
