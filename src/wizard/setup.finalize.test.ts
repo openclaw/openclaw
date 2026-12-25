@@ -88,6 +88,14 @@ const {
 });
 
 const healthCommand = vi.hoisted(() => vi.fn(async () => {}));
+const installGatewayTerminalCli = vi.hoisted(() =>
+  vi.fn<typeof import("../daemon/terminal-cli.js").installGatewayTerminalCli>(),
+);
+// mock-isolation: Wizard fixtures do not publish host launchers or edit host PATH.
+vi.mock("../daemon/terminal-cli.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/terminal-cli.js")>()),
+  installGatewayTerminalCli,
+}));
 const resolveDefaultModelAuthStatus = vi.hoisted(() =>
   vi.fn<
     (
@@ -261,6 +269,7 @@ describe("finalizeSetupWizard", () => {
     runExec.mockReset().mockResolvedValue(createRuntimeProbeResult());
     resetFinalizeMocks();
     healthCommand.mockReset().mockResolvedValue(undefined);
+    installGatewayTerminalCli.mockReset().mockResolvedValue(undefined);
     buildGatewayInstallPlan.mockClear();
     inspectWindowsGatewayFirewall.mockReset().mockResolvedValue({
       applies: false,
@@ -757,6 +766,9 @@ describe("finalizeSetupWizard", () => {
 
   it("waits for gateway install warnings before installing the service", async () => {
     const warningAcknowledged = createDeferred();
+    installGatewayTerminalCli.mockImplementationOnce(async ({ warn }) => {
+      warn("Terminal command warning");
+    });
     const prompter = buildWizardPrompter({
       select: vi.fn(async () => "later") as never,
       confirm: vi.fn(async () => false),
@@ -789,6 +801,7 @@ describe("finalizeSetupWizard", () => {
     await finalizePromise;
 
     expect(gatewayServiceInstall).toHaveBeenCalledTimes(1);
+    expect(prompter.note).toHaveBeenCalledWith("Terminal command warning", "Terminal command");
   });
 
   it("shows gateway install warnings when planning fails", async () => {

@@ -15,6 +15,7 @@ import { readGatewayOwnerLease } from "../../infra/gateway-owner-lease.js";
 import { LOOPBACK_PORT_PROBE_HOSTS } from "../../infra/ports-probe.js";
 import { parseTcpPortFromArgs } from "../../infra/tcp-port.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
+import { createCliProgress } from "../progress.js";
 import { createGatewayRestartDeadline } from "./restart-health-deadline.js";
 import { resolveGatewayRestartProbeContext } from "./restart-health-probe.js";
 import { DEFAULT_RESTART_HEALTH_TIMEOUT_MS } from "./restart-health.constants.js";
@@ -23,6 +24,7 @@ import { waitForGatewayHealthyRestart, type GatewayRestartSnapshot } from "./res
 export async function waitForGatewayDiagnosticReadiness(opts: {
   config?: OpenClawConfig;
   timeoutMs?: number;
+  json?: boolean;
   deadlineMs?: number;
   url?: string;
   token?: string;
@@ -74,6 +76,14 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
         opts.deadlineMs === undefined ? Infinity : opts.deadlineMs - performance.now(),
       ),
     ),
+  });
+  const progress = createCliProgress({
+    label: `Waiting for Gateway on port ${port} (up to ${Math.ceil(deadline.remainingMs() / 1000)}s total)…`,
+    enabled:
+      opts.json === false &&
+      !(process.env.CI?.trim() || !process.stdout.isTTY || !process.stderr.isTTY),
+    delayMs: 5_000,
+    fallback: "line",
   });
   try {
     const snapshot = await withCommandProcessScope(
@@ -171,5 +181,6 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
       : snapshot;
   } finally {
     deadline.dispose();
+    progress.done();
   }
 }
