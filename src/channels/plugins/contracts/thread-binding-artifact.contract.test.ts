@@ -22,10 +22,17 @@ describe("bundled channel thread-binding artifact parity", () => {
   });
 
   it("keeps the artifact table in sync with bundled channels that ship one", () => {
-    expect([...artifacts.keys()].toSorted()).toEqual([...DEFAULT_PLACEMENT_PLUGIN_IDS, "telegram"]);
+    expect([...artifacts.keys()].toSorted()).toEqual([
+      ...DEFAULT_PLACEMENT_PLUGIN_IDS,
+      "slack",
+      "telegram",
+    ]);
     for (const id of DEFAULT_PLACEMENT_PLUGIN_IDS) {
       expect(["current", "child"]).toContain(artifacts.get(id)?.defaultTopLevelPlacement);
     }
+    expect(artifacts.get("slack")).toMatchObject({
+      matchesTranscriptTarget: expect.any(Function),
+    });
     expect(artifacts.get("telegram")).toMatchObject({
       captureTransportContext: expect.any(Function),
       resolveDeliveryPlacement: expect.any(Function),

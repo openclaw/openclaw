@@ -24,6 +24,7 @@ type RecordedPlacement = DeliveryPlacementEvidence & {
 type PlacementContext = { channel: string; to: string; threadId?: string | number | null };
 type PlacementProof = { canonicalTo?: string };
 type PlacementApi = {
+  matchesTranscriptTarget?: (to: string, reported: string) => boolean;
   captureTransportContext?: (result: {
     meta?: Record<string, unknown>;
   }) => TransportContext | undefined;
@@ -51,12 +52,17 @@ export function resolveTranscriptThreadId(
     return threadId;
   }
   const confirmed = placement?.threads[0];
+  const reported = placement?.targets.length === 1 ? placement.targets[0] : undefined;
+  const validationTarget =
+    reported && placementApi(target.channel)?.matchesTranscriptTarget?.(target.to, reported)
+      ? reported
+      : target.to;
   if (
     placement &&
     (placement.threads.length > 1 ||
       !resolveDeliveryPlacementEvidence(placement, {
         channel: target.channel,
-        to: target.to,
+        to: validationTarget,
         threadId: confirmed ?? threadId,
       }))
   ) {
