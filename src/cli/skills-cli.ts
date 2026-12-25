@@ -257,6 +257,9 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
         command: Command,
       ) => {
         try {
+          if (opts.version !== undefined && !opts.version.trim()) {
+            throw new Error("--version must not be blank");
+          }
           const target = await resolveClawHubTargetWorkspace(command, opts);
           if (!target) {
             return;

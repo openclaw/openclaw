@@ -262,6 +262,24 @@ describe("skills cli commands", () => {
     await expectFailure(`install ${args}`, error);
     expectUnused(mocks.install, mocks.sourceInstall);
   });
+  it.each([
+    ["./local-skill", ""],
+    ["git:owner/tools", "   "],
+    ["@owner/calendar", ""],
+  ])("rejects a blank --as before a forced install of %s", async (spec, alias) => {
+    await expectFailure(["install", spec, "--as", alias, "--force"], "--as must not be blank");
+    expectUnused(mocks.install, mocks.sourceInstall);
+  });
+  it.each([
+    ["./local-skill", ""],
+    ["@owner/calendar", "   "],
+  ])("rejects a blank --version before a forced install of %s", async (spec, version) => {
+    await expectFailure(
+      ["install", spec, "--version", version, "--force"],
+      "--version must not be blank",
+    );
+    expectUnused(mocks.install, mocks.sourceInstall);
+  });
   it("installs a source under --as with noninteractive policy acknowledgement", async () => {
     setTty(false);
     mocks.sourceInstall.mockResolvedValue({
