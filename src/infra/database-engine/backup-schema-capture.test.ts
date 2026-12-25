@@ -2512,7 +2512,10 @@ it.skipIf(!connection)(
               });
               expect(await schemaExists(client, marked.schema)).toBe(true);
               expect(await present(staged)).toBe(true);
+              using connect = vi.spyOn(Client.prototype, "connect");
               const retry = await withDoctorRetention({}, () => current(state.env));
+              expect(connect).toHaveBeenCalledTimes(2);
+              connect.mockClear();
               expect(retry.warnings).toEqual([]);
               expect(retry.changes.toSorted()).toEqual(
                 [previous.directory, marked.directory]
@@ -2532,6 +2535,7 @@ it.skipIf(!connection)(
                 changes: [],
                 warnings: [],
               });
+              expect(connect).toHaveBeenCalledTimes(1);
             }),
           );
         } finally {

@@ -330,10 +330,12 @@ export async function prunePostgresSchemaCaptures(
   let singleConnection = false;
   return withDatabasePortConnection(
     config,
-    (client) => pruneOrphanedPostgresCaptures(client, params, { singleConnection, config }),
+    (client, reserveControl) =>
+      pruneOrphanedPostgresCaptures(client, params, { singleConnection, config, reserveControl }),
     undefined,
     {
       signal: params.signal,
+      deferControl: params.pendingOnly,
       onSingleConnection() {
         singleConnection = true;
       },

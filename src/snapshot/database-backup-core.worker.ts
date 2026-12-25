@@ -537,9 +537,17 @@ export async function pruneOrphanedPostgresCaptures(
     protectedSchemas?: readonly string[];
     warn?: (directory: string, error: unknown, retry: PostgresCleanupRetry) => void;
   },
-  { singleConnection, config }: { singleConnection?: boolean; config?: OpenClawConfig } = {},
+  {
+    singleConnection,
+    config,
+    reserveControl,
+  }: {
+    singleConnection?: boolean;
+    config?: OpenClawConfig;
+    reserveControl?: () => Promise<boolean>;
+  } = {},
 ) {
-  const manualOnly = params.manualOnly ?? (singleConnection ? "capacity" : undefined);
+  let manualOnly = params.manualOnly ?? (singleConnection ? "capacity" : undefined);
   if (!manualOnly) {
     await preparePostgresCaptureCatalog(client);
   }
@@ -619,6 +627,9 @@ export async function pruneOrphanedPostgresCaptures(
           params.retained?.set(directory, { schema, excluded: true });
         }
         continue;
+      }
+      if (params.pendingOnly && !manualOnly && reserveControl && !(await reserveControl())) {
+        manualOnly = "capacity";
       }
       if (manualOnly && (existing || automatic)) {
         if (manualOnly === "startup") {
