@@ -718,6 +718,8 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
         inspectingPreviousArtifact,
         origin: params.origin,
         packageManifest: packageMetadata,
+        packageName: manifest?.name,
+        packageVersion: manifest?.version,
         pluginId: pluginIdHint,
         packageDir: dir,
         env,

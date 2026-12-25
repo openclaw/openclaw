@@ -701,6 +701,49 @@ describe("discoverOpenClawPlugins", () => {
     },
   );
 
+  it.each([
+    ["@openclaw/openshell-sandbox", "2026.12.20", true, false, true],
+    ["@openclaw/openshell-sandbox", "2026.12.20", false, false, false],
+    ["@openclaw/openshell-sandbox", "2026.12.20", true, true, false],
+    ["@openclaw/openshell-sandbox", "2026.12.21", true, false, false],
+    ["@example/openshell", "2026.12.20", true, false, false],
+  ] as const)(
+    "checks workspace SDK compatibility for %s@%s (packed=%s, inspecting=%s)",
+    (name, version, packed, inspectingPreviousArtifact, skip) => {
+      const dir = path.join(testRoot, "configured", "openshell");
+      writeJson(path.join(dir, "package.json"), {
+        name,
+        version,
+        openclaw: {
+          extensions: ["./index.ts"],
+          compat: { pluginApi: ">=2026.12.20" },
+          ...(packed ? { runtimeExtensions: ["./dist/index.js"] } : {}),
+        },
+      });
+      writeManifest(dir, "openshell");
+      writeEntry(path.join(dir, packed ? "dist/index.js" : "index.ts"));
+      const result = discoverConfiguredPluginLoadPaths({
+        loadPaths: [dir],
+        inspectingPreviousArtifact,
+        env: discoveryEnv(testRoot, { OPENCLAW_COMPATIBILITY_HOST_VERSION: "2026.12.20" }),
+      });
+      if (skip) {
+        expect(result.candidates).toHaveLength(0);
+        expect(result.diagnostics).toContainEqual(
+          expect.objectContaining({
+            level: "warn",
+            pluginId: "openshell",
+            configDisposition: "preserve",
+            message: expect.stringContaining("workspace SDK"),
+          }),
+        );
+      } else {
+        expect(result.candidates).toHaveLength(1);
+        expect(result.diagnostics).toStrictEqual([]);
+      }
+    },
+  );
+
   it("keeps trusted bundled package fallback from missing TypeScript metadata to JavaScript", () => {
     const { pluginDir, env } = bundledFixture("downloadable");
 

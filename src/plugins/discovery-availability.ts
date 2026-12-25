@@ -24,6 +24,8 @@ export function shouldSkipIncompatiblePackagePluginApi(params: {
   inspectingPreviousArtifact?: boolean;
   origin: PluginOrigin;
   packageManifest: OpenClawPackageManifest | undefined;
+  packageName?: string;
+  packageVersion?: string;
   pluginId: string;
   packageDir: string;
   env: NodeJS.ProcessEnv;
@@ -48,7 +50,25 @@ export function shouldSkipIncompatiblePackagePluginApi(params: {
     return false;
   }
   const compatibilityHostVersion = resolveCompatibilityHostVersion(params.env);
-  if (satisfiesPluginApiRange(compatibilityHostVersion, packagePluginApiRange)) {
+  const supported = satisfiesPluginApiRange(compatibilityHostVersion, packagePluginApiRange);
+  if (
+    supported &&
+    params.packageName === "@openclaw/openshell-sandbox" &&
+    params.packageVersion === "2026.12.20" &&
+    Array.isArray(params.packageManifest?.runtimeExtensions) &&
+    params.packageManifest.runtimeExtensions.includes("./dist/index.js")
+  ) {
+    params.diagnostics.push({
+      level: "warn",
+      configDisposition: "preserve",
+      source: path.join(params.packageDir, "package.json"),
+      pluginId: params.pluginId,
+      message:
+        "OpenShell 2026.12.20 requires workspace SDK exports unavailable on this host; skipping discovery. Keep the matching stable host and provider together until a compatible provider is installed.",
+    });
+    return true;
+  }
+  if (supported) {
     return false;
   }
   params.diagnostics.push({
