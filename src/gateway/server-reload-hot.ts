@@ -12,7 +12,7 @@ import {
 } from "../agents/prepared-model-runtime.js";
 import { resolveDefaultAgentWorkspaceDir } from "../agents/workspace-default.js";
 import { isRestartEnabled } from "../config/commands.flags.js";
-import { getRuntimeConfig } from "../config/io.js";
+import { getRuntimeConfig, getRuntimeConfigSourceSnapshot } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobsStorePathFromConfigAsync } from "../cron/store/paths.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -97,6 +97,9 @@ export function createGatewayReloadHandlers(
     const nextState = { ...state };
     const candidateEnv = publication?.runtimeEnv ?? process.env;
     const previousChannelConfig = getRuntimeConfig();
+    const previousChannelSource = plan.restartChannelAccounts?.size
+      ? (getRuntimeConfigSourceSnapshot() ?? undefined)
+      : undefined;
     const modelRuntime = modelRuntimeReload.prepare(plan, previousChannelConfig, nextConfig);
     const refreshModelRuntimeSnapshots = (
       config: OpenClawConfig,
@@ -531,23 +534,50 @@ export function createGatewayReloadHandlers(
       releasePreparedModelRuntimeDrain?.();
     }
     const waitBeforeCommit = !runtimeCommitted && !preparedModelRuntimeReplacementGateId;
+    const channelInput = {
+      previousConfig: previousChannelConfig,
+      previousSource: previousChannelSource,
+      nextSource: publication?.sourceConfig,
+      channelsToRestart,
+      restartChannelAccounts,
+      activePluginChannelsAfterReload: pluginReload?.activeChannels ?? null,
+      shouldSkipChannelRestart,
+    };
+    let preparedChannels: ReturnType<typeof channelReload.prepareGatewayChannelReload> | undefined;
+    const drained = new Set<ChannelKind>();
     const waitForChannels = async () => {
-      const waitCancelled = await channelReload.waitForGatewayChannelReload({
-        params,
-        previousConfig: previousChannelConfig,
-        nextConfig,
-        channelsToRestart,
-        restartChannelAccounts,
-        shouldSkipChannelRestart,
-        waitForActiveWorkBeforeChannelReload,
-        isCurrent,
-        publicationPending: !runtimeCommitted,
-      });
-      if (waitCancelled && isPluginReloadAborted()) {
-        const error = cancellationError();
-        rejectGate(error);
-        throw error;
+      const registry =
+        restartChannelAccounts.size && !shouldSkipChannelRestart
+          ? params.getPluginRegistry()
+          : undefined;
+      if (
+        preparedChannels &&
+        preparedChannels.config === nextConfig &&
+        preparedChannels.registry === registry
+      ) {
+        return preparedChannels;
       }
+      preparedChannels = channelReload.prepareGatewayChannelReload(
+        { ...channelInput, nextConfig },
+        registry,
+      );
+      const pending = [...preparedChannels.drain].filter((channel) => !drained.has(channel));
+      if (pending.length) {
+        const waitCancelled = await waitForActiveWorkBeforeChannelReload(
+          pending,
+          isCurrent,
+          !runtimeCommitted,
+        );
+        if (waitCancelled && isPluginReloadAborted()) {
+          const error = cancellationError();
+          rejectGate(error);
+          throw error;
+        }
+        for (const channel of pending) {
+          drained.add(channel);
+        }
+      }
+      return preparedChannels;
     };
     if (waitBeforeCommit) {
       await waitForChannels();
@@ -648,12 +678,7 @@ export function createGatewayReloadHandlers(
 
       await channelReload.restartGatewayChannels({
         params,
-        previousConfig: previousChannelConfig,
-        nextConfig,
-        channelsToRestart,
-        restartChannelAccounts,
-        activePluginChannelsAfterReload: pluginReload?.activeChannels ?? null,
-        shouldSkipChannelRestart,
+        prepared: await waitForChannels(),
         isLifecycleReloadAborted,
         getChannelAutostartSuppression,
         scheduleRecoveryRestart,

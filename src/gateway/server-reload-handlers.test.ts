@@ -2417,6 +2417,7 @@ describe("gateway channel hot reload handlers", () => {
             id: "discord",
             config: { listAccountIds, resolveAccount },
           }),
+          reload: { configPrefixes: ["channels.discord"], accountScopedRestart: true },
         },
         source: "test",
       },
@@ -2429,11 +2430,82 @@ describe("gateway channel hot reload handlers", () => {
     }
   }
 
+  function discordAccounts(...keys: string[]): OpenClawConfig {
+    return {
+      channels: { discord: { accounts: Object.fromEntries(keys.map((key) => [key, {}])) } },
+    };
+  }
+
+  it.each([
+    ["implicit default", ["work"], [], "work", true],
+    ["normalized collision", ["Root", "root"], ["root"], "root", true],
+    ["filtered edit", ["work", "ada"], ["work", "ada"], "work", true],
+    ["isolated removal", ["work", "ada"], ["ada"], "work", false],
+  ] satisfies [string, string[], string[], string, boolean][])(
+    "drains and applies the loaded plugin's path-only target: %s",
+    async (label, before, after, id, whole) => {
+      const next = discordAccounts(...after);
+      if (label === "filtered edit") {
+        const account = next.channels?.discord?.accounts?.[id];
+        assert(account);
+        account.enabled = false;
+      }
+      setRuntimeConfigSnapshot(discordAccounts(...before));
+      const events: string[] = [];
+      const deferred = createDeferred();
+      const logReload = makeReloadLogger();
+      logReload.warn.mockImplementation((message: string) => {
+        if (message.includes("deferring until")) {
+          deferred.resolve();
+        }
+      });
+      const { applyHotReload } = createReloadHandlersForTest({
+        channels: createRecordedChannelHandlers(events),
+        logReload,
+      });
+      await withChannelReloadsEnabled(() =>
+        withDiscordAccountResolver(
+          (cfg) => {
+            const ids = Object.entries(cfg.channels?.discord?.accounts ?? {})
+              .filter(([, account]) => account.enabled !== false)
+              .map(([key]) => key.toLowerCase());
+            return ids.length ? [...new Set(ids)] : ["default"];
+          },
+          async () => {
+            const plan = buildGatewayReloadPlan([`channels.discord.accounts.${id}`]);
+            expect(plan.restartChannelAccounts?.get("discord")).toEqual(new Set([id]));
+            const unrelated = tryBeginGatewayRootWorkAdmission();
+            assert(unrelated);
+            const reload = applyHotReload(plan, next);
+            try {
+              expect(await Promise.race([deferred.promise.then(() => "drain"), reload])).toBe(
+                whole ? "drain" : "applied",
+              );
+              if (whole) {
+                expect(events).toEqual([]);
+              }
+            } finally {
+              unrelated.release();
+              await reload;
+            }
+            expect(events).toEqual(
+              whole
+                ? ["stop:discord:undefined", "start:discord:undefined"]
+                : [`stop:discord:${id}`],
+            );
+          },
+        ),
+      );
+    },
+  );
+
   it("restarts only the changed account", async () => {
     const events: string[] = [];
     const startRootCounts: number[] = [];
     const accountStopSettled = createDeferred();
     let holdStop = false;
+    const config = discordAccounts("default", "alpha", "beta");
+    setRuntimeConfigSnapshot(config);
     await withReloadChannelManager(
       [
         {
@@ -2441,6 +2513,7 @@ describe("gateway channel hot reload handlers", () => {
             id: "discord",
             config: { listAccountIds: () => ["default", "alpha", "beta"] },
           }),
+          reload: { configPrefixes: ["channels.discord"], accountScopedRestart: true },
           gateway: {
             stopAccount: async ({ accountId }) => {
               events.push(`stop:discord:${accountId}`);
@@ -2469,7 +2542,7 @@ describe("gateway channel hot reload handlers", () => {
         try {
           await root?.run(async () => {
             await withChannelReloadsEnabled(async () => {
-              reload = applyHotReload(createAccountReloadPlan(["alpha"]), {});
+              reload = applyHotReload(createAccountReloadPlan(["alpha"]), config);
               await waitForFast(() => expect(events).toEqual(["stop:discord:alpha"]));
               expect(channels.start).not.toHaveBeenCalled();
               accountStopSettled.resolve();
@@ -2501,6 +2574,8 @@ describe("gateway channel hot reload handlers", () => {
       const events: string[] = [];
       const channels = createRecordedChannelHandlers(events);
       const { applyHotReload, logChannels } = createReloadHandlersForTest({ channels });
+      const config = discordAccounts("default", "alpha", "beta");
+      setRuntimeConfigSnapshot(config);
       await withChannelReloadsEnabled(async () => {
         await withDiscordAccountResolver(
           () => ["default", "alpha", "beta"],
@@ -2510,7 +2585,7 @@ describe("gateway channel hot reload handlers", () => {
                 reason === "unlisted" ? ["removed-account"] : ["alpha", "beta"],
                 reason === "already whole-channel" ? { restartChannels: new Set(["discord"]) } : {},
               ),
-              {},
+              config,
             );
           },
           (_cfg, accountId) => {
@@ -2566,8 +2641,9 @@ describe("gateway channel hot reload handlers", () => {
         }),
       });
 
-      const previousConfig = { channels: { discord: { accounts: { alpha: {}, removed: {} } } } };
-      const nextConfig = { channels: { discord: { accounts: { alpha: {} } } } };
+      const nextConfig = discordAccounts("alpha");
+      const previousConfig =
+        accountId === "removed" ? discordAccounts("alpha", "removed") : nextConfig;
       setRuntimeConfigSnapshot(previousConfig);
       await withChannelReloadsEnabled(async () => {
         await withDiscordAccountResolver(

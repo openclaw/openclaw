@@ -34,7 +34,10 @@ import {
   flushMicrotasks,
   type TestAccount,
 } from "./server-channels.test-support.js";
-import { restartGatewayChannels } from "./server-reload-channel-restart.js";
+import {
+  prepareGatewayChannelReload,
+  restartGatewayChannels,
+} from "./server-reload-channel-restart.js";
 
 async function reloadChannels(
   owner: ChannelManager,
@@ -44,6 +47,7 @@ async function reloadChannels(
     log?: Parameters<typeof restartGatewayChannels>[0]["params"]["logChannels"];
     recover?: Parameters<typeof restartGatewayChannels>[0]["scheduleRecoveryRestart"];
     accounts?: Map<ChannelKind, Set<string>>;
+    config?: OpenClawConfig;
   } = {},
 ) {
   const logChannels = options.log ?? createInfoErrorLogger();
@@ -52,15 +56,20 @@ async function reloadChannels(
     params: {
       startChannel: owner.startChannel,
       stopChannel: owner.stopChannel,
-      getPluginRegistry: options.registry ?? requireActivePluginChannelRegistry,
       releaseChannelRouteHandoffs: owner.releaseChannelRouteHandoffs,
       logChannels,
     },
-    nextConfig: {},
-    channelsToRestart: channels,
-    restartChannelAccounts: options.accounts ?? new Map(),
-    activePluginChannelsAfterReload: null,
-    shouldSkipChannelRestart: false,
+    prepared: prepareGatewayChannelReload(
+      {
+        previousConfig: options.config,
+        nextConfig: options.config ?? {},
+        channelsToRestart: channels,
+        restartChannelAccounts: options.accounts ?? new Map(),
+        activePluginChannelsAfterReload: null,
+        shouldSkipChannelRestart: false,
+      },
+      (options.registry ?? requireActivePluginChannelRegistry)(),
+    ),
     isLifecycleReloadAborted: () => false,
     getChannelAutostartSuppression: () => null,
     scheduleRecoveryRestart: recover,
@@ -88,7 +97,11 @@ function installChannel(
   id = "discord",
   runtimeConfig: OpenClawConfig = {},
 ) {
-  const plugin = { ...createChannelTestPluginBase({ id, config }), gateway };
+  const plugin = {
+    ...createChannelTestPluginBase({ id, config }),
+    reload: { configPrefixes: [`channels.${id}`], accountScopedRestart: true },
+    gateway,
+  };
   setActivePluginRegistry(createTestRegistry([{ pluginId: id, plugin, source: "test" }]));
   return channelManager(requireActivePluginChannelRegistry, runtimeConfig);
 }
@@ -324,7 +337,8 @@ it.each(
     const accounts = new Map<ChannelKind, Set<string>>(
       scope === "accounts" ? [["discord", new Set(["manual", "running"])]] : [],
     );
-    const reload = reloadChannels(manager, channels, { accounts });
+    const config = { channels: { discord: { accounts: { manual: {}, running: {} } } } };
+    const reload = reloadChannels(manager, channels, { accounts, config });
     if (state === "racing") {
       await configuring.promise;
       await manager.stopChannel("discord", "manual");
@@ -509,8 +523,8 @@ it.each(["task", "stop-hook", "preparation"] as const)(
       }
     });
     setActivePluginRegistry(
-      createTestChannelRegistry(
-        createTestPlugin({
+      createTestChannelRegistry({
+        ...createTestPlugin({
           listAccountIds: (cfg) => Object.keys(cfg.channels?.discord?.accounts ?? {}),
           resolveAccount: (cfg, id) => {
             const account = cfg.channels?.discord?.accounts?.[id ?? DEFAULT_ACCOUNT_ID];
@@ -532,7 +546,8 @@ it.each(["task", "stop-hook", "preparation"] as const)(
           startAccount,
           stopAccount,
         }),
-      ),
+        reload: { configPrefixes: ["channels.discord"], accountScopedRestart: true },
+      }),
     );
     const owner = createTestChannelManager({ getRuntimeConfig: () => config });
     manager = owner;
@@ -552,16 +567,20 @@ it.each(["task", "stop-hook", "preparation"] as const)(
         params: {
           startChannel: owner.startChannel,
           stopChannel: owner.stopChannel,
-          getPluginRegistry: requireActivePluginChannelRegistry,
           releaseChannelRouteHandoffs: owner.releaseChannelRouteHandoffs,
           logChannels,
         },
-        previousConfig: originalConfig,
-        nextConfig: config,
-        channelsToRestart: new Set(),
-        restartChannelAccounts: new Map([["discord", new Set(["alpha"])]]),
-        activePluginChannelsAfterReload: null,
-        shouldSkipChannelRestart: false,
+        prepared: prepareGatewayChannelReload(
+          {
+            previousConfig: originalConfig,
+            nextConfig: config,
+            channelsToRestart: new Set(),
+            restartChannelAccounts: new Map([["discord", new Set(["alpha"])]]),
+            activePluginChannelsAfterReload: null,
+            shouldSkipChannelRestart: false,
+          },
+          requireActivePluginChannelRegistry(),
+        ),
         isLifecycleReloadAborted: () => false,
         getChannelAutostartSuppression: () => null,
         scheduleRecoveryRestart,

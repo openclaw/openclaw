@@ -11,6 +11,7 @@ import { getActivePluginRegistry, getActivePluginRegistryVersion } from "../plug
 import { DEFAULT_ACCOUNT_ID, normalizeOptionalAccountId } from "../routing/account-id.js";
 import { isPlainObject } from "../utils.js";
 import { canHotReloadGatewayAuthCredentials } from "./auth-resolve.js";
+import { classifyChannelAccountReload } from "./config-reload-channel-accounts.js";
 import { haveSameOperatorRoleSourcePolicies } from "./operator-role-source-policy.js";
 
 export type ChannelKind = ChannelId;
@@ -595,76 +596,31 @@ function resolveScopedChannelAccounts(
       : undefined;
   }
 
-  const readSnapshot = (runtime: OpenClawConfig, authored: OpenClawConfig) => {
-    const accounts = authored.channels?.[plugin.id]?.accounts;
-    if (accounts !== undefined && !isPlainObject(accounts)) {
-      return undefined;
-    }
-    const authoredKeys = new Set<string>();
-    for (const key of Object.keys(accounts ?? {})) {
-      if (key.includes(".") && [...paths].some((path) => matchesReloadPrefix(path, prefix + key))) {
-        return undefined;
-      }
-      const normalized = normalizeOptionalAccountId(key);
-      if (normalized && keys.has(normalized)) {
-        if (keys.get(normalized) !== key) {
-          return undefined;
-        }
-        authoredKeys.add(normalized);
-      }
-    }
-    const targets = new Map<string, string>();
-    const otherIds = new Set<string>();
-    for (const id of plugin.config.listAccountIds(runtime)) {
-      const normalized = normalizeOptionalAccountId(id);
-      if (!normalized || !keys.has(normalized)) {
-        otherIds.add(id);
-      } else if (
-        !authoredKeys.has(normalized) ||
-        (targets.has(normalized) && targets.get(normalized) !== id)
-      ) {
-        return undefined;
-      } else {
-        targets.set(normalized, id);
-      }
-    }
-    return targets.size === authoredKeys.size ? { targets, otherIds } : undefined;
-  };
-
   try {
-    const next = readSnapshot(
-      options.candidateConfig,
-      options.candidateCompareConfig ?? options.candidateConfig,
+    const targets = classifyChannelAccountReload(
+      plugin,
+      { keys, paths },
+      {
+        previousConfig: options.previousConfig,
+        nextConfig: options.candidateConfig,
+        previousSource: options.previousCompareConfig,
+        nextSource: options.candidateCompareConfig,
+      },
     );
-    const previous =
-      options.previousConfig &&
-      readSnapshot(options.previousConfig, options.previousCompareConfig ?? options.previousConfig);
-    if (
-      !next ||
-      (options.previousConfig &&
-        (!previous || !isDeepStrictEqual(previous.otherIds, next.otherIds)))
-    ) {
+    if (!targets) {
       return undefined;
     }
-    const accounts = new Set<string>();
-    for (const normalized of keys.keys()) {
-      const before = previous?.targets.get(normalized);
-      const after = next.targets.get(normalized);
-      if ((!before && !after) || (before && after && before !== after)) {
+    for (const [id, action] of targets) {
+      if (action === "remove") {
+        continue;
+      }
+      if (!plugin.config.inspectAccount && plugin.config.resolveAccountAsync) {
         return undefined;
       }
-      if (after) {
-        if (!plugin.config.inspectAccount && plugin.config.resolveAccountAsync) {
-          return undefined;
-        }
-        const inspectAccount = plugin.config.inspectAccount ?? plugin.config.resolveAccount;
-        inspectAccount(options.candidateConfig, after);
-        accounts.add(after);
-      } else if (before) {
-        accounts.add(before);
-      }
+      const inspectAccount = plugin.config.inspectAccount ?? plugin.config.resolveAccount;
+      inspectAccount(options.candidateConfig, id);
     }
-    return accounts;
+    return new Set(targets.keys());
   } catch {
     return undefined;
   }

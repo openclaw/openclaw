@@ -1,146 +1,129 @@
 import { resolveChannelAccount } from "../channels/account-resolution.js";
 import { getLoadedChannelPluginEntryById } from "../channels/plugins/registry-loaded.js";
+import type { AnyChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import {
+  classifyChannelAccountReload,
+  type ChannelAccountReload,
+} from "./config-reload-channel-accounts.js";
 import type { ChannelKind } from "./config-reload-plan.js";
-import type { createGatewayActiveWorkTracker } from "./server-reload-active-work.js";
 import type { GatewayReloadHandlerParams } from "./server-reload-contracts.js";
 
-export async function waitForGatewayChannelReload(options: {
-  params: Pick<GatewayReloadHandlerParams, "getPluginRegistry" | "logChannels">;
+type ChannelReloadInput = {
   previousConfig?: OpenClawConfig;
   nextConfig: OpenClawConfig;
+  previousSource?: OpenClawConfig;
+  nextSource?: OpenClawConfig;
   channelsToRestart: ReadonlySet<ChannelKind>;
-  restartChannelAccounts: ReadonlyMap<ChannelKind, Set<string>>;
-  shouldSkipChannelRestart: boolean;
-  waitForActiveWorkBeforeChannelReload: ReturnType<
-    typeof createGatewayActiveWorkTracker
-  >["waitForActiveWorkBeforeChannelReload"];
-  isCurrent: () => boolean;
-  publicationPending: boolean;
-}): Promise<boolean> {
-  const { params, previousConfig, nextConfig, channelsToRestart, restartChannelAccounts } = options;
-  if (options.shouldSkipChannelRestart) {
-    return false;
-  }
-  const targets = new Set([...channelsToRestart, ...restartChannelAccounts.keys()]);
-  for (const [channel, accountIds] of restartChannelAccounts) {
-    if (channelsToRestart.has(channel)) {
-      continue;
-    }
-    const plugin = getLoadedChannelPluginEntryById(channel, params.getPluginRegistry())?.plugin;
-    try {
-      const configuredIds = plugin?.config.listAccountIds(nextConfig);
-      const previousIds = previousConfig && plugin?.config.listAccountIds(previousConfig);
-      if (
-        configuredIds &&
-        previousIds &&
-        [...accountIds].every((id) => previousIds.includes(id) && !configuredIds.includes(id))
-      ) {
-        targets.delete(channel);
-      }
-    } catch (error) {
-      params.logChannels.info(
-        `retaining ${channel} reload drain after account enumeration failed: ${formatErrorMessage(error)}`,
-      );
-    }
-  }
-  return targets.size > 0
-    ? await options.waitForActiveWorkBeforeChannelReload(
-        targets,
-        options.isCurrent,
-        options.publicationPending,
-      )
-    : false;
-}
-
-export async function restartGatewayChannels(options: {
-  params: Pick<
-    GatewayReloadHandlerParams,
-    | "startChannel"
-    | "stopChannel"
-    | "logChannels"
-    | "getPluginRegistry"
-    | "releaseChannelRouteHandoffs"
-  >;
-  previousConfig?: OpenClawConfig;
-  nextConfig: OpenClawConfig;
-  channelsToRestart: Set<ChannelKind>;
   restartChannelAccounts: ReadonlyMap<ChannelKind, Set<string>>;
   activePluginChannelsAfterReload: ReadonlySet<ChannelKind> | null;
   shouldSkipChannelRestart: boolean;
+};
+
+export function prepareGatewayChannelReload(
+  input: ChannelReloadInput,
+  registry?: ReturnType<GatewayReloadHandlerParams["getPluginRegistry"]>,
+) {
+  const whole = new Set<ChannelKind>();
+  const scoped = new Map<
+    ChannelKind,
+    { plugin: AnyChannelPlugin; targets: ChannelAccountReload }
+  >();
+  const failures = new Map<ChannelKind, unknown>();
+  const drain = new Set<ChannelKind>();
+  if (!input.shouldSkipChannelRestart) {
+    for (const channel of input.channelsToRestart) {
+      if (input.activePluginChannelsAfterReload?.has(channel) !== false) {
+        whole.add(channel);
+        drain.add(channel);
+      }
+    }
+    for (const [channel, accountIds] of input.restartChannelAccounts) {
+      if (whole.has(channel) || input.activePluginChannelsAfterReload?.has(channel) === false) {
+        continue;
+      }
+      const plugin = registry && getLoadedChannelPluginEntryById(channel, registry)?.plugin;
+      try {
+        const targets =
+          plugin?.reload?.accountScopedRestart && input.previousConfig
+            ? classifyChannelAccountReload(plugin, { accountIds }, input)
+            : undefined;
+        if (plugin && targets?.size) {
+          scoped.set(channel, { plugin, targets });
+          if (![...targets.values()].includes("restart")) {
+            continue;
+          }
+        } else {
+          whole.add(channel);
+        }
+      } catch (error) {
+        failures.set(channel, error);
+      }
+      drain.add(channel);
+    }
+  }
+  return {
+    whole,
+    scoped,
+    failures,
+    drain,
+    registry,
+    config: input.nextConfig,
+    requested: new Set([...input.channelsToRestart, ...input.restartChannelAccounts.keys()]),
+    skip: input.shouldSkipChannelRestart,
+  };
+}
+
+export async function restartGatewayChannels(options: {
+  prepared: ReturnType<typeof prepareGatewayChannelReload>;
+  params: Pick<
+    GatewayReloadHandlerParams,
+    "startChannel" | "stopChannel" | "logChannels" | "releaseChannelRouteHandoffs"
+  >;
   isLifecycleReloadAborted: () => boolean;
   getChannelAutostartSuppression: () => unknown;
   scheduleRecoveryRestart: (surface: string, err?: unknown) => void;
 }): Promise<void> {
   const {
     params,
-    previousConfig,
-    nextConfig,
-    channelsToRestart,
-    restartChannelAccounts,
-    activePluginChannelsAfterReload,
-    shouldSkipChannelRestart,
+    prepared,
     isLifecycleReloadAborted,
     getChannelAutostartSuppression,
     scheduleRecoveryRestart,
   } = options;
-  type AccountTarget = { channel: ChannelKind; accountId: string; removed: boolean };
-  const collectChannelAccountTargets = async (): Promise<AccountTarget[]> => {
-    const targets: AccountTarget[] = [];
-    for (const [channel, accountIds] of restartChannelAccounts) {
-      if (
-        channelsToRestart.has(channel) ||
-        activePluginChannelsAfterReload?.has(channel) === false
-      ) {
-        continue;
-      }
-      const plugin = getLoadedChannelPluginEntryById(channel, params.getPluginRegistry())?.plugin;
-      let listedAccountIds: Set<string>;
-      let previousAccountIds: Set<string>;
-      try {
-        listedAccountIds = new Set(plugin?.config.listAccountIds(nextConfig) ?? []);
-        previousAccountIds = new Set(
-          previousConfig ? (plugin?.config.listAccountIds(previousConfig) ?? []) : [],
-        );
-      } catch (err) {
-        scheduleRecoveryRestart(`channel account enumeration (${channel})`, err);
-        continue;
-      }
-      if ([...accountIds].some((id) => !listedAccountIds.has(id) && !previousAccountIds.has(id))) {
-        channelsToRestart.add(channel);
-        continue;
-      }
-      try {
-        for (const accountId of accountIds) {
-          if (plugin && listedAccountIds.has(accountId)) {
-            await resolveChannelAccount({ plugin, cfg: nextConfig, accountId });
-          }
-        }
-      } catch (err) {
-        params.logChannels.info(
-          `promoting ${channel} account reload to whole-channel restart after account resolution failed: ${formatErrorMessage(err)}`,
-        );
-        channelsToRestart.add(channel);
-        continue;
-      }
-      for (const accountId of accountIds) {
-        targets.push({ channel, accountId, removed: !listedAccountIds.has(accountId) });
-      }
-    }
-    return targets;
-  };
-
-  if (channelsToRestart.size === 0 && restartChannelAccounts.size === 0) {
+  if (!prepared.requested.size) {
     return;
   }
-  if (shouldSkipChannelRestart) {
+  if (prepared.skip) {
     params.logChannels.info(
       "skipping channel reload (OPENCLAW_SKIP_CHANNELS=1 or OPENCLAW_SKIP_PROVIDERS=1)",
     );
     return;
   }
-  const accountTargets = await collectChannelAccountTargets();
+  const whole = new Set(prepared.whole);
+  const accountTargets: { channel: ChannelKind; accountId: string; removed: boolean }[] = [];
+  for (const [channel, error] of prepared.failures) {
+    scheduleRecoveryRestart(`channel account enumeration (${channel})`, error);
+  }
+  for (const [channel, { plugin, targets }] of prepared.scoped) {
+    try {
+      for (const [id, action] of targets) {
+        if (action === "restart") {
+          await resolveChannelAccount({ plugin, cfg: prepared.config, accountId: id });
+        }
+      }
+    } catch (err) {
+      params.logChannels.info(
+        `promoting ${channel} account reload to whole-channel restart after account resolution failed: ${formatErrorMessage(err)}`,
+      );
+      whole.add(channel);
+      continue;
+    }
+    for (const [accountId, action] of targets) {
+      accountTargets.push({ channel, accountId, removed: action === "remove" });
+    }
+  }
   if (isLifecycleReloadAborted()) {
     return;
   }
@@ -149,13 +132,10 @@ export async function restartGatewayChannels(options: {
   const phase = suppressed ? "suppressed hot reload" : "hot reload";
   const targets = [
     ...accountTargets,
-    ...[...channelsToRestart].map((channel) => ({ channel, accountId: undefined, removed: false })),
+    ...[...whole].map((channel) => ({ channel, accountId: undefined, removed: false })),
   ];
   const failures: string[] = [];
   for (const { channel, accountId, removed } of targets) {
-    if (activePluginChannelsAfterReload?.has(channel) === false) {
-      continue;
-    }
     const target =
       accountId === undefined ? `${channel} channel` : `${channel} account ${accountId}`;
     try {
@@ -196,12 +176,9 @@ export async function restartGatewayChannels(options: {
   if (failures.length > 0) {
     scheduleRecoveryRestart(`channel ${operation} (${failures.join(", ")})`);
   }
-  if (suppressed) {
-    const channels = new Set([...channelsToRestart, ...restartChannelAccounts.keys()]);
-    if (getChannelAutostartSuppression()) {
-      params.logChannels.info(
-        `channel restart during hot reload suppressed by crash-loop breaker for channels: ${[...channels].join(", ")}`,
-      );
-    }
+  if (suppressed && getChannelAutostartSuppression()) {
+    params.logChannels.info(
+      `channel restart during hot reload suppressed by crash-loop breaker for channels: ${[...prepared.requested].join(", ")}`,
+    );
   }
 }

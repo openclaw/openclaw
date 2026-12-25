@@ -10,7 +10,10 @@ import {
   createTestPlugin,
   waitForAbort,
 } from "./server-channels.test-support.js";
-import { restartGatewayChannels } from "./server-reload-channel-restart.js";
+import {
+  prepareGatewayChannelReload,
+  restartGatewayChannels,
+} from "./server-reload-channel-restart.js";
 
 beforeEach(resetGatewayWorkAdmission);
 afterEach(resetGatewayWorkAdmission);
@@ -73,12 +76,17 @@ it.each([
       await firstStart.promise;
       config = accountConfig(!disabled);
       await restartGatewayChannels({
-        params: { ...manager, getPluginRegistry: () => registry, logChannels },
-        nextConfig: config,
-        channelsToRestart: new Set(["telegram"]),
-        restartChannelAccounts: new Map(),
-        activePluginChannelsAfterReload: null,
-        shouldSkipChannelRestart: false,
+        params: { ...manager, logChannels },
+        prepared: prepareGatewayChannelReload(
+          {
+            nextConfig: config,
+            channelsToRestart: new Set(["telegram"]),
+            restartChannelAccounts: new Map(),
+            activePluginChannelsAfterReload: null,
+            shouldSkipChannelRestart: false,
+          },
+          registry,
+        ),
         isLifecycleReloadAborted: () => false,
         getChannelAutostartSuppression: manager.getAutostartSuppression,
         scheduleRecoveryRestart,
