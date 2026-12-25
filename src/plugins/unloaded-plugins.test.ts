@@ -4,8 +4,10 @@ import { afterAll, afterEach, expect, it, vi } from "vitest";
 import {
   cleanupPluginLoaderFixturesForTest,
   loadOpenClawPlugins,
+  makePluginLoaderTempDir,
   resetPluginLoaderTestStateForTest,
   useNoBundledPlugins,
+  writeMultiEntryPluginPack,
   writePlugin,
   writePluginMetadata,
 } from "./loader.test-fixtures.js";
@@ -17,7 +19,13 @@ afterEach(() => {
 });
 afterAll(cleanupPluginLoaderFixturesForTest);
 
-type Refusal = "api range" | "api metadata" | "host version" | "manifest" | "entries";
+type Refusal =
+  | "api range"
+  | "api metadata"
+  | "host version"
+  | "manifest"
+  | "entries"
+  | "entry file";
 
 function writeRefusedPlugin(refusal?: Refusal) {
   const plugin = writePlugin({ id: "linked", filename: "index.cjs", registration: "" });
@@ -36,6 +44,9 @@ function writeRefusedPlugin(refusal?: Refusal) {
   });
   if (refusal === "manifest") {
     fs.writeFileSync(path.join(plugin.dir, "openclaw.plugin.json"), "{");
+  }
+  if (refusal === "entry file") {
+    fs.rmSync(plugin.file);
   }
   return plugin;
 }
@@ -58,12 +69,16 @@ function listAfterLoading(refusal: Refusal | undefined, plugins: Record<string, 
   return listEnabledPluginsNotLoaded();
 }
 
-it.each(["api range", "api metadata", "host version", "manifest", "entries"] as const)(
-  "lists an enabled plugin refused before registration for its %s",
-  (refusal) => {
-    expect(listAfterLoading(refusal, {})).toEqual(["linked"]);
-  },
-);
+it.each([
+  "api range",
+  "api metadata",
+  "host version",
+  "manifest",
+  "entries",
+  "entry file",
+] as const)("lists an enabled plugin refused before registration for its %s", (refusal) => {
+  expect(listAfterLoading(refusal, {})).toEqual(["linked"]);
+});
 
 it.each([
   { name: "plugins off", plugins: { enabled: false } },
@@ -72,6 +87,18 @@ it.each([
   { name: "entry off", plugins: { entries: { linked: { enabled: false } } } },
 ])("leaves out a refused plugin that is not enabled: $name", ({ plugins }) => {
   expect(listAfterLoading("api range", plugins)).toEqual([]);
+});
+
+it("names only the missing entry of a package with several plugins", () => {
+  useNoBundledPlugins();
+  const dir = makePluginLoaderTempDir();
+  writeMultiEntryPluginPack(dir);
+  fs.rmSync(path.join(dir, "two.cjs"));
+  loadOpenClawPlugins({
+    config: { plugins: { load: { paths: [dir] }, slots: { memory: "none" } } },
+    cache: false,
+  });
+  expect(listEnabledPluginsNotLoaded()).toEqual(["pack/two"]);
 });
 
 it("lists nothing when every plugin loads", () => {

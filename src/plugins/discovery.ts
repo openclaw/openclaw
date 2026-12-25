@@ -410,6 +410,7 @@ export function resolvePluginPackageEntries(
       params.diagnostics.push({
         level: "error",
         pluginId: idHint,
+        rejectedPlugin: { id: idHint, origin: params.origin },
         source: params.sourceLabel,
         message:
           `plugin package entries collide on derived id "${idHint}" ` +
@@ -624,7 +625,12 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
     if (issue) {
       diagnostics.push({
         level: "warn",
-        ...(params.idHint ? { pluginId: params.idHint, rejectedOrigin: params.origin } : {}),
+        ...(params.idHint
+          ? {
+              pluginId: params.idHint,
+              rejectedPlugin: { id: params.idHint, origin: params.origin },
+            }
+          : {}),
         ...issue,
       });
       attemptedSources.set(resolved, undefined);
@@ -735,7 +741,8 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
           extensionResolution.status === "invalid"
             ? extensionResolution.error
             : "package.json openclaw.extensions is empty",
-        ...(pluginIdHint ? { pluginId: pluginIdHint, rejectedOrigin: params.origin } : {}),
+        pluginId: pluginIdHint,
+        rejectedPlugin: { id: pluginIdHint, origin: params.origin },
       });
       return true;
     }
@@ -794,6 +801,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
         diagnostics.push({
           level: "error",
           message: bundleManifest.error,
+          rejectedPlugin: { id: pluginIdHint, origin: params.origin },
           source: bundleManifest.manifestPath,
         });
       } else {

@@ -172,10 +172,21 @@ it.each([
   { name: "pending", selected: VERSION, build: "cli-build", phase: "pending" },
   { name: "remote", selected: "0.0.1", build: "resident-build", remote: true },
   { name: "app-owned", selected: "0.0.1", build: "resident-build" },
+  {
+    name: "app-owned other build",
+    selected: "0.0.1",
+    build: "app-build",
+    gatewayBuild: "app-build",
+  },
   { name: "app-owned same build", selected: VERSION, build: "cli-build" },
   { name: "app-owned pending", selected: "0.0.1", build: "resident-build", phase: "pending" },
 ] as const)("separates CLI, selected release and observed Gateway: $name", async (variant) => {
-  const fixture = { phase: undefined, remote: false, ...variant };
+  const fixture = {
+    phase: undefined,
+    remote: false,
+    gatewayBuild: "resident-build",
+    ...variant,
+  };
   const state = process.env.OPENCLAW_STATE_DIR!;
   const prefix = path.join(state, "git-install");
   const selected = path.join(prefix, "releases", "resident", "openclaw");
@@ -224,7 +235,7 @@ it.each([
   vi.spyOn(restartHealthProbe, "confirmGatewayReachable").mockResolvedValue({
     reachable: false,
     gatewayVersion: fixture.phase || fixture.name === "unknown build" ? null : "0.0.1",
-    gatewayBuildId: "resident-build",
+    gatewayBuildId: fixture.gatewayBuild,
     activatedPluginErrors: [],
     unavailablePlugins: [],
     channelProbeErrors: [],
@@ -245,19 +256,24 @@ it.each([
     after: { version: "0.0.1", buildId: "resident-build" },
   });
   await reportPluginsNotLoaded(["broken"], serving.runId);
-  const declined = createUpdateRun({ trigger: "cli" });
-  recordUpdateRunPhase(declined.runId, "staging");
-  finishUpdateRun(declined.runId, {
-    status: "skipped",
-    reason: "downgrade-confirmation-required",
-  });
+  if (!fixture.name.startsWith("app-owned")) {
+    const declined = createUpdateRun({ trigger: "cli" });
+    recordUpdateRunPhase(declined.runId, "staging");
+    finishUpdateRun(declined.runId, {
+      status: "skipped",
+      reason: "downgrade-confirmation-required",
+    });
+  }
 
   const result = await jsonStatus();
-  const pluginWarning = expect.stringContaining("Plugin broken did not load after the update.");
+  const pluginWarning = "Plugin broken did not load after the update.";
+  const warned =
+    result.releaseStatus.gateway.kind === "responding"
+      ? fixture.gatewayBuild === "resident-build"
+      : fixture.selected === "0.0.1";
   expect(result.pluginWarnings).toEqual(
-    result.releaseStatus.gateway.kind === "responding" ? [pluginWarning] : undefined,
+    warned ? [expect.stringContaining(pluginWarning)] : undefined,
   );
-  expect(result).not.toHaveProperty("earlierInstalledRun");
   expect(result.releaseStatus).toMatchObject({
     cli: { version: VERSION, build: "cli-build", source: "npm" },
     selectedRelease: { version: fixture.selected, build: fixture.build ?? null },
@@ -270,6 +286,7 @@ it.each([
     },
   });
   await textStatus();
+  expect(outputText().split(pluginWarning)).toHaveLength(warned ? 2 : 1);
   expectOutput("Active release", "resident launcher (selected)", VERSION);
   expect(outputText()).not.toMatch(/up to date/i);
   if (fixture.name === "older npm") {

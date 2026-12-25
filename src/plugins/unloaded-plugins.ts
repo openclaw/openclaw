@@ -19,18 +19,16 @@ export function listEnabledPluginsNotLoaded(): string[] {
   const activationSource =
     context && createPluginActivationSource({ config: context.activationSourceConfig });
   const refused = [...registry.diagnostics, ...(manifests?.diagnostics ?? [])].flatMap(
-    ({ pluginId: id, rejectedOrigin: origin }) =>
-      id &&
-      origin &&
-      !known.has(id) &&
+    ({ rejectedPlugin }) =>
+      rejectedPlugin &&
+      !known.has(rejectedPlugin.id) &&
       resolveEffectivePluginActivationState({
-        id,
-        origin,
+        ...rejectedPlugin,
         rootConfig: context?.config,
         activationSource,
-        autoEnabledReason: context?.autoEnabledReasons[id]?.[0],
+        autoEnabledReason: context?.autoEnabledReasons[rejectedPlugin.id]?.[0],
       }).enabled
-        ? [id]
+        ? [rejectedPlugin.id]
         : [],
   );
   const failed = registry.plugins.flatMap((plugin) =>

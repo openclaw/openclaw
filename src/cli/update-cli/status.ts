@@ -43,7 +43,7 @@ import { projectUpdateRunHistory } from "../../infra/update-run-history-projecti
 import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
 import { formatUpdateRunOmittedSteps } from "../../infra/update-run-omission.js";
 import { formatUpdateOwedStep } from "../../infra/update-run-owed-step.js";
-import { selectEarlierPluginWarnings } from "../../infra/update-run-plugin-warning.js";
+import { isPluginWarningStep, readPluginWarnings } from "../../infra/update-run-plugin-warning.js";
 import { readUpdateRunReportHealth } from "../../infra/update-run-report-health.js";
 import {
   formatUpdateStatusInspectionError,
@@ -297,10 +297,7 @@ async function inspectUpdateStatus(
         { recoverySetsError: "Recovery set inspection unavailable" },
         undefined,
       ] as const);
-  const { earlierInstalledRun, ...runStatus } = {
-    earlierInstalledRun: undefined,
-    ...(retainedRunStatus ?? inspectedRunStatus),
-  };
+  const runStatus = retainedRunStatus ?? inspectedRunStatus;
   const activeRun = "activeRun" in runStatus ? runStatus.activeRun : undefined;
   const progressUnavailable =
     "runStatusPending" in runStatus && runStatus.runStatusPending === "offline-maintenance";
@@ -377,10 +374,21 @@ async function inspectUpdateStatus(
       remainingMs,
       safeMessage,
     });
-  const pluginWarnings = selectEarlierPluginWarnings(
-    earlierInstalledRun,
-    releaseStatus?.gateway.kind === "responding" ? releaseStatus.gateway : undefined,
-  );
+  const selected = releaseStatus?.selectedRelease;
+  const serving =
+    releaseStatus?.gateway.kind === "responding"
+      ? releaseStatus.gateway
+      : selected?.version
+        ? { version: selected.version, buildId: selected.build }
+        : undefined;
+  const pluginWarnings =
+    "runStatusError" in runStatus
+      ? []
+      : await inspect(
+          "plugin warnings",
+          () => withUpdateDatabaseEngine(process.env, () => readPluginWarnings(serving)),
+          [],
+        );
 
   if (opts.json) {
     defaultRuntime.writeJson({
@@ -626,7 +634,9 @@ async function inspectUpdateStatus(
       if (!abandonedRun && !staleRun) {
         defaultRuntime.log(historical ?? summary);
       }
-      for (const warning of updateRunWarningMessages(run.steps)) {
+      for (const warning of updateRunWarningMessages(
+        run.steps.filter((step) => !isPluginWarningStep(step)),
+      )) {
         printWarning(safeMessage(`Warning: ${warning}`));
       }
       const omission = historical ? formatUpdateRunOmittedSteps(run.steps) : undefined;

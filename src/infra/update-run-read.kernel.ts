@@ -104,6 +104,7 @@ export type UpdateRunListInput = {
   completedStep?: string;
   // Omit standalone repairs, which run no installation step.
   excludeRepairs?: boolean;
+  installedRelease?: { version: string; buildId?: string | null };
   // Omit runs that ended before the update started: a skipped `requested` step, or a
   // refusal because another update held the lock (recorded as failed).
   started?: boolean;
@@ -155,6 +156,20 @@ export function readUpdateRuns(db: EngineConnection, input: UpdateRunListInput) 
   const completedStep = input.completedStep;
   if (completedStep) {
     query = query.where((eb) => hasStep(eb, completedStep, "completed"));
+  }
+  const release = input.installedRelease;
+  if (release) {
+    query = query.where((eb) => {
+      const buildId = jsonExtractText(db, eb.ref("after_json"), "buildId");
+      return eb.and([
+        eb(jsonExtractText(db, eb.ref("after_json"), "version"), "=", release.version),
+        eb.or([
+          eb(buildId, "is", null),
+          eb(buildId, "=", ""),
+          ...(release.buildId ? [eb(buildId, "=", release.buildId)] : []),
+        ]),
+      ]);
+    });
   }
   if (input.excludeRepairs) {
     query = query.where((eb) =>

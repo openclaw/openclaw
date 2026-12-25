@@ -14,11 +14,10 @@ import {
 } from "./update-run-ledger.js";
 import { UPDATE_OWED_STEP_HISTORY } from "./update-run-owed-step.js";
 import {
+  readPluginWarnings,
   reconcileBootPlugins,
   reportPluginsNotLoaded,
-  selectEarlierPluginWarnings,
 } from "./update-run-plugin-warning.js";
-import { readUpdateRunStatusWithOwedSteps } from "./update-run-status.js";
 import { updateRunWarningMessages } from "./update-run-step.js";
 import { recordUpdateRunStepAsync } from "./update-run-write.async.js";
 
@@ -53,11 +52,6 @@ function alreadyCurrent(): void {
 const succeeded = () => record({ status: "succeeded", after: { version: VERSION } });
 const warningsOf = (runId: string) => updateRunWarningMessages(getUpdateRun(runId)!.steps);
 
-async function carriedWarnings(serving?: { version: string; buildId?: string }) {
-  const { earlierInstalledRun } = await readUpdateRunStatusWithOwedSteps(() => {});
-  return selectEarlierPluginWarnings(earlierInstalledRun, serving);
-}
-
 it.each([
   {
     name: "already-current update",
@@ -76,15 +70,15 @@ it.each([
   },
   { name: "successful update", attempt: succeeded, expected: [] },
   {
-    name: "dry run, which status does not display",
+    name: "dry run",
     attempt: () => record({ status: "skipped", reason: "dry-run" }),
-    expected: [],
+    expected: ["alpha"],
   },
 ])("carries plugin warnings past a newer $name", async ({ attempt, expected }) => {
   await reportPluginsNotLoaded(["alpha"], succeeded());
   await attempt();
 
-  expect(await carriedWarnings()).toEqual(expected.map(warning));
+  expect(await readPluginWarnings()).toEqual(expected.map(warning));
 });
 
 it("finds the serving update behind more dry runs than the history window", async () => {
@@ -95,9 +89,21 @@ it("finds the serving update behind more dry runs than the history window", asyn
     record({ status: "skipped", reason: "dry-run" });
   }
 
-  expect(await carriedWarnings()).toEqual(["alpha", "beta"].map(warning));
+  expect(await readPluginWarnings()).toEqual(["alpha", "beta"].map(warning));
   await reconcileBootPlugins(["beta"], maintenance);
   expect(warningsOf(serving)).toEqual([warning("beta")]);
+});
+
+it("finds the serving update behind a newer update to another build", async () => {
+  const serving = succeeded();
+  await reportPluginsNotLoaded(["alpha", "beta"], serving);
+  const other = record({ status: "succeeded", after: { version: VERSION, buildId: "other" } });
+  await reportPluginsNotLoaded(["gamma"], other);
+
+  expect(await readPluginWarnings()).toEqual(["alpha", "beta"].map(warning));
+  await reconcileBootPlugins(["beta"], maintenance);
+  expect(warningsOf(serving)).toEqual([warning("beta")]);
+  expect(warningsOf(other)).toEqual([warning("gamma")]);
 });
 
 it("matches warnings to the observed Gateway release", async () => {
@@ -105,21 +111,27 @@ it("matches warnings to the observed Gateway release", async () => {
   await reportPluginsNotLoaded(["alpha"], serving);
   alreadyCurrent();
 
-  expect(await carriedWarnings()).toEqual([]);
-  expect(await carriedWarnings({ version: "0.0.1", buildId: "other" })).toEqual([]);
-  expect(await carriedWarnings({ version: "0.0.1", buildId: "gateway" })).toEqual([
+  expect(await readPluginWarnings()).toEqual([]);
+  expect(await readPluginWarnings({ version: "0.0.1", buildId: "other" })).toEqual([]);
+  expect(await readPluginWarnings({ version: "0.0.1", buildId: "gateway" })).toEqual([
     warning("alpha"),
   ]);
 });
 
-it("keeps the command and later clearing intact for a very long plugin id", async () => {
-  const id = "x".repeat(2_000);
+it("keeps very long plugin ids distinct, with the command and later clearing intact", async () => {
+  const ids = ["a", "b"].map((end) => "x".repeat(2_000) + end);
   const serving = succeeded();
-  await reportPluginsNotLoaded([id], serving);
+  await reportPluginsNotLoaded(ids, serving);
 
-  expect(warningsOf(serving)).toEqual([warning("x".repeat(200))]);
-  await reconcileBootPlugins([id], maintenance);
-  expect(warningsOf(serving)).toHaveLength(1);
+  const warnings = warningsOf(serving);
+  expect(warnings).toHaveLength(2);
+  for (const message of warnings) {
+    expect(message).toMatch(
+      /^Plugin x{200}… \([0-9a-f]{12}\) did not load .*plugins doctor` to see why\.$/u,
+    );
+  }
+  await reconcileBootPlugins([ids[1]!], maintenance);
+  expect(warningsOf(serving)).toEqual([warnings[1]]);
   await reconcileBootPlugins([], maintenance);
   expect(warningsOf(serving)).toEqual([]);
 });

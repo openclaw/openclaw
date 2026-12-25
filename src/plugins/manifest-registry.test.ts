@@ -1206,7 +1206,10 @@ describe("loadPluginManifestRegistry", () => {
       expect(registry.diagnostics).toStrictEqual([
         {
           ...diagnostic,
-          rejectedOrigin: params.origin ?? "global",
+          rejectedPlugin: {
+            id: params.effectivePluginId ?? id,
+            origin: params.origin ?? "global",
+          },
           pluginId: params.effectivePluginId ?? id,
           source: path.join(dir, "package.json"),
         },

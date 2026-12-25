@@ -11,13 +11,8 @@ import {
   UPDATE_OWED_STEP_HISTORY,
   type UpdateOwedStep,
 } from "./update-run-owed-step.js";
-import { readLastInstalledRun } from "./update-run-plugin-warning.js";
 import { getUpdateRunHistoryStatusAsync, listUpdateRunsAsync } from "./update-run-reader.js";
-import {
-  isAcknowledgedAbandonedUpdateRun,
-  toPublicUpdateRun,
-  type UpdateRunRecord,
-} from "./update-run-record.js";
+import { isAcknowledgedAbandonedUpdateRun, toPublicUpdateRun } from "./update-run-record.js";
 
 export function formatUpdateStatusInspectionError(error: unknown): string {
   if (!(error instanceof StateDatabaseOfflineMaintenanceError)) {
@@ -29,9 +24,7 @@ export function formatUpdateStatusInspectionError(error: unknown): string {
 
 export async function readUpdateRunStatusWithOwedSteps(
   onStatus: (status: UpdateRunStatus) => void,
-): Promise<
-  UpdateRunStatus & { owedSteps?: UpdateOwedStep[]; earlierInstalledRun?: UpdateRunRecord }
-> {
+): Promise<UpdateRunStatus & { owedSteps?: UpdateOwedStep[] }> {
   let healed = false;
   const status = await readUpdateRunStatus(() => {
     healed = true;
@@ -40,23 +33,12 @@ export async function readUpdateRunStatusWithOwedSteps(
   if (!("lastRun" in status) || !status.lastRun) {
     return status;
   }
-  const [runs, installedRun] = await Promise.all([
-    listUpdateRunsAsync(
-      { limit: UPDATE_OWED_STEP_HISTORY, excludeReason: "dry-run" },
-      {},
-      { current: healed },
-    ).catch(() => []),
-    readLastInstalledRun(healed).catch(() => undefined),
-  ]);
-  const owedSteps = selectUpdateOwedSteps(runs);
-  const displayedRunId = (status.activeRun ?? status.lastRun).runId;
-  return {
-    ...status,
-    ...(owedSteps.length ? { owedSteps } : {}),
-    ...(installedRun && installedRun.runId !== displayedRunId
-      ? { earlierInstalledRun: installedRun }
-      : {}),
-  };
+  const owedSteps = await listUpdateRunsAsync(
+    { limit: UPDATE_OWED_STEP_HISTORY },
+    {},
+    { current: healed },
+  ).then(selectUpdateOwedSteps, () => []);
+  return owedSteps.length ? { ...status, owedSteps } : status;
 }
 
 type UpdateRunStatus = Awaited<ReturnType<typeof readUpdateRunStatus>>;

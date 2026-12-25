@@ -2,6 +2,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatCliCommand } from "../cli/command-format.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
+import { sha256Hex } from "./crypto-digest.js";
 import type { UpdateRunStepInput } from "./update-run-mutation.types.js";
 import {
   selectUpdateOwedSteps,
@@ -17,28 +18,38 @@ const PLUGIN_ID_LIMIT = 200;
 
 type ServingRelease = { version: string; buildId?: string | null };
 
+function displayPluginId(id: string): string {
+  return id.length <= PLUGIN_ID_LIMIT
+    ? id
+    : `${truncateUtf16Safe(id, PLUGIN_ID_LIMIT)}… (${sha256Hex(id).slice(0, 12)})`;
+}
+
 function pluginWarningStep(id: string): string {
-  return `${PLUGIN_WARNING_PREFIX}${truncateUtf16Safe(id, PLUGIN_ID_LIMIT)}`;
+  return `${PLUGIN_WARNING_PREFIX}${displayPluginId(id)}`;
+}
+
+export function isPluginWarningStep(step: Pick<UpdateRunStep, "step">): boolean {
+  return step.step.startsWith(PLUGIN_WARNING_PREFIX);
 }
 
 function activePluginWarnings(run: UpdateRunRecord): UpdateRunStep[] {
-  return run.steps.filter(
-    (step) => step.status === "completed" && step.step.startsWith(PLUGIN_WARNING_PREFIX),
+  return run.steps.filter((step) => step.status === "completed" && isPluginWarningStep(step));
+}
+
+async function readServingRun(
+  release: ServingRelease,
+  current: boolean,
+): Promise<UpdateRunRecord | undefined> {
+  const runs = await listUpdateRunsAsync(
+    { limit: 1, succeeded: true, excludeRepairs: true, installedRelease: release },
+    {},
+    { current },
   );
+  return runs[0];
 }
 
-export async function readLastInstalledRun(current: boolean): Promise<UpdateRunRecord | undefined> {
-  return (
-    await listUpdateRunsAsync({ limit: 1, succeeded: true, excludeRepairs: true }, {}, { current })
-  )[0];
-}
-
-function isServingRun(run: UpdateRunRecord, serving?: ServingRelease): boolean {
-  const { version, buildId } = serving ?? {
-    version: VERSION,
-    buildId: resolveRuntimeServiceBuildId(),
-  };
-  return run.after.version === version && (!run.after.buildId || run.after.buildId === buildId);
+function localRelease(): ServingRelease {
+  return { version: VERSION, buildId: resolveRuntimeServiceBuildId() };
 }
 
 async function recordPluginStep(runId: string, step: UpdateRunStep): Promise<void> {
@@ -57,7 +68,7 @@ export async function reportPluginsNotLoaded(
     await recordPluginStep(runId, {
       step: pluginWarningStep(id),
       status: "completed",
-      detail: `Plugin ${truncateUtf16Safe(id, PLUGIN_ID_LIMIT)} did not load after the update. Run \`${formatCliCommand("openclaw plugins doctor")}\` to see why.`,
+      detail: `Plugin ${displayPluginId(id)} did not load after the update. Run \`${formatCliCommand("openclaw plugins doctor")}\` to see why.`,
     });
   }
 }
@@ -66,8 +77,8 @@ export async function reconcileBootPlugins(
   pluginsNotLoaded: readonly string[],
   maintenance: UpdateRunStepInput,
 ): Promise<void> {
-  const run = await readLastInstalledRun(true);
-  if (!run || !isServingRun(run)) {
+  const run = await readServingRun(localRelease(), true);
+  if (!run) {
     return;
   }
   const active = new Set(pluginsNotLoaded.map(pluginWarningStep));
@@ -96,11 +107,9 @@ export async function reconcileBootPlugins(
   }
 }
 
-export function selectEarlierPluginWarnings(
-  run: UpdateRunRecord | undefined,
-  serving?: ServingRelease,
-): string[] {
-  return run && isServingRun(run, serving)
-    ? activePluginWarnings(run).flatMap(({ detail }) => detail ?? [])
-    : [];
+export async function readPluginWarnings(
+  serving: ServingRelease = localRelease(),
+): Promise<string[]> {
+  const run = await readServingRun(serving, false);
+  return run ? activePluginWarnings(run).flatMap(({ detail }) => detail ?? []) : [];
 }

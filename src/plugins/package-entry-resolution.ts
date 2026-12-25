@@ -32,6 +32,7 @@ type PackageEntrySourceParams = {
   packageRootRealPath?: string;
   entryPath: string;
   pluginIdHint?: string;
+  entryPluginId?: string;
   sourceLabel: string;
   diagnostics: PluginDiagnostic[];
   origin: PluginOrigin;
@@ -39,11 +40,15 @@ type PackageEntrySourceParams = {
 };
 
 function reportPackageEntryDiagnostic(
-  params: Pick<PackageEntrySourceParams, "diagnostics" | "pluginIdHint" | "sourceLabel" | "origin">,
+  params: Pick<
+    PackageEntrySourceParams,
+    "diagnostics" | "pluginIdHint" | "entryPluginId" | "sourceLabel" | "origin"
+  >,
   level: PluginDiagnostic["level"],
   message: string,
   failure?: RootFileOpenFailure,
 ): null {
+  const rejectedId = params.entryPluginId ?? params.pluginIdHint;
   params.diagnostics.push({
     ...(failure &&
     !(failure.reason === "path" && !failure.error) &&
@@ -52,6 +57,7 @@ function reportPackageEntryDiagnostic(
       : {}),
     level,
     ...(params.pluginIdHint ? { pluginId: params.pluginIdHint } : {}),
+    ...(rejectedId ? { rejectedPlugin: { id: rejectedId, origin: params.origin } } : {}),
     message,
     source: params.sourceLabel,
   });
@@ -447,6 +453,10 @@ export function resolvePackageRuntimeExtensions(params: {
     const source = resolvePackageRuntimeEntrySource({
       ...params,
       entryPath,
+      entryPluginId:
+        params.pluginIdHint && params.extensions.length > 1
+          ? `${params.pluginIdHint}/${path.parse(entryPath).name}`
+          : undefined,
       sourceEntryLabel: "extension entry",
       runtimeEntryPath: runtimeResolution.runtimeExtensions[index],
       runtimeEntryLabel: "runtime extension entry",

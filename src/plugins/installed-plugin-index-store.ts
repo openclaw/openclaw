@@ -102,7 +102,9 @@ const PluginDiagnosticSchema = z.object({
   source: z.string().optional(),
   code: z.string().optional(),
   configDisposition: z.literal("preserve").optional(),
-  rejectedOrigin: z.enum(["bundled", "global", "workspace", "config"]).optional(),
+  rejectedPlugin: z
+    .object({ id: z.string(), origin: z.enum(["bundled", "global", "workspace", "config"]) })
+    .optional(),
   errorCode: z.string().optional(),
   fixHint: z.string().optional(),
 });
