@@ -23,6 +23,7 @@ import {
   verifyQualificationAdmission,
   resolveQualificationAdmissionDescriptor,
 } from "../release-qualification-admission.mjs";
+import { isReleaseUiMatrixJob } from "../release-qualification-coverage.mjs";
 import { readBoundedRegularFile } from "./actions-artifact-archive.mjs";
 import { isRecord as isJsonRecord } from "./record-shared.mjs";
 import { sleep } from "./sleep.mjs";
@@ -512,6 +513,15 @@ export function observeQualificationAdmission(
     isDeepStrictEqual(authenticated.request, admission.request),
     "Admission returned a different frozen request",
   );
+  if (authenticated.coverage.profile === "beta" && !record.request.effectiveSoak) {
+    const independent = authenticated.coverage.children.find(
+      (child) => child.key === "releaseChecksIndependent",
+    );
+    requireDispatch(
+      !independent?.requiredJobs.some(isReleaseUiMatrixJob),
+      `Admission SHA ${admission.workflowSha} requires unscheduled UI jobs for beta without soak; select a soak-aware admission revision and start a new request`,
+    );
+  }
   return { descriptor, run: { id: Number(run.id), attempt: 1 }, authenticated };
 }
 

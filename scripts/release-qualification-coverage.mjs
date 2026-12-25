@@ -108,6 +108,12 @@ export function qualificationCoverageSha256(value) {
     .digest("hex");
 }
 
+export function isReleaseUiMatrixJob(name) {
+  return /^Run repo\/live E2E validation \/ UI and plugin E2E \/ Repo E2E \((?:UI [1-4]\/4|Agent plugin Gateway)\)$/u.test(
+    name,
+  );
+}
+
 export function resolveQualificationCoverage(policy, inputs) {
   object(
     policy,
@@ -181,9 +187,7 @@ export function resolveQualificationCoverage(policy, inputs) {
       profile === "beta" &&
       [undefined, "", false, "false"].includes(inputs.run_release_soak)
     ) {
-      const requiredJobs = child.requiredJobs.filter(
-        (name) => !name.startsWith("Run repo/live E2E validation / UI and plugin E2E / Repo E2E ("),
-      );
+      const requiredJobs = child.requiredJobs.filter((name) => !isReleaseUiMatrixJob(name));
       child.requiredJobs = names(requiredJobs, "beta qualification requiredJobs");
     }
     return child;

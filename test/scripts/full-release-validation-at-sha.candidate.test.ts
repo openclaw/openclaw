@@ -6,6 +6,7 @@ import JSZip from "jszip";
 import { describe, expect, it } from "vitest";
 import { canonicalizeJsonValue } from "../../scripts/lib/canonical-json.mjs";
 import { semanticQualificationInputs } from "../../scripts/release-qualification-admission.mjs";
+import { qualificationCoverageSha256 } from "../../scripts/release-qualification-coverage.mjs";
 import { fullReleaseCandidateBindingFixture } from "../helpers/full-release-candidate.js";
 import {
   createDispatchFixture,
@@ -40,6 +41,21 @@ function resumeRequest(f: ReturnType<typeof createDispatchFixture>) {
 
 function dispatches(fixture: ReturnType<typeof createDispatchFixture>) {
   return fixture.readCalls(fixture.ghCallsPath).filter(isWorkflowDispatch).map(ghApiEndpoint);
+}
+
+async function replaceAdmissionArtifact(
+  f: ReturnType<typeof createDispatchFixture>,
+  receipt: unknown,
+) {
+  const zip = new JSZip();
+  zip.file("qualification-admission.json", JSON.stringify(receipt));
+  const bytes = await zip.generateAsync({ type: "nodebuffer" });
+  const metadataPath = `${f.admissionReceiptPath}.artifact.json`;
+  const metadata = JSON.parse(readFileSync(metadataPath, "utf8"));
+  metadata.digest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+  metadata.size_in_bytes = bytes.length;
+  writeFileSync(`${f.admissionReceiptPath}.zip`, bytes);
+  writeFileSync(metadataPath, JSON.stringify(metadata));
 }
 
 describe("candidate-owned full release dispatch entry point", () => {
@@ -673,6 +689,34 @@ describe("candidate-owned full release dispatch entry point", () => {
     expect(dispatches(f)).toEqual([P, Q]);
   });
 
+  it.each([true, false])(
+    "checks no-soak beta admission before dispatch (stale producer: %s)",
+    async (stale) => {
+      const f = createDispatchFixture({ candidateOwned: true, stopAfterAccepted: "admission" });
+      const result = f.run(["-f", "release_profile=beta", "-f", "run_release_soak=false"]);
+      expect(result.status, result.stderr).toBe(78);
+      const receipt = JSON.parse(readFileSync(f.admissionReceiptPath, "utf8"));
+      const independent = (child: { key: string }) => child.key === "releaseChecksIndependent";
+      const child = receipt.coverage.children.find(independent);
+      expect(child.requiredJobs).toEqual(["Verify release checks"]);
+      if (!stale) {
+        const resumed = resumeRequest(f);
+        expect(resumed.status, resumed.stderr).toBe(0);
+        expect(dispatches(f)).toEqual([P, Q]);
+        return;
+      }
+      const policy = JSON.parse(
+        readFileSync("scripts/lib/release-qualification-coverage.json", "utf8"),
+      );
+      child.requiredJobs = policy.children.find(independent).requiredJobs;
+      receipt.coverageDigest = qualificationCoverageSha256(receipt.coverage);
+      await replaceAdmissionArtifact(f, receipt);
+      expectDispatchFailure(resumeRequest(f), "select a soak-aware admission revision");
+      expect(dispatches(f)).toEqual([P]);
+      expect(f.refs()).toEqual([]);
+    },
+  );
+
   it("rejects an incompatible retained publication before resuming qualification", async () => {
     const f = createDispatchFixture({ candidateOwned: true, stopAfterAccepted: "admission" });
     expect(f.run().status).toBe(78);
@@ -693,15 +737,7 @@ describe("candidate-owned full release dispatch entry point", () => {
     receipt.inputsDigest = `sha256:${createHash("sha256")
       .update(JSON.stringify(canonicalizeJsonValue(receipt.request.inputs)))
       .digest("hex")}`;
-    const zip = new JSZip();
-    zip.file("qualification-admission.json", JSON.stringify(receipt));
-    const bytes = await zip.generateAsync({ type: "nodebuffer" });
-    const metadataPath = `${f.admissionReceiptPath}.artifact.json`;
-    const metadata = JSON.parse(readFileSync(metadataPath, "utf8"));
-    metadata.digest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
-    metadata.size_in_bytes = bytes.length;
-    writeFileSync(`${f.admissionReceiptPath}.zip`, bytes);
-    writeFileSync(metadataPath, JSON.stringify(metadata));
+    await replaceAdmissionArtifact(f, receipt);
     const before = `${JSON.stringify(pending)}\n`;
     writeFileSync(f.requestPath(), before);
     const start = f.calls().length;
