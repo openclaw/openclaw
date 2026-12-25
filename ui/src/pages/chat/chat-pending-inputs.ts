@@ -309,6 +309,7 @@ export async function requestPendingInputPage(
   state: ChatState,
   before: number | undefined,
   kind: PendingInputRequest["kind"] | "after-steer",
+  observedPage?: ChatPendingInputsPage,
 ): Promise<void> {
   const view = getChatPendingInputs(state);
   const client = state.client;
@@ -341,7 +342,7 @@ export async function requestPendingInputPage(
   const current = () => ownsPendingInputRequest(state, view, request);
   try {
     const { fetchPendingInputPage } = await loadPendingInputRuntime();
-    await fetchPendingInputPage(state, view, request, current);
+    await fetchPendingInputPage(state, view, request, current, observedPage);
   } catch (error) {
     if (current()) {
       view.error = formatUiError(error);

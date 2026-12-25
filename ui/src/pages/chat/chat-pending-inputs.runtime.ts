@@ -203,7 +203,7 @@ export function preparePartialInputs<Response extends ChatHistoryResult | ChatHi
             (receipt) => receipt.state === "pending" && pending("runId", receipt.runId),
           ))
       ) {
-        void requestPendingInputPage(state, view.before, "refresh");
+        void requestPendingInputPage(state, view.before, "refresh", current ? page : undefined);
       }
       if (accepted?.length || confirmed?.length) {
         reconcilePendingInputPage(
@@ -360,6 +360,7 @@ export async function fetchPendingInputPage(
   view: ChatPendingInputView,
   request: PendingInputRequest,
   current: () => boolean,
+  observedPage?: ChatPendingInputsPage,
 ): Promise<void> {
   if (view.ownOnly) {
     const result = await request.client.request<{ pendingInputs: ChatPendingInputsPage }>(
@@ -388,6 +389,9 @@ export async function fetchPendingInputPage(
       observed.settledQueue = queued;
     }
   };
+  if (observedPage) {
+    request.observeHistory(observedPage, {}, view.queuedInputs);
+  }
   while (current()) {
     const selected = view.page;
     const queuedAtRequest = view.queuedInputs;

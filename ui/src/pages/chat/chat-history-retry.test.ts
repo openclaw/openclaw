@@ -1465,6 +1465,62 @@ describe("shared chat history transient recovery", () => {
     },
   );
 
+  it.each(["failed", "stale", "superseded"] as const)(
+    "keeps a confirmed cancellation through the refresh it starts (%s)",
+    async (outcome) => {
+      const { state, history, finish, socket, reply, reads } = await activeHistory();
+      const { first, later } = queuedPair();
+      const pending = { ...first, queued: undefined };
+      const cancelled = { ...pending, state: "cancelled" as const };
+      const initial = { items: [pending, later], total: 22, queuedCount: 1, nextBefore: 21 };
+      applyChatPendingInputs(state, initial);
+      const loading = loadChatHistory(state, { deferBranches: true });
+      await vi.advanceTimersByTimeAsync(31_000);
+      const [firstRead, retry] = history();
+      reply(firstRead.id, []);
+      finish();
+      await vi.advanceTimersByTimeAsync(29_125);
+      await loading;
+      expect(getChatHistoryLoadState(state).phase).toBe("idle");
+      socket.emitMessage(
+        gatewaySuccessFrame(retry.id, {
+          sessionInfo: { key: "main", sessionId: "s", status: "done", lastRunId: "run" },
+          messages: [],
+          pendingInputs: { items: [cancelled], total: 1, queuedCount: 0 },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.dynamicImportSettled();
+      const refresh = history()[2];
+      expect(refresh.params).toMatchObject({ limit: 20, inputRunIds: ["later"] });
+      const replacement = { ...initial, items: [later], total: 21 };
+      if (outcome === "superseded") {
+        applyChatPendingInputs(state, replacement);
+      }
+      socket.emitMessage(
+        outcome === "stale"
+          ? gatewaySuccessFrame(refresh.id, { sessionId: "s", pendingInputs: initial })
+          : {
+              type: "res",
+              id: refresh.id,
+              ok: false,
+              error: { code: "INVALID_REQUEST", message: "Refresh failed" },
+            },
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      const view = getChatPendingInputs(state)!;
+      expect(view.error).toBe(outcome === "failed" ? "Refresh failed" : undefined);
+      expect(view.page).toEqual(
+        outcome === "superseded" ? replacement : { ...initial, items: [cancelled, later] },
+      );
+      expect(view.queuedInputs.map((item) => item.id)).toEqual(["later"]);
+      expect(view.queuedCount).toBe(1);
+      expect(state.chatMessages.at(-1)).toMatchObject({ content: "Live" });
+      expect(history()).toHaveLength(3);
+      expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+    },
+  );
+
   it.each([
     "committed",
     "earlier page",
@@ -1836,6 +1892,8 @@ describe("shared chat history transient recovery", () => {
     "missing run",
     "paged",
     "cursor replacement",
+    "cursor correction",
+    "local correction",
     "paged cursor replacement",
     "paged cursor omission",
     "omitted",
@@ -1861,13 +1919,20 @@ describe("shared chat history transient recovery", () => {
     const prefix = [prompt("Pier?", 1), answer("pier", 2, "North pier", "pier-run")];
     const friday = prompt("Friday", 3);
     const live = answer("ferry-answer", 4, "7:30", "travel-update");
-    const weekend = [prompt("Saturday", 3), answer("weekend-answer", 4, "8:15", "weekend")];
+    const corrected = kind === "cursor correction" || kind === "local correction";
+    const weekend = [
+      prompt("Saturday", 3),
+      answer("weekend-answer", 4, "8:15", corrected ? "travel-update" : "weekend"),
+    ];
     state.chatMessages = [...prefix, friday];
     state.chatRunId = "travel-update";
     const pagedCursor = kind === "paged cursor replacement" || kind === "paged cursor omission";
-    const cursor = kind === "cursor replacement" || pagedCursor;
+    const cursor = kind === "cursor replacement" || kind === "cursor correction" || pagedCursor;
+    const local = kind === "local correction";
     if (cursor) {
       setChatHistoryCursor(state, "old");
+    } else if (local) {
+      chatHistoryRequests(state).windowReset = { isCurrent: () => true };
     }
     const loading = loadChatHistory(state, { deferBranches: true });
     if (cursor) {
@@ -1889,7 +1954,9 @@ describe("shared chat history transient recovery", () => {
     await vi.advanceTimersByTimeAsync(immediate ? 15_000 : 18_400);
     if (!immediate) {
       await loading;
-      expect(getChatHistoryLoadState(state).phase).toBe(cursor || unsettled ? "failed" : "idle");
+      expect(getChatHistoryLoadState(state).phase).toBe(
+        cursor || local || unsettled ? "failed" : "idle",
+      );
       await vi.advanceTimersByTimeAsync(2_800);
     }
     const original = unsettled
@@ -1922,7 +1989,7 @@ describe("shared chat history transient recovery", () => {
           ...(kind === "missing run" ? {} : { lastRunId: omitted ? "pier-run" : "weekend" }),
         },
         messages,
-        ...(!cursor && kind !== "ordinary partial" ? { windowReset: true } : {}),
+        ...(!cursor && !local && kind !== "ordinary partial" ? { windowReset: true } : {}),
         deltaCursor: "updated",
         ...(paged
           ? {
@@ -1953,7 +2020,7 @@ describe("shared chat history transient recovery", () => {
     expect(state.chatHistoryCursor?.cursor).toBe(
       ignored ? (cursor ? "old" : undefined) : "updated",
     );
-    if (pagedCursor) {
+    if (pagedCursor || corrected) {
       expect(getChatHistoryLoadState(state).phase).toBe(ignored ? "failed" : "committed");
     }
     if (kind === "paged" || kind === "paged cursor replacement") {

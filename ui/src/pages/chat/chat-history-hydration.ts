@@ -825,7 +825,8 @@ export async function hydrateChatHistory(
       return;
     }
     const requiredReset = Boolean(beforeReset || requests.windowReset?.isCurrent());
-    const suppressed = Boolean(timedOutTurn && !requiredReset && settled());
+    const settledAtDeadline = Boolean(timedOutTurn && settled());
+    const suppressed = settledAtDeadline && !requiredReset;
     const failure = {
       phase: "failed",
       sessionKey,
@@ -869,7 +870,7 @@ export async function hydrateChatHistory(
                 !confirmsCompletedTurn(page, sessionId, runId) &&
                 (current ||
                   !replacement ||
-                  !acceptsHistoryReplacement(page, sessionId, runId, displayed, suppressed))
+                  !acceptsHistoryReplacement(page, sessionId, runId, displayed, settledAtDeadline))
               ) {
                 return;
               }
