@@ -118,7 +118,7 @@ export function readIndexedCustomBranchSequences(
   }
   // Only use the active-event index when the prefix through leaf.seq is a single
   // unbroken raw parent_id chain (e0 <- e1 <- ... <- leaf) with strictly increasing
-  // seq and no off-path entries, leaf controls, or labels. That guarantees exact
+  // seq and no labels or off-path entries except plain rewinds. That guarantees exact
   // ancestry parity with SessionEntryNavigation even across opaque links and resets.
   const prefixCheck = executeSqliteQueryTakeFirstSync(
     database.db,
@@ -126,6 +126,10 @@ export function readIndexedCustomBranchSequences(
       .selectFrom("transcript_event_identities")
       .select((eb) => [
         eb.fn.countAll<number>().as("identity_count"),
+        eb.fn
+          .countAll<number>()
+          .filterWhere("event_type", "not in", ["label", "reset"])
+          .as("plain_count"),
         eb
           .exists(
             db
@@ -185,13 +189,54 @@ export function readIndexedCustomBranchSequences(
       .where("seq", "<=", leaf.seq)
       .where("event_type", "!=", "session"),
   );
-  if (
-    !prefixCheck ||
-    prefixCheck.identity_count !== leaf.active_position + 1 ||
-    prefixCheck.has_control_or_label ||
-    prefixCheck.has_non_linear_parent
-  ) {
+  if (!prefixCheck || prefixCheck.has_non_linear_parent) {
     return undefined;
+  }
+  const rewound =
+    prefixCheck.identity_count !== leaf.active_position + 1 || prefixCheck.has_control_or_label;
+  if (rewound) {
+    if (prefixCheck.plain_count !== leaf.seq) {
+      return undefined;
+    }
+    const returns = iterateSqliteQuerySync(
+      database.db,
+      db
+        .selectFrom("session_transcript_active_events as active")
+        .innerJoin("transcript_event_identities as identity", (join) =>
+          join
+            .onRef("identity.session_id", "=", "active.session_id")
+            .onRef("identity.seq", "=", "active.event_seq"),
+        )
+        .innerJoin("transcript_events as event", (join) =>
+          join
+            .onRef("event.session_id", "=", "active.session_id")
+            .on("event.seq", "=", (eb) => eb(eb.ref("active.event_seq"), "-", 1)),
+        )
+        .leftJoin("session_transcript_active_events as previous", (join) =>
+          join
+            .onRef("previous.session_id", "=", "event.session_id")
+            .onRef("previous.event_seq", "=", "event.seq"),
+        )
+        .select(["event.seq", "event.event_json", "identity.parent_id"])
+        .select((eb) =>
+          jsonExtractText(database.db, eb.ref("event.navigation_json"), "report").as("report_json"),
+        )
+        .where("active.session_id", "=", sessionId)
+        .where("active.active_position", "<=", leaf.active_position)
+        .where("event.seq", ">", 0)
+        .where("previous.event_seq", "is", null),
+    );
+    for (const row of returns) {
+      const { facts } = readPayloadFacts(row);
+      if (
+        facts.kind !== "leaf" ||
+        facts.entry.targetId !== row.parent_id ||
+        facts.entry.appendParentId !== undefined ||
+        facts.entry.appendMode !== undefined
+      ) {
+        return undefined;
+      }
+    }
   }
   const rows = iterateSqliteQuerySync(
     database.db,
@@ -207,7 +252,7 @@ export function readIndexedCustomBranchSequences(
           .onRef("event.session_id", "=", "identity.session_id")
           .onRef("event.seq", "=", "identity.seq"),
       )
-      .select(["identity.seq", "event.event_json"])
+      .select(["identity.seq", "identity.event_id", "event.event_json"])
       .select((eb) => [
         jsonExtractText(database.db, eb.ref("event.navigation_json"), "report").as("report_json"),
         jsonExtractText(database.db, eb.ref("event.navigation_json"), "navigation").as(
@@ -225,6 +270,10 @@ export function readIndexedCustomBranchSequences(
   const sequences: number[] = [];
   for (const row of rows) {
     const { facts, identity } = readPayloadFacts(row);
+    const id = "entry" in facts ? facts.entry.id : "id" in facts ? facts.id : undefined;
+    if (rewound && id !== row.event_id) {
+      return undefined;
+    }
     if (facts.kind !== "canonical" || facts.entry.type !== "custom") {
       continue;
     }
