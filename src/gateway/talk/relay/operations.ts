@@ -341,12 +341,10 @@ function submitQueuedToolResult(session: RelaySession, params: RelayToolResult):
   session.speech.enqueue({
     owner: session,
     run: () => {
-      if (params.options?.suppressResponse !== true) {
-        session.speech.noteResponseExpected();
-      }
+      const send = () => submitRelayToolResult(session, params);
       const submit = async () => {
         try {
-          await submitRelayToolResult(session, params);
+          await (params.options?.suppressResponse === true ? send() : session.speech.speak(send));
           settled.resolve();
         } catch (error) {
           if (!isWaiting) {

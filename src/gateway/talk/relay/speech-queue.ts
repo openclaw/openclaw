@@ -5,6 +5,7 @@ import {
 
 const POLL_MS = 250;
 const RESPONSE_WAIT_MS = 10_000;
+const RETRY_MS = 1_000;
 
 type SpeechEntry = {
   owner: object;
@@ -21,9 +22,11 @@ export type RelaySpeechHost = {
 
 /** Submits spoken results one after another, each once the previous one has been heard. */
 export class RelaySpeechQueue {
+  private submittingUntil = 0;
+  private acceptedUntil = 0;
   private respondingUntil = 0;
   private playbackEndsAt = 0;
-  private entries: Array<SpeechEntry & { epoch: number | undefined }> = [];
+  private entries: Array<SpeechEntry & { epoch: number | undefined; notBefore?: number }> = [];
   private timer?: ReturnType<typeof setTimeout>;
 
   constructor(private readonly host: RelaySpeechHost) {}
@@ -41,11 +44,12 @@ export class RelaySpeechQueue {
   }
 
   noteResponseSettled(): void {
+    this.acceptedUntil = 0;
     this.respondingUntil = 0;
   }
 
   noteOutputCleared(): void {
-    this.respondingUntil = 0;
+    this.noteResponseSettled();
     this.playbackEndsAt = 0;
   }
 
@@ -61,6 +65,27 @@ export class RelaySpeechQueue {
     }
   }
 
+  /** Submits something the voice will speak; a refused submission leaves nothing to wait for. */
+  async speak(submit: () => void | Promise<void>): Promise<void> {
+    const until = Date.now() + RESPONSE_WAIT_MS;
+    this.acceptedUntil = until;
+    try {
+      await submit();
+    } catch (error) {
+      if (this.acceptedUntil === until) {
+        this.acceptedUntil = 0;
+      }
+      throw error;
+    }
+  }
+
+  /** Puts a refused entry back in front, so that nothing later overtakes it. */
+  retry(entry: SpeechEntry): void {
+    const notBefore = Date.now() + RETRY_MS;
+    this.entries.unshift({ ...entry, epoch: this.host.epoch(), notBefore });
+    this.pump();
+  }
+
   drop(owner: object): void {
     this.entries = this.entries.filter((entry) => entry.owner !== owner);
   }
@@ -69,11 +94,33 @@ export class RelaySpeechQueue {
     const now = Date.now();
     return (
       this.host.isConnected() &&
-      (this.host.isContinuous() || (now >= this.respondingUntil && now >= this.playbackEndsAt))
+      now >= Math.max(this.submittingUntil, this.entries[0]?.notBefore ?? 0) &&
+      (this.host.isContinuous() ||
+        now >= Math.max(this.acceptedUntil, this.respondingUntil, this.playbackEndsAt))
     );
   }
 
+  private async submit(entry: SpeechEntry): Promise<void> {
+    const until = Date.now() + RESPONSE_WAIT_MS;
+    this.submittingUntil = until;
+    try {
+      const results = await Promise.allSettled(
+        entry.run().map((result) => Promise.resolve(result)),
+      );
+      const refused = results.find((result) => result.status === "rejected");
+      if (refused) {
+        this.host.onFailure(refused.reason);
+      }
+    } finally {
+      if (this.submittingUntil === until) {
+        this.submittingUntil = 0;
+        this.pump();
+      }
+    }
+  }
+
   private pump(): void {
+    clearTimeout(this.timer);
     this.timer = undefined;
     const epoch = this.host.epoch();
     this.entries = this.entries.filter((entry) => entry.epoch === epoch && epoch !== undefined);
@@ -82,10 +129,7 @@ export class RelaySpeechQueue {
       if (!entry) {
         return;
       }
-      const submitted = async () => {
-        await Promise.all(entry.run().map((result) => Promise.resolve(result)));
-      };
-      void submitted().catch(this.host.onFailure);
+      void this.submit(entry).catch(this.host.onFailure);
     }
     if (this.entries.length > 0) {
       this.timer = setTimeout(() => this.pump(), POLL_MS);

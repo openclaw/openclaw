@@ -156,11 +156,11 @@ describe("steered realtime relay consults", () => {
       result,
       ...(options ? [options] : []),
     ]);
-  const laterTexts = () =>
-    bridge.sendUserMessage.mock.calls.map(([text]) => {
-      expect(text).toContain(LATER_PREFIX);
-      return text.split("\n").at(-1);
-    });
+  const laterTextOf = (prompt?: string) => {
+    expect(prompt).toContain(LATER_PREFIX);
+    return prompt?.split("\n").at(-1);
+  };
+  const laterTexts = () => bridge.sendUserMessage.mock.calls.map(([text]) => laterTextOf(text));
   const relayErrors = () =>
     relay.harness.talk.recentEvents
       .filter(({ type }) => type === "session.error")
@@ -358,40 +358,95 @@ describe("steered realtime relay consults", () => {
     expect(bridge.sendUserMessage.mock.calls).toEqual([answer, answer]);
   });
 
-  it.each([false, true])(
-    "sends a rejected answer before later text (forced: %s)",
-    async (forced) => {
+  describe.each([false, true])("after a refused send (forced: %s)", (forced) => {
+    const sent = () =>
+      forced
+        ? bridge.sendUserMessage.mock.calls.map(([text]) => text.split("\n").at(-1))
+        : results().map(([, result]) => (result as { result: string }).result);
+
+    function steerSecond() {
       startConsult("second");
       const { forcedConsults } = relay.harness;
       if (forced) {
         forcedConsults.markStarted(forcedConsults.prepare("Which Wi-Fi?", { id: "second" })!);
       }
       follow("second");
+    }
+
+    function refuse(times: number) {
       const send = forced ? bridge.sendUserMessage : bridge.submitToolResult;
-      const reject = () => {
-        throw new Error("provider rejected");
-      };
-      send.mockImplementationOnce(reject).mockImplementationOnce(reject);
+      for (let i = 0; i < times; i += 1) {
+        send.mockImplementationOnce(() => {
+          throw new Error("provider rejected");
+        });
+      }
+    }
+
+    it("repeats the answer without waiting for audio and keeps later text whole", async () => {
+      steerSecond();
+      refuse(2);
+      const answer = "a".repeat(1_750);
+      const progress = "b".repeat(150);
+      reply(answer);
+      reply(progress);
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(sent()).toEqual([answer, answer, answer]);
+      expect(relayErrors()).toEqual(["Realtime provider error."]);
+      await playResponse();
+      expect(laterTextOf(bridge.sendUserMessage.mock.lastCall?.[0])).toBe(progress);
+      expect(bridge.sendUserMessage).toHaveBeenCalledTimes(forced ? 4 : 1);
+    });
+
+    it("keeps the answer to a later question behind it", async () => {
+      steerSecond();
+      refuse(1);
+      reply("The answer");
+      steer("third");
+      reply("The third answer");
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(sent()).toEqual(["The answer", "The answer"]);
+      expect(results().some(([callId]) => callId === "third")).toBe(false);
+      await playResponse();
+      expect(results().at(-1)).toEqual(["third", { result: "The third answer" }]);
+    });
+
+    it("does not repeat it once the run is stopped", async () => {
+      steerSecond();
+      refuse(1);
       reply("The answer");
       await vi.advanceTimersByTimeAsync(0);
-      for (const text of ["Checking the rest", "Almost done"]) {
-        reply(text);
-        await playResponse();
-      }
-      const sent = forced
-        ? bridge.sendUserMessage.mock.calls.map(([text]) => text)
-        : results().map(([, result]) => (result as { result: string }).result);
-      expect(sent).toEqual([
-        expect.stringMatching(/The answer$/),
-        expect.stringMatching(/The answer\n\nChecking the rest$/),
-        expect.stringMatching(/The answer\n\nChecking the rest\n\nAlmost done$/),
-      ]);
-      reply("One more thing");
+      await end({ phase: "end", aborted: true, stopReason: "stop" });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(sent().filter((text) => text === "The answer")).toHaveLength(1);
+    });
+
+    it("moves on when the provider keeps refusing, and tries once more at the end", async () => {
+      steerSecond();
+      refuse(5);
+      reply("The answer");
+      reply("Checking the rest");
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(sent().filter((text) => text === "The answer")).toHaveLength(5);
+      expect(laterTextOf(bridge.sendUserMessage.mock.lastCall?.[0])).toBe("Checking the rest");
+      await end();
       await playResponse();
-      expect(bridge.sendUserMessage.mock.lastCall?.[0]).toMatch(/\nOne more thing$/);
-      expect(bridge.sendUserMessage.mock.lastCall?.[0]).not.toContain("The answer");
-    },
-  );
+      expect(sent().at(-1)).toBe("The answer");
+    });
+  });
+
+  it("repeats refused later text before the text after it", async () => {
+    steer("second");
+    reply("The answer");
+    await playResponse();
+    bridge.sendUserMessage.mockImplementationOnce(() => {
+      throw new Error("provider rejected");
+    });
+    reply("Checking the rest");
+    reply("Almost done");
+    await vi.advanceTimersByTimeAsync(1_500);
+    await playResponse();
+    expect(laterTexts()).toEqual(["Checking the rest", "Checking the rest", "Almost done"]);
+  });
 
   it("answers the newest consult when the provider rejects closing an older one", async () => {
     steer("second");

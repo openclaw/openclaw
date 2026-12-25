@@ -30,6 +30,7 @@ import {
 } from "./state.js";
 
 const MAX_WAITING_LATER_ENTRIES = 4;
+const MAX_ATTEMPTS = 5;
 const FAILURE_TEXT = `${RUN_FAILURE_FALLBACK_SUMMARY} Please try again.`;
 const TIMEOUT_TEXT = "Your request timed out. Try again with a smaller request.";
 const MORE_IN_CHAT_TEXT = "There are more messages in the chat.";
@@ -56,7 +57,8 @@ export class SteeredReplyFollower implements SteeredReplies {
   private lastReply: string | undefined;
   private waitingTexts: string[] | undefined;
   private readonly waitingAnswers = new Set<{ recipient?: string; callIds: string[] }>();
-  private readonly rejectedAnswers = new Map<string, string>();
+  private readonly unheardAnswers = new Map<string, string>();
+  private discarded = false;
   private waitingLaterEntries = 0;
   private preambleOpen = false;
   private ended = false;
@@ -266,7 +268,6 @@ export class SteeredReplyFollower implements SteeredReplies {
   ): Array<void | Promise<void>> {
     const open = this.stillOpen(callIds);
     if (open.length > 0) {
-      this.session.speech.noteResponseExpected();
       return open.map((callId, index) =>
         index === open.length - 1
           ? this.answer(callId, texts.join("\n\n"))
@@ -274,28 +275,43 @@ export class SteeredReplyFollower implements SteeredReplies {
       );
     }
     const text = laterTexts.join("\n\n");
-    if (text) {
-      this.session.speech.noteResponseExpected();
-      const rejected = this.stillOpen([...this.rejectedAnswers.keys()]);
-      if (rejected.length > 0) {
-        return rejected.map((callId, index) => {
-          const answer = this.rejectedAnswers.get(callId)!;
-          return this.answer(callId, index < rejected.length - 1 ? answer : `${answer}\n\n${text}`);
-        });
-      }
-      this.session.bridge.sendUserMessage(buildLaterReplySpeechPrompt(text));
-    }
-    return [];
+    return text
+      ? [this.say(() => this.session.bridge.sendUserMessage(buildLaterReplySpeechPrompt(text)))]
+      : [];
   }
 
-  /** An answer the provider rejects is sent again with the next reply, or when the run ends. */
-  private async answer(callId: string, text: string): Promise<void> {
+  private answer(callId: string, text: string): Promise<void> {
+    this.unheardAnswers.set(callId, text);
+    return this.say(
+      () => this.settle(callId, { result: text }),
+      () => this.stillOpen([callId]).length > 0,
+    );
+  }
+
+  /** Repeats a refused submission a few times while everything later waits behind it. */
+  private async say(
+    submit: () => void | Promise<void>,
+    isWanted = () => true,
+    attempt = 1,
+  ): Promise<void> {
     try {
-      await this.settle(callId, { result: text });
+      await this.session.speech.speak(submit);
     } catch (error) {
-      this.rejectedAnswers.set(callId, text);
-      throw error;
+      if (attempt < MAX_ATTEMPTS && this.isCurrent && !this.discarded) {
+        this.session.speech.retry({
+          owner: this,
+          run: () => (isWanted() ? [this.say(submit, isWanted, attempt + 1)] : []),
+        });
+      }
+      if (attempt === 1) {
+        throw error;
+      }
     }
+  }
+
+  private discardWaiting(): void {
+    this.discarded = true;
+    this.session.speech.drop(this);
   }
 
   private finish(job: Awaited<ReturnType<typeof waitForAgentJob>>): void {
@@ -313,7 +329,7 @@ export class SteeredReplyFollower implements SteeredReplies {
     };
     let silent = this.closingSpokenByCaller;
     if (outcome === "cancellation") {
-      this.session.speech.drop(this);
+      this.discardWaiting();
       result = buildRealtimeVoiceAgentCancelProviderResult();
       silent = true;
     } else if (outcome === "success") {
@@ -324,24 +340,25 @@ export class SteeredReplyFollower implements SteeredReplies {
         ? buildAlreadyDeliveredToolResult()
         : { result: "OpenClaw finished with no text." };
     } else if (silent || this.stillOpen(this.callIds).length > 0) {
-      this.session.speech.drop(this);
+      this.discardWaiting();
     }
     this.session.speech.enqueue({
       owner: this,
       run: () => {
         this.stop();
         const open = this.stillOpen(this.callIds);
-        const rejected = open.filter(
-          (callId) => outcome === "success" && this.rejectedAnswers.has(callId),
-        );
-        if (rejected.length > 0 || (open.length > 0 && !silent)) {
-          this.session.speech.noteResponseExpected();
-        }
-        return open.map((callId, index) =>
-          rejected.includes(callId)
-            ? this.settle(callId, { result: this.rejectedAnswers.get(callId) })
-            : this.settle(callId, result, silent || index < open.length - 1),
-        );
+        return open.map((callId, index) => {
+          const answer = outcome === "success" ? this.unheardAnswers.get(callId) : undefined;
+          if (answer !== undefined) {
+            return this.answer(callId, answer);
+          }
+          return silent || index < open.length - 1
+            ? this.settle(callId, result, true)
+            : this.say(
+                () => this.settle(callId, result),
+                () => this.stillOpen([callId]).length > 0,
+              );
+        });
       },
     });
   }
