@@ -449,8 +449,9 @@ openclaw gateway call projects.rename \
 With `operator.write`, `projects.list` accepts `{"includeObserved":true}` to include
 checkouts discovered from visible sessions and managed worktrees.
 
-**Projects from GitHub.** Shared credentials can reveal private repos in search.
-Paste HTTPS or `git@github.com` URLs. Search/registration clones: `operator.write`; deletion: `operator.admin`.
+**Projects from GitHub.** Search may show private repos. Paste HTTPS/`git@github.com` URLs.
+Search/`projects.add` (Talk): `operator.write`; Projects tab edits: `operator.admin`.
+URL sessions can use `operator.sessions.write`.
 
 | Setting                                  | Purpose                                                                                      |
 | ---------------------------------------- | -------------------------------------------------------------------------------------------- |
@@ -464,9 +465,9 @@ Paste HTTPS or `git@github.com` URLs. Search/registration clones: `operator.writ
 | `cloudWorkers.projectProfiles`           | Maps a repository to a worker profile.                                                       |
 
 Native search off: public first-message clones (text/attachments) can be anonymous.
-Registration and Talk for unregistered repos need Gateway tokens for private clones.
-Managed PAT/OAuth: github.com only. Remote sync: agent/system `tools.github`, else
-native; absent all, public repos sync anonymously. Prepared repos skip lookup.
+Registration and Talk for unregistered private repos need Gateway tokens.
+Managed PAT/OAuth: github.com only. Remote sync: agent/system `tools.github`,
+else native, else anonymous (public). Prepared repos skip lookup.
 SecretRefs don't hide tokens from same-user processes.
 
 ```json5
