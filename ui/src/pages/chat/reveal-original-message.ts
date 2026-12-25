@@ -178,7 +178,25 @@ export async function revealOriginalMessage(
         .map(({ message }) => prepareChatMessageRender(message).displayMarkdown)
         .join("\n\n");
       if (content.trim()) {
-        const slot = state.handleOpenSidebar({ kind: "markdown", content });
+        const query = route && takeMessageSearchPassage(route.href);
+        let passage = query ? compileTranscriptSearch(query).highlightMatcher : undefined;
+        const expiry = passage
+          ? window.setTimeout(() => {
+              passage = undefined;
+            }, 30_000)
+          : undefined;
+        const slot = state.handleOpenSidebar({
+          kind: "markdown",
+          content,
+          takeSearchPassage: passage
+            ? () => {
+                window.clearTimeout(expiry);
+                const matcher = passage;
+                passage = undefined;
+                return matcher;
+              }
+            : undefined,
+        });
         if (slot) {
           pane.onSidebarPanelOpened(slot);
         }

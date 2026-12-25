@@ -147,6 +147,9 @@ type MarkdownSidebarContent = {
   kind: "markdown";
   file?: FilePreviewSource;
   content: string;
+  takeSearchPassage?: () =>
+    | import("./chat-search-highlight-matcher.ts").SearchHighlightMatcher
+    | undefined;
   rawText?: string | null;
   fileLinkSessionKey?: string;
   fileDownload?: {

@@ -18,6 +18,7 @@ import {
 } from "../../../components/markdown-session-links.ts";
 import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
 import type { McpAppViewElement } from "../../../components/mcp-app-view-types.ts";
+import { revealInScrollRegion } from "../../../components/scroll-state.ts";
 import { CopyButton } from "../../../components/solid/copy-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { LazyViewError } from "../../../components/solid/lazy-view-error.tsx";
@@ -43,6 +44,7 @@ import type { FileViewControls } from "./chat-file-reader-controls.ts";
 import { FileSessionMenu } from "./chat-file-session-menu.tsx";
 import { openInlineChatImage } from "./chat-image-lightbox.ts";
 import { openResolvedImage } from "./chat-image-presentation.ts";
+import { markFoundSearchRange, revealClippedSearchMatch } from "./chat-search-found.ts";
 import { SidebarAttachment } from "./chat-sidebar-attachment.tsx";
 import type {
   AttachmentSidebarRuntime,
@@ -583,6 +585,19 @@ export function SidebarPanel(props: SidebarPanelProps) {
                       }
                     >
                       {(_visible) => {
+                        let reader: HTMLElement;
+                        let frame: number | undefined;
+                        let timer: number | undefined;
+                        let clearRange: (() => void) | undefined;
+                        onSettled(() => () => {
+                          if (frame !== undefined) {
+                            cancelAnimationFrame(frame);
+                          }
+                          if (timer !== undefined) {
+                            clearTimeout(timer);
+                          }
+                          clearRange?.();
+                        });
                         const markdown = createMarkdownRef(() => ({
                           incremental: true,
                           content: toSanitizedMarkdownHtml(content().content, {
@@ -591,10 +606,47 @@ export function SidebarPanel(props: SidebarPanelProps) {
                             interactiveImages: props.onOpenImage !== undefined,
                             sessionLinks: true,
                           }),
+                          onUpdate: () => {
+                            const selection = content();
+                            const matcher = selection.takeSearchPassage?.();
+                            if (!matcher) {
+                              return;
+                            }
+                            if (frame !== undefined) {
+                              cancelAnimationFrame(frame);
+                            }
+                            if (timer !== undefined) {
+                              clearTimeout(timer);
+                            }
+                            frame = requestAnimationFrame(() => {
+                              frame = undefined;
+                              if (!reader.isConnected || content() !== selection) {
+                                return;
+                              }
+                              const found = matcher.firstMatch(reader);
+                              if (!found || !found.range.getBoundingClientRect().height) {
+                                return;
+                              }
+                              revealClippedSearchMatch(found.range, found.clip);
+                              const viewport = reader.closest<HTMLElement>(".sidebar-content");
+                              if (viewport) {
+                                revealInScrollRegion(viewport, found.range);
+                              }
+                              clearRange?.();
+                              clearRange = markFoundSearchRange(found.range);
+                              timer = window.setTimeout(() => {
+                                clearRange?.();
+                                clearRange = undefined;
+                              }, 1_200);
+                            });
+                          },
                         }));
                         return (
                           <article
-                            ref={markdown}
+                            ref={(element) => {
+                              reader = element;
+                              markdown(element);
+                            }}
                             class="sidebar-markdown-reader sidebar-markdown"
                             dir={detectTextDirection(content().content)}
                           />

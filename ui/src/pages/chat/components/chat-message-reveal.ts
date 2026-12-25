@@ -1,19 +1,19 @@
 import type { Virtualizer } from "@tanstack/virtual-core";
 import { resolveScrollBehavior } from "../../../lib/scroll-behavior.ts";
+import { markFoundSearchRange, revealClippedSearchMatch } from "./chat-search-found.ts";
 import type { TranscriptOffsetState } from "./chat-transcript-offset-observer.ts";
 import type { TranscriptMessageTarget } from "./chat-transcript-session.ts";
 
 type RevealRows = { byId: ReadonlyMap<string, string>; byKey: ReadonlyMap<string, string> };
 const emptyRows: RevealRows = { byId: new Map(), byKey: new Map() };
-const FOUND_HIGHLIGHT = "openclaw-chat-found";
-let foundHighlight: Highlight | undefined;
 const rowFor = (rows: RevealRows, target: TranscriptMessageTarget) =>
   typeof target === "string" ? rows.byId.get(target) : rows.byKey.get(target.messageKey);
 
 export class ChatMessageReveal {
   candidate = emptyRows;
   committed = emptyRows;
-  private highlight: { elements: HTMLElement[]; timer: number; range?: Range } | null = null;
+  private highlight: { elements: HTMLElement[]; timer: number; clearRange?: () => void } | null =
+    null;
 
   constructor(private readonly messageElements: ReadonlyMap<string, HTMLElement>) {}
 
@@ -87,6 +87,9 @@ export class ChatMessageReveal {
     this.clear();
     const bubbleRect = bubble.getBoundingClientRect();
     const found = typeof message === "string" ? null : message.passage?.firstMatch(bubble);
+    if (found) {
+      revealClippedSearchMatch(found.range, found.clip);
+    }
     const foundRect = found?.range.getBoundingClientRect();
     const rect = foundRect?.height ? foundRect : bubbleRect;
     const offset =
@@ -114,13 +117,7 @@ export class ChatMessageReveal {
           : undefined,
     };
     virtualizer.scrollToOffset(offset, { behavior });
-    let range: Range | undefined;
-    if (foundRect?.height && found && typeof Highlight !== "undefined" && CSS.highlights) {
-      range = found.range;
-      foundHighlight ??= new Highlight();
-      foundHighlight.add(range);
-      CSS.highlights.set(FOUND_HIGHLIGHT, foundHighlight);
-    }
+    const clearRange = foundRect?.height && found ? markFoundSearchRange(found.range) : undefined;
     const duration = behavior === "auto" ? 1_000 : 1_200;
     const elements = [bubble];
     if (typeof message !== "string" && message.matchedKeys) {
@@ -142,7 +139,7 @@ export class ChatMessageReveal {
     }
     this.highlight = {
       elements,
-      range,
+      clearRange,
       timer: window.setTimeout(() => this.clear(), duration),
     };
     return true;
@@ -153,15 +150,7 @@ export class ChatMessageReveal {
       return;
     }
     window.clearTimeout(this.highlight.timer);
-    if (this.highlight.range && foundHighlight) {
-      foundHighlight.delete(this.highlight.range);
-      if (!foundHighlight.size) {
-        if (CSS.highlights.get(FOUND_HIGHLIGHT) === foundHighlight) {
-          CSS.highlights.delete(FOUND_HIGHLIGHT);
-        }
-        foundHighlight = undefined;
-      }
-    }
+    this.highlight.clearRange?.();
     for (const part of this.highlight.elements) {
       part.classList.remove("chat-bubble--reply-target");
       part.style.removeProperty("--duration");
