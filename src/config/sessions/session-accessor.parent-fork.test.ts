@@ -1029,6 +1029,9 @@ it.each(["cancelled", "too large"] as const)(
       { sessionId, updatedAt: 1 },
     );
     const waiting = Promise.withResolvers<void>();
+    const running = vi
+      .spyOn(reconcile, "isSessionTranscriptIndexReconcileRunning")
+      .mockReturnValue(true);
     const wait = vi
       .spyOn(reconcile, "waitForPreparedSessionTranscriptProjection")
       .mockImplementation((_id, _options, signal) => {
@@ -1057,6 +1060,7 @@ it.each(["cancelled", "too large"] as const)(
       await expect(fork).rejects.toMatchObject({ name: "AbortError" });
       expect(loadSessionEntry({ sessionKey: "agent:main:child", storePath })).toBeUndefined();
     } finally {
+      running.mockRestore();
       wait.mockRestore();
     }
   },

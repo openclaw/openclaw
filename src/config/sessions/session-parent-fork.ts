@@ -38,7 +38,10 @@ import {
   withSessionStoreTarget,
 } from "./session-store-target-runtime.js";
 import { prepareReconcileParams } from "./session-transcript-reconcile-readiness.js";
-import { waitForPreparedSessionTranscriptProjection } from "./session-transcript-reconcile.js";
+import {
+  isSessionTranscriptIndexReconcileRunning,
+  waitForPreparedSessionTranscriptProjection,
+} from "./session-transcript-reconcile.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 import type { SessionEntry } from "./types.js";
 
@@ -322,10 +325,11 @@ export async function forkParentEntryInWorker(
       if (!skipExisting) {
         const { sessionId } = prepared.parentEntry;
         await owner.restore(sessionId);
-        const tail = planned.contextOnly
-          ? await owner.readSource({ sessionId, decideFor: prepared.parentEntry })
-          : undefined;
-        if (planned.contextOnly && !(tail && "status" in tail && tail.status === "skip")) {
+        const tail =
+          planned.contextOnly && isSessionTranscriptIndexReconcileRunning(owner.database)
+            ? await owner.readSource({ sessionId, decideFor: prepared.parentEntry })
+            : undefined;
+        if (tail !== undefined && !(tail && "status" in tail && tail.status === "skip")) {
           const timeout = AbortSignal.timeout(PROJECTION_WAIT_TIMEOUT_MS);
           await waitForPreparedSessionTranscriptProjection(
             sessionId,
