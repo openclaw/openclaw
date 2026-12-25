@@ -27,9 +27,10 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
 import type { DevUpdateTarget } from "../infra/update-dev-target.js";
-import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
+import { readBuiltGatewayBuildId, readServingBuildVersion } from "../infra/update-git-runtime.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
 import { applyInstalledPackage } from "../infra/update-installed-archive.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
@@ -341,10 +342,13 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         tag: opts.tag,
         timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
       });
-      if ((compareSemverStrings(VERSION, selected.version) ?? 0) > 0) {
+      const active = readPackageReleaseSlotSync(path.join(resolvePrefix(), "openclaw"));
+      const currentVersion =
+        (active && (await readServingBuildVersion(active.releaseRoot))) ?? VERSION;
+      if ((compareSemverStrings(currentVersion, selected.version) ?? 0) > 0) {
         const decision = await requestUpdateDowngradeConfirmation({
           json: opts.json,
-          currentVersion: VERSION,
+          currentVersion,
           targetVersion: selected.version,
           tag: opts.tag ?? selected.version,
         });

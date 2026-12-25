@@ -1088,17 +1088,36 @@ it.each([
   { yes: false, decision: "confirmation-required", code: 1 },
   { yes: false, decision: "cancelled", code: 0 },
   { yes: true, decision: "confirmed", code: 0 },
+  { yes: false, decision: "confirmation-required", code: 1, selected: "2026.12.2" },
 ] as const)(
-  "requires downgrade consent before admission (yes=$yes, decision=$decision)",
-  async ({ yes, decision, code }) => {
+  "requires downgrade consent before admission (yes=$yes, decision=$decision, selected=$selected)",
+  async ({ yes, decision, code, ...scenario }) => {
     install.kind = "package";
     packageTarget.version = "2000.1.1";
+    let runningRoot = "/tmp/openclaw-package";
+    if ("selected" in scenario) {
+      packageTarget.version = VERSION;
+      runningRoot = path.join(home.home, "package");
+      const release = path.join(resolvePrefix(), "releases", "selected", "openclaw");
+      for (const [folder, version] of [
+        [runningRoot, VERSION],
+        [release, scenario.selected],
+      ] as const) {
+        await fs.mkdir(folder, { recursive: true });
+        await fs.writeFile(
+          path.join(folder, "package.json"),
+          JSON.stringify({ name: "openclaw", version }),
+        );
+      }
+      await switchLink(release);
+      await markForwarding(runningRoot, await writeLauncher(resolvePrefix()));
+    }
     confirmDowngrade.mockResolvedValueOnce(decision);
     const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
     await runReleaseUpdateCli({
       json: true,
       restart: false,
-      runningRoot: "/tmp/openclaw-package",
+      runningRoot,
       channel: "beta",
       yes,
     });
