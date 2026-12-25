@@ -23,6 +23,8 @@ import {
 } from "../../sessions/communication-policy.js";
 import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
 
+class SessionCommunicationLineageError extends Error {}
+
 export async function readSessionCommunicationLineage(
   endpoint: CommunicationEndpoint,
   read: (endpoint: CommunicationEndpoint) => Promise<CommunicationEndpoint>,
@@ -104,7 +106,7 @@ export async function readSessionCommunicationLineage(
       break;
     }
     if (visited.size >= 32 || visited.has(key)) {
-      throw new Error("Session communication ancestry is invalid.");
+      throw new SessionCommunicationLineageError("Session communication ancestry is invalid.");
     }
     visited.add(key);
     const owner = resolvePersistedSessionStoreOwnerForKey(options.config, key);
@@ -123,7 +125,9 @@ export async function readSessionCommunicationLineage(
       break;
     }
     if (!(await matchesSessionCommunicationParent(parent, link?.sessionId, assertCurrent))) {
-      throw new Error("The child's parent session lineage changed; re-spawn the child.");
+      throw new SessionCommunicationLineageError(
+        "The child's parent session lineage changed; re-spawn the child.",
+      );
     }
     if (
       options.includeScheduled &&
@@ -156,12 +160,19 @@ export async function readInheritedCommunicationPolicy(params: {
   const { config, assertCurrent } = params;
   const read = (endpoint: Pick<CommunicationEndpoint, "agentId" | "sessionKey" | "storePath">) =>
     readSessionCommunicationEndpoint({ config, endpoint, assertCurrent });
-  const chain = await readSessionCommunicationLineage(
-    await read(params.creator),
-    read,
-    assertCurrent,
-    { config, includeScheduled: true, cron: params.cron },
-  );
+  let chain: CommunicationEndpoint[];
+  try {
+    chain = await readSessionCommunicationLineage(await read(params.creator), read, assertCurrent, {
+      config,
+      includeScheduled: true,
+      cron: params.cron,
+    });
+  } catch (error) {
+    if (error instanceof SessionCommunicationLineageError) {
+      return { send: "never", receive: "never" };
+    }
+    throw error;
+  }
   const defaults = resolveSessionCommunicationPolicy({ config });
   const inherited: SessionCommunicationPolicy = {};
   for (const direction of ["send", "receive"] as const) {
@@ -171,7 +182,7 @@ export async function readInheritedCommunicationPolicy(params: {
     const mode = (["never", "ask"] as const).find((value) => modes.has(value)) ?? "always";
     if (
       mode !== defaults[direction] ||
-      (mode !== "always" && chain.some(({ entry }) => entry?.communication?.[direction] === mode))
+      chain.some(({ entry }) => (entry?.communication?.[direction] ?? "always") !== "always")
     ) {
       inherited[direction] = mode;
     }

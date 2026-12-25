@@ -576,6 +576,31 @@ describe("sessions_send communication boundary", () => {
       await (policy?.send === "never" ? denied(input, "disabled") : delivered(input));
     },
   );
+  it("keeps a creator's approval requirement when the default loosens", async () => {
+    state.config = { session: { communication: { send: "never" } } };
+    const parent = endpoint("parent");
+    const communication = await readInheritedCommunicationPolicy({
+      config: state.config,
+      creator: endpoint("creator", {
+        spawnedBy: parent.sessionKey,
+        parentSessionId: "parent",
+        ...askSend,
+      }),
+      assertCurrent() {},
+    });
+    expect(communication).toEqual({ send: "never" });
+    state.config = { session: { communication: { send: "always" } } };
+    await denied(operation(endpoint("source", { communication })), "disabled");
+  });
+  it("closes communication when the creator's own parent is gone", async () => {
+    const creator = endpoint("creator", {
+      spawnedBy: "agent:main:deleted",
+      parentSessionId: "deleted",
+    });
+    await expect(
+      readInheritedCommunicationPolicy({ config: state.config, creator, assertCurrent() {} }),
+    ).resolves.toEqual({ send: "never", receive: "never" });
+  });
   it("applies the current communication default to an independent session", async () => {
     state.config = { session: { communication: { send: "ask" } } };
     const communication = await readInheritedCommunicationPolicy({

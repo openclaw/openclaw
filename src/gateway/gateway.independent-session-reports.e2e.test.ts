@@ -864,3 +864,32 @@ it("keeps a session created from an incognito chat incognito", async () => {
   assert(typeof created?.sessionKey === "string", JSON.stringify(created));
   expect(isIncognitoSessionKey(created.sessionKey)).toBe(true);
 }, 60_000);
+
+it("creates from an older independent session whose creator is gone", async () => {
+  const marker = "PROVENANCE_SOURCE_orphaned_creator";
+  const creatorKey = "agent:main:dashboard:orphaned-creator";
+  const goneKey = "agent:main:dashboard:deleted-creator";
+  let created: Record<string, unknown> | undefined;
+  registerProofModelScript(marker, ({ tools, result }) => {
+    if (!tools.length) {
+      return { text: "Session" };
+    }
+    created = result;
+    return result ? { text: "Done" } : { tool: { name: "sessions_create", args: {} } };
+  });
+  await gateway.client.request("sessions.create", { key: creatorKey, agentId: "main" });
+  await updateSessionEntry({ agentId: "main", sessionKey: creatorKey }, () => ({
+    createdVia: "spawn",
+    createdIndependently: true,
+    spawnedBy: goneKey,
+    parentSessionKey: goneKey,
+    parentSessionId: "deleted",
+    spawnDepth: 1,
+  }));
+  await start(creatorKey, marker);
+  assert(typeof created?.sessionKey === "string", JSON.stringify(created));
+  expect(loadSessionEntry({ agentId: "main", sessionKey: created.sessionKey })).toMatchObject({
+    creatorSession: { sessionKey: creatorKey, spawnDepth: 2 },
+    communication: { send: "never", receive: "never" },
+  });
+}, 60_000);
