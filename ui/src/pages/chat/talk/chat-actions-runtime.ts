@@ -10,6 +10,7 @@ import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { RealtimeTalkSelectedMicrophoneError } from "./capture.ts";
 import type { TalkChimePreferences } from "./chimes.ts";
 import { orderRealtimeTalkConversation, updateRealtimeTalkConversation } from "./conversation.ts";
+import type { RealtimeTalkInputDevice } from "./input.ts";
 import { RealtimeTalkSession } from "./session.ts";
 import type { SplitTalkOptions } from "./split.ts";
 import { RealtimeTalkVoiceSelection } from "./voice-selection.ts";
@@ -36,10 +37,13 @@ const showCameraError = (state: ChatRealtimeState, error: unknown) => {
   });
 };
 async function refreshCameraDevices(state: ChatRealtimeState, session: RealtimeTalkSession) {
-  const discovery = await import("./device-discovery.ts").catch(ignoreOptionalImportFailure);
-  const devices = discovery
-    ? (await discovery.discoverRealtimeTalkCameras(() => false)).devices
-    : [];
+  let devices: RealtimeTalkInputDevice[] = [];
+  try {
+    const { discoverRealtimeTalkCameras } = await import("./device-discovery.ts");
+    devices = (await discoverRealtimeTalkCameras(() => false)).devices;
+  } catch (error) {
+    ignoreOptionalImportFailure(error);
+  }
   if (state.realtimeTalk.snapshot.realtimeTalkSession === session) {
     state.realtimeTalk.update({ realtimeTalkCameraDevices: devices });
   }
