@@ -454,25 +454,24 @@ After a PostgreSQL major-version upgrade, run `REINDEX` on the `idx_memory_index
 
 ### Server recovery captures
 
-Ordinary restarts do not clone unchanged stores. When an upgrade raises the minimum reader version, the Gateway copies each affected PostgreSQL store into a `restore_<uuid>` schema on the same server for rollback, even with `database.postgres.recoveryCaptures: "portable"`. Budget disk space and WAL for rows and indexes. Temporary `openclaw_check_<uuid>` and `port_verify_<uuid>` schemas check definitions without copying rows.
+Restarts don’t clone unchanged stores. If the minimum reader version rises, the Gateway copies affected stores into same-server `restore_<uuid>` schemas for rollback, even with `database.postgres.recoveryCaptures: "portable"`. Budget disk and WAL for rows and indexes. Temporary `openclaw_check_<uuid>` and `port_verify_<uuid>` schemas check definitions without copying rows.
 
-Separately, Doctor and pre-migration update snapshots default to local exports. `recoveryCaptures: "server"` keeps those copies in PostgreSQL except for shared-state update snapshots. Keep a separate [backup](#capture-both-server-data-and-local-state).
-
-- Successful updates retire their snapshots. To remove a Doctor copy, delete its local directory. Never drop schemas by prefix: a restored store can be live.
-- Remove the setting before downgrading to an unsupported version.
+Doctor and pre-migration update snapshots default to local exports. `recoveryCaptures: "server"` keeps them in PostgreSQL except shared-state update snapshots. Successful updates retire their snapshots. Keep a separate [backup](#capture-both-server-data-and-local-state). Remove unsupported settings before downgrading.
 
 #### Doctor capture retention
 
-Only standalone Doctor starts or retries automatic cleanup, requiring two connections, directory sync and PostgreSQL `track_counts=on`. Startup can reclaim manually deleted copies without directory sync. Single-connection lock waits: one second.
+Set `recoveryCaptureRetention.maxEntries` (minimum 2), `maxAgeDays` or both. Each store’s first verified and latest copies per run count but survive both limits. Doctor warns and excludes unverifiable copies. Ownership or anchor changes stop cleanup.
 
-Set `recoveryCaptureRetention.maxEntries` (minimum 2), `maxAgeDays` or both. Each store’s first verified and latest copies per run count but survive both limits. Doctor warns and excludes unverifiable copies. Update-time and unlabelled legacy Doctor copies require manual removal. Ownership or anchor changes stop cleanup.
+Only standalone Doctor starts or retries automatic cleanup. It requires two connections, directory sync and `track_counts=on`. Startup can reclaim manually deleted copies without directory sync. Single-connection lock waits: one second.
+
+**More copies than expected?** In `psql` (`\dn+ restore_*`), match `openclawCapture.captureId` to `*.pre-startup-migration-<captureId>.postgres.bak` beside the anchor. Update-time (`"update":true`) and legacy (missing `update`) copies don’t count. To retire an unwanted copy, stop writers and delete only its matching directory. The next capture of that store can reclaim its schema. Never drop schemas by prefix: restored stores can be live.
 
 **Before downgrading**, stop all writers. An older Doctor can delete a recoverable schema after interrupted retirement.
 
-1. Check beside each anchor for `*.postgres.bak.retiring-*` and in `psql` (`\dn+ restore_*`) for `"retiring":true`.
+1. Check for `*.postgres.bak.retiring-*` beside each anchor and `"retiring":true` in `\dn+ restore_*`.
 2. **Keep:** Remove `recoveryCaptureRetention`. Only with intact `manifest.json` and `anchor.sqlite` and an unflagged matching schema, strip the directory’s `.retiring-<schema>` suffix without overwriting. Otherwise seek recovery help before retrying.
 3. **Delete:** On the current version, resolve `PostgreSQL recovery cleanup pending` warnings and run `openclaw doctor --fix`. Only a new capture of that store retries cleanup. Confirm `Removed pre-migration PostgreSQL backup` for that path.
-4. **Recheck both. Never downgrade while either remains.** Remove unsupported settings.
+4. **Recheck both. Never downgrade while either remains.**
 
 ### Timeouts and durability
 
