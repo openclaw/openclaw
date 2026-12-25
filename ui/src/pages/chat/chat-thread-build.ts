@@ -8,7 +8,6 @@ import {
 } from "../../../../src/shared/context-handoff-fact.js";
 import { readModelFallbackNotice } from "../../../../src/shared/model-fallback-notice.js";
 import { normalizeToolApprovalNote } from "../../../../src/shared/tool-approval-reviews.js";
-import { TALK_CLIENT_CONSULT_RUN_PREFIX } from "../../../../src/talk/agent-consult-identity.js";
 import { t } from "../../i18n/index.ts";
 import {
   type ChatItem,
@@ -90,6 +89,7 @@ import {
 import {
   activeReplyBounds,
   applyPersistedToolInvocationBounds,
+  isTalkConsultRun,
   findCurrentTurnBounds,
   createRunTurnLookup,
   createToolCallLookup,
@@ -908,7 +908,7 @@ export function buildChatItems(
     }
     // A spoken interruption and its reply start together above Working. Keep
     // that boundary when the first caption saves ahead of the second one.
-    if (workingRunId?.startsWith(`${TALK_CLIENT_CONSULT_RUN_PREFIX}-`)) {
+    if (isTalkConsultRun(workingRunId)) {
       while (progressIndex < items.length) {
         const next = items[progressIndex]!;
         if (next.kind !== "message" || !isTalkTranscriptMessage(next.message)) {

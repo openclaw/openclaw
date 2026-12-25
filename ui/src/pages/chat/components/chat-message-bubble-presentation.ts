@@ -6,7 +6,6 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Accessor } from "solid-js";
 import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
-import { TALK_CLIENT_CONSULT_RUN_PREFIX } from "../../../../../src/talk/agent-consult-identity.js";
 import { parseMarkdownJson } from "../../../components/markdown-json.ts";
 import type { MarkdownRenderOptions } from "../../../components/markdown-render-options.ts";
 import {
@@ -31,6 +30,7 @@ import {
   isStandaloneTalkSpeech,
 } from "../chat-assistant-reply.ts";
 import { isPendingSendMessage } from "../chat-thread-items.ts";
+import { isTalkConsultRun } from "../chat-thread-run-identity.ts";
 import { workspaceResultConflictFromTranscript } from "../workspace-conflict.ts";
 import { readAsyncQuestions } from "./chat-async-question-content.ts";
 import { hasUserFileAttachments } from "./chat-message-attachments.ts";
@@ -379,9 +379,7 @@ export function prepareGroupedMessage(
     !hasToolCards &&
     !asyncQuestions &&
     asNullableRecord(m.openclawStreamFallback)?.source === "segment" &&
-    readAssistantStreamSegmentIdentity(message)?.runId?.startsWith(
-      `${TALK_CLIENT_CONSULT_RUN_PREFIX}-`,
-    ) &&
+    isTalkConsultRun(readAssistantStreamSegmentIdentity(message)?.runId) &&
     !assistantMessageIsInterrupted(message) &&
     normalizedMessage.content.every((part) => part.type === "text");
   const isStandaloneToolMessage = standaloneToolSource && (hasToolCards || !hasMediaContent);
