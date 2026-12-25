@@ -869,6 +869,17 @@ Other: reply with your own answer.`,
       ["pack", "forecast"],
     ],
     [
+      "labels are typed for options with their own values",
+      {
+        options: [
+          { label: "Packing", value: "pack" },
+          { label: "Forecast check", value: "forecast" },
+        ],
+      },
+      "Packing, Forecast check",
+      ["Packing", "Forecast check"],
+    ],
+    [
       "the recommended option is named without its suffix",
       { options: [{ label: "Unit (Recommended)" }, { label: "Lint" }] },
       "unit, Lint",

@@ -292,12 +292,14 @@ function normalizeAgentHarnessUserInputAnswers(
     return [declaredAnswer];
   }
   if (question.answerFormat !== "lines" && question.options?.length) {
-    const parts = answer.split(/[,;\n]/u).filter((part) => part.trim());
-    const matched = parts.filter((part) =>
-      normalizeAgentHarnessUserInputOption(
-        question.presentation === "form" ? part : part.trim(),
-        question,
-      ),
+    const parts = answer
+      .split(/[,;\n]/u)
+      .map((part) => (question.presentation === "form" ? part : part.trim()))
+      .filter((part) => part.trim());
+    const matched = parts.filter(
+      (part) =>
+        normalizeAgentHarnessUserInputOption(part, question) ||
+        question.options?.some((option) => option.label === part),
     ).length;
     if (matched < parts.length) {
       const custom = matched > 0 ? answer : normalizeAgentHarnessUserInputAnswer(answer, question);
