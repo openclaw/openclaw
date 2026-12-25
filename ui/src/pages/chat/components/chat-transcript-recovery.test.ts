@@ -39,8 +39,8 @@ function fullMessage(content: string): FullMessageResult {
 const resolvedLoader = (body: string) =>
   vi.fn<SidebarFullMessageLoader>().mockResolvedValue(fullMessage(body));
 const bubble = (pane: RecoveryTranscriptElement) => pane.querySelector(".chat-bubble");
-const shows = (pane: RecoveryTranscriptElement, text: string) =>
-  vi.waitFor(() => expect(pane.textContent).toContain(text));
+const shows = (pane: RecoveryTranscriptElement, text: string, timeout = 1_000) =>
+  vi.waitFor(() => expect(pane.textContent).toContain(text), { timeout });
 async function render(pane: RecoveryTranscriptElement, patch: Partial<ChatThreadProps> = {}) {
   Object.assign(pane.props, patch);
   pane.requestRender();
@@ -462,6 +462,7 @@ describe("chat transcript full-message recovery", () => {
       sessionKey: target.sessionKey,
       agentId: target.agentId,
       messageId: "user-full-1",
+      maxChars: 8_000_000,
     });
     expect(pane.textContent).not.toContain("...(truncated)...");
     expectDefined(
@@ -481,6 +482,32 @@ describe("chat transcript full-message recovery", () => {
     document.body.append(reloaded);
     await shows(reloaded, "USER_PROMPT_END");
     expect(load).toHaveBeenCalledOnce();
+  });
+
+  it("renders a recovered user message beyond the inline Markdown limit", async () => {
+    const prompt = `${"Long pasted log line.\n".repeat(7_000)}USER_PROMPT_END`;
+    const load = vi
+      .fn<SidebarFullMessageLoader>()
+      .mockResolvedValue({ ok: true, message: { role: "user", content: prompt } });
+    const source = {
+      role: "user",
+      content: `${prompt.slice(0, 8000)}\n...(truncated)...`,
+      __openclaw: { id: "user-document-1", truncated: true },
+      timestamp: 1_000,
+    };
+    const pane = document.createElement("test-recovery-transcript") as RecoveryTranscriptElement;
+    pane.props = threadProps("recovery-user-document", "agent:work:main", [source], {
+      fullMessageAgentId: "work",
+      loadFullAssistantMessage: load,
+    });
+    document.body.append(pane);
+    await shows(pane, "USER_PROMPT_END", 10_000);
+    expect(load).toHaveBeenCalledExactlyOnceWith({
+      sessionKey: "agent:work:main",
+      agentId: "work",
+      messageId: "user-document-1",
+      maxChars: 8_000_000,
+    });
   });
 
   it("stops searching recovered text when the source is no longer capped", async () => {

@@ -96,10 +96,15 @@ export function projectTranscriptRecovery(
       sessionKey: props.sessionKey,
       ...(props.fullMessageAgentId ? { agentId: props.fullMessageAgentId } : {}),
       messageId,
-      ...(props.messages.some(
-        (message) =>
-          resolveSourceMessageId(message) === messageId &&
-          asNullableRecord(asNullableRecord(message)?.["__openclaw"])?.reason === "oversized",
+      ...([...props.messages, ...(props.pendingInputs ?? []).map((input) => input.message)].some(
+        (message) => {
+          const record = asNullableRecord(message);
+          return (
+            resolveSourceMessageId(message) === messageId &&
+            (record?.role === "user" ||
+              asNullableRecord(record?.["__openclaw"])?.reason === "oversized")
+          );
+        },
       )
         ? { maxChars: CHAT_MESSAGE_MAX_CHARS }
         : {}),
