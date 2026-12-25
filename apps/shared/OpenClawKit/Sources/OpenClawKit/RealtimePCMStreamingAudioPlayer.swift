@@ -48,9 +48,22 @@ public final nonisolated class RealtimePCMStreamingAudioPlayer: PCMStreamingAudi
     private var playbackContinuation: AsyncStream<StreamingPlaybackResult>.Continuation?
     private var inputTask: Task<Void, Never>?
     private var inputFinished = false
+    private var interruptionObserver: NSObjectProtocol?
 
     public convenience init() {
         self.init(engine: AVAudioEngine(), ownsEngine: true)
+        #if os(iOS)
+        self.interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: nil)
+        { [weak self] notification in
+            guard let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  AVAudioSession.InterruptionType(rawValue: rawType) == .began
+            else { return }
+            self?.endInterruptedPlayback()
+        }
+        #endif
     }
 
     public convenience init(sharedEngine engine: AVAudioEngine) {
@@ -154,6 +167,12 @@ public final nonisolated class RealtimePCMStreamingAudioPlayer: PCMStreamingAudi
         self.playbackTime = playbackTime
     }
 
+    deinit {
+        if let interruptionObserver {
+            NotificationCenter.default.removeObserver(interruptionObserver)
+        }
+    }
+
     public func play(
         stream: AsyncThrowingStream<Data, Error>,
         sampleRate: Double) async -> StreamingPlaybackResult
@@ -206,6 +225,13 @@ public final nonisolated class RealtimePCMStreamingAudioPlayer: PCMStreamingAudi
             self.finish(StreamingPlaybackResult(finished: false, interruptedAt: interruptedAt), cancelInput: true)
         }
         return interruptedAt
+    }
+
+    private func endInterruptedPlayback() {
+        let interruptedAt = self.playbackTime() ?? 0
+        self.lock.withLock {
+            self.finish(StreamingPlaybackResult(finished: false, interruptedAt: interruptedAt), cancelInput: true)
+        }
     }
 
     public func resumePlaybackAfterEngineRestart() {

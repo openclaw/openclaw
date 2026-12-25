@@ -1,6 +1,8 @@
 import AVFAudio
+import OpenClawProtocol
 import XCTest
 @testable import OpenClaw
+@testable import OpenClawKit
 
 @MainActor
 final class RealtimeTalkAudioCaptureTests: XCTestCase {
@@ -47,6 +49,48 @@ final class RealtimeTalkAudioCaptureTests: XCTestCase {
 
         XCTAssertFalse(capture.audioEngine.isRunning)
         XCTAssertEqual(failures, 1)
+    }
+
+    func testReplyOnItsOwnEngineEndsWhenAnInterruptionStopsIt() async {
+        let ended = self.expectation(description: "the reply ends")
+        ended.assertForOverFulfill = false
+        var speaking = false
+        var statuses: [String] = []
+        let relay = RealtimeTalkRelaySession(
+            transport: RealtimeTalkRelayTransport(
+                subscribeServerEvents: { _ in AsyncStream { $0.finish() } },
+                request: { _, _, _ in Data(#"{"ok":true}"#.utf8) }),
+            options: .init(sessionKey: "main", provider: nil, model: nil, voice: nil),
+            audioCapture: IOSRealtimeTalkAudioCapture(voiceProcessing: false),
+            pcmPlayer: RealtimePCMStreamingAudioPlayer(),
+            onStatus: { statuses.append($0) },
+            onSpeakingChanged: {
+                speaking = $0
+                if !$0 { ended.fulfill() }
+            })
+        defer { relay.stop() }
+        relay._test_setRelaySessionId("relay-1")
+
+        await relay._test_handleGatewayEvent(self.replyAudio(turnId: "interrupted"))
+        XCTAssertTrue(speaking)
+        self.postInterruption(.began)
+        await self.fulfillment(of: [ended], timeout: 5)
+        XCTAssertFalse(speaking)
+
+        await relay._test_handleGatewayEvent(self.replyAudio(turnId: "interrupted"))
+        XCTAssertFalse(speaking)
+        await relay._test_handleGatewayEvent(self.replyAudio(turnId: "next"))
+        XCTAssertTrue(speaking)
+        XCTAssertEqual(statuses, [])
+    }
+
+    private func replyAudio(turnId: String) -> EventFrame {
+        EventFrame(type: "event", event: "talk.event", payload: AnyCodable([
+            "relaySessionId": "relay-1",
+            "type": "audio",
+            "audioBase64": Data(count: 48000).base64EncodedString(),
+            "talkEvent": ["turnId": turnId],
+        ] as [String: Any]))
     }
 
     private func startCaptureWithoutHardware(

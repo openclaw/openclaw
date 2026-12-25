@@ -232,6 +232,13 @@ final class RealtimeTalkOutput: @unchecked Sendable {
         self.reportSpeaking(false)
     }
 
+    private func endInterruptedReply() {
+        self.cancelledOutputTurnId = self.outputIdentity?.turnId
+        let marks = self.takePendingPlaybackMarks()
+        self.stopOutputPlayback()
+        self.acknowledgePlaybackMarks(marks)
+    }
+
     func handleOutputAudio(_ payload: [String: AnyCodable]) {
         guard !self.isOutputPaused else { return }
         let incomingIdentity = OutputIdentity(payload)
@@ -352,6 +359,8 @@ final class RealtimeTalkOutput: @unchecked Sendable {
                 output.outputContinuation = nil
                 if result.finished {
                     output.markOutputPlaybackFinished()
+                } else if result.interruptedAt != nil {
+                    output.endInterruptedReply()
                 } else {
                     output.handleOutputPlaybackFailure(
                         String(localized: "Realtime audio playback failed. Reconnecting…"))
