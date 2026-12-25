@@ -200,8 +200,8 @@ describe("maybePruneSandboxes", () => {
     const committed = Promise.withResolvers<void>();
     const trial = vi
       .spyOn(await import("../../infra/update-release-trial-migration.js"), "pendingReleaseTrial")
-      .mockImplementation((signal) =>
-        Promise.resolve({ committed: racePromiseWithAbortSignal(committed.promise, signal) }),
+      .mockImplementation((trialSignal) =>
+        Promise.resolve({ committed: racePromiseWithAbortSignal(committed.promise, trialSignal) }),
       );
     const admission = vi
       .spyOn(await import("./shared-workspace-migration.js"), "assertLegacySharedWorkspaceRetired")
