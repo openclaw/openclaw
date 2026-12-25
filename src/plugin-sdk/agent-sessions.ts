@@ -4,7 +4,6 @@ export {
   createExtensionRuntime,
   createReadTool,
   formatSkillsForPrompt,
-  generateSummary,
   loadExtensionFromFactory,
   migrateSessionEntries,
   parseSessionEntries,

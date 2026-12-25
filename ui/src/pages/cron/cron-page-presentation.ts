@@ -1,10 +1,10 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { action, createMemo, createOptimistic, createSignal } from "solid-js";
+import { createMemo, createSignal } from "solid-js";
 import { tryResolveCronJobEffectiveAgentId } from "../../../../src/cron/agent-id.js";
-import type { AgentsListResult, CronJob } from "../../api/types.ts";
+import type { AgentsListResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { loadCronStatus, startCronEdit } from "../../lib/cron/index.ts";
+import { isCronMutationBlocked, loadCronStatus, startCronEdit } from "../../lib/cron/index.ts";
 import type { CronFormState, CronState } from "../../lib/cron/types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
@@ -34,7 +34,6 @@ export function resolveCronModelAgentId(
 ) {
   const defaults = asNullableRecord(asNullableRecord(config?.agents)?.defaults);
   const configuredOwner = normalizeOptionalString(asNullableRecord(defaults?.systemAgent)?.agentId);
-  // The Gateway can expose a UI fallback ID even when cron has no implicit owner.
   const rosterOwner =
     roster &&
     (roster.selectionRequired === false ||
@@ -47,7 +46,6 @@ export function resolveCronModelAgentId(
   );
 }
 
-/** Presents admitted cron work; the plain owners retain every request decision. */
 export function createCronPresentation(deps: CronPresentationDeps) {
   type ModelReceipt = { state: CronState; agentId: string; result: Promise<void> };
   const [modelReceipt, setModelReceipt] = createSignal<ModelReceipt | null>(null);
@@ -72,18 +70,7 @@ export function createCronPresentation(deps: CronPresentationDeps) {
     deps.readState();
     return deps.connection.epoch;
   });
-  // A reconnect retires presentation too: guesses and pending reads from the
-  // previous connection must not attach to a same-ID job on its successor.
-  const presentation = createMemo(() => {
-    const state = ownerScope();
-    const epoch = connectionEpoch();
-    const [saving, setSaving] = createOptimistic(false);
-    return { state, epoch, saving, setSaving };
-  });
-  const [toggle, setToggle] = createSignal<{
-    view: ReturnType<typeof presentation>;
-    jobId: string;
-  } | null>(null);
+  const presentation = createMemo(() => ({ state: ownerScope(), epoch: connectionEpoch() }));
   const isCurrentPresentation = (view: ReturnType<typeof presentation>) =>
     view.state === deps.currentState() && view.epoch === deps.connection.epoch;
   async function runCronTask<T>(task: (cronState: CronState) => Promise<T>): Promise<T> {
@@ -97,29 +84,9 @@ export function createCronPresentation(deps: CronPresentationDeps) {
     }
   }
 
-  const presentMutation = action(function* (
-    view: ReturnType<typeof presentation>,
-    pending: Promise<unknown>,
-    retired: Promise<void>,
-  ) {
-    try {
-      if (isCurrentPresentation(view)) {
-        view.setSaving(true);
-      }
-      // Retiring this presentation never cancels the owner's admitted write.
-      // Admission/publication belong to the owner, outside this transaction.
-      yield Promise.race([pending, retired]);
-    } catch (error) {
-      reportActionError(view, error);
-    }
-  });
-
   function retirePresentation() {
-    // Solid parks reactive cleanup while an action is pending. Retire from
-    // the synchronous scope owner so old work cannot hold its successor.
     presentationLifetime.resolve();
     presentationLifetime = Promise.withResolvers<void>();
-    setToggle(null);
   }
 
   function reportActionError(view: ReturnType<typeof presentation>, error: unknown) {
@@ -142,7 +109,6 @@ export function createCronPresentation(deps: CronPresentationDeps) {
 
   async function loadModels(cronState: CronState, agentId: string) {
     const client = cronState.client;
-    // Last-good suggestions belong to one agent, including when its successor has no catalog.
     if (modelRequest?.agentId !== agentId) {
       modelRequest = null;
       setModelReceipt(null);
@@ -170,8 +136,6 @@ export function createCronPresentation(deps: CronPresentationDeps) {
     );
     const request = { state: cronState, agentId };
     modelRequest = request;
-    // Only the latest catalog request may publish rows or errors. A provider
-    // failure with retained rows is not a page error; the Models page names it.
     const isCurrent = () =>
       deps.active() &&
       deps.currentState() === cronState &&
@@ -191,8 +155,6 @@ export function createCronPresentation(deps: CronPresentationDeps) {
         }
       });
     setModelReceipt({ ...request, result });
-    // The boundary observes failures; fire-and-forget callers still consume
-    // completion if their view retires before reading it.
     await result.catch(() => {});
   }
 
@@ -224,39 +186,25 @@ export function createCronPresentation(deps: CronPresentationDeps) {
         loadCronStatus(current, {
           ...options,
           onDefinitionChanged(job) {
-            // Reading follows the saved definition. An open form keeps its draft and revision.
-            if (deps.readingJob() && !current.cronBusy) {
+            if (
+              (deps.readingJob() ||
+                job.pendingOwnerProfileId ||
+                current.cronEditingJob?.pendingOwnerProfileId) &&
+              !current.cronFormEdited &&
+              !isCronMutationBlocked(current, job.id)
+            ) {
               startCronEdit(current, job);
             }
           },
         }),
       );
     },
-    async mutate(
-      view: ReturnType<typeof presentation>,
-      pending: Promise<unknown>,
-      expected?: Pick<CronJob, "id" | "enabled">,
-    ) {
-      const retired = presentationLifetime.promise;
-      // Record the accepted toggle before owner publication renders native disabled.
-      // The optimistic action still waits for that publication before joining it.
-      const intent = expected ? { view, jobId: expected.id } : null;
-      if (intent && isCurrentPresentation(view)) {
-        setToggle(intent);
-      }
-      try {
-        await Promise.resolve();
-        return await presentMutation(view, pending, retired);
-      } finally {
-        setToggle((current) => (current === intent ? null : current));
-      }
+    mutate(view: ReturnType<typeof presentation>, pending: Promise<unknown>) {
+      return Promise.race([pending, presentationLifetime.promise]).catch((error: unknown) =>
+        reportActionError(view, error),
+      );
     },
     reportError: reportActionError,
-    saving: () => presentation().saving(),
-    toggleSavingJobId: () => {
-      const intent = toggle();
-      return intent?.view === presentation() ? intent.jobId : null;
-    },
     reads: { models: modelRead, modelRequest: modelReceipt },
   };
 }

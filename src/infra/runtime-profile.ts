@@ -16,8 +16,6 @@ const features = {
   qa: { bit: 4, label: "QA expression code" },
 } satisfies Record<RuntimeDynamicExecutionFeature, { bit: number; label: string }>;
 
-// Workers inherit the shared bitmap before executing plugin or Code Mode code.
-// Duplicate SDK modules use the same slot; a reload must not repeat these notices.
 const notices = resolveGlobalSingleton(Symbol.for("openclaw.runtimeExecutionNotices"), () => {
   const key = "openclaw.runtimeExecutionNotices";
   const inherited: unknown = getEnvironmentData(key);
@@ -26,7 +24,6 @@ const notices = resolveGlobalSingleton(Symbol.for("openclaw.runtimeExecutionNoti
   return new Int32Array(buffer);
 });
 
-/** Performance information only; trust and execution authority stay with their owners. */
 export function noteRuntimeDynamicExecution(feature: RuntimeDynamicExecutionFeature): void {
   if (getRuntimeExecutionProfile() !== "embedded-aot") {
     return;
@@ -48,7 +45,6 @@ export function noteRuntimePluginExecution(modulePath: string): void {
   }
 }
 
-/** Add guidance only after the runtime actually rejects code or cannot find a module. */
 export function annotateRuntimeExecutionError(error: unknown, feature: string): unknown {
   const message = formatErrorMessage(error);
   let guidance: string;

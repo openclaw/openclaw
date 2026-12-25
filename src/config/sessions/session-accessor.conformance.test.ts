@@ -47,7 +47,6 @@ import { markCanonicalSessionValidationPending } from "./session-canonical-key.j
 import { listSessionChildEntriesReadOnly } from "./session-entry-children-read.js";
 import type { SessionEntry } from "./types.js";
 
-// Keep accessor conformance independent of any real openclaw.json on the machine.
 vi.mock("../config.js", async () => ({
   ...(await vi.importActual<typeof import("../config.js")>("../config.js")),
   getRuntimeConfig: vi.fn().mockReturnValue({}),
@@ -325,7 +324,6 @@ describe("session accessor SQLite conformance", () => {
     );
     const orphanArchive = files.find((file) => file.startsWith("orphan-lifecycle.jsonl.deleted."));
     expect(removedArchive).toBeDefined();
-    // Route-referenced orphan history is retained in SQLite, not archived.
     expect(orphanArchive).toBeUndefined();
     await expect(
       loadTranscriptEvents(scopedTranscript("agent:main:orphan", "orphan-lifecycle")),
@@ -604,6 +602,11 @@ describe("session accessor SQLite conformance", () => {
       message: expect.objectContaining({ content: "first attempt" }),
       messageId: eventId,
     });
+    expect(appended?.anchor?.displaySeq).toBe(1);
+    expect(replayed?.anchor).toMatchObject({
+      displaySeq: appended?.anchor?.displaySeq,
+      recordTimestampMs: appended?.anchor?.recordTimestampMs,
+    });
     await expect(loadTranscriptEvents(scope)).resolves.toEqual([
       expect.objectContaining({ type: "session" }),
       expect.objectContaining({
@@ -849,7 +852,6 @@ describe("sqlite session normalization", () => {
       { ...scopeFor("agent:main:subagent:stale"), sessionId: "stale-session" },
       staleTranscriptEvent,
     );
-    // A publisher's temporary file must not satisfy the archive-ready check.
     const pendingArchive = encodeSessionArchiveContent('{"id":"unpublished-event"}\n');
     fs.writeFileSync(
       path.join(
@@ -1184,9 +1186,6 @@ describe("sqlite session normalization", () => {
       modelOverride: "gpt-5.5",
     }));
 
-    // Live sessions are never save-time budget victims: byte pressure is
-    // handled by the async physical-budget pass, which only reclaims
-    // historical generations no entry, route, or admission references.
     expect(
       listSessionEntryRows(storeScope())
         .map((summary) => summary.sessionKey)
@@ -1220,7 +1219,6 @@ describe("sqlite session normalization", () => {
         "INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (?, ?, ?, ?)",
       )
       .run(legacyKey, entry.sessionId, JSON.stringify(entry), entry.updatedAt);
-    // The entry identity is valid; admission must still reject its delivery-key alias.
     database.db
       .prepare("UPDATE session_nodes SET entry_valid = 1 WHERE session_key = ?")
       .run(legacyKey);
@@ -1292,5 +1290,3 @@ describe("sqlite session normalization", () => {
     expect(() => listSessionEntryRows(storeScope())).toThrow("openclaw doctor --fix");
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

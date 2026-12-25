@@ -11,11 +11,13 @@ import {
 } from "../../auto-reply/chunk.js";
 import {
   hasControlCommand,
+  hasExecutableCommand,
   isControlCommandMessage,
   shouldComputeCommandAuthorized,
 } from "../../auto-reply/command-detection.js";
 import { shouldHandleTextCommands } from "../../auto-reply/commands-registry.js";
 import {
+  runReplyDispatcherSettledTasks,
   settleReplyDispatcher,
   withReplyDispatcher,
 } from "../../auto-reply/dispatch-dispatcher.js";
@@ -113,7 +115,6 @@ import { createChannelRuntimeContextRegistry } from "./channel-runtime-contexts.
 import { getPluginRuntimeGenerationRegistry } from "./generation-state.js";
 import type { PluginRuntime } from "./types.js";
 
-// Text and registration helpers must not initialize the agent dispatch graph.
 const dispatchLowLevelChannelReplyFromConfig = createLazyRuntimeMethod(
   createLazyRuntimeModule(() => import("../../auto-reply/reply/dispatch-from-config.js")),
   (runtime) => runtime.dispatchLowLevelChannelReplyFromConfig,
@@ -134,6 +135,18 @@ function bindChannelCallbacks<T extends object>(callbacks: T, consumer: PluginIn
     get: (target, key) =>
       consumer.run(() => {
         const value: unknown = Reflect.get(target, key, target);
+        if (key === "onQueuedFollowupReplyBatch" && typeof value === "function") {
+          const originalCallback = getPluginOriginalValue(value, instance);
+          return typeof originalCallback === "function"
+            ? consumer.wrap(
+                new Proxy(originalCallback, {
+                  apply: (_target, _receiver, args) => Reflect.apply(value, undefined, args),
+                  construct: (_target, args, newTarget) =>
+                    Reflect.construct(value, args, newTarget),
+                }),
+              )
+            : value;
+        }
         return value && typeof value === "object"
           ? (getPluginOriginalValue(value, instance) ?? value)
           : value;
@@ -155,7 +168,6 @@ function bindChannelDelivery<
   if (consumer && custody) {
     adoption = source && bindChannelCallbacks(source, consumer);
     replyOptions = {
-      // Restore same-owner data before copying a prewrapped options object.
       ...(replyOptions ? bindChannelCallbacks(replyOptions, consumer) : {}),
       [replyCallbackCustody]: custody,
       ...(adoption ? { turnAdoptionLifecycle: adoption } : {}),
@@ -238,8 +250,6 @@ const runChannelTurn = ((params: Parameters<typeof runChannelTurnCore>[0]) =>
         return original;
       }
       if (turn.turnAdoptionLifecycle) {
-        // Core assembly selects this top-level lifecycle, not the resolved turn's.
-        // Prepared dispatch closures keep their original exact lifecycle identity.
         preparedTurn.turnAdoptionLifecycle = bindChannelCallbacks(
           turn.turnAdoptionLifecycle,
           consumer,
@@ -295,8 +305,6 @@ export function createRuntimeChannel(options?: {
     resolveStorePath: resolveSessionStorePathCore,
     readSessionUpdatedAt,
     readSessionUpdatedAtAsync: readSessionUpdatedAtInWorker,
-    // Plugin runtime property names are a shipped contract; the implementations
-    // route through the session accessor boundary.
     recordSessionMetaFromInbound: (params: Parameters<typeof recordInboundSessionMeta>[0]) =>
       recordInboundSessionMeta(params).then(copyMutableSessionEntry),
     recordInboundSession,
@@ -323,10 +331,15 @@ export function createRuntimeChannel(options?: {
       createReplyDispatcherWithTyping,
       resolveEffectiveMessagesConfig,
       resolveHumanDelayConfig,
-      dispatchReplyFromConfig: (params) =>
-        (options?.dispatchReplyFromConfig ?? dispatchLowLevelChannelReplyFromConfig)(
-          publicChannelTurn(params),
-        ),
+      dispatchReplyFromConfig: async (params) => {
+        try {
+          return await (options?.dispatchReplyFromConfig ?? dispatchLowLevelChannelReplyFromConfig)(
+            publicChannelTurn(params),
+          );
+        } finally {
+          void runReplyDispatcherSettledTasks(params.dispatcher);
+        }
+      },
       withReplyDispatcher,
       settleReplyDispatcher,
       finalizeInboundContext,
@@ -386,6 +399,7 @@ export function createRuntimeChannel(options?: {
       resolveInboundDebounceMs,
     },
     commands: {
+      hasExecutableCommand,
       resolveCommandAuthorizedFromAuthorizers,
       isControlCommandMessage,
       shouldComputeCommandAuthorized,

@@ -5,6 +5,7 @@ import {
   prepareSessionRowPublicationScope,
   sessionChangeAffectsStoredRow,
 } from "../sessions/session-row-facts.js";
+import { projectSessionUtilitySelection } from "./session-utility-route.js";
 
 type EntryState = {
   agentId: string;
@@ -13,7 +14,6 @@ type EntryState = {
   entry: ReturnType<typeof projectActivitySummaryEntry>;
 };
 
-/** Recap ownership retains eligibility and the saved recap, not unrelated session payloads. */
 export function projectActivitySummaryEntry(entry: SessionEntry, route = entry) {
   return {
     sessionId: entry.sessionId,
@@ -27,17 +27,10 @@ export function projectActivitySummaryEntry(entry: SessionEntry, route = entry) 
     category: entry.category,
     owner: entry.owner,
     createdActor: entry.createdActor,
-    providerOverride: route.providerOverride,
-    modelOverride: route.modelOverride,
-    modelOverrideSource: route.modelOverrideSource,
-    modelOverrideRouteResolution: route.modelOverrideRouteResolution,
-    modelOverrideFallbackOriginProvider: route.modelOverrideFallbackOriginProvider,
-    modelOverrideFallbackOriginModel: route.modelOverrideFallbackOriginModel,
-    authProfileOverride: route.authProfileOverride,
+    ...projectSessionUtilitySelection(route),
   };
 }
 
-/** Refresh tracked recap entries from the same receipts that publish committed session rows. */
 export function subscribeActivitySummaryEntryReceipts<T extends EntryState>(
   states: ReadonlyMap<string, T>,
   drop: (state: T) => void,

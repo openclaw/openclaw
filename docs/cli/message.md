@@ -1,53 +1,41 @@
 ---
-summary: "CLI reference for `openclaw message` (send + channel actions)"
+summary: "Send messages, polls, and reactions, and manage channels with `openclaw message`"
 read_when:
-  - Adding or modifying message CLI actions
-  - Changing outbound channel behavior
+  - Sending a message, file, or poll from a terminal or script
+  - Reading, editing, or reacting to channel messages from the CLI
 title: "Message"
 ---
 
 # `openclaw message`
 
-Single outbound command for sending messages and channel actions across
-Discord, Google Chat, iMessage, Matrix, Mattermost (plugin), Microsoft Teams,
-Signal, Slack, Telegram, and WhatsApp.
+Send messages and run channel actions from the command line.
 
 ```bash
-openclaw message <subcommand> [flags]
+openclaw message send --channel telegram --target @mychat --message "hi"
 ```
 
 ## Channel selection
 
-- `--channel <name>` is required if more than one channel is configured; with
-  exactly one channel configured, that channel is the default.
-- Values: `discord|googlechat|imessage|matrix|mattermost|msteams|signal|slack|telegram|whatsapp`
-  (Mattermost requires the plugin).
-- Channel-prefixed targets (for example `discord:channel:123`) resolve the
-  owning plugin without an explicit `--channel`.
+With one enabled channel, you can leave out `--channel`. With more, pass
+`--channel <name>` or put the channel in the target, for example
+`discord:channel:123`.
 
-With an explicit channel, Gateway-owned actions such as `read --channel discord`
-validate config without running local state migrations. They require a reachable
-Gateway. Local actions, broadcasts, dry-runs, and commands that need local channel
-discovery retain local config and plugin preparation.
+Values are `discord`, `googlechat`, `imessage`, `matrix`, `mattermost` (needs the
+plugin), `msteams`, `signal`, `slack`, `telegram`, and `whatsapp`. A channel with
+`channels.<id>.enabled: false` cannot be used.
 
 ## Agent ownership
 
-`openclaw message` uses the configured
-[System Agent](/gateway/config-agents/heartbeat-compaction-and-streaming#agents.defaults.systemagent)
-as its agent owner, falling back to a retained legacy owner or the sole configured
-agent when the System Agent is unset.
-
-In an explicit multi-agent configuration without an owner, the command stops
-before sending. Choose an existing agent ID from `openclaw agents list`, set it
-as the System Agent, then retry:
+Messages are sent for the
+[System Agent](/gateway/config-agents/heartbeat-compaction-and-streaming#agents.defaults.systemagent),
+or for your only agent. If you have several agents and no System Agent, the command
+stops before sending. Set one, which also affects other system work:
 
 ```bash
 openclaw config set agents.defaults.systemAgent.agentId <id>
 ```
 
-This setting also selects the owner for other ambient system work. The message
-command does not accept `--agent`; `--channel` and `--account` select the channel
-and channel account.
+There is no `--agent` option.
 
 ## Target formats (`-t, --target`)
 
@@ -64,51 +52,24 @@ and channel account.
 | Telegram            | chat id, `@username`, or a forum topic target: `<chatId>:topic:<topicId>` (or `--thread-id <topicId>`)     |
 | WhatsApp            | E.164, group JID (`...@g.us`), or Channel/Newsletter JID (`...@newsletter`)                                |
 
-Channel name lookup: for providers with a directory (Discord/Slack/etc), names
-like `Help` or `#help` resolve via the directory cache, falling back to a live
-directory lookup on a cache miss where the provider supports it.
+Where the channel has a directory, such as Discord and Slack, you can also use a name
+like `#help`.
 
 ## Common flags
 
-Every action accepts: `--channel <name>`, `--account <id>`, `--json`,
-`--dry-run`, `--verbose`. Actions that take a destination also accept
-`-t, --target <dest>`.
+| Flag                  | Description                                                                               |
+| --------------------- | ----------------------------------------------------------------------------------------- |
+| `--channel <name>`    | Channel to use.                                                                           |
+| `--account <id>`      | Channel account to use. Leave it out for the default account; an empty value is an error. |
+| `-t, --target <dest>` | Where to send, for actions that need a destination.                                       |
+| `--dry-run`           | Show what would happen without doing it.                                                  |
+| `--json`              | Print the full result as JSON.                                                            |
+| `--verbose`           | Print more detail.                                                                        |
 
-Human-readable summaries and tables neutralize terminal control sequences from
-channel-provided text before styling. `--json` retains the original channel data.
+If a [SecretRef](/gateway/secrets) for the selected channel or account cannot be
+resolved, the action fails. Problems with other channels do not matter.
 
-An explicitly empty or whitespace-only `--account` value is rejected. Omit the
-option to use the existing default or bound account, including when a shell
-variable is empty. Nonblank account values keep their existing selection rules.
-
-An explicitly empty or whitespace-only `--channel` value is also rejected. Omit
-the option to select the sole configured channel, or use a channel-prefixed
-target when supported.
-
-Discord message bodies, captions, poll context, and component text retain
-leading indentation. Existing empty-message validation still applies.
-Ordinary message and caption delivery still trims trailing whitespace.
-
-Local message actions run the loaded plugins' shutdown hooks before exiting, including
-after an action fails. These hooks have a 2.5-second overall budget and do not change
-the action's exit status. `message read` skips these shutdown hooks. The executable
-then drains shared-state database workers within its existing five-second cleanup
-budget. If plugin disposal is still pending, it records a deferral and schedules that
-drain after disposal settles, preserving state for unfinished writes without making
-the command wait again. Cleanup warnings preserve the action's result; they do not
-claim the unfinished cleanup completed.
-
-## SecretRef resolution
-
-`openclaw message` resolves channel SecretRefs before running the action,
-scoped as narrowly as possible:
-
-- channel-scoped when `--channel` is set (or inferred from a prefixed target)
-- account-scoped when `--account` is also set
-- all configured channels when neither is set
-
-Unresolved SecretRefs on unrelated channels never block a targeted action; an
-unresolved SecretRef on the selected channel/account fails the action closed.
+Some actions, such as `read --channel discord`, need a running Gateway.
 
 ## Actions
 
@@ -116,8 +77,8 @@ unresolved SecretRef on the selected channel/account fails the action closed.
 
 | Action          | Channels                                                                                                        | Required                                                       | Notes                                                                                                                                                                                                                                                                                                  |
 | --------------- | --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `send`          | Discord, Google Chat, iMessage, Matrix, Mattermost (plugin), Microsoft Teams, Signal, Slack, Telegram, WhatsApp | `--target`, plus one of `--message`/`--media`/`--presentation` | See [Send](#send) below.                                                                                                                                                                                                                                                                               |
-| `poll`          | Discord, Matrix, Microsoft Teams, Telegram, WhatsApp                                                            | `--target`, `--poll-question`, `--poll-option` (repeat)        | See [Poll](#poll) below.                                                                                                                                                                                                                                                                               |
+| `send`          | Discord, Google Chat, iMessage, Matrix, Mattermost (plugin), Microsoft Teams, Signal, Slack, Telegram, WhatsApp | `--target`, plus one of `--message`/`--media`/`--presentation` | See [Send](#send).                                                                                                                                                                                                                                                                                     |
+| `poll`          | Discord, Matrix, Microsoft Teams, Telegram, WhatsApp                                                            | `--target`, `--poll-question`, `--poll-option` (repeat)        | See [Poll](#poll).                                                                                                                                                                                                                                                                                     |
 | `react`         | Discord, Matrix, Nextcloud Talk, Signal, Slack, Telegram, WhatsApp                                              | `--message-id`, `--target`                                     | `--emoji`, `--remove` (needs `--emoji`; omit it to clear own reactions where supported, see [Reactions](/tools/reactions)). WhatsApp: `--participant`, `--from-me`. Signal group reactions require `--target-author` or `--target-author-uuid`. Nextcloud Talk only adds reactions; `--remove` errors. |
 | `reactions`     | Discord, Matrix, Microsoft Teams, Slack                                                                         | `--message-id`, `--target`                                     | `--limit`.                                                                                                                                                                                                                                                                                             |
 | `read`          | Discord, Matrix, Microsoft Teams, Slack                                                                         | `--target`                                                     | `--limit`, `--message-id`, `--before`, `--after`. Discord: `--around`. Slack: `--message-id` reads a specific timestamp, combine with `--thread-id` for an exact thread reply. Matrix: `--before`/`--after` take a `nextBatch`/`prevBatch` token from a previous read, not an event id.                |
@@ -129,21 +90,11 @@ unresolved SecretRef on the selected channel/account fails the action closed.
 | `search`        | Discord, Microsoft Teams                                                                                        | `--query`                                                      | `--guild-id` (Discord; resolved from `--channel-id` when omitted), `--channel-id` (required for Microsoft Teams as Graph `<team-id>/<channel-id>`), `--channel-ids` (repeat), `--author-id`, `--author-ids` (repeat), `--limit`.                                                                       |
 | `member info`   | Discord, Matrix, Microsoft Teams, Slack                                                                         | `--user-id`                                                    | `--channel-id` (required for Matrix and Microsoft Teams), `--guild-id` (Discord).                                                                                                                                                                                                                      |
 
-On Discord, Matrix, and Slack, `pins --limit <n>` returns at most `<n>` pinned
-messages in the same order as an unlimited listing, including in `--json` output.
-Omit `--limit` to list all pins on these channels.
-
-Reaction listings show labels, counts, and available users as plain terminal text.
-Use `--json` for the complete channel result.
-
-The legacy `message read --include-thread` spelling remains accepted for existing
-scripts but has no effect.
+`pins` lists every pin on Discord, Matrix, and Slack unless you set `--limit`.
 
 ### Member info
 
-Use `--channel-id` to select a Matrix room or a Microsoft Teams standard channel.
-Teams requires the Graph `<team-id>/<channel-id>` form because the CLI has no
-current conversation. Provider access and membership checks still apply.
+Matrix needs a room and Microsoft Teams a standard channel, as `<team-id>/<channel-id>`:
 
 ```bash
 openclaw message member info --channel matrix \
@@ -160,31 +111,27 @@ openclaw message send --channel discord \
   --target channel:123 --message "hi" --reply-to 456
 ```
 
-- `--media <path-or-url>`: attach image/audio/video/document (local path or
-  URL). Repeat to send multiple files in order; Telegram groups consecutive
-  photos into [albums](/channels/telegram/media#photo-albums).
-- `--presentation <json>`: shared payload with `text`, `context`, `divider`,
-  `chart`, `table`, `buttons`, and `select` blocks, rendered per channel
-  capability. See [Message Presentation](/plugins/message-presentation).
-- `--delivery <json>`: generic delivery preferences, for example `{"pin":
-  true}`. `--pin` is shorthand for pinned delivery when the channel supports
-  it.
-- `--reply-to <id>`, `--thread-id <id>` (Telegram forum topic; Slack thread
-  timestamp, same field as `--reply-to`).
-- `--force-document`: preserve original image bytes on Slack, or send
-  images/GIFs/videos as documents on Telegram and WhatsApp, to avoid channel
-  compression.
-- `--silent` (Telegram, Discord): send without a notification.
-- `--gif-playback` (WhatsApp only): treat video media as GIF playback.
+| Flag                    | Description                                                                                                                    |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `--message <text>`      | Message text.                                                                                                                  |
+| `--media <path-or-url>` | Attach a file. Repeat for more. Telegram groups photos into [albums](/channels/telegram/rich-messages-and-media#photo-albums). |
+| `--presentation <json>` | Buttons, selects, tables, charts, and text blocks. See [Message Presentation](/plugins/message-presentation).                  |
+| `--pin`                 | Pin the message where supported. The same as `--delivery '{"pin": true}'`.                                                     |
+| `--delivery <json>`     | Delivery preferences.                                                                                                          |
+| `--reply-to <id>`       | Reply to a message. On Slack, a thread timestamp.                                                                              |
+| `--thread-id <id>`      | Telegram forum topic, or Slack thread timestamp.                                                                               |
+| `--force-document`      | Send images and videos without channel compression (Slack, Telegram, WhatsApp). On WhatsApp, also send audio as a document.    |
+| `--silent`              | Send without a notification (Telegram, Discord).                                                                               |
+| `--gif-playback`        | Play a video as a GIF (WhatsApp).                                                                                              |
 
-When a send is suppressed by a message hook, fails, or only partially succeeds,
-the command explains the outcome and exits nonzero. Partial delivery keeps any
-confirmed message ID. JSON failures include `ok: false`, `deliveryStatus`, and
-`error`; successful JSON responses retain their existing shape.
+<Warning>
+Do not send again just because the result is not "sent". When the command reports **pending delivery**, the Gateway will deliver the message later, and sending again creates a duplicate. In JSON, `payload.status` is `delivery_queued` and `payload.delivered` is `false`. If the connection to the Gateway fails, look in the chat before you retry.
+</Warning>
 
-Session transcript mirrors show attachment filenames while retaining their media
-references. Different attachments with the same filename and caption remain
-distinct; repeating the same text and media at the transcript tail is deduplicated.
+The command exits nonzero when a send fails, is blocked by a hook, or is only partly
+delivered. JSON then has `ok: false`, `deliveryStatus`, and `error`.
+
+Buttons:
 
 ```bash
 openclaw message send --channel discord \
@@ -192,49 +139,30 @@ openclaw message send --channel discord \
   --presentation '{"blocks":[{"type":"buttons","buttons":[{"label":"Approve","value":"approve","style":"success"},{"label":"Decline","value":"decline","style":"danger"}]}]}'
 ```
 
-```bash
-openclaw message send --channel telegram --target @mychat --message "Choose:" \
-  --presentation '{"blocks":[{"type":"buttons","buttons":[{"label":"Yes","value":"cmd:yes"},{"label":"No","value":"cmd:no"}]}]}'
-```
-
-Slack renders supported chart blocks natively; other channels receive the same
-data as readable text:
+Slack shows charts and tables natively. Other channels get them as text:
 
 ```bash
 openclaw message send --channel slack --target channel:C123 \
   --presentation '{"blocks":[{"type":"chart","chartType":"bar","title":"Quarterly revenue","categories":["Q1","Q2"],"series":[{"name":"Revenue","values":[120,145]}],"xLabel":"Quarter"}]}'
 ```
 
-Slack also renders explicit table blocks natively. Other channels receive the
-caption and every row in a fixed text format:
-
 ```bash
 openclaw message send --channel slack --target channel:C123 \
   --presentation '{"title":"Pipeline report","blocks":[{"type":"table","caption":"Open pipeline","headers":["Account","Stage","ARR"],"rows":[["Acme","Won",125000],["Globex","Review",82000]],"rowHeaderColumnIndex":0}]}'
 ```
 
-Telegram Mini App buttons use `webApp` (`web_app` still parses for legacy
-JSON) and only render in private chats between a user and the bot:
+Telegram Mini App buttons use `webApp` and work only in private chats with the bot:
 
 ```bash
 openclaw message send --channel telegram --target 123456789 --message "Open app:" \
   --presentation '{"blocks":[{"type":"buttons","buttons":[{"label":"Launch","webApp":{"url":"https://example.com/app"}}]}]}'
 ```
 
-```bash
-openclaw message send --channel telegram --target @mychat \
-  --media ./diagram.png --force-document
-```
+Several files:
 
 ```bash
 openclaw message send --channel telegram --target @mychat \
   --message "Trip photos" --media ./photo-1.jpg --media ./photo-2.jpg
-```
-
-```bash
-openclaw message send --channel msteams \
-  --target conversation:19:abc@thread.tacv2 \
-  --presentation '{"title":"Status update","blocks":[{"type":"text","text":"Build completed"}]}'
 ```
 
 ### Poll
@@ -247,67 +175,60 @@ openclaw message poll --channel discord \
   --poll-multi --poll-duration-hours 48
 ```
 
-- `--poll-option <choice>`: repeat 2-12 times.
-- `--poll-multi`: allow multiple selections.
-- Discord: `--poll-duration-hours`, `--silent`, `--message`.
-- Telegram: `--poll-duration-seconds <n>` (5-604800; up to seven days), `--silent`,
-  `--poll-anonymous` / `--poll-public`, `--thread-id`.
+| Flag                                | Channels          | Description                   |
+| ----------------------------------- | ----------------- | ----------------------------- |
+| `--poll-option <choice>`            | all               | Repeat 2 to 12 times.         |
+| `--poll-multi`                      | all               | Allow several answers.        |
+| `--poll-duration-hours <n>`         | Discord           | How long the poll stays open. |
+| `--poll-duration-seconds <n>`       | Telegram          | 5 to 604800 (seven days).     |
+| `--poll-anonymous`, `--poll-public` | Telegram          | Hide or show who voted.       |
+| `--thread-id <id>`                  | Telegram          | Forum topic.                  |
+| `--silent`                          | Discord, Telegram | Send without a notification.  |
+| `--message <text>`                  | Discord           | Text to send with the poll.   |
+
+### Threads (Discord)
+
+| Action          | Required                                 | Optional                                                    |
+| --------------- | ---------------------------------------- | ----------------------------------------------------------- |
+| `thread create` | `--thread-name`, `--target` (channel id) | `--message-id`, `--message`, `--auto-archive-min`           |
+| `thread list`   | `--guild-id`                             | `--channel-id`, `--include-archived`, `--before`, `--limit` |
+| `thread reply`  | `--target` (thread id), `--message`      | `--media`, `--reply-to`                                     |
+
+`thread list` shows active threads. To see public archived threads instead, add
+`--include-archived` and `--channel-id`:
 
 ```bash
-openclaw message poll --channel telegram \
-  --target @mychat \
-  --poll-question "Lunch?" \
-  --poll-option Pizza --poll-option Sushi \
-  --poll-duration-seconds 120 --silent
+openclaw message thread list --channel discord --guild-id 123 \
+  --channel-id 456 --include-archived --json
 ```
 
-```bash
-openclaw message poll --channel msteams \
-  --target conversation:19:abc@thread.tacv2 \
-  --poll-question "Lunch?" \
-  --poll-option Pizza --poll-option Sushi
-```
+If `payload.hasMore` is true, pass `payload.nextBefore` to `--before` for the next page.
+Private archived threads are not listed. If you know a thread's id, read it with
+`message read --channel discord --target channel:<thread-id>`.
 
-### Threads
+### Emojis and stickers
 
-- `thread create`: channels Discord. Required: `--thread-name`, `--target`
-  (channel id). Optional: `--message-id`, `--message`, `--auto-archive-min`.
-- `thread list`: channels Discord. Required: `--guild-id`. Optional:
-  `--channel-id`, `--include-archived`, `--before`, `--limit`.
-- `thread reply`: channels Discord. Required: `--target` (thread id),
-  `--message`. Optional: `--media`, `--reply-to`.
+| Action           | Channels       | Required                                                                      | Optional              |
+| ---------------- | -------------- | ----------------------------------------------------------------------------- | --------------------- |
+| `emoji list`     | Discord, Slack | `--guild-id` (Discord)                                                        |                       |
+| `emoji upload`   | Discord        | `--guild-id`, `--emoji-name`, `--media`                                       | `--role-ids` (repeat) |
+| `sticker send`   | Discord        | `--target`, `--sticker-id` (repeat)                                           | `--message`           |
+| `sticker upload` | Discord        | `--guild-id`, `--sticker-name`, `--sticker-desc`, `--sticker-tags`, `--media` |                       |
 
-### Emojis
+### Server management (Discord)
 
-- `emoji list`: Discord (`--guild-id`), Slack (no extra flags).
-- `emoji upload`: Discord. Required: `--guild-id`, `--emoji-name`, `--media`.
-  Optional: `--role-ids` (repeat).
-
-### Stickers
-
-- `sticker send`: Discord. Required: `--target`, `--sticker-id` (repeat).
-  Optional: `--message`.
-- `sticker upload`: Discord. Required: `--guild-id`, `--sticker-name`,
-  `--sticker-desc`, `--sticker-tags`, `--media`.
-
-### Roles, channels, voice, events (Discord)
-
-- `role info`: `--guild-id`.
-- `role add` / `role remove`: `--guild-id`, `--user-id`, `--role-id`.
-- `channel info`: `--target`.
-- `channel list`: `--guild-id`.
-- `voice status`: `--guild-id`, `--user-id`.
-- `event list`: `--guild-id`.
-- `event create`: required `--guild-id`, `--event-name`, `--start-time`;
-  optional `--end-time`, `--desc`, `--channel-id`, `--location`,
-  `--event-type`, `--image <url-or-path>`.
-
-### Moderation (Discord)
-
-- `timeout`: `--guild-id`, `--user-id`; optional `--duration-min` or
-  `--until` (omit both to clear the timeout), `--reason`.
-- `kick`: `--guild-id`, `--user-id`, `--reason`.
-- `ban`: `--guild-id`, `--user-id`, `--delete-days`, `--reason`.
+| Action                    | Required                                     | Optional                                                                                      |
+| ------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `role info`               | `--guild-id`                                 |                                                                                               |
+| `role add`, `role remove` | `--guild-id`, `--user-id`, `--role-id`       |                                                                                               |
+| `channel info`            | `--target`                                   |                                                                                               |
+| `channel list`            | `--guild-id`                                 |                                                                                               |
+| `voice status`            | `--guild-id`, `--user-id`                    |                                                                                               |
+| `event list`              | `--guild-id`                                 |                                                                                               |
+| `event create`            | `--guild-id`, `--event-name`, `--start-time` | `--end-time`, `--desc`, `--channel-id`, `--location`, `--event-type`, `--image <url-or-path>` |
+| `timeout`                 | `--guild-id`, `--user-id`                    | `--duration-min` or `--until` (leave out both to end the timeout), `--reason`                 |
+| `kick`                    | `--guild-id`, `--user-id`                    | `--reason`                                                                                    |
+| `ban`                     | `--guild-id`, `--user-id`                    | `--delete-days`, `--reason`                                                                   |
 
 ### Broadcast
 
@@ -315,12 +236,11 @@ openclaw message poll --channel msteams \
 openclaw message broadcast --targets <target...> [--channel all] [--message <text>] [--media <url>] [--dry-run]
 ```
 
-Sends one payload to multiple targets. `--targets` takes a space-separated
-list. Use `--channel all` to target every configured provider.
+Sends one message to several targets. Separate the targets with spaces. Use
+`--channel all` for every configured channel.
 
-If any target fails, is suppressed, or only partially delivers, the broadcast
-exits nonzero. Text output identifies failed targets; JSON reports `ok: false`
-and retains every target's result, including failures returned by channel plugins.
+The command exits nonzero if any target fails. The output names the failed targets. As
+with `send`, do not send again to targets that are pending (`delivery_queued`).
 
 ## Related
 

@@ -1,71 +1,50 @@
 ---
-summary: "Edit and inspect MCP servers from the browser Control UI settings page"
+summary: "Add, edit, and sign in to MCP servers in the Control UI"
 title: "MCP in the Control UI"
 read_when:
   - Editing MCP config from a browser instead of the CLI
   - Looking for the Control UI MCP inventory or enablement toggles
 ---
 
-The Control UI has a dedicated MCP settings page for operator edits and quick
-inventory.
-
 ## Control UI
 
-The browser Control UI includes a dedicated MCP settings page at `/settings/mcp`; the previous `/mcp` path remains an alias. The page shows configured server counts, enabled/OAuth/filter summaries, per-server transport rows, enable/disable controls, common CLI commands, and a scoped editor for the `mcp` config section.
+Open **MCP** in the Control UI settings (`/settings/mcp`) to manage your MCP servers.
+To add one from a chat, see [Connect MCP servers](/tools/mcp).
 
-For a shorter setup walkthrough covering Settings, the composer path (**+** → **Plugins** → **Add MCP server…**) and its **This session** / **Everywhere** scopes, CLI, and direct config, see [Connect MCP servers](/tools/mcp).
+On this page you can:
 
-Use the page for operator edits and quick inventory. Use `openclaw mcp doctor --probe` or `openclaw mcp probe` when you need live server proof.
+- See each server's transport, sign-in, tool filter, and timeouts.
+- Turn a server off without deleting it.
+- Edit the `mcp` config, for example to add a server, headers, or TLS settings.
+  Edits are saved and applied automatically.
+- Sign in to a server that uses a shared OAuth account. This needs an administrator.
 
-Enabled plugin detail pages show **Accounts** for their declared HTTP MCP servers
-with `auth: "oauth"`. Choose **Sign in**, complete the provider's sign-in and consent,
-then return to OpenClaw. The page refreshes its saved status and shows **Connected**
-after authorization is saved. **Edit** opens the MCP settings page. Sign-in requires
-an administrator connection.
+The page does not connect to servers. **Signed in** means that a sign-in is saved, not
+that the server works. To test a server, stop the Gateway and run
+`openclaw mcp doctor --probe`.
 
-For shared OAuth, an owner can also ask the agent to connect in a direct chat, or
-run `openclaw mcp login <name>` while the Gateway runs. After approval, the next
-turn can use the account without restarting the Gateway. See
-[OAuth workflow](/cli/mcp/transports#oauth-workflow) for public-origin, loopback,
-and pasted-redirect instructions.
+### Plugin accounts and credentials
 
-If sign-in fails, the dialog distinguishes an expired attempt, provider refusal,
-an unverifiable provider, rejected connection settings, and network failures.
-Close the dialog and follow its recovery message before starting sign-in again.
-Provider-supplied error descriptions, callback codes, and tokens are not shown.
-If credentials were saved before cleanup failed, the dialog says so; check the
-account status before repeating sign-in. Gateway logs record a bounded failure
-category without copying the provider's response into the message.
+Plugins can bring their own MCP servers, which work as soon as the plugin is on. To
+override one, add `mcp.servers.<name>` to your config; `enabled: false` turns it off.
 
-Plugin declarations work directly after installation and enablement; no duplicate
-`mcp.servers` entry is needed. An explicit `mcp.servers.<name>` entry overrides the
-plugin's definition, including `enabled: false` to disable that server.
+On the page of an installed plugin:
 
-Plugins with declared API-key fields also show **Credentials**, including their
-environment variable names. **Configure** opens the existing plugin Settings editor
-for keys and secret references. Configured keys show a checkmark and **Configured**,
-with **Edit** returning to that editor. These sections appear only after installation, not
-in the pre-install catalog preview. Credential presence does not verify that a
-key or secret reference works with the service.
+- **Accounts** lists its servers that use OAuth. Choose **Sign in**, finish in the
+  browser tab, and return. If no tab opens, choose **Reopen browser tab**. The account
+  then shows **Connected**.
+- **Credentials** lists the API keys it needs. Choose **Configure** to set them.
+  **Configured** means that a key is saved, not that it works.
 
-The server name and URL must match the plugin's active MCP declaration. This
-section does not check service health or discover OAuth for an unconfigured URL.
-Local stdio servers, per-requester accounts, and `oauth.authProfileId` connections
-keep their existing authentication setup paths.
+If a page asks you to confirm a Gateway address, check that it is yours. See
+[callback relay](/cli/mcp/transports#control-ui-callback-relay).
 
-Operator workflow:
+If sign-in fails, follow the message in the dialog before you try again. If it says
+that the credentials were saved, check the account status first. For other ways to
+sign in, see [OAuth workflow](/cli/mcp/transports#oauth-workflow).
 
-1. Open the Control UI and choose **MCP**.
-2. Review the summary cards for total, enabled, OAuth, and filtered servers.
-3. Use each server row for transport, auth, filter, timeout, and command hints.
-4. Turn a server off to keep its definition but exclude it from runtime discovery. The switch shows your choice while it saves and returns to the saved setting if the write fails. Turning it on does not confirm a connection or make tools available immediately.
-5. Edit the scoped `mcp` config section for structural changes such as new servers, headers, TLS, OAuth metadata, or tool filters.
-6. Choose **Save** to persist config only, or **Save & Publish** to apply through the Gateway config path.
-7. Run `openclaw mcp doctor --probe` when you need live proof that the edited server starts and lists tools.
+## Related
 
-Notes:
-
-- command snippets quote server names so unusual names remain copyable in a shell
-- displayed URL-like values are redacted before rendering when they contain embedded credentials
-- the page does not start MCP transports by itself
-- OAuth credentials saved by the running Gateway are available on the next agent turn without a reload or restart; other MCP config changes follow their runtime's normal publication lifecycle
+- [Connect MCP servers](/tools/mcp)
+- [Manage saved MCP servers](/cli/mcp/registry)
+- [Transports and OAuth](/cli/mcp/transports)

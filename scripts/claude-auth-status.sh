@@ -7,9 +7,9 @@ OPENCLAW_AUTH="$HOME/.openclaw/agents/main/agent/auth-profiles.json"
 RED='\033[0;31m'
 YELLOW='\033[1;33m'
 GREEN='\033[0;32m'
-NC='\033[0m' # No Color
+NC='\033[0m'
 
-# Output mode: "full" (default), "json", or "simple"
+
 OUTPUT_MODE="${1:-full}"
 
 STATUS_JSON="$(openclaw models status --json 2>/dev/null || true)"

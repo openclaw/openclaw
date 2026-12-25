@@ -1,0 +1,477 @@
+import { extractBalancedJsonFragments } from "@openclaw/normalization-core";
+import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { hasNonEmptyString } from "@openclaw/normalization-core/string-coerce";
+import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { ALL_THINKING_LEVELS } from "../../auto-reply/thinking.shared.js";
+import {
+  extractErrorHttpStatus,
+  isNonValidationStatus,
+  isPublicProviderFailureCode,
+  parseApiErrorInfo,
+  stripRetryTiming,
+  type ApiRejection,
+} from "../../shared/assistant-error-format.js";
+import { readStoredRequestFailureId } from "../../shared/provider-run-failure-shape.js";
+import { classifyFailoverReasonFromCode } from "../failover/classification-rules.js";
+import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-tables.js";
+import {
+  isAuthErrorMessage,
+  isAuthPermanentErrorMessage,
+  isBillingErrorMessage,
+  isOverloadedErrorMessage,
+  isRateLimitErrorMessage,
+  isServerErrorMessage,
+  isTimeoutErrorMessage,
+  isUnsupportedReasoningEffortParameterError,
+} from "../failover/message-patterns.js";
+import { isModelNotFoundErrorMessage } from "../live-model-errors.js";
+
+const EFFORT_CONTROL =
+  /(?<![\w./-])(?:think(?:ing)?(?:[._]|\s+)(?:value|level|budget)|(?:chat_template_kwargs\.)?reasoning(?:[._]|\s+)(?:effort|level|budget))(?![\w/-]|\.[\w/-])/i;
+const SUMMARY = /\b(?:(?:reasoning|thinking)(?:[._]|\s+))?summar(?:y|ies)\b/i;
+
+function requiresReasoningInClause(text: string) {
+  // After splitting on a summary, "cannot be disabled for reasoning..."
+  // still describes that summary. Start at the next reasoning subject.
+  const start = text.search(/\b(?:requires )?reasoning/i);
+  return start >= 0 && isReasoningConstraintErrorMessage(text.slice(start));
+}
+
+function explicitlyRejectsEffort(text: string) {
+  const effort = EFFORT_CONTROL.exec(text);
+  if (!effort) {
+    return false;
+  }
+  // Match the target of "invalid parameter" or "unsupported value for".
+  // An unrelated parameter can mention the current effort as context.
+  const before = text.slice(0, effort.index).replace(/[\s:'"`\\]+$/, "");
+  if (
+    /\b(?:unsupported|invalid|unrecognized|unknown|unexpected)(?:\s+(?:model )?(?:parameter|field|option|(?:keyword )?argument|value))?$/i.test(
+      before,
+    ) ||
+    /\b(?:invalid|unsupported) value(?::?\s+\S+)? for$/i.test(before) ||
+    /\bvalue:?\s+\S+ is not supported with the$/i.test(before)
+  ) {
+    return true;
+  }
+  // "Effort is invalid" names the control. "X for this effort is
+  // invalid" names X, even when the message goes on to list values.
+  const after = text.slice(effort.index + effort[0].length);
+  return (
+    !/\b(?:with|for|using|of)(?: (?:this|the|your|current|requested))?$/i.test(before) &&
+    /^["'`\\]*[\s:=]*(?:(?:["'`][^"'`]+["'`]|[\w.-]+)\s+)?(?:is\s+)?(?:not allowed|not supported|unsupported|invalid|unrecognized)\b/i.test(
+      after,
+    )
+  );
+}
+
+export function readSupportedThinkingValues(raw: string) {
+  // Stop at explanatory notes, preserving periods inside provider values.
+  const fragment =
+    raw
+      .match(/supported values(?: are)?:\s*([^\r\n]+)/i)?.[1]
+      ?.split(/\.(?=\s|$)|\s+(?:\(|with\s|when\s)/i, 1)[0] ?? "";
+  const quoted = Array.from(fragment.matchAll(/['"]([^'"]+)['"]/g), ([, value]) => value);
+  return normalizeStringEntries(
+    quoted.length > 0
+      ? quoted
+      : fragment
+          .split(/,|\band\b/gi)
+          .map((entry) => entry.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, "")),
+  );
+}
+
+type ThinkingRejection =
+  | { kind: "summary" }
+  | { kind: "unsupported-effort"; raw: string }
+  | { kind: "effort"; raw: string; requiresReasoning: boolean };
+
+type RejectionDetail = Partial<NonNullable<ApiRejection["rejection"]>>;
+
+function rejectionLabels(failure: Partial<ApiRejection>, detail?: RejectionDetail | null) {
+  return detail
+    ? [detail.code, detail.type, ...(detail.additionalLabels ?? [])]
+    : [failure.errorCode, failure.errorType];
+}
+
+function nonValidationStatus(status?: number, message?: string, labels?: (string | undefined)[]) {
+  if (isNonValidationStatus(status)) {
+    return status;
+  }
+  const code = message ? extractErrorHttpStatus(message, "rejection")?.code : undefined;
+  return isNonValidationStatus(code)
+    ? code
+    : labels
+        ?.filter((label) => label && /^[45]\d{2}$/.test(label))
+        .map(Number)
+        .find(isNonValidationStatus);
+}
+
+function findNonValidationStatus(
+  failure: Partial<ApiRejection>,
+  detail: RejectionDetail | null | undefined = failure.rejection,
+) {
+  const envelope = stripRetryTiming(failure.message?.trim() ?? "");
+  return (
+    nonValidationStatus(failure.status, envelope) ??
+    nonValidationStatus(detail?.upstreamStatus, detail?.message, rejectionLabels(failure, detail))
+  );
+}
+
+export function isThinkingParentField(param: string): boolean {
+  return /^(?:reasoning|think(?:ing)?)$/i.test(param);
+}
+
+export const MAX_PROVIDER_ERROR_DEPTH = 4;
+// Only the conventional status text can stand in for a missing diagnostic.
+// Broader request labels may introduce inline JSON or a recorded conflict.
+function validationLabel(value: string) {
+  const label = value
+    .trimEnd()
+    .replace(/[.!]\s*:?$|:$/u, "")
+    .trimEnd();
+  if (
+    /^(?:bad request|unprocessable (?:entity|content)|param(?:eter)?\s+incorrect)$/iu.test(label)
+  ) {
+    return "header";
+  }
+  return /^(?:bad|invalid) request(?: error)?$/iu.test(label) ? "generic" : undefined;
+}
+
+// Providers can prefix ordinary validation text with a bracketed identifier.
+// A JSON array, even [null] or [true], is not a provider label.
+function withoutProviderLabel(value: string): string {
+  const tag = /^\[[a-z_$][\w$.-]*\](?=\s|:|$)/iu.exec(value)?.[0];
+  return tag && !Array.isArray(safeParseJson(tag))
+    ? value.slice(tag.length).replace(/^\s*:?\s*/u, "")
+    : value;
+}
+
+export function isValidationEnvelope(value: string): boolean {
+  return /^[{[<]|\{\s*"/u.test(withoutProviderLabel(value));
+}
+
+function isFailureLabel(value: unknown): boolean {
+  if (typeof value === "number") {
+    return Number.isInteger(value) && value >= 400 && value <= 599;
+  }
+  if (typeof value !== "string") {
+    return false;
+  }
+  const label = value.trim().toLowerCase();
+  return (
+    (extractErrorHttpStatus(label)?.code ?? 0) >= 400 ||
+    /(?:error|failure|failed)(?:$|[._-])/u.test(label) ||
+    classifyFailoverReasonFromCode(label) !== null ||
+    isPublicProviderFailureCode(label) ||
+    readStoredRequestFailureId(label, label) !== undefined ||
+    hasNonValidationError([label])
+  );
+}
+
+// Echoed values can have their own message, type and status. An error or
+// proxy envelope can veto the surrounding offer, ordinary metadata cannot.
+function isFailureFragment(data: Record<string, unknown>): boolean {
+  if (data.error || (data.attempts != null && typeof data.attempts !== "number")) {
+    return true;
+  }
+  if (!("message" in data)) {
+    return false;
+  }
+  const response = asOptionalRecord(data.response);
+  return (
+    hasNonEmptyString(data.param) ||
+    hasNonEmptyString(data.code) ||
+    [
+      data.type,
+      data.code,
+      data.status,
+      data.statusCode,
+      response?.status,
+      response?.statusCode,
+    ].some(isFailureLabel)
+  );
+}
+
+export function readValidationContent(
+  value: string,
+  purpose: "validation" | "detail" = "validation",
+): string {
+  const start = value.search(/[{[<]/u);
+  if (start < 0) {
+    return value;
+  }
+  // Only peel a header from a complete error. A rejected value can also
+  // follow the header and leave a real offer after its closing delimiter.
+  const payload = start > 0 && validationLabel(value.slice(0, start)) ? value.slice(start) : value;
+  if (
+    purpose === "detail" ||
+    !value.includes('"') ||
+    payload.startsWith("<") ||
+    parseApiErrorInfo(payload, "rejection")
+  ) {
+    return payload;
+  }
+
+  // Quoted inputs can contain apparent offers. Keep only the surrounding
+  // prose and a provider's actual list of alternatives for retry and display.
+  let prose = "";
+  let offset = 0;
+  for (const { json, startIndex, endIndex } of extractBalancedJsonFragments(value)) {
+    if (json === payload) {
+      return payload;
+    }
+    // Numeric paths like messages[0] and plain lists like [low, medium]
+    // have no quoted data. An array starting with a number still can.
+    if (!json.includes('"')) {
+      continue;
+    }
+    const prefix = value.slice(offset, startIndex);
+    const data = safeParseJson(json);
+    if (!Array.isArray(data) && (!isRecord(data) || isFailureFragment(data))) {
+      return "";
+    }
+    const offered =
+      Array.isArray(data) &&
+      /supported values(?: are)?:\s*$/iu.test(prefix) &&
+      data.every((item) => typeof item === "string" && /^[\w.-]+$/u.test(item));
+    prose += prefix + (offered ? json : "(omitted)");
+    offset = endIndex + 1;
+  }
+  // A clipped fragment may hide a closing quote or a later attempt.
+  const tail = value.slice(offset);
+  return /\{\s*"|\[[^[\]]*"/u.test(tail) ? "" : prose + tail;
+}
+
+function isItemConflict(code?: string, message?: string) {
+  return (
+    code === "item_conflict" ||
+    /^(?:LLM request rejected: )?An input item conflicts with an existing record\.$/u.test(
+      message ?? "",
+    )
+  );
+}
+
+export type SelectedProviderRejection = {
+  kind: "selected";
+  message: string;
+  param?: string;
+  type?: string;
+  // A matched child can explain its parent without supplying an effort offer.
+  // Formatters must not reconstruct this from the text used for retry.
+  explanation?: string;
+  thinking?: ThinkingRejection;
+};
+
+type ProviderRejection =
+  | SelectedProviderRejection
+  | { kind: "item-conflict" }
+  | { kind: "upstream"; status: number }
+  | { kind: "incomplete"; status?: number; headline?: string; canUseHeadline: boolean };
+
+// A proxy can put a second validation error in the final attempt's message.
+// Select the field before retry and display read the prose. Only display may
+// use a separate body for a generic validation headline.
+export function selectProviderRejection(
+  failure: Partial<ApiRejection>,
+  body = "",
+): ProviderRejection {
+  const raw = stripRetryTiming(failure.message?.trim() ?? "");
+  let detachedProse = false;
+  function classifySelected(
+    rejection: ApiRejection["rejection"],
+    message = rejection?.message ?? raw,
+  ): SelectedProviderRejection {
+    const thinking = classifyThinkingRejection(
+      message,
+      rejection,
+      rejectionLabels(failure, rejection),
+    );
+    // An untyped body can explain a reply limit. Its wording alone cannot
+    // justify changing the user's reasoning settings behind a generic headline.
+    if (detachedProse && thinking) {
+      return { kind: "selected", message: failure.message ?? "" };
+    }
+    return {
+      kind: "selected",
+      // Both Responses error formats add a code to the public explanation.
+      // Use the exact match from capture instead of parsing a flat body as public text.
+      message: failure.rejection?.codePrefixed
+        ? failure.rejection.message
+        : (failure.message ?? ""),
+      param: rejection?.param,
+      type: rejection?.type,
+      explanation: rejection && message,
+      thinking,
+    };
+  }
+
+  let selected = failure.rejection;
+  let specific: SelectedProviderRejection | undefined;
+  for (let depth = 0; depth <= MAX_PROVIDER_ERROR_DEPTH; depth++) {
+    const text = selected?.message ?? raw;
+    const status = extractErrorHttpStatus(text, "rejection");
+    const headline = status?.rest ?? text;
+    const content = readValidationContent(headline);
+    const unlabelled = withoutProviderLabel(content);
+    const rejectedStatus =
+      findNonValidationStatus(failure, selected) ??
+      (unlabelled !== content ? nonValidationStatus(undefined, unlabelled) : undefined);
+    if (rejectedStatus !== undefined) {
+      return { kind: "upstream", status: rejectedStatus };
+    }
+    if (specific && hasNonValidationError(rejectionLabels(failure, selected))) {
+      return { ...specific, thinking: undefined };
+    }
+    if (isItemConflict(selected ? selected.code : failure.errorCode, headline)) {
+      return { kind: "item-conflict" };
+    }
+    // A withheld or clipped envelope is still structured. Treating it as
+    // empty prose can suggest resetting the conversation on a proxy error.
+    const inline = (content === "" && headline !== "") || isValidationEnvelope(content);
+    // Keep selected prose in the same form as the public headline, including
+    // when an SDK wraps a second status around a plain provider message.
+    if (!inline && (content !== headline || (selected && status))) {
+      return specific ? { ...specific, explanation: content } : classifySelected(selected, content);
+    }
+    if (!inline && (selected || !/^[{[<]/u.test(body))) {
+      break;
+    }
+    const detail =
+      depth < MAX_PROVIDER_ERROR_DEPTH
+        ? parseApiErrorInfo(inline ? content : body, "rejection")
+        : null;
+    if (selected?.param && !isThinkingParentField(selected.param)) {
+      // A complete child may explain the same field, never offer a new
+      // effort. Without a field, require a recognized error envelope.
+      specific ??= classifySelected(selected, "");
+      if (
+        !detail ||
+        (detail.param
+          ? detail.param !== selected.param
+          : !detail.message || parseApiErrorInfo(content)?.message !== detail.message)
+      ) {
+        return specific;
+      }
+    }
+    const label = !inline && status && validationLabel(headline);
+    const unrelated = !inline && (!status || (headline !== "" && label !== "header"));
+    if (!detail || (unrelated && findNonValidationStatus(failure, detail) !== undefined)) {
+      return {
+        kind: "incomplete",
+        status: status?.code,
+        headline: !inline && status ? headline : undefined,
+        // A direct 400/422 headline can stand alone. A clipped attempt list
+        // can only veto that recovery, never identify the last failure.
+        canUseHeadline:
+          !inline &&
+          !detail &&
+          (status !== null || failure.status !== undefined) &&
+          !/"attempts"\s*:/u.test(body) &&
+          !hasNonValidationError(rejectionLabels(failure, selected)),
+      };
+    }
+    if (unrelated) {
+      // A generic label can recover a terminal conflict from saved history.
+      // A separate body still cannot supply settings advice here.
+      if (label && isItemConflict(detail.code, detail.message)) {
+        return { kind: "item-conflict" };
+      }
+      break;
+    }
+    detachedProse = !inline && !detail.param && !detail.type && !detail.code;
+    selected = {
+      ...detail,
+      param: specific?.param ?? detail.param,
+      message: detail.message ?? "",
+      additionalLabels: [
+        ...(detail.additionalLabels ?? []),
+        ...(selected?.additionalLabels ?? []),
+        selected?.code ?? failure.errorCode ?? "",
+        selected?.type ?? failure.errorType ?? "",
+      ],
+    };
+  }
+  return specific ? { ...specific, explanation: selected?.message } : classifySelected(selected);
+}
+
+function hasNonValidationError(values: (string | undefined)[]): boolean {
+  return values.some(
+    (value) =>
+      value &&
+      (isAuthErrorMessage(value) ||
+        isAuthPermanentErrorMessage(value) ||
+        isBillingErrorMessage(value) ||
+        // An invalid model parameter can still be a valid effort diagnostic.
+        (isModelNotFoundErrorMessage(value) &&
+          !/\binvalid model (?:parameter|field|option)\b/i.test(value)) ||
+        isRateLimitErrorMessage(value) ||
+        isTimeoutErrorMessage(value) ||
+        isOverloadedErrorMessage(value) ||
+        isServerErrorMessage(value)),
+  );
+}
+
+export function classifySummaryExplanation(message: string) {
+  if (hasNonValidationError([message])) {
+    return undefined;
+  }
+  if (SUMMARY.test(message)) {
+    return "named";
+  }
+  // The field can identify a summary even if the prose only lists choices.
+  // Do not offer effort levels as summary modes. Switches and aliases like
+  // "off" and "auto" can be valid summary options in their own right.
+  const values = readSupportedThinkingValues(message);
+  const effortOnly =
+    values.length > 0 &&
+    values.every((value) =>
+      ALL_THINKING_LEVELS.some((level) => level !== "off" && level === value.toLowerCase()),
+    );
+  if (effortOnly || requiresReasoningInClause(message) || EFFORT_CONTROL.test(message)) {
+    return undefined;
+  }
+  return "unnamed";
+}
+
+function classifyThinkingRejection(
+  message: string,
+  error: ApiRejection["rejection"],
+  labels: (string | undefined)[],
+): ThinkingRejection | undefined {
+  if (hasNonValidationError([message, ...labels])) {
+    return undefined;
+  }
+  // Only a parent field or a missing field lets the message name the control.
+  const param = error?.param;
+  if (param && /^reasoning[._]summary$/i.test(param)) {
+    return { kind: "summary" };
+  }
+  const parent = !param || isThinkingParentField(param);
+  // Scope the rejected control without rewriting an offer that mentions
+  // summaries, such as "Supported values are: 'low' (summaries optional)".
+  const clauses = message.split(/(?<=[.!?,;])\s+/).flatMap((part) => part.split(SUMMARY));
+  const requiresReasoning = clauses.some(requiresReasoningInClause);
+  if (parent ? clauses.some(explicitlyRejectsEffort) : EFFORT_CONTROL.test(param)) {
+    // Responses names the control with a dot. Use the same rejection rule
+    // without giving it Completions-specific configuration advice.
+    if (
+      isUnsupportedReasoningEffortParameterError(
+        message.replace(/\breasoning\.effort\b/gi, "reasoning_effort"),
+        error?.code,
+      )
+    ) {
+      return { kind: "unsupported-effort", raw: message };
+    }
+    return { kind: "effort", raw: message, requiresReasoning };
+  }
+  const canEnable =
+    parent ||
+    /^(?:reasoning\.enabled|thinking\.type|(?:chat_template_kwargs\.)?enable_thinking)$/i.test(
+      param,
+    );
+  return requiresReasoning && canEnable
+    ? { kind: "effort", raw: message, requiresReasoning }
+    : undefined;
+}

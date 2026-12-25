@@ -77,7 +77,6 @@ describe("maybeWakeRequesterAfterAllChildrenSettled private batches", () => {
     if (scenario.frozen) {
       children[0]!.requesterSettleWake!.batchRunIds = ["run-b"];
     }
-    // The chat key is the address: a reset or a replacement session still receives the results.
     expect(await wake()).toBe(true);
     const call = deliveredCallArg();
     expect(recordGatewaySessionRunFailure).not.toHaveBeenCalled();
@@ -90,11 +89,13 @@ describe("maybeWakeRequesterAfterAllChildrenSettled private batches", () => {
     const trigger = String(call.triggerMessage);
     expect(trigger).toContain("private marker");
     if (yielded && marked) {
-      expect(trigger).not.toContain("Your final reply stays internal");
+      expect(trigger).not.toContain("Nobody sees your final reply");
       expect(trigger).toContain("must go through the message tool, send your answer with it");
     } else if (!yielded) {
       expect(trigger).not.toContain("messaging tool");
-      expect(trigger).toContain("Your final reply is recorded in this session for the requester");
+      expect(trigger).toContain(
+        "Nobody sees your final reply, so never put a question or an update there",
+      );
       expect(await wake()).toBe(false);
       expect(deliverSpy).toHaveBeenCalledOnce();
       expect(completeBatchSpy.mock.calls[0]?.[2]).not.toHaveProperty(

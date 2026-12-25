@@ -80,15 +80,17 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
   "session.sharing.drafts":
     "Allows draft visibility, which hides sessions from non-owner, non-admin operators. Default: true.",
   "session.maintenance":
-    "Automatic session-store maintenance controls for app-session archiving, pruning age, entry caps, reset archive retention, and disk budget cleanup. Start in warn mode to observe impact, then enforce once thresholds are tuned.",
+    "Automatic session-store maintenance controls for app-session archiving, pruning age, entry caps, reset archive retention, and disk budget cleanup. Use Doctor or status to check overages in warn mode, then enforce once thresholds are tuned.",
   "session.maintenance.mode":
-    'Determines whether pruning and disk-budget policies are only reported ("warn") or actively applied ("enforce"). Keep "warn" during rollout and switch to "enforce" after validating safe thresholds. Cold storage is enabled by default and has its own opt-out setting.',
+    'Skips automatic SQLite age, count, and disk-budget cleanup in "warn" mode or applies it in "enforce" mode. Doctor and status show when a warn-mode SQLite store exceeds its entry or disk limit. Cold storage is enabled by default and has its own opt-out setting.',
   "session.maintenance.coldStorage":
     "Moves inactive chats into compressed JSONL archives while retaining session metadata. Archive files become required history and must be included in backups. Changes apply without restarting the Gateway.",
   "session.maintenance.coldStorage.enabled":
     "Enables background chat archival (default true). Set false to disable future extraction. A worker checks for eligible chats every minute. This archive policy is separate from deletion and disk-budget cleanup.",
   "session.maintenance.coldStorage.afterDays":
     "Archive chats after this many inactive days (positive integer, default 30). Active work is protected; changing the cutoff takes effect on the next worker pass without a Gateway restart.",
+  "session.maintenance.coldStorage.detachArchivedAfterDays":
+    "Detach archived chats whose complete history is already in cold files. The age threshold starts at the latest of chat archiving, last session or transcript activity, and original cold-archive creation. Unset by default. Detached chats disappear from the Gateway and cannot be restored online; use a full-state backup to keep the manifest and transcript files.",
   "session.maintenance.pruneAfter":
     "Archives eligible durable conversations and removes disposable automation entries older than this duration (default `30d`; for example `12h`). Archived conversations retain their history and can be restored; protected or routable conversations remain active.",
   "session.maintenance.archiveDashboardAfter":
@@ -100,9 +102,13 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
   "session.maintenance.resetArchiveRetention":
     "Age-based retention for archived chats (`*.reset.<timestamp>` and `*.deleted.<timestamp>`). Defaults to keeping archives until the disk budget evicts them oldest-first; set a duration (for example `30d`) to opt into wall-clock deletion, or `false` to disable it explicitly.",
   "session.maintenance.maxDiskBytes":
-    'Per-agent physical disk budget covering SQLite main/WAL and counted session-directory artifacts (for example `500mb`). Defaults to `10gb`; protected data can keep usage above the target. When exceeded, warn mode reports pressure and enforce mode removes old reset/delete artifacts, unreferenced history, then cap-created archives. Manual, age-retention, app-session, recovery, and legacy archives remain protected. Set `false`, `0`, or `"0"` to disable.',
+    'Per-agent physical disk budget covering SQLite main/WAL and counted session-directory artifacts (for example `500mb`). Defaults to `10gb`; protected data can keep usage above the target. Doctor and status show overages in warn mode. Enforce mode removes old reset/delete artifacts, unreferenced history, then cap-created archives. Manual, age-retention, app-session, recovery, and legacy archives remain protected. Set `false`, `0`, or `"0"` to disable.',
   "session.maintenance.highWaterBytes":
     "Target size after disk-budget cleanup (high-water mark). Defaults to 80% of maxDiskBytes; set explicitly for tighter reclaim behavior on constrained disks. A value that resolves to zero falls back to the default; negative values are invalid. Disable the budget with maxDiskBytes instead.",
+  "session.maintenance.trajectoryArchiveGuard":
+    "Keep SQLite trajectory runs until an owner acknowledges upload of their archive. When enabled, missing acknowledgments can allow the per-agent budget and per-session window to grow; monitor archive lag and free disk space. Explicit session deletion is not guarded.",
+  "session.maintenance.trajectoryMaxBytes":
+    "Per-agent retention budget for logical, uncompressed trajectory event bytes (default 512 MiB). Set a positive byte count or a size like `2gb`. This does not limit physical disk usage or change the 14-day trajectory age limit.",
   cron: "Global scheduler settings for stored automations, run concurrency, delivery fallback, and run-session retention. Keep defaults unless you are scaling automation volume or integrating external webhook receivers.",
   "cron.enabled":
     "Enables automation execution for stored schedules managed by the gateway. Keep enabled for normal reminder/automation flows, and disable only to pause all automation execution without deleting jobs.",
@@ -110,6 +116,8 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
     'Tools added when the automations tool creates or explicitly revises a nonempty toolsAllow list, before creator-policy checks and approval. Unset adds nothing. Use toolsAllowMode: "exact" on that request to opt out; [] remains tool-less. Existing jobs and unrelated edits are unchanged.',
   "cron.skipMissedJobs":
     "Skips missed recurring cron/every slots at Gateway startup and schedules their next future occurrence instead of catching up. Default: false. Enable to avoid stale reminders after downtime; one-shot at jobs still catch up.",
+  "cron.labelResults":
+    "Opens each announced automation result with a `[job name]` line (the job id when unnamed) so the chat shows which automation produced it. Default: false.",
   "cron.webhookToken":
     "Bearer token attached to automation webhook POST deliveries when webhook mode is used. Prefer secret/env substitution and rotate this token regularly if shared webhook endpoints are internet-reachable.",
   "cron.webhookSsrfPolicy":
@@ -303,11 +311,25 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
   "messages.groupChat.mentionPatterns":
     "Safe case-insensitive regex patterns used to detect explicit mentions/trigger phrases in group chats. Use precise patterns to reduce false positives in high-volume channels; invalid or unsafe nested-repetition patterns are ignored.",
   "messages.groupChat.historyLimit":
-    "Maximum number of prior group messages loaded as context per turn for group sessions. Use higher values for richer continuity, or lower values for faster and cheaper responses. Automatic prompt history is capped at 200 messages. The JSON integer maximum selects the channel default window (50 for shared group history), not an unlimited window.",
+    "Maximum number of prior group messages loaded as context per turn for group sessions. Use higher values for richer continuity, lower values for faster and cheaper responses, or 0 to disable group history context. Automatic prompt history is capped at 200 messages. The JSON integer maximum selects the channel default window (50 for shared group history), not an unlimited window.",
   "messages.groupChat.unmentionedInbound":
     'Controls how unmentioned always-on group chatter is submitted. "user_request" treats it as a user request; "room_event" submits it as quiet context where visible output requires the message tool.',
   "messages.groupChat.visibleReplies":
     'Overrides model-authored source replies for group/channel conversations. Defaults to "automatic" when no global visible reply policy is set. "message_tool" requires message(action=send) for normal assistant output and generic tool media; explicitly host-owned runtime output remains deliverable except for ambient room events. "automatic" posts normal replies as before.',
+  "messages.modelFallbackNotices":
+    'Controls fallback and Ultrafast status notices: "direct" (default) keeps the existing owner-only direct-chat audience, "all" includes groups, channels, and non-owner members, and "off" hides them.',
+  "messages.providerErrorDetails":
+    "Controls which audiences receive the provider error details line. Credentials and recognizable account identifiers are stripped; free-form provider text may still contain sensitive information.",
+  "messages.providerErrorDetails.direct":
+    "Show provider error details in direct replies and live Control UI failure notices (default: true).",
+  "messages.providerErrorDetails.group":
+    "Show a short provider error detail in group and channel replies (default: false). Overrides messages.groupChat.providerErrorDetails when set.",
+  "messages.providerErrorDetails.history":
+    "Keep provider error details in newly saved failure notices and session snapshots (default: true). Independent of the direct and group settings: true saves details even when live replies hide them, and false saves generic notices without the details line. Existing saved notices are unchanged.",
+  "messages.providerErrorDetails.cronWebhooks":
+    "Include provider error details in cron completion and failure webhooks (default: true). Does not change local cron run history.",
+  "messages.groupChat.providerErrorDetails":
+    "Compatibility alias for messages.providerErrorDetails.group. The new setting takes precedence. Default false keeps group and channel failure replies generic; true adds the first sentence of the provider message, up to 200 characters, with credentials and recognizable identifiers stripped.",
   "messages.queue":
     "Queue strategy for inbound messages that arrive while a session run is active. Use this to tune steering, deferred followups, batching, or interruption.",
   "messages.queue.mode":

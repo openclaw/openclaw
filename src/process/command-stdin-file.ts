@@ -8,7 +8,6 @@ export type CommandStdinFileSource = FileIdentity & { path: string };
 export type CommandStdinFile = { fd: number; source: CommandStdinFileSource };
 export type CommandInputOptions = {
   input?: string | Uint8Array;
-  /** Borrow an arbitrary descriptor, including non-reopenable pipes and shared offsets. */
   stdinFileDescriptor?: number;
   stdinFile?: CommandStdinFile;
 };
@@ -21,7 +20,6 @@ function stdinFileError(reason: string) {
   });
 }
 
-/** Borrow a validated regular file at offset zero. Keep its handle open until the command settles. */
 export function bindCommandStdinFile({
   realPath,
   handle,
@@ -34,7 +32,6 @@ export function bindCommandStdinFile({
   return { fd: handle.fd, source: { path: realPath, dev, ino } };
 }
 
-/** Pin a regular file and capture its exact identity for an off-process spawn. */
 export async function openCommandStdinFile(filePath: string) {
   const absolutePath = path.resolve(filePath);
   const handle = await open(absolutePath, readFlags);

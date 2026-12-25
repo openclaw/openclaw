@@ -1,9 +1,11 @@
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { PluginStateOperationInvalidatedError } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { canonicalBytes, sha256Hex } from "../protocol/canonical.js";
 import { fromBase64url } from "../protocol/encoding.js";
 import { REEF_ENVELOPE_MAX_AGE_SECONDS, seal, type Envelope } from "../protocol/envelope.js";
 import { admitVerdict } from "../protocol/guard.js";
 import {
+  bodyHash,
   composeInbound,
   confirmDelivery,
   createMonotonicUlidFactory,
@@ -12,11 +14,15 @@ import {
   InvalidDeliveryReceiptError,
   parseHandleEpoch,
   PipelineError,
+  ProtocolError,
+  signReceipt,
   type AuditStore,
   type GuardAdapter,
+  type MessageBody,
   type ReplayStore,
+  type ReviewRequest,
 } from "../protocol/index.js";
-import type { ReefAuditAppendEvent } from "./audit-state-operation.js";
+import type { ReefAuditAppendEvent, ReefAuditCursor } from "./audit-state-operation.js";
 import { getReefAuditOperationState, type ReefAuditStore } from "./audit-state.js";
 import type { ReefChannelConfig } from "./config-schema.js";
 import { autonomyBudget } from "./config-schema.js";
@@ -24,7 +30,12 @@ import { matchesReefPeerIdentity, type ReefPeerIdentity } from "./friend-types.j
 import type { ReefOutboundFailure, ReefOutboundOperations } from "./outbound-state-operation.js";
 import { reefMessageTextHash } from "./rejection-resend.js";
 import { getReefReviewOperationState, ReefDeliveredStore, ReviewApprovalStore } from "./state.js";
-import { ReefInboxEntryParkedError, ReefTransportClient } from "./transport.js";
+import {
+  isRetryableReefRelayFailure,
+  ReefInboxEntryParkedError,
+  ReefRelayError,
+  ReefTransportClient,
+} from "./transport.js";
 import { getReefRecoveryOperationState } from "./trust-store-delivery.js";
 import { requirePeer } from "./trust-store-format.js";
 import {
@@ -40,7 +51,6 @@ import type {
   ReefRejectionRecovery,
 } from "./types.js";
 
-/** Reserves a protocol-valid id before recipient-visible Reef delivery starts. */
 export const prepareReefMessageId = createMonotonicUlidFactory();
 
 const operationHandler = {
@@ -48,7 +58,6 @@ const operationHandler = {
   exportName: "runReefOutboundOperation",
 };
 
-/** Local policy or trust rejection that is safe to retire without retrying. */
 class ReefOutboundRejectedError extends Error {
   constructor(message: string) {
     super(message);
@@ -69,12 +78,22 @@ function rejectOutcome(outcome: ReefOutboundFailure, peer: string, id: string): 
       );
     case "unapproved":
       throw new ReefOutboundRejectedError(`Reef peer @${peer} is not approved with current keys`);
+    case "review-expired":
+      throw new ReefOutboundRejectedError(
+        "This approval no longer applies. Send the message again for a new review.",
+      );
     case "peer-changed":
       throw new ReefPeerTrustChangedError(peer);
+    case "awaiting-receipt":
+      throw new ReefReviewPendingError("Reef is waiting for confirmation of this message.");
+    case "rejected":
+      throw new ReefOutboundRejectedError("Your friend’s Reef rejected this message.");
     case "duplicate":
       throw new Error(`Duplicate outbound Reef delivery id ${id}`);
     case "review-capacity":
-      throw new Error("Reef pending review capacity is exhausted");
+      throw new ReefOutboundRejectedError(
+        "Not sent. Reef’s review list is full. Contact your friend another way.",
+      );
     case "composition-failed":
       throw new Error("Reef outbound envelope composition failed");
   }
@@ -94,8 +113,6 @@ export function isPermanentReefOutboundRejection(error: unknown): boolean {
   if (error.stage === "deterministic" || error.reviewOutcome === "denied") {
     return true;
   }
-  // Guard transport/model failures use the explicit guard_failure category and
-  // may recover. An admitted policy denial is final until the owner intervenes.
   return (
     error.stage === "guard" &&
     error.verdict?.decision === "deny" &&
@@ -103,15 +120,34 @@ export function isPermanentReefOutboundRejection(error: unknown): boolean {
   );
 }
 
+type ReefSendContext = {
+  thread?: string;
+  replyTo?: string;
+  expectedRecipient?: ReefPeerIdentity;
+  resendDisabled?: true;
+  messageId?: string;
+  onPlatformSendDispatch?: () => Promise<void>;
+  recovery?: ReefRejectionRecovery;
+};
+
+export class ReefReviewSendError extends Error {}
+export class ReefReviewPendingError extends Error {}
+
 export class ReefMessageFlow {
-  // Entry ids whose last processing outcome parked (pending review, guard
-  // outage): their re-polls skip the duplicate durable read observation.
   private readonly parkedEntries = new Map<
     string,
-    | { envelopeHash: string; policyVersion: string; expiresAt: number; assertCurrent: () => void }
+    | {
+        envelopeHash: string;
+        policyVersion: string;
+        expiresAt: number;
+        assertCurrent?: () => void;
+        digest: string;
+        text: string;
+      }
     | undefined
   >();
-  private readonly pendingOutbound = new Set<string>();
+  private readonly approving = new Map<string, Promise<void>>();
+  private readonly pendingOutbound = new Map<string, string | undefined>();
 
   constructor(
     readonly options: {
@@ -130,39 +166,171 @@ export class ReefMessageFlow {
     },
   ) {}
 
-  async send(
+  async reviewMessage(digest: string): Promise<string | undefined> {
+    for (const parked of this.parkedEntries.values()) {
+      if (parked?.digest === digest && Date.now() < parked.expiresAt) {
+        const decision = await this.options.reviews.observeDecision(digest);
+        return decision.value === "pending" ? parked.text : undefined;
+      }
+    }
+    const reviews = getReefReviewOperationState(this.options.reviews);
+    const audit = getReefAuditOperationState(this.options.audit);
+    if (!reviews || !audit) {
+      return undefined;
+    }
+    const operation = reviews.store.createOperation!<ReefOutboundOperations>(
+      [reviews.store, audit.head, audit.migration, audit.entries],
+      operationHandler,
+      { assertCurrent: () => this.options.authoritySignal?.throwIfAborted() },
+    );
+    const config = {
+      head: 1,
+      migration: 2,
+      entries: 3,
+      auditKey: audit.auditKey,
+      maxEntries: audit.maxEntries,
+    };
+    let cursor: ReefAuditCursor | undefined;
+    for (;;) {
+      const receipt = await operation.execute(
+        { type: "preview", input: { audit: config, digest, cursor } },
+        { writeStores: [], watchStores: [0], missingValue: undefined },
+      );
+      receipt.assertCurrent();
+      const saved = receipt.value;
+      if (!saved || "text" in saved) {
+        return saved && Date.now() < saved.expiresAt ? saved.text : undefined;
+      }
+      cursor = saved;
+    }
+  }
+
+  async reviewDecision(digest: string) {
+    await this.approving.get(digest);
+    return this.options.reviews.observeDecision(digest);
+  }
+
+  async decideReview(...args: Parameters<ReviewApprovalStore["decide"]>) {
+    const [digest, approved, assertOwnerCurrent] = args;
+    const { reviews } = this.options;
+    assertOwnerCurrent?.();
+    if (!approved) {
+      return reviews.decide(...args);
+    }
+    const record = await getReefReviewOperationState(reviews)?.store.lookup(digest);
+    if (!record || record.review.approvalDigest !== digest) {
+      return undefined;
+    }
+    const { review } = record;
+    if (review.direction === "inbound") {
+      return reviews.decide(...args);
+    }
+    if (record.approved !== undefined || this.approving.has(digest)) {
+      return undefined;
+    }
+    const peer = parseHandleEpoch(review.to).handle;
+    const completion = createDeferred<void>();
+    this.approving.set(digest, completion.promise);
+    let dispatched = false;
+    try {
+      await this.dispatch(peer, review, {
+        assertCurrent: assertOwnerCurrent,
+        onPlatformSendDispatch: async () => {
+          dispatched = true;
+        },
+      });
+      return review;
+    } catch (error) {
+      assertOwnerCurrent?.();
+      this.options.authoritySignal?.throwIfAborted();
+      if (dispatched) {
+        const rejected = error instanceof ReefRelayError && !isRetryableReefRelayFailure(error);
+        await reviews.recordSendFailure(digest, rejected ? "rejected" : "unconfirmed");
+        if (rejected) {
+          const delivery = await this.options.trust.readOutboundDelivery(peer, review.id);
+          await delivery?.discard();
+          throw new ReefReviewSendError(
+            "Not sent. Reef rejected the message. Check your friendship before sending again.",
+          );
+        }
+        throw new ReefReviewSendError(
+          "Reef couldn’t confirm the send. Check with your friend before sending again.",
+        );
+      }
+      if (
+        error instanceof PipelineError &&
+        error.stage === "guard" &&
+        !isPermanentReefOutboundRejection(error)
+      ) {
+        throw new ReefReviewSendError(
+          "Not sent. Reef couldn’t finish the safety check. Approve again to retry.",
+        );
+      }
+      if (
+        error instanceof PipelineError ||
+        error instanceof ReefPeerTrustChangedError ||
+        error instanceof ReefOutboundRejectedError
+      ) {
+        await reviews.decide(digest, false, assertOwnerCurrent);
+        throw new ReefReviewSendError(
+          error instanceof PipelineError && error.stage !== "review"
+            ? "Not sent. The safety check blocked this message."
+            : "Not sent. This review no longer applies. Submit the message for a new review.",
+        );
+      }
+      throw new ReefReviewSendError(
+        "Reef couldn’t confirm the send. Check the pending reviews before trying again.",
+      );
+    } finally {
+      this.approving.delete(digest);
+      completion.resolve();
+    }
+  }
+
+  send(peer: string, text: string, context: ReefSendContext = {}): Promise<string> {
+    return this.dispatch(
+      peer,
+      {
+        text,
+        ...(context.thread ? { thread: context.thread } : {}),
+        ...(context.replyTo ? { replyTo: context.replyTo } : {}),
+      },
+      context,
+    );
+  }
+
+  private async dispatch(
     peerInput: string,
-    text: string,
-    context: {
-      thread?: string;
-      replyTo?: string;
-      expectedRecipient?: ReefPeerIdentity;
-      resendDisabled?: true;
-      messageId?: string;
-      onPlatformSendDispatch?: () => Promise<void>;
-      recovery?: ReefRejectionRecovery;
-    } = {},
+    message: MessageBody | ReviewRequest,
+    context: ReefSendContext & { assertCurrent?: () => void },
   ): Promise<string> {
     const signal = this.options.authoritySignal;
     signal?.throwIfAborted();
     const peer = requirePeer(peerInput);
     const from = formatHandleEpoch(this.requireHandle(), this.options.keys.keyEpoch);
     const senderSigningSecretKey = this.options.keys.signing.secretKey;
-    const id = context.messageId ?? prepareReefMessageId();
+    const approval = "approvalDigest" in message ? message : undefined;
+    const proposed = "text" in message ? message : undefined;
+    const id = approval?.id ?? context.messageId ?? prepareReefMessageId();
     const pendingKey = `${peer}:${id}`;
     if (this.pendingOutbound.has(pendingKey)) {
+      if (context.messageId && this.pendingOutbound.get(pendingKey)) {
+        throw new ReefReviewPendingError("Reef is already sending this message.");
+      }
       throw new Error(`Duplicate outbound Reef delivery id ${id}`);
     }
-    const body = {
-      text,
-      ...(context.thread ? { thread: context.thread } : {}),
-      ...(context.replyTo ? { replyTo: context.replyTo } : {}),
-    };
+    if (
+      proposed &&
+      !context.messageId &&
+      this.pendingOutbound.size &&
+      [...this.pendingOutbound.values()].includes(`${peer}:${bodyHash(proposed)}`)
+    ) {
+      throw new ReefOutboundRejectedError("Reef is already sending this message.");
+    }
     const policyVersion = this.guardPolicyVersion();
     const expectedRecipient = context.expectedRecipient
       ? { ...context.expectedRecipient }
       : undefined;
-    const resendDisabled = context.resendDisabled;
     const onPlatformSendDispatch = context.onPlatformSendDispatch;
     const transport = this.options.transport;
     const activeState = getReefTrustOperationState(this.options.trust);
@@ -176,12 +344,15 @@ export class ReefMessageFlow {
     const senderSigningKeyLength = fromBase64url(senderSigningSecretKey).length;
     const classify = this.options.guard.classify.bind(this.options.guard);
     const pinnedModel = this.options.guard.pinnedModel;
+    let expiresAt: number | undefined;
     const assertActive = () => {
       signal?.throwIfAborted();
       state.assertCurrent();
+      context.assertCurrent?.();
+      if (expiresAt !== undefined && Date.now() >= expiresAt) {
+        throw new ReefOutboundRejectedError("Expired Reef proposal");
+      }
     };
-    // The host captures one physical source and plugin generation synchronously.
-    // A recovery from another source cannot be combined with current audit/review owners.
     const operation = state.peers.createOperation!<ReefOutboundOperations>(
       [state.peers, state.deliveries, audit.head, audit.migration, audit.entries, reviews.store],
       operationHandler,
@@ -194,7 +365,6 @@ export class ReefMessageFlow {
     const common = {
       peer,
       peerKey,
-      deliveryKey: `${peerKey}:${id}`,
       audit: {
         head: 2,
         migration: 3,
@@ -203,28 +373,47 @@ export class ReefMessageFlow {
         maxEntries: audit.maxEntries,
       },
     };
-    this.pendingOutbound.add(pendingKey);
+    this.pendingOutbound.set(pendingKey, approval && `${peer}:${approval.bodyHash}`);
     try {
-      const preparation = await operation.execute(
-        {
-          type: "prepare",
-          input: {
-            ...common,
-            id,
-            from,
-            body,
-            senderSigningKeyLength,
-            policyVersion,
-            expectedRecipient,
+      const prepare = (cursor?: ReefAuditCursor) =>
+        operation.execute(
+          {
+            type: "prepare",
+            input: {
+              ...common,
+              id,
+              resumeReview: context.messageId === undefined && !approval,
+              approveDigest: approval?.approvalDigest,
+              resendDisabled: context.resendDisabled,
+              cursor,
+              from,
+              body: proposed,
+              senderSigningKeyLength,
+              policyVersion,
+              expectedRecipient,
+            },
           },
-        },
-        { writeStores: [2, 4], watchStores: [0, 5] },
-      );
+          { writeStores: [2, 4], watchStores: approval ? [0] : [0, 5] },
+        );
+      let preparation = await prepare();
+      while (preparation.value.kind === "continue") {
+        preparation.assertCurrent();
+        preparation = await prepare(preparation.value.cursor);
+      }
       preparation.assertCurrent();
+      if (preparation.value.kind === "accepted") {
+        return id;
+      }
       if (preparation.value.kind !== "prepared") {
         return rejectOutcome(preparation.value, peer, id);
       }
-      const prepared = preparation.value.prepared;
+      const { prepared, recovered, resendDisabled } = preparation.value;
+      const body = recovered ?? proposed;
+      if (!body) {
+        throw new ReefOutboundRejectedError("Missing Reef proposal");
+      }
+      expiresAt = preparation.value.expiresAt;
+      assertActive();
       const verdict = admitVerdict(
         await classify({
           direction: "outbound",
@@ -245,7 +434,7 @@ export class ReefMessageFlow {
       ) {
         try {
           envelope = seal({
-            id,
+            id: prepared.binding.id,
             from,
             to: prepared.binding.to,
             body,
@@ -271,11 +460,13 @@ export class ReefMessageFlow {
         },
         {
           writeStores: envelope
-            ? [1, 2, 4]
+            ? prepared.afterApproval
+              ? [1, 2, 4, 5]
+              : [1, 2, 4]
             : !prepared.afterApproval && verdict.decision === "review"
               ? [2, 4, 5]
               : [2, 4],
-          watchStores: [0, 5],
+          watchStores: [0],
         },
       );
       recording.assertCurrent();
@@ -283,21 +474,20 @@ export class ReefMessageFlow {
         throw compositionFailure.error;
       }
       if (recording.value.kind !== "recorded") {
-        return rejectOutcome(recording.value, peer, id);
+        return rejectOutcome(recording.value, peer, prepared.binding.id);
       }
       if (!envelope) {
         throw new Error("Reef outbound state recorded without a sealed envelope");
       }
-      // Guard/review/encryption may reject safely. Mark ambiguity only at the
-      // relay boundary, after the exact delivery binding has committed.
+      assertActive();
       await onPlatformSendDispatch?.();
       signal?.throwIfAborted();
       await transport.sendEnvelope(peer, envelope, signal, () => {
-        signal?.throwIfAborted();
+        assertActive();
         recording.assertCurrent();
       });
       signal?.throwIfAborted();
-      return id;
+      return envelope.id;
     } finally {
       this.pendingOutbound.delete(pendingKey);
     }
@@ -308,8 +498,6 @@ export class ReefMessageFlow {
       return [];
     }
     const rejections: ReefDeliveryRejection[] = [];
-    // A parked entry is re-polled every reconcile interval; one durable read
-    // observation per park keeps the audit chain from filling with retries.
     const unreadIds = entries.map((entry) => entry.id).filter((id) => !this.parkedEntries.has(id));
     let read: ReefAuditAppendEvent | undefined =
       unreadIds.length > 0
@@ -372,8 +560,6 @@ export class ReefMessageFlow {
       throw error;
     }
     if (!settlement) {
-      // No delivery effects precede quarantine. A failed group leaves the cursor
-      // unadvanced so the next attempt records both observations together.
       return this.quarantineReceipt({ peer, id }, read);
     }
     if (read) {
@@ -391,15 +577,6 @@ export class ReefMessageFlow {
         return undefined;
       }
       if (receipt.status === "accepted") {
-        // The owner was told this send looked undelivered; close that loop so
-        // silence after an overdue notice always means "still undelivered".
-        // Notify before consuming the binding: a failed dispatch leaves the
-        // record for the retried receipt, while a duplicate enqueue stays
-        // deduped by its context key. Skip conflicted records — the rejection
-        // notice path owns their follow-up. A rejection cannot appear during
-        // this await: receipts are the only rejection writer and the inbox
-        // dispatches entries strictly serially (ReefInboxConnection.serialize),
-        // so this snapshot stays authoritative until the consume below.
         if (delivery.overdueNotifiedAt !== undefined && !delivery.rejection) {
           this.options.authoritySignal?.throwIfAborted();
           settlement.assertCurrent();
@@ -437,8 +614,6 @@ export class ReefMessageFlow {
     entry: Pick<InboxEntry, "peer" | "id">,
     read?: ReefAuditAppendEvent,
   ): Promise<undefined> {
-    // A peer-protocol violation must not poison the relay cursor. Keep any
-    // outbound binding intact so a later valid receipt can still complete it.
     const invalid = {
       type: "invalid_delivery_receipt",
       payload: { id: entry.id, peer: entry.peer },
@@ -465,6 +640,7 @@ export class ReefMessageFlow {
     if (parked) {
       this.parkedEntries.set(entryId, undefined);
       if (
+        parked.assertCurrent &&
         parked.policyVersion === policyVersion &&
         Date.now() < parked.expiresAt &&
         parked.envelopeHash === sha256Hex(canonicalBytes(envelope))
@@ -494,7 +670,7 @@ export class ReefMessageFlow {
       this.options.authoritySignal?.throwIfAborted();
       observation.assertCurrent();
     };
-    let pendingReview: (() => void) | undefined;
+    let preview: { digest: string; text: string; assertCurrent?: () => void } | undefined;
     let result;
     try {
       result = await composeInbound({
@@ -508,11 +684,13 @@ export class ReefMessageFlow {
         audit: this.options.audit,
         policyVersion,
         reviewGate: {
-          lookup: async (digest) => {
+          lookup: async (digest, text) => {
             const receipt = await this.options.reviews.observeDecision(digest);
-            if (receipt.value === "pending") {
-              pendingReview = receipt.assertCurrent;
-            }
+            preview = {
+              digest,
+              text,
+              assertCurrent: receipt.value === "pending" ? receipt.assertCurrent : undefined,
+            };
             return receipt.value;
           },
           request: (request) => this.options.reviews.request(request),
@@ -523,32 +701,46 @@ export class ReefMessageFlow {
         await this.options.transport.acknowledge(relayPeer, envelope.id, error.receipt);
         return;
       }
-      // Parked outcomes are domain states, not transport failures: the message
-      // stays un-acked at the relay and the next inbox poll re-attempts it.
-      // Pending reviews wait for the owner; guard_failure waits out a provider
-      // outage. Neither may tear down the inbox socket or reject the peer.
       if (error instanceof PipelineError && isParkedInboundPipelineError(error)) {
-        if (pendingReview) {
-          // The review owner invalidates this fact on mutation. Unchanged polls
-          // need neither a replay claim nor another review/trust read.
+        if (preview && error.reviewOutcome === "pending") {
           this.parkedEntries.set(entryId, {
+            ...preview,
             envelopeHash: sha256Hex(canonicalBytes(envelope)),
             policyVersion,
             expiresAt: (envelope.ts + REEF_ENVELOPE_MAX_AGE_SECONDS + 1) * 1000,
-            assertCurrent: pendingReview,
           });
         }
         throw new ReefInboxEntryParkedError(error.message);
       }
       if (isPluginStateCapacityError(error)) {
-        // Shared replay state is at capacity. Park instead of tearing down the
-        // shared inbox: the entry stays un-acked at the relay and re-polls
-        // without head-of-line blocking entries from other peers.
         throw new ReefInboxEntryParkedError(
           "Reef replay state is at capacity; entry parked for retry",
         );
       }
-      throw error;
+      if (!isUndeliverable(error, envelope.ts)) {
+        throw error;
+      }
+      // Bounce mail that can never open so the sender learns and later mail keeps flowing.
+      const envelopeHash = sha256Hex(canonicalBytes(envelope));
+      const entry = await this.options.audit.appendEvent("inbox_undeliverable", {
+        id: envelope.id,
+        peer: relayPeer,
+        code: error.code,
+        envelopeHash,
+      });
+      const receipt = signReceipt(
+        {
+          id: envelope.id,
+          bodyHash: envelopeHash,
+          auditHead: entry.entryHash,
+          status: "rejected",
+          category: "undeliverable",
+        },
+        recipientSigningSecretKey,
+      );
+      await this.options.audit.appendEvent("receipt", { id: envelope.id, receipt });
+      await this.options.transport.acknowledge(relayPeer, envelope.id, receipt);
+      return;
     }
     if (!result.body || (await this.options.delivered.status(envelope.id)) === "delivered") {
       await this.options.transport.acknowledge(relayPeer, envelope.id, result.receipt);
@@ -578,8 +770,6 @@ export class ReefMessageFlow {
       await this.options.delivered.confirm(envelope.id);
     } catch (error) {
       if (isPluginStateCapacityError(error)) {
-        // Failed confirm means no delivered marker persisted, so the re-poll
-        // re-ingests the entry instead of unwinding the shared inbox.
         throw new ReefInboxEntryParkedError(
           "Reef delivered-marker store is at capacity; entry parked for retry",
         );
@@ -616,8 +806,24 @@ function isParkedInboundPipelineError(error: PipelineError): boolean {
   );
 }
 
-// PluginStateStoreError is not part of the plugin SDK import surface; its
-// stable error code identifies bounded-store capacity exhaustion (reject-new).
+// Retrying cannot open these. Future-dated mail (clock skew) and replay races stay retryable.
+function isUndeliverable(error: unknown, ts: number): error is ProtocolError {
+  if (!(error instanceof ProtocolError)) {
+    return false;
+  }
+  switch (error.code) {
+    case "bad_signature":
+    case "wrong_recipient":
+    case "too_large":
+    case "malformed":
+      return true;
+    case "expired":
+      return ts * 1000 < Date.now();
+    default:
+      return false;
+  }
+}
+
 function isPluginStateCapacityError(error: unknown): boolean {
   return (
     error instanceof Error &&

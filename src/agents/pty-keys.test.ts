@@ -1,7 +1,3 @@
-/**
- * Regression coverage for PTY key encoding.
- * Protects terminal control bytes used by process send-keys and PTY sessions.
- */
 import { expect, test } from "vitest";
 import { encodeKeySequence, encodePaste } from "./pty-keys.js";
 
@@ -14,6 +10,9 @@ test("encodeKeySequence maps common keys and modifiers", () => {
   const ctrlC = encodeKeySequence({ keys: ["C-c"] });
   expect(ctrlC.data).toEqual(Buffer.from("\x03"));
 
+  const ctrlDigits = encodeKeySequence({ keys: ["C-3", "C-4", "C-5", "C-6", "C-7"] });
+  expect(ctrlDigits.data).toEqual(Buffer.from("\x1b\x1c\x1d\x1e\x1f"));
+
   const altX = encodeKeySequence({ keys: ["M-x"] });
   expect(altX.data).toEqual(Buffer.from("\x1bx"));
 
@@ -25,7 +24,6 @@ test("encodeKeySequence maps common keys and modifiers", () => {
 });
 
 test("encodeKeySequence uses SS3 sequences in application cursor key mode", () => {
-  // Application mode (smkx) uses SS3 sequences.
   const up = encodeKeySequence({ keys: ["up"] }, "application");
   expect(up.data).toEqual(Buffer.from(`${ESC}OA`));
 
@@ -38,7 +36,6 @@ test("encodeKeySequence uses SS3 sequences in application cursor key mode", () =
   const left = encodeKeySequence({ keys: ["left"] }, "application");
   expect(left.data).toEqual(Buffer.from(`${ESC}OD`));
 
-  // Home/End also use SS3 sequences in application mode.
   const home = encodeKeySequence({ keys: ["home"] }, "application");
   expect(home.data).toEqual(Buffer.from(`${ESC}OH`));
 
@@ -47,6 +44,8 @@ test("encodeKeySequence uses SS3 sequences in application cursor key mode", () =
 });
 
 test.each([
+  ["C-Home", `${ESC}[1;5H`],
+  ["C-End", `${ESC}[1;5F`],
   ["M-up", `${ESC}[1;3A`],
   ["S-M-C-PgDn", `${ESC}[6;8~`],
   ["S-F4", `${ESC}[1;2S`],

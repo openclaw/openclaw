@@ -65,11 +65,11 @@ function readWithdrawalResult(
   return receipt.outcome as SessionPendingInputWithdrawalResult;
 }
 
-/** The caller retains live cancellation authority until withdrawal commits. */
 async function withdrawSessionPendingInputs(
   scope: WithdrawalScope,
   selection: WithdrawalSelection,
   assertCurrent: () => void,
+  pointRead?: true,
 ): Promise<SessionPendingInputWithdrawalResult> {
   assertCurrent();
   if (captureSessionActorStorageOwner(scope, { assertCurrent, authorize: assertCurrent })) {
@@ -90,6 +90,7 @@ async function withdrawSessionPendingInputs(
   const captured = await captureSessionStoreReadTarget(
     target,
     "Pending input withdrawal changed its captured database owner",
+    pointRead,
   );
   const writeAdmission = resolveSqliteWriteAdmissionScope(target);
   const withdraw = async () => {
@@ -182,11 +183,11 @@ export async function discardSessionPendingInput(
   scope: WithdrawalScope,
   runId: string,
   assertCurrent: () => void,
+  pointRead?: true,
 ): Promise<boolean> {
-  return (await withdrawSessionPendingInputs(scope, { runId }, assertCurrent)) === true;
+  return (await withdrawSessionPendingInputs(scope, { runId }, assertCurrent, pointRead)) === true;
 }
 
-/** Hide retired custody without deleting its content or replay fence. */
 export async function dismissRetiredSessionPendingInputs(
   scope: WithdrawalScope,
   inputIds: readonly string[],

@@ -127,7 +127,6 @@ export class AgentTerminalSessionDrainTracker {
   }
 
   settleIfIdle(owner: TerminalOwner | null, agentId: string): void {
-    // Each receipt retains only the work whose cancellation it accepted.
     for (const key of [drainKey(agentId), ...(owner?.kind === "agent" ? [drainKey(owner)] : [])]) {
       for (const settle of this.active.get(key) ?? []) {
         settle();

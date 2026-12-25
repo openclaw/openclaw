@@ -61,9 +61,27 @@ final class DeepLinkHandler {
         self.gatewaySetup = gatewaySetup
     }
 
+    nonisolated static func reefInviteFragment(_ url: URL) -> String? {
+        guard let link = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              link.scheme == "openclaw", link.host == "reef", link.path == "/invite",
+              link.user == nil, link.password == nil, link.port == nil, link.fragment == nil,
+              let items = link.queryItems, items.count == 1, items[0].name == "reefInvite",
+              let value = items[0].value, value.utf8.count <= 2048,
+              let invite = URLComponents(string: value), ["http", "https"].contains(invite.scheme ?? ""),
+              invite.host != nil, invite.user == nil, invite.password == nil,
+              invite.path == "/invite", invite.fragment != nil,
+              let query = link.percentEncodedQuery
+        else { return nil }
+        return "#" + query
+    }
+
     func handle(url: URL) async {
+        if let fragment = Self.reefInviteFragment(url) {
+            await DashboardManager.shared.show(atPath: "/settings/channels", fragment: fragment)
+            return
+        }
         if let link = CatalogInstallDeepLink(url: url) {
-            // No action query: opening a package never installs or enables executable code.
+            // The dashboard resolves the example and owns all install/enable confirmation.
             await DashboardManager.shared.show(atPath: link.dashboardPath, search: link.dashboardSearch)
             return
         }

@@ -2,6 +2,7 @@ import { StatementSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import type { WorkerEnvironmentStartStatus } from "../../../packages/gateway-protocol/src/schema/environments.js";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { SqliteBoardStore } from "../../boards/sqlite-board-store.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { ACTIVITY_SUMMARY_FORMAT_REVISION } from "../../config/sessions/activity-summary.js";
@@ -12,7 +13,6 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { withSessionHistoryWorkerDatabase } from "../../config/sessions/session-transcript-worker-runtime.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import * as agentDatabaseReadOnly from "../../state/openclaw-agent-db-readonly.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { requireOpenClawStateDatabaseIdentity } from "../../state/openclaw-state-db-cache.js";
@@ -107,29 +107,27 @@ it("prepares current placement facts off the host thread and retries failed refr
         refused.mockRestore();
       }
       expect(await refresh()).toMatchObject({ state: "failed" });
-      const captured = createDeferredCore();
-      const releaseRead = createDeferredCore();
+      const readGate = createEnteredGate();
       const readProjection = placements.readProjection.bind(placements);
       const delayed = vi.spyOn(placements, "readProjection").mockImplementationOnce(async (ids) => {
         const snapshot = await readProjection(ids);
-        captured.resolve();
-        await releaseRead.promise;
+        await readGate.hold();
         return snapshot;
       });
       try {
         sessionChanges.emit(change);
         const refreshed = projection.ensureMaterialized();
-        await captured.promise;
+        await readGate.entered;
         await placements.fail({
           sessionId: identity.sessionId,
           recoveryError: "Changed during preparation",
         });
         sessionChanges.emit(change);
-        releaseRead.resolve();
+        readGate.release();
         await refreshed;
         expect(currentPlacement()).toMatchObject({ recoveryError: "Changed during preparation" });
       } finally {
-        releaseRead.resolve();
+        readGate.release();
         delayed.mockRestore();
       }
     } finally {

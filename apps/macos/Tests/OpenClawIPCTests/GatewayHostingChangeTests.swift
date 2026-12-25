@@ -157,6 +157,7 @@ struct GatewayHostingChangeTests {
         (
             #"{"status":"error","failureFacts":[{"check":"openclaw doctor","code":"doctor-processes-unsettled","message":"Keep the Gateway stopped"}]}"#,
             true),
+        (#"{"status":"error","failureFacts":[{"check":"doctor","code":"doctor-processes-unsettled"}]}"#, true),
         ("invalid classified result", true),
         (#"{"status":"ok","maintenanceRefusal":{"kind":"deferred","reason":"agent-database-in-use"}}"#, false),
     ])
@@ -322,17 +323,21 @@ struct GatewayHostingChangeTests {
             await #expect(throws: ManagedNodeGatewayMigration.Failure.self) {
                 try await ManagedNodeGatewayMigration.captureServiceCustody(profile: profile)
             }
-            let stopped = try await ManagedNodeGatewayMigration.captureServiceCustody(
-                profile: profile,
-                requireService: false)
-            #expect(stopped == original.afterUninstall)
+            func matchesUninstall() async throws -> Bool {
+                let current = try await ManagedNodeGatewayMigration.captureServiceCustody(
+                    profile: profile, requireService: false)
+                return current.matchesUninstall(of: original)
+            }
+            #expect(try await matchesUninstall())
             try Data("export FIXTURE='operator-change'\n".utf8).write(to: artifacts.environment)
-            #expect(try await ManagedNodeGatewayMigration.captureServiceCustody(
-                profile: profile, requireService: false) != stopped)
+            #expect(try await !matchesUninstall())
             try environment.write(to: artifacts.environment)
             try Data("operator wrapper".utf8).write(to: artifacts.wrapper)
-            #expect(try await ManagedNodeGatewayMigration.captureServiceCustody(
-                profile: profile, requireService: false) != stopped)
+            #expect(try await !matchesUninstall())
+            try FileManager.default.removeItem(at: artifacts.wrapper)
+            #expect(try await !matchesUninstall())
+            try FileManager.default.removeItem(at: artifacts.environment)
+            #expect(try await matchesUninstall())
         }
     }
 }

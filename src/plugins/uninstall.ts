@@ -5,11 +5,11 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { isMissingPathError } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { runInstallCommand } from "../infra/install-command.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
 import { readOpenClawManagedNpmRootOverrides } from "../infra/npm-managed-root.js";
 import { pathMayExistSync } from "../infra/path-existence.js";
 import { createSafeNpmInstallEnv } from "../infra/safe-package-install.js";
-import { runCommandWithTimeout } from "../process/exec.js";
 import {
   isPluginNpmManagedPath,
   isPluginNpmProjectDir,
@@ -98,6 +98,7 @@ type PluginUninstallPlanResult =
       ok: true;
       config: OpenClawConfig;
       pluginId: string;
+      runtimePluginIds: string[];
       actions: UninstallActions;
       directoryRemoval: PluginUninstallDirectoryRemoval | null;
     }
@@ -149,7 +150,10 @@ function resolveUninstallDirectoryRemoval(params: {
   }
 
   if (params.extensionsDir && isUninstallPathInsideOrEqual(params.extensionsDir, configuredPath)) {
-    return { target: configuredPath };
+    const isExtensionsRoot =
+      resolveComparableUninstallPath(params.extensionsDir) ===
+      resolveComparableUninstallPath(configuredPath);
+    return { target: isExtensionsRoot ? defaultPath : configuredPath };
   }
 
   const recordedManagedPath = resolveRecordedManagedInstallPath({
@@ -160,8 +164,6 @@ function resolveUninstallDirectoryRemoval(params: {
     return { target: recordedManagedPath };
   }
 
-  // Never trust configured installPath blindly for recursive deletes outside
-  // the managed extensions directory.
   return { target: defaultPath };
 }
 
@@ -339,18 +341,12 @@ function isLinkedPathInstallRecord(installRecord: PluginInstallRecord | undefine
 
 type UninstallPluginParams = {
   config: OpenClawConfig;
-  /** Package install-record key whose record and shared directory are removed once. */
   pluginId: string;
   channelIds?: string[];
   deleteFiles?: boolean;
   extensionsDir?: string;
 };
 
-/**
- * Plan a plugin uninstall by removing it from config and resolving a safe file-removal target.
- * Linked path plugins never have their source directory deleted. Copied path installs still remove
- * their managed install directory.
- */
 export function planPluginUninstall(params: UninstallPluginParams): PluginUninstallPlanResult {
   const { config, pluginId, channelIds, deleteFiles = true, extensionsDir } = params;
   const packagePlan = resolvePluginPackageUninstallPlan(params);
@@ -367,7 +363,6 @@ export function planPluginUninstall(params: UninstallPluginParams): PluginUninst
   const hasInstall = Object.hasOwn(installs, pluginId);
   const installRecord = hasInstall ? installs[pluginId] : undefined;
 
-  // Package lifecycle removes every child policy while the owner record/directory is handled once.
   let newConfig = config;
   let configActions = mergePluginConfigUninstallActions();
   for (const configPluginId of new Set(runtimePluginIds)) {
@@ -384,8 +379,6 @@ export function planPluginUninstall(params: UninstallPluginParams): PluginUninst
   configActions = mergePluginConfigUninstallActions(configActions, ownerRemoval.actions);
 
   if (hasInstall && runtimePluginIds.length > 0) {
-    // Preserve explicit uninstall intent so remaining provider/model references do not
-    // make startup repair treat the now-missing package as required.
     newConfig = prepareConfigForDisabledPluginSet(newConfig, runtimePluginIds);
   }
 
@@ -402,6 +395,7 @@ export function planPluginUninstall(params: UninstallPluginParams): PluginUninst
     ok: true,
     config: newConfig,
     pluginId,
+    runtimePluginIds,
     actions,
     directoryRemoval: deleteFiles
       ? resolveUninstallDirectoryRemoval({
@@ -488,7 +482,6 @@ export async function applyPluginUninstallDirectoryRemoval(
     }
   };
   const warn = (message: string, error: unknown) => {
-    // Legacy filesystem cleanup is best effort; lost approval is a terminal owner failure.
     rethrowAuthorityFailure?.();
     warnings.push(`${message}: ${formatErrorMessage(error)}`);
   };
@@ -518,7 +511,7 @@ export async function applyPluginUninstallDirectoryRemoval(
   }
   if (removal.cleanup?.kind === "npm" && npmCleanupManifestExists && usesLegacySharedNpmRoot) {
     assertPersistentApply();
-    const uninstall = await runCommandWithTimeout(
+    const uninstall = await runInstallCommand(
       resolveNpmCommand([
         "uninstall",
         "--loglevel=error",
@@ -590,7 +583,6 @@ export async function applyPluginUninstallDirectoryRemoval(
     await directory.remove(`.${path.sep}${path.basename(target)}`, {
       recursive: true,
       force: true,
-      // Uninstall must accept the full managed dependency tree.
       maxEntries: Infinity,
       maxDepth: Infinity,
       assertBeforeMutation: assertPersistentApply,

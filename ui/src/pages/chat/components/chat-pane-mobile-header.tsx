@@ -20,11 +20,8 @@ export function ChatPaneMobileHeader(props: {
   incognito: boolean;
   navDrawerOpen: boolean;
   compactActions?: boolean;
-  /** Native menu trigger; the owner omits it while disconnected/reconnecting. */
   actions?: Element;
-  /** A draft has no session controls; its own take their place in the capsule. */
   draftControls?: Element;
-  /** One owner-selected notice: Gateway status takes priority over device offline. */
   notice?: MobileHeaderNoticeContent;
 }) {
   const titleOverflow = useScrollState(true, false);
@@ -110,7 +107,7 @@ export function MobileHeaderPanelControls(props: {
         onClick={(event) => props.onOpenPanels?.(event.currentTarget)}
       >
         <span class="mobile-header__glyph" aria-hidden="true">
-          <Icon name="sessionPanels" />
+          <Icon name={props.panelsOpen ? "panelBottomOpen" : "panelBottomClose"} />
         </span>
       </button>
     </>

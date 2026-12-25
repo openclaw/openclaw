@@ -47,11 +47,6 @@ describe("screen tool", () => {
       },
     });
     expect(Value.Check(tool.outputSchema!, result.details)).toBe(true);
-    expect(tool.description).toContain("does not publish");
-    expect(tool.description).toContain("Never create/expand a dashboard to open a panel");
-    expect(tool.description).toContain("browser_show is for agent Browser only");
-    expect(tool.description).toContain("app previews use portal_show(portalId)");
-    expect(tool.description).toContain('Optional dock="right"|"bottom"');
   });
 
   it.each([
@@ -94,31 +89,22 @@ describe("screen tool", () => {
     ).toBe(true);
   });
 
-  it("omits unsupported actions and requires the base UI capability", () => {
+  it("lists GitHub identity settings independent of the requesting Control UI", () => {
     const tool = createScreenTool();
     expect(tool.requiredClientCaps).toEqual([GATEWAY_CLIENT_CAPS.UI_COMMANDS]);
+    expect(createScreenTool({ githubIdentitySettingsAvailable: true }).parameters).toBe(
+      tool.parameters,
+    );
+    expect(createScreenTool({ githubIdentitySettingsAvailable: true }).description).toBe(
+      tool.description,
+    );
     expect(tool.parameters).toMatchObject({
       properties: {
         action: {
           type: "string",
-          enum: expect.arrayContaining(["split_right", "terminal_show", "navigate"]),
+          enum: expect.arrayContaining(["split_right", "navigate", "github_identity_settings"]),
         },
       },
-    });
-    expect(tool.parameters).not.toMatchObject({
-      properties: { action: { enum: expect.arrayContaining(["github_identity_settings"]) } },
-    });
-  });
-
-  it("exposes GitHub identity settings only for a capable Control UI", () => {
-    const tool = createScreenTool({ githubIdentitySettingsAvailable: true });
-    expect(
-      createScreenTool({ agentSessionKey: "other-session", githubIdentitySettingsAvailable: true })
-        .parameters,
-    ).toBe(tool.parameters);
-
-    expect(tool.parameters).toMatchObject({
-      properties: { action: { enum: expect.arrayContaining(["github_identity_settings"]) } },
     });
     expect(tool.description).toContain("github_identity_settings");
   });
@@ -248,4 +234,34 @@ describe("screen tool", () => {
       ]);
     },
   );
+});
+
+it("limits native desktop commands to explicit sources on the requesting conversation", async () => {
+  const { calls } = createGatewayRecorder();
+  const tool = createScreenTool({
+    clientCaps: [GATEWAY_CLIENT_CAPS.UI_DESKTOP_COMMANDS],
+    agentSessionKey: "agent:main:current",
+  });
+  expect(tool.requiredClientCaps).toEqual([GATEWAY_CLIENT_CAPS.UI_DESKTOP_COMMANDS]);
+  expect(tool.parameters).toBe(createScreenTool().parameters);
+  expect(tool.description).toBe(createScreenTool().description);
+  await expect(tool.execute("missing", { action: "desktop_show" })).rejects.toThrow(
+    "exact desktop source",
+  );
+  await expect(tool.execute("other", { action: "browser_show" })).rejects.toThrow(
+    "only desktop_show",
+  );
+  expect(calls).toEqual([]);
+  for (const environmentId of ["gateway", "node:mac-1", "worker:task"]) {
+    await tool.execute("show", { action: "desktop_show", environmentId });
+    expect(calls.at(-1)).toEqual([
+      "ui.command",
+      {
+        command: { kind: "panel", panel: "desktop", open: true, dock: "right", environmentId },
+        sessionKey: "agent:main:current",
+      },
+    ]);
+  }
+  await tool.execute("hide", { action: "desktop_hide" });
+  expect(calls.at(-1)?.[1]).toMatchObject({ command: { panel: "desktop", open: false } });
 });

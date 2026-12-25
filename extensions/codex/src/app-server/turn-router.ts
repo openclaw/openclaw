@@ -67,7 +67,6 @@ export type CodexAppServerTurnRouter = Pick<
 
 type CodexNativeTurnCompletionWatch = {
   completion: Promise<boolean>;
-  /** Native receipts and closure win over queued start/RPC promise callbacks. */
   readonly state: "pending" | "confirmed" | "unconfirmed";
   readonly settledSignal: AbortSignal;
   cancel: () => void;
@@ -91,6 +90,7 @@ type Route = {
   binding?: Deferred;
   turnId?: string;
   pending: PendingNotification[];
+  prebindReceipts?: WeakMap<object, () => void>;
   notificationPause?: Promise<void>;
   notificationTail: Promise<void>;
   observedNativeTurn?: { id: string; completed: boolean };
@@ -104,7 +104,31 @@ type NativeTurnCompletionWatcher = {
   onStarted?: () => void;
 };
 
-const routers = new WeakMap<CodexAppServerClient, ClientTurnRouter>();
+const routers = new WeakMap<
+  Pick<CodexAppServerClient, "addNotificationHandler">,
+  ClientTurnRouter
+>();
+
+export function captureCodexTurnReceipt<T>(
+  client: Pick<CodexAppServerClient, "addNotificationHandler">,
+  threadId: string,
+  params: object,
+  capture: () => T,
+): (apply: (value: T) => void) => void {
+  let applyWhenBound: ((value: T) => void) | undefined;
+  let observe = (apply: (value: T) => void) => {
+    applyWhenBound = apply;
+  };
+  const bind = () => {
+    const value = capture();
+    observe = (apply) => apply(value);
+    applyWhenBound?.(value);
+  };
+  if (!routers.get(client)?.deferReceipt(threadId, params, bind)) {
+    bind();
+  }
+  return (apply) => observe(apply);
+}
 
 export function hasCodexAppServerSiblingRouteWork(
   client: CodexAppServerClient,
@@ -135,11 +159,19 @@ class ClientTurnRouter {
   >();
   private closeError?: Error;
 
+  deferReceipt(threadId: string, params: object, bind: () => void): boolean {
+    const route = this.routes.get(threadId);
+    if (route?.gate !== "armed" || route.released) {
+      return false;
+    }
+    (route.prebindReceipts ??= new WeakMap()).set(params, bind);
+    return true;
+  }
+
   hasSiblingWork(threadId: string): boolean {
     if (this.mcpRequests.hasSiblingWork(threadId)) {
       return true;
     }
-    // A released route can still be waiting for native interruption to settle.
     for (const threads of [this.routes, this.nativeTurnCompletionWatchers]) {
       for (const siblingThreadId of threads.keys()) {
         if (siblingThreadId !== threadId) {
@@ -225,8 +257,6 @@ class ClientTurnRouter {
     this.assertActive();
     const threadId = requireId(options.threadId, "thread id");
     const turnId = requireId(options.turnId, "turn id");
-    // Resume discovers the active turn only after its route starts buffering;
-    // preserve an exact completion that arrived before the watcher could exist.
     const confirmed =
       !options.signal?.aborted &&
       this.routes.get(threadId)?.completedNativeTurnIds.has(turnId) === true;
@@ -309,7 +339,6 @@ class ClientTurnRouter {
     if (!handlers.onNotification && !handlers.onRequest) {
       throw new Error("codex app-server thread route requires a notification or request handler");
     }
-    // The shared transport outlives attempts; callbacks belong to this activation.
     route.handlers = {
       onRequest: handlers.onRequest && AsyncResource.bind(handlers.onRequest),
       onNotification: handlers.onNotification && AsyncResource.bind(handlers.onNotification),
@@ -333,8 +362,6 @@ class ClientTurnRouter {
     route.gate = "armed";
     route.ignoredTurnNotificationKeys.clear();
     route.completedNativeTurnIds.clear();
-    // A native turn started before our rejected turn/start remains authoritative;
-    // completed turns from an earlier attempt must not unlock the next retry.
     if (route.observedNativeTurn?.completed) {
       route.observedNativeTurn = undefined;
     }
@@ -345,6 +372,7 @@ class ClientTurnRouter {
     if (route.released || route.gate !== "armed") {
       return;
     }
+    route.prebindReceipts = undefined;
     route.gate = "open";
     route.binding?.resolve();
     route.binding = undefined;
@@ -390,17 +418,14 @@ class ClientTurnRouter {
       void route.notificationPause.catch(() => {});
     }
     this.flushNotifications(route);
+    route.prebindReceipts = undefined;
     route.binding?.resolve();
     await this.waitForNotifications(route);
     this.assertRoute(route, turnId);
-    // Physical closure revokes requests immediately, but cannot erase a received
-    // terminal turn. Finish its accepted projections within the caller's deadline.
     await route.notificationPause;
     await route.notificationTail;
   }
 
-  // Returns the route's serialized tail so awaiting the client's notification
-  // fan-out observes queued processing, not just enqueueing.
   private routeNotification(rawNotification: CodexServerNotification): Promise<void> | undefined {
     if (this.closeError) {
       return undefined;
@@ -456,8 +481,6 @@ class ClientTurnRouter {
         route.completedNativeTurnIds.delete(scope.turnId);
         route.observedNativeTurn = { id: scope.turnId, completed: false };
       } else if (completedTurn) {
-        // A bound route retains only its own terminal fact until the next arm.
-        // Cleanup can then confirm completion without trusting an interrupt error.
         if (route.gate === "bound") {
           route.completedNativeTurnIds.clear();
         }
@@ -517,8 +540,6 @@ class ClientTurnRouter {
     if (!route) {
       return undefined;
     }
-    // A retired route owns its in-flight tools and approvals; upstream can
-    // cancel their callbacks before sending the terminal turn notification.
     const requestSignal = AbortSignal.any([signal, route.controller.signal]);
     if (!route.handlers && !(await waitForPromiseOrAbort(route.activated.promise, requestSignal))) {
       return undefined;
@@ -527,8 +548,6 @@ class ClientTurnRouter {
     if (!handler) {
       return undefined;
     }
-    // Open routes service a resumed native turn. Arming starts the handoff to a
-    // new OpenClaw turn, whose requests must wait for its accepted turn id.
     while (route.gate === "armed") {
       const binding = route.binding?.promise;
       if (
@@ -584,8 +603,6 @@ class ClientTurnRouter {
           (pending.notification.method === "warning" &&
             !readCodexNotificationScope(pending.notification.params).threadId))
       ) {
-        // The attempt projector does not exist until turn binding; releasing a
-        // process-wide warning during route activation would silently lose it.
         route.pending.push(pending);
         continue;
       }
@@ -594,6 +611,16 @@ class ClientTurnRouter {
         continue;
       }
       this.observeNotificationReceipt(route, pending);
+      const payload = pending.notification.params;
+      if (
+        route.gate === "bound" &&
+        pending.scope.turnId === route.turnId &&
+        payload &&
+        typeof payload === "object"
+      ) {
+        route.prebindReceipts?.get(payload)?.();
+        route.prebindReceipts?.delete(payload);
+      }
       if (route.notificationPause) {
         route.pending.push(pending);
       } else {
@@ -695,8 +722,6 @@ class ClientTurnRouter {
       return;
     }
     route.released = error;
-    // Keep the bounded queue on physical close for an accepted turn/start response
-    // whose continuation has not bound yet; only exact terminal receipts can drain it.
     if (error !== this.closeError) {
       route.pending.length = 0;
     }

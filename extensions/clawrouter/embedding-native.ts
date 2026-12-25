@@ -28,6 +28,22 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { ClawRouterCapabilityOffer } from "./capability-offers.js";
 
+const BEDROCK_TEXT_UPSTREAMS = new Set([
+  "amazon.titan-embed-text-v2:0",
+  "amazon.titan-embed-text-v1",
+  "amazon.titan-embed-g1-text-02",
+  "cohere.embed-english-v3",
+  "cohere.embed-multilingual-v3",
+  "cohere.embed-v4:0",
+  "amazon.nova-2-multimodal-embeddings-v1:0",
+  "us.twelvelabs.marengo-embed-2-7-v1:0",
+  "twelvelabs.marengo-embed-3-0-v1:0",
+]);
+
+export function isQualifiedClawRouterBedrockEmbeddingModel(model: string): boolean {
+  return model.startsWith("bedrock/") && BEDROCK_TEXT_UPSTREAMS.has(model.slice("bedrock/".length));
+}
+
 export type NativeEmbeddingRequest = {
   offer: ClawRouterCapabilityOffer;
   body: Record<string, unknown>;
@@ -124,12 +140,21 @@ export function planClawRouterEmbeddingCall(
         offer.model?.id === model &&
         offer.methods.includes("POST") &&
         offer.requestFormat === offer.responseFormat &&
+        (!model.startsWith("bedrock/") || offer.requestFormat === "aws_bedrock.invoke") &&
         Array.isArray(offer.model.capabilities) &&
-        offer.model.capabilities.includes("llm.embeddings"),
+        offer.model.capabilities.includes("llm.embeddings") &&
+        (offer.requestFormat !== "aws_bedrock.invoke" ||
+          (offer.providerId === "aws-bedrock" &&
+            offer.endpoint === "embed_text" &&
+            offer.path === "/model/${model}/invoke" &&
+            offer.methods.length === 1 &&
+            offer.methods[0] === "POST" &&
+            offer.model.capabilities.length === 1 &&
+            isQualifiedClawRouterBedrockEmbeddingModel(model) &&
+            model === `bedrock/${String(offer.model.upstream)}`)),
     )
     .toSorted((a, b) => offerPriority(a) - offerPriority(b));
   let rejected: unknown;
-  // Try only local codec preparation. Once a plan is chosen, dispatch never falls back.
   for (const offer of candidates) {
     const upstream = offer.model?.upstream;
     try {
@@ -195,7 +220,6 @@ function prepareNativeEmbeddingRequests(
   plannedLimit: number | undefined,
   call?: EmbeddingProviderCallOptions,
 ): NativeEmbeddingRequest[] {
-  // The configured catalog ID may be an alias. Its fresh wire model owns the actual limit.
   const wireLimit = offer.requestFormat.startsWith("google.")
     ? geminiInputLimit(upstream)
     : offer.requestFormat === "aws_bedrock.invoke"
@@ -362,13 +386,14 @@ function prepareNativeEmbeddingRequests(
         usage: (payload) =>
           directCohere
             ? usage(asOptionalRecord(asOptionalRecord(payload.meta)?.billed_units)?.input_tokens)
-            : spec.family === "titan-v1" || spec.family === "titan-v2"
+            : spec.family === "titan-v1" ||
+                spec.family === "titan-v2" ||
+                spec.family === "titan-image"
               ? usage(payload.inputTextTokenCount)
               : undefined,
       });
     }
   }
-  // Validate every planned request before allowing any native POST.
   for (const request of requests) {
     const limit = request.offer.requestFormat.startsWith("google.")
       ? 20 * 1024 * 1024

@@ -218,7 +218,6 @@ suite.define(() => {
       ]);
       expect(await chat.locator(".chat-bubble-dots").count()).toBe(0);
       expect(await chat.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-      // Bubble mode keeps narration in place: one activity disclosure, no completed-work rollup.
       await browserExpect(chat.locator(".chat-work-group")).toHaveCount(0);
       const activity = chat.locator(".chat-activity-group > button").first();
       await browserExpect(activity).toHaveText(/operation|Read|Raw details/);
@@ -314,8 +313,6 @@ suite.define(() => {
         "ms (not provider first-token latency)",
       );
       await browserExpect(chat.locator(".chat-bubble-dots--working")).toHaveCount(0);
-      // The producer retires the live text tail when its keyed preamble is published.
-      // First-fragment visibility above deliberately precedes this boundary.
       await gateway.emitGatewayEvent("chat", {
         sessionKey,
         runId,

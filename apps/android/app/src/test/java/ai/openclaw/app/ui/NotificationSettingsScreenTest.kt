@@ -5,7 +5,12 @@ import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.NodeRuntimeMode
 import ai.openclaw.app.SecurePrefs
+import ai.openclaw.app.chat.ChatController
+import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.closeNodeRuntimeTestFixture
+import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.GatewayRegistryEntry
+import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.node.DeviceNotificationListenerService
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.Manifest
@@ -28,6 +33,7 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.filter
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onChildren
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -186,6 +192,55 @@ class NotificationSettingsScreenTest {
     appRow.performClick()
 
     composeRule.runOnIdle { assertFalse(packageName in prefs.notificationForwardingPackages.value) }
+  }
+
+  @Test
+  fun alertDestinationCanBeChosenAndClearedForTheActiveGateway() {
+    val gateway = GatewayEndpoint.manual("alerts.example", 18789)
+    prefs.gatewayRegistry.upsert(
+      GatewayRegistryEntry(stableId = gateway.stableId, kind = GatewayRegistryEntryKind.MANUAL, name = gateway.name, host = gateway.host, port = gateway.port),
+    )
+    prefs.gatewayRegistry.setActive(gateway.stableId)
+    showNotificationSettings()
+
+    composeRule.onNodeWithText("Choose Thread").performScrollTo().performClick()
+    composeRule.onNodeWithText("Android QA").performClick()
+    composeRule.runOnIdle { assertEquals("discord:android", prefs.getNotificationForwardingPolicy(app.packageName).sessionKey) }
+
+    composeRule.onNodeWithText("Use Main Thread").performScrollTo().performClick()
+    composeRule.runOnIdle { assertNull(prefs.getNotificationForwardingPolicy(app.packageName).sessionKey) }
+  }
+
+  @Test
+  fun unnamedAlertDestinationsAreToldApartByKey() {
+    val gateway = GatewayEndpoint.manual("alerts.example", 18789)
+    prefs.gatewayRegistry.upsert(
+      GatewayRegistryEntry(stableId = gateway.stableId, kind = GatewayRegistryEntryKind.MANUAL, name = gateway.name, host = gateway.host, port = gateway.port),
+    )
+    prefs.gatewayRegistry.setActive(gateway.stableId)
+    showNotificationSettings()
+    composeRule.waitForIdle()
+    val first = "agent:main:subagent:0f69d5ae-43ea-4a1b-9c2d-1b2c3d4e5f60"
+    val second = "agent:main:subagent:7a1c9e02-58bd-4f3a-8e11-6d5c4b3a2910"
+    val channel = "discord:channel:unnamed"
+    composeRule.runOnIdle {
+      publishSessions(listOf("agent:main:main", first, second, channel).map { ChatSessionEntry(key = it, updatedAtMs = null) })
+    }
+
+    composeRule.onNodeWithText("Choose Thread").performScrollTo().performClick()
+    composeRule.onAllNodesWithText("Main thread").assertCountEquals(2)
+    composeRule.onNodeWithText("Subagent · 0F69D5AE").assertExists()
+    composeRule.onNodeWithText(channel).assertExists()
+    composeRule.onNodeWithText("Subagent · 7A1C9E02").performClick()
+    composeRule.runOnIdle { assertEquals(second, prefs.getNotificationForwardingPolicy(app.packageName).sessionKey) }
+    composeRule.onNodeWithText("Subagent · 7A1C9E02").assertExists()
+  }
+
+  private fun publishSessions(sessions: List<ChatSessionEntry>) {
+    ChatController::class.java
+      .getDeclaredMethod("publishSessions", List::class.java, Boolean::class.javaPrimitiveType)
+      .apply { isAccessible = true }
+      .invoke(runtime.chat, sessions, true)
   }
 
   private fun showNotificationSettings() {

@@ -31,7 +31,6 @@ async function withStdin(chunks: Buffer[], run: () => Promise<void>, mockDestroy
       yield* chunks;
       return undefined;
     });
-  // Overflow must not destroy the runner's actual stdin.
   const destroy = mockDestroy
     ? vi.spyOn(process.stdin, "destroy").mockReturnValue(process.stdin)
     : undefined;
@@ -52,6 +51,14 @@ it.each(["fields", "actions"] as const)("rejects malformed UTF-8 in %s files", a
         : readActionsPayload({ actionsFile: file });
     await expect(result).rejects.toThrow("must be valid UTF-8");
     expect(await fs.readFile(file)).toEqual(bytes);
+  });
+});
+
+it("ignores a leading UTF-8 BOM but preserves it inside field values", async () => {
+  await withInput('\uFEFF[{"ref":"1","value":"\uFEFFAda"}]', async (fieldsFile) => {
+    expect(await readFields({ fieldsFile })).toEqual([
+      { ref: "1", type: "text", value: "\uFEFFAda" },
+    ]);
   });
 });
 
@@ -93,7 +100,6 @@ it.skipIf(process.platform === "win32").each([
     if (symlink) {
       await fs.symlink(fifoPath, `${fifoPath}.link`);
     }
-    // A writer lets a regressed reader finish instead of stranding the test runner.
     const writer = spawn(
       process.execPath,
       ["-e", "require('node:fs').writeFileSync(process.argv[1], '[]')", fifoPath],

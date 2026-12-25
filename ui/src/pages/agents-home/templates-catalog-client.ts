@@ -1,4 +1,5 @@
 import type {
+  TemplatesAddApplyResult,
   TemplateLifecyclePlanResult,
   TemplatePluginAcknowledgement,
   TemplateSkillAcknowledgement,
@@ -17,16 +18,6 @@ export type TemplateCatalogEntry = ClawHubTemplateCatalogEntry;
 export type TemplateCatalogDetail = ClawHubTemplateCatalogDetail;
 export type TemplateCatalogIntegration = TemplateCatalogDetail["contents"]["integrations"][number];
 export type TemplateCatalogSource = { packageName: string; version: string };
-
-export type TemplateAddApplyResult = {
-  agentId: string;
-  status: "complete" | "partial";
-  agentRetained?: true;
-  initializationPending?: true;
-  sessionKey?: string;
-  readiness: { ready: boolean; requirements?: Array<{ kind: string; owner: string }> };
-  error?: { code: string; message: string };
-};
 
 function isPublicEntry(entry: TemplateCatalogEntry): boolean {
   return entry.channel === "official" || entry.channel === "community";
@@ -51,8 +42,6 @@ export async function searchTemplates(
   return result.entries.filter(isPublicEntry);
 }
 
-// Inline icons and hover cards ask the same public catalog question. Scope both pending
-// and recent reads to the accepted hello (reconnects replace it), not to message rows.
 type ReferenceRead = { freshUntil: number; request: Promise<TemplateCatalogEntry | null> };
 const referenceEntries = new WeakMap<
   NonNullable<ApplicationGatewaySnapshot["hello"]>,
@@ -147,12 +136,6 @@ export async function readTemplatePreview(
   return result.preview;
 }
 
-/**
- * Chat-based Add: the Gateway creates the agent without a reviewed plan and the
- * agent's own conversation continues setup. `agentId` is the id this client
- * wants; the result names the unused id the Gateway chose. An error response
- * means no agent or chat was kept.
- */
 export async function applyTemplateAdd(
   client: GatewayBrowserClient,
   source: TemplateCatalogSource,
@@ -162,8 +145,8 @@ export async function applyTemplateAdd(
     acknowledgeClawHubRisk?: boolean;
     onSent?: (requestId: string) => void;
   },
-): Promise<TemplateAddApplyResult> {
-  return await client.request<TemplateAddApplyResult>(
+): Promise<TemplatesAddApplyResult> {
+  return await client.request<TemplatesAddApplyResult>(
     "templates.add.apply",
     {
       mode: "chat",
@@ -192,13 +175,12 @@ export async function readTemplateAddReviewPlan(
   return { ...plan, reviewFiles: plan.reviewFiles };
 }
 
-/** Local archives always apply the exact reviewed plan, never chat-based Add. */
 export async function applyTemplateUpload(
   client: GatewayBrowserClient,
   source: TemplateUploadSource,
   plan: TemplateAddReviewPlan,
-): Promise<TemplateAddApplyResult> {
-  return await client.request<TemplateAddApplyResult>("templates.add.apply", {
+): Promise<TemplatesAddApplyResult> {
+  return await client.request<TemplatesAddApplyResult>("templates.add.apply", {
     source,
     planIntegrity: plan.planIntegrity,
     ...(plan.riskAcknowledgementRequired ? { acknowledgeClawHubRisk: true } : {}),

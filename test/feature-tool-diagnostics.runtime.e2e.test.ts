@@ -55,7 +55,6 @@ module.exports = { ...feature, register(api) {
   }, { names: ${JSON.stringify(auxiliaryNames)} });
 } };`;
 
-// Explicit runtime tier: genuine controlled delays, a built CLI process, and a synthetic HTTP model.
 it(
   "accepts large feature contracts and records real advisory diagnostics in a built Gateway",
   { timeout: 120_000 },
@@ -106,7 +105,6 @@ it(
           entrypoint: ["dist/index.js", "--profile", profile],
           gatewayToken: "synthetic-feature-proof-token",
           config: {
-            // This is fresh current-version policy, not a legacy built-in Workshop configuration.
             meta: { migrations: { skillWorkshopPlugin: true } },
             agents: {
               ownership: "explicit",
@@ -160,7 +158,6 @@ it(
           file: gateway.state.path("gateway.log"),
         };
         await gateway.state.writeConfig(config);
-        // The helper owns this process and profile; no installed service is inspected or changed.
         gateway.env.OPENCLAW_GATEWAY_PORT = String(gateway.port);
         await gateway.startGateway();
         await expect

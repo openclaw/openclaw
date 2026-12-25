@@ -156,7 +156,6 @@ export function createRelayAgentRunRegistration(
     const registration: RelayAgentRunRegistration = {
       run,
       onSessionIdChanged(sessionId) {
-        // Only the exact retained source may carry a committed successor.
         if (
           !chat ||
           !ownsSlot() ||
@@ -231,6 +230,7 @@ export function createRelayAgentRunRegistration(
               await publishTranscriptUpdate(target, {
                 message: appended.message,
                 messageId: appended.messageId,
+                ...(appended.anchor ? { anchor: appended.anchor } : {}),
               });
             }
           });
@@ -257,6 +257,7 @@ export function createRelayAgentRunRegistration(
             runId: params.runId,
             expectedEntry: chat,
             stopReason: "voice session binding failed",
+            diagnosticReason: "talk",
           });
         }
       },

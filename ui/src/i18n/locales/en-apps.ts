@@ -3,9 +3,8 @@ import { en } from "./en.ts";
 
 const enApps = {
   appsPage: {
-    heroTitle: "Take OpenClaw everywhere",
-    heroTagline:
-      "Companion apps for your phone, watch, desktop, and browser — plus plugins to extend what your agent can do.",
+    missingApp:
+      "This app isn’t available in this chat. If a local plugin needs an account, sign in on its page in Settings and open the link in a new chat.",
     sectionMobile: "On your phone",
     havePhone: "Already have the app?",
     pairDevice: "Pair your device",

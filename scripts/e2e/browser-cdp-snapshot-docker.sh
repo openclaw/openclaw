@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
@@ -13,8 +13,8 @@ quarantine_browser_cdp_pw_ai_chunks() {
   local quarantine_dir="$2"
   local chunk
   local -a chunks=()
-  # Keep the shared loader and state chunks; browser registration and raw CDP
-  # must remain available without the optional Playwright AI implementation.
+
+
   for chunk in "$dist_dir"/pw-ai-*.js "$dist_dir"/pw-ai-*.mjs; do
     [[ -f "$chunk" && ! -L "$chunk" ]] || continue
     case "${chunk##*/}" in
@@ -61,8 +61,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Targeted Docker runs reuse the shared functional image as the base, but this
-# lane still needs a derived image with Chromium installed.
+
+
 if [ "$SKIP_BUILD" = "1" ] || { [ "$DERIVED_SHARED_IMAGE" = "0" ] && [ "${OPENCLAW_SKIP_DOCKER_BUILD:-0}" = "1" ]; }; then
   echo "Reusing Docker image: $IMAGE_NAME"
   docker_e2e_docker_cmd image inspect "$IMAGE_NAME" >/dev/null

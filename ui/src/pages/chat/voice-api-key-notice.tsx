@@ -5,7 +5,7 @@ import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 
 registerEnglishCatalog(registerChatVoiceApiKeyEnglish);
 
-export type VoiceApiKeyNoticeProps = {
+type VoiceApiKeyNoticeProps = {
   kind: "talk" | "dictation" | "voice" | "speech" | "recording";
   provider: string;
   onConfigure?: (provider: string) => void;

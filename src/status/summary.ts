@@ -120,7 +120,6 @@ async function prepareSessionStatusDetails(
     resolveStatusModelLookupRef,
     createStatusModelContextResolver,
   } = await loadStatusSummaryRuntimeModule();
-  // Read runtime metadata once for every displayed row, including overlapping windows.
   const [metadata, resolveModelContext] = await settleCurrentReadPreparations([
     readSessionRuntimeMetadata(cfg, candidates),
     createStatusModelContextResolver(cfg),
@@ -134,14 +133,11 @@ async function prepareSessionStatusDetails(
         provider: resolved.provider,
         model: resolved.model,
         ...(await resolveModelContext(resolved.provider, resolved.model)),
-        // Keep `status`/`status --json` startup read-only. These summary lookups
-        // use offline static catalogs but never start live provider discovery.
         allowAsyncLoad: false,
         allowCacheLookup: false,
       }) ?? null)
     : null;
 
-  // Project each candidate once; agent and aggregate windows only select these facts.
   const sessionRows = new Map<SessionEntrySummary, SessionStatus>();
   await Promise.all(
     candidates.map(async (candidate, index) => {
@@ -157,7 +153,6 @@ async function prepareSessionStatusDetails(
       const configuredSessionModelLabel =
         configuredForSession && `${configuredForSession.provider}/${configuredForSession.model}`;
       const resolvedModel = resolveSessionModelRef(configuredForSession, entry);
-      // A session with no stored and no configured model has no model facts to show.
       const modelFacts = resolvedModel
         ? await (async () => {
             const model = resolvedModel.model;
@@ -198,8 +193,6 @@ async function prepareSessionStatusDetails(
               selectedModelComparisonLabel !== configuredSessionModelComparisonLabel &&
               !runtimeMatchesConfiguredModel &&
               (hasUserPinnedModelSelection(entry) || hasSessionActiveAutoModelFallback(entry));
-            // Session rows show the live selected model and warn for user-pinned
-            // differences as well as runtime fallback selections (#96126).
             const runtime = resolveSessionRuntime({
               cfg,
               entry,
@@ -282,6 +275,7 @@ async function prepareSessionStatusDetails(
         outputTokens: entry?.outputTokens,
         cacheRead: entry?.cacheRead,
         cacheWrite: entry?.cacheWrite,
+        cacheUnmeasuredInput: entry?.cacheUnmeasuredInput,
         totalTokens: total ?? null,
         totalTokensFresh,
         remainingTokens: remaining,
@@ -305,17 +299,16 @@ async function prepareSessionStatusDetails(
   };
 }
 
-/** Builds the aggregate status summary at its final synchronous publication boundary. */
 export async function getStatusSummary(options: Parameters<typeof prepareStatusSummary>[0] = {}) {
   return (await prepareStatusSummary(options)).publish().summary;
 }
 
-/** Composing CLI owners retain this preparation until their remaining work settles. */
 export async function prepareStatusSummary(
   options: {
     includeSensitive?: boolean;
     includeChannelSummary?: boolean;
     includeCliProjection?: boolean;
+    includeSessionMaintenanceWarnings?: boolean;
     config?: OpenClawConfig;
     sourceConfig?: OpenClawConfig;
     hostDesktopStatus?: import("../gateway/desktop/host-source.js").HostDesktopStatus;
@@ -336,7 +329,6 @@ export async function prepareStatusSummary(
       .then(({ hasConfiguredChannelsForReadOnlyScopeAsync }) =>
         hasConfiguredChannelsForReadOnlyScopeAsync(channelScopeConfig),
       ));
-  // Receipts list the primary job first; retain it when converted siblings share an agent.
   const [linkContext, agentList, heartbeat] = await settleCurrentReadPreparations([
     needsChannelPlugins
       ? linkChannelModuleLoader
@@ -349,7 +341,6 @@ export async function prepareStatusSummary(
     readHeartbeatSummaryForStatus(() => readHeartbeatSummarySnapshot(cfg)),
   ] as const);
   const heartbeatJobs = new Map(heartbeat.jobs.toReversed().map((job) => [job.agentId, job]));
-  // Share the remaining per-agent main-session resolution across the fleet.
   const heartbeatInputs = withAgentRosterFactsBatch(cfg, () => {
     return agentList.agents.map((agent) => {
       const job = heartbeatJobs.get(agent.id);
@@ -367,7 +358,6 @@ export async function prepareStatusSummary(
         !agent.admissionRefusal &&
         (summary.target === "last" || summary.target === "owner")
       ) {
-        // A literal global row belongs to the job's selected agent store.
         const sessionKey =
           (job && resolveCronDeliverySessionKey(job)) ??
           (cfg.session?.scope === "global"
@@ -465,8 +455,7 @@ export async function prepareStatusSummary(
         { projection: options.sessionRowProjection },
       ),
   ] as const);
-  // Join independent snapshots before publication revalidates surviving agents.
-  const [sessionDetails, hostDesktopStatus, secretEgressProxy] =
+  const [sessionDetails, hostDesktopStatus, secretEgressProxy, sessionMaintenanceWarnings] =
     await settleCurrentReadPreparations([
       includeSensitive
         ? prepareSessionStatusDetails(cfg, Date.now(), sessionStores.candidates)
@@ -476,6 +465,12 @@ export async function prepareStatusSummary(
           .then(({ inspectHostDesktop }) => inspectHostDesktop({ config: cfg.desktop?.host }))
           .then(({ status }) => status),
       Promise.resolve().then(getSecretEgressCertificateStatus),
+      cfg.session?.maintenance?.mode === "warn" &&
+      (options.includeCliProjection || options.includeSessionMaintenanceWarnings)
+        ? import("../config/sessions/session-maintenance-warnings.js").then(
+            ({ readSessionMaintenanceWarnings }) => readSessionMaintenanceWarnings(cfg),
+          )
+        : undefined,
     ] as const);
   const databaseStores = options.includeCliProjection
     ? (
@@ -528,6 +523,7 @@ export async function prepareStatusSummary(
         sessionStores: publishedStores,
         summary: {
           runtimeVersion: resolveRuntimeServiceVersion(process.env),
+          ...(sessionMaintenanceWarnings ? { sessionMaintenanceWarnings } : {}),
           ...(databaseStores
             ? {
                 databaseStores: includeSensitive
@@ -605,7 +601,6 @@ export async function prepareStatusSummary(
             state,
             diagnostic: toPublicPluginVerificationDiagnostic(diagnostic),
           })),
-          // A plugin that failed to load stays off for this boot; the next start retries it.
           failedPlugins: (getActivePluginRegistry()?.plugins ?? []).flatMap((plugin) =>
             plugin.status === "error" && plugin.activated === true ? [plugin.id] : [],
           ),
@@ -624,7 +619,6 @@ export async function prepareStatusSummary(
 
 type GatheredStatusSummary = Awaited<ReturnType<typeof getStatusSummary>>;
 
-/** Aggregate status summary, including cold-start and Gateway health compatibility fields. */
 export type StatusSummary = Omit<
   Partial<GatheredStatusSummary>,
   "runtimeVersion" | "degradedSecretOwners"
@@ -634,6 +628,7 @@ export type StatusSummary = Omit<
     "heartbeat" | "channelSummary" | "queuedSystemEvents" | "sessions"
   > & {
     runtimeVersion?: string | null;
+    tlsRenewalValidFrom?: string;
     recentCrashes?: readonly import("../infra/gateway-crash.js").GatewayCrashRecord[];
     childRuntime?: {
       execPath: string;

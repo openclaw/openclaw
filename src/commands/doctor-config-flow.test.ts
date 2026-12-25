@@ -11,7 +11,6 @@ import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
 import { writeChannelPairingStateSnapshot } from "../pairing/pairing-store-sqlite.test-helpers.js";
 import { buildPluginCapabilityConsentReview } from "../plugins/capability-summary.js";
 import { loadPluginRegistryHandle } from "../plugins/loader.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withEnv } from "../test-utils/env.js";
 import { noteDoctorConfigPreflightIssues } from "./doctor-config-analysis.js";
 import { warmDoctorConfigFlow } from "./doctor-config-flow-warmup.test-support.js";
@@ -189,7 +188,7 @@ vi.mock("./doctor-config-preflight.js", async (importOriginal) => {
       const config = structuredClone(input.config);
       const raw = input.exists ? JSON.stringify(parsed) : null;
       const legacyIssues =
-        input.preflightMode === "fast" ? [] : findDoctorLegacyConfigIssues(parsed, parsed);
+        input.preflightMode === "fast" ? [] : await findDoctorLegacyConfigIssues(parsed, parsed);
       return {
         snapshot: {
           ...createSnapshot({
@@ -685,22 +684,18 @@ describe("doctor config flow", () => {
   });
 
   it('repairs dmPolicy="allowlist" by restoring allowFrom from pairing store on repair', async () => {
-    const result = await withTempHome(
-      async () => {
-        writeChannelPairingStateSnapshot("telegram", {
-          version: 1,
-          requests: [],
-          allowFrom: { default: ["12345"] },
-        });
-        await using repaired = await runConfig({
-          config: { channels: { telegram: { botToken: "fake-token", dmPolicy: "allowlist" } } },
-          repair: true,
-        });
-        return repaired.cfg;
-      },
-      { skipSessionCleanup: true },
-    );
-    closeOpenClawStateDatabaseForTest();
+    const result = await withTempHome(async () => {
+      writeChannelPairingStateSnapshot("telegram", {
+        version: 1,
+        requests: [],
+        allowFrom: { default: ["12345"] },
+      });
+      await using repaired = await runConfig({
+        config: { channels: { telegram: { botToken: "fake-token", dmPolicy: "allowlist" } } },
+        repair: true,
+      });
+      return repaired.cfg;
+    });
 
     expect(result.channels?.telegram?.dmPolicy).toBe("allowlist");
     expect(result.channels?.telegram?.allowFrom).toEqual(["12345"]);

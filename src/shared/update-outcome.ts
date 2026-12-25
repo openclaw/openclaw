@@ -73,6 +73,9 @@ export function createRuntimeUpdateRecoverySteps(params: {
   ];
 }
 
+export const LAUNCHER_NODE_UNAVAILABLE = "launcher-node-unavailable";
+export const LAUNCHER_NODE_RECOVERY =
+  "The Gateway launcher's Node.js is missing or can't run OpenClaw. Restart the Gateway with a supported Node.js installation, then retry the update.";
 export const UPDATE_ACTIVATION_TIMEOUT_REASON = "update-activation-timeout";
 export const UPDATE_FOREIGN_DESTINATION_REASON = "global-install-foreign-destination";
 export const UPDATE_GLOBAL_PERMISSION_REASON = "global-install-permission-denied";
@@ -84,7 +87,6 @@ export const UPDATE_ENVIRONMENT_FAILURE_REASONS: ReadonlySet<string> = new Set([
   UPDATE_FOREIGN_DESTINATION_REASON,
 ]);
 
-// Host prerequisites refused before the update changed anything; the message says what to fix.
 const UPDATE_PREREQUISITE_REFUSAL_REASONS: ReadonlySet<string> = new Set([
   "preflight-node-runtime-incompatible",
   "git-version-unsupported",
@@ -113,7 +115,6 @@ export const UPDATE_INSTALL_SKIP_GUIDANCE: Readonly<Record<string, string>> = {
     "Run `openclaw update` through this install's npm, pnpm, or Bun global launcher. No package changes or Gateway restart were attempted.",
 };
 
-/** The restored package and its running service have both passed verification. */
 export function isVerifiedUpdateRollback(result: { recovery?: UpdateRecovery }): boolean {
   return (
     result.recovery?.serviceRestartSafe === true &&

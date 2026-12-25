@@ -21,8 +21,6 @@ type InternalDiagnostics<T extends { internalDiagnostics?: unknown }> = NonNulla
 >;
 type TelemetryExporterEvent = Extract<DiagnosticEventPayload, { type: "telemetry.exporter" }>;
 
-// plugin service diagnostics contract
-// keeps host attribution out of public SDK listener declarations
 expectTypeOf<
   ListenerPrivateData<PluginEntryServiceContext>
 >().toEqualTypeOf<DiagnosticEventPrivateData>();
@@ -39,7 +37,6 @@ expectTypeOf<
   "reportExporterHealth" extends keyof InternalDiagnostics<CoreServiceContext> ? true : false
 >().toEqualTypeOf<false>();
 
-// keeps the shipped telemetry exporter event union unchanged
 expectTypeOf<TelemetryExporterEvent["status"]>().toEqualTypeOf<"started" | "failure" | "dropped">();
 expectTypeOf<NonNullable<TelemetryExporterEvent["reason"]>>().toEqualTypeOf<
   | "configured"

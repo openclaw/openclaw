@@ -97,7 +97,7 @@ it("hides cached sender data without pairing access", () => {
   expect(container.textContent).not.toContain("Alice");
 });
 
-it("renders notice and error feedback as status rows without nested callouts", () => {
+it("renders acknowledged changes as status rows without nested callouts", () => {
   const noticeProps = createProps({ pairingNotice: "Request approved" });
   const noticeContainer = renderInto(noticeProps);
   const noticeSelector = '.channels-pairing-feedback[role="status"]';
@@ -112,12 +112,6 @@ it("renders notice and error feedback as status rows without nested callouts", (
   noticeProps.pairingNotice = null;
   renderChannelView(renderChannelPairingQueue, noticeProps, noticeContainer);
   expect(noticeContainer.querySelector(noticeSelector)).toBeNull();
-
-  const errorContainer = renderInto(createProps({ channels: { pairingError: "Approval failed" } }));
-  const error = errorContainer.querySelector('.channels-pairing-feedback[role="alert"]');
-
-  expect(error?.textContent).toContain("Approval failed");
-  expect(errorContainer.querySelector(".callout")).toBeNull();
 });
 
 it("uses the channel picker and clears the account filter when the channel changes", async () => {
@@ -216,15 +210,14 @@ it.each(["approve", "dismiss"] as const)(
       );
       expect(buttons.every((button) => button.disabled)).toBe(true);
       held.reject(new Error("Request failed"));
-      await mutation;
+      await expect(mutation).rejects.toThrow("Request failed");
       renderChannelView(view, props, container);
       expect(confirm.textContent?.trim()).toBe(kind === "approve" ? "Approve" : "Dismiss");
       expect(buttons.map((button) => button.textContent?.trim())).toEqual(["Approve", "Dismiss"]);
       expect(buttons.every((button) => !button.disabled)).toBe(true);
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain("Request failed");
     } finally {
       held.resolve({});
-      await mutation;
+      await mutation.catch(() => undefined);
       channels.dispose();
     }
   },
@@ -249,6 +242,37 @@ it("shows explicit notification and first-owner choices for an admin", () => {
   expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(2);
 });
 
+it("keeps Reef approval separate from owner access and limits who can block", () => {
+  const props = createProps({
+    canAdmin: true,
+    pairingPrompt: {
+      kind: "approve",
+      request: {
+        ...request,
+        channel: "reef",
+        senderId: "mira",
+        metadata: { fingerprint: "ae31 4df2", reefApproval: "private-marker" },
+      },
+      notify: false,
+      bootstrapCommandOwner: false,
+      linkProfileId: null,
+    },
+  });
+  const container = renderInto(props, renderChannelPairingPrompt);
+  expect(container.textContent).toContain("Connect with @mira?");
+  expect(container.textContent).toContain("ae31 4df2");
+  expect(container.textContent).not.toContain("private-marker");
+  expect(container.textContent).not.toContain("command owner");
+  const local = createProps({
+    pairingPrompt: { ...props.pairingPrompt!, kind: "dismiss" },
+  });
+  renderChannelView(renderChannelPairingPrompt, local, container);
+  expect(container.textContent).toContain("does not block the sender");
+  local.channels.canDeclineReef = true;
+  renderChannelView(renderChannelPairingPrompt, local, container);
+  expect(container.textContent).toContain("Decline @mira?");
+});
+
 it("links a channel account detail back to the filtered request queue", () => {
   const review = vi.fn();
   const props = createProps({ onPairingReviewAccount: review });
@@ -271,6 +295,32 @@ it("links a channel account detail back to the filtered request queue", () => {
   expect(container.querySelector("button")).toBe(button);
   expect(container.textContent).toContain("No pending requests");
   expect(container.textContent).not.toContain("1 pending");
+});
+
+it("counts channel requests without rescanning for each listed account", () => {
+  const props = createProps();
+  let visits = 0;
+  props.channels.pairingSnapshot = pairingSnapshot({
+    accounts: [personal, { ...personal, accountId: "work", accountLabel: "Work" }],
+    requests: [
+      { ...request, channel: "telegram" },
+      {
+        ...request,
+        requestId: "unlisted",
+        accountId: "unlisted",
+        get channel() {
+          visits++;
+          return personal.channel;
+        },
+      },
+    ],
+  });
+  const panel = renderInto(props, (current) =>
+    renderChannelPairingDetail(personal.channel, current),
+  );
+  expect(panel.querySelector("details")?.open).toBe(true);
+  expect(panel.textContent?.match(/No pending requests/g)).toHaveLength(2);
+  expect(visits).toBeLessThanOrEqual(2);
 });
 
 it("lets an admin link the approved sender to themselves or another person", async () => {

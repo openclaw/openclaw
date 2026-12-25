@@ -1,4 +1,3 @@
-// Serialized into the mock Gateway's page realm; keep this builder free of module captures.
 export function createControlUiAttachmentFacts(attachments: unknown) {
   if (!Array.isArray(attachments)) {
     return [];

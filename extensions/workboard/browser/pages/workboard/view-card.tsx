@@ -16,7 +16,7 @@ import {
   CardCounts,
   CardSession,
 } from "./view-card-content.tsx";
-import { openCardDetails, workboardCardDetailDrawerId } from "./view-card-details.tsx";
+import { selectCardDetails, workboardCardDetailDrawerId } from "./view-card-details.tsx";
 import { equalCardActions, WorkboardCardMenuTrigger } from "./view-card-menu.tsx";
 import { workboardViewState, type WorkboardProps } from "./view-helpers.tsx";
 import { getSessionStatus } from "./view-session-status.tsx";
@@ -46,9 +46,14 @@ export function WorkboardCardView(input: {
   const dependencies = createMemo(() =>
     getWorkboardDependencyState(input.card, state().cards, !state().nextCursor),
   );
-  const lifecycle = createMemo(() =>
-    getWorkboardLifecycle(input.card, input.workboard.sessions, input.workboard.sessionResolution),
-  );
+  const lifecycle = createMemo(() => {
+    const resolution = input.workboard.sessionResolution;
+    return getWorkboardLifecycle(
+      input.card,
+      input.workboard.sessions,
+      resolution?.status === "unknown" ? undefined : resolution,
+    );
+  });
   const now = createMemo(() => {
     void input.workboard.revision;
     return Date.now();
@@ -63,10 +68,7 @@ export function WorkboardCardView(input: {
         : undefined,
     ),
   );
-  const showDetails = () => {
-    openCardDetails(state(), input.card);
-    input.workboard.onRequestUpdate?.();
-  };
+  const showDetails = () => selectCardDetails(input.workboard, input.card.id);
   const MoveAction = () => (
     <>
       {!action().archived && (action().writable || widget()) ? (
@@ -204,7 +206,6 @@ export function WorkboardCardView(input: {
         }
         const previous = event.currentTarget;
         const id = input.card.id;
-        // A lane change remounts the focused tile. Never pull focus back from another control.
         requestAnimationFrame(() => {
           if (!previous.isConnected && document.activeElement === document.body) {
             input.cardRefs?.get(id)?.focus({ preventScroll: true });

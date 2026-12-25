@@ -53,7 +53,6 @@ it("retains the export lease while accepted bookkeeping has an unknown settlemen
             createAdmission(
               exporting
                 ? {
-                    // Keep the real write and lease owner; replace only its settlement evidence.
                     settled: retained.settled.then(() => settlement.promise),
                   }
                 : retained,

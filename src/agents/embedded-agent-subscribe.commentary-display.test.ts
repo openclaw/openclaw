@@ -1,5 +1,4 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
 import { projectInFlightRunSnapshot } from "../gateway/chat-inflight-snapshot.js";
 import { createAgentEventTestHarness } from "../gateway/server-chat.agent-events.test-harness.js";
 import { subscribeAgentEvents } from "../gateway/server-chat.agent-events.test-helpers.js";
@@ -11,6 +10,7 @@ import {
   toolBlock,
   type TestAssistant,
 } from "./embedded-agent-subscribe.provider-events.test-support.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 
 type Options = Omit<Parameters<typeof createSubscribedSessionHarness>[0], "runId">;
 function commentaryHarness(options: Options) {
@@ -23,18 +23,16 @@ function commentaryHarness(options: Options) {
       return gateway.handler(event);
     }
   });
-  const finishing = createDeferred();
-  const finish = createDeferred();
+  const finishingGate = createEnteredGate();
   const source = createSubscribedSessionHarness({
     runId: "run",
     ...options,
     onBeforeLifecycleTerminal: () => {
-      finishing.resolve();
-      return finish.promise;
+      return finishingGate.hold();
     },
   });
   onTestFinished(async () => {
-    finish.resolve();
+    finishingGate.release();
     await source.subscription.waitForPendingEvents();
     source.subscription.unsubscribe();
     await unsubscribe();
@@ -45,7 +43,7 @@ function commentaryHarness(options: Options) {
   return {
     ...source,
     broadcast: gateway.broadcast,
-    finishing: finishing.promise,
+    finishing: finishingGate.entered,
     drain: unsubscribe.drain,
     snapshot: async () => {
       await unsubscribe.drain();
@@ -130,6 +128,45 @@ describe("commentary preambles", () => {
       });
       await subscription.waitForPendingEvents();
       expect(await snapshot()).toBe(`${narration}\n\nNext answer.`);
+    },
+  );
+
+  it.each(["anthropic-messages", "openai-completions"] as const)(
+    "announces unphased %s pre-tool text once per message, run-locally",
+    async (api) => {
+      const onAgentEvent = vi.fn();
+      const onCommentaryText = vi.fn();
+      const { emit, subscription } = commentaryHarness({ onAgentEvent, onCommentaryText });
+      const toolTurn = (text: string, ids: string[]) => {
+        const message: TestAssistant = {
+          ...textMessage(text, api),
+          stopReason: "toolUse",
+          content: [
+            ...(text ? [{ type: "text" as const, text }] : []),
+            ...ids.map((id) => toolBlock(id, "exec")),
+          ],
+        };
+        emit({ type: "message_start", message: textMessage("", api) });
+        if (text) {
+          update(emit, textMessage(text, api), { type: "text_delta", delta: text });
+        }
+        emit({ type: "message_end", message });
+        for (const id of ids) {
+          emit({ type: "tool_execution_start", toolName: "exec", toolCallId: id, args: {} });
+        }
+      };
+      toolTurn("Checking the workspace.", ["exec_0", "exec_1"]);
+      toolTurn("", ["exec_2"]);
+      await subscription.waitForPendingEvents();
+
+      expect(onCommentaryText.mock.calls).toEqual([
+        [{ itemId: expect.any(String), text: "Checking the workspace." }],
+      ]);
+      expect(
+        onAgentEvent.mock.calls.some(
+          ([event]) => event.stream === "item" && event.data.kind === "preamble",
+        ),
+      ).toBe(false);
     },
   );
 

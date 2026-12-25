@@ -1,5 +1,4 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createConfigIO, resetConfigRuntimeState } from "../../../config/io.js";
@@ -9,13 +8,11 @@ import { makeCronJob } from "../../../cron/delivery.test-helpers.js";
 import { cronStoreKey } from "../../../cron/store/key.js";
 import { replaceCronRows } from "../../../cron/store/row-codec.js";
 import { writeConfigMachineState } from "../../../state/config-machine-state-write.js";
-import {
-  closeOpenClawStateDatabaseForTest,
-  openOpenClawStateDatabase,
-} from "../../../state/openclaw-state-db.js";
+import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
 import { createCanonicalAgentConfigFixture } from "../../../test-utils/config-roster.js";
+import { useStateDatabaseTempDirs } from "../../../test-utils/state-database-temp-dirs.js";
 
-const roots: string[] = [];
+const roots = useStateDatabaseTempDirs();
 
 function configIO(root: string, env: NodeJS.ProcessEnv = { HOME: root, OPENCLAW_TEST_FAST: "1" }) {
   return createConfigIO({
@@ -32,8 +29,7 @@ async function setupConfig(
   envOverrides: NodeJS.ProcessEnv = {},
   files: Record<string, string> = {},
 ) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-default-roles-"));
-  roots.push(root);
+  const root = roots.make("openclaw-default-roles-");
   const configPath = path.join(root, "openclaw.json");
   const env: NodeJS.ProcessEnv = { HOME: root, OPENCLAW_TEST_FAST: "1", ...envOverrides };
   for (const [name, contents] of Object.entries(files)) {
@@ -44,11 +40,7 @@ async function setupConfig(
   return { root, configPath, env, io };
 }
 
-afterEach(async () => {
-  closeOpenClawStateDatabaseForTest();
-  resetConfigRuntimeState();
-  await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
-});
+afterEach(() => resetConfigRuntimeState());
 
 describe("default role materialization authored writes", () => {
   it("preserves env references and includes and is idempotent after persistence", async () => {

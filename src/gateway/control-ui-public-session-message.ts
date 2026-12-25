@@ -7,20 +7,33 @@ import { splitMediaOutput } from "../media/parse-output.js";
 import { INTER_SESSION_PROMPT_PREFIX_BASE } from "../sessions/input-provenance.js";
 import { readNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import { readInlineWidgetReceipt } from "../sessions/transcript-visible-record.js";
+import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
 import {
   extractAssistantTranscriptSourceText,
   prepareAssistantTranscriptText,
 } from "../shared/chat-message-content.js";
 import { sanitizeAssistantVisibleTextWithProfile } from "../shared/text/assistant-visible-text.js";
 
-/** Public widgets must have a visible result, including nested tool activity. */
 export function readPublicWidgetReceipt(message: unknown): Record<string, unknown> | undefined {
   return readNestedToolActivity(message) || publicSessionMessageEntry(message)
     ? readInlineWidgetReceipt(message)
     : undefined;
 }
 
-/** Publication excludes private runtime input, including its attachments and tool activity. */
+function withPublicAttachmentNames(entry: Record<string, unknown>): Record<string, unknown> {
+  const projected = { ...entry };
+  for (const field of ["content", ASSISTANT_DISPLAY_CONTENT_FIELD]) {
+    const content = projected[field];
+    if (Array.isArray(content)) {
+      projected[field] = content.map((block: unknown) => {
+        const label = asOptionalRecord(block)?.publicAttachmentName;
+        return typeof label === "string" ? { type: "attachment", attachment: { label } } : block;
+      });
+    }
+  }
+  return projected;
+}
+
 export function publicSessionMessageEntry(message: unknown): Record<string, unknown> | undefined {
   const entry = asOptionalRecord(message);
   if (
@@ -54,7 +67,7 @@ export function publicSessionMessageEntry(message: unknown): Record<string, unkn
   ) {
     return undefined;
   }
-  return entry;
+  return withPublicAttachmentNames(entry);
 }
 
 function rawMessageText(entry: Record<string, unknown>): string | undefined {
@@ -92,7 +105,6 @@ export function publicSessionMessageText(entry: Record<string, unknown>): string
       ? stripUserEnvelopeForDisplay(text)
       : stripInternalMetadataForDisplay(text);
   if (entry.role === "assistant") {
-    // An incomplete reasoning tag must never become public prose during live refresh.
     text = sanitizeAssistantVisibleTextWithProfile(text, "history", true);
   }
   const roleContent = { role: entry.role, content: text };
@@ -102,5 +114,8 @@ export function publicSessionMessageText(entry: Record<string, unknown>): string
   ) {
     return "";
   }
-  return splitMediaOutput(text, { extractAudioDirectives: false }).text.trim();
+  return splitMediaOutput(text, {
+    extractAudioDirectives: false,
+    extractMediaDirectives: entry.role === "user" ? "redact-plain" : "redact-all",
+  }).text.trim();
 }

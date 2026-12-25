@@ -8,8 +8,6 @@ import {
 import type { AgentRuntimeAuthPlan } from "./types.js";
 
 const CODEX_HARNESS_AUTH_PROVIDER = "openai";
-// Empty metadata disables plugin alias lookups without changing the downstream
-// resolver contract, matching the "plugins disabled" runtime-plan state.
 const EMPTY_PROVIDER_AUTH_ALIAS_METADATA = {
   plugins: [],
 } satisfies NonNullable<ProviderAuthAliasLookupParams["metadataSnapshot"]>;
@@ -76,8 +74,6 @@ export function buildAgentRuntimeAuthPlan(params: {
   const canForwardProfile = providerCanForwardProfile || harnessCanForwardProfile;
   const forwardedAuthProfileId = canForwardProfile ? params.sessionAuthProfileId : undefined;
 
-  // Forward only when the selected provider/harness resolves to the same auth
-  // owner as the stored session profile; otherwise the runtime must choose auth.
   return {
     providerForAuth,
     ...(params.modelId ? { modelId: params.modelId } : {}),
@@ -86,8 +82,6 @@ export function buildAgentRuntimeAuthPlan(params: {
     ...(canForwardProfile ? { forwardedAuthProfileId } : {}),
     ...(canForwardProfile && params.sessionAuthProfileId && params.sessionAuthProfileSource
       ? {
-          // Person-linked pins forward at user-pin strength; the wire plan
-          // keeps the closed auto/user contract.
           forwardedAuthProfileSource: params.sessionAuthProfileSource === "auto" ? "auto" : "user",
         }
       : {}),

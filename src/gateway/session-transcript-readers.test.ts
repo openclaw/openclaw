@@ -1,9 +1,11 @@
 import fs from "node:fs";
 import { constants, zstdCompressSync } from "node:zlib";
 import { describe, expect, test } from "vitest";
-import { realisticTranscriptText } from "../../test/helpers/session-archive.js";
+import {
+  realisticTranscriptText,
+  resolveSessionArchiveReadPath,
+} from "../../test/helpers/session-archive.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
-import { resolveSessionArchiveReadPath } from "../config/sessions/archive-compression.js";
 import { persistSessionTranscriptTurn } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
@@ -54,7 +56,6 @@ describe("session transcript reader facade", () => {
     usage: { input, output, cost: { total: 0.001 } },
   });
   const oversizedStandIn = [{ type: "text", text: "[chat.history omitted: message too large]" }];
-  /** The oversized row keeps its place and its id, and costs the page only its bound. */
   const expectBoundedStandInPage = (messages: unknown[]) => {
     expect(messages.map(readChatHistoryMessageId)).toEqual(["first", "huge", "last"]);
     expect(Buffer.byteLength(JSON.stringify(messages))).toBeLessThan(
@@ -95,7 +96,6 @@ describe("session transcript reader facade", () => {
         role: "assistant",
         api: "cli",
         content: "multi-call turn",
-        // Counters sum every model call in the turn; contextUsage is the latest call.
         usage: {
           input: 135_864,
           output: 30_000,
@@ -113,6 +113,25 @@ describe("session transcript reader facade", () => {
       outputTokens: 2_000,
       trailingMessages: [],
     });
+  });
+
+  test("marks only inherited messages across history pages", async () => {
+    const sessionId = "side-context";
+    const scope = scopeFor(sessionId);
+    await replaceTranscriptEvents(scope, [
+      { type: "session", version: 3, id: sessionId, inheritedThrough: ["copy-1"] },
+      ...chain(3, "copy", () => "Same text"),
+    ]);
+    const older = await readPage(scope, { offset: 2, maxMessages: 1 });
+    expect(older.messages).toMatchObject([
+      { __openclaw: { id: "copy-0", transcriptPosition: { inherited: true } } },
+    ]);
+    const page = await readPage(scope, { offset: 0, maxMessages: 2 });
+    expect(page.messages[0]).toMatchObject({
+      __openclaw: { id: "copy-1", transcriptPosition: { inherited: true } },
+    });
+    expect(page.messages[1]).toMatchObject({ __openclaw: { id: "copy-2" } });
+    expect(page.messages[1]).not.toHaveProperty("__openclaw.transcriptPosition.inherited");
   });
 
   test("reads active-branch messages and message ids through a scope", async () => {
@@ -242,11 +261,9 @@ describe("session transcript reader facade", () => {
       event("oversized", null, { role: "user", content: "b".repeat(8 * 1024 * 1024) }),
     ]);
     expect(await readCount(scope)).toBe(1);
-    // Model-context source pages still refuse a row they cannot carry whole.
     await expect(readSource(scope, { mode: "page" })).rejects.toThrow(
       "Chat history message exceeds the 8388608-byte page limit",
     );
-    // History pages serve the documented stand-in rather than failing the page.
     await expect(readPage(scope, { offset: 0, maxMessages: 1 })).resolves.toMatchObject({
       messages: [{ content: oversizedStandIn }],
     });
@@ -259,16 +276,12 @@ describe("session transcript reader facade", () => {
     database()
       .db.prepare("DELETE FROM transcript_event_identities WHERE session_id = ?")
       .run(sessionId);
-    // Exact reads stay whole; they are the fetchable reference behind the stand-in.
     await expect(readById(scope, "oversized")).resolves.toMatchObject({ found: true });
     await expect(
       readAround(scope, { messageId: "oversized", maxMessages: 1 }),
     ).resolves.toMatchObject({ found: true, messages: [{ content: oversizedStandIn }] });
   });
 
-  // docs/web/webchat.md promises an oversized entry becomes
-  // "[chat.history omitted: message too large]" rather than exceeding the page budget;
-  // one such row must not make a whole session unreadable.
   test("keeps history readable across an inline-image row larger than one page", async () => {
     const scope = await writeTranscript("reader-oversized-row", [
       event("first", null, { role: "user", content: "first prompt" }),
@@ -287,12 +300,9 @@ describe("session transcript reader facade", () => {
     expectBoundedStandInPage(
       (await readAround(scope, { messageId: "huge", maxMessages: 3 })).messages,
     );
-    // Anchoring on a neighbor has to keep the window expanding across the huge row:
-    // truncating it would drop the rows past it with nothing disclosed to the client.
     expectBoundedStandInPage(
       (await readAround(scope, { messageId: "last", maxMessages: 3 })).messages,
     );
-    // The chat.history kernel behind the Control UI serves the same bounded page.
     const history = await readChatHistoryPageKernel(
       {
         entry: undefined,
@@ -312,9 +322,6 @@ describe("session transcript reader facade", () => {
     expectBoundedStandInPage(history.messages);
   });
 
-  // A display row that is not a message (compaction, reset, custom_message) is charged
-  // the stand-in bound at admission like any other oversized row, so the page must not
-  // select its payload either.
   test("stands in for an oversized non-message display row", async () => {
     const scope = await writeTranscript("reader-oversized-display-row", [
       event("first", null, { role: "user", content: "first prompt" }),
@@ -336,9 +343,6 @@ describe("session transcript reader facade", () => {
     );
   });
 
-  // Admission charges an oversized row only the stand-in bound, so the reader must not
-  // select its payload either: sixteen such rows would otherwise fit one page's charge
-  // while the history worker materialized every body.
   test.each([false, true])(
     "serves an oversized row from its identity without selecting its payload (historical=%s)",
     async (historical) => {
@@ -357,18 +361,16 @@ describe("session transcript reader facade", () => {
         });
       }
       const scope = await writeTranscript(sessionId, events);
-      // Keep the recorded size but poison the body: any reader that selects it fails to parse.
       database()
         .db.prepare(
           `UPDATE transcript_events
              SET event_utf8_bytes = coalesce(event_utf8_bytes, octet_length(event_json)),
-                 event_json = '{malformed'
+                 event_json = '{malformed' || printf('%*s', coalesce(event_utf8_bytes, octet_length(event_json)) - 10, '')
            WHERE session_id = ? AND seq = (
              SELECT seq FROM transcript_event_identities WHERE session_id = ? AND event_id = 'huge'
            )`,
         )
         .run(sessionId, sessionId);
-      // The reset that closes the interval takes one slot of an anchored page.
       const max = historical ? 4 : 3;
       const kernel = (messageId: string | undefined) =>
         readChatHistoryPageKernel(
@@ -409,7 +411,6 @@ describe("session transcript reader facade", () => {
       sessionId,
       chain(3, "large", () => "a".repeat(3 * 1024 * 1024)),
     );
-    // Earlier-history paging anchors on older windows; an oversized window must still page.
     const older = await readAround(scope, {
       messageId: "large-2",
       maxMessages: 3,
@@ -423,10 +424,13 @@ describe("session transcript reader facade", () => {
       (await readAround(scope, { messageId: "large-1", maxMessages: 3 })).messages,
     ).toMatchObject([{ __openclaw: { id: "large-0" } }, { __openclaw: { id: "large-1" } }]);
     const db = database();
-    // Preserve recorded sizes while poisoning excluded payloads: a late cap would parse this.
+    // Preserve the neighbor's byte size when poisoning its payload.
     db.db
       .prepare(
-        "UPDATE transcript_events SET event_json = '{malformed', event_zstd = NULL WHERE session_id = ? AND seq = 1",
+        `UPDATE transcript_events
+           SET event_json = '{malformed' || printf('%*s', coalesce(event_utf8_bytes, octet_length(event_json)) - 10, ''),
+               event_zstd = NULL
+         WHERE session_id = ? AND seq = 1`,
       )
       .run(sessionId);
     const page = await readAround(scope, {
@@ -470,7 +474,6 @@ describe("session transcript reader facade", () => {
       expect(jump.messages.map(readChatHistoryMessageId)).toContain("large-1");
       for (const direction of ["older", "newer"] as const) {
         const expected = direction === "older" ? ids.toReversed() : ids;
-        // A closing reset uses the current interval; start older traversal at its preceding message.
         const traversal = historical && direction === "older" ? expected.slice(1) : expected;
         let messageId = traversal[0]!;
         const seen = [messageId];
@@ -515,7 +518,6 @@ describe("session transcript reader facade", () => {
       event("later", "first", { role: "assistant", content: "later answer" }),
     ]);
     const db = database();
-    // Keep the ready projection, but poison a later payload: an early abort must never parse it.
     db.db
       .prepare(
         `UPDATE transcript_events SET event_json = '{malformed'
@@ -534,7 +536,6 @@ describe("session transcript reader facade", () => {
     await expect(traversal).rejects.toBe(stopped);
     expect(visited).toEqual([{ message: { role: "user", content: "first prompt" }, seq: 1 }]);
     expect(db.db.isTransaction).toBe(false);
-    // A surviving read cursor prevents checkpointing even after transaction rollback.
     expect(db.db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({ busy: 0 });
   });
 
@@ -576,8 +577,6 @@ describe("session transcript reader facade", () => {
     ).resolves.toMatchObject({ messages: [{ content: "retained archive" }] });
   });
 
-  // #190690 refused both: a ~10x production transcript and its own 2 MiB repeated-byte frame.
-  // History's own per-message payload cap still applies once the archive is readable.
   test.each([
     [
       "production-like",
@@ -599,7 +598,6 @@ describe("session transcript reader facade", () => {
       const body = chain(24, "m", content).map((entry) => JSON.stringify(entry));
       const plaintext = `${JSON.stringify({ type: "session", id: sessionId })}\n${body.join("\n")}\n`;
       const stored = zstdCompressSync(Buffer.from(plaintext));
-      // Stored size plus 1 MiB was #190690's refusal threshold.
       expect(Buffer.byteLength(plaintext)).toBeGreaterThan(stored.length + 1024 * 1024);
       fs.writeFileSync(archivePath, stored);
       const damaged = zstdCompressSync(Buffer.from("corrupt suffix"), {

@@ -2,12 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import { buildDefaultTestCliBackend } from "../../agents/cli-runner.test-helpers.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { useAgentDatabaseDirectories } from "../../state/openclaw-agent-db-lifecycle.test-support.js";
 import type { ScheduledOccurrence } from "../scheduled-occurrence.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../scheduled-occurrence.test-support.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
@@ -23,7 +23,7 @@ const actualCliRunner = await vi.importActual<typeof import("../../agents/cli-ru
 );
 
 const sessionId = "cron-sandbox-admission-session";
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAgentDatabaseDirectories();
 
 type AgentDefaults = NonNullable<OpenClawConfig["agents"]>["defaults"];
 
@@ -133,7 +133,6 @@ describe("cron isolated-agent sandbox placement admission", () => {
       return { ref: { provider: "openai", model: "gpt-test" } } as never;
     });
     setSession();
-    // Exercise the real fallback loop and real runCliAgent child-process launch.
     harness.runWithModelFallbackMock.mockImplementation((params) =>
       actualFallbackRunner.runWithModelFallback({
         ...params,
@@ -190,9 +189,7 @@ describe("cron isolated-agent sandbox placement admission", () => {
     },
   );
 
-  // The root row predates the parent's requirement; only the occurrence carries it.
   function useExistingUnstampedRoot() {
-    // A persisted root keeps its row: creation metadata applies only to new rows.
     replaceSessionEntrySync(
       { sessionKey: "agent:main:cron:test-job", storePath: path.join(tempDir, "sessions.json") },
       { sessionId, updatedAt: Date.now() },

@@ -1,4 +1,3 @@
-// Verifies lifecycle snapshot loading, ownership facts, and immutable boundaries.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTempDir } from "../../test/helpers/temp-dir.js";
 import {
@@ -18,8 +17,10 @@ import {
   setCurrentPluginMetadataSnapshot,
 } from "./current-plugin-metadata.test-support.js";
 import type { PluginDiscoveryResult } from "./discovery.js";
+import { getInstalledPluginIndexFacts } from "./installed-plugin-index-facts.js";
 import { resolveInstalledPluginIndexPolicyHash } from "./installed-plugin-index-policy.js";
 import { normalizeManifestProviderEndpoints } from "./manifest-capability-normalizers.js";
+import { resolveInstalledManifestRegistryIndexFingerprint } from "./manifest-registry-installed.js";
 import { loadPluginManifestRegistryCore } from "./manifest-registry.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import {
@@ -33,7 +34,6 @@ import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-supp
 
 const { loadPluginRegistrySnapshotWithMetadata, loadPluginManifestRegistryForInstalledIndex } =
   vi.hoisted(() => {
-    // Shared plugin workers must load this graph after this file's mocks are installed.
     vi.resetModules();
     return {
       loadPluginRegistrySnapshotWithMetadata: vi.fn(),
@@ -67,11 +67,11 @@ function mockRegistrySnapshot(index: ReturnType<typeof makeIndex>, source = "pro
   });
 }
 
-function prepareRegistry(config: OpenClawConfig = {}, source = "provided") {
+function prepareRegistry(config: OpenClawConfig, source: string) {
   const index = makeIndex();
   index.policyHash = resolveInstalledPluginIndexPolicyHash(config);
   mockRegistrySnapshot(index, source);
-  return { config, env: {}, index };
+  return { config };
 }
 
 describe("plugin metadata snapshot", () => {
@@ -140,7 +140,6 @@ describe("plugin metadata snapshot", () => {
       expect(first.index.plugins.map((plugin) => plugin.enabled)).toEqual([true]);
       expect(loadPluginMetadataSnapshot({ config, env })).toBe(first);
 
-      // Doctor updates machine policy and the persisted inventory without changing env paths.
       writeConfigMachineState("plugins.bundledDiscovery", "allowlist", { env });
       clearBundledDiscoveryModeMemo();
       index.policyHash = resolveInstalledPluginIndexPolicyHash(config, env);
@@ -198,7 +197,6 @@ describe("plugin metadata snapshot", () => {
     });
     setCurrentPluginMetadataSnapshot(stale, { config, env: {}, workspaceDir: sourceWorkspace });
 
-    // Convergence replaced the persisted inventory; a fresh load now sees a different graph.
     const freshIndex = makeIndex("fresh");
     freshIndex.policyHash = resolveInstalledPluginIndexPolicyHash(config);
     freshIndex.workspaceDir = targetWorkspace;
@@ -423,6 +421,10 @@ describe("plugin metadata snapshot", () => {
       }));
       loadPluginManifestRegistryForInstalledIndex.mockReturnValue(registry);
       const loaded = loadPluginMetadataSnapshot({ config: {}, env: {}, index });
+      expect(getInstalledPluginIndexFacts(loaded.index)?.fingerprint).toBe(
+        resolveInstalledManifestRegistryIndexFingerprint(index),
+      );
+      expect(getInstalledPluginIndexFacts(index)).toBeUndefined();
       const { normalizePluginId: _normalizePluginId, ...transfer } = loaded;
       const snapshot = worker ? restorePluginMetadataSnapshot(structuredClone(transfer)) : loaded;
       expect(snapshot.normalizePluginId(" DEMO ")).toBe("demo");

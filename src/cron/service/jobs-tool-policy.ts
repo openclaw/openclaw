@@ -1,6 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
+import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
+import { parseUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { isCronScriptClonerSource } from "../human-owner.js";
@@ -40,7 +43,6 @@ function resolveCronJobScheduledMessagePolicy(job: CronStoredJob) {
     : undefined;
 }
 
-/** Snapshots the normalized permissions used by scheduled message access. */
 function resolveCronJobMessageActionAuthorityInputs(job: CronStoredJob) {
   const policy = resolveCronJobScheduledMessagePolicy(job);
   if (!policy) {
@@ -76,31 +78,90 @@ export function cronJobMessageActionAuthorityInputsEqual(
   );
 }
 
-/** Binds native requester authority to executable inputs using the canonical storage projection. */
-export function resolveCronRequesterExecutionRevision(job: CronStoredJob): string {
+export function resolveCronJobRunRevision(job: CronStoredJob): string {
   const {
     operatorSource: _operatorSource,
-    streamOperatorSource: _streamOperatorSource,
     description: _description,
     displayName: _displayName,
+    ...definition
+  } = job;
+  return resolveCronJobConfigRevision(definition);
+}
+
+export function resolveCronRequesterExecutionRevision(job: CronStoredJob): string {
+  const {
+    openClawIdSuspension: _openClawIdSuspension,
+    streamOperatorSource: _streamOperatorSource,
     createdActor: _createdActor,
     ownerProfileId: _ownerProfileId,
     ownerTransferPending: _ownerTransferPending,
     toolsAllowProvenance: _toolsAllowProvenance,
     ...executableJob
   } = job;
-  return resolveCronJobConfigRevision(executableJob);
+  return resolveCronJobRunRevision(executableJob);
 }
 
-/** Runtime auto-disable writes enabled into job_json without rebinding the owner's source. */
 export function resolveCronOperatorExecutionRevision(job: CronStoredJob): string {
   return resolveCronRequesterExecutionRevision({ ...job, enabled: true });
 }
 
-/**
- * Compare executable inputs using the copy's previous label and timing. The stored revision
- * still binds the actual name and schedule.
- */
+function cronRecipientSource(job: CronStoredJob, recipient: string | undefined) {
+  const sealed = job.operatorSource;
+  return recipient &&
+    !job.ownerTransferPending &&
+    !job.requiresOperatorSource &&
+    !job.runtimeAuthority &&
+    !job.runtimeAuthorityRecoveryRequired &&
+    !job.streamOperatorSource &&
+    job.schedule.kind !== "stream" &&
+    job.schedule.kind !== "on-exit" &&
+    job.payload.kind === "agentTurn" &&
+    !job.toolsAllowProvenance?.channelRequester &&
+    !job.inferenceBinding &&
+    [job.payload.model, ...(job.payload.fallbacks ?? [])].every((ref) => {
+      const pin = ref && splitTrailingAuthProfile(ref).profile;
+      return !pin || parseUserModelAuthProfileId(pin)?.ownerProfileId === recipient;
+    }) &&
+    (job.useTransferredOwnerAccount ||
+      (job.sessionTarget === "isolated" && !job.sourceConversation)) &&
+    sealed?.source.kind === "gateway" &&
+    sealed.source.snapshot.profileId === recipient
+    ? sealed
+    : undefined;
+}
+
+export function canRetainCronRecipientSource(
+  job: CronStoredJob,
+  recipient: string | undefined,
+  next = job,
+): boolean {
+  if (recipient === GATEWAY_OWNER_PROFILE_ID && job.ownerProfileId !== recipient) {
+    return false;
+  }
+  const sealed = cronRecipientSource(job, recipient);
+  return Boolean(
+    sealed &&
+    sealed.executionRevision === resolveCronOperatorExecutionRevision(job) &&
+    (next === job || sealed.executionRevision === resolveCronOperatorExecutionRevision(next)),
+  );
+}
+
+export function cronOwnerDeviceSource(job: CronStoredJob) {
+  const snapshot = job.operatorSource?.source.snapshot;
+  return snapshot?.openclawIdPrincipal?.authority &&
+    snapshot.sourceIngress === "control-ui" &&
+    !snapshot.participationCeiling &&
+    !job.useTransferredOwnerAccount &&
+    !job.owner &&
+    !job.trigger &&
+    isTimeScheduledJob(job) &&
+    job.createdActor?.type === "human" &&
+    job.createdActor.source === "profile" &&
+    job.createdActor.id === job.ownerProfileId
+    ? cronRecipientSource(job, job.ownerProfileId)
+    : undefined;
+}
+
 export function resolveCronScriptCopyEditRevision(
   previous: CronStoredJob,
   next: CronStoredJob,
@@ -120,15 +181,12 @@ export function resolveCronScriptCopyEditRevision(
   });
 }
 
-/** Executable edits cannot borrow the previous creator's authenticated source. */
 export function reconcileCronOperatorSource(params: {
   job: CronStoredJob;
   previousJob?: CronStoredJob;
   captured?: NonNullable<CronStoredJob["operatorSource"]>["source"];
   capturedExecutionRevision?: string;
-  /** The patched definition before the store adds cadence anchors and other scheduling facts. */
   requestedExecutionRevision?: string;
-  /** Agent-less jobs run as the configured default agent, so they match on that agent. */
   defaultAgentId?: string;
 }): void {
   const { job, previousJob } = params;
@@ -153,7 +211,6 @@ export function reconcileCronOperatorSource(params: {
   }
   const source = captured ?? previous?.source;
   if (job.requiresOperatorSource && !isCronScriptClonerSource(job, source)) {
-    // Pausing a broken copy or transferring management retires its source, never replaces it.
     if (
       previousJob &&
       !params.captured &&
@@ -179,6 +236,18 @@ export function reconcileCronOperatorSource(params: {
     }
     if (tryResolveCronJobEffectiveAgentId(job, params.defaultAgentId) !== source.agentId) {
       throw new TypeError("The automation's authenticated source belongs to another agent.");
+    }
+    if (
+      !job.enabled &&
+      previousJob &&
+      previous &&
+      previous.executionRevision !== executionRevision &&
+      cronOwnerDeviceSource(previousJob) &&
+      isDeepStrictEqual(source, previous.source) &&
+      executionRevision === resolveCronOperatorExecutionRevision(previousJob)
+    ) {
+      job.operatorSource = previous;
+      return;
     }
     job.operatorSource = { source, executionRevision };
     return;
@@ -208,14 +277,11 @@ export function reconcileCronOperatorSource(params: {
   }
 }
 
-/** Rebinds or clears authenticated requester facts after the complete mutation is known. */
 export function reconcileCronChannelRequesterAuthority(params: {
   job: CronStoredJob;
   previousJob?: CronStoredJob;
   toolsAllowProvenance?: CronToolsAllowProvenance;
-  /** An explicit executable resave may refresh identity without changing the definition. */
   reauthorize?: boolean;
-  /** Explicit cap replacement may refresh caller origin without changing the definition. */
   reauthorizeCallerOrigin?: boolean;
 }): void {
   const { job, previousJob } = params;
@@ -246,8 +312,8 @@ export function reconcileCronChannelRequesterAuthority(params: {
 
   const executionUnchanged =
     previousJob !== undefined &&
-    resolveCronRequesterExecutionRevision(previousJob) ===
-      resolveCronRequesterExecutionRevision(job) &&
+    resolveCronOperatorExecutionRevision(previousJob) ===
+      resolveCronOperatorExecutionRevision(job) &&
     isDeepStrictEqual(previousJob.state.triggerState, job.state.triggerState);
   const acceptsCapture = !executionUnchanged || params.reauthorize === true;
   const acceptsCallerOriginCapture = !executionUnchanged || params.reauthorizeCallerOrigin === true;
@@ -284,9 +350,6 @@ export function reconcileCronChannelRequesterAuthority(params: {
     });
   }
 
-  // A local operator capture is not an account requester. Keep that existing
-  // origin only while both definitions still have operator admission; otherwise
-  // normal requester reconciliation must narrow or clear it.
   const operatorOrigin =
     previousJob &&
     resolveCronRunAdmissionSource(previousJob) === "operator-schedule" &&
@@ -321,8 +384,6 @@ export function reconcileCronChannelRequesterAuthority(params: {
 export function consumeRuntimeAuthorityMutationOptions(
   opts: CronAddOptions | CronUpdateOptions | undefined,
 ): Pick<Parameters<typeof reconcileRuntimeAuthority>[0], "captured" | "runtimeAuthority"> {
-  // Validation-only guards must not look like an empty fresh capture: that
-  // would erase an existing runtime ceiling during an otherwise routine edit.
   opts?.commitGuard?.();
   return {
     captured: opts?.captureRuntimeAuthority !== undefined,
@@ -360,7 +421,6 @@ function reconcileScheduledToolPolicy(params: {
   scheduledToolPolicy?: CronScheduledToolPolicy | null;
 }): void {
   const { job } = params;
-  // Script copies derive their message grant at each start from the cloner, never the stored cap.
   if (job.requiresOperatorSource) {
     delete job.scheduledToolPolicy;
     return;
@@ -372,8 +432,6 @@ function reconcileScheduledToolPolicy(params: {
   });
   const callerPolicy = params.scheduledToolPolicy;
   if (current?.mode === "trusted" && callerPolicy?.mode === "account") {
-    // An account-scoped owner edit narrows operator authority to that owner; it never inherits it.
-    // A dormant result keeps the account ceiling, so a later conversion cannot restore trusted authority.
     if (cronJobUsesToolRuntime(job) && job.payload.toolsAllow !== undefined) {
       stampScheduledToolPolicy(job, callerPolicy);
     } else if (
@@ -387,8 +445,6 @@ function reconcileScheduledToolPolicy(params: {
     return;
   }
   if (!cronJobUsesToolRuntime(job) || job.payload.toolsAllow === undefined) {
-    // A dormant account binding is still its ceiling. Dropping it would let
-    // a later operator payload conversion silently adopt trusted authority.
     if (current?.mode === "account") {
       job.scheduledToolPolicy = current;
     } else {
@@ -406,13 +462,6 @@ function reconcileScheduledToolPolicy(params: {
   }
 }
 
-/**
- * Stamps or clears the restrict-only exec pin alongside the cap it was
- * captured with. The pin exists only while the job grants canonical `exec`
- * from a creator surface whose exec capability was host-pinned; explicit cap
- * rewrites without that server-verified fact clear it, falling back to the
- * baseline unpinned exec policy.
- */
 function reconcileToolsAllowExecTarget(params: {
   job: CronStoredJob;
   explicitlyMutatesToolsAllow: boolean;
@@ -429,7 +478,6 @@ function reconcileToolsAllowExecTarget(params: {
   }
   const toolsAllow = job.payload.toolsAllow;
   const execIndex = toolsAllow.indexOf("exec");
-  // A wildcard cap carries the creator's exec pin like an explicit exec grant.
   const grantIndex = execIndex === -1 && toolsAllow.includes("*") ? 0 : execIndex;
   if (params.toolsAllowExecTarget && grantIndex !== -1) {
     job.toolsAllowExecTarget = structuredClone(params.toolsAllowExecTarget);
@@ -464,7 +512,6 @@ function reconcileToolsAllowProvenance(params: {
   delete params.job.toolsAllowProvenance;
 }
 
-/** Reconciles runtime-owned opaque authority with the mutation that owns this write. */
 export function reconcileRuntimeAuthority(params: {
   job: CronStoredJob;
   captured: boolean;
@@ -472,8 +519,6 @@ export function reconcileRuntimeAuthority(params: {
   explicitlyMutatesToolsAllow: boolean;
 }): void {
   if (!cronJobUsesToolRuntime(params.job)) {
-    // Runtime authority cannot survive a payload transition into a path that
-    // does not execute the captured tool surface and later reappear on reuse.
     delete params.job.runtimeAuthority;
     delete params.job.runtimeAuthorityRecoveryRequired;
     return;
@@ -489,15 +534,11 @@ export function reconcileRuntimeAuthority(params: {
     if (runtimeAuthority) {
       params.job.runtimeAuthority = runtimeAuthority;
     } else {
-      // A fresh exact-surface capture with no runtime authority intentionally
-      // replaces any older runtime-specific grant instead of retaining it.
       delete params.job.runtimeAuthority;
     }
     return;
   }
   if (params.explicitlyMutatesToolsAllow) {
-    // Explicit tool caps are a complete replacement. Runtime-owned authority
-    // may be restored only by another authenticated exact-surface capture.
     if (params.job.runtimeAuthority) {
       params.job.runtimeAuthorityRecoveryRequired = true;
       delete params.job.runtimeAuthority;
@@ -505,7 +546,6 @@ export function reconcileRuntimeAuthority(params: {
   }
 }
 
-/** Reconciles the scheduled policy, capture provenance, and exec pin as one cap-authority unit. */
 export function reconcileToolsAllowAuthority(params: {
   job: CronStoredJob;
   previouslyUsedToolRuntime: boolean;

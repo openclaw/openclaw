@@ -3,6 +3,9 @@
   "categories": [
     "models"
   ],
+  "homepage": "https://particle.ai/",
+  "privacyPolicyUrl": "https://particle.ai/legal/privacy",
+  "termsOfServiceUrl": "https://particle.ai/legal/terms",
   "activation": {
     "onStartup": false
   },
@@ -10,6 +13,9 @@
   "providers": [
     "particle"
   ],
+  "providerNames": {
+    "particle": "Particle"
+  },
   "providerEndpoints": [
     {
       "endpointClass": "particle-native",

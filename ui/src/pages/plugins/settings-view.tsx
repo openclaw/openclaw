@@ -3,6 +3,7 @@ import { Errored, Loading, Show, createMemo, isPending } from "solid-js";
 import { isKnownCoreToolId } from "../../../../src/agents/tool-catalog.js";
 import { createToolPolicyMatcher } from "../../../../src/agents/tool-policy-match.js";
 import { normalizeToolPolicyName } from "../../../../src/agents/tool-policy-shared.js";
+import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { analyzeConfigSchema } from "../../components/config-form.analyze.ts";
 import { flattenConfigLeafFields } from "../../components/config-form.leaf-fields.ts";
 import { resolveConfigObjectFields } from "../../components/config-form.node.collection.ts";
@@ -22,11 +23,15 @@ import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import type { PluginDiscoveryDetailResult, PluginsInspectResult } from "../../lib/plugins/index.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { renderPluginReadme } from "./catalog-detail.tsx";
-import { renderPluginDetailShell as PluginDetailShell } from "./detail-shell.tsx";
+import {
+  renderPluginDetailBreadcrumb,
+  renderPluginDetailShell as PluginDetailShell,
+} from "./detail-shell.tsx";
 import "./custom-elements.ts";
 import type { InstalledPluginDetailTab } from "./detail-tabs.ts";
 import { PluginInstallAction, type PluginInstallActionProps } from "./install-action.tsx";
 import type { PluginInstallProgress } from "./install-progress.ts";
+import type { PluginMcpPreview } from "./mcp-preview.tsx";
 import {
   renderPluginCapabilitySection,
   renderPluginContentCapabilities,
@@ -115,6 +120,7 @@ export type DetailProps = SharedProps &
       set: (name: string, blocked: boolean) => void;
     };
     onOpenTool?: (tool: PluginToolPreview) => void;
+    onOpenMcpServer: (server: PluginMcpPreview) => void;
     settingsHref?: string;
     inspection: PluginsInspectResult | null;
     inspectionRead: PluginDetailRead;
@@ -293,17 +299,37 @@ export function renderPluginSettingsDetail(props: DetailProps): JSX.Element {
       ) : props.tab === "configuration" ? (
         <SettingsPage wide={true} carapace={true}>
           <PluginNotices {...props} />
-          <PluginSettingsEditor
-            model={model()}
-            onConnectProvider={canConnectProvider() ? props.onConnectProvider : undefined}
-            resolveCredential={props.resolveCredential}
-            onAskSetting={props.onAskSetting}
-            permissions={permissionSettings(
-              props,
-              model(),
-              pluginHostControlsSchema(analysis().schema, props.pluginId),
+          {}
+          <Show
+            when={hasOperatorAdminAccess(
+              props.settingsContext.gateway.snapshot.hello?.auth ?? null,
             )}
-          />
+            fallback={
+              <>
+                {renderPluginDetailBreadcrumb({
+                  name: t("pluginsPage.detailSettings"),
+                  backHref: props.backHref,
+                  backLabel: plugin()?.name ?? props.pluginId,
+                  onBack: props.onBack,
+                })}
+                <SettingsSection carapace={true}>
+                  <SettingsUnavailable message={t("configView.readRestricted")} />
+                </SettingsSection>
+              </>
+            }
+          >
+            <PluginSettingsEditor
+              model={model()}
+              onConnectProvider={canConnectProvider() ? props.onConnectProvider : undefined}
+              resolveCredential={props.resolveCredential}
+              onAskSetting={props.onAskSetting}
+              permissions={permissionSettings(
+                props,
+                model(),
+                pluginHostControlsSchema(analysis().schema, props.pluginId),
+              )}
+            />
+          </Show>
         </SettingsPage>
       ) : (
         <PluginOverview {...props} />
@@ -317,27 +343,6 @@ function PluginOverview(props: DetailProps): JSX.Element {
   );
   const catalog = createMemo(() => props.catalog ?? props.inspection?.catalog);
   const components = createMemo(() => props.inspection?.components);
-  const mcpDescription = () => {
-    const inspection = props.inspection;
-    // Only a single-purpose bundle's description can describe its individual server.
-    if (
-      !inspection ||
-      !plugin().enabled ||
-      catalog()?.plugin.catalog.family !== "bundle-plugin" ||
-      inspection.components.mcpServers.length !== 1 ||
-      inspection.declared.mcpServers.length !== 1 ||
-      inspection.components.unavailable.capabilities.length > 0 ||
-      inspection.components.mapped.some((kind) => kind !== "mcpServers") ||
-      Object.entries(inspection.declared).some(
-        ([kind, values]) => kind !== "mcpServers" && values.length > 0,
-      ) ||
-      tools().length > 0 ||
-      skills().length > 0
-    ) {
-      return undefined;
-    }
-    return catalog()?.plugin.catalog.summary?.trim() || plugin().description?.trim();
-  };
   const catalogIcon = () => {
     const url = catalog()?.plugin.catalog.imageUrl;
     return {
@@ -375,7 +380,6 @@ function PluginOverview(props: DetailProps): JSX.Element {
     const onOpen =
       openTool && (description?.trim() || parameters?.length) ? () => openTool(tool) : undefined;
     const id = normalizeToolPolicyName(tool.id);
-    // A plugin id is a group selector. Never let one row edit a wildcard, core alias or plugin-wide block.
     if (
       !props.toolBlocks ||
       !/^[a-z0-9_-]+$/iu.test(tool.id) ||
@@ -423,7 +427,6 @@ function PluginOverview(props: DetailProps): JSX.Element {
               }
               onChange={(allowed) => {
                 props.toolBlocks?.set(id, !allowed);
-                // Keep the saved value until the gateway acknowledges this change.
                 return false;
               }}
             />
@@ -442,7 +445,6 @@ function PluginOverview(props: DetailProps): JSX.Element {
       <PluginDetailShell
         registerHeading={props.registerRemovalHeading}
         id={"plugin-installed-detail"}
-        rail
         name={plugin().name}
         summary={plugin().description || catalog()?.plugin.catalog.summary}
         backHref={props.backHref}
@@ -494,7 +496,6 @@ function PluginOverview(props: DetailProps): JSX.Element {
                 settingsHref={props.settingsHref ?? "#configuration"}
                 onSettings={() => props.onTabChange("configuration")}
                 plugin={plugin()}
-                enabled={props.presentedEnabled?.(plugin().id) ?? plugin().enabled}
               />
             }
           >
@@ -581,7 +582,17 @@ function PluginOverview(props: DetailProps): JSX.Element {
               toolsDescription: props.toolBlocks ? t("pluginsPage.toolBlockHint") : undefined,
               mcpServers: components()?.mcpServers ?? catalog()?.detail.mcpServers ?? [],
               mcpServerDetails: catalog()?.detail.mcpServerDetails,
-              mcpDescription: mcpDescription(),
+              plugin:
+                (props.inspection?.declared.mcpServers.length ?? 0) > 1 ||
+                components()?.unavailable.mcpServers.length
+                  ? undefined
+                  : {
+                      name: plugin().name,
+                      description:
+                        plugin().description?.trim() || catalog()?.plugin.catalog.summary,
+                      iconUrl: props.iconUrls[plugin().id] ?? catalogIcon().src,
+                    },
+              onOpenMcpServer: props.onOpenMcpServer,
             })}
           </>
         }
