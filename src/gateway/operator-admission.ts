@@ -762,9 +762,11 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
       if (!tokenCurrent && !tokenlessIdentityCurrent && !listedBrowserApproved) {
         refuse();
       }
+      const token = paired?.tokens?.operator;
+      const tokenScopes = token?.scopes ?? [];
       scopes = intersectOperatorScopes(scopes, [
         ...(tokenCurrent
-          ? (paired?.tokens?.operator?.scopes ?? [])
+          ? intersectOperatorScopes(tokenScopes, token?.person?.deviceScopes ?? tokenScopes)
           : (paired?.approvedScopes ?? paired?.scopes ?? [])),
         ...(policy?.grant ?? []),
       ]);

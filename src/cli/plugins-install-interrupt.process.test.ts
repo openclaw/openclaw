@@ -3,18 +3,18 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import { createServer, type IncomingMessage } from "node:http";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { writePersistedInstalledPluginIndexInstallRecordsWithLease } from "../plugins/installed-plugin-index-records.js";
 import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import { isPidAlive } from "../shared/pid-alive.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { startRuntimePty } from "../tui/tui-pty-test-support.js";
 import { runCliProcessChild } from "./cli-process-child.test-helpers.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useStateDatabaseTempDirs();
 
 async function createPluginWithDependency(
   root: string,

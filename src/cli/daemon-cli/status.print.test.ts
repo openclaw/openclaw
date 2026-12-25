@@ -749,6 +749,35 @@ describe("printDaemonStatus", () => {
     expect(output(runtime.error)).not.toContain("doctor --fix");
   });
 
+  it("reports clipped config diagnostics without implying a full list", () => {
+    const issues = Array.from({ length: 6 }, (_, i) => ({ path: "field", message: `issue ${i}` }));
+    const warnings = Array.from({ length: 7 }, (_, i) => ({
+      path: "field",
+      message: `warning ${i}`,
+    }));
+    printDaemonStatus({
+      config: {
+        cli: { path: "cli.json", exists: true, valid: false, issues },
+        daemon: { path: "service.json", exists: true, valid: true, warnings },
+      },
+    });
+    const text = output(runtime.error);
+    expect(text).toContain("issue 4");
+    expect(text).not.toContain("issue 5");
+    expect(text).toContain("Showing 5 of 6 config issues");
+    expect(text).toContain("warning 4");
+    expect(text).not.toContain("warning 5");
+    expect(text).toContain("Showing 5 of 7 config warnings");
+  });
+
+  it("does not mark a complete list at the display limit as clipped", () => {
+    const warnings = Array.from({ length: 5 }, () => ({ path: "field", message: "check value" }));
+    printDaemonStatus({
+      config: { cli: { path: "cli.json", exists: true, valid: true, warnings } },
+    });
+    expect(output(runtime.error)).not.toContain("Showing 5");
+  });
+
   it("passes daemon TLS state to dashboard link rendering", () => {
     printDaemonStatus({
       service: runningService,

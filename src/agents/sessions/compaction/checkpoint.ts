@@ -1,8 +1,13 @@
+import {
+  markModelPayloadObserver,
+  modelRequestBodyState,
+} from "@openclaw/ai/internal/model-request-body";
 import { projectOpenAITools } from "@openclaw/ai/internal/openai";
 import { canReplayCompletionsTools } from "@openclaw/ai/internal/openai-completions-compat";
 import { isContextOverflow } from "@openclaw/ai/internal/runtime";
 import {
   matchesContextOverflowMessage,
+  projectProviderError,
   resolveFailedAssistantReplay,
 } from "@openclaw/ai/internal/shared";
 import {
@@ -19,6 +24,8 @@ import type {
 } from "@openclaw/llm-core";
 import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   CompactionPreparation,
@@ -47,7 +54,9 @@ import {
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { type ApiRejection, captureApiRejection } from "../../../shared/assistant-error-format.js";
 import { extractObservedOverflowTokenCount } from "../../embedded-agent-helpers/context-overflow-observation.js";
+import { dropStaleOpenAIReasoning } from "../../embedded-agent-helpers/openai.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
 import {
@@ -121,8 +130,12 @@ export type CheckpointSource = {
   historyDropped?: boolean;
 };
 
-export type CheckpointReply = Pick<AssistantMessage, "content" | "stopReason" | "errorMessage"> & {
+export type CheckpointReply = Pick<
+  AssistantMessage,
+  "content" | "stopReason" | "errorMessage" | "errorBody" | "errorCode" | "errorType"
+> & {
   api?: AssistantMessage["api"];
+  requestKey?: string;
   usage?: UsageLike;
   historyDropped?: boolean;
 };
@@ -690,6 +703,46 @@ function nativeToolNames(
     resolveFailedAssistantReplay(assistant, { pairingAware: false }) === "keep";
 }
 
+function readSentReasoning(payload: unknown): Set<unknown> {
+  const input = isRecord(payload) && Array.isArray(payload.input) ? payload.input : [];
+  return new Set(
+    input.flatMap((item: unknown) =>
+      isRecord(item) && item.type === "reasoning" && typeof item.encrypted_content === "string"
+        ? [item.encrypted_content]
+        : [],
+    ),
+  );
+}
+
+function sentReasoningTokens(message: AgentMessage, sent: ReadonlySet<unknown>): number {
+  return message.role === "assistant" &&
+    Array.isArray(message.content) &&
+    message.content.some(
+      (block) =>
+        block.type === "thinking" &&
+        sent.has(safeParseJsonRecord(block.thinkingSignature ?? "")?.encrypted_content),
+    )
+    ? (normalizeUsage(message.usage)?.reasoningTokens ?? 0)
+    : 0;
+}
+
+function shortenSentReasoning(
+  messages: AgentMessage[],
+  sent: ReadonlySet<unknown>,
+): AgentMessage[] {
+  const costs = messages.map((message) => sentReasoningTokens(message, sent));
+  let tokens = costs.reduce((sum, cost) => sum + cost, 0);
+  const maxTokens = tokens / SAFETY_MARGIN;
+  return messages.flatMap((message, index) => {
+    const cost = costs[index]!;
+    if (cost === 0 || tokens <= maxTokens) {
+      return [message];
+    }
+    tokens -= cost;
+    return dropStaleOpenAIReasoning([message], Number.POSITIVE_INFINITY);
+  });
+}
+
 export function createColdCheckpointRequest(params: {
   pathEntries: readonly SessionEntry[];
   model: Model;
@@ -701,6 +754,7 @@ export function createColdCheckpointRequest(params: {
   getDeferredToolNames?: () => ReadonlySet<string> | undefined;
   promptTokens: number;
   onResponse?: (response: AssistantMessage) => void;
+  rejectedRequests?: ReadonlyMap<string, Error>;
 }): CheckpointRequest {
   const history = Array.from(iterateSessionContextEntries(params.pathEntries)).flatMap(
     (selected) => {
@@ -711,6 +765,7 @@ export function createColdCheckpointRequest(params: {
     },
   );
   let retryHistoryLimit = Number.POSITIVE_INFINITY;
+  let refusedReasoning: ReadonlySet<unknown> | undefined;
   return async (instruction, signal, onProgress) => {
     const request: AgentMessage = {
       role: "user",
@@ -727,7 +782,10 @@ export function createColdCheckpointRequest(params: {
       paired,
       Math.min(retryHistoryLimit, params.promptTokens - estimateMessageTokenPressure(request)),
     );
-    const messages = isNative ? pairNativeToolResults(fitted, isNative) : fitted;
+    const shortened = isNative ? pairNativeToolResults(fitted, isNative) : fitted;
+    const messages = refusedReasoning
+      ? shortenSentReasoning(shortened, refusedReasoning)
+      : shortened;
     if (messages.length === 0 && paired.length > 0) {
       throw new Error(
         "the system prompt, tools and checkpoint instruction leave no room for history in the context window",
@@ -739,6 +797,31 @@ export function createColdCheckpointRequest(params: {
       toolChoice: "none" as const,
       ...(deferred ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferred } : {}),
     };
+    let requestKey: string | undefined;
+    let requestApi: string | undefined;
+    let sentReasoning: ReadonlySet<unknown> | undefined;
+    const onPayload = options.onPayload;
+    options.onPayload = markModelPayloadObserver((payload, target) => {
+      requestApi = target.api;
+      sentReasoning = readSentReasoning(payload);
+      return onPayload?.(payload, target);
+    }, onPayload);
+    const { rejectedRequests } = params;
+    if (rejectedRequests) {
+      modelRequestBodyState(options).onRequestDigest = (digest) => {
+        requestKey = undefined;
+        if (!digest || !requestApi) {
+          return;
+        }
+        signal.throwIfAborted();
+        const key = requestApi + "/" + digest;
+        const rejection = rejectedRequests.get(key);
+        if (rejection) {
+          throw rejection;
+        }
+        requestKey = key;
+      };
+    }
     const response = await consumeAgentCoreStream(
       params.streamFn(
         params.model,
@@ -767,12 +850,21 @@ export function createColdCheckpointRequest(params: {
         0,
       );
       retryHistoryLimit = Math.floor(sentHistory / SAFETY_MARGIN);
+      refusedReasoning = sentReasoning;
     }
-    return dropped ? { ...response, historyDropped: true } : response;
+    const reply = dropped ? { ...response, historyDropped: true } : response;
+    return requestKey && response.stopReason === "error" && response.api === requestApi
+      ? { ...reply, requestKey }
+      : reply;
   };
 }
 
-type CheckpointRequestFailure = { message: string; responseApi?: string };
+type CheckpointRequestFailure = ApiRejection & {
+  aborted?: boolean;
+  responseApi?: string;
+  requestKey?: string;
+  errorBody?: string;
+};
 
 export class CheckpointSummaryError extends Error {
   override name = "CheckpointSummaryError";
@@ -804,7 +896,10 @@ async function ask(
   } catch (error) {
     signal.throwIfAborted();
     const failure = formatErrorMessage(error);
-    return { failure, requestFailure: { message: failure } };
+    return {
+      failure,
+      requestFailure: captureApiRejection(failure, error, projectProviderError(error)),
+    };
   }
   signal.throwIfAborted();
   if (reply.stopReason !== "stop") {
@@ -813,7 +908,14 @@ async function ask(
       failure,
       requestFailure:
         reply.stopReason === "error" || reply.stopReason === "aborted"
-          ? { message: reply.errorMessage ?? failure, responseApi: reply.api }
+          ? {
+              ...captureApiRejection(reply.errorMessage ?? failure, reply),
+              ...(reply.stopReason === "aborted" ? { aborted: true } : {}),
+              responseApi: reply.api,
+              ...(reply.requestKey
+                ? { requestKey: reply.requestKey, errorBody: reply.errorBody }
+                : {}),
+            }
           : undefined,
     };
   }

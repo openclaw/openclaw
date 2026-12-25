@@ -88,17 +88,63 @@ describe("checkpoint compaction", () => {
       ...reply("", "error"),
       api: "openai-completions",
       errorMessage: "busy",
+      errorBody: JSON.stringify({ message: "busy", param: "reasoning.summary" }),
     });
     const cold = async () => ({
       ...reply("", "error"),
       api: "openai-responses",
       errorMessage: "try xhigh",
+      errorBody: JSON.stringify({ message: "try xhigh", param: "reasoning.effort" }),
+      requestKey: "cold-request",
     });
     await expect(run({ warm, cold })).rejects.toMatchObject({
       hasRequestFailure: true,
       requestFailures: [
-        { message: "busy", responseApi: "openai-completions" },
-        { message: "try xhigh", responseApi: "openai-responses" },
+        {
+          message: "busy",
+          responseApi: "openai-completions",
+          rejection: { message: "busy", param: "reasoning.summary" },
+        },
+        {
+          message: "try xhigh",
+          responseApi: "openai-responses",
+          rejection: { message: "try xhigh", param: "reasoning.effort" },
+          requestKey: "cold-request",
+        },
+      ],
+    });
+  });
+
+  it("keeps the SDK response status and projected field when a checkpoint throws", async () => {
+    const rejection = { message: "Reasoning is required.", param: "reasoning.summary" };
+    const warm: CheckpointRequest = async () => {
+      throw Object.assign(new Error(rejection.message), {
+        response: { status: 429, data: { status: 400, error: rejection } },
+      });
+    };
+    const effort = { message: "Supported values are: low.", param: "reasoning.effort" };
+    const cold: CheckpointRequest = async () => {
+      throw Object.assign(new Error(effort.message), {
+        param: effort.param,
+        body: { error: rejection },
+      });
+    };
+    await expect(run({ warm, cold })).rejects.toMatchObject({
+      requestFailures: [
+        { status: 429, message: rejection.message, rejection },
+        { message: effort.message, rejection: effort },
+      ],
+    });
+  });
+
+  it("keeps aborted requests visible without treating their text as a provider rejection", async () => {
+    const message = "Unsupported reasoning effort. Supported values are: low.";
+    const cold = async () => ({ ...reply("", "aborted"), errorMessage: message });
+    await expect(run({ cold })).rejects.toMatchObject({
+      hasRequestFailure: true,
+      requestFailures: [
+        { message, aborted: true },
+        { message, aborted: true },
       ],
     });
   });

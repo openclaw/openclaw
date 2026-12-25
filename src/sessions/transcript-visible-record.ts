@@ -88,6 +88,11 @@ export function readInlineWidgetReceipt(message: unknown): Record<string, unknow
     : undefined;
 }
 
+/** These matches must come from the chat's current branch, so they need a current index. */
+export function matchesCurrentBranchOnly(match: SessionTranscriptEventMatch): boolean {
+  return match.kind === "canvas-widget" || match.kind === "acp-request";
+}
+
 export function matchesTranscriptEvent(
   event: unknown,
   match: SessionTranscriptEventMatch,
@@ -113,6 +118,16 @@ export function matchesTranscriptEvent(
     }
     const receipt = readInlineWidgetReceipt(message);
     return Boolean(receipt && asOptionalRecord(receipt.view)?.id === match.docId);
+  }
+  if (match.kind === "acp-request") {
+    const { requestId } = match;
+    const { id } = asOptionalRecord(event) ?? {};
+    const key = message?.idempotencyKey;
+    return requestId === undefined
+      ? typeof key === "string" && key.includes(":acp:")
+      : key === `${requestId}:acp:assistant` ||
+          (message?.role === "user" &&
+            (id === requestId || requestId.startsWith(`${String(id)}:acp:`)));
   }
   if (match.kind === "memory-import") {
     return (
