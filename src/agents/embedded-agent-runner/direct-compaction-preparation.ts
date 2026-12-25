@@ -234,7 +234,7 @@ export async function prepareDirectCompactionAttempt(
   } = harnessAuth;
   const preparedHarnessRuntime = selectedPreparedHarness.id;
   let resolvedAuthAttempt;
-  let cliApiKeyRefusal: FailoverError | undefined;
+  let cliLoginRefusal: FailoverError | undefined;
   try {
     resolvedAuthAttempt = await resolvePreparedRuntimeAuthAttempts({
       attempts: runtimeAuthPreparation.attempts,
@@ -277,16 +277,12 @@ export async function prepareDirectCompactionAttempt(
             : {}),
           secretSentinels: true,
         });
-        if (
-          params.cliFallback &&
-          resolved.auth.mode === "api-key" &&
-          resolved.auth.apiKey !== CUSTOM_LOCAL_AUTH_MARKER
-        ) {
-          cliApiKeyRefusal ??= new FailoverError(
-            `${provider}/${modelId} runs through a CLI in this chat. Its saved API key was not used for the summary.`,
+        if (params.cliFallback && resolved.auth.apiKey === CUSTOM_LOCAL_AUTH_MARKER) {
+          cliLoginRefusal ??= new FailoverError(
+            `${provider}/${modelId} runs through a CLI in this chat, and its CLI login can't write the summary. Save an API key or subscription token for ${provider} to let it summarize.`,
             { reason: "route_unavailable", provider, model: modelId },
           );
-          throw cliApiKeyRefusal;
+          throw cliLoginRefusal;
         }
         return resolved;
       },
@@ -294,8 +290,8 @@ export async function prepareDirectCompactionAttempt(
     });
     params.abortSignal?.throwIfAborted();
   } catch (err) {
-    if (cliApiKeyRefusal) {
-      throw cliApiKeyRefusal;
+    if (cliLoginRefusal) {
+      throw cliLoginRefusal;
     }
     return { ok: false as const, result: fail(formatErrorMessage(err), err) };
   }
