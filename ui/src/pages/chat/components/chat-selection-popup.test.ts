@@ -52,6 +52,13 @@ async function pointerUp(
 }
 
 const popup = () => document.querySelector(".chat-selection-popup");
+function tapOnIphone(button: HTMLButtonElement) {
+  const mouseDown = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+  if (button.dispatchEvent(mouseDown)) {
+    window.getSelection()?.removeAllRanges();
+  }
+  button.click();
+}
 const dialog = () => document.querySelector("[role=dialog]");
 function scrollTranscript() {
   const transcript = document.body.appendChild(document.createElement("div"));
@@ -120,7 +127,7 @@ describe("chat selection popup", () => {
     vi.advanceTimersToNextTimer();
     await vi.dynamicImportSettled();
     expect(popup()?.getAttribute("aria-label")).toBe("Selection actions");
-    (document.body.querySelector(".chat-selection-popup button") as HTMLButtonElement).click();
+    tapOnIphone(document.body.querySelector<HTMLButtonElement>(".chat-selection-popup button")!);
     expect(firstAskSideChat).not.toHaveBeenCalled();
     expect(secondAskSideChat).toHaveBeenCalledWith(
       { text: "replacement", start: 0, end: 11, messageId: "assistant-1", entryId: "entry-1" },
@@ -136,7 +143,7 @@ describe("chat selection popup", () => {
     await pointerUp(thread, { onAddToChat });
     selectRange(thread.querySelector(".chat-text")!.firstChild as Text, 0, 21);
     document.dispatchEvent(new Event("selectionchange"));
-    popup()!.querySelector<HTMLButtonElement>('[aria-label="Add to chat"]')!.click();
+    tapOnIphone(popup()!.querySelector<HTMLButtonElement>('[aria-label="Add to chat"]')!);
     expect(onAddToChat.mock.lastCall?.[0]).toMatchObject({
       text: "Review the deployment",
       start: 0,
@@ -175,7 +182,7 @@ describe("chat selection popup", () => {
       "Ask in side chat",
       "New session",
     ]);
-    buttons[1]!.click();
+    tapOnIphone(buttons[1]!);
     expect(onAskNewSessionSpy).toHaveBeenCalledWith({
       text: "route",
       start: 0,
