@@ -95,17 +95,21 @@ function loadHeldHistoryGap() {
   return import("./chat-history-held-gap.ts");
 }
 
-function hasCompletedReply(messages: unknown[] | undefined, runId: string, delta = false): boolean {
+function completedReply(messages: unknown[] | undefined, runId: string, delta = false) {
   const unwrap = (entry: unknown) => (delta ? asOptionalRecord(entry)?.message : entry);
   const message = unwrap(messages?.findLast((entry) => !isContextCompactionMessage(unwrap(entry))));
   const identity = readSessionMessageIdentity(message);
-  return (
-    identity?.role === "assistant" &&
+  return identity?.role === "assistant" &&
     !identity.isImported &&
     (identity.runId === runId || isLiveTerminalForRun(message, runId)) &&
     hasTerminalRunOutcome(message, runId) &&
     assistantMessageCanOwnTurnActions(message)
-  );
+    ? message
+    : undefined;
+}
+
+function hasCompletedReply(messages: unknown[] | undefined, runId: string, delta = false): boolean {
+  return completedReply(messages, runId, delta) !== undefined;
 }
 
 function confirmsCompletedTurn(
@@ -256,7 +260,7 @@ export async function hydrateChatHistory(
     turn &&
     endedHere() &&
     readRuns()[turn.runId]?.status === "completed" &&
-    hasCompletedReply(state.chatMessages, turn.runId);
+    completedReply(state.chatMessages, turn.runId);
   const originalLeaf = state.chatDisplayedLeafEntryId;
   const originalCursor = state.chatHistoryCursor;
   const ownsTurn = () =>
@@ -693,12 +697,15 @@ export async function hydrateChatHistory(
     });
     state.chatSubmissions?.observeInitialSession(sessionKey, client, nextSessionId);
     const visible = held?.visibility() ?? isVisibleChatHistoryMessage;
+    const displayed =
+      turn && resetBoundary && (res.windowReset || !nextPagination.hasMore)
+        ? completedReply(previousMessages, turn.runId)
+        : undefined;
     const adoptsFinal =
       turn &&
-      resetBoundary &&
-      (res.windowReset || !nextPagination.hasMore) &&
+      displayed &&
       ((res.windowReset && hasCompletedReply(messages, turn.runId)) ||
-        replacesPersistedReply(visibleMessages, runProjectionsBeforeApply[turn.runId]?.message));
+        replacesPersistedReply(visibleMessages, displayed));
     const historyProjection = reduceChatSessionProjection(
       state,
       {
@@ -706,7 +713,7 @@ export async function hydrateChatHistory(
         messages: authoritativeMessages,
         options: {
           shouldIncludeMessage: adoptsFinal
-            ? (message) => !isLiveTerminalForRun(message, turn.runId) && visible(message)
+            ? (message) => message !== displayed && visible(message)
             : visible,
         },
       },
@@ -840,7 +847,8 @@ export async function hydrateChatHistory(
               page && !isHistoryCursor(page) && (page.windowReset || requiredReset);
             const { sessionId, runId } = timedOutTurn;
             const current = timedOutTurn.isCurrent();
-            if (!current && !settled()) {
+            const displayed = !current && settled();
+            if (!current && !displayed) {
               return;
             }
             if (page) {
@@ -851,7 +859,7 @@ export async function hydrateChatHistory(
                 !confirmsCompletedTurn(page, sessionId, runId) &&
                 (current ||
                   !replacement ||
-                  !acceptsHistoryReplacement(page, sessionId, runId, readRuns()[runId]?.message))
+                  !acceptsHistoryReplacement(page, sessionId, runId, displayed))
               ) {
                 return;
               }

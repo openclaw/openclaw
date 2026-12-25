@@ -37,6 +37,7 @@ import {
   loadOwnCancelledInputs,
 } from "./chat-pending-inputs.ts";
 import { getChatSessionProjection, publishChatSessionProjection } from "./history-merge.ts";
+import { applySessionMessagePayload } from "./session-message-apply.ts";
 import {
   cacheChatSessionSnapshot,
   readChatHistoryState,
@@ -1738,6 +1739,96 @@ describe("shared chat history transient recovery", () => {
     }
     expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
   });
+
+  it.each([
+    ["during", "complete"],
+    ["before", "complete"],
+    ["during", "paged"],
+    ["before", "paged"],
+    ["during", "omitted"],
+    ["before", "omitted"],
+    ["during", "newer"],
+  ] as const)(
+    "matches the displayed persisted reply behind an unkeyed final (%s read, %s)",
+    async (when, kind) => {
+      const { state, history, socket, reply, reads } = await activeHistory();
+      const run = { sessionKey: "main", runId: "run" };
+      const prompt = (id: string) => ({ role: "user", content: id, __openclaw: { id, seq: 3 } });
+      const answer = (runId: string, content: string, seq = 4) => ({
+        role: "assistant",
+        content,
+        stopReason: "stop",
+        __openclaw: { id: runId + "-answer", seq, runId },
+      });
+      const friday = prompt("Friday");
+      const persisted = answer(run.runId, "7:30");
+      const newer = answer("later", "Newer", 5);
+      const persist = (message: typeof persisted) =>
+        applySessionMessagePayload(state, { message, runId: state.chatRunId }, true, {
+          kind: "live",
+          activeRunId: state.chatRunId,
+        });
+      state.chatMessages = [friday];
+      handleChatGatewayEvent(state, { ...run, state: "delta", seq: 1, deltaText: "7:" });
+      if (when === "before") {
+        persist(persisted);
+      }
+      const loading = loadChatHistory(state, { deferBranches: true });
+      await vi.advanceTimersByTimeAsync(31_000);
+      reply(history()[0].id, []);
+      await vi.advanceTimersByTimeAsync(12_500);
+      if (when === "during") {
+        persist(persisted);
+      }
+      handleChatGatewayEvent(state, {
+        ...run,
+        state: "final",
+        seq: 2,
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "7:30" }],
+          stopReason: "stop",
+        },
+      });
+      const projection = getChatSessionProjection(state);
+      expect(projection.runs.run?.status).toBe("completed");
+      expect(projection.runs.run?.message).not.toHaveProperty("__openclaw.id");
+      expect(
+        projection.entries
+          .filter((entry) => entry.identity?.runId === run.runId)
+          .map((entry) => entry.identity?.id),
+      ).toEqual(["run-answer"]);
+      await vi.advanceTimersByTimeAsync(21_200);
+      await loading;
+      expect(getChatHistoryLoadState(state).phase).toBe("idle");
+      if (kind === "newer") {
+        state.chatRunId = "later";
+        persist(newer);
+        expect(state.chatMessages).toEqual([friday, persisted, newer]);
+      }
+      const omitted = kind === "omitted";
+      const messages = omitted ? [friday] : [prompt("Saturday"), answer("weekend", "8:15")];
+      socket.emitMessage(
+        gatewaySuccessFrame(history()[1].id, {
+          sessionInfo: { key: "main", sessionId: "s", status: "done", lastRunId: "weekend" },
+          windowReset: true,
+          messages,
+          deltaCursor: "replacement",
+          ...(kind === "paged"
+            ? { hasMore: true, olderCursor: "older", nextOffset: 2, totalMessages: 4 }
+            : { hasMore: false, completeSnapshot: true }),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.dynamicImportSettled();
+      expect(state.chatMessages).toEqual(
+        kind === "newer" ? [friday, persisted, newer] : omitted ? [friday, persisted] : messages,
+      );
+      expect(state.chatHistoryCursor?.cursor).toBe(kind === "newer" ? undefined : "replacement");
+      expect(history()).toHaveLength(2);
+      expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+    },
+  );
 
   it.each([
     "immediate",
