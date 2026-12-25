@@ -542,7 +542,8 @@ it("keeps page styles separate from measured JavaScript boot groups", async () =
   }
 });
 
-it("loads transcript rendering together without pulling in live chat events", async () => {
+it("preloads chat history and live events but leaves streaming Markdown on demand", async () => {
+  const entry = uiPath("pages/chat/route-entry.ts");
   const thread = uiPath("pages/chat/components/chat-thread-view.tsx");
   const markdown = uiPath("components/markdown.ts");
   const streaming = uiPath("components/markdown-live.ts");
@@ -550,11 +551,12 @@ it("loads transcript rendering together without pulling in live chat events", as
   const config = createConfig();
   await writeRoot(
     "main.js",
-    'globalThis.read = () => import("fixture:thread"); globalThis.listen = () => import("fixture:events");',
+    'globalThis.read = () => import("fixture:chat"); globalThis.listen = () => import("fixture:events");',
   );
   addModules(
     config,
     new Map([
+      [entry, 'export { read } from "./components/chat-thread-view.tsx";'],
       [
         thread,
         'import { render } from "../../../components/markdown.ts"; export const read = () => render("history");',
@@ -564,14 +566,11 @@ it("loads transcript rendering together without pulling in live chat events", as
         streaming,
         'import { render } from "./markdown.ts"; export const stream = (text) => render(text) + "…";',
       ],
-      [
-        events,
-        'import { stream } from "../../components/markdown-live.ts"; export const listen = () => stream("live");',
-      ],
+      [events, 'export const listen = () => import("../../components/markdown-live.ts");'],
     ]),
-    { "fixture:thread": thread, "fixture:events": events },
+    { "fixture:chat": entry, "fixture:events": events },
   );
-  const { output } = await buildOutput(config);
+  const { output, html } = await buildOutput(config);
   const chunkFor = (id: string) => {
     const chunk = output.find((item) => item.type === "chunk" && Object.hasOwn(item.modules, id));
     assert.ok(chunk?.type === "chunk", `Expected a chunk for ${id}`);
@@ -579,7 +578,10 @@ it("loads transcript rendering together without pulling in live chat events", as
   };
   expect(chunkFor(streaming)).not.toBe(chunkFor(events));
   expect(chunkFor(markdown)).toBe(chunkFor(thread));
-  expect(chunkFor(streaming)).toBe(chunkFor(thread));
+  const chat = selectControlUiRoutePreloads(html, "chat");
+  expect(chat).toContain(`href="./${chunkFor(thread)}"`);
+  expect(chat).toContain(`href="./${chunkFor(events)}"`);
+  expect(chat).not.toContain(`href="./${chunkFor(streaming)}"`);
 });
 
 it("compresses small route boot modules while leaving deferred modules lazy", async () => {
