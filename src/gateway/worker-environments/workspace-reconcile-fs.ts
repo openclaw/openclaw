@@ -109,31 +109,31 @@ export async function absoluteEntryMatches(
   return await fileEntryMatches(absolute, entry);
 }
 
-export async function removeCutOffWorkspaceFiles(params: {
+export async function removeCutOffWorkspaceFile(params: {
   root: string;
   stagingRoot: string;
-  baseNodes: ReadonlyMap<string, WorkspaceNode>;
   appliedEntries: readonly WorkerWorkspaceManifestEntry[];
+  error: unknown;
   assertCurrent?: () => void;
 }): Promise<void> {
-  const workspaceRoot = await openFsSafeRoot(params.root, {
-    assertBeforeMutation: params.assertCurrent,
-  });
-  for (const entry of params.appliedEntries) {
-    const absolute = localPath(params.root, entry.path);
-    const stats = await lstatIfExists(absolute);
-    if (entry.type !== "file" || !stats?.isFile() || stats.size >= entry.size) {
-      continue;
-    }
-    const base = params.baseNodes.get(entry.path);
-    if (base?.type === "file" && (await absoluteEntryMatches(absolute, base))) {
-      continue;
-    }
-    const written = await fs.readFile(absolute);
-    const complete = await fs.readFile(localPath(params.stagingRoot, entry.path));
-    if (complete.subarray(0, written.length).equals(written)) {
-      await workspaceRoot.remove(entry.path);
-    }
+  const message = params.error instanceof Error ? params.error.message : "";
+  const entry = params.appliedEntries.find((candidate) =>
+    message.includes(`failed to write to '${candidate.path}'`),
+  );
+  if (!entry) {
+    return;
+  }
+  const absolute = localPath(params.root, entry.path);
+  if (!(await lstatIfExists(absolute))?.isFile()) {
+    return;
+  }
+  const written = await fs.readFile(absolute);
+  const complete = await fs.readFile(localPath(params.stagingRoot, entry.path));
+  if (written.length < complete.length && complete.subarray(0, written.length).equals(written)) {
+    const workspaceRoot = await openFsSafeRoot(params.root, {
+      assertBeforeMutation: params.assertCurrent,
+    });
+    await workspaceRoot.remove(entry.path);
   }
 }
 

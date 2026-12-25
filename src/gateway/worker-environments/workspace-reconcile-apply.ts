@@ -41,7 +41,7 @@ import {
   type WorkerWorkspaceApplyResult,
 } from "./workspace-reconcile-core.js";
 import { reconciliationDirectories } from "./workspace-reconcile-derived-paths.js";
-import { removeCutOffWorkspaceFiles } from "./workspace-reconcile-fs.js";
+import { removeCutOffWorkspaceFile } from "./workspace-reconcile-fs.js";
 import { recoverWorkerWorkspaceReconciliation } from "./workspace-reconcile-recovery.js";
 
 type WorkspaceApplyParameters = {
@@ -297,7 +297,6 @@ export async function applyStagedWorkerWorkspace(
     };
     params.assertCurrent?.();
     await params.journal.begin?.(journal, snapshot.publicationPack?.slice());
-    let filesWritten = false;
     try {
       params.onPhase?.("apply");
       const temporary = await prepareWorkspaceTemporaryDirectory("openclaw-workspace-apply-input-");
@@ -324,7 +323,6 @@ export async function applyStagedWorkerWorkspace(
           },
           filesystemAuthority,
         );
-        filesWritten = true;
       } finally {
         await fs.rm(temporary, { recursive: true, force: true });
       }
@@ -343,15 +341,13 @@ export async function applyStagedWorkerWorkspace(
       }
       params.assertCurrent?.();
       try {
-        if (!filesWritten) {
-          await removeCutOffWorkspaceFiles({
-            root,
-            stagingRoot: params.stagingRoot,
-            baseNodes,
-            appliedEntries,
-            assertCurrent: filesystemAuthority.assertCurrent,
-          });
-        }
+        await removeCutOffWorkspaceFile({
+          root,
+          stagingRoot: params.stagingRoot,
+          appliedEntries,
+          error,
+          assertCurrent: filesystemAuthority.assertCurrent,
+        });
         await recoverWorkerWorkspaceReconciliation({
           root: params.root,
           journal,

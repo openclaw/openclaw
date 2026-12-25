@@ -13,6 +13,7 @@ import {
   type WorkerWorkspaceManifest,
   type WorkerWorkspaceManifestEntry,
 } from "./workspace-manifest.js";
+import { removeCutOffWorkspaceFile } from "./workspace-reconcile-fs.js";
 import {
   assertWorkspaceMatchesManifest,
   MAX_RECONCILIATION_FILE_BYTES,
@@ -366,18 +367,11 @@ describe("worker workspace reconciliation recovery", () => {
     await expect(fs.access(path.join(local, "added.pdf"))).rejects.toThrow();
   });
 
-  it.each([
-    { name: "restores a file cut off by a failed write", duringWrite: true },
-    { name: "keeps a file shortened after a finished write", duringWrite: false },
-  ])("$name", async ({ duringWrite }) => {
+  it.each(["before", "after"])("keeps a file shortened %s the save writes it", async (moment) => {
     await gitInit(local);
-    const baseFiles = { "a.txt": Buffer.from("old a"), "b.txt": Buffer.from("old b") };
-    await writeWorkspaceFiles(local, baseFiles);
+    await writeWorkspaceFiles(local, { "b.txt": "old b" });
     const base = await manifestFor(local);
-    await writeWorkspaceFiles(staged, {
-      "a.txt": Buffer.from("new a"),
-      "b.txt": Buffer.from("new b, much longer"),
-    });
+    await writeWorkspaceFiles(staged, { "b.txt": "new b, much longer" });
     const abort = vi.fn();
     const shorten = () => fs.writeFile(path.join(local, "b.txt"), "new b,");
 
@@ -387,21 +381,38 @@ describe("worker workspace reconciliation recovery", () => {
         stagingRoot: staged,
         base,
         current: await manifestFor(staged),
-        begin: duringWrite ? shorten : undefined,
+        begin: moment === "before" ? shorten : undefined,
         abort,
         publishAcceptedManifest: async () => {
           await shorten();
           throw new Error("publication failed");
         },
       }),
-    ).rejects.toThrow(duringWrite ? "b.txt" : "rollback needs recovery");
+    ).rejects.toThrow("rollback needs recovery");
 
-    expect(abort).toHaveBeenCalledTimes(duringWrite ? 1 : 0);
-    if (duringWrite) {
-      await expectWorkspaceFiles(local, baseFiles);
-    } else {
-      expect(await fs.readFile(path.join(local, "b.txt"), "utf8")).toBe("new b,");
-    }
+    expect(abort).not.toHaveBeenCalled();
+    await expectWorkspaceFiles(local, { "b.txt": "new b," });
+  });
+
+  it("removes only the cut-off file that Git names, and nothing for an unknown message", async () => {
+    const files = { "a.txt": "new a", "b.txt": "new b" };
+    await writeWorkspaceFiles(local, files);
+    await writeWorkspaceFiles(staged, { "a.txt": "new a, longer", "b.txt": "new b, longer" });
+    const { entries: appliedEntries } = await manifestFor(staged);
+    const removeAfter = (message: string) =>
+      removeCutOffWorkspaceFile({
+        root: local,
+        stagingRoot: staged,
+        appliedEntries,
+        error: new Error(message),
+      });
+
+    await removeAfter("Fehler: Fehler beim Schreiben nach 'b.txt'");
+    await expectWorkspaceFiles(local, files);
+
+    await removeAfter("error: failed to write to 'b.txt': No space left on device");
+    await expectWorkspaceFiles(local, { "a.txt": "new a" });
+    await expect(fs.access(path.join(local, "b.txt"))).rejects.toThrow();
   });
 
   it("ignores derived paths in a journal created before the exclusion", async () => {

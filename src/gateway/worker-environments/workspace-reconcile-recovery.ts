@@ -378,7 +378,7 @@ export async function applyWorkspacePatch(params: {
       params.root,
       args,
       params.patch,
-      { GIT_DIR: path.join(temporary, ".git") },
+      { GIT_DIR: path.join(temporary, ".git"), LC_ALL: "C" },
       params.assertCurrent,
     );
   });
