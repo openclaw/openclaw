@@ -292,7 +292,7 @@ export async function runSharedSandboxWorkspaceRepair(params: {
   cursor?: SharedWorkspaceRepairCursor;
   limit?: number;
   onPreparation?: () => void;
-  chooseUnsupportedAccess?: WorkspacePreparation["chooseUnsupportedAccess"];
+  chooseSeparateWorkspace?: WorkspacePreparation["chooseSeparateWorkspace"];
 }): Promise<{
   pending: boolean;
   repaired: number;
@@ -393,7 +393,7 @@ export async function runSharedSandboxWorkspaceRepair(params: {
         sharedFiles: true,
         config: params.config,
         waitForLock: !params.cursor,
-        chooseUnsupportedAccess: params.chooseUnsupportedAccess,
+        chooseSeparateWorkspace: params.chooseSeparateWorkspace,
         retainedWorkspaceRoots: inventory.retainedRoots(),
         guard,
         assertCurrent,

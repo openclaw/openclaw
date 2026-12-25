@@ -100,10 +100,10 @@ it.each([false, true])(
     expect(await sharedWorkspaceFilesReady(params)).toBe(false);
     await expect(fs.lstat(workspaceDir)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(
-      migrateSharedWorkspaceFiles({ ...params, chooseUnsupportedAccess: async () => undefined }),
+      migrateSharedWorkspaceFiles({ ...params, chooseSeparateWorkspace: async () => undefined }),
     ).rejects.toThrow("could not verify directory access");
     await expect(
-      migrateSharedWorkspaceFiles({ ...params, chooseUnsupportedAccess: async () => "fresh" }),
+      migrateSharedWorkspaceFiles({ ...params, chooseSeparateWorkspace: async () => "fresh" }),
     ).resolves.toEqual({
       recovery: expect.stringContaining("existing workspace files remain"),
     });
@@ -139,7 +139,7 @@ it.each(["fresh", "completed"] as const)(
     await fs.symlink(privateDir, workspaceDir, process.platform === "win32" ? "junction" : "dir");
     expect(await sharedWorkspaceFilesReady(params)).toBe(false);
     await expect(
-      migrateSharedWorkspaceFiles({ ...params, chooseUnsupportedAccess: async () => "fresh" }),
+      migrateSharedWorkspaceFiles({ ...params, chooseSeparateWorkspace: async () => "fresh" }),
     ).rejects.toBeDefined();
     expect(await fs.readFile(path.join(privateDir, "private.txt"), "utf8")).toBe("private");
   },
@@ -638,7 +638,7 @@ it.runIf(process.platform === "linux" && Boolean(process.env.OPENCLAW_TEST_SANDB
       await expect(fs.lstat(workspaceDir)).rejects.toMatchObject({ code: "ENOENT" });
       const result = await migrateSharedWorkspaceFiles({
         ...params,
-        chooseUnsupportedAccess: async () => "fresh",
+        chooseSeparateWorkspace: async () => "fresh",
       });
       expect(result?.recovery).toContain(rootDir);
       expect(await sharedWorkspaceFilesReady(params)).toBe(true);

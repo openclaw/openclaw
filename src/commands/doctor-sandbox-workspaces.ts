@@ -66,16 +66,19 @@ export async function maybeRepairSharedSandboxWorkspaces(
     assertCurrent: () => maintenance.assertOwnerCurrent(),
     signal: resolveCommandProcessSignal(),
     onPreparation: () => note(SANDBOX_WORKSPACE_PREPARATION_NOTICE, "Sandbox workspaces"),
-    chooseUnsupportedAccess: async ({ rootDir, workspaceDir }) => {
+    chooseSeparateWorkspace: async ({ rootDir, workspaceDir, reason }) => {
       const choice = await prompter.selectRuntimeRepair?.(
         {
-          message: `OpenClaw cannot verify directory access for ${rootDir}. How should it prepare this shared workspace?`,
+          message:
+            reason === "existing"
+              ? `The proposed shared workspace ${workspaceDir} already contains files. How should OpenClaw proceed?`
+              : `OpenClaw cannot verify directory access for ${rootDir}. How should it prepare this shared workspace?`,
           options: [
             { value: "pending", label: "Keep preparation pending" },
             {
               value: "fresh",
               label: `Use ${workspaceDir} with the files already there`,
-              hint: `Existing files remain at ${rootDir} for manual recovery`,
+              hint: `Files in ${workspaceDir} will be available to shared sandboxes. Other files remain at ${rootDir}.`,
             },
           ],
           initialValue: "pending",

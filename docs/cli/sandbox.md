@@ -79,6 +79,7 @@ OpenClaw automatically prepares ordinary files from its standard state-directory
 stay the same. Host-side scripts using the old paths need the new directory.
 OpenClaw keeps existing files in custom roots, separately mounted roots, and
 agent checkouts. It opens the separate shared workspace when it can verify access.
+If that directory already contains files, Doctor asks you to confirm they can be shared.
 Doctor shows where to recover any files you need. Never mount the entire old root
 into a shared sandbox. It can contain private agent and session directories.
 
