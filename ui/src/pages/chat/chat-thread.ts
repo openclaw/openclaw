@@ -180,7 +180,7 @@ const CHAT_ITEM_FIELDS = {
     "timestamp",
     "runId",
   ],
-  divider: ["label", "metric", "description", "timestamp", "systemEvent"],
+  divider: ["entryId", "label", "metric", "description", "timestamp", "systemEvent"],
   question: ["questionId", "startedAt"],
   senderSession: ["sessionKey", "agentId", "label"],
 } as const;

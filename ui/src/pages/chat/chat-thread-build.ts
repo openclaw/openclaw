@@ -458,7 +458,10 @@ export function buildChatItems(
       if (typeof marker.id !== "string") {
         facts?.indexedDividers.push(msg);
       }
-      items.push(buildResetDividerItem(marker, normalized.timestamp ?? Date.now(), i));
+      items.push({
+        ...buildResetDividerItem(marker, normalized.timestamp ?? Date.now(), i),
+        entryId: persistedMessageEntryId(msg) ?? undefined,
+      });
       continue;
     }
 
@@ -466,7 +469,13 @@ export function buildChatItems(
     if (role === "system") {
       const text = extractTextCached(msg);
       if (text?.trim()) {
-        items.push({ kind: "notice", key: itemKey, text, timestamp: normalized.timestamp });
+        items.push({
+          kind: "notice",
+          key: itemKey,
+          entryId: persistedMessageEntryId(msg) ?? undefined,
+          text,
+          timestamp: normalized.timestamp,
+        });
       }
       continue;
     }
