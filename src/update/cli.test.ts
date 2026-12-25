@@ -1412,7 +1412,7 @@ it("logs phases once and deduplicates preparation progress across the restart", 
 
 it("prints recorded warnings after a successful update", async () => {
   const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
-  const detail = "Plugin broken did not load after the update.";
+  const detail = "Plugin \u001b[31mbroken\u001b[0m\nfake did not load after the update.";
   runsGet.push(() => ({
     run: {
       status: "succeeded",
@@ -1425,7 +1425,9 @@ it("prints recorded warnings after a successful update", async () => {
 
   await runReleaseUpdateCli({ json: false, restart: true, runningRoot: root });
 
-  expect(String(log.mock.calls.at(-1)?.[0]).split("\n").at(-1)).toBe(`Warning: ${detail}`);
+  expect(String(log.mock.calls.at(-1)?.[0]).split("\n").at(-1)).toBe(
+    "Warning: Plugin broken\\nfake did not load after the update.",
+  );
   expect(process.exitCode).toBe(0);
 });
 

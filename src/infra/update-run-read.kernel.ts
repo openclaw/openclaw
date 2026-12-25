@@ -102,6 +102,8 @@ export type UpdateRunListInput = {
   includeRunId?: string;
   excludeRunIds?: readonly string[];
   completedStep?: string;
+  // Omit standalone repairs, which run no installation step.
+  excludeRepairs?: boolean;
   // Omit runs that ended before the update started: a skipped `requested` step, or a
   // refusal because another update held the lock (recorded as failed).
   started?: boolean;
@@ -135,7 +137,7 @@ export function readUpdateRuns(db: EngineConnection, input: UpdateRunListInput) 
   const hasStep = (
     eb: ExpressionBuilder<Pick<DB, "update_runs">, "update_runs">,
     name: string,
-    status: string,
+    status?: string,
   ) =>
     eb.exists(
       eb
@@ -144,13 +146,20 @@ export function readUpdateRuns(db: EngineConnection, input: UpdateRunListInput) 
         .where((step) =>
           step.and([
             step(jsonExtractText(db, step.ref("step.value"), "step"), "=", name),
-            step(jsonExtractText(db, step.ref("step.value"), "status"), "=", status),
+            ...(status
+              ? [step(jsonExtractText(db, step.ref("step.value"), "status"), "=", status)]
+              : []),
           ]),
         ),
     );
   const completedStep = input.completedStep;
   if (completedStep) {
     query = query.where((eb) => hasStep(eb, completedStep, "completed"));
+  }
+  if (input.excludeRepairs) {
+    query = query.where((eb) =>
+      eb.or([eb.not(hasStep(eb, "repairing")), hasStep(eb, "staging"), hasStep(eb, "validating")]),
+    );
   }
   if (input.started) {
     query = query.where((eb) =>

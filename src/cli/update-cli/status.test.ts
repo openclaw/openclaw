@@ -30,6 +30,7 @@ import {
   recordUpdateRunPhase,
   recordUpdateRunVerification,
 } from "../../infra/update-run-ledger.js";
+import { reportPluginsNotLoaded } from "../../infra/update-run-plugin-warning.js";
 import * as reportHealth from "../../infra/update-run-report-health.js";
 import { ABANDONED_UPDATE_RUN_MS } from "../../infra/update-run-timeouts.js";
 import { captureRetainedNativeWorkerSource } from "../../infra/worker-native-lifecycle.js";
@@ -238,7 +239,25 @@ it.each([
     vi.mocked(packageWriteAccess.canWriteUpdatePackage).mockResolvedValue(false);
   }
 
+  const serving = createUpdateRun({ trigger: "cli" });
+  finishUpdateRun(serving.runId, {
+    status: "succeeded",
+    after: { version: "0.0.1", buildId: "resident-build" },
+  });
+  await reportPluginsNotLoaded(["broken"], serving.runId);
+  const declined = createUpdateRun({ trigger: "cli" });
+  recordUpdateRunPhase(declined.runId, "staging");
+  finishUpdateRun(declined.runId, {
+    status: "skipped",
+    reason: "downgrade-confirmation-required",
+  });
+
   const result = await jsonStatus();
+  const pluginWarning = expect.stringContaining("Plugin broken did not load after the update.");
+  expect(result.pluginWarnings).toEqual(
+    result.releaseStatus.gateway.kind === "responding" ? [pluginWarning] : undefined,
+  );
+  expect(result).not.toHaveProperty("earlierInstalledRun");
   expect(result.releaseStatus).toMatchObject({
     cli: { version: VERSION, build: "cli-build", source: "npm" },
     selectedRelease: { version: fixture.selected, build: fixture.build ?? null },

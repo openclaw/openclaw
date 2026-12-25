@@ -21,7 +21,7 @@ import {
 } from "../infra/update-run-write.async.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { listEnabledPluginsNotLoaded } from "../plugins/runtime.js";
+import { listEnabledPluginsNotLoaded } from "../plugins/unloaded-plugins.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";

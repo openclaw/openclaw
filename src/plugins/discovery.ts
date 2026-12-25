@@ -624,7 +624,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
     if (issue) {
       diagnostics.push({
         level: "warn",
-        ...(params.idHint ? { pluginId: params.idHint } : {}),
+        ...(params.idHint ? { pluginId: params.idHint, rejectedOrigin: params.origin } : {}),
         ...issue,
       });
       attemptedSources.set(resolved, undefined);
@@ -735,7 +735,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
           extensionResolution.status === "invalid"
             ? extensionResolution.error
             : "package.json openclaw.extensions is empty",
-        ...(pluginIdHint ? { pluginId: pluginIdHint } : {}),
+        ...(pluginIdHint ? { pluginId: pluginIdHint, rejectedOrigin: params.origin } : {}),
       });
       return true;
     }

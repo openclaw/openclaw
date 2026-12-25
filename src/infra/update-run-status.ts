@@ -11,9 +11,13 @@ import {
   UPDATE_OWED_STEP_HISTORY,
   type UpdateOwedStep,
 } from "./update-run-owed-step.js";
-import { selectEarlierPluginWarnings } from "./update-run-plugin-warning.js";
+import { readLastInstalledRun } from "./update-run-plugin-warning.js";
 import { getUpdateRunHistoryStatusAsync, listUpdateRunsAsync } from "./update-run-reader.js";
-import { isAcknowledgedAbandonedUpdateRun, toPublicUpdateRun } from "./update-run-record.js";
+import {
+  isAcknowledgedAbandonedUpdateRun,
+  toPublicUpdateRun,
+  type UpdateRunRecord,
+} from "./update-run-record.js";
 
 export function formatUpdateStatusInspectionError(error: unknown): string {
   if (!(error instanceof StateDatabaseOfflineMaintenanceError)) {
@@ -25,7 +29,9 @@ export function formatUpdateStatusInspectionError(error: unknown): string {
 
 export async function readUpdateRunStatusWithOwedSteps(
   onStatus: (status: UpdateRunStatus) => void,
-): Promise<UpdateRunStatus & { owedSteps?: UpdateOwedStep[]; pluginWarnings?: string[] }> {
+): Promise<
+  UpdateRunStatus & { owedSteps?: UpdateOwedStep[]; earlierInstalledRun?: UpdateRunRecord }
+> {
   let healed = false;
   const status = await readUpdateRunStatus(() => {
     healed = true;
@@ -34,20 +40,22 @@ export async function readUpdateRunStatusWithOwedSteps(
   if (!("lastRun" in status) || !status.lastRun) {
     return status;
   }
-  const runs = await listUpdateRunsAsync(
-    { limit: UPDATE_OWED_STEP_HISTORY },
-    {},
-    { current: healed },
-  ).catch(() => []);
+  const [runs, installedRun] = await Promise.all([
+    listUpdateRunsAsync(
+      { limit: UPDATE_OWED_STEP_HISTORY, excludeReason: "dry-run" },
+      {},
+      { current: healed },
+    ).catch(() => []),
+    readLastInstalledRun(healed).catch(() => undefined),
+  ]);
   const owedSteps = selectUpdateOwedSteps(runs);
-  const pluginWarnings = selectEarlierPluginWarnings(
-    runs,
-    (status.activeRun ?? status.lastRun).runId,
-  );
+  const displayedRunId = (status.activeRun ?? status.lastRun).runId;
   return {
     ...status,
     ...(owedSteps.length ? { owedSteps } : {}),
-    ...(pluginWarnings.length ? { pluginWarnings } : {}),
+    ...(installedRun && installedRun.runId !== displayedRunId
+      ? { earlierInstalledRun: installedRun }
+      : {}),
   };
 }
 

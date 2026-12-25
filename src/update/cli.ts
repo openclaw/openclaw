@@ -2,6 +2,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { UpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { recordCliGatewayRunFailure } from "../cli/failure-output.js";
 import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
@@ -530,8 +531,8 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         }
       }
     } else {
-      const warnings = updateRunWarningMessages(record.steps).map((w) => `Warning: ${w}`);
-      defaultRuntime.log([summary, ...warnings].join("\n"));
+      const notes = updateRunWarningMessages(record.steps).map((w) => terminalText`Warning: ${w}`);
+      defaultRuntime.log([summary, ...notes].join("\n"));
     }
   }
   process.exitCode =

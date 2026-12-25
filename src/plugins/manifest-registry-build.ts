@@ -72,6 +72,7 @@ function rejectCaseFoldedIdCollisions(
       diagnostics.push({
         level: "error",
         pluginId: record.id,
+        rejectedOrigin: record.origin,
         source: record.source,
         message,
       });
@@ -267,6 +268,7 @@ export function buildPluginManifestRegistry(
       diagnostics.push({
         level: "error",
         pluginId: candidate.idHint,
+        rejectedOrigin: candidate.origin,
         source: candidate.source,
         message: `plugin manifest id "${candidate.idHint}" is reserved by OpenClaw core`,
       });
@@ -303,6 +305,7 @@ export function buildPluginManifestRegistry(
       diagnostics.push({
         level: "error",
         pluginId: candidate.diagnosticIdHint ?? candidate.idHint,
+        rejectedOrigin: candidate.origin,
         message: manifestRes.error,
         source: manifestRes.manifestPath,
         ...("diagnosticCode" in manifestRes && manifestRes.diagnosticCode
@@ -346,6 +349,7 @@ export function buildPluginManifestRegistry(
             ? { configDisposition: "preserve" as const }
             : {}),
           pluginId: effectivePluginId,
+          rejectedOrigin: candidate.origin,
           source: packageManifestSource,
           message:
             compatibility.kind === "invalid" || compatibility.kind === "invalid_plugin_api"

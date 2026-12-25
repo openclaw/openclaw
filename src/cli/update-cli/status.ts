@@ -43,6 +43,7 @@ import { projectUpdateRunHistory } from "../../infra/update-run-history-projecti
 import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
 import { formatUpdateRunOmittedSteps } from "../../infra/update-run-omission.js";
 import { formatUpdateOwedStep } from "../../infra/update-run-owed-step.js";
+import { selectEarlierPluginWarnings } from "../../infra/update-run-plugin-warning.js";
 import { readUpdateRunReportHealth } from "../../infra/update-run-report-health.js";
 import {
   formatUpdateStatusInspectionError,
@@ -296,7 +297,10 @@ async function inspectUpdateStatus(
         { recoverySetsError: "Recovery set inspection unavailable" },
         undefined,
       ] as const);
-  const runStatus = retainedRunStatus ?? inspectedRunStatus;
+  const { earlierInstalledRun, ...runStatus } = {
+    earlierInstalledRun: undefined,
+    ...(retainedRunStatus ?? inspectedRunStatus),
+  };
   const activeRun = "activeRun" in runStatus ? runStatus.activeRun : undefined;
   const progressUnavailable =
     "runStatusPending" in runStatus && runStatus.runStatusPending === "offline-maintenance";
@@ -373,6 +377,10 @@ async function inspectUpdateStatus(
       remainingMs,
       safeMessage,
     });
+  const pluginWarnings = selectEarlierPluginWarnings(
+    earlierInstalledRun,
+    releaseStatus?.gateway.kind === "responding" ? releaseStatus.gateway : undefined,
+  );
 
   if (opts.json) {
     defaultRuntime.writeJson({
@@ -396,6 +404,7 @@ async function inspectUpdateStatus(
       ...(historicalMigrationNotices.length > 0 ? { historicalMigrationNotices } : {}),
       ...(migrationWarningsError ? { migrationWarningsError } : {}),
       ...runStatus,
+      ...(pluginWarnings.length ? { pluginWarnings } : {}),
       ...(packageActivation ? { packageActivation } : {}),
       ...(packageReleases.length ? { packageReleases } : {}),
       ...(packageActivationError ? { packageActivationError } : {}),
@@ -569,7 +578,7 @@ async function inspectUpdateStatus(
     printWarning(`Update run status unavailable: ${runStatus.runStatusError}`);
     defaultRuntime.log("");
   } else {
-    const { lastRun, staleRun, abandonedRun, advisories, owedSteps, pluginWarnings } = runStatus;
+    const { lastRun, staleRun, abandonedRun, advisories, owedSteps } = runStatus;
     const run = activeRun ?? lastRun;
     for (const advisory of advisories ?? []) {
       defaultRuntime.log(advisory.message);
@@ -626,7 +635,7 @@ async function inspectUpdateStatus(
       }
       defaultRuntime.log("");
     }
-    for (const warning of pluginWarnings ?? []) {
+    for (const warning of pluginWarnings) {
       printWarning(safeMessage(`Warning: ${warning}`));
     }
     for (const step of owedSteps ?? []) {

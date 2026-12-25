@@ -15,6 +15,7 @@ import type {
   TRANSCRIPT_SOURCE_LOCATOR_FIELDS,
 } from "./manifest-contract-keys.js";
 import type { PluginKind } from "./plugin-kind.types.js";
+import type { PluginOrigin } from "./plugin-origin.types.js";
 
 export type PluginConfigUiHint = Pick<
   ConfigUiHint,
@@ -66,6 +67,7 @@ export type PluginDiagnostic = {
   source?: string;
   code?: PluginDiagnosticCode;
   configDisposition?: "preserve";
+  rejectedOrigin?: PluginOrigin;
   errorCode?: string;
   fixHint?: string;
   sdkCompatibility?: {

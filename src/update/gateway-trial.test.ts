@@ -45,10 +45,7 @@ import { recordUpdateRunOwedStep } from "../infra/update-run-ledger.js";
 import { UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { selectUpdateOwedSteps } from "../infra/update-run-owed-step.js";
-import {
-  reportPluginsNotLoaded,
-  selectEarlierPluginWarnings,
-} from "../infra/update-run-plugin-warning.js";
+import { reportPluginsNotLoaded } from "../infra/update-run-plugin-warning.js";
 import {
   getUpdateRunAsync,
   getUpdateRunStatusAsync,
@@ -1739,9 +1736,6 @@ it.each([
         `Plugin ${id} did not load after the update. Run \`openclaw plugins doctor\` to see why.`,
     );
     expect(updateRunWarningMessages((await getUpdateRunAsync(run.runId))!.steps)).toEqual(expected);
-    expect(selectEarlierPluginWarnings(await listUpdateRunsAsync({ limit: 10 }), "noop")).toEqual(
-      test.version || test.buildId ? [] : expected,
-    );
   } finally {
     resetPluginRuntimeStateForTest();
   }

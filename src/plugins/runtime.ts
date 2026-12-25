@@ -515,13 +515,6 @@ export function getActivePluginRegistry(): PluginRegistry | null {
   return state.activeRegistry;
 }
 
-/** Enabled plugins that are not serving, including those refused before registration. */
-export function listEnabledPluginsNotLoaded(): string[] {
-  return (getActivePluginRegistry()?.plugins ?? []).flatMap((plugin) =>
-    plugin.status === "error" && plugin.enabled ? [plugin.id] : [],
-  );
-}
-
 export function getActivePluginRegistryWorkspaceDir(): string | undefined {
   return state.workspaceDir ?? undefined;
 }
