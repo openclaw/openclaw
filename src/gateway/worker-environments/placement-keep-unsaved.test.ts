@@ -9,6 +9,7 @@ import {
   seedActivePlacement,
 } from "./placement-dispatch-test-fixtures.js";
 import { createHarness } from "./placement-dispatch-test-harness.js";
+import { createWorkerPlacementIdleSweep } from "./placement-idle-sweep.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
 import { journalOwner, placementClaim } from "./placement-suite.test-support.js";
 import { createWorkerSessionPlacementGate } from "./placement-worker-gate.js";
@@ -307,5 +308,36 @@ it("keeps retrying an interrupted stop until another Stop frees the chat", async
   await expect(harness.service.reclaim(REQUEST)).resolves.toMatchObject({ state: "reclaimed" });
 
   expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
+  expectFilesKept(device);
+});
+
+it("does not start the deletion period when an idle chat cannot be saved", async () => {
+  const device = await pairedDevice();
+  const { harness, placements, service, active, environmentId } = device;
+  const idleSweep = createWorkerPlacementIdleSweep({
+    placements,
+    environments: harness.environments,
+    dispatch: harness.service,
+    reportChanges: (operation) => operation(),
+    getConfig: () => ({
+      cloudWorkers: { profiles: { "device:node-1": { provider: "device", suspendAfter: "1m" } } },
+    }),
+    info: vi.fn(),
+    warn: vi.fn(),
+  });
+  vi.spyOn(Date, "now").mockReturnValue(active.updatedAtMs + 60_000);
+
+  await idleSweep.sweep();
+
+  expect(harness.log).toContain("workspace:reconcile");
+  expect(placements.get(active.sessionId)?.state).toBe("draining");
+  support.testState.nowMs += 8 * DAY_MS;
+  await service.reconcileEnvironment(environmentId);
+  expect(service.get(environmentId)).toMatchObject({
+    state: "attached",
+    destroyRequestedAtMs: null,
+  });
+
+  await expect(harness.service.reclaim(REQUEST)).resolves.toMatchObject({ state: "reclaimed" });
   expectFilesKept(device);
 });
