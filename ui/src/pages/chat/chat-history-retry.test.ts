@@ -2833,6 +2833,8 @@ describe("shared chat history transient recovery", () => {
     "empty page",
     "retained failure",
     "retained incomplete",
+    "retained live before",
+    "retained live after",
     "denied with empty page",
     "denied then queued",
     "denied then paging",
@@ -2847,6 +2849,8 @@ describe("shared chat history transient recovery", () => {
     const { client, socket, reads, reply, timing } = await connectHistoryClient({ holdOwn: true });
     const own = "chat.pendingInputs.own";
     const methods = kind === "unadvertised" ? ["chat.history"] : ["chat.history", own];
+    const liveBefore = kind === "retained live before";
+    const live = liveBefore || kind === "retained live after";
     const denied = kind.startsWith("denied");
     const retained = denied || kind.startsWith("retained");
     const state = makeChatHost({
@@ -2878,10 +2882,23 @@ describe("shared chat history transient recovery", () => {
     await vi.advanceTimersByTimeAsync(31_000);
     reply(history()[0].id, []);
     expect(ownReads()).toHaveLength(0);
+    const finish = () =>
+      handleChatGatewayEvent(state, {
+        sessionKey: "main",
+        runId: "run",
+        state: "final",
+        seq: 1,
+        message: { role: "assistant", content: "Live answer" },
+      });
+    if (liveBefore) {
+      finish();
+    }
     await vi.advanceTimersByTimeAsync(29_000);
     await vi.dynamicImportSettled();
     expect(state.chatLoading).toBe(false);
-    expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
+    expect(getChatHistoryLoadState(state)).toMatchObject(
+      liveBefore ? { phase: "idle" } : { phase: "failed", retryable: true },
+    );
     await Promise.all([loading, shared]);
     expect(history()).toHaveLength(2);
     if (other) {
@@ -2889,6 +2906,9 @@ describe("shared chat history transient recovery", () => {
       expect(timing).toHaveBeenCalledWith(
         expect.objectContaining({ id: history()[1].id, errorCode: "CLIENT_ABORTED" }),
       );
+    }
+    if (kind === "retained live after") {
+      finish();
     }
     if (retained) {
       expect(ownReads()).toHaveLength(0);
@@ -2905,20 +2925,25 @@ describe("shared chat history transient recovery", () => {
       }
       const id = history()[1].id;
       socket.emitMessage(
-        kind === "retained incomplete"
+        live
           ? gatewaySuccessFrame(id, {
-              sessionInfo: { key: "main", sessionId: "s", status: "running", hasActiveRun: true },
-              inFlightRun: { runId: "run", startedAt: 1, events: [] },
+              sessionInfo: { key: "main", sessionId: "s", status: "done", lastRunId: "run" },
               messages: [],
             })
-          : {
-              type: "res",
-              id,
-              ok: false,
-              error: denied
-                ? { code: "FORBIDDEN", message: "History denied" }
-                : { code: "UNAVAILABLE", message: "History unavailable" },
-            },
+          : kind === "retained incomplete"
+            ? gatewaySuccessFrame(id, {
+                sessionInfo: { key: "main", sessionId: "s", status: "running", hasActiveRun: true },
+                inFlightRun: { runId: "run", startedAt: 1, events: [] },
+                messages: [],
+              })
+            : {
+                type: "res",
+                id,
+                ok: false,
+                error: denied
+                  ? { code: "FORBIDDEN", message: "History denied" }
+                  : { code: "UNAVAILABLE", message: "History unavailable" },
+              },
       );
       await vi.advanceTimersByTimeAsync(0);
       await vi.dynamicImportSettled();
@@ -2927,6 +2952,10 @@ describe("shared chat history transient recovery", () => {
     if (kind === "admin" || kind === "unadvertised") {
       expect(ownReads()).toHaveLength(0);
       return;
+    }
+    if (live) {
+      expect(state.chatMessages.at(-1)).toMatchObject({ content: "Live answer" });
+      expect(getChatHistoryLoadState(state).phase).toBe("idle");
     }
     expect(ownReads()).toHaveLength(1);
     expect(ownReads()[0].params).toMatchObject({ sessionKey: "main" });
@@ -2991,7 +3020,7 @@ describe("shared chat history transient recovery", () => {
       expect(view?.queuedInputs).toEqual([]);
     }
     expect(getChatHistoryLoadState(state).phase).toBe(
-      kind === "manual retry" ? "committed" : "failed",
+      live ? "idle" : kind === "manual retry" ? "committed" : "failed",
     );
     expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
   });

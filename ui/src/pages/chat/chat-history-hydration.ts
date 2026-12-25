@@ -875,7 +875,7 @@ export async function hydrateChatHistory(
         (err instanceof GatewayRequestError && err.retryable),
       outcome,
     } as const;
-    const waiting = suppressed ? ({ phase: "idle" } as const) : failure;
+    let waiting = suppressed ? ({ phase: "idle" } as const) : failure;
     if (beforeReset && rejection) {
       rejection.failure = failure;
     }
@@ -944,7 +944,8 @@ export async function hydrateChatHistory(
                   }
                 }
                 if (!suppressed) {
-                  setChatHistoryLoad(state, { phase: "idle" });
+                  waiting = { phase: "idle" };
+                  setChatHistoryLoad(state, waiting);
                 }
                 return;
               }
@@ -961,9 +962,7 @@ export async function hydrateChatHistory(
           (error: unknown) =>
             isChatHistoryDenied(error) && ownsResult() ? fail(error) : undefined,
         )
-        .then(() =>
-          !suppressed && ownsResult() ? restoreMissingOwnInputs(state, ownsResult) : undefined,
-        )
+        .then(() => (ownsResult() ? restoreMissingOwnInputs(state, ownsResult) : undefined))
         .finally(release);
     } else if (timedOut) {
       continuation = restoreMissingOwnInputs(
