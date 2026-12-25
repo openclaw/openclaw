@@ -97,8 +97,6 @@ export async function runCollectedChannelOnboardingPostWriteHooks(params: {
   if (params.hooks.length === 0) {
     return;
   }
-  // Writer receipts bind the file even if config selection changes after commit.
-  // Hooks execute against fresh runtime values; persisted config may contain env refs.
   const { snapshot, pluginMetadataSnapshot } = await createConfigIO({
     configPath: params.configPath,
     env: createManagedRuntimeEnvBase(),
@@ -231,7 +229,6 @@ export async function setupChannels(
       });
       next = result.config;
       if (result.enabled) {
-        // Capture the reviewed runtime before another lifecycle operation replaces it.
         await withPluginCache(setupCache, () => loadScopedChannelPlugin(channel));
       }
       return result;
@@ -251,12 +248,9 @@ export async function setupChannels(
   const getVisibleSetupFlowAdapter = (channel: ChannelChoice) =>
     resolveChannelSetupWizardAdapterForPlugin(getVisibleChannelPlugin(channel));
   const preloadConfiguredExternalPlugins = async () => {
-    // Keep setup memory bounded by snapshot-loading only configured external plugins.
     listVisibleInstalledPlugins();
     const workspaceDir = resolveWorkspaceDir();
     const preloadTasks: Promise<unknown>[] = [];
-    // Security: keep trusted workspace overrides eligible during setup while
-    // falling back from untrusted workspace shadows to the non-workspace entry.
     for (const entry of listTrustedChannelPluginCatalogEntries({ cfg: next, workspaceDir })) {
       const channel = entry.id as ChannelChoice;
       if (getVisibleChannelPlugin(channel)) {
@@ -307,12 +301,9 @@ export async function setupChannels(
     return cfg;
   }
 
-  const primerChannels = resolveVisibleChannelEntries().entries.map((entry) => ({
-    id: entry.id,
-    label: entry.meta.label,
-    blurb: entry.meta.blurb,
-  }));
-  await noteChannelPrimer(prompter, primerChannels);
+  if (!targetedChannel) {
+    await noteChannelPrimer(prompter, resolveVisibleChannelEntries().entries);
+  }
 
   const quickstartDefault =
     options?.initialSelection?.[0] ??
@@ -341,7 +332,6 @@ export async function setupChannels(
       deferStatusUntilSelection,
     });
 
-  // Deferred setup has no runtime status yet; only external catalog entries need download hints.
   const buildStatusByChannelForSelection = (
     catalogById: ReturnType<typeof resolveVisibleChannelEntries>["installableCatalogById"],
   ): Map<ChannelChoice, ChannelSetupStatus> => {
@@ -430,8 +420,6 @@ export async function setupChannels(
     const previousCfg = next;
     next = normalizeExternalChannelSetupConfig({ cfg: result.cfg, channel });
     if (result.completion === "paused") {
-      // Persist partial setup state, but do not run configured-account hooks,
-      // routing, or DM policy prompts until setup actually completes.
       finishSetupRequested = true;
       return;
     }
@@ -742,8 +730,6 @@ export async function setupChannels(
     } else if (installedCatalogEntry) {
       let plugin = await loadScopedChannelPlugin(channel, installedCatalogEntry.pluginId);
       if (!plugin && installedCatalogEntry.install?.npmSpec) {
-        // Recover retained channel config after its external package disappears,
-        // while respecting the same disabled policy as bundled setup.
         const disabledHint = resolveConfigDisabledHint(channel);
         if (disabledHint) {
           await noteDisabledBeforeSetup(prompter, channel, disabledHint);
@@ -764,9 +750,6 @@ export async function setupChannels(
       }
       await refreshStatus(channel);
     } else {
-      // Discovery omits loaded catalog plugins from both buckets. Reuse them
-      // without reinstalling or enabling by channel ID: the plugin owner may
-      // have a different ID. Non-catalog setup plugins still need activation.
       const fallbackCatalogEntry = getTrustedChannelPluginCatalogEntry(channel, {
         cfg: next,
         workspaceDir: resolveWorkspaceDir(),
@@ -824,8 +807,6 @@ export async function setupChannels(
     return "done";
   };
 
-  // Targeted setup finishes after success, but Back must re-enter the shared
-  // picker instead of ending the wizard.
   const targetedSetupReturnedToPicker = targetedChannel
     ? (await handleChannelChoice(targetedChannel)) === "retry_selection"
     : false;
@@ -874,7 +855,7 @@ export async function setupChannels(
     installedPlugins: listVisibleInstalledPlugins(),
     selection,
   });
-  if (selectedLines.length > 0) {
+  if (selectedLines.length > 0 && !targetedChannel) {
     await prompter.note(selectedLines.join("\n"), t("wizard.channels.selectedTitle"));
   }
 
@@ -895,7 +876,12 @@ export async function setupChannels(
   if (hasConfiguredCommandOwners(next)) {
     return next;
   }
-  const ownerChannels: Array<{ id: ChannelChoice; label: string; accountId: string }> = [];
+  const ownerChannels: Array<{
+    id: ChannelChoice;
+    label: string;
+    accountId: string;
+    plugin?: ChannelSetupPlugin;
+  }> = [];
   await withCommandPluginMetadata(
     { config: next, workspaceDir: resolveWorkspaceDir() },
     async () => {
@@ -907,12 +893,13 @@ export async function setupChannels(
           ) {
             continue;
           }
-          // A later setup action can remove or disable an earlier selection.
           const status = await refreshStatus(id);
           if (status?.configured) {
+            const plugin = getVisibleChannelPlugin(id);
             ownerChannels.push({
               id,
-              label: getVisibleChannelPlugin(id)?.meta.label ?? id,
+              label: plugin?.meta.label ?? id,
+              plugin,
               accountId: accountIdsByChannel.get(id) ?? DEFAULT_ACCOUNT_ID,
             });
           }
@@ -932,4 +919,3 @@ export async function setupChannels(
     operatorProfile: options?.operatorProfile,
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

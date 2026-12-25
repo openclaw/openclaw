@@ -13,6 +13,7 @@ import {
 import { runCommandBuffered } from "openclaw/plugin-sdk/process-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { makeProviderModel } from "../../packages/ai/src/providers/provider-model.test-support.js";
 import { commandResult } from "../test-support/command-result.test-support.js";
 import { buildAppleFmProviderConfig } from "./defaults.js";
 import plugin from "./index.js";
@@ -177,6 +178,70 @@ it("reports missing developer tools without starting an installer", async () => 
   expect(runCommandBuffered).toHaveBeenCalledOnce();
   expect(await fs.readdir(directory)).toEqual([]);
 });
+
+it.each([
+  [1_000, "1 second."],
+  [2_000, "2 seconds."],
+] as const)("reports the native timeout at %i ms", async (timeoutMs, duration) => {
+  await native.prepare();
+  command.mockResolvedValue({ ...success(), code: null, termination: "timeout" });
+  await expect(native.run({ messages: [] }, { timeoutMs })).rejects.toMatchObject({
+    message: `Apple Foundation Models helper timed out and stopped after ${duration}`,
+  });
+});
+
+for (const hook of ["createStreamFn", "wrapSimpleCompletionStreamFn"] as const) {
+  it.each([
+    [600, 600_000],
+    [undefined, 120_000],
+  ] as const)(`honors timeoutSeconds=%s through ${hook}`, async (timeoutSeconds, timeoutMs) => {
+    await native.prepare({ timeoutMs: 600_000 });
+    expect(command).toHaveBeenLastCalledWith(
+      expect.arrayContaining(["info"]),
+      expect.objectContaining({ timeoutMs: 15_000 }),
+    );
+    command.mockClear();
+    command.mockResolvedValue({ ...success(), code: null, termination: "timeout" });
+
+    const registerProvider = vi.fn<OpenClawPluginApi["registerProvider"]>();
+    plugin.register(
+      createTestPluginApi({
+        registerProvider,
+        rootDir: fileURLToPath(new URL(".", import.meta.url)),
+      }),
+    );
+    const provider = registerProvider.mock.calls[0]?.[0];
+    const model = makeProviderModel("openai-completions", "apple-fm", "system");
+    const streamFn = provider?.[hook]?.({
+      config: {
+        models: {
+          providers: { "apple-fm": { ...buildAppleFmProviderConfig(facts), timeoutSeconds } },
+        },
+      },
+      provider: "apple-fm",
+      modelId: "system",
+      model,
+    });
+    assert(streamFn);
+    const signal = new AbortController().signal;
+    const stream = await streamFn(model, { messages: [] }, { signal });
+    const result = await stream.result();
+
+    expect(command).toHaveBeenCalledExactlyOnceWith(
+      expect.arrayContaining(["run"]),
+      expect.objectContaining({
+        signal,
+        timeoutMs,
+        maxOutputBytes: { stdout: 2 * 1024 * 1024, stderr: 8 * 1024 },
+        killProcessTree: true,
+      }),
+    );
+    expect(result).toMatchObject({
+      stopReason: "error",
+      errorMessage: expect.stringContaining(`stopped after ${timeoutMs / 1000} seconds`),
+    });
+  });
+}
 
 it("preserves native context errors and rejects malformed helper output", async () => {
   await native.prepare();

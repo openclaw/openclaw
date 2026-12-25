@@ -112,7 +112,6 @@ test("projects Tool Search names for live and history activity without changing 
   const result = toolResult(tool.toolCallId, tool.name, {
     details: { status: "completed", exitCode: 2 },
   });
-  // Presentation must not reinterpret the dispatcher's result as a native exec result.
   expect(
     projectAgentToolActivity({ ...tool, phase: "result", result, isError: false }),
   ).toMatchObject({ name: "exec", status: "completed" });
@@ -298,6 +297,33 @@ test.each([true, false])("does not expose a child assignment in progress (named:
   }
   expect(JSON.stringify(item)).not.toContain("PRIVATE_CHILD_ASSIGNMENT");
 });
+test("pairs results in user rows with earlier calls until the user writes again", () => {
+  const row = (messageId: string, role: string, ...content: unknown[]) => ({
+    messageId,
+    message: { role, content },
+  });
+  const use = (id: string) => ({ type: "tool_use", id, name: "exec", input: {} });
+  const answer = (id: string) => ({
+    type: "tool_result",
+    tool_use_id: id,
+    content: "ok",
+    is_error: false,
+  });
+  const projected = projectAgentHistoryActivity([
+    row("call-a", "assistant", use("a")),
+    row("call-b", "assistant", use("b")),
+    row("result-b", "user", answer("b")),
+    row("result-a", "user", answer("a")),
+    row("call-c", "assistant", use("c")),
+    row("typed", "user", { type: "text", text: "next" }),
+    row("late-c", "user", answer("c")),
+  ]);
+  const items = Object.fromEntries(projected.map((entry) => [entry.messageId, entry.items]));
+  expect(items["call-a"]).toMatchObject([{ toolCallId: "a", status: "completed" }]);
+  expect(items["call-b"]).toMatchObject([{ toolCallId: "b", status: "completed" }]);
+  expect(items["call-c"]).toMatchObject([{ toolCallId: "c", unpairedCall: true }]);
+});
+
 test("marks only unpaired history calls as provisional, including terminal unknown outcomes", () => {
   const unpaired = call("call", "command");
   const missing = projectAgentHistoryActivity([unpaired])[0]?.items[0];

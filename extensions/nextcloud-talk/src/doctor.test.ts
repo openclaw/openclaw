@@ -54,6 +54,31 @@ describe("nextcloud-talk doctor", () => {
     probe.mockReset();
   });
 
+  it("reports global owners on multiple servers without changing grants", async () => {
+    probe.mockResolvedValue({ ok: true });
+    const cfg: CoreConfig = {
+      ...configure({
+        accounts: { a: account, b: { ...account, baseUrl: "https://other.example.com" } },
+      }),
+      commands: {
+        ownerAllowFrom: [
+          "nextcloud-talk:users/alice",
+          "account:nextcloud-talk:a:users/bob",
+          "telegram:123",
+        ],
+      },
+    };
+    const before = structuredClone(cfg);
+    const warnings = await nextcloudTalkDoctor.collectPreviewWarnings?.({
+      cfg,
+      doctorFixCommand: "openclaw doctor --fix",
+    });
+    expect(warnings).toEqual([
+      expect.stringContaining("account:nextcloud-talk:<accountId>:users/alice"),
+    ]);
+    expect(cfg).toEqual(before);
+  });
+
   it.each<NoteCase>([
     [undefined, { port: 9876, host: "127.0.0.1" }, /127\.0\.0\.1:9876.*legacyWebhook: false/],
     [undefined, undefined, noListener],

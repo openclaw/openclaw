@@ -1,5 +1,10 @@
 import Foundation
 
+enum ChatModelCatalogIssue {
+    case unsupportedGateway
+    case loadFailed
+}
+
 extension OpenClawChatViewModel {
     public nonisolated static let defaultModelSelectionID = "__default__"
     public nonisolated static let inheritedThinkingSelectionID = "__inherited__"
@@ -21,19 +26,57 @@ extension OpenClawChatViewModel {
 
     func invalidateModelChoices() {
         self.nextModelCatalogRequestID &+= 1
+        self.presentationModelCatalogRequest?.task.cancel()
+        self.presentationModelCatalogRequest = nil
         self.modelCatalogInvalidated = true
         self.hasReceivedModelCatalog = false
         self.modelChoices = []
+        self.modelFavoritesAgentID = nil
+    }
+
+    public var modelCatalogMessage: String? {
+        guard self.modelCatalogIssue == .loadFailed else { return nil }
+        #if os(iOS)
+        return String(localized: "Couldn’t load models.")
+        #else
+        return String(localized: "Model choices could not load. Reconnect and try again.")
+        #endif
+    }
+
+    func presentationModelCatalogRead(session: SessionSnapshot) -> Task<Void, Never> {
+        if self.modelChoices.isEmpty { self.modelCatalogIssue = nil }
+        if let pending = self.presentationModelCatalogRequest,
+           pending.session == session, pending.requestID == self.nextModelCatalogRequestID
+        {
+            return pending.task
+        }
+        self.nextModelCatalogRequestID &+= 1
+        let requestID = self.nextModelCatalogRequestID
+        let task = Task {
+            defer {
+                if self.presentationModelCatalogRequest?.requestID == requestID {
+                    self.presentationModelCatalogRequest = nil
+                }
+            }
+            await self.fetchModels(session: session, requestID: requestID)
+        }
+        self.presentationModelCatalogRequest = (session, requestID, task)
+        return task
     }
 
     func fetchModels(sessionSnapshot: SessionSnapshot? = nil) async {
         self.nextModelCatalogRequestID &+= 1
-        let requestID = self.nextModelCatalogRequestID
-        let session = sessionSnapshot ?? self.currentSessionSnapshot()
+        await self.fetchModels(
+            session: sessionSnapshot ?? self.currentSessionSnapshot(),
+            requestID: self.nextModelCatalogRequestID)
+    }
+
+    private func fetchModels(session: SessionSnapshot, requestID: UInt64) async {
         let target = self.currentModelPatchTarget()
         let settingsRevision = self.settingsPatchRevisionsByTarget[target, default: 0]
         // Show the last list this server sent at once; the answer below replaces it if it changed.
         let cacheKey = self.modelCatalogCacheKey
+        self.loadModelFavoritesIfNeeded()
         if self.modelChoices.isEmpty, let cacheKey, let cached = ChatModelCatalogCache.load(cacheKey) {
             self.modelChoices = cached
             self.syncSelectedModel()
@@ -54,7 +97,7 @@ extension OpenClawChatViewModel {
             self.modelCatalogInvalidated = false
             self.hasReceivedModelCatalog = true
             self.modelAvailabilityIsSessionScoped = catalog.availabilityIsSessionScoped
-            self.modelCatalogMessage = catalog.message
+            self.modelCatalogIssue = catalog.availabilityIsSessionScoped ? nil : .unsupportedGateway
             if target == self.currentModelPatchTarget(),
                settingsRevision == self.settingsPatchRevisionsByTarget[target, default: 0],
                self.inFlightSettingsPatchCountsByTarget[target] == nil
@@ -68,10 +111,8 @@ extension OpenClawChatViewModel {
             // With a list on screen a failed refresh says nothing; with none, the model sheet says so with
             // its own Try again row, and tries again when it opens.
             guard self.modelChoices.isEmpty else { return }
-            self.modelCatalogMessage = String(localized: "Couldn’t load models.")
-            #else
-            self.modelCatalogMessage = String(localized: "Model choices could not load. Reconnect and try again.")
             #endif
+            self.modelCatalogIssue = .loadFailed
             self.syncThinkingLevelOptions()
         }
     }
@@ -79,7 +120,7 @@ extension OpenClawChatViewModel {
     /// Loads the model list again from the model sheet: the failure clears first, so the sheet shows its
     /// loading state until the answer replaces it.
     func retryModelCatalog() async {
-        self.modelCatalogMessage = nil
+        self.modelCatalogIssue = nil
         await self.fetchModels()
     }
 
@@ -130,9 +171,13 @@ extension OpenClawChatViewModel {
 
     /// The models of the chats in the chat list, most recently active first, merged with this device's picks.
     public var modelPickerRecentIDs: [String] {
-        ChatModelPickerStore.recentModelIDs(
-            chats: self.sessions.filter { $0.archived != true }.map {
-                (self.sessionModelChoice(for: $0)?.selectionID, $0.lastActivityAt ?? $0.updatedAt ?? 0)
+        let sessions = self.modelChoices.isEmpty ? [] : self.sessions
+        let choicesByID = sessions.count > 1 ? ChatModelPickerStore.choicesByID(self.modelChoices) : nil
+        return ChatModelPickerStore.recentModelIDs(
+            chats: sessions.compactMap { session in
+                guard session.archived != true else { return nil }
+                let choice = self.sessionModelChoice(for: session, choicesByID: choicesByID)
+                return (choice?.selectionID, session.lastActivityAt ?? session.updatedAt ?? 0)
             },
             picks: self.modelPickerRecents)
     }
@@ -229,6 +274,14 @@ extension OpenClawChatViewModel {
         return reasons.contains(.authFailed) ? .authFailed : .missingAuth
     }
 
+    /// No model in the catalog can send until someone signs in to a provider: nothing is connected yet, rather
+    /// than one model missing its sign-in. A failed sign-in means an account exists, so it doesn't count.
+    public var hasNoConnectedModel: Bool {
+        !self.modelChoices.isEmpty && self.modelChoices.allSatisfy {
+            $0.available == false && $0.availabilityReason == .missingAuth
+        }
+    }
+
     public var composerModelAvailabilityMessage: String? {
         guard self.healthOK,
               !self.currentDraftUsesDurableQueue,
@@ -237,11 +290,13 @@ extension OpenClawChatViewModel {
         else { return nil }
         switch reason {
         #if os(iOS)
-        // The phone's sign-in row sits next to this line and is the action.
+        // The phone says this in the status strip, as one phrase with Sign in beside it.
         case .missingAuth:
-            return String(localized: "This model needs a sign-in.")
+            return self.hasNoConnectedModel
+                ? String(localized: "No model connected")
+                : String(localized: "This model needs a sign-in")
         case .authFailed:
-            return String(localized: "Sign-in failed for this model.")
+            return String(localized: "Sign-in failed for this model")
         #else
         case .missingAuth:
             return String(localized: "No provider credential is configured for this model. Set it up in Model Setup.")
@@ -319,11 +374,6 @@ extension OpenClawChatViewModel {
         self.toggleModelPinned(self.modelSelectionID)
     }
 
-    public func toggleModelPinned(_ selectionID: String) {
-        self.modelPickerStore.toggleFavorite(selectionID)
-        self.modelPickerFavorites = self.modelPickerStore.favorites
-    }
-
     public var thinkingSelectionID: String {
         self.thinkingOverrideIsInherited ? Self.inheritedThinkingSelectionID : self.thinkingLevel
     }
@@ -369,9 +419,13 @@ extension OpenClawChatViewModel {
             model?.serviceTiers?.contains("ultrafast") == true
     }
 
-    /// Speed choices for the phone effort bar: Standard and Fast, and Ultrafast where offered.
     public var composerSpeedOptions: [String] {
-        self.selectedModelSupportsUltrafast ? ["off", "on", "ultrafast"] : ["off", "on"]
+        guard self.selectedModelSupportsFastMode else { return ["off"] }
+        return self.selectedModelSupportsUltrafast ? ["off", "on", "ultrafast"] : ["off", "on"]
+    }
+
+    var composerOffersSpeedChoices: Bool {
+        self.composerSpeedOptions.count > 1
     }
 
     /// The speed the next reply runs at, inherited or chosen.
@@ -387,7 +441,7 @@ extension OpenClawChatViewModel {
     /// On first load, show a cached name immediately, but never paint a provisional raw ID.
     /// An empty or failed catalog still gets the usual label, including on background refresh.
     var isWaitingForComposerModelName: Bool {
-        self.isLoading && !self.hasReceivedModelCatalog && self.modelCatalogMessage == nil &&
+        self.isLoading && !self.hasReceivedModelCatalog && self.modelCatalogIssue == nil &&
             self.selectedModelChoice(for: self.currentSessionEntry()) == nil
     }
     #endif
@@ -432,6 +486,22 @@ extension OpenClawChatViewModel {
         }
         return Self.shortModelLabel(name: choice.name, provider: choice.provider, modelID: choice.modelID)
     }
+
+    #if os(iOS)
+    var composerInlineModelMarkAsset: String? {
+        self.composerInlineModelRef.flatMap { ChatProviderMarks.assetName(for: $0.provider) }
+    }
+
+    /// The chip's visible name. Beside the maker's mark it drops the family word ("6.2 Astra"); VoiceOver
+    /// keeps `composerInlineModelLabel`.
+    public var composerInlineModelChipName: String {
+        let label = self.composerInlineModelLabel
+        guard let ref = self.composerInlineModelRef, ChatProviderMarks.iconName(for: ref.provider) != nil else {
+            return label
+        }
+        return ChatModelCompactName.name(label, modelID: ref.modelID, maker: ref.provider)
+    }
+    #endif
 
     /// Catalog name without a repeated provider, like web `formatModelLabel`
     /// (ui/src/pages/chat/components/chat-model-picker-options.ts:92-110, provider-icon-data.ts:174-180).
@@ -479,6 +549,7 @@ extension OpenClawChatViewModel {
             : effort
     }
 
+    #if !os(iOS) && !os(macOS)
     public var composerInlineEffortAngle: Double {
         guard self.thinkingLevel != "off",
               let index = self.thinkingLevelOptions.firstIndex(where: { $0.id == self.thinkingLevel })
@@ -487,6 +558,7 @@ extension OpenClawChatViewModel {
         let fraction = Double(index) / Double(self.thinkingLevelOptions.count - 1)
         return -120 + fraction * 240
     }
+    #endif
 
     public var selectedModelSupportsFastMode: Bool {
         self.fastModeProfile.supportsFastMode

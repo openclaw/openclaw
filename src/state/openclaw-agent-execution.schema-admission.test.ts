@@ -2,7 +2,6 @@ import fs from "node:fs";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
-import { readSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe } from "../infra/sqlite-worker-owner-probe.test-support.js";
@@ -49,11 +48,11 @@ function fixture() {
 }
 
 it.each([false, true])(
-  "preserves clean restart proof on refused worker admission (prepared: %s)",
+  "leaves the closed database untouched on refused worker admission (prepared: %s)",
   async (prepared) => {
     const { env, path, generation: createGeneration } = fixture();
     closeOpenClawAgentDatabaseByPath(path);
-    const seal = fs.readFileSync(`${path}.seal`, "utf8");
+    const bytes = fs.readFileSync(path);
     const identity = readDatabasePathIdentitySync(path);
     await using generation = createGeneration(
       prepared
@@ -86,8 +85,7 @@ it.each([false, true])(
     expect(operation).not.toHaveBeenCalled();
     const state = openOpenClawStateDatabase({ env }).db;
     expect(state.prepare("SELECT lease_id FROM agent_database_leases").all()).toEqual([]);
-    expect(fs.readFileSync(`${path}.seal`, "utf8")).toBe(seal);
-    expect(readSqliteDatabaseCleanClose(path)).toBe(true);
+    expect(fs.readFileSync(path).equals(bytes)).toBe(true);
   },
 );
 
@@ -126,7 +124,6 @@ it("rejects malformed native schema receipts without replaying caller work", asy
 
 it("admits schema and integrity once, then warm turns request only their writes", async () => {
   const { path, generation: createGeneration } = fixture();
-  // Force cold verification; warm turns must reuse it (#166253).
   invalidateOpenClawAgentDatabaseValidation(path, "a maintenance write");
   await using generation = createGeneration();
   const requests: string[] = [];
@@ -149,11 +146,10 @@ it("admits schema and integrity once, then warm turns request only their writes"
   expect(requests).toEqual(
     expect.arrayContaining(["open", "prepare:agent-validation-start", "commit"]),
   );
-  // Cold opening needs three grants, without another refresh of its admitted schema.
   expect(requests.filter((request) => request === "open")).toHaveLength(3);
   requests.length = 0;
   await turn("second-turn");
   await turn("third-turn");
-  const write = ["prepare", "transaction", "commit"];
+  const write = ["transaction", "commit"];
   expect(requests).toEqual([...write, ...write]);
 });

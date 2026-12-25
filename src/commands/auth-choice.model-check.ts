@@ -3,11 +3,12 @@ import { ensureAuthProfileStoreAsync } from "../agents/auth-profiles.js";
 import { createModelAuthAvailabilityResolver } from "../agents/model-auth-availability.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import {
-  NO_MODEL_CONFIGURED_MESSAGE,
+  formatNoModelConfiguredMessage,
   resolveDefaultModelForAgent,
 } from "../agents/model-selection.js";
 import { buildProviderAuthRecoveryHint } from "../agents/provider-auth-recovery-hint.js";
 import { canonicalizeProviderModelId } from "../agents/provider-model-route.js";
+import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type {
   ProviderModelRouteAuthRequirement,
@@ -39,12 +40,6 @@ type DefaultModelAuthStatus =
       | { status: "incompatible"; message: string }
     ));
 
-/**
- * Resolve the default model ref and its auth readiness. A catalog observation
- * makes transport-specific auth exact; absent observations remain
- * indeterminate when provider facts cannot choose one route. Shared by the
- * onboarding model check and the finalize hatch gating.
- */
 export async function resolveDefaultModelAuthStatus(
   config: OpenClawConfig,
   options?: DefaultModelAuthOptions,
@@ -62,8 +57,6 @@ export async function resolveDefaultModelAuthStatus(
     ...(ref.provider === "openai" ? { externalCliProviderIds: ["openai"] } : {}),
     readOnly: true,
   });
-  // Pending wizard credentials are transaction-local; include them without
-  // publishing or persisting them before setup commits.
   const pendingAuthProfiles = options?.pendingAuthProfiles ?? [];
   const authStore = pendingAuthProfiles.length
     ? { ...store, profiles: { ...store.profiles } }
@@ -125,7 +118,6 @@ type DefaultModelCatalogFacts = {
   observedRoutes?: readonly ModelRouteObservation[];
 };
 
-/** Resolve logical model identity and every physical route represented by a catalog. */
 export function resolveDefaultModelCatalogFacts(
   config: OpenClawConfig,
   catalog: readonly ModelCatalogEntry[],
@@ -148,7 +140,6 @@ export function resolveDefaultModelCatalogFacts(
   return observedRoutes.length > 0 ? { observedRoutes } : {};
 }
 
-/** Warn when the selected default model does not have confirmed usable credentials. */
 export async function warnIfModelConfigLooksOff(
   config: OpenClawConfig,
   prompter: WizardPrompter,
@@ -157,7 +148,9 @@ export async function warnIfModelConfigLooksOff(
   let warning: string | undefined;
   const authStatus = await resolveDefaultModelAuthStatus(config, options);
   if (authStatus.status === "unconfigured") {
-    warning = NO_MODEL_CONFIGURED_MESSAGE;
+    warning = formatNoModelConfiguredMessage(
+      formatCliCommand("openclaw models set <provider/model>"),
+    );
   } else if (authStatus.status === "missing") {
     warning = `No auth configured for provider "${authStatus.provider}". The agent may fail until credentials are added. ${buildProviderAuthRecoveryHint(
       {

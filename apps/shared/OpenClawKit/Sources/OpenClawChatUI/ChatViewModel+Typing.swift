@@ -36,6 +36,7 @@ extension OpenClawChatViewModel {
         case let .presence(data): self.handlePresenceEvent(data)
         case let .sessionTyping(typing): self.handleSessionTypingEvent(typing)
         case let .sessionParticipantApproval(approval): self.handleParticipantApproval(approval)
+        case let .sessionSuggestion(suggestion): self.handleSessionSuggestionEvent(suggestion)
         default: break
         }
     }

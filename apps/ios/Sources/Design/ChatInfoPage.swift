@@ -2,9 +2,16 @@ import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
 
+extension OpenClawChatSessionEntry {
+    var offersDashboardShortcut: Bool {
+        self.hasBoard ?? (self.boardFace == "dashboard")
+    }
+}
+
 struct ChatInfoPage: View {
     let visit: ChatInfoVisit
     let writesDisabled: Bool
+    let openDashboard: (OpenClawChatSessionTarget) -> Void
     @Environment(ChatInfoCatalog.self) private var catalog
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.colorScheme) private var colorScheme
@@ -12,7 +19,10 @@ struct ChatInfoPage: View {
     @State private var renaming = false
     @State private var newName = ""
     @State private var confirmsReset = false
+    @State private var showsContext = false
+    @State private var showsChanges = false
     @State private var transcriptShareItem: TranscriptShareItem?
+    @State private var transcriptExportTask: Task<Void, Never>?
 
     private struct TranscriptShareItem: Identifiable {
         let id = UUID()
@@ -32,6 +42,11 @@ struct ChatInfoPage: View {
         self.isCurrent ? self.visit.model.activeSessionEntry() ?? self.visit.session : self.visit.session
     }
 
+    private var latestRun: (input: Int, output: Int)? {
+        guard let input = self.session?.inputTokens, let output = self.session?.outputTokens else { return nil }
+        return (input, output)
+    }
+
     private var title: String {
         guard !self.visit.isProfile, let session else { return self.visit.agentName }
         return SessionPresentation.title(session, includesRoutingFallback: false) ?? self.visit.agentName
@@ -47,7 +62,13 @@ struct ChatInfoPage: View {
                    let error { self.appModel.toasts.post(.failure(error)) }
             }
             .sheet(item: self.$transcriptShareItem) { item in
-                OpenClawChatFileShareSheet(fileURL: item.fileURL)
+                OpenClawChatFileShareSheet(fileURL: item.fileURL) {
+                    Task { await Self.removeTranscript(at: item.fileURL) }
+                }
+            }
+            .onDisappear { self.transcriptExportTask?.cancel() }
+            .onChange(of: self.isCurrent) { _, current in
+                if !current { self.transcriptExportTask?.cancel() }
             }
             .alert(Text("Rename chat"), isPresented: self.$renaming) {
                 TextField(String(localized: "Chat name"), text: self.$newName).font(OpenClawType.body)
@@ -107,22 +128,93 @@ struct ChatInfoPage: View {
                 self.header
                 self.actions
             }
-            if let environment = self.visit.environment {
+            if self.isCurrent, let session = self.session, session.offersDashboardShortcut {
+                Button {
+                    self.openDashboard(.init(
+                        sessionKey: session.key, agentID: session.agentId ?? self.visit.catalogTarget.agentID))
+                } label: {
+                    ChatInfoIconRow(symbol: "rectangle.grid.2x2", tint: OpenClawBrand.textSecondary) {
+                        HStack {
+                            Text("Dashboard").font(OpenClawType.body)
+                            Spacer()
+                            Image(systemName: "chevron.forward").font(OpenClawType.caption2SemiBold)
+                                .foregroundStyle(OpenClawBrand.textSecondary).accessibilityHidden(true)
+                        }
+                    }.contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .chatSectionSurface(OpenClawBrand.surfaceRaised)
+                .accessibilityIdentifier("chat-info-dashboard")
+            }
+            let machine = self.visit.isProfile ? nil : ChatInfoMachine(
+                session: self.session,
+                pendingRuns: self.visit.model.pendingRunCount)
+            if self.visit.environment != nil || machine != nil {
                 ChatInfoSection("Environment") {
-                    ChatInfoEnvironmentRow(environment: environment, changes: self.visit.checkoutChanges)
+                    VStack(spacing: 0) {
+                        if let environment = self.visit.environment {
+                            if self.visit.reviewsChanges {
+                                Button { self.showsChanges = true } label: {
+                                    ChatInfoEnvironmentRow(
+                                        environment: environment,
+                                        changes: self.visit.checkoutChanges)
+                                        .contentShape(.rect)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityHint(Text("Shows the changed files"))
+                                .accessibilityIdentifier("chat-info-changes-open")
+                                .sheet(isPresented: self.$showsChanges) {
+                                    ChatChangesSheet(read: ChatChangesRead(
+                                        target: self.visit.catalogTarget,
+                                        gatewayID: self.visit.catalogGatewayID))
+                                }
+                            } else {
+                                ChatInfoEnvironmentRow(environment: environment, changes: self.visit.checkoutChanges)
+                            }
+                        }
+                        if let machine {
+                            if self.visit.environment != nil { Divider().padding(.leading, 47) }
+                            ChatInfoMachineRow(
+                                machine: machine,
+                                gatewayID: self.visit.catalogGatewayID,
+                                current: {
+                                    self.isCurrent ? ChatInfoMachine(
+                                        session: self.session,
+                                        pendingRuns: self.visit.model.pendingRunCount) : nil
+                                },
+                                disabled: self.disabled)
+                        }
+                    }
                 }
             }
             if let pullRequests = self.visit.pullRequests {
                 ChatInfoSection("Pull requests") { pullRequests }
             }
             ChatInfoMedia(visit: self.visit)
-            ChatInfoSection("Automations") { ChatInfoAutomations(visit: self.visit) }
+            ChatInfoAutomations(visit: self.visit)
             if let usage = self.visit.model.contextUsage ?? self.catalog.usage {
                 ChatInfoSection("Context") {
                     ChatInfoContext(
                         usage: usage,
                         canCompact: !self.disabled && self.visit.model.canRequestSessionCompact,
-                        compact: { self.visit.model.requestSessionCompact() })
+                        compact: { self.visit.model.requestSessionCompact() },
+                        open: { self.showsContext = true })
+                }
+                .sheet(isPresented: self.$showsContext) {
+                    ChatContextSheet(
+                        read: ChatContextWeightRead(
+                            target: self.visit.catalogTarget,
+                            gatewayID: self.visit.catalogGatewayID,
+                            sessionID: self.session?.sessionId,
+                            model: self.session.flatMap { $0.activeModel ?? $0.model },
+                            provider: self.session.flatMap { $0.activeModelProvider ?? $0.modelProvider }),
+                        usage: usage,
+                        latestRun: self.latestRun,
+                        canCompact: !self.disabled && self.visit.model.canRequestSessionCompact,
+                        compact: {
+                            self.visit.model.requestSessionCompact()
+                            self.showsContext = false
+                        })
                 }
             }
         }
@@ -132,7 +224,7 @@ struct ChatInfoPage: View {
     @ViewBuilder private var header: some View {
         if self.visit.isProfile {
             VStack(spacing: 14) {
-                ChatInfoAvatar(visit: self.visit, size: 104)
+                ChatInfoAvatar(image: self.visit.avatar, badge: self.visit.badge, size: 104)
                 Text(verbatim: self.title).font(OpenClawType.title2)
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader).accessibilityIdentifier("chat-info-agent-title")
@@ -211,7 +303,8 @@ struct ChatInfoPage: View {
     }
 
     private var canExport: Bool {
-        self.isCurrent && (!self.visit.model.isLoading || !self.visit.model.messages.isEmpty)
+        self.transcriptExportTask == nil && self.isCurrent &&
+            (!self.visit.model.isLoading || !self.visit.model.messages.isEmpty)
     }
 
     private func exportTranscript() {
@@ -224,27 +317,57 @@ struct ChatInfoPage: View {
             directory = URL(fileURLWithPath: "/dev/null/OpenClawTranscripts", isDirectory: true)
         }
         #endif
-        do {
-            let fileURL = try Self.writeTranscript(for: self.visit.model, in: directory)
-            self.transcriptShareItem = TranscriptShareItem(fileURL: fileURL)
-        } catch {
-            self.appModel.toasts.post(.failure(
-                String(localized: "Couldn’t export this chat."),
-                retry: { self.exportTranscript() }))
+        self.transcriptExportTask = Task {
+            defer { self.transcriptExportTask = nil }
+            guard self.isCurrent else { return }
+            do {
+                let fileURL = try await Self.writeTranscript(for: self.visit.model, in: directory)
+                guard !Task.isCancelled, self.isCurrent else {
+                    await Self.removeTranscript(at: fileURL)
+                    return
+                }
+                self.transcriptShareItem = TranscriptShareItem(fileURL: fileURL)
+            } catch {
+                guard !Task.isCancelled, self.isCurrent else { return }
+                self.appModel.toasts.post(.failure(
+                    String(localized: "Couldn’t export this chat."),
+                    retry: { self.exportTranscript() }))
+            }
         }
     }
 
-    static func writeTranscript(for viewModel: OpenClawChatViewModel, in directory: URL) throws -> URL {
+    static func writeTranscript(for viewModel: OpenClawChatViewModel, in directory: URL) async throws -> URL {
         let title = viewModel.activeSessionEntry()?.displayName
         let key = viewModel.sessionKey
-        let filename = ChatTranscriptExporter.filename(sessionTitle: title, sessionKey: key)
-        let markdown = ChatTranscriptExporter.markdown(
-            sessionTitle: title,
-            sessionKey: key,
-            messages: viewModel.messages)
-        let fileURL = directory.appendingPathComponent(filename, isDirectory: false)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try markdown.write(to: fileURL, atomically: true, encoding: .utf8)
-        return fileURL
+        let messages = viewModel.messages
+        try Task.checkCancellation()
+        let worker = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let filename = ChatTranscriptExporter.filename(sessionTitle: title, sessionKey: key)
+            let markdown = ChatTranscriptExporter.markdown(sessionTitle: title, sessionKey: key, messages: messages)
+            try Task.checkCancellation()
+            let exportDirectory = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            let fileURL = exportDirectory.appendingPathComponent(filename, isDirectory: false)
+            do {
+                try FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
+                try markdown.write(to: fileURL, atomically: true, encoding: .utf8)
+                try Task.checkCancellation()
+                return fileURL
+            } catch {
+                try? FileManager.default.removeItem(at: exportDirectory)
+                throw error
+            }
+        }
+        return try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
+    private nonisolated static func removeTranscript(at fileURL: URL) async {
+        await Task.detached(priority: .utility) {
+            try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
+        }.value
     }
 }

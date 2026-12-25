@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   buildConfiguredAgentSystemPromptMock,
   loadCompactHooksHarness,
@@ -76,9 +76,9 @@ async function compactionParams(required = false) {
     ...target,
     sessionTarget,
     workspaceDir: TEST_WORKSPACE_DIR,
-    provider: "openai", // direct compaction callers pass the session model
+    provider: "openai",
     model: "gpt-5.6-luna",
-    skillsSnapshot: { prompt: "stored skills prompt", skills: [] }, // stored copy: no catalogs
+    skillsSnapshot: { prompt: "stored skills prompt", skills: [] },
     config: {
       agents: { defaults: { model: { primary: "openai/gpt-5.6-luna" } } },
       session: { store: storePath },
@@ -86,6 +86,26 @@ async function compactionParams(required = false) {
     },
   } satisfies Parameters<typeof compactEmbeddedAgentSessionDirect>[0];
 }
+
+it("compacts an imported session whose stored skills snapshot has no prompt", async () => {
+  const params = await compactionParams();
+  const imported = {
+    skills: [],
+    promptRef: { version: 1, algorithm: "sha256", hash: "a".repeat(64), bytes: 600 },
+    promptFormatVersion: 1,
+  };
+
+  const result = await compactEmbeddedAgentSessionDirect({
+    ...params,
+    skillsSnapshot: imported as never,
+  });
+
+  expect(result).toMatchObject({ ok: true, compacted: true });
+  expect(resolveSandboxContextMock.mock.lastCall?.[0].skillsSnapshot).toMatchObject({
+    prompt: expect.any(String),
+    resolvedSkills: [],
+  });
+});
 
 it.each([
   { name: "disabled", enabled: false, allowed: false, required: false },
@@ -141,16 +161,14 @@ it("refuses sandbox metadata publication after cancellation during machine-name 
     throw new Error("Expected the existing external machine-name harness boundary");
   }
   const { buildInfo } = reporting;
-  const reached = createDeferred();
-  const released = createDeferred();
+  const gate = createEnteredGate();
   const controller = new AbortController();
   const reason = new Error("synthetic cancellation before compaction sandbox metadata");
   const owner = new AsyncWorkScope();
   let pending: ReturnType<typeof compactEmbeddedAgentSessionDirect> | undefined;
   machineName.mockImplementationOnce(async () => {
     const value = await originalMachineName();
-    reached.resolve();
-    await released.promise;
+    await gate.hold();
     return value;
   });
   try {
@@ -161,21 +179,19 @@ it("refuses sandbox metadata publication after cancellation during machine-name 
         abortSignal: controller.signal,
       }),
     );
-    await awaitGateBeforeSettlement(
-      reached.promise,
+    await gate.waitForEntry(
       pending,
       "Compaction finished before reaching the machine-name barrier",
     );
     controller.abort(reason);
-    released.resolve();
+    gate.release();
     const result = await pending;
-    // The facade's result can precede cleanup; join all work captured from this real owner.
     await owner.drain();
     expect(buildInfo).not.toHaveBeenCalled();
     expect(buildConfiguredAgentSystemPromptMock).not.toHaveBeenCalled();
     expect(result).toMatchObject({ ok: false, compacted: false, reason: reason.message });
   } finally {
-    released.resolve();
+    gate.release();
     await Promise.allSettled(pending ? [pending] : []);
     await owner.drain();
     machineName.mockReset().mockImplementation(originalMachineName);

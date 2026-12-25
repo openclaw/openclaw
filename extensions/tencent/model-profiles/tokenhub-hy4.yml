@@ -1,0 +1,20 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: tencent-tokenhub-hy4
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/08d12ec9b0245af4052e6ae7f8231c6f72c92bd3/extensions/tencent/openclaw.plugin.json
+      revision: 08d12ec9b0245af4052e6ae7f8231c6f72c92bd3
+extends: openclaw/base
+appliesTo:
+  providers: [tencent-tokenhub]
+  runtimes: [embedded]
+  tasks: [chat]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: high

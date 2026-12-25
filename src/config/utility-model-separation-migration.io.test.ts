@@ -1,19 +1,18 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, describe, expect, it } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { describe, expect, it } from "vitest";
 import { resolveConfiguredModelRef } from "../agents/model-selection-resolve.js";
 import { migrateLegacyConfig } from "../commands/doctor/shared/legacy-config-migrate.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { createPluginDoctorConfigContractsFixture } from "../plugins/doctor-contract-registry.test-fixtures.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { createConfigIO } from "./io.js";
 import { findLegacyConfigIssues } from "./legacy.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 import { materializeUtilityModelSeparation } from "./utility-model-separation-migration.js";
 import { localProvider as providerFixture } from "./utility-model-separation.test-support.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => closeOpenClawStateDatabaseForTest());
+const tempDirs = useStateDatabaseTempDirs();
 
 const localProvider = (...ids: string[]) => ({
   ...providerFixture(...ids),
@@ -239,14 +238,20 @@ describe("utility model separation persistence", () => {
     expect(findLegacyConfigIssues(config)).toContainEqual(
       expect.objectContaining({ path: "agents" }),
     );
-    const migrated = migrateLegacyConfig(config, { sourceConfigBeforeMigrations: config });
+    const migrated = migrateLegacyConfig(config, {
+      sourceConfigBeforeMigrations: config,
+      pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+    });
     expect(migrated.partiallyValid).toBeUndefined();
     expect(migrated.config?.agents?.defaults?.model).toEqual({ primary: "local-fixture/small" });
     expect(migrated.config?.agents?.defaults?.utilityModel).toBe("local-fixture/small");
     expect(migrated.config?.meta?.migrations?.utilityModelSeparation).toBe(true);
     expect(config).toEqual(original);
     expect(
-      migrateLegacyConfig(migrated.config, { sourceConfigBeforeMigrations: migrated.config }),
+      migrateLegacyConfig(migrated.config, {
+        sourceConfigBeforeMigrations: migrated.config,
+        pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+      }),
     ).toEqual({ config: null, changes: [] });
   });
 });

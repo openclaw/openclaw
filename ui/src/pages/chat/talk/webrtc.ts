@@ -32,8 +32,6 @@ import {
 } from "./webrtc-support.ts";
 
 const MAX_REALTIME_TOOL_ARGUMENT_BYTES = 256_000;
-// Realtime defines no replay window, so evicting terminal IDs could execute a
-// very late duplicate. End an extreme session instead of weakening dedupe.
 const MAX_COMPLETED_TOOL_CALL_IDS = 1_024;
 const utf8Encoder = new TextEncoder();
 
@@ -85,7 +83,6 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     this.audio.setAttribute("playsinline", "");
     this.audio.style.display = "none";
     document.body.append(this.audio);
-    // Native WebRTC listeners share the transport lifetime, including late media events.
     const listenerOptions = { signal: this.controlAbortController.signal };
     const onTrack = (event: RTCTrackEvent) => {
       const stream = event.streams[0];
@@ -106,8 +103,6 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
           });
         };
         play(!event.track.muted);
-        // iOS can deliver the remote track muted until media starts flowing.
-        // Retrying on unmute gives Safari a second chance to attach the live stream.
         listen(event.track, "unmute", () => play(true), {
           once: true,
           ...listenerOptions,
@@ -123,8 +118,6 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     if (!this.isCurrentPeer(peer)) {
       return this.cancelledStart();
     }
-    // Camera frames travel only as explicit describe_view data-channel events.
-    // Keeping video off the peer prevents unintended continuous camera upload.
     for (const track of media.getAudioTracks()) {
       peer.addTrack(track, media);
     }
@@ -256,7 +249,6 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         this.startupError = new Error(detail);
       }
     } finally {
-      // A terminal peer failure still owns browser media if status delivery fails.
       this.stop({ emitClosed: !wasStarting });
     }
   }
@@ -297,9 +289,10 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
           return;
         }
         try {
+          this.stop({ emitClosed: false });
           this.ctx.callbacks.onStatus?.("idle");
         } finally {
-          this.stop();
+          this.ctx.callbacks.onTalkEvent?.({ type: "session.closed", outcome: "completed" });
         }
         return;
       case "input_transcript.added":
@@ -376,8 +369,6 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         break;
       case "response.function_call_arguments.delta":
       case "response.function_call_arguments.done":
-        // Tool argument events are provisional and can also arrive for interrupted
-        // responses. Only the completed response owns executable calls.
         break;
       case "input_audio_buffer.speech_started":
         this.ctx.callbacks.onStatus?.("listening", "Speech detected");
@@ -426,7 +417,6 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       }
       case "error":
       case "conversation.item.input_audio_transcription.failed":
-        // ASR runs independently; its failure cannot settle a pending response request.
         if (event.type === "error" && this.responseState === "requested") {
           this.responseState = "idle";
         }
@@ -552,7 +542,6 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       if (this.closed) {
         return;
       }
-      // Camera consent and identity can change while the preview becomes ready.
       if (this.camera.video !== video || !this.camera.hasUsableTrack()) {
         failCapture("camera is off");
         return;

@@ -2,15 +2,26 @@ import Foundation
 
 /// A person a message names: their profile and the UTF-16 range of "@Name" in the message text
 /// (packages/gateway-protocol/src/schema/human-mentions.ts).
-struct OpenClawChatHumanMention: Codable, Hashable, Sendable {
-    let profileId: String
-    let start: Int
-    let end: Int
+public struct OpenClawChatHumanMention: Codable, Hashable, Sendable {
+    public let profileId: String
+    public let start: Int
+    public let end: Int
+
+    public init(profileId: String, start: Int, end: Int) {
+        self.profileId = profileId
+        self.start = start
+        self.end = end
+    }
 }
 
 /// Mentions in rendered text (ui/src/lib/chat/human-mentions.ts). Only a recorded span over a visible
 /// "@Name" is a mention; typed "@here" or "@name" alone stays text.
 enum ChatHumanMentions {
+    static func avatarName(_ name: String, profileID: String) -> String {
+        let suffix = " (\(profileID.prefix(8)))"
+        return name.hasSuffix(suffix) ? String(name.dropLast(suffix.count)) : name
+    }
+
     static let scheme = "openclaw-mention"
 
     /// The message text with each valid mention as a link the renderer draws as a chip.
@@ -44,7 +55,7 @@ enum ChatHumanMentions {
     }
 
     /// ui/src/lib/chat/human-mentions.ts `isHumanMention`.
-    private static func isValid(
+    static func isValid(
         _ mention: OpenClawChatHumanMention,
         in units: [UInt16],
         after previousEnd: Int) -> Bool

@@ -34,7 +34,6 @@ fixture.describe("personal background style scope", () => {
         await flushChatStyles();
         const recalculated = await finishTrace();
         expect(recalculated.length).toBeGreaterThan(0);
-        // Fewer computations than sidebar rows excludes a sidebar-wide invalidation.
         expect(recalculated.reduce((total, count) => total + count, 0)).toBeLessThan(64);
       },
     );

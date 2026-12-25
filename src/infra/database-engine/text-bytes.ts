@@ -2,7 +2,6 @@ import type { DatabaseSync } from "node:sqlite";
 import { sql, type Expression, type RawBuilder } from "kysely";
 import { isPostgresSqlConnection, type PostgresSqlConnection } from "../sql-connection.js";
 
-/** Slice encoded bytes on the server; SQLite retains its physical text encoding. */
 export function engineTextByteSliceSql(
   db: DatabaseSync | PostgresSqlConnection,
   value: Expression<string>,
@@ -14,7 +13,6 @@ export function engineTextByteSliceSql(
     : /* kysely-allow-raw: Keep native encoded bytes and preserve empty-text frames. */ sql<Uint8Array>`coalesce(substr(CAST(${value} AS BLOB), ${offset}, ${length}), CAST('' AS BLOB))`;
 }
 
-/** Preserve byte-order comparisons for text keys using each engine's encoding. */
 export function engineTextHexSql(
   db: DatabaseSync | PostgresSqlConnection,
   value: Expression<string | null>,

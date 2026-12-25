@@ -1,4 +1,3 @@
-// Verifies workspace-relative path policy across POSIX and Windows semantics.
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
@@ -16,7 +15,6 @@ import {
 } from "./path-policy.js";
 
 beforeEach(() => {
-  // Sandbox input resolution is not under test; return normalized input paths directly.
   resolveSandboxInputPathMock.mockReset();
   resolveSandboxInputPathMock.mockImplementation((filePath: string) => filePath);
 });

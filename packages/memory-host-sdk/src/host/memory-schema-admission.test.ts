@@ -5,7 +5,6 @@ import { afterEach, expect, it } from "vitest";
 import { openNodeSqliteDatabase } from "../../../../src/infra/node-sqlite.js";
 import {
   captureSqliteDatabaseAdmissions,
-  prepareSqliteDatabaseCleanClose,
   revokeSqliteDatabaseAdmissions,
 } from "../../../../src/infra/sqlite-database-admission.js";
 import { assertSqliteIntegrity } from "../../../../src/infra/sqlite-integrity.js";
@@ -88,53 +87,42 @@ it("reuses agent-created memory objects on first admission and repairs later DDL
   expect(ftsMatches(db, "searchable")).toEqual([{ id: "retained" }]);
 });
 
-it.for(["clean", "missing seal"])(
-  "reopens after %s without losing schema repair",
-  async (close, { signal }) => {
-    const filename = path.join(tempDirs.make("memory-admission-seal-"), "memory.sqlite");
-    {
-      using db = openNodeSqliteDatabase(filename);
-      admitSqliteSchema(db);
-      ensure(db);
-      assertSqliteIntegrity(db, "memory index");
-      using seal = prepareSqliteDatabaseCleanClose(db);
-      db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-      db.close();
-      expect(seal.publish()).toBe(true);
-    }
-    expect(
-      captureSqliteDatabaseAdmissions().filter((entry) => entry.location === filename),
-    ).toEqual([]);
-    if (close === "missing seal") {
-      fs.unlinkSync(`${filename}.seal`);
-    }
-    {
-      using db = openNodeSqliteDatabase(filename);
-      admitSqliteSchema(db);
-      using observed = observe();
-      // Current process facts survive close even when no restart seal remains.
-      observed.expectAdmission(db);
-      db.exec("DROP INDEX idx_memory_index_chunks_source");
-      ensure(db);
-      expect(schemaEntry(db, "idx_memory_index_chunks_source")).toEqual({
-        name: "idx_memory_index_chunks_source",
-      });
-      assertSqliteIntegrity(db, "memory index");
-      using seal = prepareSqliteDatabaseCleanClose(db);
-      db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-      db.close();
-      expect(seal.publish()).toBe(true);
-    }
-    if (close === "missing seal") {
-      fs.unlinkSync(`${filename}.seal`);
-    }
-    const schemaUrl = new URL("./memory-schema.ts", import.meta.url);
-    const result = await runNodeScript(
-      (workerArgv) => [
-        ...workerArgv(schemaUrl).slice(0, -1),
-        "--input-type=module",
-        "--eval",
-        `
+it("reopens in a fresh process after a clean close without losing schema repair", async ({
+  signal,
+}) => {
+  const filename = path.join(tempDirs.make("memory-admission-reopen-"), "memory.sqlite");
+  {
+    using db = openNodeSqliteDatabase(filename);
+    admitSqliteSchema(db);
+    ensure(db);
+    assertSqliteIntegrity(db, "memory index");
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    db.close();
+  }
+  expect(captureSqliteDatabaseAdmissions().filter((entry) => entry.location === filename)).toEqual(
+    [],
+  );
+  {
+    using db = openNodeSqliteDatabase(filename);
+    admitSqliteSchema(db);
+    using observed = observe();
+    observed.expectAdmission(db);
+    db.exec("DROP INDEX idx_memory_index_chunks_source");
+    ensure(db);
+    expect(schemaEntry(db, "idx_memory_index_chunks_source")).toEqual({
+      name: "idx_memory_index_chunks_source",
+    });
+    assertSqliteIntegrity(db, "memory index");
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    db.close();
+  }
+  const schemaUrl = new URL("./memory-schema.ts", import.meta.url);
+  const result = await runNodeScript(
+    (workerArgv) => [
+      ...workerArgv(schemaUrl).slice(0, -1),
+      "--input-type=module",
+      "--eval",
+      `
           import { openNodeSqliteDatabase, requireNodeSqlite } from ${JSON.stringify(new URL("../../../../src/infra/node-sqlite.ts", import.meta.url).href)};
           import { admitSqliteSchema } from ${JSON.stringify(new URL("../../../../src/infra/sqlite-schema-facts.ts", import.meta.url).href)};
           import { ensureMemoryIndexSchema } from ${JSON.stringify(schemaUrl.href)};
@@ -168,22 +156,17 @@ it.for(["clean", "missing seal"])(
             db.close();
           }
         `,
-      ],
-      { ...process.env, NODE_OPTIONS: "" },
-      undefined,
-      { signal, executable: process.execPath },
-    );
-    expect(result.error, result.stderr).toBeUndefined();
-    expect(result.status, result.stderr).toBe(0);
-    const restarted = JSON.parse(result.stdout);
-    expect(restarted.value).toEqual({ ftsAvailable: true });
-    if (close === "clean") {
-      expect(restarted.schemaQueries).toEqual([]);
-    } else {
-      expect(restarted.schemaQueries.length).toBeGreaterThan(0);
-    }
-  },
-);
+    ],
+    { ...process.env, NODE_OPTIONS: "" },
+    undefined,
+    { signal, executable: process.execPath },
+  );
+  expect(result.error, result.stderr).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+  const restarted = JSON.parse(result.stdout);
+  expect(restarted.value).toEqual({ ftsAvailable: true });
+  expect(restarted.schemaQueries.length).toBeGreaterThan(0);
+});
 
 it.each(["commit", "rollback", "later DDL", "revocation"])(
   "publishes only final committed initialization after %s",

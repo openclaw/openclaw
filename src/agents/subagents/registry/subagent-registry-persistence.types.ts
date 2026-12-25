@@ -14,6 +14,10 @@ export type PendingRegistryWrite = {
   admission: OpenClawStateWorkerContext["admission"];
   settled: ReturnType<typeof createDeferredCore<void>>;
   uncertain?: SubagentRegistryWriteFailure;
+  onReconciled?: (
+    rows: ReadonlyMap<string, SubagentRunRecord>,
+    context: OpenClawStateWorkerContext,
+  ) => void;
   killClaim?: SubagentRunRecord;
   rekeys?: Array<{
     from: string;
@@ -37,12 +41,17 @@ export type SubagentRegistryWriteAuthority = {
 
 export type SubagentRunMutationOptions<P extends SubagentRunMutation<unknown>> = {
   runs?: Map<string, SubagentRunRecord>;
-  /** Deletion plans use resident metadata and may only publish null postimages. */
   deleteOnly?: boolean;
   preparedRows?: () => ReadonlyMap<string, SubagentRunRecord>;
   context?: OpenClawStateWorkerContext;
   assertCurrent?: () => void;
   pendingKillClaim?: SubagentRunRecord;
+  onCommitted?: (value: P["value"]) => void;
+  onUncertain?: () => void;
+  onReconciled?: (
+    rows: ReadonlyMap<string, SubagentRunRecord>,
+    context: OpenClawStateWorkerContext,
+  ) => void;
   onPublished?: (
     postimages: ReadonlyMap<string, SubagentRunRecord | null>,
     value: P["value"],
@@ -64,8 +73,8 @@ export type SubagentRegistryWorkerWrite<T> = {
       terminalEvents: SubagentRunMutation<unknown>["terminalEvents"];
     }
   | {
-      kind: "completion";
-      execute: (scope: DomainScope) => Promise<T>;
-      decodeCommitted: (value: unknown) => T;
+      kind: "completion" | "requester";
+      execute: (scope: DomainScope) => Promise<T | undefined>;
+      decodeCommitted: (value: unknown, transferred?: true) => T;
     }
 );

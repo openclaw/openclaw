@@ -2,10 +2,11 @@ import type { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { CDPSession, Frame, Page } from "playwright-core";
 import { getPwAiModule } from "../pw-ai-module.js";
 import { watchPanelPasskeys } from "../pw-panel-passkeys.js";
+import { frameOwnsPanelSelect } from "../pw-panel-select.js";
+import { watchTabAudio } from "../pw-tab-audio.js";
 import { clearBrowserScreencastTokens, type BrowserScreencastTokenParams } from "./tokens.js";
 
 const MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
-// Ack retry delay while every viewer socket is congested.
 const CONGESTED_ACK_DELAY_MS = 50;
 const sessions = new Map<string, BrowserScreencastSession>();
 
@@ -32,7 +33,6 @@ class BrowserScreencastSession {
   readonly viewers = new Map<WebSocket, ViewerRequester>();
   private readonly readyViewers = new Set<WebSocket>();
   private readonly acknowledgements = new Set<ReturnType<typeof setTimeout>>();
-  // Acknowledges the frame still waiting on a viewer's write, if any.
   private pendingAck: (() => void) | undefined;
   private page?: Page;
   private capture?: { cdp: CDPSession; onFrame: (frame: ScreencastFrame) => void };
@@ -42,6 +42,7 @@ class BrowserScreencastSession {
   private checkedUrl?: string;
   private metadata?: { url: string; title: string };
   private passkeyPending = false;
+  private unwatchAudio?: () => void;
   private unwatchPasskeys?: () => void;
   private stopPromise?: Promise<void>;
   private readonly pending = new Set<Promise<void>>();
@@ -134,7 +135,7 @@ class BrowserScreencastSession {
       const page = await pw.getPageForTargetId({
         cdpUrl: this.params.cdpUrl,
         targetId: this.params.targetId,
-        ssrfPolicy: this.params.ssrfPolicy,
+        cdpPolicy: this.params.cdpPolicy,
       });
       if (!this.isCurrent() || page.isClosed()) {
         this.onTargetClosed();
@@ -143,8 +144,22 @@ class BrowserScreencastSession {
       this.page = page;
       page.on("close", this.onTargetClosed);
       page.on("framenavigated", this.onNavigation);
+      page.on("framedetached", this.onSelectFrameChanged);
       page.on("load", this.onLoad);
       await this.checkNavigation(page.url());
+      if (!this.closed) {
+        this.unwatchAudio = watchTabAudio(({ cdpUrl }) => {
+          if (
+            cdpUrl === this.params.cdpUrl &&
+            this.metadata?.url === this.checkedUrl &&
+            page.url() === this.checkedUrl
+          ) {
+            for (const ws of this.readyViewers) {
+              this.send(ws, '{"type":"audio"}');
+            }
+          }
+        });
+      }
       if (this.params.observePasskeys && !this.closed) {
         const unwatch = await watchPanelPasskeys(page, (pending) => {
           if (this.passkeyPending === pending) {
@@ -183,6 +198,14 @@ class BrowserScreencastSession {
   private readonly onNavigation = (frame: Frame): void => {
     if (frame === this.page?.mainFrame()) {
       void this.trackWork(this.checkNavigation(this.page.url()));
+    } else {
+      this.onSelectFrameChanged(frame);
+    }
+  };
+
+  private readonly onSelectFrameChanged = (frame: Frame): void => {
+    if (this.page && this.metadata && frameOwnsPanelSelect(this.page, frame)) {
+      this.publishMetadata(true);
     }
   };
 
@@ -221,7 +244,7 @@ class BrowserScreencastSession {
       cdp.on("close", this.onCdpClosed);
       cdp.on("Page.screencastFrame", onFrame);
       this.checkedUrl = url;
-      await this.updateMetadata(epoch);
+      await this.updateMetadata(epoch, true);
       if (!current() || this.capture?.cdp !== cdp) {
         return;
       }
@@ -239,7 +262,7 @@ class BrowserScreencastSession {
     }
   }
 
-  private async updateMetadata(epoch: number): Promise<void> {
+  private async updateMetadata(epoch: number, navigated = false): Promise<void> {
     const page = this.page;
     const url = this.checkedUrl;
     if (!page || url === undefined || page.url() !== url) {
@@ -250,16 +273,17 @@ class BrowserScreencastSession {
       return;
     }
     this.metadata = { url, title };
-    this.publishMetadata();
+    this.publishMetadata(navigated);
   }
 
-  private publishMetadata(): void {
+  private publishMetadata(navigated = false): void {
     for (const ws of this.readyViewers) {
       this.send(
         ws,
         JSON.stringify({
           type: "meta",
           ...this.metadata,
+          ...(navigated && { navigated: true }),
           ...(this.passkeyPending && { passkeyPending: true }),
         }),
       );
@@ -295,8 +319,6 @@ class BrowserScreencastSession {
       }
     }
     if (joined) {
-      // A viewer that joins while the only writer stalls must not inherit its frozen
-      // capture: release Chrome's held frame so the next one reaches everyone.
       this.pendingAck?.();
     }
   }
@@ -352,9 +374,6 @@ class BrowserScreencastSession {
     wire.writeUInt32BE(header.length, 0);
     header.copy(wire, 4);
     jpeg.copy(wire, 4 + header.length);
-    // Chrome retains one unacked frame. Acking once the first viewer has taken this
-    // frame paces capture to the fastest delivery without a frame queue; slower
-    // viewers fall behind to MAX_BUFFERED_BYTES and then skip frames.
     let acked = false;
     const ack = () => {
       if (this.pendingAck === ack) {
@@ -385,7 +404,6 @@ class BrowserScreencastSession {
       }
       return;
     }
-    // No viewer took the frame: back off before asking Chrome for another.
     const timer = setTimeout(() => {
       this.acknowledgements.delete(timer);
       ack();
@@ -399,16 +417,17 @@ class BrowserScreencastSession {
       return this.stopPromise;
     }
     this.closed = true;
+    this.unwatchAudio?.();
     this.unwatchPasskeys?.();
     this.params.lifecycleSignal.removeEventListener("abort", this.onTargetClosed);
     this.page?.off("close", this.onTargetClosed);
     this.page?.off("framenavigated", this.onNavigation);
+    this.page?.off("framedetached", this.onSelectFrameChanged);
     this.page?.off("load", this.onLoad);
     const viewers = [...this.viewers.keys()];
     const requesters = [...this.viewers.values()];
     this.viewers.clear();
     this.readyViewers.clear();
-    // Publish the drain before closing sockets; their close callbacks may reenter.
     this.stopPromise = this.retireCapture().finally(() => {
       if (sessions.get(this.key) === this) {
         sessions.delete(this.key);
@@ -424,7 +443,6 @@ class BrowserScreencastSession {
   }
 
   private retireCapture(): Promise<void> {
-    // Encoded frames belong to a CDP session, so revoke it before navigation checks yield.
     this.checkedUrl = undefined;
     this.navigationEpoch += 1;
     const capture = this.capture;
@@ -494,7 +512,6 @@ export function attachBrowserScreencastViewer(
   sessions.set(key, session);
   session.addViewer(ws, requester);
   const next = session;
-  // Finish retiring the predecessor before attaching a replacement to the same page.
   void next.trackWork(Promise.resolve(previousDrain).then(() => next.start()));
 }
 

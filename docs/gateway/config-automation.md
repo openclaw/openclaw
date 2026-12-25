@@ -7,9 +7,7 @@ read_when:
 title: "Configuration — automations and media template variables"
 ---
 
-Scheduled automation keys under `cron.*`, plus the media model template variable surface.
-
-For the full key index and the other top-level config domains, see [Configuration reference](/gateway/configuration-reference).
+`cron.*` controls scheduled automations. This page also lists the template variables for media model commands. For other keys, see [Configuration reference](/gateway/configuration-reference).
 
 ## Automations (`cron`)
 
@@ -29,21 +27,29 @@ For the full key index and the other top-level config domains, see [Configuratio
 }
 ```
 
-- `enabled`: execute stored automation jobs (default: `true`). Set `false` to pause all automation execution without deleting jobs.
-- `skipMissedJobs`: skip missed recurring (`cron`/`every`) slots at startup and advance to the next future occurrence (default: `false`). One-shot (`at`) catch-up is unchanged.
-- `triggers.enabled`: run event-driven automation triggers (default: `true`). Set `false` to disable condition triggers, script payloads, stream schedules, and event-source admission.
-- `sessionRetention`: how long to keep completed isolated automation run sessions before pruning SQLite session rows. Also controls cleanup of archived deleted automation transcripts. Default: `24h`; set `false` or a zero duration such as `"0h"` to disable (negative durations are invalid).
-- Terminal run history is retained for 7 days (`lost` rows for 24 hours), with the newest 2000 rows per job and history class enforced as an additional ceiling.
-- `webhookToken`: bearer token used for automation webhook POST delivery (`delivery.mode = "webhook"`), if omitted no auth header is sent.
-- `webhookSsrfPolicy`: shared outbound SSRF policy for primary, completion, failure-destination, and failure-alert webhooks. Private/internal targets are blocked when omitted. Prefer exact `allowedHostnames`; use `dangerouslyAllowPrivateNetwork: true` only for trusted private-network receivers. The narrow fake-IP proxy flags are `allowRfc2544BenchmarkRange` and `allowIpv6UniqueLocalRange`.
-- `webhookSsrfPolicy.blockedHostnames`: denies exact hosts and wildcard subdomains before DNS and all allow rules. `*.example.com` excludes the apex; add `example.com` separately to block it. Empty or unset adds no denials.
+| Key                  | Default | Description                                                                                                                           |
+| -------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`            | `true`  | Run stored automations. `false` pauses all of them without deleting any.                                                              |
+| `skipMissedJobs`     | `false` | At startup, skip missed recurring runs and wait for the next one. One-time jobs still catch up.                                       |
+| `labelResults`       | `false` | Start each announced result with a `[job name]` line, or the job id when it has no name.                                              |
+| `triggers.enabled`   | `true`  | Run condition triggers, script payloads, stream schedules, and event sources.                                                         |
+| `sessionRetention`   | `24h`   | How long to keep completed isolated run sessions and archived transcripts of deleted automations. `false` or `"0h"` disables pruning. |
+| `webhookToken`       | unset   | Bearer token for jobs with `delivery.mode: "webhook"`. When unset, no auth header is sent.                                            |
+| `webhookSsrfPolicy`  | unset   | Network policy for all automation webhooks. See below.                                                                                |
+| `delivery`           | unset   | Default result destination.                                                                                                           |
+| `failureAlert`       | unset   | Failure alert policy and destination.                                                                                                 |
+| `agents`, `creators` | unset   | Default destinations for one agent's or one person's jobs.                                                                            |
 
-The `cron` block is strict; `cron.enabled`, `cron.skipMissedJobs`, `cron.triggers`, `cron.webhookToken`,
-`cron.webhookSsrfPolicy`, `cron.sessionRetention`, `cron.delivery`, `cron.failureAlert`, `cron.agents`, and `cron.creators` are the only accepted keys. The
-retired `cron.webhook` fallback URL is gone: runtime delivery uses per-job
-`delivery.mode = "webhook"` plus `delivery.to`, or `delivery.completionDestination`
-when preserving announce delivery. `openclaw doctor --fix` strips a leftover
-`cron.webhook` from existing config files.
+Other keys are rejected. `openclaw doctor --fix` removes the retired `cron.webhook` key. Set `delivery.mode: "webhook"` and `delivery.to` on each job instead, or `delivery.completionDestination` to also keep the announcement.
+
+Run history is kept for 7 days (24 hours for `lost` runs), up to 2,000 rows per job.
+
+`webhookSsrfPolicy` blocks private and internal targets by default:
+
+- `allowedHostnames`: exact exceptions. Prefer this.
+- `blockedHostnames`: hosts to deny, checked before the allow rules. `*.example.com` does not cover `example.com`. Add both if you need both.
+- `dangerouslyAllowPrivateNetwork: true`: allow all private targets. Use it only for trusted receivers.
+- `allowRfc2544BenchmarkRange`, `allowIpv6UniqueLocalRange`: allow the address ranges that fake-IP proxies use.
 
 ### `cron.delivery`, `cron.agents`, and `cron.creators`
 
@@ -71,16 +77,22 @@ when preserving announce delivery. `openclaw doctor --fix` strips a leftover
 }
 ```
 
-- `delivery`: default announce destination (`channel`, `to`, optional `threadId` and `accountId`; `to` is required). It applies at run time to `announce` jobs that set no `channel` other than `"last"`, no `to`, `threadId`, or `accountId`, and no owner targeting. It replaces the remembered creating-chat route and the single-channel fallback for those jobs. Jobs with `delivery.mode` `"none"` or `"webhook"` never gain a chat destination.
-- `agents.<agentId>.delivery`: the same shape, for jobs owned by that agent. The owner is the job's `agentId`, else the agent in its session key, else the default agent. It replaces `cron.delivery` whole; fields are not merged.
-- `agents.<agentId>.failureAlert`: failure-alert route fields only (`mode`, `channel`, `to`, `threadId`, `accountId`) for jobs owned by that agent. They replace the route fields of `cron.failureAlert` whole; `enabled`, `after`, `cooldownMs`, and `includeSkipped` stay Gateway-wide, so `cron.failureAlert.enabled: false` still disables inherited alerts. Like a `cron.failureAlert` object, an agent route activates the alert policy for that agent's jobs.
-- `creators.<profileId>.delivery` and `creators.<profileId>.failureAlert`: the same shapes, for jobs created by that person. The key is the Gateway profile id recorded as the job's creator when it was created: the operator profile that created it, or the human profile that asked an agent to create it. Jobs created before creator recording, and jobs whose creator is channel-only, unknown, an agent with no delegating human, or the system, have no creator default. Keys match exactly. A creator entry wins over the owner agent's entry and replaces it whole.
-- Defaults resolve at run time and never rewrite stored jobs. Editing them moves future results of every job that relies on them.
-- Config validation rejects a `channel` in `delivery` or in an `agents`/`creators` `failureAlert` route that names no installed channel plugin (built-in aliases such as `gchat` are accepted). An unknown `cron.failureAlert.channel` only warns, so existing configs keep loading. `openclaw doctor` also lists any default destination whose channel plugin is not active.
-- `agents` keys that resolve to the same agent id, such as `ops` and `OPS`, are rejected.
-- Primary precedence: the job's own routing fields, then `creators.<profileId>.delivery`, then `agents.<agentId>.delivery`, then `delivery`, then the remembered session route. Failure routes follow the same order: the job's own `failureAlert` route, then the creator route, then the agent route, then `cron.failureAlert`.
+- `delivery` needs `to`. `channel`, `threadId`, and `accountId` are optional. It applies to `announce` jobs that name no route of their own, and replaces the remembered chat for them. Jobs with mode `"none"` or `"webhook"` never use it.
+- `agents.<agentId>` applies to jobs that agent owns.
+- `creators.<profileId>` applies to jobs that person created, directly or by asking an agent. The key is the exact Gateway profile id. Jobs with no recorded creator do not use it.
+- `failureAlert` under `agents` and `creators` accepts only `mode`, `channel`, `to`, `threadId`, and `accountId`. Setting one turns alerts on for those jobs. `cron.failureAlert.enabled: false` still turns off inherited alerts.
 
-See [Automation delivery](/automation/cron-jobs/delivery#default-destinations).
+Routes are used in this order. The first match among entries 2 to 4 is used whole, not merged with the others.
+
+1. The job's own route. For failure alerts, fields set in its `failureAlert` or `delivery.failureDestination` override the default below.
+2. `creators.<profileId>`
+3. `agents.<agentId>`
+4. `cron.delivery` or `cron.failureAlert`
+5. The remembered chat for results, or the job's own result destination for alerts
+
+Defaults resolve when a job runs, so editing them redirects every job that relies on them.
+
+Config validation rejects these routes when `channel` names no installed channel plugin. An unknown `cron.failureAlert.channel` only warns. It also rejects `agents` keys that mean the same agent, such as `ops` and `OPS`.
 
 ### `cron.failureAlert`
 
@@ -101,28 +113,32 @@ See [Automation delivery](/automation/cron-jobs/delivery#default-destinations).
 }
 ```
 
-`cron.failureAlert` owns the global alert policy and its default destination. Jobs
-with an existing failure route are covered by default from the first
-execution failure, with a 1-hour cooldown; a `cron.failureAlert` object explicitly
-activates/tunes the policy even when no route existed. The retired
-`cron.failureDestination` block is merged into it by
-[`openclaw doctor --fix`](/cli/doctor).
+Jobs with a known failure route send alerts by default, from the first failure
+and at most once an hour. Set this object to change that or to turn alerts on for
+jobs without a route.
 
-- `enabled`: explicitly enable or disable the global policy. `false` disables inherited notifications unless a job has its own `failureAlert` object; `true` explicitly enables globally. Omitting it preserves route-backed defaults.
-- `after`: consecutive failures before an alert fires (positive integer, min: `1`; default: `1`).
-- `cooldownMs`: minimum milliseconds between repeated alerts for the same job (non-negative integer; default: `3600000`).
-- `includeSkipped`: count consecutive skipped runs toward the alert threshold (default: `false`). Skipped runs are tracked separately and do not affect execution-error backoff.
-- `mode`: delivery mode - `"announce"` sends via a channel message; `"webhook"` posts to the target in `to`. Defaults to `"announce"` when enough target data exists.
-- `channel`: channel override for announce delivery. `"last"` reuses the last known delivery channel.
-- `to`: explicit announce target or webhook URL. Required for webhook mode.
-- `accountId`: optional account or channel id to scope alert delivery.
-- Route precedence is per-job `failureAlert` route fields, then per-job `delivery.failureDestination` layered over these global destination fields (or the creator's `cron.creators.<profileId>.failureAlert` route, else the owning agent's `cron.agents.<agentId>.failureAlert` route, when set), then the primary announce target, including a configured default destination.
-- Per-job `failureAlert: false` disables execution and required-delivery failure alerts for that job. Any per-job `failureAlert` object explicitly enables and tunes that job.
-- `delivery.bestEffort: true` suppresses inherited/default execution alerts; an explicit per-job `failureAlert` remains authoritative.
-- Required completion-delivery failure (`status: "ok"`, `completionStatus: "failed"`) does not increment execution backoff and may notify immediately only through a resolved alternate failure destination, not the failed primary route.
-- `delivery.failureDestination` is only supported for `sessionTarget="isolated"` jobs unless the job's primary `delivery.mode` is `"webhook"`.
+| Key              | Default      | Description                                                                                               |
+| ---------------- | ------------ | --------------------------------------------------------------------------------------------------------- |
+| `enabled`        | unset        | `false` turns off alerts except on jobs with their own `failureAlert`. `true` turns them on for all jobs. |
+| `after`          | `1`          | Consecutive failures before an alert.                                                                     |
+| `cooldownMs`     | `3600000`    | Minimum time between alerts for the same job.                                                             |
+| `includeSkipped` | `false`      | Count consecutive skipped runs as failures for alerts.                                                    |
+| `mode`           | `"announce"` | `"announce"` sends a channel message. `"webhook"` posts to `to`.                                          |
+| `channel`        | unset        | Channel for announcements. `"last"` uses the last known channel.                                          |
+| `to`             | unset        | Announce target or webhook URL. Required for webhooks.                                                    |
+| `accountId`      | unset        | Channel account that sends the alert.                                                                     |
 
-See [Automations](/automation/cron-jobs). Cron records isolated automation run history.
+Settings on one job:
+
+- `failureAlert: false` turns off its alerts. A `failureAlert` object turns them on and tunes them.
+- `delivery.failureDestination` sets where its alerts go. It requires `sessionTarget: "isolated"` or primary delivery by webhook.
+- `delivery.bestEffort: true` suppresses inherited alerts, but not the job's own `failureAlert`.
+
+If a run succeeds but its required delivery fails, you get an alert only when a separate failure destination exists.
+
+`openclaw doctor --fix` merges the retired `cron.failureDestination` into this block.
+
+See [Automation delivery](/automation/cron-jobs/delivery#default-destinations) and [Automations](/automation/cron-jobs).
 
 ## Media model template variables
 
@@ -153,8 +169,5 @@ Template placeholders expanded in `tools.media.models[].args`:
 | `{{SenderE164}}`            | Sender phone number (best effort)                 |
 | `{{Provider}}`              | Provider hint (whatsapp, telegram, discord, etc.) |
 
-The legacy `{{MediaPath}}`, `{{MediaUrl}}`, `{{MediaType}}`, and `{{MediaDir}}`
-names remain available during the plugin SDK compatibility window but are
-deprecated. New configuration should use the `Attachment*` variables.
-
----
+The older `{{MediaPath}}`, `{{MediaUrl}}`, `{{MediaType}}`, and `{{MediaDir}}`
+names still work but are deprecated. Use the `Attachment*` variables.

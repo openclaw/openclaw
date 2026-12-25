@@ -146,7 +146,6 @@ it.skipIf(!connection).each(scenarios)("settles $name", async (scenario) => {
           ),
         ).toMatchObject({ phase: "reader-refreshed" });
         if (options.release || options.cancellable) {
-          // Real worker clocks prove bounded waiting while the publication transport stays held.
           await delay(50);
           const physical = options.release
             ? once(publisher.worker, "message").then(([message]) => message)
@@ -156,7 +155,6 @@ it.skipIf(!connection).each(scenarios)("settles $name", async (scenario) => {
             : undefined;
           release(options.release ? publisherGate : readerGate, 1);
           if (physical && retried) {
-            // Physical facts can arrive before the version facts required inside the read.
             expect(
               await awaitGateBeforeSettlement(
                 physical,

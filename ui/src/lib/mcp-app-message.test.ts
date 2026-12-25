@@ -7,6 +7,7 @@ import { AttachmentPreview } from "../pages/chat/components/chat-attachments.tsx
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import type { ChatAttachment } from "./chat/chat-types.ts";
+import { summarizeMcpMessage } from "./mcp-app-message-content.ts";
 import { mcpAppMessageInput } from "./mcp-app-message.ts";
 
 const context = { gateway: { snapshot: { hello: null } } as ApplicationGateway };
@@ -76,4 +77,22 @@ describe("app message content handoff", () => {
     const sent = buildChatApiAttachments(attachments)!;
     expect(JSON.parse(Buffer.from(sent[0]!.content, "base64").toString())).toEqual(resource);
   });
+});
+
+it("matches prepared file sizes for wrapped image data and UTF-8 text", () => {
+  const blocks = [
+    { type: "image" as const, mimeType: "image/png", data: "YWI=\n" },
+    { type: "text" as const, text: "café", _meta: { "openai/title": "note" } },
+  ];
+  const summary = summarizeMcpMessage(blocks);
+  attachments = mcpAppMessageInput(blocks, context).attachments;
+  expect(summary.bytes).toBe(7);
+  expect(summary.count).toBe(attachments.length);
+  expect(summary.bytes).toBe(attachments.reduce((sum, file) => sum + (file.sizeBytes ?? 0), 0));
+});
+it("never splits an astral character at the excerpt limit", () => {
+  const prefix = "a".repeat(199);
+  expect(summarizeMcpMessage([{ type: "text", text: prefix + "😀end" }]).excerpt).toBe(
+    prefix + "…",
+  );
 });

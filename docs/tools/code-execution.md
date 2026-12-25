@@ -7,12 +7,11 @@ read_when:
 title: "Code execution"
 ---
 
-`code_execution` runs sandboxed remote Python analysis on xAI's Responses API
-(`https://api.x.ai/v1/responses`, same endpoint `x_search` uses). It is
-registered by the bundled `xai` plugin under the `tools` contract.
+`code_execution` runs sandboxed Python analysis on xAI's servers. The bundled `xai` plugin
+provides it.
 
 <Warning>
-  `code_execution` runs on xAI's servers. xAI bills $5 per 1,000 tool calls,
+  The data you analyze is sent to xAI. xAI bills $5 per 1,000 tool calls,
   plus the model's input and output tokens.
 </Warning>
 
@@ -22,28 +21,20 @@ registered by the bundled `xai` plugin under the `tools` contract.
 | Provider plugin    | `xai` (bundled, `enabledByDefault: true`)                                         |
 | Auth               | xAI auth profile, `XAI_API_KEY`, or `plugins.entries.xai.config.webSearch.apiKey` |
 | Default model      | `grok-4.7`                                                                        |
-| Default timeout    | 30 seconds                                                                        |
+| Default timeout    | 60 seconds                                                                        |
 | Default `maxTurns` | unset (xAI applies its own internal limit)                                        |
 
-Existing installations that omit the tool model setting also use Grok 4.7.
-An explicit model setting remains selected.
-
-Use it for calculations, tabulation, quick statistics, and chart-style
-analysis, including data returned by `x_search` or `web_search`. It has no
-access to local files, your shell, your repo, or paired devices, and it does
-not persist state between calls, so treat each call as ephemeral analysis, not
-a notebook session. For fresh X data, run [`x_search`](/tools/web#x_search)
-first and pipe the result in.
-
-For local execution, use [`exec`](/tools/exec) instead.
+Use it for calculations, tables, statistics, and chart-style analysis, including data from
+[`x_search`](/tools/web#x_search) or `web_search`. It cannot access your files, shell, repo,
+or paired devices, and it keeps no state between calls. For local execution, use
+[`exec`](/tools/exec).
 
 ## Setup
 
 <Steps>
   <Step title="Provide xAI credentials">
-    OAuth requires an eligible SuperGrok or X Premium subscription
-    (device-code verification, so it works from remote hosts without a
-    localhost callback):
+    Sign in with an eligible SuperGrok or X Premium subscription. This also works
+    from remote hosts:
 
     ```bash
     openclaw models auth login --provider xai --method oauth
@@ -80,20 +71,14 @@ For local execution, use [`exec`](/tools/exec) instead.
     }
     ```
 
-    Any of these three also power `x_search` and Grok `web_search`.
+    The same credentials also work for `x_search` and Grok `web_search`.
 
   </Step>
 
   <Step title="Enable and tune code_execution">
-    With `enabled` omitted, `code_execution` is exposed only when the active
-    model's provider is `xai` and xAI credentials resolve. For an active model
-    with a known non-xAI provider, set
-    `plugins.entries.xai.config.codeExecution.enabled` to `true` to opt in to
-    cross-provider use. If the active model provider is missing or unresolved,
-    the tool stays hidden. Set `enabled` to `false` to disable it for every
-    provider. xAI credentials are always required.
-
-    Use the same block to override the model, turn cap, or timeout:
+    By default, the tool is available only when the active model's provider is `xai`. Set
+    `enabled: true` to use it with other providers, or `false` to turn it off. It stays
+    hidden if the active model's provider is unknown.
 
     ```json5
     {
@@ -105,7 +90,7 @@ For local execution, use [`exec`](/tools/exec) instead.
                 enabled: true, // required for a known non-xAI model provider
                 model: "grok-4.3", // override the default xAI code-execution model
                 maxTurns: 2,            // optional cap on internal tool turns
-                timeoutSeconds: 30,     // request timeout (default: 30)
+                timeoutSeconds: 60,     // request timeout (default: 60)
               },
             },
           },
@@ -119,21 +104,16 @@ For local execution, use [`exec`](/tools/exec) instead.
   <Step title="Verify tool availability">
     <a id="restart-the-gateway" />
 
-    With the default hybrid reload mode, plugin config changes apply automatically.
-    If the Gateway is offline, start it after configuration. See
-    [Config hot reload](/gateway/configuration/hot-reload).
-
-    Send `/tools` in the target conversation and check for `code_execution` after
-    the provider, enablement, and auth checks above pass. If you changed the
-    Gateway service's process environment, restart that service to load it.
+    Send `/tools` in the conversation and check for `code_execution`. Config changes apply
+    automatically with the default [hot reload](/gateway/configuration/hot-reload). Restart
+    the Gateway service if you changed its environment.
 
   </Step>
 </Steps>
 
 ## How to use it
 
-Make the analysis intent explicit; the tool takes a single `task` parameter,
-so send the full request and any inline data in one prompt:
+Ask for the analysis explicitly, and include any data in the same prompt:
 
 ```text
 Use code_execution to calculate the 7-day moving average for these numbers: ...
@@ -149,8 +129,7 @@ Use web_search to gather the latest AI benchmark numbers, then use code_executio
 
 ## Errors
 
-Without auth, the tool returns a structured JSON error (not a thrown
-exception), so the agent can self-correct:
+Without credentials, the tool returns this error:
 
 ```json
 {
@@ -176,7 +155,6 @@ exception), so the agent can self-correct:
     Grok models, web/x search, and code execution config.
   </Card>
   <Card title="Code Mode" href="/tools/code-mode" icon="code">
-    A separate surface: JavaScript orchestration of enabled tools in
-    OpenClaw's own worker, not this remote Python tool.
+    A different feature: JavaScript programs that call OpenClaw tools.
   </Card>
 </CardGroup>

@@ -1,4 +1,3 @@
-// Handles /loop by rewriting chat sugar into a cron-tool work order.
 import { createHash } from "node:crypto";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { parseDurationMs } from "../../cli/parse-duration.js";
@@ -15,12 +14,6 @@ const LOOP_NAME_MAX_LENGTH = 40;
 const LOOP_USAGE =
   "Usage: /loop [interval] <prompt> — repeat a prompt in this chat (e.g. /loop 5m check deploy status). Without interval the loop self-paces between 1m and 1h. /loop status lists loops; /loop stop [name] stops.";
 
-// Conversation tag baked into the job name at create time. Status/stop match by
-// this same tag, so loop discovery never depends on how the cron side resolves
-// session keys (which can differ from the command pipeline's sessionKey and
-// made stored-binding checks misfire in live testing). 48 bits keeps accidental
-// cross-conversation prefix collisions negligible; all matched jobs are still
-// the owner's own agent jobs.
 function loopNamePrefix(sessionKey: string): string {
   const tag = createHash("sha256").update(sessionKey).digest("hex").slice(0, 12);
   return `loop[${tag}]`;
@@ -63,7 +56,6 @@ function buildLoopStopWorkOrder(name: string, sessionKey: string): string {
   return `List automations (action:"list", includeDisabled:true) and find this conversation's loops — exactly those whose name starts with ${JSON.stringify(prefix)}.${matchInstruction} Remove the matching jobs with action:"remove" and confirm the removed names. If none matched, say so and list this conversation's active loop names. Never remove a job whose name does not start with ${JSON.stringify(prefix)}. ${LOOP_FINAL_REPLY_ONLY}`;
 }
 
-/** Command handler for conversation-bound recurring loops. */
 export const handleLoopCommand: CommandHandler = defineAuthorizedTextCommand(
   {
     label: LOOP_COMMAND_PREFIX,
@@ -87,8 +79,6 @@ export const handleLoopCommand: CommandHandler = defineAuthorizedTextCommand(
     }
 
     let everyMs: number | undefined;
-    // Preserve parseDurationMs semantics: bare numbers are milliseconds.
-    // The 30s floor rejects hot-loop values instead of reinterpreting them as prompt text.
     try {
       everyMs = parseDurationMs(firstToken);
     } catch {

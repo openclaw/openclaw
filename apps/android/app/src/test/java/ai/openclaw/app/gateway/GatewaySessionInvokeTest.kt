@@ -300,7 +300,7 @@ class GatewaySessionInvokeTest {
     }
 
   @Test
-  fun canvasRoutePinsOnlyTheConnectedTlsEndpoint() {
+  fun canvasRouteTrustOnlyFollowsTheConnectedTlsEndpoint() {
     val fingerprint = "ab".repeat(32)
 
     data class RouteCase(
@@ -328,7 +328,7 @@ class GatewaySessionInvokeTest {
         RouteCase("2001:db8::10", "https://[2001:db8::11]:7443", false),
         RouteCase("::ffff:192.0.2.10", "https://192.0.2.11:7443", false),
         RouteCase("gateway.example", "https://gateway.example:7443", false, tls = false),
-        RouteCase("gateway.example", "https://gateway.example:7443", false, pin = null),
+        RouteCase("gateway.example", "https://gateway.example:7443", true, pin = null),
         RouteCase("::ffff:192.0.2.10", "https://192.0.2.10:7443", true),
         RouteCase("192.0.2.10", "https://[::ffff:192.0.2.10]:7443", true),
         RouteCase("2001:db8::10", "https://[2001:db8::10]:7443", true),
@@ -337,12 +337,11 @@ class GatewaySessionInvokeTest {
     for (case in cases) {
       assertEquals(
         "Gateway ${case.host}:${case.port}, surface ${case.surfaceOrigin}",
-        fingerprint.takeIf { case.matches },
-        gatewayTlsFingerprintForCanvasSurface(
-          fingerprint = case.pin,
+        GatewayTlsParams(case.pin).takeIf { case.matches },
+        gatewayTlsParamsForCanvasSurface(
+          params = GatewayTlsParams(case.pin).takeIf { case.tls },
           surfaceUrl = "${case.surfaceOrigin}/__openclaw__/cap/token",
           endpoint = GatewayEndpoint.manual(host = case.host, port = case.port),
-          isTlsConnection = case.tls,
         ),
       )
     }
@@ -535,7 +534,6 @@ class GatewaySessionInvokeTest {
                 connectParams.complete(frame["params"]!!.jsonObject)
               }
               webSocket.send(connectResponseFrame(id))
-              webSocket.close(1000, "done")
             }
           }
         }
@@ -873,7 +871,6 @@ class GatewaySessionInvokeTest {
                 connectAuth.complete(frame["params"]?.jsonObject?.get("auth")?.jsonObject)
               }
               webSocket.send(connectResponseFrame(id))
-              webSocket.close(1000, "done")
             }
           }
         }
@@ -1147,7 +1144,6 @@ class GatewaySessionInvokeTest {
                     """{"deviceToken":"$returnedToken","role":"operator","scopes":["operator.read"]}""",
                 ),
               )
-              webSocket.close(1000, "done")
             }
           }
 
@@ -1202,7 +1198,6 @@ class GatewaySessionInvokeTest {
                     """{"deviceToken":"bootstrap-node-token","role":"node","scopes":[],"deviceTokens":[{"deviceToken":"bootstrap-operator-token","role":"operator","scopes":["operator.admin","operator.approvals","operator.pairing","operator.read","operator.talk.secrets","operator.write"]}]}""",
                 ),
               )
-              webSocket.close(1000, "done")
             }
           }
         }
@@ -1508,7 +1503,7 @@ class GatewaySessionInvokeTest {
   @Test
   fun bootstrapHandoff_cannotRetireAfterNewSetupOrDisconnectDuringRoleWrite() =
     runBlocking {
-      for (replacement in listOf(true, false)) {
+      for ((retireOnRole, replacement) in listOf("operator" to true, "operator" to false, "node" to false)) {
         val prefs = testPrefs(RuntimeEnvironment.getApplication())
         val store = InMemoryDeviceAuthStore()
         val connected = CompletableDeferred<Unit>()
@@ -1534,7 +1529,7 @@ class GatewaySessionInvokeTest {
         val oldHandoff = prefs.prepareGatewayBootstrapHandoff(gatewayId, "setup", false)
         val harness = createNodeHarness(connected, disconnected, deviceAuthStore = store) { InvokeResult.ok(null) }
         store.saveResult = { role, _ ->
-          if (role == "operator") {
+          if (role == retireOnRole) {
             if (replacement) {
               prefs.saveGatewayCredentials(gatewayId, bootstrapToken = "new-setup")
               connectNodeSession(
@@ -1563,6 +1558,12 @@ class GatewaySessionInvokeTest {
             awaitConnectedOrThrow(connected, disconnected, server)
           }
           harness.session.disconnectAndJoin()
+          if (!replacement) {
+            val deviceId = testDeviceIdentityStore(RuntimeEnvironment.getApplication()).loadOrCreate().deviceId
+            assertEquals("new-node", store.loadToken(gatewayId, deviceId, "node"))
+            assertEquals("new-operator", store.loadToken(gatewayId, deviceId, "operator"))
+            assertFalse(connected.isCompleted)
+          }
           assertFalse(oldHandoff.completed)
           assertEquals(if (replacement) "new-setup" else "setup", prefs.loadGatewayCredentials(gatewayId).bootstrapToken)
         } finally {

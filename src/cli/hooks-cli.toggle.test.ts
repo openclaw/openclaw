@@ -1,3 +1,4 @@
+import path from "node:path";
 import { Command } from "commander";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
@@ -10,24 +11,20 @@ import { ExpectedCliError } from "./expected-cli-error.js";
 
 const mocks = vi.hoisted(() => ({
   foreignOwner: false,
+  release: vi.fn<() => Promise<void>>(),
   callGateway: vi.fn(),
   buildWorkspaceHookStatus: vi.fn(),
   getRuntimeConfig: vi.fn(),
   readConfigFileSnapshot: vi.fn(),
   replaceConfigFile: vi.fn(),
   requestExitAfterOneShotOutput: vi.fn(),
-  listAgentIds: vi.fn(),
-  resolveAgentWorkspaceDir: vi.fn(),
-  resolveConfiguredAgentId: vi.fn(),
-  resolveDefaultAgentId: vi.fn(),
-  tryResolveLegacyCompatibilityAgentId: vi.fn(),
 }));
 
 vi.mock("../infra/gateway-lock.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/gateway-lock.js")>()),
   readActiveGatewayLockIdentity: async () =>
     mocks.foreignOwner ? { pid: 12345, port: 18789, ownerId: "synthetic-owner" } : null,
-  acquireGatewayLock: async () => ({ assertCurrent() {}, release: async () => {} }),
+  acquireGatewayLock: async () => ({ assertCurrent() {}, release: mocks.release }),
 }));
 // mock-isolation: Keep physical database custody outside the hook command fixture.
 vi.mock("../infra/gateway-state-owner.js", async (importOriginal) => ({
@@ -52,14 +49,6 @@ const readConfigMachineStateMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../state/config-machine-state.js", () => ({
   readConfigMachineState: readConfigMachineStateMock,
-}));
-
-vi.mock("../agents/agent-scope.js", () => ({
-  listAgentIds: mocks.listAgentIds,
-  resolveAgentWorkspaceDir: mocks.resolveAgentWorkspaceDir,
-  resolveConfiguredAgentId: mocks.resolveConfiguredAgentId,
-  resolveDefaultAgentId: mocks.resolveDefaultAgentId,
-  tryResolveLegacyCompatibilityAgentId: mocks.tryResolveLegacyCompatibilityAgentId,
 }));
 
 // mock-isolation: Hook toggle fixtures own the config snapshot and write receipt without touching operator state.
@@ -135,10 +124,6 @@ vi.mock("./plugins-install-command.js", () => ({
   runPluginInstallCommand: vi.fn(),
 }));
 
-vi.mock("./plugins-update-command.js", () => ({
-  runPluginUpdateCommand: vi.fn(),
-}));
-
 const sourceConfig = {
   hooks: {
     internal: {
@@ -209,14 +194,6 @@ function configureExplicitFleet() {
     },
   };
   mocks.getRuntimeConfig.mockReturnValue(config);
-  mocks.listAgentIds.mockReturnValue(["main", "research"]);
-  mocks.tryResolveLegacyCompatibilityAgentId.mockReturnValue(undefined);
-  mocks.resolveDefaultAgentId.mockImplementation(() => {
-    throw new Error("selection required");
-  });
-  mocks.resolveAgentWorkspaceDir.mockImplementation(
-    (_config: unknown, agentId: string) => `/tmp/openclaw-${agentId}-workspace`,
-  );
   mocks.readConfigFileSnapshot.mockResolvedValue({ sourceConfig: config, hash: "config-hash" });
   return config;
 }
@@ -229,18 +206,6 @@ describe("hooks CLI metadata config keys", () => {
     mocks.callGateway.mockRejectedValue(createGatewayCloseError());
     mocks.buildWorkspaceHookStatus.mockReturnValue(report);
     mocks.getRuntimeConfig.mockReturnValue(sourceConfig);
-    mocks.listAgentIds.mockReturnValue(["main"]);
-    mocks.resolveConfiguredAgentId.mockImplementation(
-      (_config: OpenClawConfig, agentId: string) => {
-        if (!mocks.listAgentIds().includes(agentId)) {
-          throw new Error(`Unknown agent id "${agentId}"`);
-        }
-        return agentId;
-      },
-    );
-    mocks.resolveAgentWorkspaceDir.mockReturnValue("/tmp/openclaw-hook-workspace");
-    mocks.resolveDefaultAgentId.mockReturnValue("main");
-    mocks.tryResolveLegacyCompatibilityAgentId.mockReturnValue("main");
     mocks.readConfigFileSnapshot.mockResolvedValue({ sourceConfig, hash: "config-hash" });
     mocks.replaceConfigFile.mockResolvedValue(undefined);
     readConfigMachineStateMock.mockReturnValue(undefined);
@@ -403,17 +368,16 @@ describe("hooks CLI metadata config keys", () => {
     expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
     expect(mocks.callGateway).not.toHaveBeenCalled();
     expect(mocks.buildWorkspaceHookStatus).not.toHaveBeenCalled();
-    expect(mocks.resolveDefaultAgentId).not.toHaveBeenCalled();
     expect(capture.runtimeLogs).toHaveLength(0);
   });
 
   it("uses hooks.status for the check read command", async () => {
-    mocks.listAgentIds.mockReturnValue(["main", "research"]);
+    const explicitFleet = configureExplicitFleet();
     mocks.callGateway.mockResolvedValue({ ...report, workspaceDir: "/gateway/research" });
     await runHooks("check", "--agent", "research", "--json");
     expect(mocks.getRuntimeConfig).toHaveBeenCalledWith({ skipPluginValidation: true });
     expect(mocks.callGateway).toHaveBeenCalledWith({
-      config: sourceConfig,
+      config: explicitFleet,
       method: "hooks.status",
       params: { agentId: "research" },
       timeoutMs: 1_500,
@@ -470,11 +434,50 @@ describe("hooks CLI metadata config keys", () => {
     expect(mocks.requestExitAfterOneShotOutput).not.toHaveBeenCalled();
   });
 
+  it.for([
+    ["--json", "enable", "metadata-key"],
+    ["disable", "display-name", "--json"],
+  ])("reports the committed hook setting for %j", async (args) => {
+    await runHooks(...args);
+    const enabled = args.includes("enable");
+    const nextConfig = structuredClone(sourceConfig);
+    Object.assign(nextConfig.hooks.internal.entries["metadata-key"], { enabled });
+    expect(mocks.replaceConfigFile).toHaveBeenCalledWith({ nextConfig, baseHash: "config-hash" });
+    expect(JSON.parse(capture.runtimeLogs.join("\n"))).toEqual({
+      name: "display-name",
+      hookKey: "metadata-key",
+      enabled,
+    });
+    expect(mocks.requestExitAfterOneShotOutput).toHaveBeenCalledWith(capture.defaultRuntime, 0);
+  });
+
+  it.for([
+    ["--json", "enable", "missing-hook"],
+    ["disable", "missing-hook", "--json"],
+  ])("routes JSON failures to the root renderer for %j", async (args) => {
+    await expect(runHooks(...args)).rejects.toMatchObject({
+      machineOutput: expect.stringContaining("missing-hook"),
+    });
+    expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
+    expect(capture.runtimeLogs).toEqual([]);
+  });
+
+  it("withholds success when lock release fails after the config write", async () => {
+    mocks.release.mockRejectedValueOnce(new Error("release failed"));
+    await expect(runHooks("enable", "display-name", "--json")).rejects.toMatchObject({
+      machineOutput: "release failed",
+    });
+    expect(mocks.replaceConfigFile).toHaveBeenCalledOnce();
+    expect(capture.runtimeLogs).toEqual([]);
+  });
+
   it("uses --agent for enable hook discovery", async () => {
     const explicitFleet = configureExplicitFleet();
     await runHooks("--agent", "research", "enable", "display-name");
-    expect(mocks.resolveDefaultAgentId).not.toHaveBeenCalled();
-    expect(mocks.resolveAgentWorkspaceDir).toHaveBeenCalledWith(explicitFleet, "research");
+    expect(mocks.buildWorkspaceHookStatus).toHaveBeenCalledWith(
+      path.resolve("/tmp/openclaw-research-workspace"),
+      expect.anything(),
+    );
     const nextConfig = structuredClone(explicitFleet);
     Object.assign(nextConfig.hooks.internal.entries["metadata-key"], { enabled: true });
     expect(mocks.replaceConfigFile).toHaveBeenCalledWith({
@@ -496,7 +499,7 @@ describe("hooks CLI metadata config keys", () => {
   });
 
   it("uses the selected local fallback for an older Gateway", async () => {
-    const explicitFleet = configureExplicitFleet();
+    configureExplicitFleet();
     mocks.callGateway.mockRejectedValue(
       new GatewayClientRequestError({
         code: "INVALID_REQUEST",
@@ -504,10 +507,8 @@ describe("hooks CLI metadata config keys", () => {
       }),
     );
     await runHooks("list", "--agent", "research", "--json");
-    expect(mocks.resolveDefaultAgentId).not.toHaveBeenCalled();
-    expect(mocks.resolveAgentWorkspaceDir).toHaveBeenCalledWith(explicitFleet, "research");
     expect(mocks.buildWorkspaceHookStatus).toHaveBeenCalledWith(
-      "/tmp/openclaw-research-workspace",
+      path.resolve("/tmp/openclaw-research-workspace"),
       expect.anything(),
     );
   });

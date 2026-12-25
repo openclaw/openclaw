@@ -552,7 +552,6 @@ it.each(["receipts", "exit"] as const)(
     });
     expect(worker.listenerCount("exit")).toBe(listeners + 1);
     if (settlement === "exit") {
-      // Native exit still proves cleanup when the remaining receipts never arrive.
       await pool.close();
     } else {
       for (const receipt of receipts.slice(16)) {
@@ -688,7 +687,6 @@ it.each(["message", "error", "exit"] as const)(
     reply(worker, "failed", "invalid");
     await rejected;
     await retirementFailed.promise;
-    // Both the cached owner failure and the slot retirement rejection must have settled.
     await nextTurn();
     const emitLateEvent = {
       message: () => reply(worker, "failed", "late reply from the same task"),
@@ -700,7 +698,6 @@ it.each(["message", "error", "exit"] as const)(
     expectRetained();
     await expect(failed.result).rejects.toBe(primary);
     await expect(failed.close()).rejects.toBe(cleanup);
-    // Observing the failure permits an explicit retry, never a retry from a late event.
     emitLateEvent();
     await nextTurn();
     expectRetained();
@@ -747,7 +744,6 @@ it("observes each failed stop once before a global close retries an owned task",
     },
     onRetirementFailure(error) {
       if (error === firstStop) {
-        // Let automatic retirement finish caching its rejection before close observes it.
         setImmediate(() => automaticFailure.resolve());
       }
     },
@@ -828,7 +824,6 @@ it("joins native exit when global close reenters healthy task completion", async
   const closingTask = task.close();
   try {
     await closingTask;
-    // A healthy task is detached before its completion observer reenters pool.close().
     await nextTurn();
     expect(completions).toBe(1);
     expect(worker.terminate).toHaveBeenCalledOnce();
@@ -873,3 +868,48 @@ it.each(["task-first", "pool-first"] as const)(
     expect(worker.terminate).toHaveBeenCalledOnce();
   },
 );
+
+it("adds a bounded worker only while an active task is stalled", async () => {
+  vi.useFakeTimers();
+  const pool = createPool(
+    { workerClass: "singleton" },
+    { stalledTasks: { afterMs: 1_000, extraWorkers: 1 } },
+  );
+  const brief = pool.run("brief", {});
+  const queued = pool.run("queued", {});
+  await vi.advanceTimersByTimeAsync(999);
+  expect(workers).toHaveLength(1);
+  reply(workerFor("brief"), "brief");
+  await brief;
+  const stalled = workerFor("queued");
+  expect(stalled).toBe(workerFor("brief"));
+
+  const next = pool.run("next", {});
+  const last = pool.run("last", {});
+  await vi.advanceTimersByTimeAsync(999);
+  expect(workers).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(workers).toHaveLength(2);
+  const extra = workerFor("next");
+  expect(extra).not.toBe(stalled);
+  expect(extra.options?.resourceLimits).toBeUndefined();
+  expect(extra.options).toEqual(stalled.options);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(workers).toHaveLength(2);
+  reply(extra, "next");
+  await next;
+  expect(workerFor("last")).toBe(extra);
+
+  reply(stalled, "queued");
+  await queued;
+  const serial = pool.run("serial", {});
+  await vi.advanceTimersByTimeAsync(0);
+  expect(
+    workers.some((worker) => worker.posted.mock.calls.some(([task]) => task.input === "serial")),
+  ).toBe(false);
+  reply(extra, "last");
+  await last;
+  reply(workerFor("serial"), "serial");
+  await serial;
+  expect(workers).toHaveLength(2);
+});

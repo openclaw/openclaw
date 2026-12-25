@@ -16,6 +16,7 @@ import { danger } from "openclaw/plugin-sdk/runtime-env";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { Client } from "../internal/discord.js";
 import { withDiscordRequestAuthority } from "../internal/request-authority.js";
+import { createDiscordHistoryEditWindow, type DiscordHistoryEditWindow } from "./history-edits.js";
 import type { DiscordIngressDispatchResult, DiscordIngressLifecycle } from "./ingress.js";
 import type { DiscordMessageEvent } from "./listeners.js";
 import { createDiscordLivePolicyReader, type DiscordLivePolicyReader } from "./live-policy.js";
@@ -23,6 +24,7 @@ import { createDiscordAvatarResolver } from "./message-avatar.js";
 import { resolveDiscordMessageChannelId } from "./message-channel-info.js";
 import {
   hasDiscordMessageStickers,
+  resolveDiscordReferencedReplyMessage,
   resolveDiscordReferencedReplyMessageId,
 } from "./message-forwarded.js";
 import type { DiscordMessagePreflightParams } from "./message-handler.preflight.types.js";
@@ -97,8 +99,6 @@ export function createDiscordMessageDispatcher(
 
   async function cleanupSkippedQueuedMessages() {
     params.abortSignal?.removeEventListener("abort", onAbort);
-    // These callbacks represent jobs accepted into the queue but not started.
-    // Running jobs remove their callback before processDiscordMessage owns cleanup.
     if (!lifecycleActive && skippedCleanup.size === 0) {
       return;
     }
@@ -146,6 +146,7 @@ export function createDiscordMessageDispatcher(
     abortSignal?: AbortSignal;
     turnAdoptionLifecycle?: DiscordIngressLifecycle;
     debounceKey?: string;
+    replyEdits?: { window: DiscordHistoryEditWindow; stop: () => void };
     prepared?: Awaited<
       ReturnType<typeof import("./message-debounce.js").prepareDiscordDebounceSource>
     >;
@@ -179,20 +180,22 @@ export function createDiscordMessageDispatcher(
       return createFlush({
         lifecycle: ingress.lifecycle,
         dispatch: async (admissionLifecycle) => {
+          const last = entries.at(-1);
           for (const entry of entries) {
             pendingDebounceEntries.delete(entry);
+            if (entry !== last) {
+              entry.replyEdits?.stop();
+            }
           }
-          const last = entries.at(-1);
           if (!last) {
             return;
           }
           const abortSignal = last.abortSignal;
-          if (abortSignal?.aborted) {
-            await ingress.cancel();
-            return;
-          }
           try {
-            // A retired attempt must release its debounce slot even if external I/O ignores abort.
+            if (abortSignal?.aborted) {
+              await ingress.cancel();
+              return;
+            }
             const ctx = await racePromiseWithAbortSignal(
               () =>
                 preflightMessage(last.data, last.client, {
@@ -220,18 +223,13 @@ export function createDiscordMessageDispatcher(
             };
             const cleanupSkipped = async () => {
               try {
-                // A skipped job never reached reply-lane adoption; reopen its durable claim.
                 await ingress.cancel();
               } catch (error) {
-                // Durable release is best-effort during shutdown. One failed claim
-                // must not strand the remaining accepted jobs or their pending tasks.
                 try {
                   params.runtime.error(
                     danger(`discord queued message cleanup failed: ${String(error)}`),
                   );
-                } catch {
-                  // Error reporting must not interrupt the remaining cleanup owners.
-                }
+                } catch {}
               } finally {
                 settlePending();
               }
@@ -241,11 +239,7 @@ export function createDiscordMessageDispatcher(
               return;
             }
             skippedCleanup.add(cleanupSkipped);
-            // Core reply admission owns session serialization. A transport event key
-            // lets later Discord messages reach active-run steering while this run continues.
             runQueue.enqueue(ctx.message.id, async ({ lifecycleSignal }) => {
-              // Once the task starts, normal process/commit handling owns cleanup.
-              // Leaving it in skippedCleanup would double-release replay state.
               skippedCleanup.delete(cleanupSkipped);
               try {
                 const processAbortSignal =
@@ -253,13 +247,14 @@ export function createDiscordMessageDispatcher(
                     ? AbortSignal.any([ctx.abortSignal, lifecycleSignal])
                     : (ctx.abortSignal ?? lifecycleSignal);
                 try {
-                  // The same event's retry also needs its message-keyed run slot back.
                   await racePromiseWithAbortSignal(async () => {
                     const { processDiscordMessage } = await loadMessageProcessRuntime();
-                    await processDiscordMessage({ ...ctx, abortSignal: processAbortSignal });
+                    await processDiscordMessage(
+                      { ...ctx, abortSignal: processAbortSignal },
+                      last.replyEdits?.window,
+                    );
                   }, processAbortSignal);
                   if (processAbortSignal?.aborted) {
-                    // Retain prior retry facts when cancellation ends ownership before delivery.
                     await ingress.cancel();
                   } else {
                     await ingress.settle();
@@ -276,7 +271,6 @@ export function createDiscordMessageDispatcher(
                 settlePending();
               }
             });
-            // Adoption releases the input lane; completion retains dispatch ownership.
             await pending;
           } catch (error) {
             if (abortSignal?.aborted) {
@@ -284,6 +278,8 @@ export function createDiscordMessageDispatcher(
               return;
             }
             throw error;
+          } finally {
+            last.replyEdits?.stop();
           }
         },
       });
@@ -294,6 +290,7 @@ export function createDiscordMessageDispatcher(
     onCancel: (entries) => {
       for (const entry of entries) {
         pendingDebounceEntries.delete(entry);
+        entry.replyEdits?.stop();
         const settlement = fanInChannelIngressLifecycles([entry.turnAdoptionLifecycle])
           .cancel()
           .catch((error: unknown) => {
@@ -319,11 +316,6 @@ export function createDiscordMessageDispatcher(
       : dispatcherShutdown.signal;
     try {
       abortSignal.throwIfAborted();
-      // Filter bot-own messages before they enter the debounce queue.
-      // The same check exists in preflightDiscordMessage(), but by that point
-      // the message has already consumed debounce capacity and blocked
-      // legitimate user messages. On active servers this causes cumulative
-      // slowdown (see #15874).
       const msgAuthorId = data.message?.author?.id ?? data.author?.id;
       if (params.botUserId && msgAuthorId === params.botUserId) {
         return { kind: "completed" };
@@ -341,6 +333,13 @@ export function createDiscordMessageDispatcher(
       if (channelId && author?.id) {
         const replyTargetId = resolveDiscordReferencedReplyMessageId(data.message);
         entry.debounceKey = `discord:${params.accountId}:${channelId}:${author.id}:reply:${replyTargetId ?? "none"}`;
+        if (!data.guild_id && replyTargetId && debouncer.shouldBuffer(entry)) {
+          const target = resolveDiscordReferencedReplyMessage(data.message);
+          if (target?.channelId === channelId && target.id === replyTargetId && target.author) {
+            const window = createDiscordHistoryEditWindow(client, channelId);
+            entry.replyEdits = { window, stop: window.subscribe(target) };
+          }
+        }
         if (data.guild_id && debouncer.shouldBuffer(entry)) {
           entry.prepared = await racePromiseWithAbortSignal(async () => {
             const { prepareDiscordDebounceSource } = await import("./message-debounce.js");
@@ -358,6 +357,7 @@ export function createDiscordMessageDispatcher(
                 botUserId: params.botUserId,
               },
               channelId,
+              replyTargetId,
             );
           }, abortSignal);
           abortSignal.throwIfAborted();
@@ -367,7 +367,6 @@ export function createDiscordMessageDispatcher(
       await debouncer.enqueue(entry);
       return { kind: options?.turnAdoptionLifecycle ? "deferred" : "completed" };
     } catch (err) {
-      // Cancellation before enqueue must reopen the durable claim, not tombstone it.
       if (abortSignal.aborted) {
         if (options?.turnAdoptionLifecycle) {
           await fanInChannelIngressLifecycles([options.turnAdoptionLifecycle]).cancel();
@@ -403,7 +402,6 @@ export function createDiscordMessageDispatcher(
       );
       return;
     }
-    // The REST owner rechecks this assertion after queueing and on rate-limit retries.
     const assertCurrent = () => {
       abortSignal.throwIfAborted();
       if (!lifecycleActive || ctx.isPolicyCurrent?.() !== true) {

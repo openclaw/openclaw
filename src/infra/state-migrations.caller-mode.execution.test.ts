@@ -170,7 +170,6 @@ describe("legacy state migration caller execution", () => {
     "settles $caller receipts before forwarding $failure during cancellation",
     async ({ caller, failure }) => {
       const fixture = await makeFixture();
-      // These receipt checks need no bundled plugins; both discovery routes use this root.
       const extensions = path.join(fixture.root, "extensions");
       fs.unlinkSync(extensions);
       fs.mkdirSync(extensions);

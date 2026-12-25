@@ -50,7 +50,6 @@ it("returns only scoped subscriptions from persistence without dropping cursor f
   }
 });
 
-// Stores a NUL-containing text key, unsupported by PostgreSQL text.
 test("keeps exact card matching and refreshes between calls", async () => {
   const { store, list, subscribe } = setup();
   const lower = await subscribe({ cardId: "card" });

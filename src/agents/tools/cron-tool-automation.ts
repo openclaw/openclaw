@@ -1,4 +1,3 @@
-/** Model actions bound to one admitted automation invocation. */
 import { avoidTrailingHighSurrogateBreak } from "@openclaw/normalization-core/utf16-slice";
 import type {
   CronScratchGetResult,
@@ -14,7 +13,7 @@ import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
   DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
   resolveToolResultBudget,
-  toolResultFitsDeliveryBudget,
+  toolResultFitsReader,
   type ToolResultBudget,
 } from "../tool-result-limits.js";
 import {
@@ -54,7 +53,7 @@ function scratchReadResult(
   }
   if (offset === undefined && maxChars === undefined) {
     const text = JSON.stringify({ ...snapshot, totalChars: content.length });
-    if (toolResultFitsDeliveryBudget(text, budget, maxBytes)) {
+    if (toolResultFitsReader(text, budget, maxBytes)) {
       return textResult(text, snapshot);
     }
   }
@@ -84,19 +83,15 @@ function scratchReadResult(
         : {}),
     };
     const text = JSON.stringify(page);
-    if (
-      (end > start || end === content.length) &&
-      toolResultFitsDeliveryBudget(text, budget, maxBytes)
-    ) {
+    if ((end > start || end === content.length) && toolResultFitsReader(text, budget, maxBytes)) {
       return textResult(text, offset === undefined && maxChars === undefined ? snapshot : page);
     }
     if (width <= 1) {
       const message = "The output budget is too small to return a scratch page.";
       if (offset === undefined && maxChars === undefined) {
-        // Prefer verifiable lengths, but never refuse a complete snapshot for lack of paging metadata.
         const compact = JSON.stringify(snapshot);
         return textResult(
-          toolResultFitsDeliveryBudget(compact, budget, maxBytes) ? compact : message,
+          toolResultFitsReader(compact, budget, maxBytes) ? compact : message,
           snapshot,
         );
       }
@@ -170,7 +165,7 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
           });
           const text = JSON.stringify(result);
           return textResult(
-            result.ok && !toolResultFitsDeliveryBudget(text, budget, maxBytes)
+            result.ok && !toolResultFitsReader(text, budget, maxBytes)
               ? JSON.stringify({ ok: true, currentRevision: result.currentRevision })
               : text,
             result,
@@ -182,11 +177,13 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
               "record_result is only available inside the currently running automation",
             );
           }
-          const outcome = params.outcome;
-          const result = recordResult({
-            outcome,
-            ...(params.summary !== undefined ? { summary: params.summary } : {}),
-          });
+          const result = recordResult(
+            {
+              outcome: params.outcome,
+              ...(params.summary !== undefined ? { summary: params.summary } : {}),
+            },
+            params.checks,
+          );
           return jsonResult({ ok: true, ...result });
         }
         case "next_check": {

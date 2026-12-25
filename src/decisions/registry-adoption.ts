@@ -5,7 +5,6 @@ import { isPluginRecordActive, isPluginRegistryRetired } from "../plugins/regist
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { getPluginRuntimeLoadContext } from "../plugins/runtime/load-context.js";
 
-/** Prepared Gateway views borrow the exact provider owner, not another circuit or admission pool. */
 export function adoptRuntimeDecisionProviders(
   target: PluginRegistry,
   runtime: PluginRegistry,

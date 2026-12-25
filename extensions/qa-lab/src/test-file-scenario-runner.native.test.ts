@@ -2,6 +2,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { validateQaEvidenceSummaryJson } from "./evidence-summary.js";
+import {
+  QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR,
+  QA_GOOGLE_ULTRA_STATE_DIR,
+} from "./google-ultra-admission.js";
 import { readQaScenarioPack } from "./scenario-catalog.js";
 import type { QaScenarioCommandExecution } from "./test-file-scenario-command-lifecycle.js";
 import {
@@ -52,10 +56,48 @@ function expectFailed(result: Awaited<ReturnType<typeof runPlaywright>>, failure
 afterEach(() => harness.cleanup());
 
 describe("qa test file scenario runner", () => {
-  it("keeps every Playwright scenario pattern aligned with an executable test", async () => {
+  it.each([
+    ["live-frontier", undefined, undefined],
+    ["live-frontier", "/synthetic/admitted", "/synthetic/admitted"],
+    ["mock-openai", "/synthetic/admitted", undefined],
+  ] as const)(
+    "only forwards Ultra admission to the matching script in %s mode (handoff: %s)",
+    async (providerMode, googleUltraStateDir, expected) => {
+      const repoRoot = await makeTempRepo("qa-google-ultra-env-");
+      const commands: QaScenarioCommandExecution[] = [];
+      await runQaTestFileScenarios({
+        ...QA_TEST_RUNNER_DEFAULTS,
+        repoRoot,
+        outputDir: path.join(repoRoot, ".artifacts", "qa-e2e", "ultra-env"),
+        providerMode,
+        envMode: "replace",
+        env: {
+          [QA_GOOGLE_ULTRA_STATE_DIR]: "/synthetic/selector",
+          [QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR]: "/synthetic/forged-capability",
+        },
+        googleUltraStateDir,
+        scenarios: [
+          { ...makeTestFileScenario("script", "test/ultra.ts"), id: "google-ai-ultra-oauth" },
+          makeTestFileScenario("script", "test/sibling.ts"),
+        ],
+        runCommand: async (command) => {
+          commands.push(command);
+          return { exitCode: 1, stdout: "", stderr: "synthetic" };
+        },
+      });
+      expect(commands).toHaveLength(2);
+      for (const command of commands) {
+        expect(command.env).not.toHaveProperty(QA_GOOGLE_ULTRA_STATE_DIR);
+      }
+      expect(commands[0]?.env?.[QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR]).toBe(expected);
+      expect(commands[1]?.env).not.toHaveProperty(QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR);
+    },
+  );
+
+  it("keeps native scenario patterns aligned with executable tests", async () => {
     for (const scenario of readQaScenarioPack().scenarios) {
       const execution = scenario.execution;
-      if (execution.kind !== "playwright" || !execution.testNamePattern) {
+      if (execution.kind === "flow" || execution.kind === "script" || !execution.testNamePattern) {
         continue;
       }
       const testSource = await fs.readFile(execution.path, "utf8");

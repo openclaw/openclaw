@@ -1,23 +1,12 @@
 ## Default Completeness Process
 
-Completeness is scored against the intended operator-visible workflow for each
-category, not against test breadth or implementation quality. The completeness
-reference files under `completeness/` define the category scope and
-any surface-specific variation from this default process.
+Score whether the intended user, operator, author or maintainer can complete
+the workflow, not test breadth or implementation quality. Include setup, use,
+inspection, recovery and relevant platform, provider, channel, security and
+lifecycle variants.
 
-By default, Completeness measures how fully OpenClaw exposes the intended
-surface capability set to the user, operator, author, or maintainer persona for
-that surface. Score whether each category delivers the full expected workflow,
-including setup, normal use, status or inspection, recovery, and important
-platform, provider, channel, security, or lifecycle variants where they apply.
-
-Treat `Surface-Specific Scoring Questions` and `Surface-Specific Guidance` as
-higher-priority instructions for that surface. The surface instructions may
-flesh out, narrow, or intentionally conflict with the default ideas here; when
-they do, follow the surface instructions and make the score rationale reflect
-that surface-specific instruction. If a reference file does not include
-surface-specific questions or guidance, apply this default process to the
-surface's `Category Scope`.
+Use each `completeness/` file’s `Category Scope`. Its `Surface-Specific Scoring Questions` and `Surface-Specific Guidance` override these defaults. Explain any
+such variation in the score rationale.
 
 For each category, ask:
 
@@ -44,11 +33,11 @@ Default Completeness bands:
 
 - `Clawesome` (95-100): complete across expected workflows, variants, and
   recovery branches, with only minor polish gaps.
-- `Stable` (80-95): the expected workflow set is broadly present, with only
+- `Stable` (80 to below 95): the expected workflow set is broadly present, with only
   bounded missing branches.
-- `Beta` (70-80): the main workflow exists, but meaningful branches or recovery
+- `Beta` (70 to below 80): the main workflow exists, but meaningful branches or recovery
   paths are still absent.
-- `Alpha` (50-70): only a partial capability set is present; users can complete
+- `Alpha` (50 to below 70): only a partial capability set is present; users can complete
   some core tasks but not the full expected workflow.
-- `Experimental` (0-50): the category exposes only fragments of the intended
+- `Experimental` (0 to below 50): the category exposes only fragments of the intended
   capability.

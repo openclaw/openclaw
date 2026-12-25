@@ -39,7 +39,6 @@ function lifecycleCases() {
       resolveElementRef(resolveObservation(state, observation.id, windowRef), elementRef);
     },
     window_moved() {
-      // Rediscovery retains the stable identity even after the window moves.
       const moved = { pid: 100, windowId: 10 };
       expect(issueWindowRef(state, moved)).toBe(windowRef);
       expect(resolveWindowRef(state, windowRef)).toEqual(moved);
@@ -49,7 +48,6 @@ function lifecycleCases() {
       resolveWindowRef(state, windowRef);
     },
     async in_flight_generation_change() {
-      // Exercise the post-await generation guard, not just pre-call validation.
       const session = driver();
       session.callTool.mockImplementationOnce(async () => {
         session.setGeneration("execution-2");

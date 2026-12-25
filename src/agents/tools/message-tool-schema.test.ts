@@ -52,27 +52,52 @@ describe("message schema variants", () => {
   });
 
   it.each([
-    "includeClawHub",
-    "includePresentation",
-    "includeDeliveryPin",
-    "includeBestEffort",
-  ] as const)("selects a fresh schema when %s changes", (flag) => {
+    { clawHub: "cards" },
+    { clawHub: "links" },
+    { includePresentation: true },
+    { includeDeliveryPin: true },
+    { includeBestEffort: true },
+  ] as const)("selects a fresh schema when %o changes", (flag) => {
     const first = buildMessageToolSchemaFromActions(["send"], options);
-    const changed = buildMessageToolSchemaFromActions(["send"], { ...options, [flag]: true });
-    expect(changed).not.toBe(first);
+    const changed = buildMessageToolSchemaFromActions(["send"], { ...options, ...flag });
     expect(changed).not.toEqual(first);
-    expect(buildMessageToolSchemaFromActions(["send"], { ...options, [flag]: true })).toBe(changed);
+    expect(buildMessageToolSchemaFromActions(["send"], { ...options, ...flag })).toBe(changed);
   });
 
-  it("admits a ClawHub search or one exact plugin package name", () => {
+  it("admits a ClawHub search or one exact plugin or skill", () => {
     const schema = buildMessageToolSchemaFromActions(["send"], {
       ...options,
-      includeClawHub: true,
+      clawHub: "cards",
     });
     const check = (clawhub: unknown) => Value.Check(schema, { action: "send", clawhub });
+    expect(check({ query: "Gmail", kind: "app" })).toBe(true);
     expect(check({ query: "whatsapp", kind: "plugin" })).toBe(true);
     expect(check({ plugin: "@scope/name" })).toBe(true);
+    expect(check({ skill: "@owner/slug" })).toBe(true);
     expect(check({ plugin: "@scope/name", official: true })).toBe(false);
+  });
+
+  it("exposes file output only when a capture-capable action is available", () => {
+    for (const action of ["read", "channel-list"]) {
+      const schema = buildMessageToolSchemaFromActions([action], options);
+      expect(schema.properties).toHaveProperty("output");
+      expect(Value.Check(schema, { action, output: "file" })).toBe(true);
+      expect(Value.Check(schema, { action, output: "other" })).toBe(false);
+    }
+    expect(buildMessageToolSchemaFromActions(["send"], options).properties).not.toHaveProperty(
+      "output",
+    );
+  });
+
+  it("exposes recipient lists only when broadcast is available", () => {
+    for (const actions of [["send"], ["react"], ["send", "react"]]) {
+      expect(buildMessageToolSchemaFromActions(actions, options).properties).not.toHaveProperty(
+        "targets",
+      );
+    }
+    const schema = buildMessageToolSchemaFromActions(["send", "broadcast"], options);
+    expect(schema.properties).toHaveProperty("targets");
+    expect(Value.Check(schema, { action: "broadcast", targets: ["channel:123"] })).toBe(true);
   });
 
   it("refreshes the action surface without changing an earlier schema", () => {

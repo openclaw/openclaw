@@ -5,6 +5,7 @@ import type { RuntimeEnv } from "../runtime.js";
 import type { finalizeSetupWizard } from "./setup.finalize.js";
 
 type Reachability = () => Promise<{ ok: boolean; detail?: string }>;
+type WaitForGateway = typeof import("../commands/onboard-helpers.js").waitForGatewayReachable;
 type Search = typeof import("../flows/search-setup.js");
 type ControlUi = typeof import("../commands/control-ui-handoff.js");
 type ModelAuth = typeof import("../agents/tools/model-config.helpers.js");
@@ -20,7 +21,7 @@ export function createFinalizeMocks() {
     runTui: vi.fn<(options: unknown) => Promise<void>>(async () => {}),
     restoreTerminalState: vi.fn(),
     probeGatewayReachable: vi.fn<Reachability>(async () => ({ ok: true })),
-    waitForGatewayReachable: vi.fn<Reachability>(async () => ({ ok: true })),
+    waitForGatewayReachable: vi.fn<WaitForGateway>(async () => ({ ok: true })),
     resolveControlUiHandoffTarget: vi.fn(async (params: { config: OpenClawConfig }) => ({
       documentUrl: "http://127.0.0.1:18789/",
       tlsConfig: params.config.gateway?.tls,
@@ -48,9 +49,7 @@ export function createFinalizeMocks() {
     resolveExistingKey: vi.fn<Search["resolveExistingKey"]>(() => undefined),
     hasExistingKey: vi.fn<Search["hasExistingKey"]>(() => false),
     hasKeyInEnv: vi.fn<Search["hasKeyInEnv"]>(() => false),
-    listConfiguredWebSearchProviders: vi.fn<WebSearch["listConfiguredWebSearchProviders"]>(
-      () => [],
-    ),
+    listWebSearchProviders: vi.fn<WebSearch["listWebSearchProviders"]>(() => []),
     hasAuthProfileForProvider: vi.fn<ModelAuth["hasAuthProfileForProvider"]>(() => false),
     isContainerEnvironment: vi.fn(() => false),
     startOnboardingGatewayProcess: vi.fn(async () => sessionGateway()),
@@ -61,7 +60,6 @@ export function createFinalizeMocks() {
       scheduled: outcome === "scheduled",
     }),
     resetFinalizeMocks: () => {
-      // mockReset restores vi.fn's original implementation; these retain overrides.
       const clearOnly = new Set([
         "runTui",
         "restoreTerminalState",

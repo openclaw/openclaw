@@ -4,6 +4,7 @@ import { i18n } from "../../i18n/index.ts";
 import {
   projectDevicePlacements,
   resolveAutomaticDevicePlacementDisabledReason,
+  resolveSelectedDevicePlacement,
 } from "./device-placement.ts";
 import type { DraftEnvironment } from "./discovery.ts";
 
@@ -31,6 +32,13 @@ function node(overrides: Partial<DraftEnvironment>): DraftEnvironment {
 describe("device placement projection", () => {
   beforeEach(() => i18n.setLocale("en"));
 
+  it("keeps showing an update while the device restarts", () => {
+    const updateStatus = { requestId: "request-1", phase: "restarting" as const };
+    expect(projectDevicePlacements([node({ status: "unavailable", updateStatus })])).toMatchObject([
+      { remediation: "update-device", updateStatus },
+    ]);
+  });
+
   it.each([
     [
       "ignores prototype capabilities",
@@ -45,12 +53,12 @@ describe("device placement projection", () => {
     [
       "missing live capacity",
       { workerSlots: undefined },
-      "Device capacity is unavailable. Restart its session hosting and try again.",
+      "Session capacity unknown. Pick another device.",
     ],
     [
       "offline durable host",
       { status: "unavailable", workerSlots: undefined },
-      "Device unavailable. Reconnect it and try again.",
+      "This device isn’t connected. Reconnect it and try again.",
     ],
     [
       "connected non-host",
@@ -60,7 +68,7 @@ describe("device placement projection", () => {
     [
       "update required",
       { issues: [updateIssue] },
-      "Update this device: run openclaw update, then reconnect. For a headless device, run openclaw node restart.",
+      "Update this device: stop its node, run openclaw update, then start the node again.",
     ],
   ] satisfies [string, Partial<DraftEnvironment>, string | undefined][])(
     "projects %s with one canonical eligibility decision",
@@ -81,6 +89,18 @@ describe("device placement projection", () => {
       ]);
     },
   );
+
+  it("points to location selection when the selected device is missing", () => {
+    const environments = [node({ id: "node:spare" })];
+    const devices = projectDevicePlacements(environments);
+
+    expect(
+      resolveSelectedDevicePlacement(devices, environments, {
+        deviceId: "runner",
+        autoDevice: false,
+      }),
+    ).toEqual({ ready: false, disabledReason: "Device unavailable. Choose where to start." });
+  });
 
   it("ignores non-node environment rows", () => {
     expect(

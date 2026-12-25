@@ -1,5 +1,14 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/schema/sessions-list.js";
+import { validateSessionsListParams } from "../../packages/gateway-protocol/src/validators/sessions.js";
+import {
+  addSession,
+  deleteSession,
+  markExited,
+  markProcessAwaitedByYield,
+  retireExecYieldWake,
+} from "../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -12,6 +21,7 @@ import { filterSessionEntries } from "./session-list-filters.js";
 import { listSessionFixture } from "./session-list.test-support.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
 import {
+  listProjectedSessions,
   prepareProjectedSessionList,
   prepareSessionRowSelection,
   selectSessionEntries,
@@ -89,11 +99,82 @@ it("skips visibility memo work for unrestricted lists and retains request filter
   expect(select({ activeOnly: true }).entries).toEqual([]);
 
   client.connect.scopes = ["operator.read"];
-  // Authority epochs own their memo; a changed caller receives a fresh one.
   const restricted = prepareProjectedSessionList({ projection, opts: {}, client, now });
   expect(selectSessionEntries(restricted.filters).entries.map(([key]) => key)).toEqual([
     sessionKey("own"),
   ]);
+});
+
+it("lists awaited commands without inventing runs or exposing detached and private work", async () => {
+  const projection = projectionFixture({
+    store: rows({
+      awaited: { createdActor: actor(adaId) },
+      "subagent:worker": { createdActor: actor(adaId), spawnedBy: sessionKey("awaited") },
+      detached: { createdActor: actor(adaId) },
+      hidden: { createdActor: actor(bobId), visibility: "draft" },
+      otherAgent: { createdActor: actor(adaId) },
+    }),
+  });
+  const client = createOperatorClient({ profileId: adaId, scopes: ["operator.read"] });
+  client.preparedSessionProfile = { profileId: adaId, aliases: new Set([adaId]), role: null };
+  const addCommand = (name: string) => {
+    const command = createProcessSessionFixture({ id: name, backgrounded: true });
+    command.scopeKey = name === "awaited" ? name : sessionKey(name);
+    command.sessionKey = sessionKey(name);
+    command.agentId = name === "otherAgent" ? "other" : "main";
+    command.notifySessionTarget = {
+      sessionId: "notification-recipient",
+      sessionKey: sessionKey("recipient"),
+      storePath: `${storePath}/sessions.json`,
+      generation: name,
+    };
+    addSession(command);
+    onTestFinished(() => deleteSession(command.id));
+    return command;
+  };
+  const commands = ["awaited", "detached", "hidden", "otherAgent"].map(addCommand);
+  const active = () =>
+    listProjectedSessions({
+      projection,
+      context: requestContext(cfg),
+      client,
+      opts: { activeOnly: true },
+    });
+  const running = async () =>
+    (
+      await listProjectedSessions({
+        projection,
+        context: requestContext(cfg),
+        client,
+        opts: { includeOwnerSessionCounts: true, limit: 1 },
+      })
+    ).ownerSessionCounts;
+  expect((await active()).sessions).toEqual([]);
+  for (const command of commands.filter((candidate) => candidate.id !== "detached")) {
+    await markProcessAwaitedByYield(command, command.id);
+  }
+  const waiting = (await active()).sessions;
+  expect(waiting.map((row) => row.key)).toEqual([sessionKey("awaited")]);
+  expect(waiting[0]).toMatchObject({
+    hasActiveRun: false,
+    activeRunIds: [],
+    waitingForBackgroundProcess: true,
+    yieldWaitReasons: ["background-command"],
+  });
+  expect(waiting[0]?.status).toBeUndefined();
+  expect(await running()).toEqual([{ profileId: adaId, open: 3, running: 1 }]);
+  await Promise.all(retireExecYieldWake("awaited", sessionKey("awaited"), "main"));
+  expect((await active()).sessions).toEqual([]);
+  expect(await running()).toEqual([{ profileId: adaId, open: 3, running: 0 }]);
+  await markProcessAwaitedByYield(commands[0]!, "awaited");
+  expect((await active()).sessions).toHaveLength(1);
+  markExited(commands[0]!, 0, null, "completed");
+  expect((await active()).sessions).toEqual([]);
+  const worker = addCommand("subagent:worker");
+  await markProcessAwaitedByYield(worker, worker.id);
+  expect(await running()).toEqual([{ profileId: adaId, open: 3, running: 1 }]);
+  markExited(worker, 0, null, "completed");
+  expect(await running()).toEqual([{ profileId: adaId, open: 3, running: 0 }]);
 });
 
 it.each([true, false])("pages owner-first rows with full-roster facets (ordered=%s)", (ordered) => {
@@ -141,6 +222,71 @@ it.each([true, false])("pages owner-first rows with full-roster facets (ordered=
       ],
     });
   }
+});
+
+it("pages snoozed sessions before counting and expires the window when any match wakes", () => {
+  const opts = { snoozedOnly: true, limit: 1 };
+  expect(validateSessionsListParams(opts)).toBe(true);
+  const projection = projectionFixture({
+    store: rows({
+      active: {},
+      expired: { snoozedUntil: now },
+      later: { snoozedUntil: now + 50 },
+      earlier: { snoozedUntil: now + 10 },
+    }),
+  });
+  const read = (at: number, offset = 0) =>
+    selectSessionEntries(
+      prepareSessionRowSelection(projection, { ...opts, offset }, { ordered: true, now: at }),
+    );
+  const first = read(now);
+  expect(first.entries.map(([key]) => key)).toEqual([sessionKey("later")]);
+  expect(first).toMatchObject({ totalCount: 2, nextOffset: 1, activityExpiresAt: now + 9 });
+  expect(read(now, 1).entries.map(([key]) => key)).toEqual([sessionKey("earlier")]);
+  expect(read(now + 10)).toMatchObject({
+    totalCount: 1,
+    hasMore: false,
+    activityExpiresAt: now + 49,
+  });
+  const expired = read(now + 50);
+  expect(expired.entries).toEqual([]);
+  expect(expired.activityExpiresAt).toBeUndefined();
+});
+
+it("stops ordered activity pages at expiry and keeps snoozed pin wakeups", () => {
+  const cutoff = now - 60_000;
+  const projection = projectionFixture({
+    store: rows({
+      oldest: { lastActivityAt: cutoff - 2, snoozedUntil: now + 10 },
+      expired: { lastActivityAt: cutoff - 1 },
+      current: { lastActivityAt: now },
+      boundary: { lastActivityAt: cutoff },
+    }),
+  });
+  const opts = { ...activityOpts, activeMinutes: 1 };
+  const select = (ordered: boolean, at: number, personalPins?: ReadonlyMap<string, number>) => {
+    const prepared = prepareSessionRowSelection(projection, opts, { ordered, now: at });
+    const getTarget = vi.fn(prepared.getTarget);
+    const page = selectSessionEntries({
+      ...prepared,
+      entriesSorted: ordered,
+      personalPins,
+      getTarget,
+    });
+    return { page, getTarget };
+  };
+
+  const first = select(true, now);
+  expect(first.page.entries.map(([key]) => key)).toEqual([sessionKey("current")]);
+  expect(first.page).toMatchObject({ totalCount: 2, activityExpiresAt: now });
+  expect(first.getTarget).not.toHaveBeenCalledWith(sessionKey("oldest"));
+  expect(select(false, now).page).toMatchObject({ totalCount: 2, activityExpiresAt: now });
+
+  const pins = new Map([[sessionKey("oldest"), 1]]);
+  expect(select(true, now + 1, pins).page).toMatchObject({
+    totalCount: 1,
+    activityExpiresAt: now + 9,
+  });
 });
 
 it("reports the age boundary of people outside the selected profile and returned page", async () => {

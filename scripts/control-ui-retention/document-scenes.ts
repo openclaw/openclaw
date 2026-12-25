@@ -62,16 +62,12 @@ async function returnToNewSession(page: Page, baseUrl: string) {
   await waitForControlUiRoute(page, { routeId: "new-session" });
 }
 
-// These boot-only surfaces require document navigation. The caller keeps the
-// browser context and CDP session alive to measure retirement across documents.
 export const documentScenes: DocumentScene[] = [
   {
     id: "document-gateway-confirmation",
     label: "Gateway URL confirmation: open and keep current Gateway",
     scenario: { ...baseScenario, awaitInitialRoster: false },
     visit: async (page, _gateway, baseUrl) => {
-      // A distinct path forces a document load; a hash change on /new would
-      // never re-run the boot-only connection confirmation.
       const url = new URL("/chat", baseUrl);
       url.hash = new URLSearchParams({ gatewayUrl: remoteGatewayUrl }).toString();
       const response = await page.goto(url.href);
@@ -98,8 +94,6 @@ export const documentScenes: DocumentScene[] = [
       },
     },
     visit: async (page, gateway, baseUrl) => {
-      // Mock response overrides persist through reload in this browser context.
-      // Refresh only fixture deadlines; retain native clocks for the census.
       await gateway.setMethodResponse("approval.get", { approval: pendingApproval() });
       await page.goto(new URL(`/approve/${approvalId}`, baseUrl).href);
       const approval = page.locator("openclaw-approval-page");

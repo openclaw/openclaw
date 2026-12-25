@@ -22,6 +22,12 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 const suite = createControlUiE2eSuite({
   name: "Control UI chat composer redesign",
 });
+const composerSession = {
+  key: "agent:main:main",
+  kind: "direct",
+  model: "gpt-5.5",
+  modelProvider: "openai",
+};
 type Model = NonNullable<ControlUiMockGatewayScenario["models"]>[number];
 const modelFixture = (extra: Partial<Model> = {}): Model => ({
   id: "gpt-5.5",
@@ -31,6 +37,77 @@ const modelFixture = (extra: Partial<Model> = {}): Model => ({
 });
 
 suite.define(() => {
+  it.each([
+    { width: 390, height: 844 },
+    { width: 1280, height: 900 },
+  ])("shows model provider, reasoning and speed in the composer at $width px", async (viewport) => {
+    await suite.withPage({ viewport }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        agentModel: "openai/gpt-5.5",
+        historyMessages: [{ role: "assistant", content: "Ready to review the draft." }],
+        sessions: [
+          {
+            ...composerSession,
+            thinkingLevel: "high",
+            agentRuntime: { id: "openclaw", source: "session" },
+          },
+        ],
+        models: [
+          modelFixture({
+            reasoning: true,
+            thinkingLevels: [
+              { id: "low", label: "low" },
+              { id: "high", label: "high" },
+            ],
+            thinkingDefault: "high",
+            supportsFastMode: true,
+            available: true,
+            agentRuntime: { id: "openclaw", source: "model" },
+            serviceTiers: ["priority", "ultrafast"],
+          }),
+        ],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const composer = page.locator(".agent-chat__input--chat");
+      const editor = composer.locator("textarea");
+      await editor.fill("Keep this draft.");
+      const model = composer.locator("[data-chat-model-select]");
+      const effort = composer.locator("[data-chat-thinking-select]");
+      await polledVisible(effort).toBe(true);
+      const narrow = viewport.width === 390;
+      const effortIndicator = narrow
+        ? ".chat-controls__effort-gauge"
+        : ".chat-controls__inline-select-label";
+      const speedIndicator = narrow
+        ? ".chat-controls__effort-fast-badge"
+        : ".chat-controls__effort-zap";
+      const providerIcon = model.locator('[data-provider-icon="codex"]');
+      await polledCount(providerIcon).toBe(1);
+      if (!narrow) {
+        await polledVisible(providerIcon).toBe(true);
+      }
+      await polledVisible(effort.locator(effortIndicator)).toBe(true);
+      await polledAttribute(effort, "aria-label").toContain("High");
+      await effort.click();
+      await composer.getByRole("radio", { name: "Fast", exact: true }).click();
+      await polledAttribute(effort, "aria-label").toContain("Fast");
+      await polledVisible(effort.locator(speedIndicator)).toBe(true);
+      await composer.getByRole("radio", { name: "Ultrafast", exact: true }).click();
+      await polledAttribute(effort, "aria-label").toContain("Ultrafast");
+      await polledVisible(
+        effort.locator(speedIndicator + ".chat-controls__effort-zap--ultrafast"),
+      ).toBe(true);
+      expect((await gateway.getRequests("sessions.patch")).map(({ params }) => params)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ fastMode: true }),
+          expect.objectContaining({ fastMode: "ultrafast" }),
+        ]),
+      );
+      expect(await editor.inputValue()).toBe("Keep this draft.");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    });
+  });
+
   it.each([
     {
       reason: "auth-failed",
@@ -131,14 +208,15 @@ suite.define(() => {
         sessionKey: "main",
         state: "error",
       });
-      const notice = page.locator(".chat-error--reply");
-      await polledText(notice.locator(".app-toast__message")).toBe(
-        `${message}\n\nProvider: openai\nHTTP status: 401\nReason: refresh_token_reused\nType: invalid_request_error`,
+      const notice = page.locator(".chat-run-failure-row");
+      await polledVisible(notice.getByText(message, { exact: true })).toBe(true);
+      await polledText(notice.locator(".chat-run-failure__details")).toBe(
+        "Provider: openai\nHTTP status: 401\nReason: refresh_token_reused\nType: invalid_request_error",
       );
       const openModels = notice.getByRole("button", { name: "Open Models", exact: true });
       await polledVisible(openModels).toBe(true);
       expect(await notice.getByRole("button", { name: "Refresh", exact: true }).count()).toBe(0);
-      expect(await notice.locator("details, [aria-expanded], .report-issue-link").count()).toBe(0);
+      expect(await notice.locator("details, [aria-expanded]").count()).toBe(0);
       await polledCount(page.locator(".agent-chat__composer-status-band")).toBe(0);
       const textarea = page.locator(".agent-chat__input textarea");
       await expect.poll(() => textarea.isDisabled()).toBe(false);
@@ -178,7 +256,18 @@ suite.define(() => {
 
   it("keeps mobile picker panels reachable with an attachment-expanded composer", async () => {
     await suite.withPage({ viewport: { width: 393, height: 852 } }, async ({ page }) => {
-      const gateway = await installMockGateway(page);
+      const gateway = await installMockGateway(page, {
+        sessionTranscripts: {
+          [composerSession.key]: {
+            messages: [],
+            defaults: {
+              model: composerSession.model,
+              modelProvider: composerSession.modelProvider,
+              contextTokens: null,
+            },
+          },
+        },
+      });
       await page.goto(`${suite.server.baseUrl}chat`);
       await gateway.waitForRequest("sessions.messages.subscribe");
 
@@ -200,7 +289,6 @@ suite.define(() => {
         const visibleTrigger = composer.locator(trigger);
         await polledVisible(visibleTrigger).toBe(true);
         await visibleTrigger.click();
-        // The popup scales while opening; measure its settled viewport bounds.
         await waitForControlUiProofSurface(popup, [page.locator(menu)]);
         const [composerBox, footerBox, menuBox, triggerBox] = await Promise.all([
           layoutBox(composer),
@@ -214,7 +302,6 @@ suite.define(() => {
           expect(menuBox.x).toBeGreaterThanOrEqual(0);
           expect(right(menuBox)).toBeLessThanOrEqual(394);
         } else {
-          // The effort menu remains anchored above the composer.
           expect(menuBox.x).toBeCloseTo(16, 0);
           expect(right(menuBox)).toBeCloseTo(393 - 16, 0);
           expect(menuBox.width).toBeCloseTo(393 - 2 * 16, 0);
@@ -240,7 +327,6 @@ suite.define(() => {
       const modelMenu = composer.locator(".chat-controls__model-menu");
       const search = modelMenu.locator("[data-chat-model-search]");
       const result = modelMenu.locator('[data-chat-model-option="openai/gpt-5.5"]').first();
-      // A mobile keyboard reduces and may pan the visual viewport without resizing layout.
       for (const offsetTop of [0, 48, 520]) {
         await page.evaluate((offset) => {
           for (const [key, value] of Object.entries({ height: 380, offsetTop: offset })) {
@@ -281,8 +367,6 @@ suite.define(() => {
         microphonePicker.evaluate((node) => node.getBoundingClientRect().width);
       await expect.poll(pickerWidth).toBe(0);
       await page.emulateMedia({ reducedMotion: "no-preference" });
-      // Probe the actual hover transition inside its delay, independent of
-      // browser round trips that can outlast the dwell time on a loaded host.
       const hoverDelay = await microphonePickerShell.evaluateHandle((node) => ({
         proof: new Promise<{ delay: number; width: number }>((resolve, reject) => {
           const onTransition = (event: Event) => {
@@ -344,7 +428,6 @@ suite.define(() => {
       await expect.poll(shellWidth).toBe(0);
 
       await voice.hover();
-      // Assert the settled hover reveal, including its delayed CSS transitions.
       await microphonePickerShell.evaluate((node) => {
         for (const animation of node.getAnimations({ subtree: true })) {
           animation.finish();

@@ -56,8 +56,6 @@ function readDiscordRequesterSenderId(ctx: Ctx): string | undefined {
   if (currentProvider?.toLowerCase() === "discord") {
     return normalizeOptionalString(ctx.requesterSenderId);
   }
-  // The host binds a source-less scheduled edit to its saved native requester.
-  // The handoff guards that admitted invocation; requester fields never come from params.
   if (
     ctx.action === "channel-edit" &&
     !currentProvider &&
@@ -105,8 +103,6 @@ export async function tryHandleDiscordMessageActionGuildAdmin(params: {
     handleDiscordAction(
       { action: runtimeAction, accountId, ...values },
       cfg,
-      // Read-policy scoping stays with the caller's options; invocation cancellation
-      // is common to metadata reads, mutations, and moderation.
       actionOptions.callerSignal
         ? { ...options, callerSignal: actionOptions.callerSignal }
         : options,
@@ -264,8 +260,6 @@ export async function tryHandleDiscordMessageActionGuildAdmin(params: {
       readStringParam(actionParams, "filePath", { trim: false });
     const replyTo = readStringParam(actionParams, "replyTo");
 
-    // `message.thread-reply` (tool) uses `threadId`, while the CLI historically used `to`/`channelId`.
-    // Prefer `threadId` when present to avoid accidentally replying in the parent channel.
     const threadId = readStringParam(actionParams, "threadId");
     const channelId = threadId ?? resolveChannelId();
 
@@ -289,10 +283,6 @@ export async function tryHandleDiscordMessageActionGuildAdmin(params: {
     if (!query) {
       throw new Error("Discord search requires query text. Provide query or content.");
     }
-    // Fall back to the current session channel when no explicit channelId,
-    // channelIds, or guildId is provided. This lets the runtime resolve
-    // guildId from the channel without broadening explicitly-filtered or
-    // explicitly guild-scoped searches.
     const explicitChannelIds = readStringArrayParam(actionParams, "channelIds");
     const channelId =
       readStringParam(actionParams, "channelId") ??

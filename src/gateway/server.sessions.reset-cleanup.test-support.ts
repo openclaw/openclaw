@@ -1,7 +1,6 @@
 import { expect } from "vitest";
 import type { SessionAcpMeta } from "../config/sessions/types.js";
 
-/** Asserts the ACP metadata preserved across a Gateway session reset. */
 export function expectResetAcpState(acp: SessionAcpMeta | undefined): void {
   expect(acp).toMatchObject({
     backend: "acpx",
@@ -16,7 +15,6 @@ export function expectResetAcpState(acp: SessionAcpMeta | undefined): void {
   expect(acp?.identity?.acpxSessionId).toBeUndefined();
 }
 
-/** Builds resolved ACP metadata for reset cleanup fixtures. */
 export function resolvedAcpMeta(params: {
   recordId: string;
   backendSessionId: string;

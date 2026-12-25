@@ -1,4 +1,3 @@
-// Uses the real isolated sandbox listener with deterministic Gateway file data.
 import { writeFile } from "node:fs/promises";
 import type { Server } from "node:http";
 import { join } from "node:path";
@@ -46,7 +45,6 @@ let count=0;document.querySelector('#count').onclick=()=>document.querySelector(
 <section style="margin-top:1800px;padding-bottom:1200px"><h2 id="discrepancies">Discrepancies</h2>
 <h2 id="雪">Snow</h2><a name="legacy">Legacy section</a></section></body></html>`;
 const editedSource = source.replace("Local HTML page", "Unsaved HTML draft");
-// Self-contained reports with embedded data exceed the generic text-preview budget.
 const attachmentSource = `${source.replace(deferredScripts, "")}<!--${"x".repeat(1_700_000)}-->`;
 
 function fileResponse(content: string) {
@@ -266,8 +264,6 @@ suite.define(() => {
                 },
               },
             });
-            // Exercise the production app CSP, not a srcdoc demo that accidentally
-            // permits scripts only because a dev server omitted the app policy.
             await page.route(`${suite.server.baseUrl}chat`, (route) =>
               fulfillWithControlUiCsp(route, "Content-Security-Policy"),
             );
@@ -365,7 +361,6 @@ suite.define(() => {
                   }),
                 )
                 .toBe(true);
-              // Navigation must retain the document after the target has actually scrolled.
               expect(await originalHeading!.evaluate((element) => element.isConnected)).toBe(true);
               expect(
                 await heading.evaluate(
@@ -531,7 +526,10 @@ suite.define(() => {
             const document = outer.contentFrame().frameLocator("iframe");
             const heading = document.getByRole("heading", { name: "Review notes", exact: true });
             await heading.waitFor();
-            await panel.getByRole("status").filter({ hasText: "Use Source or Download" }).waitFor();
+            await panel
+              .getByRole("status")
+              .filter({ hasText: "Switch to Source to see the HTML." })
+              .waitFor();
             expect(
               await document
                 .locator('meta[http-equiv="Content-Security-Policy"]')

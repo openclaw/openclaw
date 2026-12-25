@@ -45,8 +45,6 @@ type PublishComposerInput = (
   wrap?: (edit: ComposerInputEdit, emit: () => void, next: string) => void,
 ) => void;
 
-/** Native CodeMirror extensions own decoration semantics. These hooks bridge
- * external draft state and input metadata without teaching the editor a token kind. */
 export type ComposerEditorOptions = {
   extensions: Extension;
   sync?: (view: EditorView, previous: string) => readonly StateEffect<unknown>[];
@@ -54,9 +52,6 @@ export type ComposerEditorOptions = {
   onEdit?: (update: ViewUpdate, publish: PublishComposerInput) => void;
 };
 
-/** CM owns layout, selection, history, clipboard and IME. The hidden native field
- * is only the existing controller's raw-value/event port; its geometry is never used.
- * The binding owns attribute observation and calls sync after external changes. */
 export type ComposerEditorSnapshot = {
   value: string;
   selection: { start: number; end: number; direction: "forward" | "backward" | "none" };
@@ -104,7 +99,6 @@ export function mountComposerEditor(
         attrs[name] = value;
       }
     }
-    // CodeMirror defaults these off for code; keep the composer's native text entry.
     attrs.spellcheck = String(input.spellcheck);
     attrs.autocorrect = input.getAttribute("autocorrect") ?? "on";
     attrs.autocapitalize = input.getAttribute("autocapitalize") ?? "sentences";
@@ -148,9 +142,6 @@ export function mountComposerEditor(
     } else if (event instanceof MouseEvent) {
       forwarded = new MouseEvent(event.type, event);
     } else if (event instanceof KeyboardEvent) {
-      // Copy named fields, never the event: WebKit also copies its legacy
-      // keyIdentifier, and an untrusted keydown carrying it runs default actions
-      // on the port (Backspace history navigation, Tab focus, page scrolling).
       forwarded = new KeyboardEvent(event.type, {
         bubbles: true,
         cancelable: event.cancelable,
@@ -184,9 +175,6 @@ export function mountComposerEditor(
     return forwarded.defaultPrevented;
   }
 
-  // A pointer press inside the selection may become a drag of that selection.
-  // A press that ends without a drag forgets it, so a later drag that has no
-  // mousedown of its own (touch) never restores an old selection.
   let grabbed: SelectionRange | undefined;
   const stopGrab = listen(
     input.ownerDocument,
@@ -214,7 +202,6 @@ export function mountComposerEditor(
         EditorView.lineWrapping,
         drawSelection({ drawRangeCursor: false }),
         undoHistory.of(history()),
-        // Textarea editing, not code editing: no auto-indent or line commands.
         keymap.of([
           { key: "Mod-z", run: redo, shift: redo, scope: "redo", preventDefault: true },
           { key: "Enter", run: insertNewline, shift: insertNewline },
@@ -224,8 +211,6 @@ export function mountComposerEditor(
         Prec.highest(
           EditorView.domEventHandlers({
             keydown(event) {
-              // Caps Lock can make Shift+Z lowercase. Try redo before CM matches
-              // the printable key without Shift against its ordinary undo binding.
               return forward(event) || (event.shiftKey && runScopeHandlers(view, event, "redo"));
             },
             keyup: forward,
@@ -249,7 +234,9 @@ export function mountComposerEditor(
               return false;
             },
             blur(event) {
-              forward(event);
+              if (!destroyed) {
+                forward(event);
+              }
               return false;
             },
             mousedown(event) {
@@ -266,9 +253,6 @@ export function mountComposerEditor(
               return false;
             },
             dragstart() {
-              // WebKit delivers a fast first mousemove before dragstart, so CodeMirror
-              // has already replaced the grabbed selection with a new one. Drag what
-              // the user grabbed; later handlers read the selection for the payload.
               if (grabbed && !view.state.selection.main.eq(grabbed)) {
                 view.dispatch({ selection: grabbed });
               }
@@ -276,8 +260,6 @@ export function mountComposerEditor(
               return false;
             },
             drop(event) {
-              // Files belong to the attachment owner, whose listener still receives
-              // the bubbling drop; CodeMirror must not also insert their contents.
               return Boolean(event.dataTransfer?.files.length);
             },
             paste(event) {
@@ -378,7 +360,6 @@ export function mountComposerEditor(
   });
 
   function forwardPaste(event: ClipboardEvent) {
-    // Existing attachment paste owns files; CM owns ordinary raw-text paste.
     publishSelection();
     const forwarded = new ClipboardEvent("paste", {
       bubbles: true,
@@ -395,9 +376,6 @@ export function mountComposerEditor(
   input.after(view.dom);
   input.hidden = true;
   const inputStyle = input.getAttribute("style");
-  // Cocoa WebKit moves the native caret when setSelectionRange targets a
-  // display:none field. Keep the raw port rendered, invisible and out of flow;
-  // content-visibility skips laying out its zero-width text on every keystroke.
   Object.assign(input.style, {
     contentVisibility: "hidden",
     display: "block",
@@ -411,8 +389,6 @@ export function mountComposerEditor(
   input.setAttribute("aria-hidden", "true");
   input.tabIndex = -1;
 
-  // Coalesces owner writes made in one task; they run inside Solid's apply
-  // phase, so the foreign renderer reconciles after that commit.
   function requestSync() {
     if (!syncScheduled) {
       syncScheduled = true;
@@ -426,8 +402,6 @@ export function mountComposerEditor(
     if (destroyed || syncing) {
       return;
     }
-    // Existing input owners may request autosize synchronously while CM is
-    // publishing a transaction. Reconcile only after that transaction finishes.
     if (publishing) {
       requestSync();
       return;
@@ -437,8 +411,6 @@ export function mountComposerEditor(
       const next = input.value;
       const previous = view.state.doc.toString();
       let effects = options.sync?.(view, previous) ?? [];
-      // History replays without selection filters. Validate the mapped selection when
-      // the owner restores atomic ranges, including when only their identities change.
       const selection =
         options.restoresAtomicRanges && effects.some(options.restoresAtomicRanges)
           ? view.state.selection
@@ -462,7 +434,6 @@ export function mountComposerEditor(
         input.style.getPropertyValue("--chat-composer-editor-height-limit"),
       );
       if (next !== previous) {
-        // A minimal raw-text change preserves history and unaffected selections.
         let from = 0;
         while (from < next.length && from < previous.length && next[from] === previous[from]) {
           from++;
@@ -484,8 +455,6 @@ export function mountComposerEditor(
         view.dispatch({ effects, selection, userEvent: "input.complete" });
       }
       if (!next && previous) {
-        // An owner clear (send, discard) ends the draft; undo must not restore it,
-        // matching a native textarea's programmatic value replacement.
         view.dispatch({ effects: undoHistory.reconfigure([]) });
         view.dispatch({ effects: undoHistory.reconfigure(history()) });
       }
@@ -542,8 +511,6 @@ export function mountComposerEditor(
       undo(view);
     },
   });
-  // Container queries can shrink the scrollport without a document change.
-  // Keep the active caret visible after that real geometry change.
   let resizeFrame: number | undefined;
   const requestViewportScroll = () => {
     if (destroyed) {
@@ -572,8 +539,6 @@ export function mountComposerEditor(
   resizeObserver?.observe(view.scrollDOM);
   const stopResize = resizeObserver ? undefined : listen(window, "resize", requestViewportScroll);
   if (initialHistory) {
-    // Native insertion already updated its owner while CM was loading. Seed
-    // text and recipient history without publishing that insertion twice.
     syncing = true;
     try {
       view.dispatch({

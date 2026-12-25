@@ -58,6 +58,7 @@ const CATALOG = {
       ["llm.responses", "llm.chat"],
       [["/v1/responses", "openai.responses"]],
       {
+        input: ["text", "image"],
         supportedReasoningEfforts: ["none", "low", "medium", "high", "xhigh", "max"],
         pricing: PRICING,
       },
@@ -103,8 +104,6 @@ function buildFetchGuard() {
 describe("ClawRouter provider catalog", () => {
   beforeEach(() => {
     clearLiveCatalogCacheForTests();
-    // These fixtures check catalog mapping and cache identity, not discovery timing.
-    // Keep the monotonic budget independent of runner stalls; cache TTL uses Date.now().
     vi.spyOn(performance, "now").mockReturnValue(0);
   });
   afterEach(() => vi.restoreAllMocks());
@@ -168,22 +167,14 @@ describe("ClawRouter provider catalog", () => {
     });
   });
 
-  it("retains known native image inputs without granting unknown OpenAI models", async () => {
-    const upstreamIds = [
-      "gpt-6.2-sol",
-      "gpt-6.2-astra",
-      "gpt-6.1-sol",
-      "gpt-6-sol",
-      "gpt-6-astra",
-      "gpt-4.1",
-      "gpt-4.1-mini",
-      "gpt-4.1-nano",
-      "gpt-6-unknown",
-    ];
+  it("takes reasoning and image input from the bundled row for the same upstream model", async () => {
     vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockImplementation(async () => ({
       response: Response.json({
         providers: [
-          ...upstreamIds.map((id) => catalogProvider("openai", "OpenAI", id, ["llm.responses"])),
+          ...["gpt-6-luna", "gpt-6.2-astra", "gpt-4.1", "gpt-6-unknown"].map((id) =>
+            catalogProvider("openai", "OpenAI", id, ["llm.responses"]),
+          ),
+          { ...catalogProvider("xai", "xAI", "grok-4.7", ["llm.chat"]), openaiCompatible: true },
           catalogProvider("deepseek", "DeepSeek", "gpt-6.1-sol", ["llm.chat"]),
         ],
       }),
@@ -191,23 +182,23 @@ describe("ClawRouter provider catalog", () => {
       release: async () => undefined,
     }));
     const provider = await buildClawRouterProviderConfig({ apiKey: "fixture-key" });
-    expect(Object.fromEntries(provider.models.map((model) => [model.id, model.input]))).toEqual({
-      "openai/gpt-6.2-sol": ["text", "image"],
-      "openai/gpt-6.2-astra": ["text", "image"],
-      "openai/gpt-6.1-sol": ["text", "image"],
-      "openai/gpt-6-sol": ["text", "image"],
-      "openai/gpt-6-astra": ["text", "image"],
-      "openai/gpt-4.1": ["text", "image"],
-      "openai/gpt-4.1-mini": ["text", "image"],
-      "openai/gpt-4.1-nano": ["text", "image"],
-      "openai/gpt-6-unknown": ["text"],
-      "deepseek/gpt-6.1-sol": ["text"],
+    expect(
+      Object.fromEntries(
+        provider.models.map(({ id, reasoning, input }) => [id, { reasoning, input }]),
+      ),
+    ).toEqual({
+      "openai/gpt-6-luna": { reasoning: true, input: ["text", "image"] },
+      "openai/gpt-6.2-astra": { reasoning: true, input: ["text", "image"] },
+      "openai/gpt-4.1": { reasoning: false, input: ["text", "image"] },
+      "openai/gpt-6-unknown": { reasoning: false, input: ["text"] },
+      "xai/grok-4.7": { reasoning: false, input: ["text"] },
+      "deepseek/gpt-6.1-sol": { reasoning: false, input: ["text"] },
     });
   });
 
   it("honors declared input before native facts or family heuristics and fails malformed input closed", async () => {
     const rows = [
-      { id: "declared-vision", upstream: "unknown", input: ["text", "image"] },
+      { id: "declared-vision", upstream: "unknown", input: ["text", "image", "audio"] },
       { id: "image-only", upstream: "unknown", input: ["image"] },
       { id: "text-sol", upstream: "gpt-6.1-sol", input: ["text"] },
       { id: "openai/gpt-5.6", upstream: "gpt-5.6", input: ["text"] },
@@ -247,6 +238,29 @@ describe("ClawRouter provider catalog", () => {
       contextTokens: 272_000,
       maxOutputTokens: 128_000,
     };
+    const googleRow = (id: string, input: string[]) =>
+      catalogProvider(
+        "google-gemini",
+        "Google",
+        id,
+        ["llm.stream"],
+        [
+          [
+            "/v1beta/models/${model}:streamGenerateContent",
+            "google.generate_content",
+            "stream_generate_content",
+          ],
+        ],
+        {
+          nativeCapabilities: {
+            version: "clawrouter.native-capabilities.v1",
+            endpoints: {
+              stream_generate_content: { input, contextWindow: 8192 },
+              generate_content: facts,
+            },
+          },
+        },
+      );
     const rows = [
       catalogProvider("openai", "OpenAI", "gpt-6.1-terra", ["llm.responses", "llm.chat"], [], {
         input: ["text"],
@@ -265,28 +279,8 @@ describe("ClawRouter provider catalog", () => {
           endpoints: { chat_completions: { ...facts, maxOutputTokens: 4096 } },
         },
       }),
-      catalogProvider(
-        "google-gemini",
-        "Google",
-        "gemini-test",
-        ["llm.stream"],
-        [
-          [
-            "/v1beta/models/${model}:streamGenerateContent",
-            "google.generate_content",
-            "stream_generate_content",
-          ],
-        ],
-        {
-          nativeCapabilities: {
-            version: "clawrouter.native-capabilities.v1",
-            endpoints: {
-              stream_generate_content: { input: ["text"], contextWindow: 8192 },
-              generate_content: facts,
-            },
-          },
-        },
-      ),
+      googleRow("gemini-test", ["text"]),
+      googleRow("gemini-audio", ["text", "audio"]),
     ];
     vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockResolvedValue({
       response: Response.json({ providers: rows }),
@@ -295,7 +289,8 @@ describe("ClawRouter provider catalog", () => {
     });
     const provider = await buildClawRouterProviderConfig({ apiKey: "fixture-key" });
     expect(provider.models.find((model) => model.id === "openai/gpt-6.1-terra")).toMatchObject({
-      input: ["text", "image"],
+      api: "openai-responses",
+      input: ["text", "image", "audio"],
       contextWindow: 1_050_000,
       contextTokens: 272_000,
       maxTokens: 64_000,
@@ -303,13 +298,16 @@ describe("ClawRouter provider catalog", () => {
     expect(
       provider.models.find((model) => model.id === "deepseek/deepseek-v4-flash"),
     ).toMatchObject({
-      input: ["text", "image"],
+      input: ["text", "image", "audio"],
       contextWindow: 1_050_000,
       maxTokens: 4096,
     });
     const google = provider.models.find((model) => model.id === "google-gemini/gemini-test");
     expect(google).toMatchObject({ input: ["text"], contextWindow: 8192 });
     expect(google).not.toHaveProperty("contextTokens");
+    expect(
+      provider.models.find((model) => model.id === "google-gemini/gemini-audio"),
+    ).toMatchObject({ api: "google-generative-ai", input: ["text", "audio"] });
   });
 
   it("rejects malformed endpoint input and ignores unknown capability versions", async () => {
@@ -464,7 +462,6 @@ describe("ClawRouter provider catalog", () => {
       expect(headers).toBeInstanceOf(Headers);
       expect((headers as Headers).get("authorization")).toBe("Bearer catalog-key-b");
 
-      // A cache hit does not renew the original deadline indefinitely.
       now.mockReturnValue(1_800_000_000_000 + 60 * 60_000);
       await buildClawRouterProviderConfig(params);
       expect(fetchGuard).toHaveBeenCalledTimes(4);
@@ -475,7 +472,6 @@ describe("ClawRouter provider catalog", () => {
 });
 
 describe("OpenCode catalog offer selection", () => {
-  // Independent wire expectations: do not derive these from the production transport table.
   const transports = [
     ["openai-responses", "llm.responses", "openai.responses", "/responses"],
     ["openai-completions", "llm.chat", "openai.chat_completions", "/chat/completions"],

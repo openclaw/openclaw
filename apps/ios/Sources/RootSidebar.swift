@@ -8,7 +8,6 @@ struct RootSidebar: View {
     @Bindable var model: RootSidebarModel
     @State private var scrollAnchor = RootSidebarScrollAnchor()
     @State private var pullToSearch = RootSidebarPullTracker()
-    @State private var collapsedParents: Set<String> = []
     @State private var shownChildren: [String: Int] = [:]
     @State private var presentedAttention: OpenClawChatAttentionPresentation?
     @State private var hasShownStartupSkeleton = false
@@ -26,10 +25,15 @@ struct RootSidebar: View {
 
     var body: some View {
         let categories = self.sessionCategories
+        let familyScope = SidebarFamilyExpansion.scope(
+            gatewayID: self.appModel.chatTranscriptCacheGatewayID,
+            profileID: self.appModel.sidebarProfileID ?? self.appModel.sidebarOwner?.profileID)
         let rowPass = SessionRowPass(
             selectedSessionKey: resolvedSelectedSessionKey,
             mainSessionKey: resolvedMainSessionKey,
             categories: categories,
+            familyScope: familyScope,
+            expandedParents: self.model.familyExpansion.parents(in: familyScope),
             approvals: self.appModel.pendingApprovalAttentionRequests)
         ScrollView {
             // Keep sections mounted when the keyboard pushes a row with a presented menu out of view.
@@ -183,7 +187,8 @@ struct RootSidebar: View {
     private func drawerSessionSections(rowPass: SessionRowPass) -> some View {
         let sessionSections = self.visibleSessionSections(categories: rowPass.categories)
         let sessionLayout = Self.sessionLayout(sessionSections)
-        let sidebarSessionKeys = Set(Self.flattened(sessionSections.flatMap(\.nodes)).map(\.session.key))
+        let sidebarSessionKeys = Self.sessionKeys(in: sessionSections)
+        let collapsedParents = sidebarSessionKeys.subtracting(rowPass.expandedParents)
         let actualSessionKeys = Set(self.model.sessions.map(\.key))
         let showsAllSessions = sidebarSessionKeys.intersection(actualSessionKeys).count >= 15
         return VStack(alignment: .leading, spacing: 16) {
@@ -194,7 +199,9 @@ struct RootSidebar: View {
                         isCollapsed: self.$pinnedSessionsCollapsed,
                         id: "RootTabs.Sidebar.PinnedSection")
                     if !self.pinnedSessionsCollapsed {
-                        ForEach(self.displayRows(sessionLayout.pinnedNodes)) { row in
+                        let pinnedRows = SessionFamilyRows.rows(
+                            sessionLayout.pinnedNodes, collapsed: collapsedParents, shownChildren: self.shownChildren)
+                        ForEach(pinnedRows) { row in
                             self.sessionTreeRow(row, rowPass: rowPass)
                         }
                     }
@@ -202,6 +209,7 @@ struct RootSidebar: View {
             }
             self.sessionsSection(
                 sections: sessionLayout.sections,
+                collapsedParents: collapsedParents,
                 hasPinnedSessions: !sessionLayout.pinnedNodes.isEmpty,
                 showsAllSessions: showsAllSessions,
                 rowPass: rowPass)
@@ -222,6 +230,7 @@ struct RootSidebar: View {
 
     private func sessionsSection(
         sections: [ChatSessionSidebarModel.Section],
+        collapsedParents: Set<String>,
         hasPinnedSessions: Bool,
         showsAllSessions: Bool,
         rowPass: SessionRowPass) -> some View
@@ -271,12 +280,15 @@ struct RootSidebar: View {
             if !self.sessionsCollapsed {
                 let rows = Self.sessionRows(
                     in: sections,
-                    collapsedParents: self.collapsedParents,
+                    collapsedParents: collapsedParents,
                     shownChildren: self.shownChildren)
                 if self.model.isRefreshing, self.model.sessions.isEmpty {
                     self.loadingSessionsRow
                 } else if rows.isEmpty, !hasPinnedSessions {
-                    Text(String(localized: "No sessions"))
+                    // Offline, an empty list is the connection, not the absence of chats.
+                    Text(self.appModel.isCommandSessionListAvailable
+                        ? String(localized: "No sessions")
+                        : String(localized: "Not connected"))
                         .font(OpenClawType.captionMedium)
                         .foregroundStyle(OpenClawSidebarPalette.muted)
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -359,20 +371,22 @@ struct RootSidebar: View {
         let needsApproval = self.needsApproval(mainKey, agentID: self.appModel.chatAgentId, in: approvals)
         let isSelected = self.selectedDestination == .chat &&
             self.resolvedSelectedSessionKey.caseInsensitiveCompare(mainKey) == .orderedSame
-        let mainSession = self.mainSessionEntry
+        let sessions = self.model.sessions
+        let mainSession = sessions.indices.first { sessions[$0].key == mainKey }.map { sessions[$0] }
         let mark = SessionRowActivityMark(session: mainSession)
         return HStack(spacing: 0) {
             Button {
                 self.appModel.openChat(sessionKey: mainKey)
                 self.selectSidebarDestination(.chat)
             } label: {
-                HStack(spacing: 10) {
+                HStack(alignment: .sidebarTitleCenter, spacing: 10) {
                     // One bubble for the one main chat; Sessions, the plural, has two.
                     RootSidebarIcon(systemName: "bubble.left", pointSize: 16)
                         .foregroundStyle(OpenClawSidebarPalette.text.opacity(0.82))
                     Text(String(localized: "Main chat"))
                         .font(OpenClawType.subheadMedium)
                         .lineLimit(1)
+                        .alignmentGuide(.sidebarTitleCenter) { $0[VerticalAlignment.center] }
                         .modifier(RootSidebarApprovalLabel(isVisible: needsApproval))
                     SessionRowActivityIndicator(mark: mark)
                 }
@@ -442,12 +456,6 @@ struct RootSidebar: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    /// Alias-aware main lookup: rosters may return namespaced keys
-    /// ("agent:<id>:main"), so raw comparison would drop Home's badges.
-    private var mainSessionEntry: OpenClawChatSessionEntry? {
-        self.model.sessions.first { $0.key == self.resolvedMainSessionKey }
-    }
-
     private var resolvedMainSessionKey: String {
         self.model.resolvedSessionKey(
             current: "main",
@@ -465,7 +473,7 @@ struct RootSidebar: View {
     }
 
     private func visibleSessionSections(categories: [String]) -> [ChatSessionSidebarModel.Section] {
-        RootSidebarModel.sections(
+        self.model.sections(.init(
             sessions: self.model.sessions,
             query: "",
             currentSessionKey: self.appModel.chatSessionKey,
@@ -477,7 +485,7 @@ struct RootSidebar: View {
             rosterIsComplete: self.model.isSessionRosterComplete,
             sessionRoutingContract: self.appModel.chatSessionRoutingContract,
             now: self.model.now,
-            personalPins: self.appModel.displayedSidebarPins)
+            personalPins: self.appModel.displayedSidebarPins))
     }
 
     struct SessionLayout: Equatable {
@@ -500,27 +508,27 @@ struct RootSidebar: View {
         self.appModel.sessionGroups.names(for: self.model.sessions)
     }
 
-    private static func flattened(_ nodes: [ChatSessionSidebarModel.Node]) -> [ChatSessionSidebarModel.Node] {
-        nodes.flatMap { [$0] + self.flattened($0.children) }
+    private static func sessionKeys(in sections: [ChatSessionSidebarModel.Section]) -> Set<String> {
+        var keys = Set<String>()
+        func collect(_ nodes: [ChatSessionSidebarModel.Node]) {
+            for node in nodes {
+                keys.insert(node.id)
+                collect(node.children)
+            }
+        }
+        for section in sections {
+            collect(section.nodes)
+        }
+        return keys
     }
 
-    /// The drawer lists families newest first, and stops before the family that would pass the cap, so a parent
-    /// never shows without the children it has open.
     static func sessionRows(
         in sections: [ChatSessionSidebarModel.Section],
         collapsedParents: Set<String>,
         shownChildren: [String: Int] = [:]) -> [SessionFamilyRow]
     {
-        let roots = ChatSessionSidebarModel.rows(sections.flatMap(\.nodes), byConversationActivity: true) { _ in
-            false
-        }.map(\.node)
-        var rows: [SessionFamilyRow] = []
-        for root in roots {
-            let family = SessionFamilyRows.rows([root], collapsed: collapsedParents, shownChildren: shownChildren)
-            guard rows.isEmpty || rows.count + family.count <= Self.recentSessionCap else { break }
-            rows += family
-        }
-        return rows
+        let roots = ChatSessionSidebarModel.recentRoots(in: sections, limit: Self.recentSessionCap)
+        return SessionFamilyRows.rows(roots, collapsed: collapsedParents, shownChildren: shownChildren)
     }
 
     static let recentSessionCap = 15
@@ -530,26 +538,13 @@ struct RootSidebar: View {
         let selectedSessionKey: String
         let mainSessionKey: String
         let categories: [String]
+        let familyScope: String
+        let expandedParents: Set<String>
         let approvals: [OpenClawChatAttentionRequest]
     }
 
-    private func displayRows(_ nodes: [ChatSessionSidebarModel.Node]) -> [SessionFamilyRow] {
-        SessionFamilyRows.rows(nodes, collapsed: self.collapsedParents, shownChildren: self.shownChildren)
-    }
-
-    /// Each level of children moves in by this much; the line under a parent sits under its title's first letter.
+    /// Each level of children moves in by this much.
     static let familyIndent: CGFloat = 18
-    static let familyGuideOffset: CGFloat = 13
-
-    private func familyGuides(depth: Int) -> some View {
-        ZStack(alignment: .leading) {
-            ForEach(0..<depth, id: \.self) { level in
-                SessionFamilyGuide(offset: Self.familyGuideOffset + CGFloat(level) * Self.familyIndent)
-            }
-        }
-        // Bridge the gap between drawer rows so the line reads as one.
-        .padding(.vertical, -2)
-    }
 
     @ViewBuilder
     private func sessionTreeRow(
@@ -564,32 +559,27 @@ struct RootSidebar: View {
                     SessionFamilyDisclosure(
                         parentID: node.id,
                         childCount: node.children.count,
-                        isExpanded: !self.collapsedParents.contains(node.id),
-                        font: .system(size: 11, weight: .semibold),
-                        countFont: OpenClawType.caption2Medium)
+                        isExpanded: rowPass.expandedParents.contains(node.id),
+                        chevronFont: .system(size: 11, weight: .semibold))
                     {
                         withAnimation(self.reduceMotion ? nil : .snappy(duration: 0.24)) {
-                            if !self.collapsedParents.insert(node.id).inserted {
-                                self.collapsedParents.remove(node.id)
-                            }
+                            self.model.familyExpansion.toggle(node.id, in: rowPass.familyScope)
                         }
                     }
+                    .font(OpenClawType.caption2Medium)
                 }
             }
             .padding(.leading, CGFloat(depth) * Self.familyIndent)
-            .background { self.familyGuides(depth: depth) }
             .modifier(RootSidebarAnchoredRow(id: node.id, anchor: self.scrollAnchor))
-        case let .showMore(parentID, depth, hiddenCount):
+        case let .showMore(parentID, depth, _, nextLimit):
             SessionFamilyShowMoreButton(
-                hiddenCount: hiddenCount,
-                leading: CGFloat(depth) * Self.familyIndent + 10,
-                font: OpenClawType.captionMedium)
+                leading: CGFloat(depth) * Self.familyIndent + 10)
             {
                 withAnimation(self.reduceMotion ? nil : .snappy(duration: 0.24)) {
-                    self.shownChildren[parentID] = SessionFamilyRows.nextLimit(after: self.shownChildren[parentID])
+                    self.shownChildren[parentID] = nextLimit
                 }
             }
-            .background { self.familyGuides(depth: depth) }
+            .font(OpenClawType.captionMedium)
             .accessibilityIdentifier("RootTabs.Sidebar.ShowMore.\(parentID)")
         }
     }
@@ -602,7 +592,7 @@ struct RootSidebar: View {
         let isSelected = session.key == rowPass.selectedSessionKey
         return HStack(spacing: 0) {
             RootSidebarSessionButton(
-                node: node,
+                session: session,
                 isSelected: isSelected,
                 mainSessionKey: rowPass.mainSessionKey,
                 categories: rowPass.categories,
@@ -610,7 +600,7 @@ struct RootSidebar: View {
                 needsApproval: self.needsApproval(
                     session.key, agentID: session.agentId ?? self.appModel.chatAgentId, in: rowPass.approvals),
                 open: self.selectSession,
-                performMutation: self.performSessionMutation,
+                refresh: { await self.model.refreshSessions(appModel: self.appModel) },
                 fork: self.forkSession)
                 .equatable()
             self.questionBadge(for: session)
@@ -735,23 +725,6 @@ struct RootSidebar: View {
         return String(localized: "Connection")
     }
 
-    private func performSessionMutation(
-        resetActiveSessionKey: String?,
-        _ operation: @escaping CommandSessionActionsModifier.Mutation)
-    {
-        Task {
-            do {
-                try await operation(self.appModel.makeChatTransport())
-                if resetActiveSessionKey == self.appModel.chatSessionKey {
-                    self.appModel.focusChatSession(nil)
-                }
-                await self.model.refreshSessions(appModel: self.appModel)
-            } catch {
-                // The row's action already said what failed, in a toast with Try again.
-            }
-        }
-    }
-
     private func forkSession(_ session: OpenClawChatSessionEntry) {
         Task {
             do {
@@ -779,9 +752,6 @@ struct RootSidebar: View {
 /// Session updates redraw the drawer and its attention badges, not the presented native menu.
 private struct RootSidebarAgentIdentity: View {
     @Environment(NodeAppModel.self) private var appModel
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.displayScale) private var displayScale
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let selectedAgent: AgentSummary
 
     var body: some View {
@@ -794,14 +764,9 @@ private struct RootSidebarAgentIdentity: View {
                     set: { self.appModel.setSelectedAgentId($0) }))
                 {
                     ForEach(agents, id: \.id) { agent in
-                        Label {
-                            Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
-                                .font(OpenClawType.subheadSemiBold)
-                        } icon: {
-                            self.agentMenuAvatarImage(agent)
-                                .renderingMode(.original)
-                        }
-                        .tag(agent.id)
+                        AgentMenuLabel(agent: agent)
+                            .font(OpenClawType.subheadSemiBold)
+                            .tag(agent.id)
                     }
                 } label: {
                     Text(String(localized: "Agent"))
@@ -825,9 +790,9 @@ private struct RootSidebarAgentIdentity: View {
 
     private func agentSelectorLabel(_ agent: AgentSummary, showsPicker: Bool) -> some View {
         HStack(spacing: 9) {
-            self.agentAvatarBadge(agent, size: 36)
+            AgentAvatarBadge(agent: agent, size: 36)
             Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
-                .font(OpenClawType.subheadSemiBold)
+                .font(OpenClawType.subheadSemiBold(growingBelowDefaultBy: 2))
                 .foregroundStyle(OpenClawSidebarPalette.textStrong)
                 .lineLimit(1)
             if showsPicker {
@@ -839,44 +804,6 @@ private struct RootSidebarAgentIdentity: View {
         }
         .frame(minHeight: 44, alignment: .leading)
         .contentShape(Rectangle())
-    }
-
-    private func agentAvatarBadge(_ agent: AgentSummary, size: CGFloat) -> some View {
-        ZStack {
-            if let image = self.appModel.agentAvatarImage(for: agent.id) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                Circle()
-                    .fill(OpenClawSidebarPalette.elevated)
-                    .overlay(Circle().strokeBorder(OpenClawSidebarPalette.hairline, lineWidth: 1))
-                // Initials only once the portrait is known to be missing, so they never flash before it.
-                if self.appModel.knowsAgentAvatar(for: agent.id) {
-                    Text(verbatim: AgentIdentityPresentation.badge(
-                        avatarText: agent.identity?["emoji"]?.value as? String,
-                        displayName: AgentIdentityPresentation.displayName(for: agent)))
-                        .font(OpenClawType.caption2Bold)
-                        .foregroundStyle(OpenClawSidebarPalette.textStrong)
-                        .minimumScaleFactor(0.65)
-                        .lineLimit(1)
-                }
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(Circle())
-        .accessibilityHidden(true)
-    }
-
-    private func agentMenuAvatarImage(_ agent: AgentSummary) -> Image {
-        let renderer = ImageRenderer(content: agentAvatarBadge(agent, size: 24)
-            .environment(\.colorScheme, self.colorScheme)
-            .environment(\.dynamicTypeSize, self.dynamicTypeSize))
-        renderer.scale = self.displayScale
-        guard let image = renderer.uiImage else {
-            return Image(systemName: "person.crop.circle")
-        }
-        return Image(uiImage: image)
     }
 }
 

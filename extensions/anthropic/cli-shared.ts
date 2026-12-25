@@ -18,8 +18,6 @@ const CLAUDE_PERMISSION_MODE_ARG = "--permission-mode";
 const CLAUDE_SETTING_SOURCES_ARG = "--setting-sources";
 const CLAUDE_EXCLUDE_DYNAMIC_SYSTEM_PROMPT_SECTIONS_ARG =
   "--exclude-dynamic-system-prompt-sections";
-// Claude Code 2.1.98 added this print-mode cache-control flag. Keep older
-// installations on their established argv when the startup probe cannot prove it.
 const CLAUDE_EXCLUDE_DYNAMIC_SYSTEM_PROMPT_SECTIONS_MINIMUM_VERSION = "2.1.98";
 // Claude Code 2.1.94 added this (hidden) print-mode flag. Adaptive thinking comes
 // back as an empty block without it, and managed turns load no setting sources, so
@@ -48,7 +46,6 @@ export function isClaudeCliProvider(providerId: string): boolean {
   return normalizeOptionalLowercaseString(providerId) === CLAUDE_CLI_BACKEND_ID;
 }
 
-/** Map OpenClaw's effective context budget to Claude Code's native compactor. */
 export function resolveClaudeCliAutoCompactEnv(
   contextTokenBudget: number | undefined,
 ): Record<string, string> | undefined {
@@ -64,16 +61,6 @@ export function resolveClaudeCliAutoCompactEnv(
   };
 }
 
-/**
- * Map OpenClaw's fixed thinking levels to Claude Code's per-process budget.
- *
- * Claude Code 2.x reads MAX_THINKING_TOKENS for print-mode runs and a positive
- * integer requests that fixed token budget. Claude Code owns the per-model
- * answer: models without budget or disabled thinking keep adaptive thinking
- * and take --effort, so the projection does not depend on the model id.
- * These fixed budgets match OpenClaw's canonical provider defaults in
- * packages/ai/src/providers/simple-options.ts.
- */
 export function resolveClaudeCliThinkingEnv(
   thinkingLevel: CliBackendResolveExecutionArgsContext["thinkingLevel"],
 ): Record<string, string> | undefined {
@@ -99,7 +86,6 @@ export function resolveClaudeCliThinkingEnv(
   }
 }
 
-/** Parse only stable versions; prereleases do not establish native feature support. */
 export function parseClaudeCodeVersion(versionOutput: string | undefined): string | undefined {
   return versionOutput?.match(/(?:^|\s)(\d+\.\d+\.\d+)(?=$|\s)/u)?.[1];
 }
@@ -147,7 +133,6 @@ function isOpenClawRequestedYolo(context: CliBackendResolveExecutionArgsContext)
   return resolveExecModePolicy(exec).mode === "full";
 }
 
-/** Keep filesystem settings user-scoped and normalize native permission flags together. */
 function normalizeClaudeBackendArgs(context: CliBackendResolveExecutionArgsContext): string[] {
   const args = context.baseArgs;
   const normalized: string[] = [];
@@ -194,7 +179,6 @@ function normalizeClaudeBackendArgs(context: CliBackendResolveExecutionArgsConte
   if (!hasSettingSources) {
     normalized.push(CLAUDE_SETTING_SOURCES_ARG, CLAUDE_SAFE_SETTING_SOURCES);
   }
-  // Root cannot compact in bypass mode; explicit permission modes still take precedence.
   if (
     !hasPermissionMode &&
     context.controlOperation !== "compact" &&
@@ -215,7 +199,6 @@ function applyClaudeCliEffortArgs(
     case "low":
       return [...stripClaudeEffortArgs(args), CLAUDE_EFFORT_ARG, "low"];
     case "adaptive":
-      // Adaptive runs delegate effort to Claude Code, so no static override may survive.
       return stripClaudeEffortArgs(args);
     case "medium":
     case "high":
@@ -227,8 +210,6 @@ function applyClaudeCliEffortArgs(
   }
 }
 
-// Claude Code owns fast mode: it ignores the flag for models without it and resends
-// a refused fast request (for example, no usage credits) at standard speed.
 function applyClaudeCliFastModeArgs(
   args: readonly string[],
   context: Pick<CliBackendResolveExecutionArgsContext, "fastMode">,
@@ -367,18 +348,26 @@ function stripClaudeArgs(
   return normalized;
 }
 
-function resolveClaudeCliSideQuestionExecutionArgs(baseArgs: readonly string[]): string[] {
+function resolveClaudeCliSideQuestionExecutionArgs(
+  baseArgs: readonly string[],
+  webSearch: boolean,
+): string[] {
   return [
     ...stripClaudeArgs(stripClaudeEffortArgs(baseArgs), {
       bare: CLAUDE_SIDE_QUESTION_BARE_ARGS,
       variadicValue: CLAUDE_SIDE_QUESTION_VARIADIC_VALUE_ARGS,
-      value: CLAUDE_SIDE_QUESTION_VALUE_ARGS,
+      value: webSearch
+        ? new Set([...CLAUDE_SIDE_QUESTION_VALUE_ARGS, "--fallback-model"])
+        : CLAUDE_SIDE_QUESTION_VALUE_ARGS,
     }),
     CLAUDE_SAFE_MODE_ARG,
     CLAUDE_TOOLS_ARG,
     "",
     CLAUDE_DISALLOWED_TOOLS_ARG,
-    CLAUDE_DENY_MCP_TOOLS_VALUE,
+    normalizeSortedUniqueTrimmedStringList([
+      ...readClaudeToolDenials(baseArgs),
+      CLAUDE_DENY_MCP_TOOLS_VALUE,
+    ]).join(","),
     CLAUDE_STRICT_MCP_CONFIG_ARG,
     CLAUDE_NO_SESSION_PERSISTENCE_ARG,
     CLAUDE_MAX_TURNS_ARG,
@@ -418,16 +407,11 @@ function resolveClaudeCliRestrictedExecutionArgs(
     variadicValue: CLAUDE_RESTRICTED_VARIADIC_VALUE_ARGS,
     value: CLAUDE_RESTRICTED_VALUE_ARGS,
   });
-  // Safe mode also suppresses explicit MCP, while bare mode drops OAuth. Empty
-  // setting sources plus restrictive flag settings isolate user customizations;
-  // machine-admin policy remains part of the trusted host boundary.
   normalized.push(
     CLAUDE_SETTING_SOURCES_ARG,
     "",
     CLAUDE_SETTINGS_ARG,
     CLAUDE_RESTRICTED_SETTINGS,
-    // /compact IS a native slash command: keep the restricted tool set for
-    // cache parity, but don't disable the command being executed.
     ...(options.preserveSlashCommands ? [] : [CLAUDE_DISABLE_SLASH_COMMANDS_ARG]),
     CLAUDE_NO_CHROME_ARG,
     CLAUDE_STRICT_MCP_CONFIG_ARG,
@@ -476,9 +460,14 @@ export function resolveClaudeCliExecutionArgs(
         [...new Set([...readClaudeToolDenials(normalizedArgs), "Bash"])].join(","),
       ]
     : normalizedArgs;
+  const webSearch =
+    context.executionMode === "side-question" &&
+    context.toolAvailability?.native.length === 1 &&
+    context.toolAvailability.native[0] === "WebSearch" &&
+    context.toolAvailability.openClaw.length === 0;
   const executionArgs =
     context.executionMode === "side-question"
-      ? resolveClaudeCliSideQuestionExecutionArgs(baseArgs)
+      ? resolveClaudeCliSideQuestionExecutionArgs(baseArgs, webSearch)
       : applyClaudeCliFastModeArgs(
           applyClaudeCliEffortArgs(baseArgs, context.thinkingLevel),
           context,
@@ -488,6 +477,9 @@ export function resolveClaudeCliExecutionArgs(
         preserveSlashCommands: context.controlOperation === "compact",
       })
     : executionArgs;
+  if (webSearch) {
+    resolvedArgs.push(CLAUDE_ALLOWED_TOOLS_ARG, "WebSearch");
+  }
   if (context.executionMode === "side-question") {
     return resolvedArgs;
   }

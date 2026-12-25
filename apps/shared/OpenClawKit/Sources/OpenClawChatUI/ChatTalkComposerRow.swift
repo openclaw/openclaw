@@ -105,7 +105,7 @@ struct ChatTalkComposerRow<Trailing: View>: View {
             if presentation.mark != .issue, let toggleMicrophone = self.control.toggleMicrophone {
                 self.muteButton(toggleMicrophone)
             }
-            self.state(presentation)
+            self.callState(presentation)
                 .frame(maxWidth: .infinity, alignment: .leading)
             self.trailing()
         }
@@ -135,7 +135,7 @@ struct ChatTalkComposerRow<Trailing: View>: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text(accessibility.label))
+        .accessibilityLabel(Text(self.control.endAccessibilityLabel ?? accessibility.label))
         .accessibilityValue(Text(accessibility.value))
         .accessibilityIdentifier("chat-end-talk")
         .chatActionContextMenu {
@@ -146,8 +146,8 @@ struct ChatTalkComposerRow<Trailing: View>: View {
     private func muteButton(_ toggle: @escaping @MainActor () -> Void) -> some View {
         let muted = self.control.isMicrophoneMuted
         return Button(action: toggle) {
-            Image(systemName: muted ? "mic.slash" : "mic")
-                .font(OpenClawChatTypography.composerGlyph)
+            ChatComposerMicSymbol.image(muted: muted)
+                .font(OpenClawChatTypography.composerMicGlyph)
                 .foregroundStyle(CleanChatComposerMetrics.footerInk)
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: self.controlHeight, height: self.controlHeight)
@@ -158,6 +158,28 @@ struct ChatTalkComposerRow<Trailing: View>: View {
         .accessibilityLabel(Text("Mute"))
         .accessibilityAddTraits(muted ? .isSelected : [])
         .accessibilityIdentifier("chat-talk-microphone")
+    }
+
+    @ViewBuilder
+    private func callState(_ presentation: ChatTalkPresentation) -> some View {
+        if let showCall = self.control.showCall, !presentation.offersSettings {
+            Button(action: showCall) {
+                HStack(spacing: 8) {
+                    self.state(presentation)
+                    Image(systemName: "chevron.up")
+                        .font(OpenClawChatTypography.caption)
+                        .foregroundStyle(CleanChatComposerMetrics.footerInk)
+                }
+                .frame(maxWidth: .infinity, minHeight: self.controlHeight, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("Return to call"))
+            .accessibilityValue(Text(presentation.status))
+            .accessibilityIdentifier("chat-show-talk")
+        } else {
+            self.state(presentation)
+        }
     }
 
     private func state(_ presentation: ChatTalkPresentation) -> some View {

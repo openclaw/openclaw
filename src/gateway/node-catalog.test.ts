@@ -1,15 +1,17 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { prepareDevicePairingBinding } from "../infra/device-pairing-binding.js";
 import type { DevicePairingBinding } from "../infra/device-pairing-read.types.js";
 import * as pairingReads from "../infra/device-pairing-store-readonly.js";
 import type { PairedDevice } from "../infra/device-pairing.types.js";
-import { NODE_WORKER_PRIVATE_COMMANDS } from "../infra/node-commands.js";
+import { NODE_UPDATE_COMMAND, NODE_WORKER_PRIVATE_COMMANDS } from "../infra/node-commands.js";
 import {
   NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE,
   type NodeWorkerHostDeclaration,
 } from "../infra/node-runner-inventory.js";
 import type { NodeWorkerBundleStatus } from "../shared/node-list-types.js";
+import { VERSION } from "../version.js";
 import { readKnownNodeCatalog } from "./node-catalog-read.js";
 import {
   getNodeWorkerSupervisorTransport,
@@ -95,7 +97,6 @@ function createCatalogFixture(
       pairingIdentity: binding.identity,
       pairingGeneration: binding.generation,
     });
-    // Include admitted malformed/legacy metadata without bypassing catalog publication.
     Object.assign(session, {
       declaredCaps: [],
       caps: [],
@@ -116,6 +117,7 @@ async function publishRunner(
   fixture: ReturnType<typeof createCatalogFixture>,
   workerHost: NodeWorkerHostDeclaration,
   bundle?: NodeWorkerBundleStatus,
+  protocolFeatures: readonly string[] = [],
 ) {
   const node = expectDefined(fixture.sessions[0], "live node");
   updateNodeRunnerInventory({
@@ -127,7 +129,11 @@ async function publishRunner(
   if (bundle) {
     const transport = getNodeWorkerSupervisorTransport(fixture.registry);
     const proof = expectDefined(await transport.getCurrentNode(node.nodeId), "runner proof");
-    transport.acceptBundleStatus?.(proof, { bundleHash: "a".repeat(64), status: bundle });
+    transport.acceptBundleStatus?.(proof, {
+      bundleHash: "a".repeat(64),
+      protocolFeatures,
+      status: bundle,
+    });
   }
 }
 
@@ -143,6 +149,47 @@ it("never projects private worker controls from persisted or pending state", asy
   const node = (await fixture.read()).nodes[0];
   expect(node?.commands).toEqual(["system.run"]);
   expect(node?.pendingDeclaredCommands).toEqual(["screen.snapshot"]);
+});
+
+it.each([
+  ["older", "2026.1.1", [NODE_UPDATE_COMMAND], false, true],
+  ["older without the command", "2026.1.1", [], false, undefined],
+  ["current", VERSION, [NODE_UPDATE_COMMAND], false, undefined],
+  ["current but update-required", VERSION, [NODE_UPDATE_COMMAND], true, true],
+  ["newer but update-required", "2099.1.1", [NODE_UPDATE_COMMAND], true, undefined],
+])(
+  "decides whether to offer an update to a node that is %s",
+  async (_label, version, sessionCommandsCeiling, updateRequired, updateSupported) => {
+    const fixture = createCatalogFixture({ nodeSurface: nodeSurface() }, [
+      { version, sessionCommandsCeiling },
+    ]);
+    if (updateRequired) {
+      const node = expectDefined(fixture.sessions[0], "live node");
+      updateNodeRunnerInventory({
+        registry: fixture.registry,
+        nodeId: node.nodeId,
+        connId: node.connId,
+        declaration: { protocolFeatures: ["node-worker-supervisor-v5"] },
+      });
+    }
+    const node = expectDefined((await fixture.read()).nodes[0], "catalog node");
+    expect(node.issues?.[0]?.code).toBe(updateRequired ? "update-required" : undefined);
+    expect(node.updateSupported).toBe(updateSupported);
+  },
+);
+
+it("stops offering an update while Gateway policy denies it", async () => {
+  const fixture = createCatalogFixture({ nodeSurface: nodeSurface() }, [
+    { version: "2026.1.1", sessionCommandsCeiling: [NODE_UPDATE_COMMAND] },
+  ]);
+  const offered = async () => (await fixture.read()).nodes[0]?.updateSupported;
+  expect(await offered()).toBe(true);
+  fixture.registry.refreshRuntimePolicy({
+    gateway: { nodes: { commands: { deny: [NODE_UPDATE_COMMAND] } } },
+  });
+  expect(await offered()).toBeUndefined();
+  fixture.registry.refreshRuntimePolicy({});
+  expect(await offered()).toBe(true);
 });
 
 it("falls back to the live node name when pairing has no name", async () => {
@@ -316,7 +363,6 @@ it("ignores malformed node capability entries instead of throwing", async () => 
 });
 
 it("normalizes non-string scalar fields from malformed pairing records (no nodes-status crash)", async () => {
-  // Corrupt persisted scalars must not reach status formatters' string operations.
   const device = pairedDevice({ platform: "linux", nodeSurface: nodeSurface() });
   Object.assign(device, {
     displayName: 654,
@@ -434,7 +480,7 @@ it("publishes detached immutable node metadata without private source fields", a
   expect(Object.keys(node).toSorted()).toEqual(
     `nodeId displayName platform version coreVersion uiVersion clientId clientMode
        deviceFamily modelIdentifier remoteIp caps commands computerUse sessionHost hostStats
-       workerSlots workerBundle nodePluginTools pathEnv permissions approvalState pendingRequestId
+       workerSlots workerBundle workerHost nodePluginTools pathEnv permissions approvalState pendingRequestId
        pendingDeclaredCaps pendingDeclaredCommands pendingDeclaredPermissions connectedAtMs
        lastConnectedAtMs lastDisconnectedAtMs lastActiveAtMs presenceUpdatedAtMs lastSeenAtMs
        lastSeenReason approvedAtMs paired connected`
@@ -481,7 +527,6 @@ it("keeps duplicate-source selection, newest pending request and last-seen tie p
       nodeSurface: nodeSurface({ displayName: "Selected", lastConnectedAtMs: 7 }),
       pendingNodeSurface: pendingSurface({ requestId: "newest", ts: 200 }),
     }),
-    // Keep the final device record distinct from the selected approved surface.
     pairedDevice({ lastSeenAtMs: 7, lastSeenReason: "device" }),
   ]);
   expect((await fixture.read()).nodes[0]).toMatchObject({
@@ -490,4 +535,62 @@ it("keeps duplicate-source selection, newest pending request and last-seen tie p
     lastSeenAtMs: 7,
     lastSeenReason: "surface",
   });
+});
+
+it.each([
+  { machine: "paired device", environmentOwned: false, requesterProcessStop: true },
+  { machine: "cloud node", environmentOwned: true, requesterProcessStop: false },
+])(
+  "reports requester Stop without a build report as $requesterProcessStop for a $machine",
+  async ({ environmentOwned, requesterProcessStop }) => {
+    const fixture = createCatalogFixture({ nodeSurface: nodeSurface() }, [{}]);
+    getNodeWorkerSupervisorTransport(fixture.registry).bindEnvironmentOwnership?.(
+      () => environmentOwned,
+    );
+    await publishRunner(fixture, {
+      enabled: true,
+      capacity: { total: 1, available: 1 },
+      requesterProcessStop: 1,
+    });
+    expect((await fixture.read()).nodes[0]).toMatchObject({
+      sessionHost: true,
+      workerHost: { requesterProcessStop },
+    });
+  },
+);
+
+it("reports requester Stop only when supervisor and installed bundle agree", async () => {
+  const fixture = createCatalogFixture({ nodeSurface: nodeSurface() }, [{}]);
+  const host = {
+    enabled: true as const,
+    capacity: { total: 1, available: 1 },
+    bundleRetention: 1 as const,
+    bundleStatus: 1 as const,
+  };
+  await publishRunner(fixture, host, { status: "installed", version: "older" });
+  expect((await fixture.read()).nodes[0]).toMatchObject({
+    sessionHost: true,
+    workerHost: { requesterProcessStop: false },
+  });
+  await publishRunner(
+    fixture,
+    { ...host, requesterProcessStop: 1 },
+    { status: "installed", version: "current" },
+  );
+  expect((await fixture.read()).nodes[0]).toMatchObject({
+    sessionHost: true,
+    workerHost: { requesterProcessStop: false },
+  });
+  await publishRunner(
+    fixture,
+    { ...host, requesterProcessStop: 1 },
+    { status: "installed", version: "current" },
+    [WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE],
+  );
+  expect((await fixture.read()).nodes[0]).toMatchObject({
+    sessionHost: true,
+    workerHost: { requesterProcessStop: true },
+  });
+  fixture.registry.unregister(expectDefined(fixture.sessions[0], "live node").connId);
+  expect((await fixture.read()).nodes[0]?.workerHost).toBeUndefined();
 });

@@ -1,3 +1,4 @@
+import { channel } from "node:diagnostics_channel";
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
@@ -27,6 +28,7 @@ import {
   setupGatewaySessionsHandlerTestHarness,
 } from "../test/server-sessions.test-helpers.js";
 import { createActiveRun, createChatAbortContext } from "./chat.abort.test-helpers.js";
+import type { GatewayClient } from "./client-types.js";
 
 setupGatewaySessionsHandlerTestHarness();
 
@@ -39,7 +41,6 @@ async function configureStore(storePath?: string) {
   testState.sessionStorePath = storePath;
   const config = await getGatewayConfigModule();
   config.clearRuntimeConfigSnapshot();
-  config.clearConfigCache();
   return config;
 }
 
@@ -140,7 +141,6 @@ test.each(["default", "fixed", "template", "absent"] as const)(
       { key: sessionKey },
       {
         context: detachedAbortContext(new Map([[runId, activeRun]])),
-        // Store routing is under test; the run records no owner, which only an admin may stop.
         client: { connect: { scopes: ["operator.admin"] } } as never,
       },
     );
@@ -223,6 +223,52 @@ test("native Stop persists before ACK and fences its successor until cleanup", a
     await Promise.allSettled([request, nativeSettlement, successor]);
     persistence.mockRestore();
   }
+});
+
+test("sessions.abort reports where a session Stop spends its time", async () => {
+  const agentId = "retired";
+  const sessionKey = `agent:${agentId}:phases`;
+  const storePath = path.join(requireStateDir(), "agents", agentId, "sessions", "sessions.json");
+  await replaceSessionEntry(
+    { agentId, sessionKey, storePath },
+    { sessionId: "session-phases", updatedAt: 42 },
+  );
+  const activeRun = createActiveRun(sessionKey, { agentId, sessionId: "session-phases" });
+  const stages = channel("openclaw.gateway.request.stages");
+  const published: Array<{ operation: string; phaseDurationsMs: Record<string, number> }> = [];
+  const listener = (message: unknown) => {
+    published.push(message as (typeof published)[number]);
+  };
+  const client: GatewayClient = {
+    connId: "abort-phases-client",
+    connect: {
+      minProtocol: 1,
+      maxProtocol: 1,
+      client: { id: "test", version: "1", platform: "test", mode: "test" },
+      scopes: ["operator.admin"],
+    },
+  };
+  stages.subscribe(listener);
+  try {
+    const result = await directSessionReq(
+      "sessions.abort",
+      { key: sessionKey },
+      { context: detachedAbortContext(new Map([["run-phases", activeRun]])), client },
+    );
+    expect(result).toMatchObject({ ok: true, payload: { status: "aborted" } });
+  } finally {
+    stages.unsubscribe(listener);
+  }
+  const phases = published.find(({ operation }) => operation === "sessions.abort");
+  expect(Object.keys(phases?.phaseDurationsMs ?? {})).toEqual(
+    expect.arrayContaining([
+      "lifecycle",
+      "stopSettlement",
+      "terminalPersistence",
+      "settlePersistence",
+      "response",
+    ]),
+  );
 });
 
 test("sessions.abort does not provision a configured agent store when no run exists", async () => {

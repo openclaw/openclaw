@@ -1,7 +1,7 @@
 import { X509Certificate } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { Agent as HttpAgent } from "node:http";
 import { Agent as HttpsAgent } from "node:https";
-import net from "node:net";
 import path from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
@@ -16,7 +16,6 @@ const WEBSOCKET_PING_INTERVAL_MS = 20_000;
 const WEBSOCKET_PONG_TIMEOUT_MS = 20_000;
 const MAX_CONSECUTIVE_MISSED_WEBSOCKET_PONGS = 5;
 
-/** Only the transport can prove that its buffered initialize never reached a peer. */
 export function isCodexWebSocketOpenFailure(error: unknown): boolean {
   const seen = new Set<Error>();
   let current = error;
@@ -30,7 +29,6 @@ export function isCodexWebSocketOpenFailure(error: unknown): boolean {
   return false;
 }
 
-/** Opens a WebSocket app-server transport and maps newline-delimited frames to stdout/stdin. */
 export function createWebSocketTransport(
   options: CodexAppServerStartOptions,
 ): CodexAppServerTransport {
@@ -48,7 +46,6 @@ export function createWebSocketTransport(
   };
   const websocketOptions: ClientOptions = {
     headers,
-    // Codex app-server closes Unix upgrade handshakes that offer compression.
     perMessageDeflate: false,
     ...(options.transport === "websocket"
       ? { handshakeTimeout: WEBSOCKET_HANDSHAKE_TIMEOUT_MS }
@@ -65,8 +62,6 @@ export function createWebSocketTransport(
       throw new Error("tlsPeerCertificate requires a WSS endpoint and one PEM certificate");
     }
     const admitted = new X509Certificate(pem);
-    // Use a fresh TLS connection for every upgrade. Neither ambient roots nor
-    // a resumed session may authorize another listener at the same address.
     websocketOptions.agent = new HttpsAgent({
       ca: pem,
       keepAlive: false,
@@ -81,10 +76,11 @@ export function createWebSocketTransport(
     });
   }
   const unixSocketPath = resolveCodexAppServerUnixSocketPath(options);
+  const unixAgentOptions = { socketPath: unixSocketPath, keepAlive: false };
   const socket = unixSocketPath
     ? new WebSocket("ws://localhost/", {
         ...websocketOptions,
-        createConnection: () => connectCodexAppServerUnixSocket(unixSocketPath),
+        agent: new HttpAgent(unixAgentOptions),
       })
     : new WebSocket(options.url, websocketOptions);
   const pendingFrames: string[] = [];
@@ -168,8 +164,6 @@ export function createWebSocketTransport(
     pendingFrames.push(trimmed);
   };
 
-  // `initialize` can be written before the WebSocket open event fires. Buffer
-  // whole JSON-RPC frames so stdio and websocket transports share call timing.
   socket.once("open", () => {
     opened = true;
     for (const frame of pendingFrames.splice(0)) {
@@ -253,7 +247,6 @@ export function createWebSocketTransport(
   stdin.once("close", closeSocket);
 
   return {
-    // Codex uses tungstenite defaults: one uncompressed frame is limited to 16 MiB.
     maxFrameBytes: 16 * 1024 * 1024,
     stdin,
     stdout,
@@ -276,11 +269,6 @@ export function createWebSocketTransport(
     once: (event, listener) => events.once(event, listener),
     off: (event, listener) => events.off(event, listener),
   };
-}
-
-/** Named local-only socket boundary for the egress classifier. */
-function connectCodexAppServerUnixSocket(socketPath: string): net.Socket {
-  return net.createConnection(socketPath);
 }
 
 export function resolveCodexAppServerUnixSocketPath(

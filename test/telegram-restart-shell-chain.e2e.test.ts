@@ -24,7 +24,6 @@ const RESUME = "The Gateway restarted while you were working.";
 const REQUEST = "Run the restart chain.";
 const FINAL = "RESTART_CHAIN_FINAL_7731";
 
-// The latest input is a restart notice, not a tool result from the same turn.
 function resumesAfterRestart(input: unknown): boolean {
   const items = Array.isArray(input) ? input : [];
   const last = items.findLastIndex(
@@ -37,7 +36,6 @@ function resumesAfterRestart(input: unknown): boolean {
     );
 }
 
-// A Gateway restart interrupts each shell call before it saves a result.
 it.skipIf(process.platform === "win32")(
   "delivers the final Telegram reply after shell calls in two chained restarts",
   { timeout: 180_000 },
@@ -148,6 +146,7 @@ it.skipIf(process.platform === "win32")(
       env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1", OPENCLAW_SKIP_CHANNELS: undefined },
       config: {
         ...base,
+        commands: { ownerAllowFrom: ["telegram:123"] },
         update: { checkOnStart: false },
         browser: { enabled: false },
         discovery: { mdns: { mode: "off" } },
@@ -188,10 +187,8 @@ it.skipIf(process.platform === "win32")(
       inboundReady = true;
       await withinTest(started[0]!.promise, signal);
       await restart();
-      // The second shell call runs inside the first restart's continuation.
       await withinTest(started[1]!.promise, signal);
       await restart();
-      // The model answers the second continuation; the requester must receive that answer.
       await vi.waitFor(() => expect(finals).toBe(1), { timeout: 60_000 });
       await vi.waitFor(() => expect(sends.filter((send) => send.text === FINAL)).toHaveLength(1), {
         timeout: 30_000,

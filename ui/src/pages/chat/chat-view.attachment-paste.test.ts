@@ -144,7 +144,6 @@ describe("chat attachment paste", () => {
     disabled.querySelector("section.chat")!.dispatchEvent(drop);
     expect(drop.defaultPrevented).toBe(true);
     expect(onAttachmentsChange).not.toHaveBeenCalled();
-    // Retained enabled render handlers also consume the current policy.
     getComposerTextarea(container).dispatchEvent(createPasteEvent("data:image/png;base64,YWJj"));
     expect(onAttachmentsChange).not.toHaveBeenCalled();
   });
@@ -206,6 +205,28 @@ describe("chat attachment paste", () => {
       setTimeout(resolve, 0);
     });
     expect(textarea.value).toBe("Draft: dic");
+  });
+
+  const draft = "Translate [TEXT] into French";
+  const replacement = "The replacement. ".repeat(70).trim();
+  it.each([
+    [draft, replacement, 0],
+    ["[TEXT] into French", "Translate ", 1],
+    ["[TEXT]", `Translate ${replacement} into French`, 0],
+  ] as const)("replaces %s with a long paste", async (selection, expected, cards) => {
+    const onAttachmentsChange = vi.fn<(attachments: ChatAttachment[]) => void>();
+    const textarea = getComposerTextarea(
+      renderChatView({ draft, getDraft: () => draft, onAttachmentsChange }),
+    );
+    textarea.focus();
+    const start = draft.indexOf(selection);
+    textarea.setSelectionRange(start, start + selection.length);
+    textarea.dispatchEvent(createPasteEvent(replacement));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    expect(onAttachmentsChange).toHaveBeenCalledTimes(cards);
+    expect(textarea.value).toBe(expected);
   });
 
   it("preserves pasted-text presentation and restore behavior across handoff", async () => {
@@ -331,7 +352,6 @@ describe("chat attachment reading", () => {
         await Promise.resolve();
         const failed = renderChatView(props);
         expect(failed.querySelectorAll(".chat-attachment-thumb")).toHaveLength(0);
-        expect(failed.querySelector(".chat-attachment-failures")).toBeNull();
         expect(getComposerTextarea(failed).value).toBe(props.draft);
         expect(notify).toHaveBeenCalledExactlyOnceWith({
           message: "File and image uploads are disabled.",

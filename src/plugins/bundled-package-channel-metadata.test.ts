@@ -108,13 +108,11 @@ it("keeps bundled channel schemas single-sourced from the generated metadata", (
       continue;
     }
     for (const channelId of channelIds) {
-      // Manifest copies override generated schemas and reject valid keys (#131292).
       expect(
         manifest.channelConfigs?.[channelId]?.schema,
         `${file}: ${channelId} schema must use generated metadata`,
       ).toBeUndefined();
     }
-    // WhatsApp has a distinct plugin-entry config surface.
     if ((manifest.id ?? dirName) !== "whatsapp") {
       expect(manifest.configSchema, `${file}: channel plugin-entry config must stay empty`).toEqual(
         { type: "object", additionalProperties: false, properties: {} },

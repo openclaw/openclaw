@@ -48,16 +48,25 @@ it("uses process env banner suppression when startup env is omitted", () => {
   expect(resolvePolicy("status", { env: {} }).hideBanner).toBe(false);
 });
 
-it("reserves stdout for the node worker protocol", () => {
-  expect(resolvePolicy("node worker")).toMatchObject({
-    hideBanner: true,
-    loadPlugins: false,
-    suppressDoctorStdout: true,
-    validateConfigOnly: true,
-    skipConfigGuard: false,
-  });
-  expect(resolvePolicy("node run").validateConfigOnly).toBeUndefined();
-});
+it.each(["node worker", "approvals native", "exec-approvals native"])(
+  "validates config without startup maintenance and reserves stdout for %s",
+  (command) => {
+    expect(resolvePolicy(command)).toMatchObject({
+      hideBanner: true,
+      loadPlugins: false,
+      suppressDoctorStdout: true,
+      validateConfigOnly: true,
+      skipConfigGuard: false,
+    });
+  },
+);
+
+it.each(["node run", "approvals get", "approvals set"])(
+  "keeps normal startup for %s",
+  (command) => {
+    expect(resolvePolicy(command).validateConfigOnly).toBeUndefined();
+  },
+);
 
 it.each([
   ["mcp serve", true],
@@ -67,4 +76,25 @@ it.each([
   ["status", false],
 ] as const)("reserves stdout only for protocol command %s: %s", (command, suppressed) => {
   expect(resolvePolicy(command).suppressDoctorStdout).toBe(suppressed);
+});
+
+it("keeps the bare sessions listing on stdout while --json still reserves it", () => {
+  expect(resolvePolicy("sessions").suppressDoctorStdout).toBe(false);
+  expect(resolvePolicy("sessions", { jsonOutputMode: true }).suppressDoctorStdout).toBe(true);
+});
+
+it("uses validate-only config guard for gateway-mode tui and full config guard for local modes", () => {
+  expect(resolvePolicy("tui", { argv: ["node", "openclaw", "tui"] })).toMatchObject({
+    validateConfigOnly: true,
+    skipConfigGuard: false,
+  });
+  expect(
+    resolvePolicy("tui", { argv: ["node", "openclaw", "tui", "--local"] }).validateConfigOnly,
+  ).toBeUndefined();
+  expect(resolvePolicy("chat", { argv: ["node", "openclaw", "chat"] }).validateConfigOnly).toBe(
+    undefined,
+  );
+  expect(
+    resolvePolicy("terminal", { argv: ["node", "openclaw", "terminal"] }).validateConfigOnly,
+  ).toBeUndefined();
 });
