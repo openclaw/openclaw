@@ -496,6 +496,7 @@ export function createPluginRuntimeMock(overrides: PluginRuntimeMockOverrides = 
             },
             flushKey: vi.fn(),
             cancelKey: vi.fn(() => false),
+            cancelKeyWhere: vi.fn(() => false),
             drain: async () => {
               await Promise.all(activeCompletions);
             },
