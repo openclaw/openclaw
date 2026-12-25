@@ -26,7 +26,10 @@ import {
   getSharedGatewayContextResolver,
   withPluginRuntimeGatewayContextResolver,
 } from "../plugins/runtime/gateway-request-scope.js";
-import { isGatewayRestartDraining } from "../process/gateway-work-admission.js";
+import {
+  getGatewayRestartDrainSignal,
+  waitForGatewayRestartFenceSettlement,
+} from "../process/gateway-work-admission.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { fold, readPendingOwed, withhold, type Owed } from "./owed.js";
@@ -68,7 +71,8 @@ type Waiting = OwedWake & {
 };
 
 const log = createSubsystemLogger("sessions/wake");
-const chats = new Map<string, Waiting[]>();
+/** Loops by Gateway start: a restart inside this process must not join a loop of the old Gateway. */
+const chatsByGateway = new WeakMap<AbortSignal, Map<string, Waiting[]>>();
 
 export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
   const key = JSON.stringify([
@@ -77,6 +81,9 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
     wake.owed.to.sessionKey,
   ]);
   const part: Part = { withdrawn: false, settled: createDeferredCore() };
+  const gateway = getGatewayRestartDrainSignal();
+  const chats = chatsByGateway.get(gateway) ?? new Map<string, Waiting[]>();
+  chatsByGateway.set(gateway, chats);
   const waiting = chats.get(key) ?? [];
   // Startup may scan a chat twice; the same result must not be folded into itself.
   const same = waiting.find((item) => item.owed.id === wake.owed.id);
@@ -87,22 +94,30 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
   }
   if (!chats.has(key)) {
     chats.set(key, waiting);
-    void runInDetachedAsyncContext(() => wakeUntilEmpty(key, waiting));
+    void runInDetachedAsyncContext(() => wakeUntilEmpty(waiting, gateway, () => chats.delete(key)));
   }
   return { withdraw: () => withdraw(waiting, part), settled: part.settled.promise };
 }
 
-async function wakeUntilEmpty(key: string, waiting: Waiting[]) {
+/** A restart request can still be turned down, so wait for the decision before giving up. */
+async function isShuttingDown(gateway: AbortSignal): Promise<boolean> {
+  await waitForGatewayRestartFenceSettlement();
+  return gateway.aborted;
+}
+
+async function wakeUntilEmpty(waiting: Waiting[], gateway: AbortSignal, onEnd: () => void) {
   let delayMs = SETTLE_MS;
   while (waiting.length > 0) {
-    await sleepWithAbort(delayMs, undefined, { ref: delayMs === SETTLE_MS });
+    // A shutdown ends the sleep early; the next line sees it.
+    await sleepWithAbort(delayMs, gateway, { ref: delayMs === SETTLE_MS }).catch(() => {});
+    const stopping = await isShuttingDown(gateway);
     const head = waiting[0];
-    if (!head || isGatewayRestartDraining()) {
+    if (!head || stopping) {
       break;
     }
     try {
       head.taken = true;
-      await wakeOnce(waiting, head);
+      await wakeOnce(waiting, head, gateway);
       delayMs = SETTLE_MS;
     } catch (error) {
       for (const item of waiting) {
@@ -123,14 +138,15 @@ async function wakeUntilEmpty(key: string, waiting: Waiting[]) {
       }
     }
   }
-  chats.delete(key);
+  // In the same step as the last check, so that a new result starts a new loop.
+  onEnd();
   for (const item of waiting.splice(0)) {
     finish(waiting, item, false);
   }
 }
 
 /** Returns when the head result is read or withheld. Throws when it should stay owed. */
-async function wakeOnce(waiting: Waiting[], head: Waiting): Promise<void> {
+async function wakeOnce(waiting: Waiting[], head: Waiting, gateway: AbortSignal): Promise<void> {
   const admissions: Admission[] = [];
   try {
     if (!(await refresh(waiting, head))) {
@@ -141,7 +157,7 @@ async function wakeOnce(waiting: Waiting[], head: Waiting): Promise<void> {
       return await end(waiting, head, "user-stop");
     }
     const outcome = await runTurn(head, target);
-    const unread = isGatewayRestartDraining() ? undefined : await readPendingOwed(head.owed);
+    const unread = (await isShuttingDown(gateway)) ? undefined : await readPendingOwed(head.owed);
     if (!unread) {
       return finish(waiting, head, outcome.status === "completed");
     }
@@ -155,7 +171,7 @@ async function wakeOnce(waiting: Waiting[], head: Waiting): Promise<void> {
     throw new Error(outcome.error ?? "the turn did not start");
   } catch (error) {
     const cause = resolvePendingInputEndCause(undefined, error);
-    if (cause === undefined || cause === "failed") {
+    if (gateway.aborted || cause === undefined || cause === "failed") {
       throw error;
     }
     await end(waiting, head, cause);

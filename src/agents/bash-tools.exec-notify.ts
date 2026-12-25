@@ -1,14 +1,12 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type {
-  SessionEventReceipt,
-  SessionEventTarget,
-} from "../auto-reply/reply/session-event-contract.js";
+import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
 import {
   captureSessionEventTargetForHost as captureSessionEventTarget,
   enqueueSessionEventForHost as enqueueSessionEvent,
 } from "../auto-reply/reply/session-event-handoff.js";
 import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
+import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { isMissingOwedExecRequester } from "../config/sessions/session-pending-input-value.js";
 import { captureOrdinaryOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
 import { restoreGatewayQueuedOperatorRecovery } from "../gateway/operator-run-recovery.js";
@@ -40,6 +38,7 @@ import {
   isOneShotRunSessionKey,
   isSubagentSessionKey,
 } from "../sessions/session-key-utils.js";
+import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
@@ -412,10 +411,16 @@ export async function captureOwedRequesterTarget(
  * with the run, so there is no later turn to wait for.
  */
 async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) {
-  const { target, release } = await admit();
-  let receipt: SessionEventReceipt;
+  // Does nothing when the turn read the result or the result was never saved.
+  const endUnread = (cause: SessionPendingInputEndCause) =>
+    withhold(owed, cause).catch((error: unknown) =>
+      logWarn(`exec: completion ${owed.id} stays owed (${formatErrorMessage(error)}).`),
+    );
+  let release: (() => void) | undefined;
   try {
-    receipt = enqueueSessionEvent(owed.text, {
+    const admission = await admit();
+    release = admission.release;
+    const receipt = enqueueSessionEvent(owed.text, {
       ...options,
       agentId: owed.to.agentId,
       sessionKey: owed.to.sessionKey,
@@ -425,28 +430,25 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
       execResultStored: stored,
       contextKey: owed.id,
       sourceTurnId: owed.id,
-      expectedTarget: target,
+      expectedTarget: admission.target,
     });
+    const settled = receipt.settled
+      .then(async (outcome) => {
+        if (outcome.status === "failed") {
+          logWarn(
+            `exec: completion delivery failed (${sessionKind(owed.to.sessionKey)} session; ${outcome.error}); inspect the process result.`,
+          );
+        }
+        await endUnread(outcome.status === "cancelled" ? "user-stop" : "failed");
+        return outcome.status === "completed";
+      })
+      .finally(() => release?.());
+    return { withdraw: receipt.cancel, settled };
   } catch (error) {
     release?.();
+    await endUnread(resolvePendingInputEndCause(undefined, error) ?? "failed");
     throw error;
   }
-  const settled = receipt.settled
-    .then(async (outcome) => {
-      if (outcome.status === "failed") {
-        logWarn(
-          `exec: completion delivery failed (${sessionKind(owed.to.sessionKey)} session; ${outcome.error}); inspect the process result.`,
-        );
-      }
-      // Does nothing when the turn read the result or the result was never saved.
-      await withhold(owed, outcome.status === "cancelled" ? "user-stop" : "failed").catch(
-        (error: unknown) =>
-          logWarn(`exec: completion ${owed.id} stays owed (${formatErrorMessage(error)}).`),
-      );
-      return outcome.status === "completed";
-    })
-    .finally(() => release?.());
-  return { withdraw: receipt.cancel, settled };
 }
 
 async function notifyOnExit(

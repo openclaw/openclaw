@@ -26,6 +26,7 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import * as sessionReads from "../config/sessions/session-entry-read-runtime.js";
+import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { removeCronRunContinuationSessionIfIdle } from "../cron/run-continuation-cleanup.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
@@ -405,6 +406,12 @@ test.for(["ordinary", "live cron", "queued cron", "ended cron", "cron ended duri
           expect(receipts).toHaveLength(0);
         }
         expect(model).not.toHaveBeenCalled();
+        // The run has no later turn, so its saved result must not stay queued.
+        await vi.waitFor(async () =>
+          expect((await listSessionPendingInputs({ ...exact, sessionId })).items).toMatchObject([
+            { state: "cancelled", endCause: "failed" },
+          ]),
+        );
       } else {
         await completion(signal);
         expect(receipts).toHaveLength(1);

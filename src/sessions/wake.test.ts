@@ -76,7 +76,8 @@ beforeEach(() => {
 afterEach(async () => {
   // Leave no chat loop waiting for the next test.
   rows.clear();
-  await vi.advanceTimersByTimeAsync(120_000);
+  gatewayWork.resetGatewayWorkAdmission();
+  await vi.advanceTimersByTimeAsync(0);
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -280,16 +281,42 @@ test("results for different session windows get their own turns", async () => {
 });
 
 test("a restart leaves every result for the next start", async () => {
-  using draining = vi.spyOn(gatewayWork, "isGatewayRestartDraining").mockReturnValue(true);
   const results = ["a", "b", "c"].map((id) => owed(id));
-  await vi.advanceTimersByTimeAsync(1_000);
-  expect(draining).toHaveBeenCalled();
-  expect(turns()).toEqual([]);
-  expect([...rows.keys()]).toEqual(["a", "b", "c"]);
-  expect(withheld).toEqual([]);
+  gatewayWork.markGatewayRestartDraining();
+  await vi.advanceTimersByTimeAsync(0);
   await expect(Promise.all(results.map((result) => result.settled))).resolves.toEqual([
     false,
     false,
     false,
   ]);
+  expect(turns()).toEqual([]);
+  expect([...rows.keys()]).toEqual(["a", "b", "c"]);
+  expect(withheld).toEqual([]);
+});
+
+test("a new Gateway in the same process does not reuse the old one's retry", async () => {
+  const oldAdmit = vi.fn(async () => {
+    throw new Error("the old Gateway is gone");
+  });
+  owed("a", { admit: oldAdmit });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(oldAdmit).toHaveBeenCalledTimes(1);
+
+  gatewayWork.markGatewayRestartDraining();
+  gatewayWork.resetGatewayWorkAdmission();
+  owed("a");
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(turns()).toEqual(["a"]);
+  expect(oldAdmit).toHaveBeenCalledTimes(1);
+});
+
+test("a restart that is turned down only delays the wake", async () => {
+  const restart = gatewayWork.beginGatewayRestartSignalAdmission();
+  const result = owed("a");
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(turns()).toEqual([]);
+  restart?.rollback();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(turns()).toEqual(["a"]);
+  await expect(result.settled).resolves.toBe(true);
 });

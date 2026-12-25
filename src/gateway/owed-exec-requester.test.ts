@@ -658,13 +658,16 @@ describe("configured channel owner's saved work after a restart", () => {
       const { exec, source, oweExec } = await ownerFixture(stateDir);
       await oweExec("exec:first", source);
       const abort = new AbortController();
-      using draining = vi.spyOn(gatewayWork, "isGatewayRestartDraining").mockReturnValue(true);
-      const wakes = await wakesDuring(async () => {
-        await scan(exec, exec.context, abort.signal);
-        abort.abort();
-      });
-      expect(draining).toHaveBeenCalled();
-      expect(wakes).toEqual([]);
+      try {
+        const wakes = await wakesDuring(async () => {
+          await scan(exec, exec.context, abort.signal);
+          gatewayWork.markGatewayRestartDraining();
+          abort.abort();
+        });
+        expect(wakes).toEqual([]);
+      } finally {
+        gatewayWork.resetGatewayWorkAdmission();
+      }
       expect((await pendingInputs.listSessionPendingInputs(exec.target)).items).toEqual([
         expect.objectContaining({ state: "queued" }),
       ]);
