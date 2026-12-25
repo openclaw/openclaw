@@ -487,7 +487,7 @@ export function createAgentPostgresMigrations(
         postgres: agentPostgresSql,
         postgresTextSearchVersion: 3,
       },
-      sql: `${agentCacheProjectionMigrationSql}
+      sql: `${agentCacheProjectionMigrationSql(agentPostgresRuntime.v48CacheIndexes)}
         UPDATE schema_meta SET schema_version = ${AGENT_CACHE_PROJECTION_SCHEMA_VERSION},
           app_version = '${VERSION.replaceAll("'", "''")}',
           updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)

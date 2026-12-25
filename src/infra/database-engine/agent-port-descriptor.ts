@@ -383,7 +383,7 @@ export async function loadAgentPortDescriptor(
         USING HINT = 'Repair through the voice store owner.'; END IF;
     END $voice$;\n` +
       portSql(agentPostgresRuntime.sql.slice(...metadata.postData)) +
-      (legacyCache ? "" : "\n" + backfillOpenVoiceSql),
+      (legacyCache ? "" : "\n" + backfillOpenVoiceSql(agentPostgresRuntime.v48CacheIndexes)),
     postgresOnlyTriggers: legacyCache ? [] : [{ name: openVoiceTrigger, table: "cache_entries" }],
     postgresPostData: (namespace) =>
       postgresSearchSql(

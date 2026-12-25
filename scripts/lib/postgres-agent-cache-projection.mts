@@ -5,20 +5,24 @@ import {
   openVoiceFunction,
   openVoiceFunctionBody,
   openVoiceFunctionSql,
-  openVoiceIndexes,
+  agentCacheIndexSql,
+  type AgentCacheIndexLayout,
+  openVoiceIndexLayout,
   openVoiceIndexSql,
   openVoiceTrigger,
   openVoiceTriggerSql,
 } from "../../src/state/openclaw-agent-cache-projection.ts";
-import type { Catalog } from "./postgres-schema-catalog.mts";
+import { postgresIndexExpressions, type Catalog } from "./postgres-schema-catalog.mts";
 
-export function projectAgentCache(data: Catalog): string {
-  const name = "cache_entries";
-  const table = data.tables.find((item) => item.name === name);
+export function projectAgentCache(data: Catalog): AgentCacheIndexLayout {
+  const tableName = "cache_entries";
+  const table = data.tables.find((item) => item.name === tableName);
+  const indexes: AgentCacheIndexLayout["indexes"][number][] = [];
+  let openPredicate = "";
   if (!table) {
-    return "";
+    return { indexes, openPredicate };
   }
-  const ddl = data.objects.find((item) => item.kind === "table" && item.name === name);
+  const ddl = data.objects.find((item) => item.kind === "table" && item.name === tableName);
   const primaryKey = '  PRIMARY KEY ("scope", "key")';
   assert.ok(ddl?.sql && ddl.sql.includes(primaryKey));
   ddl.sql = ddl.sql.replace(
@@ -30,7 +34,7 @@ export function projectAgentCache(data: Catalog): string {
     table.columns.push({ ...col, nullable: true, identity: false, default: null });
     data.objects.push({
       kind: "column",
-      table: name,
+      table: tableName,
       name: col.name,
       source,
       sql: openVoiceColumnDefinitions[i]!,
@@ -38,16 +42,33 @@ export function projectAgentCache(data: Catalog): string {
   }
 
   const legacy = [];
-  const replacementIndexes = Object.keys(openVoiceIndexes);
-  for (const item of data.objects.filter((o) => o.table === name && o.kind === "index")) {
-    const index = replacementIndexes.indexOf(item.name);
-    if (index < 0 && item.name !== "idx_agent_cache_updated") {
+  const replacements = new Map(
+    openVoiceIndexLayout.indexes.map(({ name }, i) => [name, openVoiceIndexSql[i]!]),
+  );
+  const columnTypes = new Map(table.columns.map(({ name, type }) => [name, type]));
+  for (const item of data.objects.filter((o) => o.table === tableName && o.kind === "index")) {
+    const replacement = replacements.get(item.name);
+    if (!replacement && item.name !== "idx_agent_cache_updated") {
       continue;
     }
     assert.ok(item.sql);
     legacy.push(item.sql);
-    if (index >= 0) {
-      item.sql = openVoiceIndexSql[index]!;
+    const { keys, predicate } = postgresIndexExpressions(
+      item.source,
+      columnTypes,
+      tableName,
+      table.columns,
+    );
+    assert.equal(Boolean(predicate), Boolean(replacement));
+    if (predicate) {
+      if (openPredicate) {
+        assert.equal(predicate, openPredicate, "voice indexes must select identical open rows");
+      }
+      openPredicate = predicate;
+    }
+    indexes.push({ name: item.name, keys, openOnly: Boolean(predicate) });
+    if (replacement) {
+      item.sql = replacement;
     } else {
       table.indexes--;
       item.sql = null;
@@ -60,12 +81,14 @@ export function projectAgentCache(data: Catalog): string {
   data.objects.push(
     {
       kind: "triggerFunction",
-      table: name,
+      table: tableName,
       name: openVoiceFunction,
       source: openVoiceFunctionBody,
       sql: openVoiceFunctionSql,
     },
-    { kind: "trigger", table: name, name: openVoiceTrigger, source, sql: openVoiceTriggerSql },
+    { kind: "trigger", table: tableName, name: openVoiceTrigger, source, sql: openVoiceTriggerSql },
   );
-  return legacy.join("\n\n");
+  const predecessor = { indexes, openPredicate };
+  assert.deepEqual(agentCacheIndexSql(predecessor), legacy);
+  return predecessor;
 }

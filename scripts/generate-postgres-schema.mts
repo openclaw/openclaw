@@ -279,7 +279,7 @@ export async function generatePostgresSchemas(
       db.close();
     }
     const data = catalogs[name]!;
-    let v48CacheIndexes = "";
+    let v48CacheIndexes: ReturnType<typeof projectAgentCache> | undefined;
     if (name === "agent") {
       // The cache-only v49 migration leaves unrelated SQLite additions deferred.
       if (OPENCLAW_AGENT_SCHEMA_VERSION <= 49) {

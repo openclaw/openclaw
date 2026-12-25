@@ -14,8 +14,27 @@ export const agentPostgresRuntime = {
   },
 
   get v48CacheIndexes() {
-    const value =
-      'CREATE INDEX "idx_agent_cache_updated" ON "cache_entries" (("scope") ASC, ("updated_at") DESC, ("key") ASC);\n\nCREATE INDEX "idx_agent_voice_session_open_scope" ON "cache_entries" ((CASE WHEN ("value_json" IS JSON) THEN CASE WHEN json_typeof(("value_json"::json -> \'agentId\')) = \'string\' THEN (("value_json"::json -> \'agentId\') #>> \'{}\') END ELSE NULL END) ASC NULLS FIRST, (CASE WHEN ("value_json" IS JSON) THEN CASE WHEN json_typeof(("value_json"::json -> \'sessionKey\')) = \'string\' THEN (("value_json"::json -> \'sessionKey\') #>> \'{}\') END ELSE NULL END) ASC NULLS FIRST, (CASE WHEN ("value_json" IS JSON) THEN CASE WHEN json_typeof(("value_json"::json -> \'origin\')) = \'string\' THEN (("value_json"::json -> \'origin\') #>> \'{}\') END ELSE NULL END) ASC NULLS FIRST) WHERE ("scope" = \'talk-client-voice-sessions\') AND (CASE WHEN ("value_json" IS JSON) THEN CASE WHEN json_typeof(("value_json"::json -> \'status\')) = \'string\' THEN (("value_json"::json -> \'status\') #>> \'{}\') END ELSE NULL END = \'open\');\n\nCREATE INDEX "idx_agent_voice_session_open_updated" ON "cache_entries" (("scope") ASC, ("updated_at") ASC) WHERE ("scope" = \'talk-client-voice-sessions\') AND (CASE WHEN ("value_json" IS JSON) THEN CASE WHEN json_typeof(("value_json"::json -> \'status\')) = \'string\' THEN (("value_json"::json -> \'status\') #>> \'{}\') END ELSE NULL END = \'open\');';
+    const value = {
+      indexes: [
+        {
+          name: "idx_agent_cache_updated",
+          keys: '(("scope") ASC, ("updated_at") DESC, ("key") ASC)',
+          openOnly: false,
+        },
+        {
+          name: "idx_agent_voice_session_open_scope",
+          keys: "((CASE WHEN (\"value_json\" IS JSON) THEN CASE WHEN json_typeof((\"value_json\"::json -> 'agentId')) = 'string' THEN ((\"value_json\"::json -> 'agentId') #>> '{}') END ELSE NULL END) ASC NULLS FIRST, (CASE WHEN (\"value_json\" IS JSON) THEN CASE WHEN json_typeof((\"value_json\"::json -> 'sessionKey')) = 'string' THEN ((\"value_json\"::json -> 'sessionKey') #>> '{}') END ELSE NULL END) ASC NULLS FIRST, (CASE WHEN (\"value_json\" IS JSON) THEN CASE WHEN json_typeof((\"value_json\"::json -> 'origin')) = 'string' THEN ((\"value_json\"::json -> 'origin') #>> '{}') END ELSE NULL END) ASC NULLS FIRST)",
+          openOnly: true,
+        },
+        {
+          name: "idx_agent_voice_session_open_updated",
+          keys: '(("scope") ASC, ("updated_at") ASC)',
+          openOnly: true,
+        },
+      ],
+      openPredicate:
+        "(\"scope\" = 'talk-client-voice-sessions') AND (CASE WHEN (\"value_json\" IS JSON) THEN CASE WHEN json_typeof((\"value_json\"::json -> 'status')) = 'string' THEN ((\"value_json\"::json -> 'status') #>> '{}') END ELSE NULL END = 'open')",
+    };
     Object.defineProperty(this, "v48CacheIndexes", {
       value,
       enumerable: true,
