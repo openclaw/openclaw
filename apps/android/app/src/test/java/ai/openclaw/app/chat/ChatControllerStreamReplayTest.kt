@@ -1079,6 +1079,17 @@ class ChatControllerStreamReplayTest {
       assertEquals("tool-guard: refused", completed.result)
 
       controller.handleGatewayEvent(
+        "agent",
+        """{"sessionKey":"main","runId":"$runId","ts":10,"stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"call-1","args":{}}}""",
+      )
+      controller.handleGatewayEvent(
+        "agent",
+        """{"sessionKey":"main","runId":"$runId","ts":10,"stream":"item","data":{"itemId":"tool:call-1","toolCallId":"call-1","kind":"tool","phase":"start","title":"Exec","status":"running"}}""",
+      )
+      assertTrue(controller.pendingToolCalls.value.isEmpty())
+      assertEquals(completed, controller.toolActivities.value.single())
+
+      controller.handleGatewayEvent(
         "session.tool",
         """{"sessionKey":"main","runId":"$runId","ts":12,"stream":"tool","data":{"phase":"result","name":"mcp_search","toolCallId":"call-2","isError":true,"result":{"status":"failed","error":"upstream timeout"}}}""",
       )
@@ -1086,6 +1097,20 @@ class ChatControllerStreamReplayTest {
       assertTrue(codexFailed.isComplete)
       assertEquals(true, codexFailed.isError)
       assertEquals("""{"status":"failed","error":"upstream timeout"}""", codexFailed.result)
+
+      controller.handleGatewayEvent(
+        "agent",
+        """{"sessionKey":"main","runId":"$runId","stream":"tool","data":{"phase":"result","name":"exec","toolCallId":"call-3","result":{"text":" ","isError":true},"text":"","output":"access denied"}}""",
+      )
+      controller.handleGatewayEvent(
+        "session.tool",
+        """{"sessionKey":"main","runId":"$runId","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"call-3","args":{"command":"check report"}}}""",
+      )
+      val fallback = controller.toolActivities.value.single { it.toolCallId == "call-3" }
+      assertTrue(fallback.isComplete)
+      assertEquals(JsonPrimitive("check report"), fallback.args?.get("command"))
+      assertEquals("access denied", fallback.result)
+      assertEquals(true, fallback.isError)
     }
 
   @Test

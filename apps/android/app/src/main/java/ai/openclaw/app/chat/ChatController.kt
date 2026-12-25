@@ -7481,6 +7481,7 @@ class ChatController internal constructor(
         synchronized(gatewayScopeApplyLock) {
           val owner = liveRunOwner(runId)
           val existing = turnToolCallsById[owner to toolCallId]
+          if (existing?.isComplete == true && activity.phase != "end") return
           turnToolCallsById[owner to toolCallId] =
             (existing ?: ChatPendingToolCall(toolCallId, activity.name ?: activity.title, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId")).copy(activity = activity, isComplete = activity.phase == "end")
           publishPendingToolCalls()
@@ -7497,56 +7498,40 @@ class ChatController internal constructor(
         synchronized(gatewayScopeApplyLock) {
           val owner = liveRunOwner(runId)
           val key = owner to toolCallId
-          val existing = turnToolCallsById[key]
+          val call =
+            turnToolCallsById[key]
+              ?: ChatPendingToolCall(toolCallId, name, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId")
+          val args = data["args"].asObjectOrNull()
           val updated =
             when (phase) {
               "start" -> {
-                ChatPendingToolCall(
-                  toolCallId = toolCallId,
-                  name = name,
-                  args = mergeToolArgs(existing?.args, data.get("args").asObjectOrNull()),
-                  startedAtMs = existing?.startedAtMs ?: ts,
-                  isError = null,
-                  liveDiff = existing?.liveDiff,
-                  activity = existing?.activity,
-                  presentationId = existing?.presentationId ?: "${owner?.runId.orEmpty()}:$toolCallId",
-                )
+                if (call.isComplete) {
+                  call.copy(args = mergeToolArgs(args, call.args))
+                } else {
+                  call.copy(name = name, args = mergeToolArgs(call.args, args))
+                }
               }
 
               "result" -> {
-                val resultArgs = data["args"].asObjectOrNull()
-                val resultError = data["isError"].asBooleanOrNull() ?: data["result"].asObjectOrNull()?.get("isError").asBooleanOrNull()
+                val result = data["result"]
+                val resultError = data["isError"].asBooleanOrNull() ?: result.asObjectOrNull()?.get("isError").asBooleanOrNull()
                 val rawResult =
-                  toolResultText(data["result"])
+                  toolResultText(result)
                     ?: toolResultText(data["text"])
                     ?: toolResultText(data["output"])
-                    ?: data["result"].asObjectOrNull()?.takeIf { resultError == true && it.isNotEmpty() }?.toString()
-                val resultText = boundedToolText(rawResult, CHAT_TOOL_RESULT_MAX_CHARS)
-                (
-                  existing ?: ChatPendingToolCall(
-                    toolCallId = toolCallId,
-                    name = name,
-                    startedAtMs = ts,
-                    presentationId = "${owner?.runId.orEmpty()}:$toolCallId",
-                  )
-                ).copy(
-                  args = mergeToolArgs(existing?.args, resultArgs),
-                  result = resultText ?: existing?.result,
+                    ?: result.asObjectOrNull()?.takeIf { resultError == true && it.isNotEmpty() }?.toString()
+                call.copy(
+                  name = name,
+                  args = mergeToolArgs(call.args, args),
+                  result = boundedToolText(rawResult, CHAT_TOOL_RESULT_MAX_CHARS) ?: call.result,
                   isComplete = true,
-                  isError = resultError ?: existing?.isError,
+                  isError = resultError ?: call.isError,
                 )
               }
 
               "input_delta" -> {
-                val diff = parseChatDiffStat(data["diff"]) ?: return
-                existing?.copy(name = name, liveDiff = diff)
-                  ?: ChatPendingToolCall(
-                    toolCallId = toolCallId,
-                    name = name,
-                    startedAtMs = ts,
-                    liveDiff = diff,
-                    presentationId = "${owner?.runId.orEmpty()}:$toolCallId",
-                  )
+                if (call.isComplete) return
+                call.copy(name = name, liveDiff = parseChatDiffStat(data["diff"]) ?: return)
               }
 
               else -> {
@@ -9527,7 +9512,7 @@ private fun boundedToolText(
 private fun toolResultText(element: JsonElement?): String? =
   when (element) {
     is JsonPrimitive -> {
-      element.contentOrNull
+      element.contentOrNull?.takeIf(String::isNotBlank)
     }
 
     is JsonArray -> {
@@ -9543,7 +9528,7 @@ private fun toolResultText(element: JsonElement?): String? =
     }
 
     is JsonObject -> {
-      element["text"].asStringOrNull() ?: toolResultText(element["content"])
+      element.nonBlankString("text") ?: toolResultText(element["content"])
     }
 
     else -> {

@@ -445,27 +445,24 @@ class ChatUnifiedToolActivityTest {
         isComplete = true,
         result = "tool-guard: refused",
       )
-    val liveTool =
-      timeline(listOf(user), listOf(failed))
+    fun projected(messages: List<ChatMessage>) =
+      timeline(messages, listOf(failed))
         .items
         .filterIsInstance<ChatTimelineItem.ToolActivity>()
         .single()
         .tools
         .single()
         .activity
+
+    val liveTool = projected(listOf(user))
     assertEquals("openclaw workboard add", completedCommandText(liveTool))
     assertEquals("command: openclaw workboard add", liveTool.detail)
+    assertTrue(liveTool.hasFailedOutcome)
     assertEquals("tool-guard: refused", completedToolResultPresentation(liveTool).output)
 
-    val durableTool =
-      timeline(listOf(user, result("exec", output = "durable output")), listOf(failed))
-        .items
-        .filterIsInstance<ChatTimelineItem.ToolActivity>()
-        .single()
-        .tools
-        .single()
-        .activity
+    val durableTool = projected(listOf(user, result("exec", output = "durable output")))
     assertEquals("durable output", durableTool.result)
+    assertFalse(durableTool.hasFailedOutcome)
     assertEquals("openclaw workboard add", completedCommandText(durableTool))
   }
 }

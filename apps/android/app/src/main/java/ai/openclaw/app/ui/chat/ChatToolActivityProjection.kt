@@ -85,9 +85,8 @@ internal fun PreparedChatHistory.projectToolActivity(
     var index = group.tools.indexOfFirst { it.identity == key }
     val tools = group.tools.toMutableList()
     val displayCall = unwrapToolCallForDisplay(call.name, call.args)
-    val callDetail = toolDetail(displayCall.args)
     if (index < 0) {
-      tools.add(hiddenOwner?.let { it.tools.first { tool -> tool.identity == key } } ?: ChatTimelineTool(key.first, ChatToolActivity(call.toolCallId, displayCall.name, null, null, call.isError == true, displayCall.args, call.activity, true)))
+      tools.add(hiddenOwner?.let { it.tools.first { tool -> tool.identity == key } } ?: ChatTimelineTool(key.first, ChatToolActivity(call.toolCallId, displayCall.name, null, null, call.isError == true, displayCall.args, call.activity, activityPrepared = call.activity != null)))
       index = tools.lastIndex
     }
     val entry = tools[index]
@@ -97,10 +96,10 @@ internal fun PreparedChatHistory.projectToolActivity(
       entry.copy(
         activity =
           tool.copy(
-            detail = tool.detail ?: callDetail,
+            detail = tool.detail ?: toolDetail(displayCall.args),
             result = if (hasDurableResult) tool.result else call.result,
             arguments = tool.arguments ?: displayCall.args,
-            isError = tool.isError || call.isError == true,
+            isError = tool.isError || (!hasDurableResult && call.isError == true),
             activity =
               if (call.activity?.status in setOf("blocked", "failed", "skipped")) {
                 call.activity

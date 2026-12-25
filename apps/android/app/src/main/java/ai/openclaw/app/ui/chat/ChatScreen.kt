@@ -2987,7 +2987,7 @@ private fun CompletedCommandOutput(tool: ChatToolActivity) {
   ) {
     SelectionContainer {
       Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        completedCommandText(tool, singleLine = false)?.let { commandText ->
+        completedCommandText(tool, singleLine = false)?.takeIf(String::isNotBlank)?.let { commandText ->
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
               text = nativeString("\$"),
