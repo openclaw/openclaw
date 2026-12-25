@@ -127,7 +127,11 @@ export function planSlackRolloverCloseout(roll: {
       chunk.type === "task_update" &&
       (roll.previous.tasks.has(chunk.id) || roll.admittedTaskIds?.has(chunk.id))
     ) {
-      kept.push(chunk.status === "in_progress" ? { ...chunk, status: "complete" } : chunk);
+      kept.push(
+        chunk.status === "in_progress" || chunk.status === "pending"
+          ? { ...chunk, status: "complete" }
+          : chunk,
+      );
     }
   }
   return reconcileSlackNativeTaskChunks({

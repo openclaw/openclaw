@@ -192,4 +192,25 @@ describe("slack stream message age", () => {
     expect(ledger.expiring).toBe(true);
     expect(new SlackStreamMessageLedger().expiring).toBe(false);
   });
+
+  it("tracks open pending and in_progress rows and emits complete closeout chunks", () => {
+    const ledger = new SlackStreamMessageLedger();
+    ledger.record({
+      chunks: [
+        { type: "task_update", id: "step_1", title: "Step 1", status: "complete" },
+        { type: "task_update", id: "step_2", title: "Step 2", status: "in_progress" },
+        { type: "task_update", id: "step_3", title: "Step 3", status: "pending" },
+      ],
+    });
+    expect(ledger.clone().openTaskCloseChunks()).toEqual([
+      { type: "task_update", id: "step_2", title: "Step 2", status: "complete" },
+      { type: "task_update", id: "step_3", title: "Step 3", status: "complete" },
+    ]);
+    ledger.record({
+      chunks: [{ type: "task_update", id: "step_2", title: "Step 2", status: "error" }],
+    });
+    expect(ledger.openTaskCloseChunks()).toEqual([
+      { type: "task_update", id: "step_3", title: "Step 3", status: "complete" },
+    ]);
+  });
 });
