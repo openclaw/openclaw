@@ -20,7 +20,7 @@ import { buildLoginProviders } from "./login-providers.ts";
 import { ModelProviderAccountRecovery, ModelProviderLoginView } from "./login-view.tsx";
 import { createModelProviders, type ModelProvidersOwner } from "./model-providers-controller.ts";
 import { LocalCatalog, ProviderCatalog } from "./provider-catalog.tsx";
-import { modelProvidersFirstRun, type ModelProvidersRouteData } from "./route.ts";
+import type { ModelProvidersRouteData } from "./route.ts";
 import {
   ModelProviders,
   renderModelProvidersPageShell as ModelProvidersPageShell,
@@ -311,14 +311,13 @@ function FirstRunModelProviders(props: ModelProvidersPageProps) {
 }
 
 function ModelProvidersPageBody(props: ModelProvidersPageProps) {
-  // Each mode keeps one selection owner for its mount; changing mode remounts the page body.
   const context = useApplication();
-  // A first-run URL does not yet identify the agent that owns its activation receipt.
-  const waitingForFirstRun = () =>
-    !props.routeData && modelProvidersFirstRun(context.router.getState().location.search);
+  const waitingForMode = () =>
+    !props.routeData &&
+    new URLSearchParams(context.router.getState().location.search).has("firstRun");
   return (
     <Show
-      when={!waitingForFirstRun()}
+      when={!waitingForMode()}
       fallback={
         <ModelProvidersPageShell
           body={

@@ -123,18 +123,19 @@ async function beginSignIn(page: Page, fixture: LoginFixture, entry: Entry, arti
   return { providerPage, writes };
 }
 
-async function finishSignIn(page: Page, providerPage: Page): Promise<void> {
-  // The dialog the user came back to still waits for this sign-in's provider callback.
-  await page.locator("openclaw-modal-dialog").getByText(loginLabel).first().waitFor();
+async function finishSignIn(page: Page, providerPage: Page, entry: Entry): Promise<void> {
+  const dialog = page.locator("openclaw-modal-dialog");
+  await dialog.getByText(loginLabel).first().waitFor();
   const callback = providerPage.waitForResponse(
     (response) => new URL(response.url()).pathname === "/oauth/provider/callback",
   );
   await providerPage.getByRole("button", { name: "Approve sign-in" }).click();
   expect((await callback).status()).toBe(200);
-  await page
-    .locator("openclaw-modal-dialog")
-    .getByRole("heading", { name: `${loginLabel} connected`, exact: true })
-    .waitFor();
+  if (entry !== "unseeded") {
+    await dialog.getByLabel(/^Name this .+ account \(optional\)$/u).fill("Work");
+    await dialog.getByRole("button", { name: "Submit", exact: true }).click();
+  }
+  await dialog.getByRole("heading", { name: `${loginLabel} connected`, exact: true }).waitFor();
 }
 
 const pageOptions = {
@@ -237,7 +238,7 @@ function defineLeaveCase(entry: Entry, interruption: "reload" | "reconnect", nam
             }
           }
           await waitForControlUiGatewayReady(page, 30_000);
-          await finishSignIn(page, providerPage);
+          await finishSignIn(page, providerPage, entry);
           expect(writes.filter((method) => method !== "wizard.next")).toEqual(["models.authLogin"]);
           expect(fixture.requests.filter((endpoint) => endpoint === "/token")).toHaveLength(1);
           const after = await expectAccountState(fixture, [...initial, `${loginProvider}:default`]);
