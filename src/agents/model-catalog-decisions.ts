@@ -567,6 +567,8 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
   };
   let projectedCatalog: ModelCatalogEntry[] | undefined;
   return {
+    cfg: params.cfg,
+    agentDir: params.agentDir ?? agentDir,
     preparedPersonalCatalog: personalCatalog,
     projectCatalog: (authority?: CurrentReadAuthority) =>
       withCurrentReadAuthority(authority, () => {

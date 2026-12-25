@@ -671,12 +671,15 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     this.closePromise = this.withPublishedDatabase(() =>
       this.publishedDatabaseReleased ? this.retryFailedClose() : this.closeOnce(),
     );
+    const endStopGrace = this.stopSyncWithGateway(this.managerRegistry.gatewaySignal);
     try {
       await this.closePromise;
       this.managerRegistry.deleteIfCurrent(this.cacheKey, this);
     } catch (err) {
       this.closePromise = null;
       throw err;
+    } finally {
+      endStopGrace();
     }
   }
 

@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expressionBuilder, sql, type Expression } from "kysely";
 import {
   executeSqliteQuerySync,
@@ -12,6 +13,7 @@ import {
   withoutSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
+import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import {
   readSessionActorTransactionState,
   writableSessionActorMap,
@@ -38,6 +40,11 @@ import {
 } from "./session-transcript-projection-rebuild.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
 import { TRANSCRIPT_INSERT_BATCH_SIZE } from "./transcript-payload.js";
+import {
+  isCanonicalSessionTranscriptEntry,
+  isSessionTranscriptSideAppendEntry,
+  parseSessionTranscriptTreeEntry,
+} from "./transcript-tree.js";
 type TranscriptIndexDatabase = Pick<
   OpenClawAgentKyselyDatabase,
   | "session_windows"
@@ -323,16 +330,60 @@ function deleteActiveEventRows(db: EngineConnection, sessionId: string): void {
   );
 }
 
+export type TranscriptPathSelection = { selected?: boolean };
+
+export function isUnreadableTranscriptError(error: unknown): boolean {
+  return (
+    error instanceof SyntaxError ||
+    (error instanceof Error && error.name === "SessionTranscriptCorruptionError")
+  );
+}
+
+function firstEntrySelectsPath(db: EngineConnection, sessionId: string): boolean {
+  const readEvent = (seq: number) =>
+    readTranscriptEventAtSeqInTransaction({ db }, sessionId, seq)?.event;
+  let first: unknown;
+  try {
+    const opening = readEvent(0);
+    first = isRecord(opening) && opening.type === "session" ? readEvent(1) : opening;
+  } catch (error) {
+    if (isUnreadableTranscriptError(error)) {
+      return false;
+    }
+    throw error;
+  }
+  return (
+    isCanonicalSessionTranscriptEntry(first) &&
+    parseSessionTranscriptTreeEntry(first)?.leafId !== undefined
+  );
+}
+
+function prepareSideEntryAppend(
+  cursor: SessionTranscriptProjectionState,
+  params: TranscriptIndexAppend,
+): ReturnType<typeof prepareSessionTranscriptProjectionAppend> {
+  return params.seq === cursor.indexedSeq + 1 && cursor.leafEventId !== null && params.eventId
+    ? { cursor: { ...cursor, indexedSeq: params.seq, leafEventId: params.eventId } }
+    : undefined;
+}
+
 export function createTranscriptIndexAppenderInTransaction(
   db: EngineConnection,
   sessionId: string,
   prepared?: { state: ReturnType<typeof readSessionTranscriptProjectionState> },
+  pathSelection: TranscriptPathSelection = {},
 ): {
   append: (params: TranscriptIndexAppend) => boolean;
+  repoint: (
+    apply: (
+      state: Readonly<SessionTranscriptProjectionState>,
+    ) => SessionTranscriptProjectionState | undefined,
+    options: { requireSelectedPath: boolean },
+  ) => boolean;
   flushRows: () => void;
   flush: (windowUpdate?: TranscriptWindowUpdate) => TranscriptWindowPostimage | undefined;
   readPostimage: () =>
-    | { state: Readonly<SessionTranscriptProjectionState>; flushed: boolean }
+    | { state: Readonly<SessionTranscriptProjectionState>; flushed: boolean; forward: boolean }
     | undefined;
 } {
   const actor = readSessionActorTransactionState({ db }, { sessionId });
@@ -344,6 +395,8 @@ export function createTranscriptIndexAppenderInTransaction(
   let updateWatermark: ReturnType<typeof createWatermarkWriter> | undefined;
   let persisted = initial !== undefined;
   let pendingUpdatedAt: number | undefined;
+  let forward = true;
+  const hasSelectedPath = () => (pathSelection.selected ??= firstEntrySelectsPath(db, sessionId));
   const pendingActiveRows: PreparedSessionTranscriptProjection["activeRows"] = [];
   const pendingFtsRows: TranscriptIndexEntry[] = [];
   const flushPostgres = isPostgresSqlConnection(db)
@@ -382,19 +435,23 @@ export function createTranscriptIndexAppenderInTransaction(
     if ((!watermark && params.seq !== 0) || watermark?.needsRebuild) {
       return true;
     }
+    const isSideEntry = isSessionTranscriptSideAppendEntry(params.event);
     if (watermark && hasUnclassifiedEvents) {
       markDirty(watermark);
       return true;
     }
-    const append = prepareSessionTranscriptProjectionAppend({
-      ...params,
-      cursor: watermark ?? {
-        activeEventCount: 0,
-        activeMessageCount: 0,
-        indexedSeq: -1,
-        leafEventId: null,
-      },
-    });
+    const append =
+      watermark && isSideEntry && hasSelectedPath()
+        ? prepareSideEntryAppend(watermark, params)
+        : prepareSessionTranscriptProjectionAppend({
+            ...params,
+            cursor: watermark ?? {
+              activeEventCount: 0,
+              activeMessageCount: 0,
+              indexedSeq: -1,
+              leafEventId: null,
+            },
+          });
     if (!append) {
       if (watermark) {
         markDirty(watermark);
@@ -417,6 +474,7 @@ export function createTranscriptIndexAppenderInTransaction(
         message_position: append.activeRow.messagePosition,
       });
     }
+    forward &&= !isSideEntry;
     const nextWatermark = {
       ...append.cursor,
       needsRebuild: false,
@@ -431,6 +489,27 @@ export function createTranscriptIndexAppenderInTransaction(
   };
   return {
     append: appendEvent,
+    repoint(apply, { requireSelectedPath }) {
+      if (
+        !watermark ||
+        watermark.needsRebuild ||
+        hasUnclassifiedEvents ||
+        pendingUpdatedAt !== undefined ||
+        (requireSelectedPath && !hasSelectedPath())
+      ) {
+        return false;
+      }
+      const next = apply(watermark);
+      if (!next) {
+        return false;
+      }
+      watermark = next;
+      forward = false;
+      if (actor) {
+        actor.transcript.projection = { ...next, hasUnclassifiedEvents: false };
+      }
+      return true;
+    },
     flushRows,
     flush(windowUpdate) {
       if (flushPostgres) {
@@ -470,6 +549,7 @@ export function createTranscriptIndexAppenderInTransaction(
       return {
         state: watermark,
         flushed: persisted && pendingUpdatedAt === undefined && pendingActiveRows.length === 0,
+        forward,
       };
     },
   };
@@ -526,7 +606,7 @@ export function replaceSessionTranscriptIndexSuffixInTransaction(
     removedMessageIds?: readonly string[];
     retainedActiveCount?: number;
   },
-): void {
+): SessionTranscriptProjectionState {
   const kysely = getIndexKysely(db);
   const incremental = params.retainedActiveCount !== undefined;
   let retainedCount: number;
@@ -593,17 +673,15 @@ export function replaceSessionTranscriptIndexSuffixInTransaction(
     : params.next.activeRows.slice(retainedCount);
   insertActive(rowsToInsert);
   insertFts(rowsToInsert.flatMap((row) => (row.ftsEntry ? [row.ftsEntry] : [])));
-  createWatermarkWriter(
-    db,
-    sessionId,
-  )({
+  const state = {
     activeEventCount: params.next.activeRows.length + (incremental ? retainedCount : 0),
     activeMessageCount: params.next.activeMessageCount,
     indexedSeq: params.next.indexedSeq,
     leafEventId: params.next.leafEventId,
     needsRebuild: false,
-    updatedAt: Date.now(),
-  });
+  };
+  createWatermarkWriter(db, sessionId)({ ...state, updatedAt: Date.now() });
+  return state;
 }
 
 function rebuildSessionTranscriptIndexInTransaction(db: EngineConnection, sessionId: string): void {

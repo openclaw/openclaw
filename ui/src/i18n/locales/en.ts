@@ -343,6 +343,7 @@ const startupEnglish = {
     socketTimeout: "gateway websocket opening timed out after {milliseconds}ms",
   },
   pluginUi: {
+    messageActions: "More answer actions",
     retryView: "Retry plugin view",
     inlineLoading: "Loading plugin view…",
     inlineUnavailable:
@@ -751,7 +752,9 @@ const startupEnglish = {
       addFallback: {},
     },
     toolCatalog: {},
-    skillsPanel: {},
+    skillsPanel: {
+      learnedAlwaysOn: "Learned skill — archive in Workshop to hide",
+    },
     channels: {},
     cronPanel: {},
     files: {},

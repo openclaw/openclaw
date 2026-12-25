@@ -16,6 +16,7 @@ import * as authorizationOwner from "../../auth-profiles/authorization.js";
 import { createOAuthManager } from "../../auth-profiles/oauth-manager.js";
 import * as profileLock from "../../auth-profiles/oauth-profile-lock.js";
 import { readAuthProfileStoreForTest, storeWith } from "../../auth-profiles/oauth-test-utils.js";
+import { loadPersistedSharedAuthProfileStore } from "../../auth-profiles/persisted.js";
 import { upsertAuthProfileWithLockOrThrow } from "../../auth-profiles/profiles.js";
 import {
   withSetupCredentialAccess,
@@ -484,7 +485,11 @@ it.each([
             ).toBeDefined();
           }
           if (profileThinking) {
-            expect(runtime!.snapshot()).toMatchObject({
+            const attempt = runtime!.snapshot();
+            expect(attempt.canRetryThinkingLevel("high")).toBe(false);
+            expect(attempt.canRetryThinkingLevel("low")).toBe(true);
+            expect(providerThinking.resolveEffectiveThinkingProfile).toHaveBeenCalledOnce();
+            expect(attempt).toMatchObject({
               preparedModelProfile,
               thinkLevel: "medium",
             });
@@ -517,10 +522,18 @@ it.each([
                 api: current.effectiveModel.api,
                 harnessId: current.agentHarness.id,
                 preparedModelProfile: current.preparedModelProfile,
+                thinkingDecision: {
+                  thinking: current.thinking,
+                  canRetryThinkingLevel: current.canRetryThinkingLevel,
+                },
               },
             });
             expect(refreshedRuntime.snapshot().preparedModelProfile).toBe(
               current.preparedModelProfile,
+            );
+            expect(refreshedRuntime.snapshot().thinking).toBe(current.thinking);
+            expect(refreshedRuntime.snapshot().canRetryThinkingLevel).toBe(
+              current.canRetryThinkingLevel,
             );
             expect(prepareProfile).not.toHaveBeenCalled();
             expect(captures).toHaveLength(0);
@@ -685,6 +698,36 @@ it("renews the selected canonical OAuth owner between physical requests in one a
     },
   );
 });
+
+it.each(["absent", "older"])(
+  "keeps request auth when an agent refreshes with an %s shared copy",
+  async (shared) => {
+    await withRequestFixture(
+      async ({ credential, controller, authState }) => {
+        if (shared === "older") {
+          writePersistedAuthProfileStoreRaw(
+            storeWith(profileId, {
+              ...credential,
+              access: "older-access",
+              refresh: "older-refresh",
+              expires: credential.expires - 60_000,
+            }),
+          );
+        }
+        await controller.initializeAuthProfile();
+        const capability = getProviderRequestAuth(authState.models.effective);
+        assert.ok(capability);
+        vi.setSystemTime(credential.expires - 60_000);
+        const request = await capability.resolve({});
+        request.assertCurrent();
+        expect(request.apiKey).toBe("synthetic-access-after");
+        const mirrored = loadPersistedSharedAuthProfileStore(process.env)?.profiles[profileId];
+        expect(mirrored).toMatchObject({ access: "synthetic-access-after" });
+      },
+      { agentId: "worker", sharedStateOwner: true },
+    );
+  },
+);
 
 it.each(["during-prepare", "after-resolve"] as const)(
   "refuses a reconnected canonical account %s without an automation binding",

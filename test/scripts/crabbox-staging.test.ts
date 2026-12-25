@@ -63,6 +63,26 @@ type Inspection = {
   elapsedMs: number;
 };
 
+async function inspectEntries(
+  run: (args: string[]) => Promise<{ status: number; stdout: string; stderr: string }>,
+  signal: AbortSignal,
+) {
+  const entries: Inspection["entries"] = [];
+  let after: string | undefined;
+  for (let page = 0; page < 128; page++) {
+    signal.throwIfAborted();
+    const result = await run(["inspect", ...(after ? ["--after", after] : [])]);
+    expect(result.status, result.stderr).toBe(0);
+    const inspection = JSON.parse(result.stdout) as Inspection;
+    entries.push(...inspection.entries);
+    if (!inspection.incomplete) {
+      return entries;
+    }
+    after = inspection.nextCursor;
+  }
+  throw new Error("Staging inspection is still incomplete after 128 pages.");
+}
+
 async function withFixture(scenario: (context: ReturnType<typeof createFixture>) => Promise<void>) {
   const completion = (async () => {
     const diagnostics = createFixtureDiagnostics("staging-recovery");
@@ -468,6 +488,23 @@ ${hook}`;
 }
 
 describe.skipIf(process.platform === "win32")("Crabbox reusable staging ownership", () => {
+  it("does not request another inspection page after cancellation", async () => {
+    const controller = new AbortController();
+    const cancelled = new Error("inspection cancelled");
+    let requests = 0;
+    const inspect = async () => {
+      requests++;
+      controller.abort(cancelled);
+      return {
+        status: 0,
+        stdout: JSON.stringify({ entries: [], incomplete: true }),
+        stderr: "",
+      };
+    };
+    await expect(inspectEntries(inspect, controller.signal)).rejects.toBe(cancelled);
+    expect(requests).toBe(1);
+  });
+
   it("flushes piped inspection JSON before exiting", async () =>
     withFixture(async (f) => {
       const preload = join(f.root, "cork-stdout.mjs");
@@ -677,9 +714,9 @@ fs.fsyncSync=(fd)=>{if(receiptDescriptors.has(fd))throw Object.assign(new Error(
       ).toHaveLength(31);
     }));
 
-  it.each(["receipt", "root", "stage", "lock", "slot"] as const)(
+  it.for(["receipt", "root", "stage", "lock", "slot"] as const)(
     "recovers disposal interrupted after removing the %s while protecting replacements",
-    async (phase) =>
+    async (phase, { signal }) =>
       withFixture(async (f) => {
         const replacement = join(f.root, "replacement-directory");
         mkdirSync(replacement, { mode: 0o700 });
@@ -701,19 +738,39 @@ fs.fsyncSync=(fd)=>{if(receiptDescriptors.has(fd))throw Object.assign(new Error(
           slot,
         }[phase];
         const args = ["recover", victim!.receipt.id];
-        const invoke = (command: string[]) =>
-          f.program(
+        let expireInspection = phase === "slot";
+        const invoke = async (command: string[]) => {
+          const expire = command[0] === "inspect" && expireInspection;
+          if (expire) {
+            expireInspection = false;
+          }
+          const result = await f.program(
             `process.exitCode=await runStagingCommand(${JSON.stringify(command)},ctx.staging,{binary:ctx.cli,cwd:ctx.repository});`,
+            expire
+              ? `${orderedDirectories(["mirrors"], "first")}
+const now=performance.now.bind(performance);let elapsed=0;
+Object.defineProperty(performance,'now',{value:()=>now()+elapsed});
+const open=fs.opendirSync;
+fs.opendirSync=(path,...args)=>{const directory=open(path,...args);if(resolve(path)===resolve(ctx.staging)){const read=directory.readSync.bind(directory);directory.readSync=()=>{const entry=read();elapsed=1000;return entry;};}return directory;};`
+              : "",
           );
+          if (expire) {
+            const page = JSON.parse(result.stdout) as Inspection;
+            expect(page).toMatchObject({
+              entries: [{ id: victim!.receipt.id, status: "candidate" }],
+              incomplete: true,
+              nextCursor: basename(tombstone),
+            });
+          }
+          return result;
+        };
         const interrupted = await f.program(
           `process.exitCode=await runStagingCommand(${JSON.stringify(args)},ctx.staging,{binary:ctx.cli,cwd:ctx.repository});`,
           `for(const method of ['rmSync','rmdirSync','unlinkSync']){const original=fs[method];fs[method]=(path,...args)=>{const result=original(path,...args);if(path===${JSON.stringify(target)})process.kill(process.pid,'SIGKILL');return result;};}`,
         );
         expect(interrupted.signal, interrupted.stderr).toBe("SIGKILL");
         expect(existsSync(tombstone)).toBe(true);
-        const inspection = await invoke(["inspect"]);
-        expect(inspection.status, inspection.stderr).toBe(0);
-        expect((JSON.parse(inspection.stdout) as Inspection).entries).toEqual(
+        expect(await inspectEntries(invoke, signal)).toEqual(
           expect.arrayContaining([
             expect.objectContaining({ id: victim!.receipt.id, status: "candidate" }),
           ]),
@@ -752,9 +809,9 @@ fs.fsyncSync=(fd)=>{if(receiptDescriptors.has(fd))throw Object.assign(new Error(
       }),
   );
 
-  it.each(["before-stage", "stage", "lock", "slot"] as const)(
+  it.for(["before-stage", "stage", "lock", "slot"] as const)(
     "recovers receipt-less disposal interrupted at %s without adopting replacements",
-    async (phase) =>
+    async (phase, { signal }) =>
       withFixture(async (f) => {
         const newcomer = join(f.root, "new-repository");
         mkdirSync(newcomer);
@@ -799,9 +856,7 @@ console.log(JSON.stringify(stage));`);
           f.program(
             `process.exitCode=await runStagingCommand(${JSON.stringify(command)},ctx.staging,{binary:ctx.cli,cwd:ctx.repository});`,
           );
-        const inspection = await invoke(["inspect"]);
-        expect(inspection.status, inspection.stderr).toBe(0);
-        expect((JSON.parse(inspection.stdout) as Inspection).entries).toEqual(
+        expect(await inspectEntries(invoke, signal)).toEqual(
           expect.arrayContaining([
             expect.objectContaining({ id: victim.receipt.id, status: "candidate" }),
           ]),
@@ -1727,7 +1782,7 @@ registerHooks({ load(url, context, nextLoad) {
 
     it(
       "holds admitted writers and requires explicit retry for settled diagnostics",
-      async () =>
+      async ({ signal }) =>
         withFixture(async (f) => {
           const admitted = await f.prepare(admit + diagnostics);
           const held = await f.recover(admitted);
@@ -1739,10 +1794,8 @@ registerHooks({ load(url, context, nextLoad) {
             artifactBytes,
           );
           const settled = await f.prepare(admit + diagnostics + "cap.staging.settled();");
-          const inspected = await f.wrapper(["inspect"]);
-          expect(inspected.status, inspected.stderr).toBe(0);
-          const inspection = JSON.parse(inspected.stdout) as Inspection;
-          expect(inspection.entries.find((entry) => entry.id === settled.receipt.id)?.status).toBe(
+          const entries = await inspectEntries(f.wrapper, signal);
+          expect(entries.find((entry) => entry.id === settled.receipt.id)?.status).toBe(
             "protected",
           );
           expect(existsSync(join(f.source, ".crabbox/wrapper-artifacts"))).toBe(false);
@@ -1922,7 +1975,7 @@ if(!interrupted)throw new Error('fixture did not interrupt artifact publication'
 
     it(
       "holds claim-bound stages and changed namespaces without rewriting claims",
-      async () =>
+      async ({ signal }) =>
         withFixture(async (f) => {
           const bound = await f.prepare();
           f.inventory([{ leaseId: "cbx_bound_fixture", repoRoot: bound.source }]);
@@ -1934,12 +1987,9 @@ if(!interrupted)throw new Error('fixture did not interrupt artifact publication'
           expect(f.receipt(bound).hold).toBe("claims");
           expect(existsSync(bound.root)).toBe(true);
           f.inventory();
-          const inspected = await f.wrapper(["inspect"]);
-          expect(inspected.status, inspected.stderr).toBe(0);
           expect(
-            (JSON.parse(inspected.stdout) as Inspection).entries.find(
-              (entry) => entry.id === bound.receipt.id,
-            )?.status,
+            (await inspectEntries(f.wrapper, signal)).find((entry) => entry.id === bound.receipt.id)
+              ?.status,
           ).toBe("protected");
           expect((await f.recover(bound)).report.recovered).toBe(true);
           const changed = await f.prepare();
@@ -2107,7 +2157,7 @@ import fs from 'node:fs';
 import {spawn} from 'node:child_process';
 ${fixtureReceiptClientSource(getReceipts().endpoint)}
 const args=process.argv.slice(2);
-const run=()=>{const child=spawn(${JSON.stringify(git)},args,{stdio:'inherit'});child.on('exit',(code)=>process.exit(code??1));};
+const run=()=>{const child=spawn(${JSON.stringify(git)},args,{stdio:'inherit',env:{...process.env,PATH:${JSON.stringify(process.env.PATH)}}});child.on('exit',(code)=>process.exit(code??1));};
 if(args.includes('fsck')&&!fs.existsSync(${JSON.stringify(release)})){
   let interrupted=false;
   process.on('SIGTERM',()=>{interrupted=true;fs.writeFileSync(${JSON.stringify(draining)},'draining');sendReceipt(${JSON.stringify(draining)},'ready');});
@@ -2291,15 +2341,13 @@ if(evicted)throw new Error('unjoined mirror was evicted');
 
     it(
       "shows a legacy discovery cursor as protected and recovers only the selected ID",
-      async () =>
+      async ({ signal }) =>
         withFixture(async (f) => {
           const stage = await f.prepare(),
             cursor = join(f.staging, "openclaw-crabbox-sync-discovery");
           mkdirSync(cursor);
           writeFileSync(join(cursor, "operator-note"), "unknown cursor bytes\n");
-          const inspected = await f.wrapper(["inspect"]);
-          expect(inspected.status, inspected.stderr).toBe(0);
-          expect((JSON.parse(inspected.stdout) as Inspection).entries).toContainEqual(
+          expect(await inspectEntries(f.wrapper, signal)).toContainEqual(
             expect.objectContaining({
               id: "openclaw-crabbox-sync-discovery",
               status: "protected",
@@ -2322,8 +2370,7 @@ if(evicted)throw new Error('unjoined mirror was evicted');
           const stage = await f.prepare("", {
             before: "for(let i=0;i<64;i++)createStaging(ctx.staging,ctx.repository,'worktree');",
           });
-          const result = await f.program(
-            `const pages=[];let after;const output=console.log;
+          const collect = `const pages=[];let after;const output=console.log;
 for(let page=0;page<128;page++){
   let printed;console.log=value=>{printed=value;};
   try{await runStagingCommand(['inspect',...(after?['--after',after]:[])],ctx.staging,{binary:ctx.cli,cwd:ctx.repository});}finally{console.log=output;}
@@ -2332,19 +2379,25 @@ for(let page=0;page<128;page++){
   if(!inspection.nextCursor||inspection.nextCursor===after)throw new Error('inspection did not advance');
   after=inspection.nextCursor;
 }
-console.log(JSON.stringify(pages));`,
-            orderedDirectories([basename(stage.root)], "last"),
-          );
-          expect(result.status, result.stderr).toBe(0);
-          const pages = JSON.parse(result.stdout) as Inspection[];
-          expect(pages.length).toBeGreaterThan(1);
-          expect(pages.at(-1)?.incomplete).toBe(false);
-          for (const page of pages) {
-            expect(page.entries.length).toBeLessThanOrEqual(64);
+console.log(JSON.stringify(pages));`;
+          const slowClock =
+            "const {performance:clock}=await import('node:perf_hooks');let now=0;clock.now=()=>(now+=1_000);";
+          for (const prelude of ["", slowClock]) {
+            const result = await f.program(
+              collect,
+              prelude + orderedDirectories([basename(stage.root)], "last"),
+            );
+            expect(result.status, result.stderr).toBe(0);
+            const pages = JSON.parse(result.stdout) as Inspection[];
+            expect(pages.length).toBeGreaterThan(1);
+            expect(pages.at(-1)?.incomplete).toBe(false);
+            for (const page of pages) {
+              expect(page.entries.length).toBeLessThanOrEqual(64);
+            }
+            expect(pages.flatMap((page) => page.entries)).toContainEqual(
+              expect.objectContaining({ id: stage.receipt.id, status: "candidate" }),
+            );
           }
-          expect(pages.flatMap((page) => page.entries)).toContainEqual(
-            expect.objectContaining({ id: stage.receipt.id, status: "candidate" }),
-          );
           expect(existsSync(stage.root)).toBe(true);
           expect(readFileSync(f.calls, "utf8")).toBe("");
           expect((await f.recover(stage)).report.recovered).toBe(true);

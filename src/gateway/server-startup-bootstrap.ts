@@ -7,12 +7,13 @@ import {
 } from "../config/config-env-vars.js";
 import { assertGatewayConfigEnvSelectionUnchanged } from "../config/gateway-env-selection.js";
 import {
+  getRuntimeConfigSnapshot,
   getRuntimeConfigSourceSnapshot,
   readConfigFileSnapshotWithPluginMetadata,
   setAppliedRuntimeConfigSnapshot,
 } from "../config/io.js";
 import { isNamedProfile, normalizeStateDirEnv, resolveStateDir } from "../config/paths.js";
-import { copyConfigResolutionFacts } from "../config/resolution-facts.js";
+import { copyConfigResolutionFacts, hasUnresolvedConfigPath } from "../config/resolution-facts.js";
 import { captureConfigOverrideApplier } from "../config/runtime-overrides.js";
 import { resolveSystemMainSessionTarget } from "../config/sessions.js";
 import { publishSystemEventStoreConfig } from "../config/sessions/session-store-path.js";
@@ -406,18 +407,30 @@ async function prepareGatewayServerBootstrapSelected(input: {
       }
     }
   }
-  const reloadAuthOverride = authBootstrap.generatedToken
-    ? mergeGatewayAuthConfig(resolvedStartupAuthOverride, { token: authBootstrap.generatedToken })
-    : resolvedStartupAuthOverride;
   setDiagnosticsEnabledForProcess(isDiagnosticsEnabled(cfgAtStart));
   setGatewayRestartPolicy({ allowExternal: isRestartEnabled(cfgAtStart) });
   setPreRestartDeferralCheck(() => createGatewayActiveWorkSnapshot().counts.totalActive);
+  const hasConfiguredToken = (config: OpenClawConfig | null) =>
+    config?.gateway?.auth?.token !== undefined &&
+    !hasUnresolvedConfigPath(config, "gateway.auth.token");
+  const resolveReloadAuthOverride = (config: OpenClawConfig) => {
+    const generated = authBootstrap.generatedToken;
+    if (
+      !generated ||
+      hasConfiguredToken(config) ||
+      hasConfiguredToken(getRuntimeConfigSourceSnapshot()) ||
+      getRuntimeConfigSnapshot()?.gateway?.auth?.token !== generated
+    ) {
+      return resolvedStartupAuthOverride;
+    }
+    return mergeGatewayAuthConfig(resolvedStartupAuthOverride, {
+      ...(config.gateway?.auth?.mode === undefined ? { mode: authBootstrap.auth.mode } : {}),
+      token: generated,
+    });
+  };
   const applyFixedGatewayOverlays = (config: OpenClawConfig): OpenClawConfig => {
     const runtimeConfig = applyGatewayAuthOverridesForStartupPreflight(config, {
-      auth:
-        authBootstrap.generatedToken && config.gateway?.auth?.mode === undefined
-          ? { mode: authBootstrap.auth.mode, ...reloadAuthOverride }
-          : reloadAuthOverride,
+      auth: resolveReloadAuthOverride(config),
       tailscale: startupTailscaleOverride,
     });
     const withOrigins = applyRuntimeControlUiOrigins(runtimeConfig, controlUiSeed.runtimeOrigins);

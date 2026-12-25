@@ -101,7 +101,7 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
   options,
 ) => {
   const stream = new AssistantMessageEventStream();
-  const requestContext = prepareClaudeNoPrefillRequestContext(model, context);
+  const requestContext = prepareClaudeNoPrefillRequestContext(model, context, options);
   let requestOptions = options;
   if (options?.thinkingEnabled === true && !supportsClaudeAdaptiveThinking(model)) {
     const budgetTokens = options.thinkingBudgetTokens ?? ANTHROPIC_MIN_THINKING_BUDGET_TOKENS;
