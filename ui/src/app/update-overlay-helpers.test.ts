@@ -297,6 +297,12 @@ describe("update status localization", () => {
         "Check this installation and profile. The updater timed out waiting for the old Gateway to exit.",
     },
     {
+      reason: "launcher-node-unavailable",
+      key: "launcherNodeUnavailable",
+      guidance:
+        "The Gateway launcher's Node.js is missing or can't run OpenClaw. Restart the Gateway with a supported Node.js installation, then retry the update.",
+    },
+    {
       reason: "restart-unavailable",
       key: "restartUnavailable",
       guidance:

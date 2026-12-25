@@ -13,7 +13,7 @@ This page covers media that you send with `openclaw message send --media`, media
 
 - `--media <path-or-url>` — attach an image, audio, video, or document from a local path or URL. The caption is optional.
 - `--gif-playback` — treat video media as GIF playback (WhatsApp only).
-- `--force-document` — avoid compression by the channel. On Slack it keeps the original image. On Telegram and WhatsApp it sends images, GIFs, and videos as documents.
+- `--force-document` — avoid compression by the channel. On Slack it keeps the original image. On Telegram and WhatsApp it sends images, GIFs, and videos as documents. On WhatsApp it also sends audio as a document.
 - `--reply-to <id>`, `--thread-id <id>`, `--pin`, `--silent` — same as for text messages.
 - `--dry-run` — print the resolved payload and skip sending.
 - `--json` — print the result as JSON: `{ action, channel, dryRun, handledBy, messageId?, payload }`.
@@ -28,7 +28,7 @@ For `buffer` attachments, `contentType` wins over `mimeType`, and both win over 
 
 - **Images** are optimized to fit the limit. Opaque images become JPEG, at most 2048px on the long side. Images with transparency stay PNG. A JPEG, PNG, or WebP that is already small enough is sent unchanged.
 - **GIFs and animated WebP** are sent unchanged, or rejected if too large.
-- **Audio** is sent as a voice note. OpenClaw converts it to Opus/OGG with `ffmpeg`, up to 20 minutes, unless it is already OGG or Opus.
+- **Audio** is sent as a voice note. OpenClaw converts it to Opus/OGG with `ffmpeg`, up to 20 minutes, unless it is already OGG or Opus. With `--force-document`, the original file is sent as a document instead.
 - **Video** is sent unchanged. To loop it like a GIF, send an MP4 with `--gif-playback` (`gifPlayback: true`).
 - **Documents** keep their filename when available.
 

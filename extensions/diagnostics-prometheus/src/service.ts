@@ -34,6 +34,16 @@ import { recordSessionRetention } from "./service-retention.js";
 import { recordSessionDiagnosticEvent } from "./service-sessions.js";
 import { createWorkerRequestMetricsRecorder } from "./service-worker.js";
 
+const UTILITY_PURPOSES = new Set([
+  "session-activity-summary",
+  "session-observer",
+  "conversation-label",
+  "composer-prediction",
+  "progress-narration",
+  "transcript-summary",
+  "notification-summary",
+]);
+
 const BYTE_BUCKETS = [
   1024, 4096, 16384, 65536, 262144, 1048576, 4194304, 16777216, 67108864, 268435456, 1073741824,
   4294967296, 17179869184,
@@ -132,6 +142,7 @@ function recordDiagnosticEvent(
         observation_unit: evt.observationUnit === "turn" ? "turn" : "request",
         outcome: evt.type === "model.call.error" ? "error" : "completed",
         provider: normalizeDiagnosticValue(evt.provider),
+        ...(evt.purpose && UTILITY_PURPOSES.has(evt.purpose) ? { purpose: evt.purpose } : {}),
         transport: normalizeDiagnosticValue(evt.transport),
       };
       store.histogram(

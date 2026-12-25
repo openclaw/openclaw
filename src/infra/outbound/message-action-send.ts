@@ -307,6 +307,7 @@ export async function buildMessagePayload(params: {
     readBooleanParam(actionParams, "asVoice") ??
     readBooleanParam(actionParams, "audioAsVoice") ??
     parsed.audioAsVoice;
+  const spokenText = input.gatewayOwnedDelivery && readToolStringParam(actionParams, "spokenText");
   const asVideoNote = readBooleanParam(actionParams, "asVideoNote") ?? false;
   const bestEffort = readBooleanParam(actionParams, "bestEffort");
   const silent = readBooleanParam(actionParams, "silent");
@@ -328,6 +329,8 @@ export async function buildMessagePayload(params: {
       ? { attachments: mediaAttachments }
       : {}),
     ...(asVoice ? { audioAsVoice: true } : {}),
+    // Only marks speech; the text stays out so history and hooks do not save it.
+    ...(spokenText ? { spokenText: "" } : {}),
     ...(asVideoNote ? { videoAsNote: true } : {}),
     ...(location ? { location } : {}),
     ...(presentation ? { presentation } : {}),
@@ -416,7 +419,8 @@ export async function executeMessageSend(
     responsePrefix &&
     !prefixHasUnresolvedVar &&
     sendPayload.message &&
-    !sendPayload.message.startsWith(responsePrefix)
+    !sendPayload.message.startsWith(responsePrefix) &&
+    !sendPayload.message.startsWith(`${responsePrefix.replace(/^[ \t](?=\S)/u, "")} `)
   ) {
     const prefixedMessage = `${responsePrefix} ${sendPayload.message}`;
     sendPayload = {

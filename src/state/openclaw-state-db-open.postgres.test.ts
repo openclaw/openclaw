@@ -6,8 +6,26 @@ import pg from "pg";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
+import {
+  getDatabaseEngineSelection,
+  withDatabaseEngineSelection,
+} from "../infra/database-engine/context.js";
 import * as engineOpen from "../infra/database-engine/open.js";
 import { getPostgresPhysicalFacts } from "../infra/database-engine/physical-facts.js";
+import {
+  areDiagnosticsEnabledForProcess,
+  registerDiagnosticExporterListener,
+  setDiagnosticsEnabledForProcess,
+  waitForDiagnosticEventsDrained,
+  type DiagnosticExporterPrivateData,
+} from "../infra/diagnostic-events.js";
+import { markTrustedOtelDiagnosticListener } from "../infra/diagnostic-otel-listener-provenance.js";
+import {
+  createDiagnosticTraceContext,
+  formatDiagnosticTraceparent,
+  runWithDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { isPostgresSqlConnection, type PostgresSqlConnection } from "../infra/sql-connection.js";
@@ -47,6 +65,84 @@ const connection = typeof configured === "string" ? configured : undefined;
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe.skipIf(!connection)("PostgreSQL shared-state opening", () => {
+  it("links shared-state reads to the sampled request without returning trace data", async () => {
+    const directory = tempDirs.make("state-trace-postgres-");
+    const env = { ...process.env, OPENCLAW_STATE_DIR: directory };
+    const pathname = resolveOpenClawStateSqlitePath(env);
+    const options = { path: pathname, env };
+    const client = new pg.Client({ connectionString: connection });
+    await client.connect();
+    installPostgresStateFixture(connection!, "state_trace");
+    const enabled = areDiagnosticsEnabledForProcess();
+    const batches: NonNullable<DiagnosticExporterPrivateData["postgres"]>[] = [];
+    const exported = createDiagnosticTraceContext();
+    const stop = registerDiagnosticExporterListener(
+      markTrustedOtelDiagnosticListener((_event, _meta, data: DiagnosticExporterPrivateData) => {
+        if (data.postgres) {
+          batches.push(data.postgres);
+        }
+      }),
+    );
+    const unregister = registerDiagnosticTracePropagationBridge({
+      postgresTraceComment: true,
+      resolveTraceContext: () => exported,
+    });
+    let namespace: string | undefined;
+    try {
+      namespace = withEngineStoreAdmission(() =>
+        runOpenClawStateWriteTransaction(({ db }) => {
+          db.prepare(
+            "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+          ).run("voicewake.triggers", '["private-trigger"]', 1);
+          return expectDefined(getPostgresPhysicalFacts(db), "PostgreSQL fixture").namespace;
+        }, options),
+      );
+      setDiagnosticsEnabledForProcess(true);
+      const read = () => executeExistingOpenClawStateRead(options, { type: "voicewake.triggers" });
+      const reply = await runWithDiagnosticTraceContext(createDiagnosticTraceContext(), read);
+      expect(reply?.row?.value_json).toBe('["private-trigger"]');
+      expect(JSON.stringify(reply)).not.toContain(exported.traceId);
+      expect(await read()).toEqual(reply);
+      await waitForDiagnosticEventsDrained();
+      expect(batches).toHaveLength(1);
+      expect(batches[0]?.traceparent).toBe(formatDiagnosticTraceparent(exported));
+      expect(batches[0]?.statements).toContainEqual(
+        expect.objectContaining({ operation: "SELECT", store: "state", outcome: "ok" }),
+      );
+      expect(JSON.stringify(batches)).not.toMatch(/private-trigger|config_machine_state|voicewake/);
+      await closeOpenClawStateDatabaseAsync();
+      const missing = new URL(connection!);
+      missing.pathname = "/state_trace_missing";
+      const selection = expectDefined(getDatabaseEngineSelection(), "PostgreSQL fixture");
+      await expect(
+        withDatabaseEngineSelection(
+          {
+            ...selection,
+            postgres: {
+              ...expectDefined(selection.postgres, "PostgreSQL fixture"),
+              connection: missing.href,
+            },
+          },
+          () => runWithDiagnosticTraceContext(createDiagnosticTraceContext(), read),
+        ),
+      ).rejects.toThrow(/PostgreSQL connection failed/);
+      await waitForDiagnosticEventsDrained();
+      expect(batches[1]).toEqual({
+        traceparent: formatDiagnosticTraceparent(exported),
+        statements: [],
+        dropped: 0,
+        failed: true,
+      });
+      expect(batches).toHaveLength(2);
+    } finally {
+      unregister();
+      stop();
+      setDiagnosticsEnabledForProcess(enabled);
+      await closeOpenClawStateDatabaseAsync();
+      await cleanupPostgresStateFixture(client, pathname, namespace);
+    }
+  });
+
   it("reads warm and cold discovery state without copying or changing the PostgreSQL anchor", async () => {
     const directory = tempDirs.make("state-discovery-postgres-");
     const env = { ...process.env, OPENCLAW_STATE_DIR: directory };

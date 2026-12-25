@@ -149,7 +149,11 @@ class AgentDatabaseStartupAdmission {
     );
     const identity = prepareSqliteDatabaseAdmission(prepared.statePath);
     if (schema && identity) {
-      prepared.state = { identity, schemaAdmissionId: schema.admissionId };
+      prepared.state = {
+        identity,
+        schemaVersion: schema.schemaVersion,
+        userVersion: schema.userVersion,
+      };
     }
   }
 
@@ -172,7 +176,8 @@ class AgentDatabaseStartupAdmission {
       if (
         this.stopped ||
         prepareSqliteDatabaseAdmission(prepared.statePath) !== state.identity ||
-        schema?.admissionId !== state.schemaAdmissionId
+        schema?.schemaVersion !== state.schemaVersion ||
+        schema.userVersion !== state.userVersion
       ) {
         throw new Error("Prepared startup state schema changed before source inspection");
       }

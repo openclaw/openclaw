@@ -221,7 +221,7 @@ it.each([
     run.session.durable = {
       restoredResult: testCase.restored,
       observe: async () => {},
-      cancel: () => {},
+      cancel: async () => {},
       remove: () => {},
       finalize: async () => {},
       drain: async () => {},

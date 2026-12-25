@@ -254,7 +254,7 @@ export function installEmbeddedAttemptContextGuards(input: {
   getPrePromptMessageCount: () => number;
   getPromptCache: () => EmbeddedRunAttemptResult["promptCache"];
   getPromptCacheRetention: () => PromptCacheRetention;
-  getServerToolClearingEnabled: () => boolean;
+  getSkipsClientPruning: () => boolean;
   getSupportsNativeAudio?: () => boolean;
   toolResultPromptProjectionState: ToolResultPromptProjectionState;
   getSystemPrompt: () => string;
@@ -313,7 +313,7 @@ export function installEmbeddedAttemptContextGuards(input: {
         dropThinkingBlocksForEstimate: input.dropThinkingBlocksForEstimate,
         now: Date.now(),
         projectionState: input.toolResultPromptProjectionState,
-        pruneNewRounds: !input.getServerToolClearingEnabled(),
+        pruneNewRounds: !input.getSkipsClientPruning(),
         onPruned: () => {
           declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });
           cacheTouch.recordCacheTouch(Date.now());

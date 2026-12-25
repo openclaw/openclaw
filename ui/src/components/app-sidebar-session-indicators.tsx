@@ -12,11 +12,7 @@ import { sidebarSessionMetaId, sidebarSessionStateId } from "./app-sidebar-sessi
 import { describeSessionState } from "./session-leading-indicator.ts";
 import { sidebarSessionBadgeFacts } from "./session-row-badge-presentation.ts";
 import { Icon, sessionIcon } from "./solid/icon.tsx";
-import {
-  renderSessionLeadingState,
-  sessionRunVisibility,
-  SessionRowBadges,
-} from "./solid/session-presentation.tsx";
+import { renderSessionLeadingState, SessionRowBadges } from "./solid/session-presentation.tsx";
 import { EMPTY_VIEWER_IDENTITIES } from "./solid/viewer-facepile.tsx";
 import "./tooltip.ts";
 export function renderSidebarSessionIndicators(
@@ -115,7 +111,6 @@ export function renderSidebarSessionIndicators(
     get icon() {
       return readIcon?.();
     },
-    runVisibility: sessionRunVisibility,
   });
   const stateDescription = createMemo(() => describeSessionState(readSession()));
   const snoozed = createMemo(

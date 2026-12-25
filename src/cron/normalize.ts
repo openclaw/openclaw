@@ -7,8 +7,10 @@ import {
   normalizeOptionalString,
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
+import { parseOffsetlessIsoDateTimeInTimeZone } from "../infra/format-time/parse-offsetless-zoned-datetime.js";
 import { normalizeOptionalAccountId } from "../routing/account-id.js";
 import { normalizeAgentIdStrict, sanitizeAgentId } from "../routing/session-key.js";
+import { isOffsetlessIsoDateTime } from "../shared/iso-time.js";
 import { shouldDefaultCronDeliveryToAnnounce } from "./delivery-defaults.js";
 import { parseDeliveryInput } from "./delivery-field-schemas.js";
 import { normalizeCronInferenceBinding } from "./inference-binding.js";
@@ -39,7 +41,7 @@ type NormalizeOptions = {
   sessionContext?: { sessionKey?: string };
 };
 
-function coerceSchedule(schedule: UnknownRecord) {
+function coerceSchedule(schedule: UnknownRecord, authored = false) {
   const next = snapshotOwnCronRecord(schedule);
   const rawKind = normalizeLowercaseStringOrEmpty(next.kind);
   const kind =
@@ -61,15 +63,23 @@ function coerceSchedule(schedule: UnknownRecord) {
   const everyMs = coerceFiniteScheduleNumber(next.everyMs);
   const anchorMs = coerceFiniteScheduleNumber(next.anchorMs);
   const atString = normalizeOptionalString(next.at) ?? "";
-  const parsedAtMs = atString ? parseAbsoluteTimeMs(atString) : null;
 
   if (kind) {
     next.kind = kind;
   }
 
-  const parsedAtIso = parsedAtMs !== null ? timestampMsToIsoString(parsedAtMs) : undefined;
-  if (atString) {
-    next.at = parsedAtIso ?? atString;
+  if (authored && kind === "at" && timezone && isOffsetlessIsoDateTime(atString)) {
+    const resolved = parseOffsetlessIsoDateTimeInTimeZone(atString, timezone);
+    if (!resolved.ok) {
+      throw new TypeError(
+        resolved.reason === "invalid-timezone"
+          ? "Use an IANA timezone such as America/New_York for schedule.tz."
+          : "That local time does not exist. Check the date or choose a time outside the DST gap.",
+      );
+    }
+    next.at = resolved.iso;
+  } else if (atString) {
+    next.at = timestampMsToIsoString(parseAbsoluteTimeMs(atString)) ?? atString;
   }
 
   if (exprRaw) {
@@ -385,7 +395,7 @@ export function normalizeCronJobInput(
   }
 
   if (isRecord(base.schedule)) {
-    next.schedule = coerceSchedule(base.schedule);
+    next.schedule = coerceSchedule(base.schedule, options.authored);
   }
 
   if (isRecord(base.payload)) {

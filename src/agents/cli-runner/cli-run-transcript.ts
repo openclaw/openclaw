@@ -1,6 +1,9 @@
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import {
+  appendTranscriptMessage,
+  patchSessionEntryCore,
+} from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { resolveSqliteSessionKey } from "../../config/sessions/session-accessor.sqlite-scope-helpers.js";
 import type {
@@ -17,7 +20,6 @@ import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
 import { bindCliDeliveryMirrorCheckpoint } from "../../config/sessions/session-message-rewrite.js";
 import { resolvePersistedSessionStoreOwnerForTarget } from "../../config/sessions/session-store-owner.js";
-import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
 import { adoptCommittedTranscriptTurnWriter } from "../../config/sessions/session-transcript-turn-state.js";
 import {
   captureOwnedTranscriptWriteAssertion,
@@ -63,7 +65,6 @@ import { runAgentHarnessBeforeMessageWriteHook } from "../harness/hook-helpers.j
 import { projectAgentHarnessTranscriptMessageForDisplay } from "../harness/transcript-visibility.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { withSessionManagerWrite } from "../sessions/session-manager-write-admission.js";
-import { SessionManager } from "../sessions/session-manager.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
 import {
   cacheCoverageFields,
@@ -399,6 +400,7 @@ export async function persistCliAssistantTranscript(params: {
           message: projectAgentHarnessTranscriptMessageForDisplay({
             runId: runParams.runId,
             hidden,
+            privateCompletion: runParams.privateCompletion,
             inputProvenance: runParams.inputProvenance,
             message: write.message,
           }),
@@ -421,6 +423,7 @@ export async function persistCliAssistantTranscript(params: {
           ? projectAgentHarnessTranscriptMessageForDisplay({
               runId: runParams.runId,
               hidden,
+              privateCompletion: runParams.privateCompletion,
               inputProvenance: runParams.inputProvenance,
               message,
             })
@@ -717,16 +720,8 @@ export async function persistCliRunBlock(
             await import("../../config/sessions/session-cold-storage.js");
           await restoreSessionColdTranscript(write.readScope, write.assertCurrent);
         }
-        await withSessionTranscriptWriteAssertion(
-          write.readScope,
-          write.assertCurrent,
-          async () => {
-            const manager = await withSessionTranscriptHydrationCaller("cli-context", () =>
-              SessionManager.openAsync(write.readScope),
-            );
-            write.assertCurrent();
-            await manager.appendMessageAsync(redactedUserMessage);
-          },
+        await withSessionTranscriptWriteAssertion(write.readScope, write.assertCurrent, () =>
+          appendTranscriptMessage(write.readScope, { message: redactedUserMessage }),
         );
       };
       try {

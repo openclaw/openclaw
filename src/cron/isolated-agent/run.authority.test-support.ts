@@ -124,7 +124,7 @@ export function createAuthorityCronService(
       runCronSessionTurn({
         ...request,
         cfg: config,
-        agentId: "main",
+        agentId: request.job.agentId ?? "main",
         sessionKey: expectDefined(
           resolveCronSessionTargetSessionKey(request.job.sessionTarget),
           "explicit Cron session target",

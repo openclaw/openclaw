@@ -90,8 +90,14 @@ read_when:
   appear; `plan` is hidden by default.
 </ParamField>
 
-Set the time limit with `agents.defaults.subagents.runTimeoutSeconds`. The tool rejects
-`runTimeoutSeconds` and `timeoutSeconds`.
+<ParamField path="runTimeoutSeconds" type="integer">
+  Time limit for each ACP turn in seconds, 0 or greater. Omit it to use `agents.defaults.subagents.runTimeoutSeconds`
+  (default `0`). A positive limit is capped at 24 hours and also applies to later turns in a
+  persistent session until you change it. With `0`, the normal
+  `agents.defaults.timeoutSeconds` limit still applies to ACP turns.
+</ParamField>
+
+Use `runTimeoutSeconds`. The tool rejects `timeoutSeconds`.
 
 <ParamField path="model" type="string">
   Model for this session. Codex ACP accepts `openai/gpt-5.4`, or `openai/gpt-5.4/high` to

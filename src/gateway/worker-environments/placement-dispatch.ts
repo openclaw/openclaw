@@ -191,6 +191,9 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
     const readNativeCredential = request.readNativeCredential;
     try {
       signal?.throwIfAborted();
+      if (request.expectedPlacement) {
+        await startup.validateDevicePlacement(request);
+      }
       placement = await options.runLocalBarrier({
         sessionId: request.sessionId,
         sessionKey: request.sessionKey,
