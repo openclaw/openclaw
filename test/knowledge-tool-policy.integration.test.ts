@@ -2009,7 +2009,9 @@ it("persists observed listing activity through the plugin-harness tool surface",
         { kind: "preference", text, excerpt: text },
       ]),
     ).rejects.toThrow(invalid.error);
-    expect(await hits(text)).toHaveLength(1);
+    const learned = await hits(index ? "margins" : "large");
+    expect(learned).toHaveLength(1);
+    expect((await f.detail(learned[0]!.id)).body).toBe(text);
     expect((await f.detail(promise.id)).lifecycle).toBe("active");
   }
   await expect(
