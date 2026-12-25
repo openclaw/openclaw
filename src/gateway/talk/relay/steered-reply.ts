@@ -47,6 +47,7 @@ export class SteeredReplyFollower implements SteeredReplies {
   private startedBeforeSteer = false;
   private lastReply: string | undefined;
   private waitingTexts: string[] | undefined;
+  private readonly waitingAnswers = new Set<{ recipient?: string; callIds: string[] }>();
   private waitingLaterEntries = 0;
   private preambleOpen = false;
   private ended = false;
@@ -173,7 +174,17 @@ export class SteeredReplyFollower implements SteeredReplies {
     this.unanswered.push(...this.joinedMidReply.splice(0));
   }
 
+  private restoreWithdrawn(): void {
+    const withdrawn = [...this.waitingAnswers].filter(
+      ({ recipient }) => !recipient || this.stillOpen([recipient]).length === 0,
+    );
+    this.unanswered.unshift(
+      ...withdrawn.flatMap(({ callIds }) => this.stillOpen(callIds.splice(0))),
+    );
+  }
+
   private speak(rawText: string): void {
+    this.restoreWithdrawn();
     const text = rawText.trim();
     const isRepeat = text === this.lastReply && this.unanswered.length === 0;
     if (!text || isRepeat || isSilentReplyText(text)) {
@@ -181,7 +192,6 @@ export class SteeredReplyFollower implements SteeredReplies {
     }
     this.lastReply = text;
     const callIds = this.unanswered;
-    const recipient = this.stillOpen(callIds).at(-1);
     this.unanswered = [];
     const isLater = callIds.length === 0;
     if (isLater && !this.ended && this.waitingLaterEntries >= MAX_WAITING_LATER_ENTRIES) {
@@ -199,6 +209,8 @@ export class SteeredReplyFollower implements SteeredReplies {
       isLater && !this.ended && this.waitingLaterEntries === MAX_WAITING_LATER_ENTRIES;
     const texts = [isOverflow ? MORE_IN_CHAT_TEXT : text];
     this.waitingTexts = texts;
+    const answer = { recipient: this.stillOpen(callIds).at(-1), callIds };
+    this.waitingAnswers.add(answer);
     this.session.speech.enqueue({
       owner: this,
       run: () => {
@@ -208,27 +220,28 @@ export class SteeredReplyFollower implements SteeredReplies {
         if (isLater) {
           this.waitingLaterEntries -= 1;
         }
-        return this.deliver(texts, callIds, recipient);
+        this.restoreWithdrawn();
+        this.waitingAnswers.delete(answer);
+        return this.deliver(isLater ? texts : texts.slice(1), texts, answer.callIds);
       },
     });
   }
 
   private deliver(
+    laterTexts: string[],
     texts: string[],
     callIds: string[],
-    recipient: string | undefined,
   ): Array<void | Promise<void>> {
     const open = this.stillOpen(callIds);
-    if (recipient && open.includes(recipient)) {
+    if (open.length > 0) {
       this.session.speech.noteResponseExpected();
-      return open.map((callId) =>
-        callId === recipient
+      return open.map((callId, index) =>
+        index === open.length - 1
           ? this.settle(callId, { result: texts.join("\n\n") })
           : this.settle(callId, buildAlreadyDeliveredToolResult(), true),
       );
     }
-    this.unanswered.unshift(...open);
-    const text = (callIds.length > 0 ? texts.slice(1) : texts).join("\n\n");
+    const text = laterTexts.join("\n\n");
     if (text) {
       this.session.speech.noteResponseExpected();
       this.session.bridge.sendUserMessage(buildLaterReplySpeechPrompt(text));

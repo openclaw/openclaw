@@ -279,6 +279,18 @@ describe("steered realtime relay consults", () => {
     expect(results()).toEqual([["second", { result: "The other answer" }]]);
   });
 
+  it("gives an older question the reply written while a withdrawn answer waits", async () => {
+    steer("second");
+    steer("third");
+    keepSpeaking();
+    reply("The answer");
+    cancelConsult("third");
+    reply("The other answer");
+    await vi.advanceTimersByTimeAsync(PLAYBACK_MS + 250);
+    expect(results()).toEqual([["second", { result: "The other answer" }]]);
+    expect(bridge.sendUserMessage).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ["assistant", { text: "Checking the backup", delta: "Checking the backup", itemId: "open" }],
     ["item", { kind: "preamble", phase: "update", progressText: "Checking the backup" }],
@@ -338,6 +350,28 @@ describe("steered realtime relay consults", () => {
     await playResponse();
     await submission;
     expect(relayErrors()).toEqual([]);
+  });
+
+  it("stops waiting for a closing message the provider is slow to take", async () => {
+    startConsult("first");
+    steer("second");
+    reply("The answer");
+    request.onAudio(Buffer.alloc(48 * 8_000));
+    request.onResponseDone?.({ status: "completed" });
+    const submission = submit("first", { result: "All done" });
+    let rejectSubmission: (error: Error) => void = () => {};
+    bridge.submitToolResult.mockImplementation(
+      () =>
+        new Promise<void>((_, reject) => {
+          rejectSubmission = reject;
+        }),
+    );
+    await vi.advanceTimersByTimeAsync(10_000);
+    await submission;
+    expect(results().at(-1)).toEqual(["first", { result: "All done" }]);
+    rejectSubmission(new Error("provider rejected"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(relayErrors()).toEqual(["Realtime provider error."]);
   });
 
   it("reports a rejected closing message after the request stopped waiting", async () => {

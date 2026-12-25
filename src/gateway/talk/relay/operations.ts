@@ -344,12 +344,20 @@ function submitQueuedToolResult(session: RelaySession, params: RelayToolResult):
       if (params.options?.suppressResponse !== true) {
         session.speech.noteResponseExpected();
       }
-      if (!isWaiting) {
-        return [submitRelayToolResult(session, params)];
-      }
-      clearTimeout(timer);
-      settled.resolve((async () => await submitRelayToolResult(session, params))());
-      return [];
+      const submit = async () => {
+        try {
+          await submitRelayToolResult(session, params);
+          settled.resolve();
+        } catch (error) {
+          if (!isWaiting) {
+            throw error;
+          }
+          settled.reject(error);
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+      return [submit()];
     },
   });
   return settled.promise;
