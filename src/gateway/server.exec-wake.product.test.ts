@@ -424,3 +424,23 @@ it.skipIf(process.platform === "win32").each([
       expect(chat.wakes()).toEqual([]);
     }),
 );
+
+it.skipIf(process.platform === "win32")(
+  "ends a result that waits in a busy chat as stopped by a person",
+  { timeout: 300_000 },
+  () =>
+    withBackgroundCommands("exec-wake-busy-stop", 1, async (chat) => {
+      await chat.keepBusy("Think about this.");
+      chat.finish(1);
+      await eventually(async () => expect(await chat.waiting()).toBe(1), 20_000);
+      await quiet(3_000);
+      await chat.stop();
+      chat.provider("answer");
+      await eventually(async () =>
+        expect(await chat.results()).toEqual([{ state: "cancelled", endCause: "user-stop" }]),
+      );
+      expect(chat.seen(await chat.ask("Did the command finish?"))).toEqual([0]);
+      await quiet(3_000);
+      expect(chat.wakes()).toEqual([]);
+    }),
+);

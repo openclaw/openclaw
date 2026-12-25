@@ -15,6 +15,7 @@ import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/reque
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
+  createCausedAbortError,
 } from "../../agents/run-termination.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -918,6 +919,9 @@ describe("session event target custody", () => {
 
   it.for([
     ["restart", "queued"],
+    ["reset", "queued"],
+    ["provider-review", "queued"],
+    ["placement-move", "queued"],
     ["read by the agent", "cancelled"],
     ["stop", "cancelled"],
   ] as const)(
@@ -963,7 +967,9 @@ describe("session event target custody", () => {
         waiting.abort(
           ending === "restart"
             ? createAgentRunRestartAbortError()
-            : createAgentRunDirectAbortError("user-stop"),
+            : ending === "stop"
+              ? createAgentRunDirectAbortError("user-stop")
+              : createCausedAbortError(ending),
         );
       }
       await lifecycle.onAbandoned?.();
