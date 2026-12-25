@@ -41,6 +41,12 @@ stop. If eligibility differs between arms or a registration crosses the threshol
 during an arm, the workload records the excluded measurements and retries. The
 acceptance summary uses the requested number of matched pairs, five by default.
 The workload leaves idle pruning enabled and lets the snapshot age naturally.
+Each sample records the eligible registrations and those the measured Gateway
+settled. Arms with eligible work must settle at least one registration. When a
+multi-pair fixture has more outstanding registrations than one setup prune pass
+can settle, the workload waits for eligibility if needed and requires at least
+one matched pair with measured idle work. Smaller fixtures can complete without
+idle work.
 
 Before the first run, put this acceptance rule in the PR:
 

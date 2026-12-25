@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 export const SANDBOX_IDLE_STOP_MS = 15 * 60 * 1000;
+export const SANDBOX_MAX_IDLE_STOPS_PER_PASS = 32;
 
 export function getSandboxIdleEligibleNames(rows, now) {
   return rows

@@ -23,6 +23,7 @@ import {
 import {
   getSandboxIdleEligibleNames,
   SANDBOX_IDLE_STOP_MS,
+  SANDBOX_MAX_IDLE_STOPS_PER_PASS,
 } from "./sandbox-workspace-upgrade-integrity.mjs";
 
 const { values } = parseArgs({
@@ -625,6 +626,7 @@ async function assertPreserved(saved, retainedIds = []) {
     0,
     "Unexpected container export",
   );
+  return rows;
 }
 const stats = (xs) => {
   const a = xs.toSorted((x, y) => x - y);
@@ -853,14 +855,23 @@ for line in sys.stdin:
     cpuClockClosed = once(cpuClockReader, "close");
     cpuClock = createInterface({ input: cpuClockReader.stdout, output: cpuClockReader.stdin });
   }
+  const inactive = rows.filter(
+    (row) => !active.some((runtime) => runtime.name === row.containerName),
+  );
   const lastInactiveDeadline = Math.max(
     0,
-    ...rows
-      .filter((row) => !active.some((runtime) => runtime.name === row.containerName))
-      .map((row) => row.lastUsedAtMs + SANDBOX_IDLE_STOP_MS + 1),
+    ...inactive.map((row) => row.lastUsedAtMs + SANDBOX_IDLE_STOP_MS + 1),
   );
+  const requireIdleWork =
+    !values["overlap-only"] &&
+    pairs > 1 &&
+    getSandboxIdleEligibleNames(inactive, lastInactiveDeadline).length >
+      SANDBOX_MAX_IDLE_STOPS_PER_PASS;
   let excludedPairs = 0;
   for (let sample = 0; sample < (values["overlap-only"] ? 0 : pairs);) {
+    if (requireIdleWork && sample === pairs - 1 && !samples.some((row) => row.idleSettled.length)) {
+      await delay(Math.max(0, lastInactiveDeadline - Date.now()));
+    }
     const pair = [];
     let exclusion;
     for (const arm of ["before", "after"]) {
@@ -879,7 +890,17 @@ for line in sys.stdin:
       for (let n = 0; n < repetitions; n++) {
         warm.push(await measured("warm", key(n % managed), runtimeFor(key(n % managed))));
       }
-      await assertPreserved(saved);
+      const preserved = await assertPreserved(saved);
+      const idleSettled = preserved
+        .filter(
+          (entry) =>
+            idleEligible.includes(entry.containerName) &&
+            entry.idleStoppedAtLastUsedMs === entry.lastUsedAtMs &&
+            entry.lastUsedAtMs ===
+              registrations.find((row) => row.containerName === entry.containerName)?.lastUsedAtMs,
+        )
+        .map((entry) => entry.containerName)
+        .toSorted();
       const allCommands = commands().filter((command) => command.trace === gatewayTrace);
       const row = {
         type: "sample",
@@ -888,6 +909,7 @@ for line in sys.stdin:
         arm,
         sample,
         idleEligible,
+        idleSettled,
         readyMs,
         readyResources,
         first,
@@ -905,6 +927,10 @@ for line in sys.stdin:
         exclusion = { arm, reason: "idle eligibility changed during the arm", eligibleAtEnd };
         break;
       }
+      assert(
+        !idleEligible.length || idleSettled.length,
+        "Gateway did not settle any eligible idle registrations during the measured arm",
+      );
     }
     if (exclusion) {
       await record({
@@ -926,6 +952,10 @@ for line in sys.stdin:
     }
     sample++;
   }
+  assert(
+    !requireIdleWork || samples.some((row) => row.idleSettled.length),
+    "No matched pair measured idle pruning",
+  );
   if (values["legacy-source"]) {
     await reset(saved);
     const legacySource = path.resolve(values["legacy-source"]);
