@@ -4759,7 +4759,7 @@ class ChatController internal constructor(
             purpose = HistoryRefreshPurpose.RestoreSession,
             runIdsToReconcile = runIdsToReconcile,
             refreshBranches = true,
-            retryRefusal = true,
+            openRetries = HistoryOpenRetries(),
           )
         if (historyResult !is HistoryRefreshResult.Applied) return@async
         if (isSwarmEnabled()) refreshSwarmSessions()
@@ -4771,7 +4771,7 @@ class ChatController internal constructor(
           if (historyWindow?.needsDefaults == true) {
             historyPagingMutable.value = historyPagingMutable.value.copy(loading = false, failed = true)
           }
-          if (liveHistoryMarker == null) historyAccessMutable.value = if (err is GatewayRequestRejected) ChatHistoryAccess.Refused else ChatHistoryAccess.Unknown
+          if (liveHistoryMarker?.generation != generation) historyAccessMutable.value = if (err is GatewayRequestRejected) ChatHistoryAccess.Refused else ChatHistoryAccess.Unknown
           updateErrorText(err.message, historyGeneration = generation)
         }
       } finally {
@@ -4811,7 +4811,7 @@ class ChatController internal constructor(
     refreshBranches: Boolean = false,
     mutationReconciliationState: ChatOutboxBranchState? = null,
     transcriptOwner: ChatTranscriptHistoryRefresh.Owner? = null,
-    retryRefusal: Boolean = false,
+    openRetries: HistoryOpenRetries? = null,
   ): HistoryRefreshResult {
     // Snapshot-only Gateways retain their existing independent read semantics.
     // A cursor-backed window has one read/publication lane; route retirement does
@@ -4822,7 +4822,7 @@ class ChatController internal constructor(
       }
     if (mutex != null) mutex.lock()
     try {
-      return fetchAndApplyHistoryOwned(sessionKey, generation, purpose, runIdsToReconcile, markCompletedTranscript, refreshBranches, mutationReconciliationState, transcriptOwner, retryRefusal)
+      return fetchAndApplyHistoryOwned(sessionKey, generation, purpose, runIdsToReconcile, markCompletedTranscript, refreshBranches, mutationReconciliationState, transcriptOwner, openRetries)
     } finally {
       mutex?.unlock()
     }
@@ -4837,7 +4837,7 @@ class ChatController internal constructor(
     refreshBranches: Boolean,
     mutationReconciliationState: ChatOutboxBranchState?,
     transcriptOwner: ChatTranscriptHistoryRefresh.Owner?,
-    retryRefusal: Boolean,
+    openRetries: HistoryOpenRetries?,
   ): HistoryRefreshResult {
     var requestSequence = historyRequestSequence.incrementAndGet()
     val healthRefresh =
@@ -4949,7 +4949,7 @@ class ChatController internal constructor(
                     requestInputHistory(historyParams, inputRunIds) { params ->
                       if (transcriptOwner == null) {
                         val read: suspend () -> String = { requestGatewayBound(requestCacheScope?.gatewayId, "chat.history", params) }
-                        if (retryRefusal) retryRefusedHistoryOpen({ synchronized(gatewayScopeApplyLock) { isCurrent() } }, read) else read()
+                        if (openRetries == null) read() else openRetries.read({ synchronized(gatewayScopeApplyLock) { isCurrent() } }, read)
                       } else {
                         val lease = captureRequestLease(requestCacheScope) ?: throw GatewayRequestNotEnqueued("not connected")
                         lease.request("chat.history", params) { enqueue ->

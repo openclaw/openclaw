@@ -17,20 +17,24 @@ private fun isRetryableRefusal(err: Throwable): Boolean =
     err.gatewayError.code == "UNAVAILABLE" &&
     err.gatewayError.details?.retryable == true
 
-internal suspend fun <T> retryRefusedHistoryOpen(
-  isCurrent: () -> Boolean,
-  read: suspend () -> T,
-): T {
-  repeat(OPEN_HISTORY_MAX_RETRIES) {
-    try {
-      return read()
-    } catch (err: GatewayRequestRejected) {
-      if (!isRetryableRefusal(err)) throw err
-      delay((err.gatewayError.retryAfterMs ?: DEFAULT_REFUSAL_RETRY_DELAY_MS).coerceIn(100, 2_000).toLong())
-      if (!isCurrent()) throw err
+internal class HistoryOpenRetries {
+  private var remaining = OPEN_HISTORY_MAX_RETRIES
+
+  suspend fun <T> read(
+    isCurrent: () -> Boolean,
+    request: suspend () -> T,
+  ): T {
+    while (true) {
+      try {
+        return request()
+      } catch (err: GatewayRequestRejected) {
+        if (remaining == 0 || !isRetryableRefusal(err)) throw err
+        remaining -= 1
+        delay((err.gatewayError.retryAfterMs ?: DEFAULT_REFUSAL_RETRY_DELAY_MS).coerceIn(100, 2_000).toLong())
+        if (!isCurrent()) throw err
+      }
     }
   }
-  return read()
 }
 
 /** Preserves independent history reads and coalesces recovery after worker refusals. */

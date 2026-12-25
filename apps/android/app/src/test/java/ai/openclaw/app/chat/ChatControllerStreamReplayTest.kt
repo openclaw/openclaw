@@ -1186,6 +1186,44 @@ class ChatControllerStreamReplayTest {
 
   @Test
   @OptIn(ExperimentalCoroutinesApi::class)
+  fun refusedRefreshOfAnEmptyChatReplacesItsStarterPrompts() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      val controller = newController(gateway)
+      val empty = historyResponse(sessionId = "session-main", messages = emptyList())
+      gateway.respondWith("chat.history", empty)
+      controller.load("main")
+      advanceUntilIdle()
+      assertEquals(EmptyChatState.Ready, emptyState(controller))
+
+      gateway.respond("chat.history") { throw GatewayRequestOutcomeUnknown("request timeout") }
+      val readsBeforeEvent = gateway.callCount("chat.history")
+      controller.handleGatewayEvent("sessions.changed", """{"sessionKey":"main","agentId":"main","phase":"message"}""")
+      advanceUntilIdle()
+      assertTrue(gateway.callCount("chat.history") > readsBeforeEvent)
+      assertEquals(EmptyChatState.Ready, emptyState(controller))
+
+      gateway.respond("chat.history") {
+        throw GatewayRequestRejected(
+          ErrorShape("UNAVAILABLE", "history refused", GatewayErrorDetails(null, false, null, retryable = true, retryAfterMs = 250), retryable = true),
+        )
+      }
+      controller.refresh()
+      runCurrent()
+      assertTrue(controller.historyLoading.value)
+      assertEquals(EmptyChatState.Ready, emptyState(controller))
+      advanceUntilIdle()
+      assertTrue(controller.healthOk.value)
+      assertEquals(EmptyChatState.HistoryUnavailable, emptyState(controller))
+
+      gateway.respondWith("chat.history", empty)
+      controller.refresh()
+      advanceUntilIdle()
+      assertEquals(EmptyChatState.Ready, emptyState(controller))
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
   fun sameSessionLoadPreservesActionErrorWhileHistoryIsPending() =
     runTest {
       val gateway = ScriptedGateway(json)

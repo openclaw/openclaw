@@ -1,9 +1,13 @@
 package ai.openclaw.app.chat
 
+import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
+import ai.openclaw.app.gateway.GatewayRequestRejected
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
@@ -625,6 +629,43 @@ class ChatControllerHistoryCursorTest {
       runCurrent()
       assertEquals(listOf("disjoint"), controller.messages.value.map { it.entryId })
       assertTrue(controller.historyPaging.value.hasOlder)
+    }
+
+  @Test
+  fun refusedReadsOfOneRefreshShareFiveRetries() =
+    runTest {
+      var refusals = mutableMapOf<String?, Int>()
+      val refused = mutableListOf<String?>()
+      var tail = page(row("tail"), """, "olderCursor":"old-page", "deltaCursor":"old-delta"""")
+      val controller =
+        openChatAndLoadOlder { cursor, _ ->
+          val left = refusals[cursor] ?: 0
+          if (left > 0) {
+            refusals[cursor] = left - 1
+            refused += cursor
+            throw GatewayRequestRejected(
+              ErrorShape("UNAVAILABLE", "history refused", GatewayErrorDetails(null, false, null, retryable = true, retryAfterMs = 250), retryable = true),
+            )
+          }
+          when (cursor) {
+            null -> tail
+            "old-page" -> page(row("marker"))
+            "old-delta" -> """{"kind":"reset"}"""
+            "new-page" -> page(row("marker"))
+            else -> error("Unexpected cursor $cursor")
+          }
+        }
+      assertEquals(listOf("marker", "tail"), controller.messages.value.map { it.entryId })
+      tail = page(row("tail", "fresh"), """, "olderCursor":"new-page", "deltaCursor":"new-delta"""")
+      refusals = mutableMapOf("old-delta" to 2, null to 2, "new-page" to 100)
+      controller.refresh()
+      advanceTimeBy(10_000)
+      runCurrent()
+
+      assertEquals(listOf("old-delta", "old-delta", null, null, "new-page", "new-page"), refused)
+      val newest = controller.messages.value.last()
+      assertEquals("fresh", newest.content.single().text)
+      assertFalse(controller.historyLoading.value)
     }
 
   @Test
