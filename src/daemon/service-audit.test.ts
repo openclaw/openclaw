@@ -949,14 +949,16 @@ describe("auditGatewayServiceConfig systemd", () => {
       expect((result.definitionDrift ?? []).some((fact) => fact.kind === "unknown-edit")).toBe(
         expectUnknownEdit,
       );
-      expect(result.preserveMissingMallocArenaMax).toBeUndefined();
+      expect(result.preserveMissingMallocArenaMax).toBe(expectUnknownEdit ? true : undefined);
       if (expectUnknownEdit) {
         expect(result.ok).toBe(true);
         expect(result.definitionNotes).toHaveLength(1);
         expect(result.definitionNotes?.[0]).toMatch(
           /does not set MALLOC_ARENA_MAX \(planned value 2 on Linux\)/,
         );
-        expect(result.definitionNotes?.[0]).toMatch(/preserve custom systemd unit settings/i);
+        expect(result.definitionNotes?.[0]).toMatch(
+          /leave MALLOC_ARENA_MAX unchanged while custom systemd settings are present/i,
+        );
         expect(result.definitionNotes?.[0]).toMatch(/MALLOC_ARENA_MAX=2/);
         expect(result.definitionNotes?.[0]).toMatch(/openclaw gateway install --force/);
       } else {
@@ -999,11 +1001,90 @@ describe("auditGatewayServiceConfig systemd", () => {
     );
     expect(result.definitionNotes).toEqual([
       expect.stringMatching(
-        /planned value 6 on Linux.*preserve custom systemd unit settings.*MALLOC_ARENA_MAX=6.*openclaw --profile test gateway install --force/,
+        /planned value 6 on Linux.*leave MALLOC_ARENA_MAX unchanged while custom systemd settings are present.*MALLOC_ARENA_MAX=6.*openclaw --profile test gateway install --force/,
       ),
     ]);
-    expect(result.preserveMissingMallocArenaMax).toBeUndefined();
+    expect(result.preserveMissingMallocArenaMax).toBe(true);
   });
+
+  it.each([
+    {
+      name: "absent manager environment",
+      managerEnv: [] as string[] | null,
+      managerEnvExtra: undefined as { stdoutTruncatedBytes?: number } | undefined,
+      expectNote:
+        /planned value 2 on Linux.*leave MALLOC_ARENA_MAX unchanged while custom systemd settings are present/,
+    },
+    {
+      name: "inherited manager MALLOC_ARENA_MAX=8",
+      managerEnv: ["MALLOC_ARENA_MAX=8"] as string[] | null,
+      managerEnvExtra: undefined as { stdoutTruncatedBytes?: number } | undefined,
+      expectNote: undefined as RegExp | undefined,
+    },
+    {
+      name: "unavailable manager environment",
+      managerEnv: null as string[] | null,
+      managerEnvExtra: undefined as { stdoutTruncatedBytes?: number } | undefined,
+      expectNote: /could not verify.*MALLOC_ARENA_MAX.*leave MALLOC_ARENA_MAX unchanged/i,
+    },
+    {
+      name: "truncated manager environment",
+      managerEnv: ["OTHER_VAR=1", "SYNTHETIC_MANAGER_SECRET=manager-secret-canary"] as
+        | string[]
+        | null,
+      managerEnvExtra: { stdoutTruncatedBytes: 19 },
+      expectNote: /could not verify.*MALLOC_ARENA_MAX.*leave MALLOC_ARENA_MAX unchanged/i,
+    },
+  ])(
+    "preserves missing MALLOC_ARENA_MAX when MemoryMax=1G coexists with KillMode drift ($name)",
+    async ({ managerEnv, managerEnvExtra, expectNote }) => {
+      await writeUnit([...network, "KillMode=control-group", "TimeoutStopSec=330", "MemoryMax=1G"]);
+      manager(
+        [
+          "LoadState=loaded",
+          ...network.slice(0, 2),
+          "RestartUSec=5s",
+          "KillMode=control-group",
+          "TimeoutStopUSec=5min 30s",
+        ],
+        managerEnv,
+        managerEnvExtra,
+      );
+      const result = await audit(
+        {
+          sourcePath: unitPath,
+          definitionPaths: [unitPath],
+        },
+        {
+          env: env(),
+          expectedDurableEnvironment: { MALLOC_ARENA_MAX: "2" },
+        },
+      );
+      expect(hasIssue(result, codes.systemdKillModeControlGroup)).toBe(true);
+      expect(hasIssue(result, codes.gatewayMallocArenaMaxMissing)).toBe(false);
+      expect(result.definitionDrift).toContainEqual(
+        expect.objectContaining({
+          kind: "unknown-edit",
+          key: "Service.MemoryMax",
+          sourcePath: unitPath,
+        }),
+      );
+      expect(result.definitionDrift).toContainEqual(
+        expect.objectContaining({ kind: "outdated", key: "Service.KillMode" }),
+      );
+      expect(result.definitionDrift).not.toContainEqual(
+        expect.objectContaining({ key: "Environment.MALLOC_ARENA_MAX" }),
+      );
+      expect(result.preserveMissingMallocArenaMax).toBe(true);
+      if (expectNote) {
+        expect(result.definitionNotes).toHaveLength(1);
+        expect(result.definitionNotes?.[0]).toMatch(expectNote);
+      } else {
+        expect(result.definitionNotes).toBeUndefined();
+      }
+      expect(JSON.stringify(result)).not.toMatch(/SYNTHETIC_MANAGER_SECRET|manager-secret-canary/);
+    },
+  );
 
   it("keeps missing MALLOC_ARENA_MAX repairable when only preserved systemd policy differs", async () => {
     await writeUnit([...network, "KillMode=mixed", "TimeoutStopSec=600"]);

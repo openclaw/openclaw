@@ -10,6 +10,7 @@ import {
   SERVICE_AUDIT_CODES,
   type ServiceConfigAudit,
   type ServiceConfigIssue,
+  type ServiceDefinitionDrift,
 } from "../daemon/service-audit.js";
 import { SERVICE_PROXY_ENV_KEYS } from "../daemon/service-env.js";
 import {
@@ -65,6 +66,23 @@ export function reportGatewayServiceConfigAudit(
   return sourceCheckoutWarningToShow;
 }
 
+export function isReplacedServiceUnknownEdit(
+  finding: ServiceDefinitionDrift,
+  command: Pick<GatewayServiceCommandConfig, "sourcePath" | "definitionPaths">,
+  platform: NodeJS.Platform,
+): boolean {
+  return (
+    finding.kind === "unknown-edit" &&
+    !(
+      platform === "linux" &&
+      finding.sourcePath &&
+      command.sourcePath &&
+      finding.sourcePath !== command.sourcePath &&
+      command.definitionPaths?.includes(finding.sourcePath)
+    )
+  );
+}
+
 export function formatGatewayServiceRepairPreview(params: {
   command: GatewayServiceCommandConfig;
   managedDefinition: GatewayServiceCommandConfig;
@@ -75,6 +93,7 @@ export function formatGatewayServiceRepairPreview(params: {
   runtimeIssues: readonly ServiceConfigIssue[];
   definitionDrift: ServiceConfigAudit["definitionDrift"];
   pinnedRuntimePath?: string;
+  platform?: NodeJS.Platform;
 }): { preview: string; unresolvedFindings: HealthFinding[] } {
   const unresolvedFindings: HealthFinding[] = [];
   if (params.missingSystemNode) {
@@ -123,6 +142,19 @@ export function formatGatewayServiceRepairPreview(params: {
       docsUrl: "https://docs.openclaw.ai/cli/doctor/checks#gateway-and-service-repairs",
     });
   }
+  const replacedCustomEdits = [
+    ...new Set(
+      (params.definitionDrift ?? [])
+        .filter((finding) =>
+          isReplacedServiceUnknownEdit(
+            finding,
+            params.command,
+            params.platform ?? process.platform,
+          ),
+        )
+        .map((finding) => finding.key),
+    ),
+  ];
   const preview = [
     `Runtime: ${params.managedDefinition.programArguments[0]} -> ${params.plan.programArguments[0]}`,
     `Entrypoint: ${params.currentLayout?.entrypoint ?? "not identified"} -> ${params.plannedLayout?.entrypoint ?? "not identified"}`,
@@ -137,6 +169,9 @@ export function formatGatewayServiceRepairPreview(params: {
           ? [`MALLOC_ARENA_MAX: ${finding.current ?? "not set"} -> ${String(finding.expected)}`]
           : [],
     ),
+    ...(replacedCustomEdits.length > 0
+      ? [`Custom edits replaced if approved: ${replacedCustomEdits.join(", ")}`]
+      : []),
     ...unresolvedFindings.map((finding) => `Will remain: ${finding.message} ${finding.fixHint}`),
   ].join("\n");
   return { preview, unresolvedFindings };
@@ -275,15 +310,8 @@ export async function canRepairRuntime(
     audit.issues.some((issue) => issue.code === SERVICE_AUDIT_CODES.gatewayRuntimeNode) &&
     audit.issues.every((issue) => issue.repair === "host" || runtimeCodes.has(issue.code)) &&
     !audit.definitionDriftError &&
-    !audit.definitionDrift?.some(
-      (finding) =>
-        finding.kind === "unknown-edit" &&
-        !(
-          platform === "linux" &&
-          finding.sourcePath &&
-          finding.sourcePath !== command.sourcePath &&
-          command.definitionPaths?.includes(finding.sourcePath)
-        ),
+    !audit.definitionDrift?.some((finding) =>
+      isReplacedServiceUnknownEdit(finding, command, platform),
     ) &&
     (await gatewayServiceCommandMatchesRoot(layout?.packageRootReal, command)) === true
   );

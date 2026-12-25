@@ -1200,6 +1200,19 @@ describe("maybeRepairGatewayServiceConfig", () => {
           expectNoNoteContaining("Could not verify", "Gateway service definition");
         }
         expectNoNoteContaining("MALLOC_ARENA_MAX: not set ->", "Gateway service repair preview");
+        expectNoNoteContaining(
+          "Custom edits replaced if approved:",
+          "Gateway service repair preview",
+        );
+        if (withUnknownDropIn) {
+          expect(confirmSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+              message: "Apply the gateway service repair shown above now?",
+              initialValue: true,
+              requiresInteractiveConfirmation: true,
+            }),
+          );
+        }
         if (!withKillMode) {
           expect(confirmSpy).not.toHaveBeenCalled();
         }
@@ -1280,7 +1293,7 @@ describe("maybeRepairGatewayServiceConfig", () => {
           environmentValueSources: { PATH: "inline" as const, MALLOC_ARENA_MAX: "inline" as const },
         };
         const customAllocatorNote =
-          "Gateway service does not set MALLOC_ARENA_MAX (planned value 2 on Linux); Doctor left it unchanged to preserve custom systemd unit settings. Set MALLOC_ARENA_MAX=2 in the service environment or a systemd drop-in, or run `openclaw gateway install --force` to replace the unit.";
+          "Gateway service does not set MALLOC_ARENA_MAX (planned value 2 on Linux); Doctor will leave MALLOC_ARENA_MAX unchanged while custom systemd settings are present. Set MALLOC_ARENA_MAX=2 in the service environment or a systemd drop-in, or run `openclaw gateway install --force` to replace the unit.";
         mocks.readCommand.mockResolvedValue(command);
         mocks.readRuntime.mockResolvedValue({ status: "running" });
         mocks.buildGatewayInstallPlan.mockResolvedValue(plan);
@@ -1320,7 +1333,9 @@ describe("maybeRepairGatewayServiceConfig", () => {
                 ]
               : []),
           ],
-          ...(!withBlockedIssue ? { definitionNotes: [customAllocatorNote] } : {}),
+          ...(!withBlockedIssue
+            ? { definitionNotes: [customAllocatorNote], preserveMissingMallocArenaMax: true }
+            : {}),
         });
 
         const runtime = makeDoctorIo();
@@ -1354,6 +1369,177 @@ describe("maybeRepairGatewayServiceConfig", () => {
         expect(confirmSpy).not.toHaveBeenCalled();
         expectNoServiceWrite("stage", "install");
         await expect(fs.readFile(unitPath, "utf8")).resolves.toBe(originalUnit);
+      });
+    },
+  );
+
+  it.each([
+    {
+      mode: "doctor --non-interactive (MemoryMax=1G + KillMode, missing allocator)",
+      options: { nonInteractive: true },
+      isTTY: false,
+      allocatorState: "missing" as const,
+      acceptInteractivePrompt: false,
+      expectInstall: false,
+    },
+    {
+      mode: "doctor --fix --non-interactive (MemoryMax=1G + KillMode, missing allocator)",
+      options: { repair: true, nonInteractive: true },
+      isTTY: false,
+      allocatorState: "missing" as const,
+      acceptInteractivePrompt: false,
+      expectInstall: false,
+    },
+    {
+      mode: "interactive doctor --fix declining default overwrite (MemoryMax=1G + KillMode, missing allocator)",
+      options: { repair: true },
+      isTTY: true,
+      allocatorState: "missing" as const,
+      acceptInteractivePrompt: false,
+      expectInstall: false,
+    },
+    {
+      mode: "interactive doctor --fix accepting explicit overwrite (MemoryMax=1G + KillMode, missing allocator)",
+      options: { repair: true },
+      isTTY: true,
+      allocatorState: "missing" as const,
+      acceptInteractivePrompt: true,
+      expectInstall: true,
+    },
+    {
+      mode: "interactive doctor --fix accepting explicit overwrite (MemoryMax=1G + KillMode, inherited allocator)",
+      options: { repair: true },
+      isTTY: true,
+      allocatorState: "inherited" as const,
+      acceptInteractivePrompt: true,
+      expectInstall: true,
+    },
+    {
+      mode: "interactive doctor --fix accepting explicit overwrite (MemoryMax=1G + KillMode, unavailable allocator)",
+      options: { repair: true },
+      isTTY: true,
+      allocatorState: "unavailable" as const,
+      acceptInteractivePrompt: true,
+      expectInstall: true,
+    },
+  ])(
+    "keeps overwrite disclosure and preserved MALLOC_ARENA_MAX consistent in $mode",
+    async ({ options, isTTY, allocatorState, acceptInteractivePrompt, expectInstall }) => {
+      mockProcessPlatform("linux");
+      Object.defineProperty(process.stdin, "isTTY", { value: isTTY, configurable: true });
+      await withTempDir("openclaw-doctor-malloc-custom-killmode-", async (tmp) => {
+        const pkgRoot = path.join(tmp, "pkg");
+        const stateDir = path.join(tmp, "state");
+        const unitPath = path.join(tmp, ".config/systemd/user/openclaw-gateway.service");
+        const originalUnit =
+          "[Service]\nExecStart=/usr/bin/node gateway\nKillMode=control-group\nMemoryMax=1G\n";
+        await fs.mkdir(path.join(pkgRoot, "dist"), { recursive: true });
+        await fs.mkdir(stateDir, { recursive: true });
+        await fs.mkdir(path.dirname(unitPath), { recursive: true });
+        await fs.writeFile(
+          path.join(pkgRoot, "package.json"),
+          JSON.stringify({ name: "openclaw", version: "2026.12.25" }),
+        );
+        const entrypoint = path.join(pkgRoot, "dist/index.js");
+        await fs.writeFile(entrypoint, "export {};\n");
+        await fs.writeFile(unitPath, originalUnit);
+
+        const command = {
+          ...createGatewayCommand(entrypoint),
+          sourcePath: unitPath,
+          definitionPaths: [unitPath],
+        };
+        const plan = {
+          ...createGatewayCommand(entrypoint),
+          workingDirectory: tmp,
+          environment: { PATH: "/usr/bin:/bin", MALLOC_ARENA_MAX: "2" },
+          environmentValueSources: { PATH: "inline" as const, MALLOC_ARENA_MAX: "inline" as const },
+        };
+        const definitionNote =
+          allocatorState === "missing"
+            ? "Gateway service does not set MALLOC_ARENA_MAX (planned value 2 on Linux); Doctor will leave MALLOC_ARENA_MAX unchanged while custom systemd settings are present. Set MALLOC_ARENA_MAX=2 in the service environment or a systemd drop-in, or run `openclaw gateway install --force` to replace the unit."
+            : allocatorState === "unavailable"
+              ? "Could not verify whether the systemd user manager inherits MALLOC_ARENA_MAX; the allocator check is incomplete, so Doctor will leave MALLOC_ARENA_MAX unchanged. Inspect the user manager environment or verify the running Gateway's MALLOC_ARENA_MAX setting before retrying."
+              : undefined;
+        mocks.readCommand.mockResolvedValue(command);
+        mocks.readRuntime.mockResolvedValue({ status: "running" });
+        mocks.buildGatewayInstallPlan.mockResolvedValue(plan);
+        mocks.install.mockResolvedValue(undefined);
+        mocks.auditGatewayServiceConfig.mockResolvedValue({
+          ok: false,
+          issues: [
+            {
+              code: "systemd-kill-mode-control-group",
+              message: "KillMode=mixed is required",
+              level: "recommended",
+            },
+          ],
+          definitionDrift: [
+            {
+              kind: "unknown-edit",
+              key: "Service.MemoryMax",
+              sourcePath: unitPath,
+              reason: "The installer would replace a custom directive in the managed unit.",
+              message: "Custom systemd Service.MemoryMax; not changed.",
+            },
+            {
+              kind: "outdated",
+              key: "Service.KillMode",
+              current: "control-group",
+              expected: "mixed",
+              sourcePath: unitPath,
+              message: "Systemd Service.KillMode differs from the installer value mixed.",
+            },
+          ],
+          ...(definitionNote ? { definitionNotes: [definitionNote] } : {}),
+          preserveMissingMallocArenaMax: true,
+        });
+
+        const runtime = makeDoctorIo();
+        const prompter = createDoctorPrompter({ runtime, options });
+        const confirmSpy = vi.spyOn(prompter, "confirmRuntimeRepair");
+        if (isTTY) {
+          confirmSpy.mockResolvedValue(acceptInteractivePrompt);
+        }
+        await withEnvAsync(
+          {
+            HOME: tmp,
+            XDG_CONFIG_HOME: undefined,
+            OPENCLAW_PROFILE: undefined,
+            OPENCLAW_SYSTEMD_UNIT: undefined,
+            OPENCLAW_STATE_DIR: stateDir,
+          },
+          async () => {
+            await maybeRepairGatewayServiceConfig({ gateway: {} }, "local", runtime, prompter, {
+              writeConfig: mocks.writeConfig,
+            });
+          },
+        );
+
+        expect(runtime.error).not.toHaveBeenCalled();
+        configNote("Custom or unexpected service edits detected. Rerun with --force to overwrite.");
+        expectNoteContaining(
+          "Custom edits replaced if approved: Service.MemoryMax",
+          "Gateway service repair preview",
+        );
+        expectNoNoteContaining("MALLOC_ARENA_MAX: not set ->", "Gateway service repair preview");
+        expect(confirmSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: "Overwrite gateway service config with the repair shown above now?",
+            initialValue: false,
+            requiresInteractiveConfirmation: true,
+          }),
+        );
+        if (expectInstall) {
+          expect(mocks.install).toHaveBeenCalledTimes(1);
+          const installArgs = mocks.install.mock.calls[0]?.[0];
+          expect(installArgs?.environment).toEqual({ PATH: "/usr/bin:/bin" });
+          expect(Object.hasOwn(installArgs?.environment ?? {}, "MALLOC_ARENA_MAX")).toBe(false);
+          expect(installArgs?.environmentValueSources).toEqual({ PATH: "inline" });
+        } else {
+          expectNoServiceWrite("stage", "install");
+          await expect(fs.readFile(unitPath, "utf8")).resolves.toBe(originalUnit);
+        }
       });
     },
   );

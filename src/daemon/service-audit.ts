@@ -577,44 +577,39 @@ export async function auditGatewayServiceConfig(params: {
       Boolean(params.expectedCommand),
       isInheritedMallocArenaMaxAbsent,
     );
-    if (
-      canRepairMissingMallocArenaMax &&
-      !definitionDriftError &&
-      params.command?.sourcePath &&
-      expectedMallocArenaMax
-    ) {
-      const inheritedState = await readInheritedMallocArenaMax();
-      if (inheritedState === "absent") {
-        if (definitionDrift.some((finding) => finding.kind === "unknown-edit")) {
-          definitionNotes.push(
-            `Gateway service does not set MALLOC_ARENA_MAX (planned value ${expectedMallocArenaMax} on Linux); Doctor left it unchanged to preserve custom systemd unit settings. Set MALLOC_ARENA_MAX=${expectedMallocArenaMax} in the service environment or a systemd drop-in, or run \`${formatCliCommand("openclaw gateway install --force", params.env)}\` to replace the unit.`,
-          );
-        } else {
-          issues.push({
-            code: SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing,
-            message: `Gateway service does not set MALLOC_ARENA_MAX (planned value ${expectedMallocArenaMax} on Linux); run \`${formatCliCommand("openclaw gateway install --force", params.env)}\` or set it in the service environment.`,
-            environmentKeys: ["MALLOC_ARENA_MAX"],
-            level: "recommended",
-          });
-          definitionDrift.push({
-            kind: "outdated",
-            key: "Environment.MALLOC_ARENA_MAX",
-            current: null,
-            expected: expectedMallocArenaMax,
-            sourcePath: params.command.sourcePath,
-            message: `Gateway service Environment.MALLOC_ARENA_MAX is missing; installer sets ${expectedMallocArenaMax}.`,
-          });
-        }
+    if (missingInlineMallocArenaMax && params.command?.sourcePath && expectedMallocArenaMax) {
+      const inheritedState =
+        canRepairMissingMallocArenaMax && !definitionDriftError
+          ? await readInheritedMallocArenaMax()
+          : undefined;
+      const hasUnknownEdit = definitionDrift.some((finding) => finding.kind === "unknown-edit");
+      if (inheritedState === "absent" && !hasUnknownEdit) {
+        issues.push({
+          code: SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing,
+          message: `Gateway service does not set MALLOC_ARENA_MAX (planned value ${expectedMallocArenaMax} on Linux); run \`${formatCliCommand("openclaw gateway install --force", params.env)}\` or set it in the service environment.`,
+          environmentKeys: ["MALLOC_ARENA_MAX"],
+          level: "recommended",
+        });
+        definitionDrift.push({
+          kind: "outdated",
+          key: "Environment.MALLOC_ARENA_MAX",
+          current: null,
+          expected: expectedMallocArenaMax,
+          sourcePath: params.command.sourcePath,
+          message: `Gateway service Environment.MALLOC_ARENA_MAX is missing; installer sets ${expectedMallocArenaMax}.`,
+        });
       } else {
         preserveMissingMallocArenaMax = true;
-        if (inheritedState === "unavailable") {
+        if (inheritedState === "absent" && hasUnknownEdit) {
+          definitionNotes.push(
+            `Gateway service does not set MALLOC_ARENA_MAX (planned value ${expectedMallocArenaMax} on Linux); Doctor will leave MALLOC_ARENA_MAX unchanged while custom systemd settings are present. Set MALLOC_ARENA_MAX=${expectedMallocArenaMax} in the service environment or a systemd drop-in, or run \`${formatCliCommand("openclaw gateway install --force", params.env)}\` to replace the unit.`,
+          );
+        } else if (inheritedState === "unavailable") {
           definitionNotes.push(
             "Could not verify whether the systemd user manager inherits MALLOC_ARENA_MAX; the allocator check is incomplete, so Doctor will leave MALLOC_ARENA_MAX unchanged. Inspect the user manager environment or verify the running Gateway's MALLOC_ARENA_MAX setting before retrying.",
           );
         }
       }
-    } else if (missingInlineMallocArenaMax) {
-      preserveMissingMallocArenaMax = true;
     }
   }
 

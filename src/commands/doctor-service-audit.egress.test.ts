@@ -6,9 +6,11 @@ import { SERVICE_AUDIT_CODES } from "../daemon/service-audit.js";
 import {
   applyServiceAuditToInstallPlan,
   canRepairRuntime,
+  formatGatewayServiceRepairPreview,
   hasRepairableServiceDefinitionDrift,
   isBlockedMallocArenaMaxWarning,
   isOperatorOwnedServiceIssue,
+  isReplacedServiceUnknownEdit,
   isServiceDefinitionOnlyRepair,
   isServiceInstallationOnlyRepair,
 } from "./doctor-service-audit.js";
@@ -309,5 +311,64 @@ describe("Doctor systemd MALLOC_ARENA_MAX repair", () => {
         definitionDrift: [unknownEdit],
       }),
     ).toBe(false);
+  });
+
+  it("distinguishes replaced base-unit custom edits from preserved Linux drop-ins in preview", () => {
+    const unitPath = "/home/test/.config/systemd/user/openclaw-gateway.service";
+    const dropInPath = `${unitPath}.d/override.conf`;
+    const command = {
+      programArguments: ["/usr/bin/node", "/app/dist/index.js", "gateway"],
+      environment: { PATH: "/usr/bin:/bin" },
+      sourcePath: unitPath,
+      definitionPaths: [unitPath, dropInPath],
+    };
+    const baseEdit = {
+      kind: "unknown-edit" as const,
+      key: "Service.MemoryMax",
+      sourcePath: unitPath,
+      reason: "The installer would replace a custom directive in the managed unit.",
+      message: "Custom systemd Service.MemoryMax; not changed.",
+    };
+    const dropInEdit = {
+      kind: "unknown-edit" as const,
+      key: "Service.UnsetEnvironment",
+      sourcePath: dropInPath,
+      reason: "Operator drop-in overrides installer policy.",
+      message: "Custom systemd Service.UnsetEnvironment; not changed.",
+    };
+
+    expect(isReplacedServiceUnknownEdit(baseEdit, command, "linux")).toBe(true);
+    expect(isReplacedServiceUnknownEdit(dropInEdit, command, "linux")).toBe(false);
+    expect(isReplacedServiceUnknownEdit(dropInEdit, command, "darwin")).toBe(true);
+    expect(
+      isReplacedServiceUnknownEdit(dropInEdit, { definitionPaths: [dropInPath] }, "linux"),
+    ).toBe(true);
+
+    const basePreview = formatGatewayServiceRepairPreview({
+      command,
+      managedDefinition: command,
+      plan: { programArguments: command.programArguments, environment: { PATH: "/usr/bin:/bin" } },
+      currentLayout: undefined,
+      plannedLayout: undefined,
+      missingSystemNode: false,
+      runtimeIssues: [],
+      definitionDrift: [baseEdit, dropInEdit],
+      platform: "linux",
+    });
+    expect(basePreview.preview).toContain("Custom edits replaced if approved: Service.MemoryMax");
+    expect(basePreview.preview).not.toContain("Service.UnsetEnvironment");
+
+    const dropInOnlyPreview = formatGatewayServiceRepairPreview({
+      command,
+      managedDefinition: command,
+      plan: { programArguments: command.programArguments, environment: { PATH: "/usr/bin:/bin" } },
+      currentLayout: undefined,
+      plannedLayout: undefined,
+      missingSystemNode: false,
+      runtimeIssues: [],
+      definitionDrift: [dropInEdit],
+      platform: "linux",
+    });
+    expect(dropInOnlyPreview.preview).not.toContain("Custom edits replaced if approved:");
   });
 });

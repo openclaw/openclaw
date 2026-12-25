@@ -513,6 +513,7 @@ it.skipIf(process.platform === "win32").each([
     effectiveUnset: [],
     expectMissing: false,
     expectRepairable: false,
+    expectPreserveMissing: true,
     expectCustomUnitDiagnostic: true,
   },
   {
@@ -583,6 +584,7 @@ it.skipIf(process.platform === "win32").each([
     expectMissing: false,
     expectRepairable: false,
     expectUnknownEdit: true,
+    expectPreserveMissing: true,
     expectCustomUnitDiagnostic: true,
   },
   {
@@ -595,7 +597,46 @@ it.skipIf(process.platform === "win32").each([
     managerEnvironment: undefined as string[] | undefined,
     expectMissing: false,
     expectRepairable: false,
+    expectPreserveMissing: true,
     expectCustomUnitDiagnostic: true,
+  },
+  {
+    name: "base unit custom MemoryMax=1G with KillMode=control-group keeps missing MALLOC_ARENA_MAX preserved",
+    baseKillMode: "control-group",
+    baseUnset: undefined,
+    baseExtraLines: ["MemoryMax=1G"],
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: undefined as string[] | undefined,
+    expectMissing: false,
+    expectRepairable: false,
+    expectPreserveMissing: true,
+    expectCustomUnitDiagnostic: true,
+  },
+  {
+    name: "base unit custom MemoryMax=1G with KillMode=control-group and inherited MALLOC_ARENA_MAX=8",
+    baseKillMode: "control-group",
+    baseUnset: undefined,
+    baseExtraLines: ["MemoryMax=1G"],
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: ["MALLOC_ARENA_MAX=8"] as string[] | null | undefined,
+    expectMissing: false,
+    expectRepairable: false,
+    expectPreserveMissing: true,
+  },
+  {
+    name: "base unit custom MemoryMax=1G with KillMode=control-group and unavailable manager environment",
+    baseKillMode: "control-group",
+    baseUnset: undefined,
+    baseExtraLines: ["MemoryMax=1G"],
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: null as string[] | null | undefined,
+    expectMissing: false,
+    expectRepairable: false,
+    expectPreserveMissing: true,
+    expectUnverifiedDiagnostic: true,
   },
   {
     name: "unavailable manager environment reports unverified diagnostic without rewriting clean unit",
@@ -782,7 +823,9 @@ it.skipIf(process.platform === "win32").each([
       expect(audit.definitionNotes?.[0]).toMatch(
         /does not set MALLOC_ARENA_MAX \(planned value 2 on Linux\)/,
       );
-      expect(audit.definitionNotes?.[0]).toMatch(/preserve custom systemd unit settings/i);
+      expect(audit.definitionNotes?.[0]).toMatch(
+        /leave MALLOC_ARENA_MAX unchanged while custom systemd settings are present/i,
+      );
       expect(audit.definitionNotes?.[0]).toMatch(/MALLOC_ARENA_MAX=2/);
       expect(audit.definitionNotes?.[0]).toMatch(/openclaw gateway install --force/);
       if (baseExtraLines?.includes("MemoryMax=1G")) {
