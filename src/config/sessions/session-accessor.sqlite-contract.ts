@@ -107,7 +107,8 @@ export type SqliteSessionReclamationDiagnostics = {
     | "cold-maintain"
     | "cold-detach"
     | "cold-sweep"
-    | "cold-restore";
+    | "cold-restore"
+    | "cold-text";
   workerThreadId?: number;
 };
 

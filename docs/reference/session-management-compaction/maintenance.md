@@ -86,7 +86,7 @@ What changes for a cold transcript:
 
 - Opening the chat still shows its history. Continuing the conversation restores the transcript, which then stays in SQLite for at least 24 hours unless the Gateway restarts.
 - Session lists can omit the last-message preview.
-- Text search skips cold transcripts and reports how many it skipped.
+- Text search still finds it. The message text stays in SQLite for this, and takes roughly twice its own size.
 - A transcript with a single event over 64 MiB stays in SQLite. The Gateway logs a warning with the session id.
 
 <Warning>

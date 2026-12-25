@@ -69,6 +69,7 @@ export type SessionColdBatchPrepared = {
   protectionKeys: string[];
   prepared: SessionColdPrepared[];
   externalizations: SessionColdExternalization[];
+  textArchives: Omit<SessionColdArchive, "archive_blob">[];
   oversizedTranscripts: SessionColdOversized[];
   envelopeBytes: number;
 };

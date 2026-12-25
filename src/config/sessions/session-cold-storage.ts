@@ -75,6 +75,7 @@ const pendingSweeps = new Map<string, { sessionId: string; afterSeq?: number; ma
 const detachCursors = new Map<string, SessionDetachmentCursor>();
 const log = createSubsystemLogger("session-cold-storage");
 const oversizedUntil = new Map<string, number>();
+const textFailedUntil = new Map<string, number>();
 let nextStore = 0;
 const restoredUntil = new Map<string, number>();
 const RESTORE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
@@ -169,7 +170,7 @@ async function archiveSessionColdBatch(
       }
       const cooled = new Set<string>();
       cleanupScans.delete(storePath);
-      for (const cache of [restoredUntil, oversizedUntil]) {
+      for (const cache of [restoredUntil, oversizedUntil, textFailedUntil]) {
         for (const [key, until] of cache) {
           if (until <= now) {
             cache.delete(key);
@@ -316,6 +317,10 @@ async function archiveSessionColdBatch(
             { cleanupBudget },
           );
           const unit = swept.sweep!;
+          if (unit.done) {
+            complete = true;
+            break;
+          }
           if (unit.rows === 0 || unit.phaseComplete) {
             if (afterSeq === undefined) {
               complete = true;
@@ -372,6 +377,7 @@ async function archiveSessionColdBatch(
         fingerprint !== undefined &&
         included.length === 0 &&
         batch.cleanupSessionIds.length === 0 &&
+        batch.textArchives.length === 0 &&
         !pendingSweeps.has(storePath)
       ) {
         if (batch.cleanupSkipped) {
@@ -404,11 +410,52 @@ async function archiveSessionColdBatch(
         archivedTranscripts: result.archivedTranscripts,
         externalizedTranscripts: result.externalizedTranscripts,
         detachCandidates: batch.detachCandidates,
+        textArchives: batch.textArchives,
         envelopeBytes: batch.envelopeBytes,
         attemptedTranscripts: included.length + batch.oversizedTranscripts.length,
       };
     },
   });
+}
+
+async function restoreSessionColdText(
+  options: Pick<
+    SessionColdBatchOptions,
+    "databaseOptions" | "readIdentity" | "readCustody" | "assertCurrent" | "signal"
+  >,
+  archives: NonNullable<SessionColdBatchResult["textArchives"]>,
+): Promise<void> {
+  const databaseOptions = workerDatabaseOptions(options.databaseOptions);
+  const storePath = databaseOptions.path;
+  const assertCurrent = () => {
+    options.signal?.throwIfAborted();
+    options.assertCurrent?.();
+  };
+  for (const archive of archives) {
+    try {
+      await runQueuedStoreWrite({
+        queues: operations,
+        storePath,
+        label: "session.cold.text",
+        signal: options.signal,
+        fn: () =>
+          runColdMutation(
+            { kind: "cold-text", databaseOptions, sessionId: archive.session_id, archive },
+            { readIdentity: options.readIdentity, readCustody: options.readCustody },
+            assertCurrent,
+            options.signal,
+          ),
+      });
+    } catch (error) {
+      assertCurrent();
+      textFailedUntil.set(`${storePath}\0${archive.session_id}`, Date.now() + RESTORE_COOLDOWN_MS);
+      log.warn("Archived chat stays out of search because its text could not be read", {
+        agentId: databaseOptions.agentId,
+        sessionId: archive.session_id,
+        error: String(error),
+      });
+    }
+  }
 }
 
 export class SessionColdTurnReboundError extends Error {
@@ -665,6 +712,13 @@ export async function runSessionColdStorageMaintenance(params: {
       },
     });
     assertCurrent();
+    if (batch.textArchives?.length) {
+      await restoreSessionColdText(
+        { databaseOptions, readIdentity, readCustody, assertCurrent, signal: params.signal },
+        batch.textArchives,
+      );
+      assertCurrent();
+    }
     if (config.detachArchivedAfterDays !== undefined) {
       const workerOptions = workerDatabaseOptions(databaseOptions);
       const source = { readIdentity, readCustody };

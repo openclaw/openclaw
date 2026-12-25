@@ -26,12 +26,14 @@ import {
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { agentTranscriptSearchSchema } from "../../state/openclaw-agent-search-schema.js";
 import { resolveSqliteReadScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
+import { lacksSessionTranscriptText } from "./session-transcript-fts.js";
 import {
   boundSessionTranscriptSearchSnippet,
   compareSessionTranscriptSearchHits,
   isTranscriptSearchSubstringTerm,
   SESSION_SEARCH_COLD_FILTER_BATCH_SIZE,
   SESSION_SEARCH_MATCH_MARKERS,
+  SESSION_SEARCH_RANK_WINDOW,
   SESSION_SEARCH_SCAN_WINDOW,
   SESSION_SEARCH_SNIPPET_MAX_CHARS,
   SESSION_SEARCH_SNIPPET_TOKENS,
@@ -176,7 +178,8 @@ function* readSessionTranscriptSearch(
     );
   const cold = db
     .selectFrom("session_transcript_cold_archives as cold")
-    .innerJoin(selectedWindows.as("window"), "window.session_id", "cold.session_id");
+    .innerJoin(selectedWindows.as("window"), "window.session_id", "cold.session_id")
+    .where((eb) => lacksSessionTranscriptText(connection, eb.ref("cold.session_id")));
   let archivedTranscriptsExcluded = 0;
   if (filtered) {
     const flush = function* (
@@ -325,16 +328,6 @@ function* readSessionTranscriptSearch(
       )
         .where("mapped.id", "=", fullText.identity(textIndex))
         .whereRef("window.session_id", "=", "mapped.session_id")
-        .where((eb) =>
-          eb.not(
-            eb.exists(
-              eb
-                .selectFrom("session_transcript_cold_archives as cold")
-                .select("cold.session_id")
-                .whereRef("cold.session_id", "=", "mapped.session_id"),
-            ),
-          ),
-        )
         .where(rowMatch)
         .$if(Boolean(params.role), (builder) =>
           isPostgresSqlConnection(database.db)
@@ -364,16 +357,15 @@ function* readSessionTranscriptSearch(
       fullText.identity(textIndex).as("fts_rowid"),
       useFts ? ranking.value.as("rank") : sql.lit(0).as("rank"),
     ]);
-    const ordered = candidates
-      .select([
-        "session_transcript_fts.session_id",
-        "session_transcript_fts.message_id",
-        "session_transcript_fts.role",
-        "session_transcript_fts.timestamp",
-      ])
-      .$if(useFts || postgres || recent, (builder) =>
-        builder.orderBy(order).orderBy(fullText.identity(textIndex)),
-      );
+    const matchedRows = candidates.select([
+      "session_transcript_fts.session_id",
+      "session_transcript_fts.message_id",
+      "session_transcript_fts.role",
+      "session_transcript_fts.timestamp",
+    ]);
+    const ordered = matchedRows.$if(useFts || postgres || recent, (builder) =>
+      builder.orderBy(order).orderBy(fullText.identity(textIndex)),
+    );
     const nativeSnippet = (markers?: { start: string; end: string; omission?: string }) =>
       fullText.snippet(
         textIndex,
@@ -585,18 +577,43 @@ function* readSessionTranscriptSearch(
         if (snapshot?.next().done) {
           break;
         }
-        for (const row of iterateRows(stream)) {
-          if (pastEnd(row)) {
-            break;
+        const newest =
+          deferSnippets && !recent
+            ? db
+                .selectFrom(
+                  matchedRows
+                    .orderBy(rowId, "desc")
+                    .limit(SESSION_SEARCH_RANK_WINDOW)
+                    .as("session_transcript_fts"),
+                )
+                .selectAll()
+                .orderBy(order)
+                .orderBy("fts_rowid")
+            : undefined;
+        for (const source of newest ? [newest, stream] : [stream]) {
+          let ranked = 0;
+          for (const row of iterateRows(source)) {
+            if (pastEnd(row)) {
+              break;
+            }
+            ranked++;
+            batch.push(row);
+            if (batch.length === batchSize) {
+              yield* retainBatch(batch);
+              batch = [];
+            }
           }
-          batch.push(row);
-          if (batch.length === batchSize) {
+          if (batch.length) {
             yield* retainBatch(batch);
             batch = [];
           }
-        }
-        if (batch.length) {
-          yield* retainBatch(batch);
+          if (hits.length > limit || ranked < SESSION_SEARCH_RANK_WINDOW) {
+            break;
+          }
+          if (source === newest) {
+            hits = [];
+            batchSize = limit + 1;
+          }
         }
       } finally {
         snapshot?.return?.();

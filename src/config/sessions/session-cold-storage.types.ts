@@ -1,5 +1,7 @@
+import type { Selectable } from "kysely";
 import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db-contract.js";
+import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { SessionSourceValidation } from "./session-source-authority.js";
 import type { SessionStoreReadCustody } from "./session-store-read-candidates.js";
 import type { TranscriptAppendRefusal } from "./session-transcript-writer-claim-error.js";
@@ -15,7 +17,7 @@ export type SessionColdMutationResult = {
   detachedSessions?: number;
   restorePending?: boolean;
   restoreCleanupRows?: number;
-  sweep?: { rows: number; elapsedMs: number; afterSeq?: number; phaseComplete?: true };
+  sweep?: { rows: number; elapsedMs: number; afterSeq?: number; phaseComplete?: true; done?: true };
   sessionKey?: string;
   turnRebound?: SqliteExpectedSessionTranscriptTurnResult;
   refusedSource?: NonNullable<SessionSourceValidation["refusedSource"]>;
@@ -49,6 +51,7 @@ export type SessionColdBatchOptions = SessionColdSource & {
 
 export type SessionColdBatchResult = SessionColdMaintenanceResult & {
   detachCandidates?: import("./session-cold-storage-selection.js").SessionDetachmentCandidate[];
+  textArchives?: Omit<Selectable<DB["session_transcript_cold_archives"]>, "archive_blob">[];
   envelopeBytes: number;
   attemptedTranscripts: number;
 };

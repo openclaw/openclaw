@@ -339,14 +339,14 @@ it("keeps the last row limit when cold cleanup resumes and starts a new window a
   let freshLimit: number | undefined;
   vi.spyOn(coldMutations, "runColdMutation").mockImplementation(async (plan, ...rest) => {
     if (plan.kind === "cold-sweep") {
-      if (plan.sessionId === historicalId && plan.afterSeq === undefined) {
+      if (plan.sessionId === historicalId) {
         if (!resuming) {
-          // Keep the index cleanup busy for the rest of this pass at five milliseconds per row.
+          // Keep the navigation cleanup busy for the rest of this pass at five milliseconds per row.
           return {
             archivedTranscripts: 0,
             externalizedTranscripts: 0,
             restored: false,
-            sweep: { rows: plan.maxRows, elapsedMs: plan.maxRows * 5 },
+            sweep: { rows: plan.maxRows, afterSeq: plan.afterSeq, elapsedMs: plan.maxRows * 5 },
           };
         }
         resumedLimit ??= plan.maxRows;
@@ -1000,13 +1000,6 @@ it("skips the row scan of a verified archive only while every mark fact still ma
   expect(selectColdCleanup(store, { sessionId: historicalId, afterSeq: 0 }).scans).toBeGreaterThan(
     0,
   );
-  db.prepare(
-    "INSERT INTO session_transcript_fts_rows(id, session_id, message_id) VALUES(?,?,?)",
-  ).run(987_654, historicalId, "orphan-cleanup-row");
-  expect(selectColdCleanup(store)).toMatchObject({
-    cleanupSessionIds: [historicalId],
-    cleanupMarkVerdicts: [],
-  });
 });
 
 it("verifies archives through maintenance and drops the mark when restoration completes", async () => {

@@ -790,8 +790,16 @@ describe("cold current transcript lifecycle", () => {
         .get();
     const bytes = await fs.readFile(archivePath);
     const before = archiveBytes();
+    const searchRows = () =>
+      fixture
+        .database()
+        .prepare("SELECT session_id FROM session_transcript_fts_rows WHERE session_id = ?")
+        .all(scope.sessionId);
+    expect(searchRows()).not.toEqual([]);
     const result = await deleteSessionEntryLifecycle({ ...scope, target, archiveTranscript: true });
     expect(result.deleted).toBe(true);
+    await runSessionColdStorageMaintenance({ config: maintenanceConfig(scope.storePath) });
+    expect(searchRows()).toEqual([]);
     expect(coldDescriptor(fixture)).toBeUndefined();
     expect(fixture.database().prepare("SELECT session_id FROM transcript_events").all()).toEqual(
       [],

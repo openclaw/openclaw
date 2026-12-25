@@ -35,6 +35,7 @@ import {
   type SessionColdBatchOptions,
 } from "./session-cold-storage.types.js";
 import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
+import { lacksSessionTranscriptText } from "./session-transcript-fts.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 import {
@@ -367,6 +368,9 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
                   input.cleanupCursor,
                 );
           return {
+            textArchives: cleanup.cleanupSkipped
+              ? []
+              : selectColdArchivesWithoutText(database, input.maxTranscripts, [...cooled]),
             cleanupFingerprint,
             plans,
             externalizations,
@@ -390,6 +394,28 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
       ),
     input.databaseOptions,
   );
+}
+
+function selectColdArchivesWithoutText(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  limit: number,
+  excluded: readonly string[],
+) {
+  return executeSqliteQuerySync(
+    database.db,
+    getNodeSqliteKysely<DB>(database.db)
+      .selectFrom("session_transcript_cold_archives as cold")
+      .innerJoin("session_windows as window", "window.session_id", "cold.session_id")
+      .select(sessionColdArchiveMetadataColumns.map((column) => `cold.${column}` as const))
+      .where("cold.storage", "=", "file")
+      .where((eb) => lacksSessionTranscriptText(database.db, eb.ref("cold.session_id")))
+      .$if(excluded.length > 0, (query) =>
+        query.where("cold.session_id", "not in", sqliteStringSet(excluded)),
+      )
+      .orderBy("window.transcript_updated_at", "desc")
+      .orderBy("cold.session_id")
+      .limit(limit),
+  ).rows;
 }
 
 const RETAINED_WITH_NAVIGATION = 1;
@@ -575,12 +601,6 @@ function selectSessionColdCleanupSessions(
       .select((eb) =>
         eb
           .or([
-            eb.exists(
-              eb
-                .selectFrom("session_transcript_fts_rows as fts")
-                .select("fts.id")
-                .whereRef("fts.session_id", "=", "cold.session_id"),
-            ),
             eb.exists(
               eb
                 .selectFrom("session_transcript_cold_archive_chunks as chunk")

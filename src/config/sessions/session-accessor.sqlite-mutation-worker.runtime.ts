@@ -193,11 +193,11 @@ async function runColdMutationWorker(
         }
       },
       assertSourceCurrent,
-      data.plan.kind === "cold-restore",
+      data.plan.kind === "cold-restore" || data.plan.kind === "cold-text",
     );
   try {
     try {
-      if (data.plan.kind === "cold-restore") {
+      if (data.plan.kind === "cold-restore" || data.plan.kind === "cold-text") {
         const { restoreSessionColdTranscriptInWorker } =
           await import("./session-cold-storage-restore.js");
         result = await restoreSessionColdTranscriptInWorker(

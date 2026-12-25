@@ -42,10 +42,12 @@ import {
 } from "./session-cold-storage.js";
 import {
   createSessionColdStorageFixture,
+  currentId,
   historicalId,
   maintenanceConfig,
   setTranscriptActivity,
 } from "./session-cold-storage.test-support.js";
+import { createSessionTranscriptFtsInserter } from "./session-transcript-fts.js";
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 import { searchSessionTranscriptsReadOnlySync } from "./session-transcript-search.worker.js";
 
@@ -286,52 +288,20 @@ it("restores multi-chunk history archived by the maintenance worker", async () =
 });
 
 it.each(["restore", "maintenance"] as const)(
-  "recovers partial cold navigation and FTS cleanup through %s",
+  "keeps a cold transcript searchable while partial navigation recovers through %s",
   async (recovery) => {
     await archive();
-    const remaining = () =>
-      fixture
-        .database()
-        .prepare("SELECT count(*) AS n FROM session_transcript_fts_rows WHERE session_id = ?")
-        .get(historicalId)!.n;
-    expect(remaining()).toBe(12);
-    for (const query of ["hello", "🦞"]) {
-      expect(
-        searchSessionTranscriptsReadOnlySync(
-          { agentId: "main", query, sessionId: historicalId },
+    const expectSearchable = () => {
+      for (const query of ["hello", "🦞"]) {
+        const found = searchSessionTranscriptsReadOnlySync(
+          { agentId: "main", query, sessionId: historicalId, limit: 25 },
           fixture.options,
-        ),
-      ).toMatchObject({ hits: [], archivedTranscriptsExcluded: 1 });
-    }
-    const sweep = () =>
-      mutateSessionColdTranscriptInWorker(
-        {
-          kind: "cold-sweep",
-          databaseOptions: fixture.options,
-          sessionId: historicalId,
-          maxRows: 3,
-        },
-        undefined,
-        () => {},
-      );
-    const rollback = new Error("interrupted sweep");
-    expect(() =>
-      mutateSessionColdTranscriptInWorker(
-        {
-          kind: "cold-sweep",
-          databaseOptions: fixture.options,
-          sessionId: historicalId,
-          maxRows: 3,
-        },
-        undefined,
-        () => {
-          throw rollback;
-        },
-      ),
-    ).toThrow(rollback);
-    expect(remaining()).toBe(12);
-    expect(sweep().sweep?.rows).toBe(3);
-    expect(remaining()).toBe(9);
+        );
+        expect(found.hits).toHaveLength(12);
+        expect(found).not.toHaveProperty("archivedTranscriptsExcluded");
+      }
+    };
+    expectSearchable();
     const navigation = mutateSessionColdTranscriptInWorker(
       {
         kind: "cold-sweep",
@@ -345,13 +315,9 @@ it.each(["restore", "maintenance"] as const)(
     );
     expect(navigation.sweep?.rows).toBe(3);
     if (recovery === "maintenance") {
-      while (remaining() !== 0) {
-        sweep();
-      }
       await closeOpenClawAgentDatabasesAsync();
       await closeOpenClawStateDatabaseAsync();
       await runSessionColdStorageMaintenance({ config: maintenanceConfig(fixture.options.path) });
-      expect(remaining()).toBe(0);
       expect(
         fixture
           .database()
@@ -361,6 +327,7 @@ it.each(["restore", "maintenance"] as const)(
           .get(historicalId)!.n,
       ).toBe(0);
     }
+    expectSearchable();
     const plan = restorationPlan(readSessionColdTranscript(fixture.database(), historicalId)!);
     await restoreSessionColdTranscriptInWorker(
       plan,
@@ -368,10 +335,65 @@ it.each(["restore", "maintenance"] as const)(
       () => {},
     );
     expect(fixture.snapshot()).toEqual(original);
-    expect(sweep().sweep?.rows).toBe(0);
-    expect(remaining()).toBe(12);
+    expectSearchable();
   },
 );
+
+it("finishes an interrupted text backfill below the rows of newer chats", async () => {
+  await archive();
+  const { search } = fixture.snapshot();
+  const rowIds = (where: string) =>
+    fixture
+      .database()
+      .prepare(`SELECT id FROM session_transcript_fts_rows WHERE session_id ${where} ORDER BY id`)
+      .all(historicalId)
+      .map((row) => Number(row.id));
+  const find = () =>
+    searchSessionTranscriptsReadOnlySync(
+      { agentId: "main", query: "hello", sessionId: historicalId, limit: 25 },
+      fixture.options,
+    );
+  const database = fixture.database();
+  database.prepare("DELETE FROM session_transcript_fts_rows").run();
+  createSessionTranscriptFtsInserter(
+    database,
+    currentId,
+  )([{ messageId: "newer", text: "newer", role: "user", timestamp: 20 }]);
+  expect(find()).toMatchObject({ hits: [], archivedTranscriptsExcluded: 1 });
+
+  const plan = {
+    kind: "cold-text" as const,
+    databaseOptions: fixture.options,
+    sessionId: historicalId,
+    archive: readSessionColdTranscript(database, historicalId)!,
+  };
+  const interrupted = new Error("interrupted text backfill");
+  await expect(
+    restoreSessionColdTranscriptInWorker(
+      plan,
+      async (run) => {
+        const result = run();
+        if (rowIds("= ?").length > 1) {
+          throw interrupted;
+        }
+        return result;
+      },
+      () => {},
+    ),
+  ).rejects.toBe(interrupted);
+  expect(find()).toMatchObject({ archivedTranscriptsExcluded: 1 });
+
+  await closeOpenClawAgentDatabasesAsync();
+  await closeOpenClawStateDatabaseAsync();
+  await runSessionColdStorageMaintenance({ config: maintenanceConfig(fixture.options.path) });
+  expect(find().hits).toHaveLength(12);
+  expect(find()).not.toHaveProperty("archivedTranscriptsExcluded");
+  expect(fixture.snapshot().search.filter((row) => row.session_id === historicalId)).toEqual(
+    search,
+  );
+  expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeDefined();
+  expect(Math.max(...rowIds("= ?"))).toBeLessThan(Math.min(...rowIds("!= ?")));
+});
 
 it("archives a window larger than the per-file bound and restores all bytes and metadata", async () => {
   expect((await archive()).archivedTranscripts).toBe(1);
@@ -692,7 +714,7 @@ it("removes every chunk file and cascading child row on full-history deletion", 
   }
 });
 
-it("finishes short navigation and search pages without empty writer admissions", async () => {
+it("finishes short navigation pages and keeps search rows without empty writer admissions", async () => {
   const mutate = coldMutations.runColdMutation;
   const sweptRows: number[] = [];
   using _ = vi.spyOn(coldMutations, "runColdMutation").mockImplementation(async (...args) => {
@@ -708,12 +730,11 @@ it("finishes short navigation and search pages without empty writer admissions",
   ).resolves.toMatchObject({ archivedTranscripts: 1 });
   expect(sweptRows).toEqual([
     original.events.filter((row) => row.session_id === historicalId).length,
-    original.search.length,
   ]);
-  expect(fixture.snapshot().search).toEqual([]);
+  expect(fixture.snapshot().search).toEqual(original.search);
 });
 
-it("admits an interactive entry patch between cold FTS sweep transactions", async () => {
+it("admits an interactive entry patch between cold sweep transactions", async () => {
   await replaceTranscriptEvents(
     fixture.scope,
     Array.from({ length: 600 }, (_, index) => ({
@@ -761,7 +782,7 @@ it("admits an interactive entry patch between cold FTS sweep transactions", asyn
   ).resolves.toMatchObject({ archivedTranscripts: 1 });
   expect(patched).toBe(true);
   expect(sweeps).toBeGreaterThan(2);
-  expect(remaining()).toBe(0);
+  expect(remaining()).toBe(600);
 });
 
 it("reports statement timing for transcript search and cold archive snapshots", async () => {

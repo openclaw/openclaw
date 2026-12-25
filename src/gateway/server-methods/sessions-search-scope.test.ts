@@ -875,11 +875,26 @@ async function withColdSearchState(run: (cfg: OpenClawConfig, owner: string) => 
     await expect(runSessionColdStorageMaintenance({ config: cfg })).resolves.toMatchObject({
       archivedTranscripts: 2,
     });
+    await expect(
+      search(requestContext(cfg), identifiedClient(owner), { query: "needle", scope: {} }),
+    ).resolves.toMatchObject({
+      ok: true,
+      payload: { results: [{ sessionKey: "agent:main:visible", sessionId: "main-visible" }] },
+    });
+    runOpenClawAgentWriteTransaction(
+      ({ db }) => {
+        executeSqliteQuerySync(
+          db,
+          getNodeSqliteKysely<DB>(db).deleteFrom("session_transcript_fts_rows"),
+        );
+      },
+      { agentId: "main" },
+    );
     await run(cfg, owner);
   });
 }
 
-test("scope reports only authorized cold transcripts without restoring them", async () => {
+test("scope finds authorized cold transcripts and reports only their missing text", async () => {
   await withColdSearchState(async (cfg, owner) => {
     const result = await search(requestContext(cfg), identifiedClient(owner), {
       query: "needle",

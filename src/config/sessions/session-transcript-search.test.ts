@@ -40,7 +40,10 @@ import {
   reconcileSessionTranscriptIndexes,
   waitForSessionTranscriptIndexReconcile,
 } from "./session-transcript-reconcile.js";
-import { SESSION_SEARCH_SCAN_WINDOW } from "./session-transcript-search-policy.js";
+import {
+  SESSION_SEARCH_RANK_WINDOW,
+  SESSION_SEARCH_SCAN_WINDOW,
+} from "./session-transcript-search-policy.js";
 import { searchSessionTranscripts as searchSessionTranscriptsAsync } from "./session-transcript-search.js";
 import type { SessionTranscriptSearchParams } from "./session-transcript-search.types.js";
 import {
@@ -352,7 +355,7 @@ describe("searchSessionTranscripts", () => {
     expect(isOpenClawAgentDatabaseOpen(databasePath)).toBe(false);
   });
 
-  it("reports archived search exclusions within the requested scope and searches again after restore", async () => {
+  it("finds archived chats, and reports those whose text is still missing", async () => {
     vi.stubEnv("OPENCLAW_STATE_DIR", paths.stateDir);
     const sessionKey = "agent:main:archived";
     const scope = transcriptScope("old", sessionKey);
@@ -365,7 +368,7 @@ describe("searchSessionTranscripts", () => {
       ).run(scope.sessionId);
     }, options);
     const watermark = readSessionTranscriptWatermark(scope);
-    await expect(
+    const maintain = () =>
       withEnvAsync({ OPENCLAW_STATE_DIR: paths.stateDir }, () =>
         runSessionColdStorageMaintenance({
           config: {
@@ -376,9 +379,19 @@ describe("searchSessionTranscripts", () => {
             },
           },
         }),
-      ),
-    ).resolves.toMatchObject({ archivedTranscripts: 1 });
+      );
+    const expectFound = () => {
+      const found = search("needle", { sessionKeys: [sessionKey] });
+      expect(found).toMatchObject({
+        hits: [expect.objectContaining({ sessionId: "old", sessionKey })],
+        indexing: false,
+      });
+      expect(found).not.toHaveProperty("archivedTranscriptsExcluded");
+    };
+    await expect(maintain()).resolves.toMatchObject({ archivedTranscripts: 1 });
     expect(readSessionTranscriptWatermark(scope)).toEqual(watermark);
+    expectFound();
+    agentDatabase().prepare("DELETE FROM session_transcript_fts_rows").run();
     expect(search("needle", { sessionKeys: [sessionKey] })).toEqual({
       hits: [],
       indexing: false,
@@ -388,15 +401,11 @@ describe("searchSessionTranscripts", () => {
     expect(search("needle", { sessionKeys: ["agent:main:other"] })).not.toHaveProperty(
       "archivedTranscriptsExcluded",
     );
+    await maintain();
+    expectFound();
     await restoreSessionColdTranscript(scope);
     expect(readSessionTranscriptWatermark(scope)).toEqual(watermark);
-    expect(search("needle", { sessionKeys: [sessionKey] })).toMatchObject({
-      hits: [expect.objectContaining({ sessionId: "old", sessionKey })],
-      indexing: false,
-    });
-    expect(search("needle", { sessionKeys: [sessionKey] })).not.toHaveProperty(
-      "archivedTranscriptsExcluded",
-    );
+    expectFound();
   });
 
   it("matches an unfinished final word in prefix mode while preserving literal AND queries", async () => {
@@ -636,9 +645,11 @@ describe("searchSessionTranscripts", () => {
         truncated: false,
       });
       expect(batches).toEqual([]);
-      expect(spy.mock.calls.some(([query]) => query.includes("session_transcript_fts_rows"))).toBe(
-        false,
-      );
+      expect(
+        spy.mock.calls.some(([query]) =>
+          query.includes('"session_transcript_fts_rows" as "mapped"'),
+        ),
+      ).toBe(false);
 
       statements.length = 0;
       expect(await filtered(false)).toMatchObject({ hits: [], truncated: false });
@@ -732,6 +743,53 @@ describe("searchSessionTranscripts", () => {
       () => {},
     );
     expect(result).toMatchObject({ hits: [{ messageId: "on-10" }], truncated: true });
+  });
+
+  it("ranks the newest matches of a very common word, and older ones when access hides those", async () => {
+    const options = { agentId: "main", env: env() };
+    await appendUserMessage("old", "agent:main:old", "anchor");
+    await appendUserMessage("new", "agent:main:new", "anchor");
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      const insert = (sessionId: string, text: string, count: number) =>
+        createSessionTranscriptFtsInserter(
+          db,
+          sessionId,
+        )(
+          Array.from({ length: count }, (_, index) => ({
+            messageId: `${sessionId}-${index}`,
+            text,
+            role: "user",
+            timestamp: "1",
+          })),
+        );
+      insert("old", "needle", 2);
+      insert("new", "needle and more words", SESSION_SEARCH_RANK_WINDOW);
+    }, options);
+    const find = (allowed: string[]) =>
+      searchSessionTranscriptsFiltered(
+        { ...options, query: "needle", limit: 1 },
+        options,
+        {
+          consumeInput() {},
+          notify() {},
+          async request(keys) {
+            if (!Array.isArray(keys)) {
+              throw new Error("Expected a batch of session keys");
+            }
+            return { input: keys.map((key) => allowed.includes(key)), consumed() {} };
+          },
+        },
+        () => {},
+      );
+
+    expect(await find(["agent:main:old", "agent:main:new"])).toMatchObject({
+      hits: [{ sessionId: "new" }],
+      truncated: true,
+    });
+    expect(await find(["agent:main:old"])).toMatchObject({
+      hits: [{ sessionId: "old" }],
+      truncated: true,
+    });
   });
 
   it("reads the last authorized snippet from the same snapshot as its match", async () => {

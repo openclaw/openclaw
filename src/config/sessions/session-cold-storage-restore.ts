@@ -7,7 +7,7 @@ import {
 import type { SessionColdMutationResult } from "./session-cold-storage.types.js";
 
 export async function restoreSessionColdTranscriptInWorker(
-  plan: Extract<SessionColdMutationPlan, { kind: "cold-restore" }>,
+  plan: Extract<SessionColdMutationPlan, { kind: "cold-restore" | "cold-text" }>,
   admit: (run: () => SessionColdMutationResult) => Promise<SessionColdMutationResult>,
   onCommit: Parameters<typeof mutateSessionColdTranscriptInWorker>[2],
   sourceGuard?: Parameters<typeof mutateSessionColdTranscriptInWorker>[3],

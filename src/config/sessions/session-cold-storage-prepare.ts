@@ -141,6 +141,7 @@ export async function prepareSessionColdBatchInWorker(
     protectionKeys: [],
     prepared: [],
     externalizations: [],
+    textArchives: [],
     oversizedTranscripts: [],
     envelopeBytes: 0,
   };
@@ -150,6 +151,7 @@ export async function prepareSessionColdBatchInWorker(
   }
   result.freePages = selection.value.freePages;
   result.detachCandidates = selection.value.detachCandidates;
+  result.textArchives = selection.value.textArchives;
   result.cleanupSessionIds = selection.value.cleanupSessionIds;
   result.cleanupMarkVerdicts = selection.value.cleanupMarkVerdicts;
   result.installCleanupMarks = selection.value.installCleanupMarks;

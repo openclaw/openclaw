@@ -81,7 +81,12 @@ import {
   publishUnchangedSessionTranscriptAuthority,
   readStagedSessionTranscriptAuthority,
 } from "./session-transcript-authority.js";
-import { deleteSessionTranscriptFtsRowsInTransaction } from "./session-transcript-fts.js";
+import {
+  clearSessionTranscriptTextInTransaction,
+  completeSessionTranscriptTextInTransaction,
+  deleteSessionTranscriptFtsRowsInTransaction,
+  insertOlderSessionTranscriptTextInTransaction,
+} from "./session-transcript-fts.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
 import {
   createSessionTranscriptTurnKernel,
@@ -115,6 +120,11 @@ export type SessionColdMutationPlan = { databaseOptions: SessionColdPlan["databa
       archive: Omit<SessionColdArchive, "archive_blob">;
       guard?: SessionColdRestorationGuard;
     }
+  | {
+      kind: "cold-text";
+      sessionId: string;
+      archive: Omit<SessionColdArchive, "archive_blob">;
+    }
 );
 export type SessionColdWorkerData = {
   source: SessionColdSource;
@@ -147,7 +157,7 @@ export function assertSessionColdSourceCurrent(pathname: string, source: Session
 }
 
 export async function prepareSessionColdRestoreInWorker(
-  plan: Extract<SessionColdMutationPlan, { kind: "cold-restore" }>,
+  plan: Extract<SessionColdMutationPlan, { kind: "cold-restore" | "cold-text" }>,
 ): Promise<() => Generator<SessionColdWriteRecord>> {
   const opened = withOpenClawAgentDatabaseReadOnly(
     (database) => readSessionColdTranscript(database.db, plan.sessionId),
@@ -214,6 +224,12 @@ export async function prepareSessionColdRestoreInWorker(
           ).rows.map((row) => [row.seq, row.navigation_json!]),
         );
         for (const record of decodeSessionColdRecords(chunk.bytes, chunk.archive)) {
+          if (plan.kind === "cold-text") {
+            if (record.kind === "fts") {
+              yield record;
+            }
+            continue;
+          }
           if (retainedProjection && record.kind !== "event" && record.kind !== "fts") {
             continue;
           }
@@ -240,45 +256,39 @@ export function sweepSessionColdInTransaction(
   database: OpenClawAgentDatabase,
   input: { sessionId: string; afterSeq?: number; maxRows: number },
   preparedNavigation?: PreparedColdNavigationSlice,
-): { rows: number; afterSeq?: number; phaseComplete?: true } {
+): { rows: number; afterSeq?: number; phaseComplete?: true; done?: true } {
   if (readSessionColdTranscript(database.db, input.sessionId)?.storage !== "file") {
     return { rows: 0 };
   }
+  const db = getNodeSqliteKysely<DB>(database.db);
+  const readEmbeddedChunk = () =>
+    executeSqliteQueryTakeFirstSync(
+      database.db,
+      db
+        .selectFrom("session_transcript_cold_archive_chunks")
+        .select("chunk_index")
+        .where("session_id", "=", input.sessionId)
+        .where("archive_blob", "is not", null)
+        .orderBy("chunk_index")
+        .limit(1),
+    );
   return withSqliteDatabaseWriteScope(
     database.db,
     [sqliteSessionIdWriteScope(input.sessionId)],
     () => {
       if (input.afterSeq !== undefined) {
-        return retainSessionColdNavigationInTransaction(
+        const slice = retainSessionColdNavigationInTransaction(
           database,
           input.sessionId,
           input.afterSeq,
           input.maxRows,
           preparedNavigation,
         );
+        return slice.phaseComplete && !readEmbeddedChunk() ? { ...slice, done: true } : slice;
       }
-      const rows = deleteSessionTranscriptFtsRowsInTransaction(database.db, input.sessionId, {
-        maxRows: input.maxRows,
-      });
-      if (rows >= input.maxRows) {
-        return { rows };
-      }
-      const db = getNodeSqliteKysely<DB>(database.db);
-      const chunk = executeSqliteQueryTakeFirstSync(
-        database.db,
-        db
-          .selectFrom("session_transcript_cold_archive_chunks")
-          .select("chunk_index")
-          .where("session_id", "=", input.sessionId)
-          .where("archive_blob", "is not", null)
-          .orderBy("chunk_index")
-          .limit(1),
-      );
+      const chunk = readEmbeddedChunk();
       if (!chunk) {
-        return rows === 0 ? { rows } : { rows, phaseComplete: true };
-      }
-      if (rows > 0) {
-        return { rows };
+        return { rows: 0 };
       }
       executeSqliteQuerySync(
         database.db,
@@ -355,6 +365,50 @@ function writeSessionColdCleanupMarksInTransaction(
       ),
     );
   }
+}
+
+function writeSessionColdTextInTransaction(
+  database: OpenClawAgentDatabase,
+  plan: Extract<SessionColdMutationPlan, { kind: "cold-text" }>,
+  unit: Parameters<typeof mutateSessionColdTranscriptInWorker>[1],
+  result: SessionColdMutationResult,
+): boolean {
+  const current = readSessionColdTranscript(database.db, plan.sessionId);
+  if (
+    !unit ||
+    current?.generation !== plan.archive.generation ||
+    current.archive_sha256 !== plan.archive.archive_sha256
+  ) {
+    return false;
+  }
+  if (unit.phase === "clear") {
+    result.restoreCleanupRows = clearSessionTranscriptTextInTransaction(
+      database.db,
+      plan.sessionId,
+      256,
+    );
+  } else if (unit.phase === "rows") {
+    insertOlderSessionTranscriptTextInTransaction(
+      database.db,
+      plan.sessionId,
+      unit.records.flatMap((record) =>
+        record.kind === "fts"
+          ? [
+              {
+                messageId: record.row.message_id,
+                text: record.row.text,
+                role: record.row.role,
+                timestamp: record.row.timestamp,
+              },
+            ]
+          : [],
+      ),
+    );
+  } else {
+    completeSessionTranscriptTextInTransaction(database.db, plan.sessionId);
+    return false;
+  }
+  return true;
 }
 
 type ColdBatch = Extract<SessionColdMutationPlan, { kind: "cold-batch" }>;
@@ -527,6 +581,13 @@ export function mutateSessionColdTranscriptInWorker(
         onCommit(database);
         return result;
       }
+      if (plan.kind === "cold-text") {
+        result.restorePending = writeSessionColdTextInTransaction(database, plan, restore, result);
+        if (!result.restorePending) {
+          onCommit(database);
+        }
+        return result;
+      }
       if (plan.kind === "cold-batch") {
         if (!batch) {
           throw new Error("Missing cold archive preparation");
@@ -560,6 +621,7 @@ export function mutateSessionColdTranscriptInWorker(
                   .values({ ...chunk, archive_blob: null }),
               );
             }
+            completeSessionTranscriptTextInTransaction(database.db, sessionId);
           });
           if (fresh.sessionKey) {
             publishUnchangedSessionTranscriptAuthority(database, fresh.sessionKey);

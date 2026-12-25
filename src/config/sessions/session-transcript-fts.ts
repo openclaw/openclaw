@@ -1,8 +1,16 @@
-import { sql, type Expression, type Kysely, type RawBuilder, type SqlBool } from "kysely";
+import {
+  expressionBuilder,
+  sql,
+  type Expression,
+  type Kysely,
+  type RawBuilder,
+  type SqlBool,
+} from "kysely";
 import { admitStoreSearch } from "../../infra/database-engine/adapters.js";
 import {
   createSqliteQueryCache,
   executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
   getCompileOnlyPostgresKysely,
   getNodeSqliteKysely,
   prepareSqliteQuerySync,
@@ -158,6 +166,124 @@ function buildPostgresSessionTranscriptFtsRows(
         )
         .returning("rowid"),
     );
+}
+
+const TEXT_PENDING_ID = "openclaw:text-pending";
+const TEXT_ABSENT_ID = "openclaw:text-absent";
+
+export function lacksSessionTranscriptText(db: EngineConnection, sessionId: Expression<string>) {
+  const rows = getNodeSqliteKysely<TranscriptFtsDatabase>(db)
+    .selectFrom("session_transcript_fts_rows")
+    .select("id")
+    .where("session_id", "=", sessionId);
+  const eb = expressionBuilder<TranscriptFtsDatabase>();
+  return eb.or([
+    eb.not(eb.exists(rows)),
+    eb.exists(rows.where("message_id", "=", TEXT_PENDING_ID)),
+  ]);
+}
+
+function insertOlderIdentities(
+  db: EngineConnection,
+  sessionId: string,
+  messageIds: readonly (string | null)[],
+): number {
+  const kysely = getNodeSqliteKysely<TranscriptFtsDatabase>(db);
+  const lowest = executeSqliteQueryTakeFirstSync(
+    db,
+    kysely
+      .selectFrom("session_transcript_fts_rows")
+      .select((eb) => eb.fn.min<number | string | null>("id").as("id")),
+  )?.id;
+  const firstId = Math.min(1, Number(lowest ?? 1)) - messageIds.length;
+  executeSqliteQuerySync(
+    db,
+    kysely.insertInto("session_transcript_fts_rows").values(
+      messageIds.map((message_id, index) => ({
+        id: firstId + index,
+        session_id: sessionId,
+        message_id,
+      })),
+    ),
+  );
+  return firstId;
+}
+
+export function clearSessionTranscriptTextInTransaction(
+  db: EngineConnection,
+  sessionId: string,
+  maxRows: number,
+): number {
+  const eb = expressionBuilder<TranscriptFtsDatabase, "session_transcript_fts_rows">();
+  const deleted = deleteSessionTranscriptFtsRowsInTransaction(db, sessionId, {
+    maxRows,
+    condition: eb.or([eb("message_id", "is", null), eb("message_id", "!=", TEXT_PENDING_ID)]),
+  });
+  withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(sessionId)], () => {
+    const pending = executeSqliteQueryTakeFirstSync(
+      db,
+      getNodeSqliteKysely<TranscriptFtsDatabase>(db)
+        .selectFrom("session_transcript_fts_rows")
+        .select("id")
+        .where("session_id", "=", sessionId)
+        .where("message_id", "=", TEXT_PENDING_ID),
+    );
+    if (!pending) {
+      insertOlderIdentities(db, sessionId, [TEXT_PENDING_ID]);
+    }
+  });
+  return deleted;
+}
+
+export function insertOlderSessionTranscriptTextInTransaction(
+  db: EngineConnection,
+  sessionId: string,
+  entries: readonly TranscriptFtsEntry[],
+): void {
+  const kysely = getNodeSqliteKysely<TranscriptFtsDatabase>(db);
+  withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(sessionId)], () => {
+    for (let offset = 0; offset < entries.length; offset += TRANSCRIPT_INSERT_BATCH_SIZE) {
+      const batch = entries.slice(offset, offset + TRANSCRIPT_INSERT_BATCH_SIZE);
+      const firstId = insertOlderIdentities(
+        db,
+        sessionId,
+        batch.map((entry) => entry.messageId),
+      );
+      executeSqliteQuerySync(
+        db,
+        kysely.insertInto("session_transcript_fts").values(
+          batch.map((entry, index) => ({
+            rowid: firstId + index,
+            text: entry.text,
+            session_id: sessionId,
+            message_id: entry.messageId,
+            role: entry.role,
+            timestamp: entry.timestamp,
+          })),
+        ),
+      );
+    }
+  });
+}
+
+export function completeSessionTranscriptTextInTransaction(
+  db: EngineConnection,
+  sessionId: string,
+): void {
+  deleteSessionTranscriptFtsRowsInTransaction(db, sessionId, { messageIds: [TEXT_PENDING_ID] });
+  withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(sessionId)], () => {
+    const text = executeSqliteQueryTakeFirstSync(
+      db,
+      getNodeSqliteKysely<TranscriptFtsDatabase>(db)
+        .selectFrom("session_transcript_fts_rows")
+        .select("id")
+        .where("session_id", "=", sessionId)
+        .limit(1),
+    );
+    if (!text) {
+      insertOlderIdentities(db, sessionId, [TEXT_ABSENT_ID]);
+    }
+  });
 }
 
 type TranscriptFtsWrite = { sessionId: string; entries: readonly TranscriptFtsEntry[] };

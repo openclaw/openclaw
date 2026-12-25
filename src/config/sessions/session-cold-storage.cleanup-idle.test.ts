@@ -158,11 +158,15 @@ function seedFileArchives(fixture: Fixture, ids: readonly string[], archivedAt =
     const event = db.prepare(
       "INSERT INTO transcript_events(session_id,seq,event_json,event_utf8_bytes,navigation_json,created_at) VALUES(?,0,?,?,NULL,1)",
     );
+    const textless = db.prepare(
+      "INSERT INTO session_transcript_fts_rows(session_id,message_id) VALUES(?,'openclaw:text-absent')",
+    );
     for (const id of ids) {
       const hash = createHash("sha256").update(id).digest("hex");
       window.run(id, fixture.scope.sessionKey);
       cold.run(id, `${hash}.jsonl.zst`, hash, archivedAt);
       event.run(id, header, Buffer.byteLength(header));
+      textless.run(id);
     }
   }, fixture.options);
 }

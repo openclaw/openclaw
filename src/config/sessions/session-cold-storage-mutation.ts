@@ -219,7 +219,9 @@ export async function runColdMutation(
                   },
                   "session.reclamation.worker-commit",
                   { ...diagnostics, reclamationAdmission },
-                  plan.kind === "cold-batch" ? "background-worker" : (cleanupBudget ?? "worker"),
+                  plan.kind === "cold-batch" || plan.kind === "cold-text"
+                    ? "background-worker"
+                    : (cleanupBudget ?? "worker"),
                   signal,
                 ),
               workerData: {
