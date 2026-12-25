@@ -2,9 +2,9 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { tableExists } from "openclaw/plugin-sdk/sqlite-worker-runtime";
-import { annotationEvidence } from "./annotations.js";
+import { annotationEvidence, annotationProblems } from "./annotations.js";
 import { EvidenceInspector } from "./evidence-files.js";
-import type { GitBatch } from "./git-history.js";
+import { EXTERNAL_OBSERVATION, type GitBatch } from "./git-history.js";
 import { EXCLUDED_PAGE_TYPES, renderRecentIndex } from "./memory-index.js";
 import { MAX_MERGE_HOPS, referenceIds } from "./merge.js";
 import type { LoadedRecord, Scope } from "./model.js";
@@ -29,7 +29,7 @@ const ONTOLOGY_FILE = /^private\/(?:ontology\.yaml$|ontologies\/)/;
 
 class ScanRequired extends Error {}
 
-type HistoryRow = { sequence: number; id: string; at: string; path: string };
+type HistoryRow = { sequence: number; id: string; at: string };
 type Entry = { record: LoadedRecord; label: LoadedRecord };
 
 function loadOntology(files: PublicationFiles, scope: string) {
@@ -61,14 +61,17 @@ function loadOntology(files: PublicationFiles, scope: string) {
 
 class RecentRecords {
   private readonly loaded = new Map<string, LoadedRecord | undefined>();
+  private readonly present = new Map<string, LoadedRecord | undefined>();
   private readonly rejected = new Set<string>();
   private readonly sizes = new Map<string, number>();
   private readonly evidence: EvidenceInspector;
   private readonly scopedRoot: string;
-  private readonly current;
+  private readonly observed;
+  private readonly admitted;
   private readonly published;
   private ontology?: ReturnType<typeof resolveOntology>;
   private evidenceBytes = 0;
+  private changedOutside = false;
   constructor(
     db: DatabaseSync,
     private readonly files: PublicationFiles,
@@ -80,11 +83,13 @@ class RecentRecords {
   ) {
     this.scopedRoot = path.join(files.root, scopeKey(scope));
     this.evidence = new EvidenceInspector(this.scopedRoot);
-    this.current = db.prepare(
-      `SELECT path,raw,
-         EXISTS (SELECT 1 FROM keyword_rows_v2_${digest(binding)} k WHERE k.id=o.id AND k.hash=o.hash)
+    this.observed = db.prepare(
+      "SELECT path,raw FROM observations WHERE scope=? AND id=? AND hash!=''",
+    );
+    this.admitted = db.prepare(
+      `SELECT EXISTS (SELECT 1 FROM keyword_rows_v2_${digest(binding)} k WHERE k.id=o.id AND k.hash=o.hash)
          OR (SELECT h.at FROM history h WHERE h.scope=o.scope AND h.id=o.id ORDER BY h.sequence DESC LIMIT 1)>? AS proven
-       FROM observations o WHERE scope=? AND id=? AND hash!=''
+       FROM observations o WHERE scope=? AND id=?
        AND NOT EXISTS (SELECT 1 FROM keyword_withdrawals_v1 w WHERE w.binding=? AND w.id=o.id)
        AND NOT EXISTS (SELECT 1 FROM lifecycle_guards_v1 g WHERE g.binding=? AND g.id=o.id)`,
     );
@@ -92,11 +97,9 @@ class RecentRecords {
       "SELECT path,raw FROM history WHERE scope=? AND id=? AND sequence<=? AND at<=? ORDER BY sequence DESC LIMIT 1",
     );
   }
-  rejectUnrecorded(db: DatabaseSync, newest: readonly HistoryRow[]) {
-    const scope = scopeKey(this.scope);
-    const seen = new Set(
-      newest.filter((row) => row.at >= this.indexedAt).map((row) => `${scope}/${row.path}`),
-    );
+  noteOutsideChanges(db: DatabaseSync, newestAt: string) {
+    const scope = scopeKey(this.scope),
+      seen = new Set<string>();
     const jobs = db
       .prepare(
         `SELECT CASE WHEN octet_length(batch)<=? THEN batch END AS batch
@@ -106,7 +109,7 @@ class RecentRecords {
     let checked = 0;
     for (const { batch } of jobs) {
       const job: GitBatch | null = JSON.parse(String(batch));
-      if ((job?.at ?? newest[0]!.at) < this.indexedAt) {
+      if ((job?.at ?? newestAt) < this.indexedAt) {
         return;
       }
       if (
@@ -116,11 +119,14 @@ class RecentRecords {
       ) {
         throw new ScanRequired();
       }
+      const outside = job.actor === EXTERNAL_OBSERVATION;
+      this.changedOutside ||= outside;
       for (const change of job.changes) {
-        if (!seen.has(change.path) && change.path.endsWith(".md") && change.raw) {
-          const record = this.parse(change.path.slice(scope.length + 1), change.raw);
-          if (record) {
-            this.rejected.add(record.id);
+        if (outside && !seen.has(change.path) && change.path.endsWith(".md") && change.raw) {
+          const file = change.path.slice(scope.length + 1);
+          const id = this.parse(file, change.raw)?.id;
+          if (id && this.observed.get(scope, id)?.path !== file) {
+            this.rejected.add(id);
           }
         }
         seen.add(change.path);
@@ -174,30 +180,48 @@ class RecentRecords {
       return false;
     }
   }
-  private load(id: string): LoadedRecord | undefined {
-    if (this.loaded.has(id)) {
-      return this.loaded.get(id);
+  private find(id: string): LoadedRecord | undefined {
+    if (this.present.has(id)) {
+      return this.present.get(id);
     }
-    if (this.loaded.size >= MAX_LOADED_RECORDS) {
+    if (this.present.size >= MAX_LOADED_RECORDS) {
       throw new ScanRequired();
     }
-    this.loaded.set(id, undefined);
     const scope = scopeKey(this.scope);
-    const row = this.current.get(this.indexedAt, scope, id, this.binding, this.binding);
-    if (!row || this.rejected.has(id)) {
-      return undefined;
-    }
-    const file = String(row.path),
-      raw = String(row.raw);
-    const record = this.parse(file, raw);
-    if (!record || !this.isUnchanged(`${scope}/${file}`, raw) || !this.hasEvidence(record)) {
-      return undefined;
-    }
-    if (!row.proven && record.lifecycle !== "merged") {
-      return undefined;
-    }
-    this.loaded.set(id, record);
+    const row = this.rejected.has(id) ? undefined : this.observed.get(scope, id);
+    const record =
+      row && this.isUnchanged(`${scope}/${String(row.path)}`, String(row.raw))
+        ? this.parse(String(row.path), String(row.raw))
+        : undefined;
+    this.present.set(id, record);
     return record;
+  }
+  private load(id: string): LoadedRecord | undefined {
+    if (!this.loaded.has(id)) {
+      this.loaded.set(id, this.admit(this.find(id)));
+    }
+    return this.loaded.get(id);
+  }
+  private admit(record: LoadedRecord | undefined): LoadedRecord | undefined {
+    const row =
+      record &&
+      this.admitted.get(
+        this.indexedAt,
+        scopeKey(this.scope),
+        record.id,
+        this.binding,
+        this.binding,
+      );
+    if (!row || !this.hasEvidence(record)) {
+      return undefined;
+    }
+    if (row.proven || record.lifecycle === "merged") {
+      return record;
+    }
+    if (this.changedOutside && usable(record)) {
+      throw new ScanRequired();
+    }
+    return undefined;
   }
   resolve(id: string): LoadedRecord | undefined {
     let record = this.load(id);
@@ -209,6 +233,13 @@ class RecentRecords {
   private supported(record: LoadedRecord): boolean {
     const reachable = new Set([record]);
     for (const { metadata } of reachable) {
+      const problems = annotationProblems(metadata, (id) => {
+        const target = this.find(id);
+        return target ? [target] : [];
+      });
+      if (problems.length) {
+        return false;
+      }
       for (const reference of referenceIds(metadata)) {
         const target = this.resolve(reference);
         if (!target) {
@@ -267,7 +298,7 @@ export function readRecentIndex(
   const indexedAt = String(state.indexed_at);
   // SAFETY: the history columns are declared NOT NULL with these types.
   const newest = db
-    .prepare("SELECT sequence,id,at,path FROM history WHERE scope=? ORDER BY sequence DESC LIMIT ?")
+    .prepare("SELECT sequence,id,at FROM history WHERE scope=? ORDER BY sequence DESC LIMIT ?")
     .all(key, HISTORY_ROWS) as HistoryRow[];
   const rows = newest.slice(newest.findLastIndex((row) => row.at > at) + 1);
   if (!rows.length) {
@@ -276,7 +307,7 @@ export function readRecentIndex(
   const pages = new Map<string, LoadedRecord>(),
     claims = new Map<string, LoadedRecord>();
   const records = new RecentRecords(db, files, scope, binding, indexedAt, rows[0]!.sequence, at);
-  records.rejectUnrecorded(db, newest);
+  records.noteOutsideChanges(db, newest[0]!.at);
   const add = (id: string) => {
     const found = pages.has(id) || claims.has(id) ? undefined : records.entry(id);
     const [list, max] = found?.record.kind === "claim" ? [claims, MAX_CLAIMS] : [pages, MAX_PAGES];

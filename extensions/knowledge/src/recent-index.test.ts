@@ -6,6 +6,7 @@ import { setTimeout } from "node:timers/promises";
 import { expect, it } from "vitest";
 import { renderRecentIndex } from "./memory-index.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
+import { parseRecord } from "./record-parse.js";
 import { KnowledgeStorage } from "./storage.js";
 import { parsePolicy } from "./stores-config.js";
 import { Stores } from "./stores.js";
@@ -184,10 +185,49 @@ it("lists a page copied outside Knowledge only until the next scan, while lookup
   }
   await rm(copy);
   expect((await f.service.lookup({ query: "Harbour plan" }, f.tool)).outcome).toBe("found");
+  expect(await newChat(f)).toContain("project: Harbour plan");
   await search(f);
   const recovered = await newChat(f);
+  expect(recovered).toContain(RECENT);
   expect(recovered).toContain("project: Harbour plan");
   expect(recovered).toContain("The harbour opens in May.");
+});
+
+it("drops a page once a scan met its copy in the file of another saved page", async () => {
+  const f = await memoryFixture(tempDirs);
+  const saved = await f.save("Harbour plan");
+  await f.save("Healthy page");
+  await search(f);
+  const reused = await f.current((await f.save("Replaced page")).id, { view: "raw" });
+  const page = await f.current(saved.id, { view: "raw" });
+  await writeFile(path.join(f.root, "private", reused.path), page.raw!);
+  expect((await f.service.lookup({ query: "Harbour plan" }, f.tool)).outcome).toBe("missing");
+  const index = await newChat(f);
+  expect(index).toContain(RECENT);
+  expect(index).toContain("Healthy page");
+  expect(index).not.toContain("Harbour plan");
+  expect(index).not.toContain("Replaced page");
+});
+
+it("leaves out a claim whose source page is gone", async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("Healthy page");
+  const source = await f.current((await f.save("Meeting notes")).id, { view: "raw" });
+  const sourced = await claim(f, "The harbour opens in May.");
+  await writeFile(
+    path.join(f.root, "private", sourced.path),
+    sourced.raw!.replace(/^("?)revision\1:/mu, `$1source_page$1: "${source.id}"\n$&`),
+  );
+  await search(f);
+  expect((await f.current(sourced.id, { metadataView: "full" })).metadata!.source_page).toBe(
+    source.id,
+  );
+  expect(await newChat(f)).toContain("The harbour opens in May.");
+  await rm(path.join(f.root, "private", source.path));
+  const index = await newChat(f);
+  expect(index).toContain(RECENT);
+  expect(index).toContain("Healthy page");
+  expect(index).not.toContain("The harbour opens in May.");
 });
 
 it("lists a page whose type an outside ontology edit removed only until the next scan, while lookup rejects it", async () => {
@@ -249,17 +289,22 @@ it("lists a page added outside Knowledge after the next scan, without scanning a
 });
 
 it("keeps every claim and speaker before it finishes long titles", () => {
-  const entry = (kind: "page" | "claim", n: number) => ({
-    id: `${kind}-${n}`,
-    kind,
-    type: kind === "page" ? "note" : "fact",
-    title: `${kind} ${n} `.padEnd(kind === "page" ? 60 : 200, "x"),
-    metadata: { claim_kind: kind === "claim" ? "fact" : undefined, attribution: "Owner" },
-  });
+  const entry = (kind: "page" | "claim", n: number) =>
+    parseRecord(
+      `${kind}-${n}.md`,
+      record({
+        id: `synthetic_${kind}_${n}`,
+        kind,
+        title: `${kind} ${n} `.padEnd(kind === "page" ? 60 : 200, "x"),
+        ...(kind === "page" ? { type: "note" } : { claim_kind: "fact", attribution: "Owner" }),
+      }),
+      { visibility: "private" },
+      () => "",
+    )!;
   const numbers = Array.from({ length: 12 }, (_, n) => n);
   const index = renderRecentIndex(
-    numbers.map((n) => entry("page", n)) as never,
-    numbers.map((n) => entry("claim", n)) as never,
+    numbers.map((n) => entry("page", n)),
+    numbers.map((n) => entry("claim", n)),
     Date.now(),
   );
   expect(index.length).toBeLessThanOrEqual(4_000);
@@ -291,7 +336,7 @@ it("omits a waiting edit's store once anything else changed, as ordinary reads d
         type: "note",
         title: "Harbour plan",
         body: "Revised after review.",
-      } as never,
+      },
       plainAccess(),
       "agent",
     ),
