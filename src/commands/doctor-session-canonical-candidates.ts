@@ -50,6 +50,7 @@ export type CanonicalSessionCandidateFact = Omit<
   inventoryFact: CanonicalSessionRepairFact;
   lineageRepairRequired: boolean;
   recoveryMove?: string;
+  keyOnlyMoves?: string[];
   normalizedForkSourceSessionKey?: string;
   normalizedParentSessionKey?: string;
   normalizedSpawnedBy?: string;
@@ -272,11 +273,18 @@ function collectCanonicalSessionCandidateFacts(
         canonicalKey === "global" || canonicalKey === "unknown"
           ? target.agentId
           : resolveSessionStoreAgentId(params.cfg, canonicalKey);
+      let keyOnlyMoves: string[] | undefined;
       const canonicalizeLineageKey = (value: string | undefined, id?: string) => {
         if (!value) {
           return undefined;
         }
         const storedKey = resolveStoredKey(canonicalAgentId, value);
+        const resolvedLink = (key: string) => {
+          if (!id && moved.size && key !== storedKey) {
+            (keyOnlyMoves ??= []).push(key);
+          }
+          return key;
+        };
         const recoveryOwner = storedKey && recoveryKeyPattern.exec(storedKey)?.[1];
         if (recoveryOwner && id) {
           const keys =
@@ -287,7 +295,7 @@ function collectCanonicalSessionCandidateFacts(
         if (recoveryOwner && moved.size) {
           const exact = bySessionKey.get(`${target.sqlitePath}\0${value}`);
           if (exact) {
-            return exact.canonicalKey;
+            return resolvedLink(exact.canonicalKey);
           }
         }
         const ownerAgentId = parseAgentSessionKey(storedKey)?.agentId ?? canonicalAgentId;
@@ -295,7 +303,7 @@ function collectCanonicalSessionCandidateFacts(
           for (const key of [value, storedKey]) {
             const mapped = canonicalKeysByStoredKey.get(`${sqlitePath}\0${ownerAgentId}\0${key}`);
             if (mapped?.size === 1) {
-              return [...mapped][0];
+              return resolvedLink([...mapped][0]!);
             }
           }
         }
@@ -319,6 +327,7 @@ function collectCanonicalSessionCandidateFacts(
           canonicalKey,
           inventoryFact,
           recoveryMove: moved.get(inventoryFact),
+          keyOnlyMoves,
           lineageRepairRequired:
             parentSessionKey !== inventoryFact.parentSessionKey ||
             spawnedBy !== inventoryFact.spawnedBy ||
@@ -369,18 +378,11 @@ function spawningSessionId(fact: CanonicalSessionRepairFact) {
   );
 }
 
-function lineageKeys(item: CanonicalSessionCandidateFact, keyOnly = false) {
-  const fact = item.inventoryFact;
+function lineageKeys(item: CanonicalSessionCandidateFact) {
   return [
-    (!keyOnly ||
-      (!fact.parentSessionId && fact.parentSessionKey !== item.normalizedParentSessionKey)) &&
-      item.normalizedParentSessionKey,
-    (!keyOnly || (!spawningSessionId(fact) && fact.spawnedBy !== item.normalizedSpawnedBy)) &&
-      item.normalizedSpawnedBy,
-    (!keyOnly ||
-      (!fact.forkSourceSessionId &&
-        fact.forkSourceSessionKey !== item.normalizedForkSourceSessionKey)) &&
-      item.normalizedForkSourceSessionKey,
+    item.normalizedParentSessionKey,
+    item.normalizedSpawnedBy,
+    item.normalizedForkSourceSessionKey,
   ].filter((key): key is string => Boolean(key));
 }
 
@@ -392,11 +394,22 @@ function planRecoveryBatch(candidates: CanonicalSessionCandidateFact[], deferred
   if (!moves.length) {
     return preparation;
   }
-  const allocations = new Set(moves.map((item) => item.canonicalKey));
+  const allocations = groupRecords(moves, (item) => item.canonicalKey);
   const links = new Map<string, Set<CanonicalSessionCandidateFact>>();
   const byRow = new Map<CanonicalSessionCandidateFact, string[]>();
   for (const item of candidates) {
-    const keys = [item.canonicalKey, ...lineageKeys(item, true)].filter((k) => allocations.has(k));
+    const keys = allocations.has(item.canonicalKey) ? [item.canonicalKey] : [];
+    for (const key of item.keyOnlyMoves ?? []) {
+      const parents = allocations.get(key);
+      if (!parents) {
+        continue;
+      }
+      keys.push(key);
+      const unsafeInPlaceWrite = !item.recoveryMove && item.sessionKey !== item.sessionKey.trim();
+      if (unsafeInPlaceWrite || !parents.some((parent) => parent.sqlitePath === item.sqlitePath)) {
+        deferred.add(key);
+      }
+    }
     if (item.recoveryMove) {
       keys.push(item.recoveryMove);
     }

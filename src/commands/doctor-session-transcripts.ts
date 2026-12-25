@@ -532,7 +532,7 @@ export async function noteSessionTranscriptHealth(options?: {
       : `- Found ${canonicalKeyReport.localPlacementKeys} Matrix thread session(s) with an outdated local placement key. Run "openclaw doctor --fix" to repair them.`,
   );
   if (canonicalKeyReport.deferredRecoveryGroups) {
-    const warning = `- Left ${canonicalKeyReport.deferredRecoveryGroups} recovery group(s) unchanged because their histories overlap or their linked rows exceed the safe batch limit. Keep the database copies and review the session histories before retrying.`;
+    const warning = `- Left ${canonicalKeyReport.deferredRecoveryGroups} recovery group(s) unchanged. Check for overlapping histories, oversized groups, or key-only links that cross databases or require trimming a stored key. Keep all database copies until you verify the sessions and their parent links.`;
     params.onWarnings?.([warning]);
     note(warning, "Session SQLite");
   }

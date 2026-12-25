@@ -321,6 +321,16 @@ it.each([
               );
             }
             if (scenario === "interrupted") {
+              writeSessionEntry(
+                database,
+                "agent:scribe:resumed",
+                {
+                  sessionId: "resumed",
+                  parentSessionKey: "legacy-main-conflict-3",
+                  updatedAt: 2,
+                },
+                { allowStoredAliases: true, previousEntry: null },
+              );
               for (let i = 0; i < 64; i++) {
                 replaceSessionEntryInDatabase(database, `agent:scribe:existing-${i}`, {
                   sessionId: `existing-${i}`,
@@ -390,6 +400,16 @@ it.each([
               );
             }
             if (scenario === "distinct") {
+              writeSessionEntry(
+                database,
+                "short",
+                {
+                  sessionId: "short",
+                  parentSessionKey: key(1),
+                  updatedAt: 2,
+                },
+                { allowStoredAliases: true, previousEntry: null },
+              );
               replaceSessionEntryInDatabase(database, "agent:scribe:linked", {
                 sessionId: "linked",
                 spawnedBy: key(1),
@@ -450,6 +470,20 @@ it.each([
       await migrateLegacyMainSessionKeys({ cfg, env, mode: "doctor-fix" });
       const result = await repairCanonicalSessionKeys({ cfg, env, apply: true });
       expect(result.deferredRecoveryGroups).toBeUndefined();
+      if (scenario === "distinct" || scenario === "interrupted") {
+        const id = scenario === "distinct" ? "short" : "resumed";
+        expect(
+          loadSessionEntryReadOnly({
+            agentId,
+            env,
+            storePath: active,
+            sessionKey: `agent:scribe:${id}`,
+          }),
+        ).toMatchObject({
+          sessionId: id,
+          parentSessionKey: key(3),
+        });
+      }
       if (scenario === "interrupted") {
         expect(
           loadSessionEntryReadOnly({ agentId, env, storePath: retained, sessionKey: key(1) }),
@@ -558,6 +592,70 @@ it.each([
     }
   });
 });
+
+it.each(["stored alias", "third store"] as const)(
+  "defers an unsafe key-only dependency without blocking independent repair (%s)",
+  async (scenario) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const cfg: OpenClawConfig = { agents: { ownership: "explicit", entries: { scribe: {} } } };
+      const env = state.env;
+      const agentId = "scribe";
+      const store = (name: string) => {
+        const path = state.statePath("agents", name, "agent", "openclaw-agent.sqlite");
+        return openOpenClawAgentDatabase({ agentId, env, path });
+      };
+      const active = store("scribe");
+      const historical = store("former");
+      const children = scenario === "stored alias" ? historical : store("older");
+      const canonical = "agent:scribe:legacy-main-conflict-1";
+      const parent = scenario === "stored alias" ? canonical : "legacy-main-conflict-1";
+      const child = "agent:scribe:child";
+      const linked = scenario === "stored alias" ? child + " " : child;
+      const seed = (db: typeof active, key: string, id: string, parentSessionKey?: string) => {
+        runOpenClawAgentWriteTransaction(
+          (database) =>
+            writeSessionEntry(
+              database,
+              key,
+              { sessionId: id, updatedAt: 1, label: id, parentSessionKey },
+              { allowStoredAliases: true, previousEntry: null },
+            ),
+          { agentId, env, path: db.path },
+        );
+      };
+      seed(active, canonical, "current");
+      seed(historical, parent, "previous");
+      if (scenario === "stored alias") {
+        seed(children, child, "other");
+      }
+      seed(children, linked, "linked", parent);
+      seed(historical, "agent:scribe:independent", "independent");
+      const snapshot = () =>
+        [...new Set([active, historical, children])].map((db) =>
+          db.db
+            .prepare(
+              "SELECT session_key,current_session_id,parent_session_key,entry_json FROM session_nodes WHERE session_key <> ? ORDER BY session_key",
+            )
+            .all("agent:scribe:independent"),
+        );
+      const original = snapshot();
+      for (let pass = 0; pass < 2; pass++) {
+        const result = await repairCanonicalSessionKeys({ cfg, env, apply: true });
+        expect(snapshot()).toEqual(original);
+        expect(result.deferredRecoveryGroups).toBe(1);
+        expect(result.repairedGroups).toBe(pass === 0 ? 1 : 0);
+        expect(
+          loadSessionEntryReadOnly({
+            agentId,
+            env,
+            storePath: active.path,
+            sessionKey: "agent:scribe:independent",
+          })?.sessionId,
+        ).toBe("independent");
+      }
+    });
+  },
+);
 
 it("splits 65 independent recovery renames across bounded transactions", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
