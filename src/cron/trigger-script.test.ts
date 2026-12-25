@@ -793,3 +793,50 @@ it.each([
     error: expect.stringContaining(error),
   });
 });
+
+it("resolves agents.defaults.systemAgent.agentId for ownerless triggers under explicit ownership", async () => {
+  const workspace = tempDirs.make("openclaw-cron-system-agent-");
+  const runtime = createCronScriptRuntime({
+    config: {
+      agents: {
+        ownership: "explicit",
+        defaults: {
+          workspace,
+          systemAgent: { agentId: "main" },
+        },
+        list: [{ id: "main", workspace }, { id: "other" }],
+      },
+    },
+    runHeadless: async () => completed({ fire: false }),
+  });
+
+  await expect(
+    runtime.evaluateTrigger({
+      occurrence: {
+        kind: "scheduled",
+        mint: async ({ agentId }) => {
+          expect(agentId).toBe("main");
+          return { ok: false, reason: "test-probe" } as never;
+        },
+      } as never,
+      deliveryAttemptFence: null,
+      job: {
+        id: "system-agent-trigger",
+        name: "system-agent-trigger",
+        enabled: true,
+        createdAtMs: 0,
+        updatedAtMs: 0,
+        schedule: { kind: "every", everyMs: 60_000 },
+        sessionTarget: "isolated",
+        wakeMode: "now",
+        payload: { kind: "agentTurn", message: "hello" },
+        state: {},
+      } as never,
+      script: "return { fire: false };",
+      state: null,
+    }),
+  ).resolves.not.toMatchObject({
+    kind: "error",
+    error: expect.stringContaining("AGENT_SELECTION_REQUIRED"),
+  });
+});

@@ -132,6 +132,7 @@ export type CronServiceDeps = {
     occurrence: ScheduledOccurrence;
     deliveryAttemptFence: CronCompletionDeliveryFence | null;
     job: CronStoredJob;
+    agentId?: string;
     script: string;
     state: unknown;
     streamBatch?: string;

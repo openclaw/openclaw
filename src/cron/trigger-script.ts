@@ -7,7 +7,7 @@ import {
   resolveAgentConfig,
   resolveAgentDir,
   resolveAgentWorkspaceDir,
-  resolveDefaultAgentId,
+  resolveAmbientOwnerAgentId,
 } from "../agents/agent-scope.js";
 import { createOpenClawCodingToolsInternalAsync } from "../agents/agent-tools.async.js";
 import type { HookContext } from "../agents/agent-tools.before-tool-call.js";
@@ -58,7 +58,6 @@ import {
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
-import { normalizeAgentId } from "../routing/session-key.js";
 import { isExactToolGrant, type ToolGrant, toolGrantNames } from "../shared/tool-grant.js";
 import { readScheduledScriptSenderBit } from "./execution-context-registry.js";
 import { resolveCronAgentConfig } from "./isolated-agent/run-config.js";
@@ -177,7 +176,7 @@ type CachedTriggerRuntime = PreparedTriggerRuntime & {
 };
 
 function resolveTriggerAgentId(config: OpenClawConfig, agentId?: string): string {
-  return agentId?.trim() ? normalizeAgentId(agentId) : resolveDefaultAgentId(config);
+  return resolveAmbientOwnerAgentId(config, agentId);
 }
 
 async function prepareTriggerRuntime(
@@ -513,7 +512,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       const request = {
         runtimeConfig: deps.config ? selectLiveRuntimeConfig(deps.config) : readRuntimeConfig(),
         jobId: job.id,
-        agentId: job.agentId,
+        agentId: params.agentId ?? job.agentId,
         toolsAllow: toolsAllow ?? (activation ? ["*"] : undefined),
         scheduledToolPolicy: activation
           ? activation.scheduledToolPolicy
