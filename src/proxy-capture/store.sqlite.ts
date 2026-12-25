@@ -94,8 +94,7 @@ const DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS capture_events_flow_idx ON capture_events(flow_id, ts);
 `;
 
-// Sessions and events share an identity. Flow IDs and payload references
-// have their own namespaces, so equal bytes across them do not conflict.
+const LEGACY_PAYLOAD_SHA256_PREFIX = /^[0-9a-f]{24}$/u;
 const LEGACY_CAPTURE_IDS_SQL = `
   WITH ids(kind, original) AS (
     SELECT 'session', id FROM capture_sessions
@@ -111,26 +110,25 @@ const LEGACY_CAPTURE_IDS_SQL = `
 `;
 
 function validateLegacyCaptureTextConversions(db: DatabaseSync) {
-  // An event without a session must stay unassociated, even if only one table
-  // needs conversion. Check the full namespace before replacing either table.
   const decode = createSqliteLosslessTextDecoder(db);
   for (const { kind, bytes, variants } of db.prepare(LEGACY_CAPTURE_IDS_SQL).iterate()) {
-    const conflict = Number(variants) > 1;
     const id = decode(bytes);
-    // Session deletion trims both session and payload IDs and skips blanks.
-    // A listed key must still identify itself when passed back for deletion.
-    const changesOnDelete = kind !== "flow" && normalizeOptionalString(id) !== id;
-    if (conflict || id === undefined || changesOnDelete) {
-      const problem = conflict
-        ? "conflicting"
-        : id === undefined
-          ? "invalid text in"
-          : "blank or padded";
-      throw new Error(
-        "Stopped the legacy capture migration to preserve event associations. " +
-          `Check a copy of the database for ${problem} ${String(kind)} IDs before retrying.`,
-      );
+    let problem: string;
+    if (Number(variants) > 1) {
+      problem = "conflicting";
+    } else if (id === undefined) {
+      problem = "invalid text in";
+    } else if (kind !== "flow" && normalizeOptionalString(id) !== id) {
+      problem = "blank or padded";
+    } else if (kind === "blob" && !LEGACY_PAYLOAD_SHA256_PREFIX.test(id)) {
+      problem = "noncanonical";
+    } else {
+      continue;
     }
+    throw new Error(
+      "Stopped the legacy capture migration to preserve event associations. " +
+        `Check a copy of the database for ${problem} ${String(kind)} IDs before retrying.`,
+    );
   }
   return new Set(["capture_sessions", "capture_events"]);
 }
@@ -184,7 +182,6 @@ function ensureLegacyCaptureSchema(db: DatabaseSync, databaseLabel: string) {
     runSqliteImmediateTransactionSync(
       db,
       () => {
-        // Another opener may have upgraded the file while we waited for the writer.
         if (isCurrent()) {
           return;
         }

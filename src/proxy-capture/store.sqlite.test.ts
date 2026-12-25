@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { constants } from "node:sqlite";
+import { gzipSync } from "node:zlib";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { cleanupTempDirs, makeTempDir } from "../../test/helpers/temp-dir.js";
+import { sha256Hex } from "../infra/crypto-digest.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
 import { SQLITE_IDLE_HANDLE_TTL_MS } from "../infra/sqlite-handle-lifecycle.js";
@@ -134,6 +136,23 @@ function createLegacyCapture(ids: (string | Buffer)[]) {
     event.run(id, `flow-${index}`);
   }
   return paths;
+}
+
+const payload = Buffer.from("shared legacy payload");
+const payloadId = sha256Hex(payload).slice(0, 24);
+const uppercaseId = payloadId.toUpperCase();
+
+function createLegacyPayloadPair(first: string | Buffer, second: string | Buffer) {
+  const paths = createLegacyCapture(["first", "second"]);
+  using legacy = openNodeSqliteDatabase(paths.dbPath);
+  const update = legacy.prepare("UPDATE capture_events SET data_blob_id = ? WHERE id = ?");
+  update.run(first, 1);
+  update.run(second, 2);
+  const file = path.join(paths.blobDir, `${payloadId}.bin.gz`);
+  fs.mkdirSync(paths.blobDir);
+  const bytes = gzipSync(payload);
+  fs.writeFileSync(file, bytes);
+  return { ...paths, bytes, file };
 }
 
 function observed(...entries: Array<[string, number]>) {
@@ -394,8 +413,6 @@ describe("DebugProxyCaptureStore", () => {
     (storage) => {
       const { dbPath, blobDir } = createLegacyCapture([Buffer.from([0x80]), "\uFFFD"]);
       if (storage === "text") {
-        // The JS driver cannot bind invalid strings. Reverse both storage classes
-        // in SQLite so the ID and its event key still match in the legacy file.
         using legacy = openNodeSqliteDatabase(dbPath);
         legacy.exec(`
           UPDATE capture_sessions SET id =
@@ -555,6 +572,50 @@ describe("DebugProxyCaptureStore", () => {
       type: "blob",
       bytes: "207061796C6F616420",
     });
+  });
+
+  it.each([
+    [Buffer.from(uppercaseId), payloadId],
+    [Buffer.from(payloadId), uppercaseId],
+    [Buffer.from(payloadId), Buffer.from(uppercaseId)],
+    [Buffer.from("custom"), payloadId],
+  ] as const)(
+    "keeps the original capture when a payload filename is not canonical (%#)",
+    (first, second) => {
+      const { dbPath, blobDir, file, bytes } = createLegacyPayloadPair(first, second);
+      expect(() => getDebugProxyCaptureStore(dbPath, blobDir)).toThrow(
+        /Check a copy.*noncanonical blob IDs/u,
+      );
+      expect(fs.readFileSync(file)).toEqual(bytes);
+      using db = openNodeSqliteDatabase(dbPath);
+      expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 0 });
+      expect(
+        db
+          .prepare(`
+            SELECT s.id, typeof(e.data_blob_id) AS storage, hex(e.data_blob_id) AS bytes
+            FROM capture_events AS e JOIN capture_sessions AS s ON e.session_id = s.id ORDER BY e.id
+          `)
+          .all(),
+      ).toEqual(
+        [first, second].map((id, i) => ({
+          id: i === 0 ? "first" : "second",
+          storage: typeof id === "string" ? "text" : "blob",
+          bytes: (typeof id === "string" ? Buffer.from(id) : id).toString("hex").toUpperCase(),
+        })),
+      );
+    },
+  );
+
+  it("keeps a converted shared payload until its last session is deleted", () => {
+    const id = Buffer.from(payloadId);
+    const { dbPath, blobDir, file } = createLegacyPayloadPair(id, id);
+    const store = getDebugProxyCaptureStore(dbPath, blobDir);
+    expect(store.getSessionEvents("first")).toMatchObject([{ dataBlobId: payloadId }]);
+    expect(store.deleteSessions(["first"])).toEqual({ sessions: 1, events: 1, blobs: 0 });
+    expect(store.getSessionEvents("second")).toMatchObject([{ dataBlobId: payloadId }]);
+    expect(store.readBlob(payloadId)).toBe(payload.toString());
+    expect(store.deleteSessions(["second"])).toEqual({ sessions: 1, events: 1, blobs: 1 });
+    expect(fs.existsSync(file)).toBe(false);
   });
 
   it("refuses to attach an orphan to a session with the same bytes", () => {

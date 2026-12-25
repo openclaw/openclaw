@@ -23,6 +23,7 @@ type TableColumnRow = {
   hidden?: unknown;
   name?: unknown;
   pk?: unknown;
+  notnull?: unknown;
   type?: unknown;
 };
 
@@ -40,7 +41,7 @@ type PreservedSchemaObject = {
 };
 
 type CanonicalStrictTable = {
-  columns: { name: string; type: string }[];
+  columns: { name: string; type: string; notnull: number }[];
   createSql: string;
   name: string;
   rowidAlias: string | null;
@@ -102,7 +103,7 @@ function readVisibleColumns(db: DatabaseSync, tableName: string): CanonicalStric
       if (typeof row.type !== "string") {
         throw new Error(`SQLite table ${tableName} has an invalid column type`);
       }
-      return { name: row.name, type: row.type };
+      return { name: row.name, type: row.type, notnull: Number(row.notnull) };
     });
 }
 
@@ -337,17 +338,15 @@ export function withSqliteForeignKeysDisabled<T>(db: DatabaseSync, fn: () => T):
   }
 }
 
-// Bind the driver's decoded text back into the same database. SQLite casts
-// alone preserve malformed bytes that JavaScript cannot distinguish.
 export function createSqliteLosslessTextDecoder(db: DatabaseSync) {
   const decode = db.prepare("SELECT CAST(? AS TEXT) AS value");
-  const matches = db.prepare("SELECT 1 WHERE CAST(? AS BLOB) = ?");
+  const matchesOriginalBytes = db.prepare("SELECT 1 WHERE CAST(? AS BLOB) = ?");
   return (bytes: unknown) => {
     if (!isUint8Array(bytes)) {
       return undefined;
     }
     const text = decode.get(bytes)?.value;
-    return typeof text === "string" && matches.get(text, bytes) ? text : undefined;
+    return typeof text === "string" && matchesOriginalBytes.get(text, bytes) ? text : undefined;
   };
 }
 
@@ -359,9 +358,6 @@ function assertLosslessTextCopy(
   if (casts.size === 0) {
     return;
   }
-  // A malformed TEXT key and a BLOB can be distinct in SQLite but decode to
-  // the same JS string. Inspect both in columns being converted, leaving native
-  // text alone in unrelated columns (including historical transcript payloads).
   const flags = [...casts].map(
     ([name, value], i) => `MAX(${name} IS DISTINCT FROM ${value}) AS c${i}`,
   );
@@ -456,9 +452,7 @@ export function migrateSqliteSchemaToStrictInTransaction(
     throw new Error("SQLite STRICT schema migration requires foreign_keys=OFF before BEGIN");
   }
 
-  // A byte-exact cast can still attach a reference to an unrelated row.
-  // Only the schema owner can validate those links before the first copy.
-  const textTables = validateTextConversions?.(db);
+  const approvedTextTables = validateTextConversions?.(db);
   const names = new Set(tablesToMigrate.map((table) => table.name));
   const preservedObjects = readPreservedSchemaObjects(db, names);
   for (const type of ["trigger", "view"] as const) {
@@ -473,9 +467,10 @@ export function migrateSqliteSchemaToStrictInTransaction(
     if (currentTableRows.has(migrationTable)) {
       throw new Error(`SQLite STRICT migration table already exists: ${migrationTable}`);
     }
+    const sourceColumns = readVisibleColumns(db, table.name);
     assertMatchingColumns(
       table.name,
-      readVisibleColumns(db, table.name).map((column) => column.name),
+      sourceColumns.map((column) => column.name),
       table.columns.map((column) => column.name),
     );
     const currentTableRow = currentTableRows.get(table.name);
@@ -500,7 +495,7 @@ export function migrateSqliteSchemaToStrictInTransaction(
     for (const column of columns) {
       const name = quoteSqliteIdentifier(column.name);
       targets.push(name);
-      if (textTables?.has(table.name) && column.type.toUpperCase() === "TEXT") {
+      if (approvedTextTables?.has(table.name) && column.type.toUpperCase() === "TEXT") {
         casts.set(name, `CAST(${name} AS TEXT)`);
       }
     }
@@ -512,15 +507,18 @@ export function migrateSqliteSchemaToStrictInTransaction(
       db.exec(
         `INSERT INTO ${target} (${targets.join(", ")}) SELECT ${values.join(", ")} FROM ${source};`,
       );
-      // IGNORE can skip a normalized key and REPLACE can evict an earlier row.
-      // With no triggers on the empty target, either collision leaves it short.
-      const complete = db
-        .prepare(
-          `SELECT 1 WHERE (SELECT COUNT(*) FROM ${source}) = (SELECT COUNT(*) FROM ${target})`,
-        )
+      const nullable = new Set(
+        sourceColumns.filter((column) => column.notnull === 0).map((column) => column.name),
+      );
+      const newlyRequired = table.columns
+        .filter((column) => column.notnull === 1 && nullable.has(column.name))
+        .map((column) => `COUNT(${quoteSqliteIdentifier(column.name)})`);
+      const counts = ["COUNT(*)", ...newlyRequired].join(", ");
+      const lostData = db
+        .prepare(`SELECT ${counts} FROM ${source} EXCEPT SELECT ${counts} FROM ${target}`)
         .get();
-      if (!complete) {
-        throw new Error("SQLite STRICT copy skipped or replaced a row");
+      if (lostData) {
+        throw new Error("SQLite STRICT copy skipped a row or replaced an existing value");
       }
     } catch (error) {
       throw strictMigrationFailure(`migrating SQLite table ${table.name} to STRICT`, error);
@@ -530,8 +528,6 @@ export function migrateSqliteSchemaToStrictInTransaction(
     restoreAutoincrementHighWater(db, table.name, previousHighWater);
   }
 
-  // A unique index may be the first constraint to see a collision. Rebuild
-  // canonical objects first, then restore database-local indexes and triggers.
   try {
     db.exec(schemaSql);
     const findObject = db.prepare(

@@ -477,6 +477,37 @@ describe("migrateSqliteSchemaToStrict", () => {
     },
   );
 
+  it.each([false, true])(
+    "preserves legacy NULLs when a default would replace them (catalog=%s)",
+    (useCatalog) => {
+      using database = createDatabase("CREATE TABLE entries (label TEXT, value INTEGER);");
+      database.exec("INSERT INTO entries VALUES (NULL, 1), ('two', NULL)");
+      const target = strictSchema(
+        "CREATE TABLE entries (value INTEGER, label TEXT NOT NULL ON CONFLICT REPLACE DEFAULT 'changed');",
+      );
+      expect(() => migrate(database, target, catalogMigrationOptions(target, useCatalog))).toThrow(
+        expect.objectContaining({
+          message: expect.stringMatching(/Failed migrating SQLite table entries.*Check a copy/u),
+          cause: expect.objectContaining({
+            message: expect.stringContaining("replaced an existing value"),
+          }),
+        }),
+      );
+      expect(strictFlags(database, "entries")).toEqual([0]);
+      expect(rows(database, "SELECT label, value FROM entries ORDER BY rowid")).toEqual([
+        { label: null, value: 1 },
+        { label: "two", value: null },
+      ]);
+      database.exec("UPDATE entries SET label = 'one' WHERE value = 1");
+      migrate(database, target, catalogMigrationOptions(target, useCatalog));
+      expect(strictFlags(database, "entries")).toEqual([1]);
+      expect(rows(database, "SELECT label, value FROM entries ORDER BY rowid")).toEqual([
+        { label: "one", value: 1 },
+        { label: "two", value: null },
+      ]);
+    },
+  );
+
   it("preserves native TEXT bytes outside the converted column", () => {
     const schema = "CREATE TABLE entries (id TEXT, payload TEXT);";
     using database = createDatabase(schema);
