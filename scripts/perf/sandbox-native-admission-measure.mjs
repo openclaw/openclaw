@@ -12,7 +12,7 @@ import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { parseArgs, promisify } from "node:util";
+import { isDeepStrictEqual, parseArgs, promisify } from "node:util";
 import { applyMockOpenAiModelConfig } from "../e2e/lib/fixtures/mock-openai-config.mjs";
 import { parseJsonOutputValues } from "../e2e/lib/json-output.mjs";
 import { stopProcessGroup } from "../e2e/lib/stop-process-group.mjs";
@@ -20,6 +20,10 @@ import {
   resolveSandboxBenchmarkDockerSocket,
   verifySandboxBenchmarkDockerDaemon,
 } from "./sandbox-benchmark-docker.mjs";
+import {
+  getSandboxIdleEligibleNames,
+  SANDBOX_IDLE_STOP_MS,
+} from "./sandbox-workspace-upgrade-integrity.mjs";
 
 const { values } = parseArgs({
   options: {
@@ -569,21 +573,23 @@ async function reset(saved) {
   for (const row of saved.filter((entry) => entry.running)) {
     engine(["start", row.id]);
   }
+  let refreshStartedAtMs;
   try {
     await start(fixtureArm, `refresh-${randomUUID()}`);
-    const refreshStartedAtMs = Date.now();
+    refreshStartedAtMs = Date.now();
     for (const sessionKey of activeKeys) {
       await admitFixtureSession(sessionKey);
-    }
-    const rows = await list();
-    for (const active of saved.filter((row) => row.running)) {
-      const refreshed = rows.find((row) => row.containerName === active.name);
-      assert(refreshed?.lastUsedAtMs >= refreshStartedAtMs, "Active runtime was not refreshed");
     }
   } finally {
     await stop();
   }
+  const rows = await list();
+  for (const active of saved.filter((row) => row.running)) {
+    const refreshed = rows.find((row) => row.containerName === active.name);
+    assert(refreshed?.lastUsedAtMs >= refreshStartedAtMs, "Active runtime was not refreshed");
+  }
   assertInventory(saved);
+  return rows;
 }
 const workspaceMarker = (row) => path.join(row.workspaceDir, `.native-admission-${row.id}`);
 async function assertPreserved(saved, retainedIds = []) {
@@ -847,9 +853,23 @@ for line in sys.stdin:
     cpuClockClosed = once(cpuClockReader, "close");
     cpuClock = createInterface({ input: cpuClockReader.stdout, output: cpuClockReader.stdin });
   }
-  for (let sample = 0; sample < (values["overlap-only"] ? 0 : pairs); sample++) {
+  const lastInactiveDeadline = Math.max(
+    0,
+    ...rows
+      .filter((row) => !active.some((runtime) => runtime.name === row.containerName))
+      .map((row) => row.lastUsedAtMs + SANDBOX_IDLE_STOP_MS + 1),
+  );
+  let excludedPairs = 0;
+  for (let sample = 0; sample < (values["overlap-only"] ? 0 : pairs);) {
+    const pair = [];
+    let exclusion;
     for (const arm of ["before", "after"]) {
-      await reset(saved);
+      const registrations = await reset(saved);
+      const idleEligible = getSandboxIdleEligibleNames(registrations, Date.now());
+      if (pair.length && !isDeepStrictEqual(pair[0].idleEligible, idleEligible)) {
+        exclusion = { arm, reason: "idle eligibility differs between arms", idleEligible };
+        break;
+      }
       await fs.writeFile(path.join(proof, "commands.jsonl"), "");
       await fs.writeFile(path.join(proof, "measure"), "");
       const readyMs = await start(arm, `${arm}-${sample}`);
@@ -867,6 +887,7 @@ for line in sys.stdin:
         layout: values.layout,
         arm,
         sample,
+        idleEligible,
         readyMs,
         readyResources,
         first,
@@ -876,11 +897,34 @@ for line in sys.stdin:
         allEngineMs: allCommands.reduce((total, command) => total + command.ms, 0),
         load: os.loadavg(),
       };
-      samples.push(row);
-      await record(row);
+      pair.push(row);
+      const eligibleAtEnd = getSandboxIdleEligibleNames(registrations, Date.now());
       await stop();
       await fs.rm(path.join(proof, "measure"));
+      if (!isDeepStrictEqual(idleEligible, eligibleAtEnd)) {
+        exclusion = { arm, reason: "idle eligibility changed during the arm", eligibleAtEnd };
+        break;
+      }
     }
+    if (exclusion) {
+      await record({
+        type: "excluded-pair",
+        backend,
+        layout: values.layout,
+        sample,
+        ...exclusion,
+        measurements: pair,
+      });
+      excludedPairs++;
+      assert(excludedPairs <= 3, "Could not obtain matched idle-pruning eligibility");
+      await delay(Math.max(0, lastInactiveDeadline - Date.now()));
+      continue;
+    }
+    for (const row of pair) {
+      samples.push(row);
+      await record(row);
+    }
+    sample++;
   }
   if (values["legacy-source"]) {
     await reset(saved);

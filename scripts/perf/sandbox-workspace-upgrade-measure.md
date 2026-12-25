@@ -35,7 +35,12 @@ user's D-Bus socket and keeps its Podman storage and runtime directory private.
 It records both verified package digests, checks a seeded file in every managed
 worktree, and verifies that each previously running runtime is still running
 after every sample. It compares health latency during first and warm chats
-separately. Health timings include the complete response body.
+separately. Health timings include the complete response body. Each native pair
+starts with the same registrations eligible for the existing 15-minute idle
+stop. If eligibility differs between arms or a registration crosses the threshold
+during an arm, the workload records the excluded measurements and retries. The
+acceptance summary uses the requested number of matched pairs, five by default.
+The workload leaves idle pruning enabled and lets the snapshot age naturally.
 
 Before the first run, put this acceptance rule in the PR:
 

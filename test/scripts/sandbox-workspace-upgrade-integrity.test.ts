@@ -10,11 +10,33 @@ import { expect, it } from "vitest";
 import {
   assertSandboxUpgradeFilesResponse,
   assertSandboxUpgradeProjectFiles,
+  getSandboxIdleEligibleNames,
+  SANDBOX_IDLE_STOP_MS,
 } from "../../scripts/perf/sandbox-workspace-upgrade-integrity.mjs";
 import { runNodeScript } from "../helpers/run-node-script.js";
 import { createScriptTestHarness } from "./test-helpers.js";
 
 const { createTempDir } = createScriptTestHarness();
+
+it("detects different idle-pruning eligibility across native benchmark arms", () => {
+  const now = 2 * SANDBOX_IDLE_STOP_MS;
+  const lastUsedAtMs = now - SANDBOX_IDLE_STOP_MS;
+  const rows = [
+    { containerName: "threshold", lastUsedAtMs },
+    { containerName: "old", backendId: "podman", lastUsedAtMs: lastUsedAtMs - 1 },
+    { containerName: "fresh", backendId: "docker", lastUsedAtMs: now },
+    { containerName: "settled", lastUsedAtMs, idleStoppedAtLastUsedMs: lastUsedAtMs },
+    { containerName: "pending", lastUsedAtMs, runtimeState: "pending" },
+    { containerName: "other", lastUsedAtMs, backendId: "other" },
+  ];
+  expect(getSandboxIdleEligibleNames(rows, now)).toEqual(["old"]);
+  expect(getSandboxIdleEligibleNames(rows, now + 1)).toEqual(["old", "threshold"]);
+  expect(getSandboxIdleEligibleNames(rows, now + SANDBOX_IDLE_STOP_MS + 1)).toEqual([
+    "fresh",
+    "old",
+    "threshold",
+  ]);
+});
 
 it("rejects a timed Files response from the wrong workspace with matching contents", () => {
   const legacy = "/data/sandboxes";
