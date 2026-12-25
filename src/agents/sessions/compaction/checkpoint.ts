@@ -46,7 +46,6 @@ import {
 } from "../../../../packages/agent-core/src/harness/session/tool-pairing-facts.js";
 import {
   collectToolPairingMessageFact,
-  extractToolCallsFromAssistant,
   isStoppedRunToolResultText,
   isSyntheticMissingToolResult,
 } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
@@ -58,7 +57,7 @@ import { extractObservedOverflowTokenCount } from "../../embedded-agent-helpers/
 import { stripThinkingBlocksFromMessage } from "../../embedded-agent-runner/thinking-replay.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
-import { sanitizeToolCallInputs } from "../../session-transcript-repair.js";
+import { isAllowedToolCallName } from "../../tool-call-shared.js";
 import {
   hasNonzeroUsage,
   hasRecordedUsageCost,
@@ -552,6 +551,33 @@ export function fitColdHistory(
   return { messages: fitted, dropped };
 }
 
+function replayToolName(name: string): string {
+  return isAllowedToolCallName(name, null) ? name.trim() : "unknown";
+}
+
+function withReplayableToolNames(message: AgentMessage): AgentMessage {
+  if (message.role === "toolResult" && message.toolName) {
+    const toolName = replayToolName(message.toolName);
+    return toolName === message.toolName ? message : { ...message, toolName };
+  }
+  if (message.role !== "assistant" || !Array.isArray(message.content)) {
+    return message;
+  }
+  let renamed = false;
+  const content = message.content.map((block) => {
+    if (block.type !== "toolCall") {
+      return block;
+    }
+    const name = replayToolName(block.name);
+    if (name === block.name) {
+      return block;
+    }
+    renamed = true;
+    return { ...block, name };
+  });
+  return renamed ? stripThinkingBlocksFromMessage({ ...message, content }) : message;
+}
+
 function withoutImages(message: AgentMessage, id: string): AgentMessage {
   if (
     (message.role !== "user" && message.role !== "toolResult") ||
@@ -575,60 +601,6 @@ type NativeToolReplay = (
   name: string,
   assistant: Extract<AgentMessage, { role: "assistant" }>,
 ) => boolean;
-
-function omitMalformedToolCalls(history: HistoryEntry[]) {
-  const sanitized = history.map((entry) => {
-    const [message] = sanitizeToolCallInputs([entry.message]);
-    if (message === entry.message) {
-      return entry;
-    }
-    // Signed thinking is only valid in the turn it was produced for.
-    return message && { id: entry.id, message: stripThinkingBlocksFromMessage(message) };
-  });
-  if (sanitized.every((entry, index) => entry === history[index])) {
-    return { history, droppedOutput: false };
-  }
-  const facts = history.map(({ message }) => collectToolPairingMessageFact(message));
-  let droppedOutput = false;
-  const frames = classifyToolPairingFacts(facts);
-  const owned = new Set(frames.flatMap((f) => f.occurrences.map((o) => o.result?.index)));
-  const extra = facts.flatMap((row, i) =>
-    row?.role === "toolResult" && !owned.has(i) ? [{ row, i }] : [],
-  );
-  for (const { startIndex, endIndex, occurrences } of frames) {
-    if (sanitized[startIndex] === history[startIndex]) {
-      continue;
-    }
-    const message = sanitized[startIndex]?.message;
-    const kept = message?.role === "assistant" ? extractToolCallsFromAssistant(message) : [];
-    for (const { id, name, result } of occurrences) {
-      const fact = result && facts[result.index];
-      const resultName = fact?.role === "toolResult" ? fact.name?.trim() : undefined;
-      const toolName =
-        resultName && occurrences.some((call) => call.id === id && call.name?.trim() === resultName)
-          ? resultName
-          : name?.trim();
-      if (result && !kept.some((call) => call.id === id && call.name === toolName)) {
-        sanitized[result.index] = undefined;
-        droppedOutput ||= !result.synthetic;
-        for (const { row, i } of extra) {
-          const here = i < endIndex;
-          const key = here ? resolveLegacyToolResultId(row.id, row.name, occurrences) : row.id;
-          if (i > startIndex && key === id && (here || isPlaceholderResult(history[i]!.message))) {
-            sanitized[i] = undefined;
-            droppedOutput ||= !row.synthetic;
-          }
-        }
-      } else if (result && toolName && toolName !== name) {
-        const entry = history[result.index]!;
-        if (entry.message.role === "toolResult") {
-          sanitized[result.index] = { ...entry, message: { ...entry.message, toolName } };
-        }
-      }
-    }
-  }
-  return { history: sanitized.filter((entry) => entry !== undefined), droppedOutput };
-}
 
 function isPlaceholderResult(message: AgentMessage): boolean {
   if (message.role !== "toolResult" || !isSyntheticMissingToolResult(message)) {
@@ -770,15 +742,19 @@ export function createColdCheckpointRequest(params: {
   onResponse?: (response: AssistantMessage) => void;
   rejectedRequests?: ReadonlyMap<string, Error>;
 }): CheckpointRequest {
-  const projected = Array.from(iterateSessionContextEntries(params.pathEntries)).flatMap(
+  const history = Array.from(iterateSessionContextEntries(params.pathEntries)).flatMap(
     (selected) => {
       const message = projectSessionContextMessage(selected);
       return message && message.role !== "compactionSummary"
-        ? [{ id: selected.entry.id, message: withoutImages(message, selected.entry.id) }]
+        ? [
+            {
+              id: selected.entry.id,
+              message: withReplayableToolNames(withoutImages(message, selected.entry.id)),
+            },
+          ]
         : [];
     },
   );
-  const { history, droppedOutput } = omitMalformedToolCalls(projected);
   let retryHistoryLimit = Number.POSITIVE_INFINITY;
   return async (instruction, signal, onProgress) => {
     const request: AgentMessage = {
@@ -860,7 +836,7 @@ export function createColdCheckpointRequest(params: {
       );
       retryHistoryLimit = Math.floor(sentHistory / SAFETY_MARGIN);
     }
-    const reply = dropped || droppedOutput ? { ...response, historyDropped: true } : response;
+    const reply = dropped ? { ...response, historyDropped: true } : response;
     return requestKey && response.stopReason === "error" && response.api === requestApi
       ? { ...reply, requestKey }
       : reply;

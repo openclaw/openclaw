@@ -22,6 +22,7 @@ import { convertToLlm } from "../../../../packages/agent-core/src/harness/messag
 import {
   LEGACY_MISSING_TOOL_RESULT_TEXT,
   makeMissingToolResult,
+  STOPPED_RUN_TOOL_RESULT_TEXT,
 } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
@@ -932,130 +933,80 @@ describe("checkpoint compaction", () => {
   });
 
   it.each([
-    ["overlong", "x".repeat(201), 100_000],
-    ["command", "git status --short", 100_000],
-    ["path", "./build.sh", 100_000],
-    ["superseded", "bad name", 100_000],
-    ["placeholder only", "bad name", 100_000],
-    ["leading space", " exec", 100_000, "exec"],
-    ["over budget", "x".repeat(16_000), 3_000],
+    ["overlong", "x".repeat(201), "unknown", 100_000],
+    ["command", "git status --short", "unknown", 100_000],
+    ["path", "./build.sh", "unknown", 100_000],
+    ["leading space", " exec", "exec", 100_000],
+    ["over budget", "x".repeat(16_000), "unknown", 3_000],
   ] as const)(
-    "sanitizes cold tool names before fitting history (%s)",
-    async (scenario, name, promptTokens, expectedName?: string) => {
-      const first = { role: "user", content: "Check status.", timestamp: 1 } as const;
-      const placeholder = {
-        ...toolOutput(name, LEGACY_MISSING_TOOL_RESULT_TEXT, 3),
-        isError: true,
-      };
-      const output = toolOutput(name, "STATUS", 4);
-      const tail = [
-        { role: "user", content: "Continue.", timestamp: 5 } as const,
-        toolCall("read", 6),
-        toolOutput("read", "FILE", 7),
+    "repairs cold tool names before fitting history (%s)",
+    async (_, name, expected, promptTokens) => {
+      const historyFor = (tool: string) => [
+        { role: "user", content: "Check status.", timestamp: 1 } as const,
+        toolCall(tool, 2),
+        toolOutput(tool, "STATUS", 3),
+        { role: "user", content: "Continue.", timestamp: 4 } as const,
       ];
-      const history = [
-        first,
-        toolCall(name, 2),
-        ...(scenario === "superseded" || scenario === "placeholder only" ? [placeholder] : []),
-        ...(scenario === "placeholder only" ? [] : [output]),
-        ...tail,
-      ];
+      const history = historyFor(name);
       const stored = structuredClone(history);
-      const { sent, details } = await requestCold(
-        history,
-        scenario === "superseded"
-          ? { compat: { strictMessageKeys: true } }
-          : { api: "anthropic-messages", promptTokens },
-      );
-      expect(sent.slice(0, -1)).toEqual(
-        expectedName
-          ? [first, toolCall(expectedName, 2), { ...output, toolName: expectedName }, ...tail]
-          : [first, ...tail],
-      );
-      expect(history).toEqual(stored);
-      if (expectedName || scenario === "placeholder only") {
-        expect(details).not.toHaveProperty("qualityDegraded");
-      } else {
-        expect(details).toMatchObject({ qualityDegraded: true });
-      }
-    },
-  );
-
-  it.each(["shared ID", "shared ID with placeholder", "delayed placeholder"])(
-    "keeps only the valid cold tool exchange (%s)",
-    async (scenario) => {
-      const first = { role: "user", content: "Check status.", timestamp: 1 } as const;
-      const bad = toolCall("bad name", 2);
-      const output = toolOutput("bad name", "STATUS", 5);
-      const delayed = scenario === "delayed placeholder";
-      const id = delayed ? "call_2" : "call_1";
-      const read = makeAgentAssistantMessage({
-        content: [{ type: "toolCall", id, name: "read", arguments: {} }],
-        stopReason: "toolUse",
-        timestamp: 3,
-      });
-      const file = { ...toolOutput("read", "FILE", 6), toolCallId: id };
-      const placeholder = {
-        ...toolOutput("bad name", LEGACY_MISSING_TOOL_RESULT_TEXT, 4),
-        isError: true,
-      };
-      const history = delayed
-        ? [first, bad, read, placeholder, output, file]
-        : [
-            first,
-            { ...read, content: [...bad.content, ...read.content] },
-            ...(scenario === "shared ID" ? [] : [placeholder]),
-            output,
-            file,
-          ];
-      const stored = structuredClone(history);
-      const { sent, details } = await requestCold(history, { compat: { strictMessageKeys: true } });
-      expect(sent.slice(0, -1)).toEqual([first, read, file]);
-      expect(details).toMatchObject({ qualityDegraded: true });
+      const options = { api: "anthropic-messages", promptTokens } as const;
+      const { sent, details } = await requestCold(history, options);
+      expect(sent.slice(0, -1)).toEqual(historyFor(expected));
+      expect(details).not.toHaveProperty("qualityDegraded");
       expect(history).toEqual(stored);
     },
   );
 
-  it.each(["bad name", " exec", "exec"])(
+  it.each(["exec", "bad name"])(
     "keeps thinking only in unchanged cold turns (%j)",
     async (name) => {
       const first = { role: "user", content: "Check status.", timestamp: 1 } as const;
       const text = { type: "text", text: "Checking." } as const;
       const read = { type: "toolCall", id: "call_2", name: "read", arguments: {} } as const;
-      const history = [
-        first,
-        makeAgentAssistantMessage({
-          api: "anthropic-messages",
-          provider: "anthropic",
-          stopReason: "toolUse",
-          content: [
-            { type: "thinking", thinking: "Plan", thinkingSignature: "sig" },
-            text,
-            ...toolCall(name, 2).content,
-            read,
-          ],
-        }),
-        toolOutput(name, "STATUS", 3),
-        { ...toolOutput("read", "FILE", 4), toolCallId: "call_2" },
-      ];
+      const assistant = makeAgentAssistantMessage({
+        api: "anthropic-messages",
+        provider: "anthropic",
+        stopReason: "toolUse",
+        content: [
+          { type: "thinking", thinking: "Plan", thinkingSignature: "sig" },
+          text,
+          ...toolCall(name, 2).content,
+          read,
+        ],
+      });
+      const file = { ...toolOutput("read", "FILE", 4), toolCallId: "call_2" };
+      const history = [first, assistant, toolOutput(name, "STATUS", 3), file];
       const stored = structuredClone(history);
-      const sent = await sendCold(history, { api: "anthropic-messages" });
-      const [, assistant, , file] = stored;
-      const trimmed = name === " exec";
-      const content = trimmed ? [text, ...toolCall("exec", 2).content, read] : [text, read];
-      expect(sent.slice(0, -1)).toEqual(
-        name === "exec"
-          ? stored
-          : [
-              first,
-              { ...assistant, content },
-              ...(trimmed ? [toolOutput("exec", "STATUS", 3)] : []),
-              file,
-            ],
-      );
+      const { sent, details } = await requestCold(history, { api: "anthropic-messages" });
+      const content = [text, ...toolCall("unknown", 2).content, read];
+      const renamed = [first, { ...assistant, content }, toolOutput("unknown", "STATUS", 3), file];
+      expect(sent.slice(0, -1)).toEqual(name === "exec" ? stored : renamed);
+      expect(details).not.toHaveProperty("qualityDegraded");
       expect(history).toEqual(stored);
     },
   );
+
+  it("keeps the stop reason and late cold output when a later call reuses the ID", async () => {
+    const historyFor = (name: string) => [
+      { role: "user", content: "Check status.", timestamp: 0 } as const,
+      toolCall(name, 1),
+      makeMissingToolResult({
+        toolCallId: "call_1",
+        toolName: name,
+        text: STOPPED_RUN_TOOL_RESULT_TEXT.user,
+        timestamp: 2,
+      }),
+      toolCall("read", 3),
+      toolOutput(name, "STATUS", 4),
+      toolOutput("read", "FILE", 5),
+    ];
+    const history = historyFor("bad name");
+    const stored = structuredClone(history);
+    const { sent, details } = await requestCold(history, { compat: { strictMessageKeys: true } });
+    expect(sent.slice(0, -1)).toEqual(historyFor("unknown"));
+    expect(details).not.toHaveProperty("qualityDegraded");
+    expect(history).toEqual(stored);
+  });
 
   function coldPayload(messages: AgentMessage[]) {
     const model: Model<"openai-completions"> = {
