@@ -76,7 +76,13 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
   ]);
   const part: Part = { withdrawn: false, settled: createDeferredCore() };
   const waiting = chats.get(key) ?? [];
-  waiting.push({ ...wake, parts: [part] });
+  // Startup may scan a chat twice; the same result must not be folded into itself.
+  const same = waiting.find((item) => item.owed.id === wake.owed.id);
+  if (same) {
+    same.parts.push(part);
+  } else {
+    waiting.push({ ...wake, parts: [part] });
+  }
   if (!chats.has(key)) {
     chats.set(key, waiting);
     void runInDetachedAsyncContext(() => wakeUntilEmpty(key, waiting));

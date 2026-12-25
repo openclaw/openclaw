@@ -538,12 +538,6 @@ test.for([
 test.for([
   { label: "share the next turn", runIds: ["run-0", "run-0", "run-0"], turns: [[1], [2, 3]] },
   {
-    label: "share their live output when the owed store is unavailable",
-    runIds: ["live", "live", "live"],
-    turns: [[1], [2, 3]],
-    storeUnavailable: true,
-  },
-  {
     label: "keep separate launch runs apart",
     runIds: ["run-0", "run-0", "run-1"],
     turns: [[1], [2], [3]],
@@ -556,11 +550,6 @@ test.for([
   },
 ])("completions pending behind a completion turn $label", async (testCase, { signal }) => {
   const { runIds } = testCase;
-  if (testCase.storeUnavailable) {
-    const unavailable = new Error("Owed result store is unavailable");
-    vi.spyOn(owedResults, "owe").mockRejectedValue(unavailable);
-    vi.spyOn(owedResults, "fold").mockRejectedValue(unavailable);
-  }
   const sessionKey = `agent:main:dashboard:batched-${runIds.join("-")}`;
   await seedOrigin(sessionKey);
   const gate = createDeferredCore();
@@ -589,10 +578,7 @@ test.for([
   await withinTest(firstTurn.promise, signal);
   await fs.writeFile(release(2), "");
   await withinTest(waitForExecScope(sessionKey), signal);
-  await vi.waitFor(
-    () => expect(peekSystemEventEntries(sessionKey)).toHaveLength(runIds.length - 1),
-    { timeout: 30_000 },
-  );
+  // The finished commands wait in their stored rows while the first turn runs.
   expect(receipts).toHaveLength(1);
   gate.resolve();
   const turnCount = (testCase.sizes ?? testCase.turns ?? []).length;

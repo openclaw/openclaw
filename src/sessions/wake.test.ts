@@ -6,6 +6,7 @@ import type {
 } from "../auto-reply/reply/session-event-contract.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { OperatorRefusalError } from "../gateway/operator-refusal.js";
+import { SessionAccessRefusedError } from "../infra/operator-authority-error.js";
 import { SystemEventQueueFullError } from "../infra/system-events.js";
 import * as gatewayWork from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -216,16 +217,26 @@ test("one requester who cannot start does not hold up another", async () => {
   await expect(blocked.settled).resolves.toBe(false);
 });
 
-test("a requester who lost access has the result withheld with that cause", async () => {
+test.each([
+  new OperatorRefusalError("access-ended"),
+  new SessionAccessRefusedError("Your operator role requires a sandboxed session."),
+])("a refused requester has the result withheld with that cause: $name", async (refusal) => {
   const result = owed("a", {
     admit: async () => {
-      throw new OperatorRefusalError("access-ended");
+      throw refusal;
     },
   });
   await vi.advanceTimersByTimeAsync(1_000);
   expect(turns()).toEqual([]);
   expect(withheld).toEqual([["a", "revoked"]]);
   await expect(result.settled).resolves.toBe(false);
+});
+
+test("a result handed over twice is read once", async () => {
+  const [first, again] = [owed("a"), owed("a")];
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(turns()).toEqual(["a"]);
+  await expect(Promise.all([first.settled, again.settled])).resolves.toEqual([true, true]);
 });
 
 test("results with the same permission share one check", async () => {

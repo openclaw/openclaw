@@ -408,7 +408,7 @@ export async function captureOwedRequesterTarget(
  * One attempt, right now. For a result that could not be saved, and for a cron run: its chat ends
  * with the run, so there is no later turn to wait for.
  */
-async function deliverOnce({ owed, admit, options }: OwedWake) {
+async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) {
   const { target, release } = await admit();
   const receipt = enqueueSessionEvent(owed.text, {
     ...options,
@@ -417,6 +417,7 @@ async function deliverOnce({ owed, admit, options }: OwedWake) {
     source: "exec",
     sourceRunId: owed.originFacts?.sourceRunId,
     mcpTask: owed.originFacts?.mcpTask,
+    execResultStored: stored,
     contextKey: owed.id,
     sourceTurnId: owed.id,
     expectedTarget: target,
@@ -536,7 +537,7 @@ async function notifyOnExit(
             const { withdraw, settled } =
               stored && !isCronRunSessionKey(eventSessionKey)
                 ? wakeForOwed(wake)
-                : await deliverOnce(wake);
+                : await deliverOnce(wake, stored);
             recordNotifyOnExitRemoval(session, withdraw);
             void settled
               .then((read) => {

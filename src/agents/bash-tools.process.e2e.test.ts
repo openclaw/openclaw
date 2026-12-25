@@ -122,6 +122,8 @@ async function seedOrigin(sessionKey: string) {
 }
 
 async function completionPrompt(sessionKey: string, signal: AbortSignal) {
+  // Results that finish close together share a turn, so the wake starts a moment after the exit.
+  await vi.waitFor(() => expect(completions.has(sessionKey)).toBe(true), { timeout: 10_000 });
   const receipt = expectDefined(completions.get(sessionKey), "ordinary exec completion");
   expect(await withinTest(receipt.accepted, signal)).toEqual({ ok: true });
   expect(await withinTest(receipt.settled, signal)).toMatchObject({

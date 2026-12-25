@@ -56,6 +56,11 @@ export function isPendingChatRecovery(error: unknown): boolean {
   );
 }
 
+/** The requester may not use this session. Trying again later cannot help. */
+export class SessionAccessRefusedError extends Error {
+  override name = "SessionAccessRefusedError";
+}
+
 type OperatorAuthorityFailure = {
   operatorAuthorityReason:
     | "source-invalidated"

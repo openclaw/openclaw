@@ -311,6 +311,9 @@ it.for<[string, string, string, string, string[] | undefined, ("native" | "exact
         content: [{ text: expect.stringContaining("Command still running") }],
       });
       await withinTest(waitForExecScope(sessionKey), signal);
+      await vi.waitFor(() => expect(receipts.length).toBeGreaterThan(receiptIndex), {
+        timeout: 10_000,
+      });
       const receipt = expectDefined(receipts[receiptIndex], "background exec completion");
       await expect(withinTest(receipt.accepted, signal)).resolves.toEqual({ ok: true });
       const outcome = await withinTest(receipt.settled, signal);
