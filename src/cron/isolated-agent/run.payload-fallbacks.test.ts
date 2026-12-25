@@ -69,40 +69,45 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
     expect(harness.runCliAgentMock).not.toHaveBeenCalled();
   });
 
-  it("keeps an embedded command denial when a CLI fallback returns only text", async () => {
-    harness.isCliProviderMock.mockImplementation((provider: string) => provider === "claude-cli");
-    harness.runEmbeddedAgentMock.mockImplementationOnce(
-      async ({ modelWorkState }: { modelWorkState: RunModelWorkState }) => {
-        modelWorkState.pendingCronExecDenial = {
-          kind: "execution_denied",
-          source: "tool",
-          toolName: "exec",
-          code: "SYSTEM_RUN_DENIED",
-          message: "allowlist miss",
-          fatalForCron: true,
-        };
-        throw new Error("primary failed");
-      },
-    );
-    harness.runCliAgentMock.mockResolvedValueOnce({
-      payloads: [{ text: "done" }],
-      meta: { agentMeta: {} },
-    });
-    harness.runWithModelFallbackMock.mockImplementation(
-      async (params: TestModelFallbackRunnerParams) => {
-        await expect(runInitialModelFallbackAttempt(params)).rejects.toThrow("primary failed");
-        return {
-          result: await runFallbackModelAttempt(params, "claude-cli", "fallback-model", "unknown"),
-          provider: "claude-cli",
-          model: "fallback-model",
-          attempts: [],
-        };
-      },
-    );
-    const result = await runJob({});
-    expect(harness.runCliAgentMock).toHaveBeenCalledTimes(1);
-    expect(result).toMatchObject({ status: "error", error: "allowlist miss" });
-  });
+  it.each(["claude-cli", "anthropic"])(
+    "keeps an embedded command denial when %s returns only text",
+    async (fallback) => {
+      harness.isCliProviderMock.mockImplementation((provider: string) => provider === "claude-cli");
+      harness.runEmbeddedAgentMock.mockImplementationOnce(
+        async ({ modelWorkState }: { modelWorkState: RunModelWorkState }) => {
+          modelWorkState.pendingCronExecDenial = {
+            kind: "execution_denied",
+            source: "tool",
+            toolName: "exec",
+            code: "SYSTEM_RUN_DENIED",
+            message: "allowlist miss",
+            fatalForCron: true,
+          };
+          throw new Error("primary failed");
+        },
+      );
+      const runner =
+        fallback === "claude-cli" ? harness.runCliAgentMock : harness.runEmbeddedAgentMock;
+      runner.mockResolvedValueOnce({
+        payloads: [{ text: "done" }],
+        meta: { agentMeta: {} },
+      });
+      harness.runWithModelFallbackMock.mockImplementation(
+        async (params: TestModelFallbackRunnerParams) => {
+          await expect(runInitialModelFallbackAttempt(params)).rejects.toThrow("primary failed");
+          return {
+            result: await runFallbackModelAttempt(params, fallback, "fallback-model", "unknown"),
+            provider: fallback,
+            model: "fallback-model",
+            attempts: [],
+          };
+        },
+      );
+      const result = await runJob({});
+      expect(harness.runCliAgentMock).toHaveBeenCalledTimes(fallback === "claude-cli" ? 1 : 0);
+      expect(result).toMatchObject({ status: "error", error: "allowlist miss" });
+    },
+  );
 
   it("does not persist an authority-incompatible fallback on the run continuation", async () => {
     harness.resolveEffectiveAgentRuntimeMock.mockImplementation(

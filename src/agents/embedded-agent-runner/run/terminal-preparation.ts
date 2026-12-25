@@ -397,10 +397,7 @@ export function prepareEmbeddedRunTerminal(input: {
   });
   const attemptToolSummary = buildTraceToolSummary(attempt);
   const failureSignal =
-    runParams.trigger === "cron"
-      ? (resolveCronExecDenial(attempt.lastToolError) ??
-        runParams.modelWorkState?.pendingCronExecDenial)
-      : undefined;
+    runParams.trigger === "cron" ? resolveCronExecDenial(attempt.lastToolError) : undefined;
   const terminalToolFailure = resolveEmbeddedRunTerminalToolFailure({
     trigger: runParams.trigger,
     codeModeEngaged: attempt.codeModeEngaged,

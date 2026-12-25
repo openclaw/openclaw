@@ -619,7 +619,7 @@ export function createCronPromptExecutor(
         throw error;
       })
       .finally(() => cronRunExecSource.dispose());
-    // A CLI fallback bypasses embedded terminal preparation but shares the same scheduled run.
+    // Apply carried denials only after routing so they cannot mask a candidate’s provider error.
     if (trigger === "cron" && modelWorkState?.pendingCronExecDenial) {
       fallbackResult.result.meta.failureSignal ??= modelWorkState.pendingCronExecDenial;
     }
