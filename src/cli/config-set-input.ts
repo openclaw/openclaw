@@ -9,6 +9,7 @@ import { rejectConfigNonFiniteNumbers } from "../config/value-tree.js";
 import { readFileDescriptorBoundedSync } from "../infra/boundary-file-read.js";
 import { hasErrnoCode } from "../infra/errors.js";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 
 export type ConfigSetOptions = {
   strictJson?: boolean;
@@ -63,9 +64,7 @@ export function readConfigMutationFileSync(
     fd = fs.openSync(filePath, openFlags);
   } catch (error) {
     if (hasErrnoCode(error, "ENOENT")) {
-      throw new Error(`${sourceLabel} not found: ${filePath}. Check the path and try again.`, {
-        cause: error,
-      });
+      throwExpectedCliError(`${sourceLabel} not found: ${filePath}. Check the path and try again.`);
     }
     throw error;
   }

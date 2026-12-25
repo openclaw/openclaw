@@ -174,6 +174,8 @@ async function startTraceServer(method: string, handler: Handler) {
   });
   return {
     server,
+    port: portClaim.port,
+    token,
     connect: (connectTraceparent: string) =>
       openAuthenticatedTraceSocket(portClaim.port, token, connectTraceparent),
   };
@@ -312,6 +314,121 @@ describe("authenticated WebSocket request trace dispatch", () => {
     },
   );
 
+  it.each([
+    ["ollama.pull.start", { provider: "llmman" }, true],
+    ["worktrees.restore", { id: "work" }, true],
+    ["sessions.companion.ask", { sessionKey: "demo", question: "Are we ready?" }, true],
+    ["wizard.next", { sessionId: "setup" }, true],
+    ["web.login.wait", { channel: "whatsapp", timeoutMs: 180_000 }, true],
+    ["openclaw.setup.verify", {}, true],
+    ["openclaw.chat", { message: "Hello" }, true],
+    ["openclaw.setup.activate", { provider: "local" }, true],
+    ["openclaw.setup.auto", {}, true],
+    ["sessions.dispatch", { key: "demo", target: { kind: "profile", profileId: "demo" } }, true],
+    ["sessions.move", { key: "demo", target: { kind: "gateway" } }, true],
+    ["sessions.reclaim", { key: "demo" }, true],
+    ["sessions.compact", { key: "agent:main:main" }, true],
+    ["sessions.compact", { key: "agent:main:main", maxLines: 20 }, false],
+    ["skills.install", { name: "example", installId: "local" }, true],
+    ["plugins.install", { spec: "example" }, true],
+    ["browser.request", { target: "host", method: "POST", path: "/dashboard" }, true],
+    [
+      "browser.dashboard.request",
+      { method: "POST", path: "/dashboard", body: { resume: true } },
+      true,
+    ],
+    ["talk.session.close", { sessionId: "demo" }, true],
+    ["agent.wait", { runId: "demo", timeoutMs: 120_000 }, true],
+    ["question.waitAnswer", { id: "demo" }, true],
+    ["exec.approval.waitDecision", { id: "demo" }, true],
+    ["plugin.approval.waitDecision", { id: "demo" }, true],
+    ["device.scopes.waitUpgrade", { requestId: "demo" }, true],
+    ["terminal.upload", { sessionId: "demo", name: "example.txt", contentBase64: "YQ==" }, true],
+    ["update.report", { action: "submit", attemptId: "demo", previewDigest: "test" }, true],
+    ["update.report", { action: "preview" }, false],
+    ["agents.avatar.generate", { agentId: "main", prompt: "A lighthouse" }, true],
+    ["projects.add", { gitUrl: "https://example.test/team/demo.git" }, true],
+    ["projects.add", { path: "demo" }, false],
+    ["browser.request", { method: "POST", path: "/download" }, true],
+    ["browser.dashboard.request", { method: "POST", path: "/download" }, true],
+    ["browser.request", { method: "GET", path: "/tabs" }, false],
+    ["browser.request", { method: "GET", path: "/dashboard" }, false],
+    ["browser.dashboard.request", { method: "DELETE", path: "/dashboard" }, false],
+    ["talk.session.close", { sessionId: "demo", discard: true }, false],
+    ["agent.wait", { runId: "demo" }, false],
+    ["agent.wait", { runId: "demo", timeoutMs: 30_000 }, false],
+    ["question.waitAnswer", { id: "demo", timeoutMs: 5_000 }, false],
+    ["talk.session.close", { sessionId: "demo", disposition: "detach" }, false],
+    ["test.trace", {}, false],
+  ] as const)(
+    "limits intermediate responses to opted-in long operations: %s %j",
+    async (method, params, long) => {
+      for (const supports of [false, true]) {
+        const client = createOperatorWsClient({
+          socket: new EventEmitter(),
+          clientInfo: CLIENTS.ui,
+        });
+        if (supports) {
+          client.connect.caps = ["long-operation-receipts-v1"];
+        }
+        const gate = createRequestGate();
+        const handler: Handler = async ({ respond }) => {
+          await gate.wait();
+          respond(true, { done: true });
+        };
+        const { dispatcher, send } = createDispatchTestHarness({
+          extraHandlers: { [method]: handler },
+        });
+        const running = dispatcher.dispatch(requestFrame("job", method, params), client);
+        await gate.during(running, () => {
+          const expectsReceipt = long && supports;
+          expect(send).toHaveBeenCalledTimes(expectsReceipt ? 1 : 0);
+          if (expectsReceipt) {
+            expect(send).toHaveBeenCalledWith(
+              expect.objectContaining({
+                type: "res",
+                id: "job",
+                ok: true,
+                payload: { status: "accepted" },
+              }),
+            );
+          }
+        });
+        expect(send).toHaveBeenCalledTimes(long && supports ? 2 : 1);
+        expect(send).toHaveBeenLastCalledWith(
+          expect.objectContaining({ id: "job", ok: true, payload: { done: true } }),
+        );
+      }
+    },
+  );
+
+  it("reports a handler error after accepting an opted-in long request", async () => {
+    const client = createOperatorWsClient({ socket: new EventEmitter(), clientInfo: CLIENTS.ui });
+    client.connect.caps = ["long-operation-receipts-v1"];
+    const failure = { code: "UNAVAILABLE", message: "No answer" };
+    const { dispatcher, send } = createDispatchTestHarness({
+      extraHandlers: {
+        "sessions.companion.ask": ({ respond }) => respond(false, undefined, failure),
+      },
+    });
+    await dispatcher.dispatch(
+      requestFrame("job", "sessions.companion.ask", {
+        sessionKey: "demo",
+        question: "Are we ready?",
+      }),
+      client,
+    );
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ id: "job", ok: true, payload: { status: "accepted" } }),
+    );
+    expect(send).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ id: "job", ok: false, error: failure }),
+    );
+  });
+
   it("prepares the expected profile inside the request trace that reaches the handler", async () => {
     let profileTrace: DiagnosticTraceContext | undefined;
     let handlerTrace: DiagnosticTraceContext | undefined;
@@ -419,6 +536,105 @@ describe("authenticated WebSocket request trace dispatch", () => {
       ws?.terminate();
       await server.close();
       resetTestPluginRegistry();
+    }
+  });
+
+  it("negotiates model pull receipts per socket and still delivers the final response", async () => {
+    const cap = "long-operation-receipts-v1";
+    const method = "ollama.pull.start";
+    const { server, port, token } = await startTraceServer(method, ({ respond }) => {
+      respond(true, { outcome: "succeeded" });
+    });
+    try {
+      for (const offered of [true, false]) {
+        const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+        trackConnectChallengeNonce(ws);
+        try {
+          await once(ws, "open");
+          const hello = await connectOk(ws, { token, caps: offered ? [cap] : [] });
+          expect(hello).toMatchObject({
+            features: {
+              capabilities: offered
+                ? expect.arrayContaining([cap])
+                : expect.not.arrayContaining([cap]),
+            },
+          });
+          const frames: unknown[] = [];
+          const finished = onceMessage<{
+            type: string;
+            id: string;
+            ok: boolean;
+            payload?: { outcome?: string };
+          }>(ws, (frame) => {
+            if (frame.type !== "res" || frame.id !== "pull") {
+              return false;
+            }
+            frames.push({ ok: frame.ok, payload: frame.payload });
+            return frame.payload?.outcome === "succeeded";
+          });
+          ws.send(
+            JSON.stringify(
+              requestFrame("pull", method, {
+                pullId: "example",
+                provider: "ollama",
+                model: "test",
+              }),
+            ),
+          );
+          await finished;
+          expect(frames).toEqual([
+            ...(offered ? [{ ok: true, payload: { status: "accepted" } }] : []),
+            { ok: true, payload: { outcome: "succeeded" } },
+          ]);
+        } finally {
+          ws.terminate();
+        }
+      }
+    } finally {
+      await server.close();
+      resetTestPluginRegistry();
+    }
+  });
+
+  it("resumes projected presence only on a successful reset sent to the current socket", async () => {
+    const { clients, dispatcher, send } = createDispatchTestHarness();
+    const client = createOperatorWsClient({
+      scopes: ["operator.sessions.read"],
+      clientInfo: CLIENTS.ui,
+    });
+    client.connect.caps = ["hello-presence-self", "presence-deltas", "presence-on-demand"];
+    client.presenceDeferred = true;
+    clients.add(client);
+    const snapshot = (id: string) => requestFrame(id, "system-presence", { snapshot: true });
+    send.mockReturnValueOnce({ kind: "serialization", error: new Error("synthetic failure") });
+    await dispatcher.dispatch(snapshot("failed"), client);
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ ok: false }));
+    expect(client.presenceDeferred).toBe(true);
+    const internal = vi.fn(() => ({ kind: "sent" as const }));
+    await dispatcher.dispatch(snapshot("internal"), client, undefined, internal);
+    expect(internal).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
+    expect(client.presenceDeferred).toBe(true);
+    const writes: Array<(error?: Error) => void> = [];
+    send.mockImplementation((_frame, observeWrite) => {
+      if (observeWrite) {
+        writes.push(observeWrite(200));
+      }
+      return { kind: "sent" };
+    });
+    await dispatcher.dispatch(snapshot("queued"), client);
+    expect(client.presenceDeferred).toBe(false);
+    expect(client.presenceSnapshot).toBeDefined();
+    writes.at(-1)?.(new Error("reset write failed"));
+    expect(client.presenceDeferred).toBe(true);
+    expect(client.presenceSnapshot).toBeUndefined();
+    await dispatcher.dispatch(snapshot("retry"), client);
+    writes.at(-1)?.();
+    expect(client.presenceDeferred).toBe(false);
+    const rows = [...client.presenceSnapshot!.rows.values()];
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      expect(row).not.toHaveProperty("host");
+      expect(row).not.toHaveProperty("deviceId");
     }
   });
 

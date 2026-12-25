@@ -1,8 +1,12 @@
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import {
   maybeRepairOwnedChromeExtensionNativeHosts,
   collectBrowserReadinessFindings,
 } from "../commands/doctor-browser.js";
-import { hasConfiguredCommandOwners } from "../commands/doctor-command-owner.js";
+import {
+  formatCommandOwnerExample,
+  hasConfiguredCommandOwners,
+} from "../commands/doctor-command-owner.js";
 import {
   checkShellCompletionStatus,
   shellCompletionStatusToHealthFindings,
@@ -63,8 +67,7 @@ const gatewayConfigCheck: CoreHealthCheck = {
         severity: "warning",
         message: "gateway.mode is unset; gateway start will be blocked.",
         path: "gateway.mode",
-        fixHint:
-          "Run `openclaw configure` and set Gateway mode (local/remote), or `openclaw config set gateway.mode local`.",
+        fixHint: `Run \`${formatRecoveryCommand("openclaw configure", ctx.env)}\` and set Gateway mode (local/remote), or \`${formatRecoveryCommand("openclaw config set gateway.mode local", ctx.env)}\`.`,
       });
     }
     if (ctx.cfg.gateway?.mode !== "remote" && hasAmbiguousGatewayAuthModeConfig(ctx.cfg)) {
@@ -91,6 +94,7 @@ const commandOwnerCheck: CoreHealthCheck = {
     if (hasConfiguredCommandOwners(ctx.cfg)) {
       return [];
     }
+    const command = formatCommandOwnerExample();
     return [
       {
         checkId: "core/doctor/command-owner",
@@ -100,8 +104,7 @@ const commandOwnerCheck: CoreHealthCheck = {
         message:
           "No command owner is configured. Owner-only commands (/diagnostics, /export-trajectory, /config, exec approvals) have no allowed sender.",
         path: "commands.ownerAllowFrom",
-        fixHint:
-          "Set commands.ownerAllowFrom to your channel user id, e.g. `openclaw config set commands.ownerAllowFrom '[\"telegram:123456789\"]'`.",
+        fixHint: `Set commands.ownerAllowFrom to your channel user id, e.g. \`${command}\`.`,
       },
     ];
   },

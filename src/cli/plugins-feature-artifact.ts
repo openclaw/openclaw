@@ -5,7 +5,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { create as createArchive } from "tar/raw";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { root } from "../infra/fs-safe.js";
+import { FsSafeError, root, type Root } from "../infra/fs-safe.js";
 import { readPluginControlUiAssets } from "../plugins/control-ui-assets.js";
 import { safePluginInstallFileName } from "../plugins/install-paths.js";
 import type { PluginDiagnostic } from "../plugins/manifest-types.js";
@@ -17,11 +17,37 @@ import {
 } from "../plugins/package-entry-resolution.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { defaultRuntime } from "../runtime.js";
+import { shouldSyncSkillPath } from "../skills/loading/skill-paths.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { collectPluginsValidationResult } from "./plugins-authoring-command.js";
 import { buildPluginBundle } from "./plugins-build-bundle.js";
 
 export type PluginsPackOptions = { root?: string; out?: string; json?: boolean };
+
+function throwSkillArtifactConflict(relativePath: string): never {
+  throwExpectedCliError(
+    `Skill path ${JSON.stringify(relativePath)} conflicts with generated plugin files. Move the skill resources to a separate directory or use the regular package-install flow.`,
+  );
+}
+
+async function readSkillPackageScope(source: Root, directory: string) {
+  for (let current = directory; ; current = path.dirname(current)) {
+    const manifestPath = path.join(current, "package.json");
+    if (await source.exists(manifestPath)) {
+      const manifest = await source.readJson(manifestPath);
+      const metadata: Record<string, unknown> = isRecord(manifest) ? manifest : {};
+      return {
+        directory: current,
+        type:
+          metadata.type === "module" || metadata.type === "commonjs" ? metadata.type : undefined,
+        imports: metadata.imports,
+      };
+    }
+    if (current === ".") {
+      return { directory: current, type: undefined, imports: undefined };
+    }
+  }
+}
 
 async function packFeaturePlugin(opts: PluginsPackOptions) {
   const rootDir = await fs.realpath(path.resolve(opts.root ?? process.cwd()));
@@ -147,6 +173,92 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
           await destination.mkdir(iconDirectory);
         }
         await destination.create(icon.path, icon.body);
+      }
+    }
+    const skillRoots = new Set(
+      (loaded.manifest.skills ?? []).map((directory) =>
+        path.relative(rootDir, path.resolve(rootDir, directory)),
+      ),
+    );
+    const stagingRelativePath = path.relative(rootDir, path.dirname(destination.rootReal));
+    const skillDirectories = new Set(skillRoots);
+    for (const directory of skillDirectories) {
+      if (!directory) {
+        throwExpectedCliError(
+          "Plugin artifact skills must be in a dedicated directory, not the package root. Move the skills or use the regular package-install flow.",
+        );
+      }
+      if (!directory.split(path.sep).every(shouldSyncSkillPath)) {
+        throwExpectedCliError(
+          `Skill directory ${JSON.stringify(directory)} is inside excluded .git or node_modules content. Move the skills to a dedicated directory.`,
+        );
+      }
+      try {
+        await destination.mkdir(directory);
+      } catch (error) {
+        if (
+          error instanceof FsSafeError &&
+          (error.code === "not-file" || error.code === "path-alias")
+        ) {
+          throwSkillArtifactConflict(directory);
+        }
+        throw error;
+      }
+      for await (const skillEntry of source.entries(directory)) {
+        const relativePath = path.join(directory, skillEntry.name);
+        if (relativePath === stagingRelativePath || !shouldSyncSkillPath(relativePath)) {
+          continue;
+        }
+        if (skillEntry.isDirectory) {
+          skillDirectories.add(relativePath);
+        } else if (await destination.exists(relativePath)) {
+          const staged = await destination.stat(relativePath);
+          if (
+            !staged.isFile ||
+            !(await source.readBytes(relativePath)).equals(
+              await destination.readBytes(relativePath),
+            ) ||
+            (skillEntry.mode & 0o111) !== (staged.mode & 0o111)
+          ) {
+            throwSkillArtifactConflict(relativePath);
+          }
+        } else {
+          await destination.copyIn(
+            relativePath,
+            { root: source, relativePath },
+            { overwrite: false, preserveSourceMode: true },
+          );
+        }
+      }
+    }
+    for (const directory of skillRoots) {
+      const sourceScope = await readSkillPackageScope(source, directory);
+      const packedScope = await readSkillPackageScope(destination, directory);
+      if (
+        isRecord(sourceScope.imports) &&
+        Object.keys(sourceScope.imports).length > 0 &&
+        (sourceScope.directory !== packedScope.directory ||
+          JSON.stringify(sourceScope.imports) !== JSON.stringify(packedScope.imports))
+      ) {
+        throwExpectedCliError(
+          `Skill directory ${JSON.stringify(directory)} inherits package imports that are not included in the artifact. Keep their package.json within the declared skill directory or use the regular package-install flow.`,
+        );
+      }
+      if (sourceScope.type !== packedScope.type) {
+        await destination.create(
+          path.join(directory, "package.json"),
+          `${JSON.stringify({ type: sourceScope.type })}\n`,
+        );
+      }
+    }
+    if (skillRoots.size > 0) {
+      for (const file of files) {
+        const directory = path.dirname(path.relative(rootDir, file.path));
+        if ((await readSkillPackageScope(destination, directory)).type !== "module") {
+          throwExpectedCliError(
+            "Skill package metadata conflicts with the bundled backend module format. Move the skills to a separate directory or use the regular package-install flow.",
+          );
+        }
       }
     }
     const archive = path.join(staging, "plugin.tgz");

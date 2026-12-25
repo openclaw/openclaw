@@ -17,7 +17,6 @@ import { usePanePresentation } from "./chat-pane-presentation.ts";
 import { ChatBoardPanel } from "./chat-pane-surfaces.tsx";
 import { ChatDetailSlot } from "./components/chat-detail-slot-view.tsx";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
-import type { ChatSessionRailElement } from "./components/chat-session-rail.tsx";
 import type { SidebarPanelHostRegistration } from "./components/chat-sidebar-panel-host.ts";
 import type { SidebarPanelDefinition } from "./components/chat-sidebar-region-types.ts";
 import { resolveChatLinkFaviconFetcher } from "./link-favicon-loader.ts";
@@ -31,9 +30,6 @@ const Terminal = lazy(() => import("../../components/terminal/terminal-panel-reg
 });
 const Context = lazy(() => import("./components/chat-context-panel.tsx"), {
   export: "ChatContextPanel",
-});
-const Companion = lazy(() => import("./components/chat-session-rail.tsx"), {
-  export: "ChatSessionRailPanel",
 });
 const Desktop = lazy(() => import("../../components/desktop/desktop-panel-solid.tsx"), {
   export: "DesktopPanel",
@@ -274,7 +270,6 @@ const embeddedPanels: Partial<
 > = {
   terminal: TerminalPanel,
   browser: BrowserPanel,
-  companion: Companion,
   desktop: DesktopPanel,
   discussion: DiscussionPanel,
   portal: PortalPanel,
@@ -296,8 +291,7 @@ export function SidebarPanel(
       previous ||
       (props.definition.slot !== "dashboard" &&
         props.definition.slot !== "workspace" &&
-        props.definition.slot !== "context" &&
-        props.definition.slot !== "companion") ||
+        props.definition.slot !== "context") ||
       props.visible !== false,
   );
   return (
@@ -333,7 +327,6 @@ type EmbeddedAttributes<Element extends HTMLElement> = SolidJSX.HTMLAttributes<E
 declare module "@solidjs/web" {
   namespace JSX {
     interface IntrinsicElements {
-      "openclaw-chat-session-rail": EmbeddedAttributes<ChatSessionRailElement>;
       "openclaw-portals-page": EmbeddedAttributes<HTMLElementTagNameMap["openclaw-portals-page"]>;
       "openclaw-chat-files-panel": EmbeddedAttributes<
         HTMLElementTagNameMap["openclaw-chat-files-panel"]

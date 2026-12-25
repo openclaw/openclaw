@@ -1227,6 +1227,13 @@ export async function createNativeDependencies(options: {
                                   facts.add(`app-send-rpc-error:${code}`);
                                 }
                               }
+                              if (
+                                appLog.value.includes(
+                                  "] chat.send failed error=chat.send: [UNAVAILABLE] Gateway access policy is unavailable. The operation may have completed; check its status before retrying.",
+                                )
+                              ) {
+                                facts.add("app-send-unavailable:operator-policy-outcome-unknown");
+                              }
                               facts.add("app-evidence-read");
                             } else {
                               facts.add("app-evidence-unavailable");

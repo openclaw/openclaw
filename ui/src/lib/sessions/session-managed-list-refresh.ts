@@ -2,6 +2,7 @@ import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { monotonicNow } from "../../../../src/shared/monotonic-time.ts";
 import type { SessionsListResult } from "../../api/types.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { formatUiError } from "../format-error.ts";
 import {
   isAgentDatabaseInspectionPendingError,
@@ -10,6 +11,7 @@ import {
 } from "../gateway-availability.ts";
 import { isRetryableGatewayReadError } from "../gateway-errors.ts";
 import { createSessionEventRefreshCoordinator } from "./event-refresh-coordinator.ts";
+import { deliverToSessionListener } from "./listener-delivery.ts";
 import { appendSessionResults } from "./reconcile.ts";
 import {
   coalesceSessionRefresh,
@@ -92,7 +94,7 @@ export function publishManagedList(
     if (!isCurrent() || entry.snapshot !== snapshot) {
       return;
     }
-    listener(snapshot);
+    deliverToSessionListener(() => listener(snapshot));
   }
 }
 
@@ -119,6 +121,7 @@ export function createSessionManagedListRefresh(
     publishPrimary: (result: SessionsListResult | null) => void;
     release: (entry: ManagedSessionList) => void;
     primary: {
+      demanded: () => boolean;
       prepare: (
         read: SessionListRead,
         options: SessionRefreshOptions,
@@ -134,6 +137,7 @@ export function createSessionManagedListRefresh(
 ) {
   let primaryRead: PrimarySessionListRead | null = null;
   let queuedPrimary: QueuedSessionRefresh | null = null;
+  let requestedRoster = false;
   let primaryRetryAttempt = 0;
   const readIsCurrent = (read: SessionListRead) =>
     managedLists.get(read.entry.key) === read.entry && host.connection.isCurrent(read.scope);
@@ -363,14 +367,7 @@ export function createSessionManagedListRefresh(
         }
       }
       release(entry);
-      if (!primaryRead && queuedPrimary) {
-        const next = queuedPrimary;
-        if (next.intent !== "explicit" && !next.foreground) {
-          void host.background(next, () => admitPrimary());
-        } else {
-          void admitPrimary();
-        }
-      }
+      resumePrimary();
     }
   };
 
@@ -454,7 +451,11 @@ export function createSessionManagedListRefresh(
     bootstrap = false,
     isErrorCurrent?: () => boolean,
   ): Promise<SessionRefreshAttempt | null> => {
-    if (primaryRead || (!explicitOptions && !queuedPrimary)) {
+    if (
+      primaryRead ||
+      (!explicitOptions &&
+        (!queuedPrimary || (queuedPrimary.requiresRoster && !primary.demanded())))
+    ) {
       return Promise.resolve(null);
     }
     const snapshot = host.snapshot();
@@ -481,6 +482,7 @@ export function createSessionManagedListRefresh(
     if (queued) {
       queuedPrimary = null;
     }
+    requestedRoster = false;
     if (!options.append) {
       primary.absorb();
     }
@@ -495,18 +497,52 @@ export function createSessionManagedListRefresh(
     admit(open(prepared), undefined, undefined, consumer, acceptedBootstrap, acceptedErrorCurrent);
     return consumer.completion.promise;
   };
+  const resumePrimary = () => {
+    const next = queuedPrimary;
+    if (next?.requiresRoster && !primary.demanded()) {
+      next.completions = next.completions.filter((waiter) => {
+        if (!waiter.requiresRoster) {
+          return true;
+        }
+        waiter.complete(null);
+        return false;
+      });
+      return;
+    }
+    if (!next || primaryRead) {
+      return;
+    }
+    const client = host.snapshot().client;
+    // Sends wait for a settings change to reconcile, so it cannot wait for the pane to be ready.
+    const foreground =
+      next.completions.some((waiter) => waiter.reconcile) ||
+      (next.bootstrap && client && pendingReconnectReply(client)
+        ? requestedRoster
+        : next.foreground);
+    if (next.intent !== "explicit" && !foreground) {
+      void host.background(next, () => admitPrimary());
+    } else {
+      void admitPrimary();
+    }
+  };
   const refreshPrimary = (
     options: SessionRefreshOptions,
     bootstrap = false,
     isErrorCurrent?: () => boolean,
     intent: QueuedSessionRefresh["intent"] = "explicit",
-    foreground = false,
+    {
+      foreground = false,
+      requiresRoster = false,
+    }: { foreground?: boolean; requiresRoster?: boolean } = {},
   ): Promise<SessionRefreshAttempt | null> => {
     if (!host.connection.capture()) {
       return Promise.resolve(null);
     }
     if (primaryRead || intent !== "explicit") {
-      const completion = createDeferredCore<SessionRefreshAttempt | null>();
+      const completion =
+        requiresRoster && !primary.demanded()
+          ? null
+          : createDeferredCore<SessionRefreshAttempt | null>();
       queuedPrimary = coalesceSessionRefresh(
         queuedPrimary,
         {
@@ -515,23 +551,25 @@ export function createSessionManagedListRefresh(
           intent,
           foreground,
           bootstrap,
-          completions: [
-            { options, reconcile: intent === "reconcile", complete: completion.resolve },
-          ],
+          requiresRoster,
+          completions: completion
+            ? [
+                {
+                  options,
+                  requiresRoster,
+                  reconcile: intent === "reconcile",
+                  complete: completion.resolve,
+                },
+              ]
+            : [],
         },
         host.snapshot(),
       );
       if (isForegroundReplacement(options) && isForegroundReplacement(queuedPrimary.options)) {
         primary.retirePublication();
       }
-      if (!primaryRead) {
-        if (queuedPrimary.foreground) {
-          void admitPrimary();
-        } else {
-          void host.background(queuedPrimary, () => admitPrimary());
-        }
-      }
-      return completion.promise;
+      resumePrimary();
+      return completion?.promise ?? Promise.resolve(null);
     }
     const hasOverrides = Object.entries(options).some(
       ([key, value]) => key !== "force" && key !== "backgroundHydrate" && value !== undefined,
@@ -632,6 +670,12 @@ export function createSessionManagedListRefresh(
       });
     },
     refreshPrimary,
+    primaryDemandChanged() {
+      requestedRoster =
+        primary.demanded() &&
+        (queuedPrimary?.requiresRoster === true || !host.connection.capture());
+      resumePrimary();
+    },
     get primaryPending() {
       return primaryRead?.completion.promise ?? null;
     },
@@ -652,11 +696,12 @@ export function createSessionManagedListRefresh(
         await request.completion.promise;
       }
       if (scope && host.connection.isCurrent(scope) && isCurrent() && !queuedPrimary) {
-        if (!isPageActive()) {
-          return;
+        if (!isPageActive() || !primary.demanded()) {
+          return false;
         }
         await admitPrimary(primary.options());
       }
+      return true;
     },
   };
 }

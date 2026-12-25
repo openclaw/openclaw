@@ -39,7 +39,7 @@ it("repairs an included legacy config without flattening and restores both autho
       const includeBytes = '{\n  "otel": { "protocol": "grpc" }\n}\n';
       fs.writeFileSync(configPath, rootBytes);
       fs.writeFileSync(includePath, includeBytes);
-      const admission = await checkRelease({ env, configPath });
+      const admission = await checkRelease();
       assert.equal(admission.ok, true, admission.reason);
       assert.equal(fs.readFileSync(configPath, "utf8"), rootBytes);
       assert.equal(fs.readFileSync(includePath, "utf8"), includeBytes);
@@ -76,7 +76,10 @@ it("repairs an included legacy config without flattening and restores both autho
       const separateState = path.join(stateDir, "separate-state");
       fs.mkdirSync(separateState);
       const externalEnv = { ...env, OPENCLAW_STATE_DIR: separateState };
-      const externalAdmission = await checkRelease({ env: externalEnv, configPath });
+      env.OPENCLAW_STATE_DIR = separateState;
+      const externalAdmission = await checkRelease().finally(() => {
+        env.OPENCLAW_STATE_DIR = stateDir;
+      });
       assert.equal(externalAdmission.ok, false);
       assert.match(externalAdmission.reason, /cannot restore changed included config/);
       const externalPrefix = resolvePrefix(externalEnv);

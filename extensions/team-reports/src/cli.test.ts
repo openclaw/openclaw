@@ -1,4 +1,5 @@
 import { Command } from "commander";
+import { AsyncWorkScope } from "openclaw/plugin-sdk/concurrency-runtime";
 import { callGatewayFromCli } from "openclaw/plugin-sdk/gateway-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerTeamReportsCli } from "./cli.js";
@@ -53,6 +54,30 @@ describe("Team Reports CLI", () => {
       { mode: "cli", scopes: ["operator.admin"] },
     );
     expect(stdoutWrite).toHaveBeenCalledWith('{\n  "runId": "run-fixture"\n}\n');
+  });
+
+  it.each([
+    { args: ["status"], cancels: true },
+    { args: ["list"], cancels: true },
+    { args: ["show", "day", "2026-08-20", "--json"], cancels: true },
+    { args: ["generate", "--date", "2026-08-20"], cancels: false },
+  ])("interrupting $args cancels the pending request: $cancels", async ({ args, cancels }) => {
+    const work = new AsyncWorkScope();
+    vi.mocked(callGatewayFromCli).mockImplementation(async (_method, _options, _params, extra) => {
+      work.beginClose(new Error("interrupted"));
+      extra?.signal?.throwIfAborted();
+      return { runId: "run-fixture" };
+    });
+    const result = work.run(() =>
+      program().parseAsync(["team-reports", ...args], { from: "user" }),
+    );
+    if (cancels) {
+      await expect(result).rejects.toThrow("interrupted");
+      expect(stdoutWrite).not.toHaveBeenCalled();
+    } else {
+      await result;
+      expect(stdoutWrite).toHaveBeenCalledWith('{\n  "runId": "run-fixture"\n}\n');
+    }
   });
 
   it.each([

@@ -10,7 +10,10 @@ import type {
 } from "../state/openclaw-agent-execution-contract.js";
 import type { OpenClawStateDatabaseAsyncResource } from "../state/openclaw-state-db-async-lifecycle.js";
 import type { OpenClawStateReadContext } from "../state/openclaw-state-worker-context.js";
-import { scheduleSqliteTrajectoryRuntimeRetention } from "./runtime-retention.js";
+import {
+  recordTrajectoryArchiveAcknowledgement,
+  scheduleSqliteTrajectoryRuntimeRetention,
+} from "./runtime-retention.js";
 
 const fixture = vi.hoisted(() => {
   const agents: OpenClawAgentDatabaseAsyncResource[] = [];
@@ -199,3 +202,64 @@ it.each([
     expect(fixture.releaseExecution).toHaveBeenCalledTimes(2);
   },
 );
+
+it("spaces out sweeps while an archive export keeps acknowledging", async () => {
+  const request = {
+    ...createRequest(tempDirs.make("trajectory-retention-export-")),
+    readRetentionPolicy: () => ({ trajectoryArchiveGuard: true }),
+  };
+  let now = Date.now();
+  using clock = vi.spyOn(Date, "now");
+  clock.mockImplementation(() => now);
+  fixture.releaseExecution.mockResolvedValue(undefined);
+  const sweep = (acknowledgedThrough: number, acknowledgedDuring: number, refresh = false) =>
+    fixture.maintain.mockImplementationOnce(async () => {
+      recordTrajectoryArchiveAcknowledgement(request.identity, acknowledgedDuring);
+      return {
+        status: { acknowledgedThrough, backfillComplete: true },
+        deleted: 0,
+        deletedBytes: 0,
+        refresh,
+      };
+    });
+  sweep(0, 1);
+  await scheduleSqliteTrajectoryRuntimeRetention(request);
+  // The sweep after an acknowledgement keeps its own retry.
+  sweep(1, 1, true);
+  sweep(1, 1, true);
+  for (const sweeps of [2, 3]) {
+    now += 59_999;
+    expect(scheduleSqliteTrajectoryRuntimeRetention(request)).toBeUndefined();
+    now += 1;
+    await scheduleSqliteTrajectoryRuntimeRetention(request);
+    expect(fixture.maintain).toHaveBeenCalledTimes(sweeps);
+  }
+  now += 60_000;
+  expect(scheduleSqliteTrajectoryRuntimeRetention(request)).toBeUndefined();
+});
+
+it("still warns about a known shortfall once its retry is used up", async () => {
+  const request = {
+    ...createRequest(tempDirs.make("trajectory-retention-shortfall-")),
+    readRetentionPolicy: () => ({ trajectoryArchiveGuard: true }),
+  };
+  const now = Date.now();
+  using clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  fixture.releaseExecution.mockResolvedValue(undefined);
+  fixture.maintain.mockResolvedValue({
+    status: { acknowledgedThrough: 0, backfillComplete: true },
+    deleted: 0,
+    deletedBytes: 0,
+    refresh: true,
+    headroom: -5,
+  });
+  await scheduleSqliteTrajectoryRuntimeRetention(request);
+  clock.mockReturnValue(now + 60_000);
+  await scheduleSqliteTrajectoryRuntimeRetention(request);
+  clock.mockReturnValue(now + 120_000);
+  expect(scheduleSqliteTrajectoryRuntimeRetention(request)).toBeUndefined();
+  expect(fixture.warn).toHaveBeenCalledTimes(2);
+  expect(fixture.warn).toHaveBeenLastCalledWith(
+    expect.stringContaining("logical headroom bytes=-5"),
+  );
+});

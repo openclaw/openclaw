@@ -43,7 +43,7 @@ export function retrySqliteWorkerAdmission<T>(
 }
 
 const SQLITE_BUSY = 5;
-const BEGIN_RETRY_TIMEOUT_MS = 250;
+const BEGIN_RETRY_TIMEOUT_MS = { standard: 250, extended: 500 } as const;
 
 // Repeat admission inside this worker command so later commands cannot overtake it.
 // A failed write or an ambiguous commit must never be replayed.
@@ -51,6 +51,7 @@ export function retryBusyWorkerBegin<Database extends { db: EngineConnection }, 
   database: Database,
   write: (database: Database) => Result,
   run: (operation: (database: Database) => Result, busyTimeoutMs?: number) => Result,
+  retryWindow: keyof typeof BEGIN_RETRY_TIMEOUT_MS = "standard",
 ): Result {
   let entered = false;
   try {
@@ -70,6 +71,6 @@ export function retryBusyWorkerBegin<Database extends { db: EngineConnection }, 
       throw error;
     }
     assertTransactionUsable(db);
-    return run(write, BEGIN_RETRY_TIMEOUT_MS);
+    return run(write, BEGIN_RETRY_TIMEOUT_MS[retryWindow]);
   }
 }

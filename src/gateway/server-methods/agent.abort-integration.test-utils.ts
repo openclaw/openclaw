@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
 import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
 import {
@@ -23,6 +24,11 @@ import { registerAgentAbortQueueDeadlineTest } from "./agent.abort-queue-deadlin
 import { registerAgentAbortSubagentTests } from "./agent.abort-subagents.test-utils.js";
 import { registerAgentPreDispatchFailureTests } from "./agent.pre-dispatch-failure.test-utils.js";
 import { registerAgentGlobalGoalEventTest } from "./agent.session-events.test-utils.js";
+import {
+  addressedSessionParams,
+  sessionParams,
+  telegramFollowupParams,
+} from "./agent.session-fixtures.test-support.js";
 import {
   createElevatedExecApprovalFixture,
   mockTelegramSessionEntry,
@@ -90,7 +96,17 @@ function expectTerminalTimeout(
   });
 }
 
-function holdFirstMainSessionWrite() {
+function holdNextAgentCommand() {
+  const agentResult = createDeferred<HeldAgentResult>();
+  mocks.agentCommand.mockReturnValueOnce(agentResult.promise);
+  return agentResult;
+}
+
+function holdFirstSessionWrite(
+  createStore: () => Record<string, unknown> = () => ({
+    "agent:main:main": buildExistingMainStoreEntry(),
+  }),
+) {
   let releaseSessionWrite: (() => void) | undefined;
   let sessionWriteCalls = 0;
   mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
@@ -100,9 +116,7 @@ function holdFirstMainSessionWrite() {
         releaseSessionWrite = resolve;
       });
     }
-    const store = {
-      "agent:main:main": buildExistingMainStoreEntry(),
-    };
+    const store = createStore();
     return await updater(store);
   });
   return {
@@ -110,6 +124,37 @@ function holdFirstMainSessionWrite() {
       return sessionWriteCalls;
     },
     release: () => releaseSessionWrite?.(),
+  };
+}
+
+function holdVoiceWakeRouting() {
+  let releaseRouting: (() => void) | undefined;
+  mocks.loadVoiceWakeRoutingConfig.mockImplementation(
+    async () =>
+      await new Promise((resolve) => {
+        releaseRouting = () =>
+          resolve({
+            version: 1,
+            defaultTarget: { mode: "current" },
+            routes: [],
+            updatedAtMs: 0,
+          });
+      }),
+  );
+  mocks.resolveVoiceWakeRouteByTrigger.mockReturnValue({ sessionKey: "agent:main:voice" });
+  mocks.loadSessionEntry.mockImplementation((sessionKey: string) => ({
+    cfg: {},
+    storePath: getAgentTestStorePath(),
+    entry: {
+      sessionId: sessionKey === "agent:main:voice" ? "voice-session-id" : "main-session-id",
+      updatedAt: Date.now(),
+    },
+    canonicalKey: sessionKey === "agent:main:voice" ? "agent:main:voice" : "agent:main:main",
+  }));
+  return {
+    get release() {
+      return releaseRouting;
+    },
   };
 }
 
@@ -160,9 +205,29 @@ function captureAgentRunSettlement(runId: string): Promise<void> {
   });
 }
 
+async function settleAbortedRun(
+  runId: string,
+  agentResult: ReturnType<typeof createDeferred<HeldAgentResult>>,
+  release: () => void,
+  pending: Promise<unknown>,
+  cancellation: Promise<void> | undefined,
+) {
+  const settlement = captureAgentRunSettlement(runId);
+  agentResult.resolve({ payloads: [], meta: { durationMs: 1 } });
+  release();
+  await Promise.allSettled([pending, cancellation]);
+  await flushScheduledDispatchStep();
+  await settlement;
+  await captureAgentRunSettlement(runId);
+}
+
 function expectPreparingAgentSource(
   runId: string,
-  identity: { sessionKey: string; sessionId: string; agentId: string },
+  identity: { sessionKey: string; sessionId: string; agentId: string } = {
+    sessionKey: "agent:main:main",
+    sessionId: "existing-session-id",
+    agentId: "main",
+  },
 ): RpcSourceRef {
   const source = requireValue(rpcSourceTesting.get(runId), "preparing agent source missing");
   expect(getRpcSourceIdentity(source)).toEqual({ ...identity, storePath: getAgentTestStorePath() });
@@ -174,6 +239,20 @@ function expectPreparingAgentSource(
   return source;
 }
 
+function expectPreparingRunAborted(
+  source: RpcSourceRef,
+  runId: string,
+  abortRespond: ReturnType<typeof vi.fn>,
+) {
+  expect(source.input.abortSignal.aborted).toBe(true);
+  expect(rpcSourceTesting.get(runId)).toBe(source);
+  expect(mockCallArg(abortRespond)).toBe(true);
+  expectRecordFields(mockCallArg(abortRespond, 0, 1), {
+    aborted: true,
+    runIds: [runId],
+  });
+}
+
 function expectMainAlias(payload: unknown, runId: string, alias: string): void {
   expectRecordFields(payload, {
     runId,
@@ -182,6 +261,73 @@ function expectMainAlias(payload: unknown, runId: string, alias: string): void {
     sessionId: "existing-session-id",
     sessionKeyAliases: [alias],
   });
+}
+
+async function checkAttachmentAbort(
+  runId: string,
+  target: { sessionKey: string; agentId?: string },
+  sessionId: string,
+  requestId?: string,
+) {
+  const agentId = target.agentId ?? "main";
+  mocks.updateSessionStore.mockResolvedValue(undefined);
+  const agentResult = holdNextAgentCommand();
+
+  const { context, releaseCatalog } = createHeldVisionCatalog();
+  const respond = vi.fn();
+  const pending = invokeAgent(
+    {
+      message: "inspect this",
+      agentId,
+      sessionKey: target.sessionKey,
+      idempotencyKey: runId,
+      attachments: pixelAttachments(),
+    },
+    { context, respond, reqId: runId, flushDispatch: false },
+  );
+
+  let cancellation: Promise<void> | undefined;
+  try {
+    await waitForAssertion(() =>
+      expectRecordFields(context.dedupe.get(`agent:${runId}`)?.payload, {
+        runId,
+        ...target,
+        status: "accepted",
+      }),
+    );
+    await waitForAssertion(() => expect(context.loadGatewayModelCatalog).toHaveBeenCalled());
+    if (target.agentId !== undefined) {
+      expect(context.loadGatewayModelCatalog).toHaveBeenCalledWith({ agentId, readOnly: true });
+    }
+    const source = expectPreparingAgentSource(runId, {
+      sessionKey: target.sessionKey,
+      sessionId,
+      agentId,
+    });
+
+    const abortRespond = vi.fn();
+    cancellation = sendChatAbort(context, abortRespond, { ...target, runId }, null, requestId);
+    await cancellation;
+    expectPreparingRunAborted(source, runId, abortRespond);
+
+    expectRecordFields(context.dedupe.get(`agent:${runId}`)?.payload, {
+      runId,
+      ...target,
+      status: "timeout",
+      summary: "aborted",
+      stopReason: "rpc",
+    });
+
+    releaseCatalog();
+    await pending;
+    await flushScheduledDispatchStep();
+
+    expect(mocks.agentCommand).not.toHaveBeenCalled();
+    expect(rpcSourceTesting.has(runId)).toBe(false);
+    expectTerminalTimeout(respond, runId, "rpc");
+  } finally {
+    await settleAbortedRun(runId, agentResult, releaseCatalog, pending, cancellation);
+  }
 }
 
 function sourceQueuedAt(source: RpcSourceRef): number {
@@ -199,8 +345,7 @@ describe("gateway agent handler chat.abort integration", () => {
 
   it("registers an abort controller into rpcSourceTesting for an agent run", async () => {
     prime();
-    const agentResult = createDeferred<HeldAgentResult>();
-    mocks.agentCommand.mockReturnValueOnce(agentResult.promise);
+    const agentResult = holdNextAgentCommand();
 
     const context = makeContext();
     const runId = "idem-abort-register";
@@ -406,9 +551,8 @@ describe("gateway agent handler chat.abort integration", () => {
     "does not dispatch when $name lands during pre-accept setup",
     async ({ exactRun, requestedSessionKey, runId, terminalFields }) => {
       prime();
-      const sessionWrite = holdFirstMainSessionWrite();
-      const agentResult = createDeferred<HeldAgentResult>();
-      mocks.agentCommand.mockReturnValueOnce(agentResult.promise);
+      const sessionWrite = holdFirstSessionWrite();
+      const agentResult = holdNextAgentCommand();
 
       const context = makeContext();
       const respond = vi.fn();
@@ -416,22 +560,13 @@ describe("gateway agent handler chat.abort integration", () => {
         ? { ...operatorWriteCliClient(), connId: "preaccept-owner" }
         : null;
       const pending = invokeAgent(
-        {
-          message: "hi",
-          agentId: "main",
-          sessionKey: requestedSessionKey,
-          idempotencyKey: runId,
-        },
+        addressedSessionParams("hi", "main", requestedSessionKey, runId),
         { context, respond, client: ownerClient, reqId: runId, flushDispatch: false },
       );
       let cancellation: Promise<void> | undefined;
       try {
         await waitForAssertion(() => expect(sessionWrite.calls).toBe(1));
-        const source = expectPreparingAgentSource(runId, {
-          sessionKey: "agent:main:main",
-          sessionId: "existing-session-id",
-          agentId: "main",
-        });
+        const source = expectPreparingAgentSource(runId);
         if (exactRun) {
           expectMainAlias(
             context.dedupe.get(`agent:${runId}`)?.payload,
@@ -448,13 +583,7 @@ describe("gateway agent handler chat.abort integration", () => {
           ownerClient,
         );
         await cancellation;
-        expect(source.input.abortSignal.aborted).toBe(true);
-        expect(rpcSourceTesting.get(runId)).toBe(source);
-        expect(mockCallArg(abortRespond)).toBe(true);
-        expectRecordFields(mockCallArg(abortRespond, 0, 1), {
-          aborted: true,
-          runIds: [runId],
-        });
+        expectPreparingRunAborted(source, runId, abortRespond);
 
         expectRecordFields(context.dedupe.get(`agent:${runId}`)?.payload, {
           runId,
@@ -472,13 +601,7 @@ describe("gateway agent handler chat.abort integration", () => {
         expect(rpcSourceTesting.has(runId)).toBe(false);
         expectTerminalTimeout(respond, runId, "rpc", terminalFields);
       } finally {
-        const settlement = captureAgentRunSettlement(runId);
-        agentResult.resolve({ payloads: [], meta: { durationMs: 1 } });
-        sessionWrite.release();
-        await Promise.allSettled([pending, cancellation]);
-        await flushScheduledDispatchStep();
-        await settlement;
-        await captureAgentRunSettlement(runId);
+        await settleAbortedRun(runId, agentResult, sessionWrite.release, pending, cancellation);
       }
     },
   );
@@ -499,41 +622,26 @@ describe("gateway agent handler chat.abort integration", () => {
       canonicalKey: "global",
     });
     const requestedSessionKey = "agent:work:main";
-    let releaseSessionWrite: (() => void) | undefined;
-    let sessionWriteCalls = 0;
-    mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
-      sessionWriteCalls += 1;
-      if (sessionWriteCalls === 1) {
-        await new Promise<void>((resolve) => {
-          releaseSessionWrite = resolve;
-        });
-      }
-      const store = {
-        global: {
-          sessionId: "global-work-session-id",
-          updatedAt: Date.now(),
-        },
-      };
-      return await updater(store);
-    });
-    const agentResult = createDeferred<HeldAgentResult>();
-    mocks.agentCommand.mockReturnValueOnce(agentResult.promise);
+    const sessionWrite = holdFirstSessionWrite(() => ({
+      global: {
+        sessionId: "global-work-session-id",
+        updatedAt: Date.now(),
+      },
+    }));
+    const agentResult = holdNextAgentCommand();
 
     const context = makeContext();
     const respond = vi.fn();
     const runId = "idem-selected-global-alias-abort-before-registration";
-    const pending = invokeAgent(
-      {
-        message: "hi",
-        agentId: "work",
-        sessionKey: requestedSessionKey,
-        idempotencyKey: runId,
-      },
-      { context, respond, reqId: runId, flushDispatch: false },
-    );
+    const pending = invokeAgent(addressedSessionParams("hi", "work", requestedSessionKey, runId), {
+      context,
+      respond,
+      reqId: runId,
+      flushDispatch: false,
+    });
     let cancellation: Promise<void> | undefined;
     try {
-      await waitForAssertion(() => expect(sessionWriteCalls).toBe(1));
+      await waitForAssertion(() => expect(sessionWrite.calls).toBe(1));
       const source = expectPreparingAgentSource(runId, {
         sessionKey: "global",
         sessionId: "global-work-session-id",
@@ -555,13 +663,7 @@ describe("gateway agent handler chat.abort integration", () => {
         "abort-selected-global-alias-req",
       );
       await cancellation;
-      expect(source.input.abortSignal.aborted).toBe(true);
-      expect(rpcSourceTesting.get(runId)).toBe(source);
-      expect(mockCallArg(abortRespond)).toBe(true);
-      expectRecordFields(mockCallArg(abortRespond, 0, 1), {
-        aborted: true,
-        runIds: [runId],
-      });
+      expectPreparingRunAborted(source, runId, abortRespond);
 
       expectRecordFields(context.dedupe.get(`agent:${runId}`)?.payload, {
         runId,
@@ -572,7 +674,7 @@ describe("gateway agent handler chat.abort integration", () => {
         stopReason: "rpc",
       });
 
-      releaseSessionWrite?.();
+      sessionWrite.release();
       await pending;
       await flushScheduledDispatchStep();
 
@@ -580,43 +682,29 @@ describe("gateway agent handler chat.abort integration", () => {
       expect(rpcSourceTesting.has(runId)).toBe(false);
       expectTerminalTimeout(respond, runId, "rpc");
     } finally {
-      const settlement = captureAgentRunSettlement(runId);
-      agentResult.resolve({ payloads: [], meta: { durationMs: 1 } });
-      releaseSessionWrite?.();
-      await Promise.allSettled([pending, cancellation]);
-      await flushScheduledDispatchStep();
-      await settlement;
-      await captureAgentRunSettlement(runId);
+      await settleAbortedRun(runId, agentResult, sessionWrite.release, pending, cancellation);
     }
   });
 
   it("does not dispatch when a stop command lands during pre-accept setup", async () => {
     prime();
     const requestedSessionKey = "agent:main:legacy-main";
-    const sessionWrite = holdFirstMainSessionWrite();
-    const agentResult = createDeferred<HeldAgentResult>();
-    mocks.agentCommand.mockReturnValueOnce(agentResult.promise);
+    const sessionWrite = holdFirstSessionWrite();
+    const agentResult = holdNextAgentCommand();
 
     const context = makeContext();
     const respond = vi.fn();
     const runId = "idem-stop-before-registration";
-    const pending = invokeAgent(
-      {
-        message: "hi",
-        agentId: "main",
-        sessionKey: requestedSessionKey,
-        idempotencyKey: runId,
-      },
-      { context, respond, reqId: runId, flushDispatch: false },
-    );
+    const pending = invokeAgent(addressedSessionParams("hi", "main", requestedSessionKey, runId), {
+      context,
+      respond,
+      reqId: runId,
+      flushDispatch: false,
+    });
     let cancellation: Promise<void> | undefined;
     try {
       await waitForAssertion(() => expect(sessionWrite.calls).toBe(1));
-      const source = expectPreparingAgentSource(runId, {
-        sessionKey: "agent:main:main",
-        sessionId: "existing-session-id",
-        agentId: "main",
-      });
+      const source = expectPreparingAgentSource(runId);
       expectMainAlias(context.dedupe.get(`agent:${runId}`)?.payload, runId, requestedSessionKey);
 
       const stopRespond = vi.fn();
@@ -657,13 +745,7 @@ describe("gateway agent handler chat.abort integration", () => {
       expect(rpcSourceTesting.has(runId)).toBe(false);
       expectTerminalTimeout(respond, runId, "stop");
     } finally {
-      const settlement = captureAgentRunSettlement(runId);
-      agentResult.resolve({ payloads: [], meta: { durationMs: 1 } });
-      sessionWrite.release();
-      await Promise.allSettled([pending, cancellation]);
-      await flushScheduledDispatchStep();
-      await settlement;
-      await captureAgentRunSettlement(runId);
+      await settleAbortedRun(runId, agentResult, sessionWrite.release, pending, cancellation);
     }
   });
 
@@ -675,80 +757,11 @@ describe("gateway agent handler chat.abort integration", () => {
       providerOverride: "test",
       modelOverride: "vision-model",
     });
-    mocks.updateSessionStore.mockResolvedValue(undefined);
-    const agentResult = createDeferred<HeldAgentResult>();
-    mocks.agentCommand.mockReturnValueOnce(agentResult.promise);
-
-    const { context, releaseCatalog } = createHeldVisionCatalog();
-    const respond = vi.fn();
-    const runId = "idem-abort-during-attachment-setup";
-    const pending = invokeAgent(
-      {
-        message: "inspect this",
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        idempotencyKey: runId,
-        attachments: pixelAttachments(),
-      },
-      { context, respond, reqId: runId, flushDispatch: false },
+    await checkAttachmentAbort(
+      "idem-abort-during-attachment-setup",
+      { sessionKey: "agent:main:main" },
+      "existing-session-id",
     );
-
-    let cancellation: Promise<void> | undefined;
-    try {
-      await waitForAssertion(() =>
-        expectRecordFields(context.dedupe.get(`agent:${runId}`)?.payload, {
-          runId,
-          sessionKey: "agent:main:main",
-          status: "accepted",
-        }),
-      );
-      await waitForAssertion(() => expect(context.loadGatewayModelCatalog).toHaveBeenCalled());
-      const source = expectPreparingAgentSource(runId, {
-        sessionKey: "agent:main:main",
-        sessionId: "existing-session-id",
-        agentId: "main",
-      });
-
-      const abortRespond = vi.fn();
-      cancellation = sendChatAbort(
-        context,
-        abortRespond,
-        { sessionKey: "agent:main:main", runId },
-        null,
-      );
-      await cancellation;
-      expect(source.input.abortSignal.aborted).toBe(true);
-      expect(rpcSourceTesting.get(runId)).toBe(source);
-      expect(mockCallArg(abortRespond)).toBe(true);
-      expectRecordFields(mockCallArg(abortRespond, 0, 1), {
-        aborted: true,
-        runIds: [runId],
-      });
-
-      expectRecordFields(context.dedupe.get(`agent:${runId}`)?.payload, {
-        runId,
-        sessionKey: "agent:main:main",
-        status: "timeout",
-        summary: "aborted",
-        stopReason: "rpc",
-      });
-
-      releaseCatalog();
-      await pending;
-      await flushScheduledDispatchStep();
-
-      expect(mocks.agentCommand).not.toHaveBeenCalled();
-      expect(rpcSourceTesting.has(runId)).toBe(false);
-      expectTerminalTimeout(respond, runId, "rpc");
-    } finally {
-      const settlement = captureAgentRunSettlement(runId);
-      agentResult.resolve({ payloads: [], meta: { durationMs: 1 } });
-      releaseCatalog();
-      await Promise.allSettled([pending, cancellation]);
-      await flushScheduledDispatchStep();
-      await settlement;
-      await captureAgentRunSettlement(runId);
-    }
   });
 
   it.each([
@@ -762,7 +775,8 @@ describe("gateway agent handler chat.abort integration", () => {
       name: "does not dispatch into a session reset during slow attachment setup",
       runId: "idem-reset-during-attachment-setup",
       reset: true,
-      expectedMessage: 'Session "agent:main:main" changed while starting work. Retry.',
+      expectedMessage:
+        'Session "agent:main:main" changed while starting work (session replaced). Retry.',
     },
   ])("$name", async ({ runId, reset, expectedMessage }) => {
     const sessionKey = "agent:main:main";
@@ -825,116 +839,18 @@ describe("gateway agent handler chat.abort integration", () => {
       },
       canonicalKey: "global",
     });
-    mocks.updateSessionStore.mockResolvedValue(undefined);
-    const agentResult = createDeferred<HeldAgentResult>();
-    mocks.agentCommand.mockReturnValueOnce(agentResult.promise);
-
-    const { context, releaseCatalog } = createHeldVisionCatalog();
-    const respond = vi.fn();
-    const runId = "idem-selected-global-abort-during-attachment-setup";
-    const pending = invokeAgent(
-      {
-        message: "inspect this",
-        agentId: "work",
-        sessionKey: "global",
-        idempotencyKey: runId,
-        attachments: pixelAttachments(),
-      },
-      { context, respond, reqId: runId, flushDispatch: false },
+    await checkAttachmentAbort(
+      "idem-selected-global-abort-during-attachment-setup",
+      { sessionKey: "global", agentId: "work" },
+      "work-global-session-id",
+      "abort-selected-global-req",
     );
-
-    let cancellation: Promise<void> | undefined;
-    try {
-      await waitForAssertion(() =>
-        expectRecordFields(context.dedupe.get(`agent:${runId}`)?.payload, {
-          runId,
-          sessionKey: "global",
-          agentId: "work",
-          status: "accepted",
-        }),
-      );
-      await waitForAssertion(() => expect(context.loadGatewayModelCatalog).toHaveBeenCalled());
-      expect(context.loadGatewayModelCatalog).toHaveBeenCalledWith({
-        agentId: "work",
-        readOnly: true,
-      });
-      const source = expectPreparingAgentSource(runId, {
-        sessionKey: "global",
-        sessionId: "work-global-session-id",
-        agentId: "work",
-      });
-
-      const abortRespond = vi.fn();
-      cancellation = sendChatAbort(
-        context,
-        abortRespond,
-        { sessionKey: "global", agentId: "work", runId },
-        null,
-        "abort-selected-global-req",
-      );
-      await cancellation;
-      expect(source.input.abortSignal.aborted).toBe(true);
-      expect(rpcSourceTesting.get(runId)).toBe(source);
-      expect(mockCallArg(abortRespond)).toBe(true);
-      expectRecordFields(mockCallArg(abortRespond, 0, 1), {
-        aborted: true,
-        runIds: [runId],
-      });
-
-      expectRecordFields(context.dedupe.get(`agent:${runId}`)?.payload, {
-        runId,
-        sessionKey: "global",
-        agentId: "work",
-        status: "timeout",
-        summary: "aborted",
-        stopReason: "rpc",
-      });
-
-      releaseCatalog();
-      await pending;
-      await flushScheduledDispatchStep();
-
-      expect(mocks.agentCommand).not.toHaveBeenCalled();
-      expect(rpcSourceTesting.has(runId)).toBe(false);
-      expectTerminalTimeout(respond, runId, "rpc");
-    } finally {
-      const settlement = captureAgentRunSettlement(runId);
-      agentResult.resolve({ payloads: [], meta: { durationMs: 1 } });
-      releaseCatalog();
-      await Promise.allSettled([pending, cancellation]);
-      await flushScheduledDispatchStep();
-      await settlement;
-      await captureAgentRunSettlement(runId);
-    }
   });
 
   it("does not dispatch when chat.abort lands before voice wake reroutes the session", async () => {
-    let releaseRouting: (() => void) | undefined;
-    mocks.loadVoiceWakeRoutingConfig.mockImplementation(
-      async () =>
-        await new Promise((resolve) => {
-          releaseRouting = () =>
-            resolve({
-              version: 1,
-              defaultTarget: { mode: "current" },
-              routes: [],
-              updatedAtMs: 0,
-            });
-        }),
-    );
-    mocks.resolveVoiceWakeRouteByTrigger.mockReturnValue({ sessionKey: "agent:main:voice" });
-    mocks.loadSessionEntry.mockImplementation((sessionKey: string) => ({
-      cfg: {},
-      storePath: getAgentTestStorePath(),
-      entry: {
-        sessionId: sessionKey === "agent:main:voice" ? "voice-session-id" : "main-session-id",
-        updatedAt: Date.now(),
-      },
-      canonicalKey: sessionKey === "agent:main:voice" ? "agent:main:voice" : "agent:main:main",
-    }));
+    const routing = holdVoiceWakeRouting();
     mocks.updateSessionStore.mockResolvedValue(undefined);
-    const agentResult = createDeferred<HeldAgentResult>();
-    mocks.agentCommand.mockReturnValueOnce(agentResult.promise);
+    const agentResult = holdNextAgentCommand();
 
     const context = makeContext();
     const client = { ...operatorWriteCliClient(), connId: "voice-routing-owner" };
@@ -951,7 +867,7 @@ describe("gateway agent handler chat.abort integration", () => {
     );
 
     try {
-      await waitForAssertion(() => expect(releaseRouting).toBeTypeOf("function"));
+      await waitForAssertion(() => expect(routing.release).toBeTypeOf("function"));
       expectRecordFields(context.dedupe.get(`agent:${runId}`)?.payload, {
         runId,
         sessionKey: "agent:main:main",
@@ -974,7 +890,7 @@ describe("gateway agent handler chat.abort integration", () => {
         stopReason: "rpc",
       });
 
-      releaseRouting?.();
+      routing.release?.();
       await pending;
       await flushScheduledDispatchStep();
 
@@ -984,7 +900,7 @@ describe("gateway agent handler chat.abort integration", () => {
     } finally {
       const settlement = captureAgentRunSettlement(runId);
       agentResult.resolve({ payloads: [], meta: { durationMs: 1 } });
-      releaseRouting?.();
+      routing.release?.();
       await pending;
       await flushScheduledDispatchStep();
       await settlement;
@@ -994,29 +910,7 @@ describe("gateway agent handler chat.abort integration", () => {
 
   it("does not commit or dispatch agent work prepared across a gateway restart", async () => {
     mocks.registerAgentRunContext.mockClear();
-    let releaseRouting: (() => void) | undefined;
-    mocks.loadVoiceWakeRoutingConfig.mockImplementation(
-      async () =>
-        await new Promise((resolve) => {
-          releaseRouting = () =>
-            resolve({
-              version: 1,
-              defaultTarget: { mode: "current" },
-              routes: [],
-              updatedAtMs: 0,
-            });
-        }),
-    );
-    mocks.resolveVoiceWakeRouteByTrigger.mockReturnValue({ sessionKey: "agent:main:voice" });
-    mocks.loadSessionEntry.mockImplementation((sessionKey: string) => ({
-      cfg: {},
-      storePath: getAgentTestStorePath(),
-      entry: {
-        sessionId: sessionKey === "agent:main:voice" ? "voice-session-id" : "main-session-id",
-        updatedAt: Date.now(),
-      },
-      canonicalKey: sessionKey === "agent:main:voice" ? "agent:main:voice" : "agent:main:main",
-    }));
+    const routing = holdVoiceWakeRouting();
     const committed = vi.fn();
     mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
       const result = await updater({});
@@ -1036,10 +930,10 @@ describe("gateway agent handler chat.abort integration", () => {
       },
       { context, respond, reqId: runId, flushDispatch: false },
     );
-    await waitForAssertion(() => expect(releaseRouting).toBeTypeOf("function"));
+    await waitForAssertion(() => expect(routing.release).toBeTypeOf("function"));
 
     mocks.lifecycleGeneration = "post-restart-generation";
-    releaseRouting?.();
+    routing.release?.();
     await expect(pending).rejects.toThrow("Agent run belongs to a stale gateway lifecycle");
 
     expect(rpcSourceTesting.has(runId)).toBe(false);
@@ -1068,14 +962,12 @@ describe("gateway agent handler chat.abort integration", () => {
     const context = makeContext();
     const respond = vi.fn();
     const runId = "idem-restart-during-session-write";
-    const pending = invokeAgent(
-      {
-        message: "hi",
-        sessionKey: "agent:main:main",
-        idempotencyKey: runId,
-      },
-      { context, respond, reqId: runId, flushDispatch: false },
-    );
+    const pending = invokeAgent(sessionParams("hi", "agent:main:main", runId), {
+      context,
+      respond,
+      reqId: runId,
+      flushDispatch: false,
+    });
     await waitForAssertion(() => expect(releaseSessionWrite).toBeTypeOf("function"));
 
     mocks.lifecycleGeneration = "post-restart-generation";
@@ -1107,19 +999,12 @@ describe("gateway agent handler chat.abort integration", () => {
     const context = makeContext();
     const respond = vi.fn();
     const runId = "idem-restart-during-bare-reset";
-    const pending = invokeAgent(
-      {
-        message: "/reset",
-        sessionKey: "agent:main:main",
-        idempotencyKey: runId,
-      },
-      {
-        context,
-        respond,
-        reqId: runId,
-        client: operatorWriteCliClient(["operator.admin"]),
-      },
-    );
+    const pending = invokeAgent(sessionParams("/reset", "agent:main:main", runId), {
+      context,
+      respond,
+      reqId: runId,
+      client: operatorWriteCliClient(["operator.admin"]),
+    });
     await waitForAssertion(() => expect(releaseReset).toBeTypeOf("function"));
 
     mocks.lifecycleGeneration = "post-restart-generation";
@@ -1137,9 +1022,8 @@ describe("gateway agent handler chat.abort integration", () => {
 
   it("rejects unauthorized chat.abort during pre-accept setup", async () => {
     prime();
-    const sessionWrite = holdFirstMainSessionWrite();
-    const agentResult = createDeferred<HeldAgentResult>();
-    mocks.agentCommand.mockReturnValueOnce(agentResult.promise);
+    const sessionWrite = holdFirstSessionWrite();
+    const agentResult = holdNextAgentCommand();
 
     const context = makeContext();
     const respond = vi.fn();
@@ -1153,11 +1037,7 @@ describe("gateway agent handler chat.abort integration", () => {
     });
     try {
       await waitForAssertion(() => expect(sessionWrite.calls).toBe(1));
-      const source = expectPreparingAgentSource(runId, {
-        sessionKey: "agent:main:main",
-        sessionId: "existing-session-id",
-        agentId: "main",
-      });
+      const source = expectPreparingAgentSource(runId);
 
       const abortRespond = vi.fn();
       await sendChatAbort(
@@ -1204,23 +1084,12 @@ describe("gateway agent handler chat.abort integration", () => {
       throw new Error("expected runtime handoff ids");
     }
     mockTelegramSessionEntry();
-    let releaseSessionWrite: (() => void) | undefined;
-    let sessionWriteCalls = 0;
-    mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
-      sessionWriteCalls += 1;
-      if (sessionWriteCalls === 1) {
-        await new Promise<void>((resolve) => {
-          releaseSessionWrite = resolve;
-        });
-      }
-      const store = {
-        "agent:main:main": buildExistingMainStoreEntry({
-          lastChannel: "telegram",
-          lastTo: "123",
-        }),
-      };
-      return await updater(store);
-    });
+    const sessionWrite = holdFirstSessionWrite(() => ({
+      "agent:main:main": buildExistingMainStoreEntry({
+        lastChannel: "telegram",
+        lastTo: "123",
+      }),
+    }));
     const agentResult = createDeferred<HeldAgentResult>();
     mocks.agentCommand.mockReturnValue(agentResult.promise);
     const context = makeContext();
@@ -1245,12 +1114,8 @@ describe("gateway agent handler chat.abort integration", () => {
     );
     let abortPending: Promise<void> | undefined;
     try {
-      await waitForAssertion(() => expect(sessionWriteCalls).toBe(1));
-      const source = expectPreparingAgentSource(runId, {
-        sessionKey: "agent:main:main",
-        sessionId: "existing-session-id",
-        agentId: "main",
-      });
+      await waitForAssertion(() => expect(sessionWrite.calls).toBe(1));
+      const source = expectPreparingAgentSource(runId);
       expectMainAlias(
         context.dedupe.get(aliasKey)?.payload,
         runId,
@@ -1266,13 +1131,7 @@ describe("gateway agent handler chat.abort integration", () => {
       );
 
       await abortPending;
-      expect(source.input.abortSignal.aborted).toBe(true);
-      expect(rpcSourceTesting.get(runId)).toBe(source);
-      expect(mockCallArg(abortRespond)).toBe(true);
-      expectRecordFields(mockCallArg(abortRespond, 0, 1), {
-        aborted: true,
-        runIds: [runId],
-      });
+      expectPreparingRunAborted(source, runId, abortRespond);
       expectRecordFields(context.dedupe.get(`agent:${runId}`)?.payload, {
         runId,
         status: "timeout",
@@ -1284,17 +1143,11 @@ describe("gateway agent handler chat.abort integration", () => {
         stopReason: "rpc",
       });
 
-      releaseSessionWrite?.();
+      sessionWrite.release();
       await pending;
 
       const retryRespond = await invokeAgent(
-        {
-          message: "exec followup duplicate",
-          sessionKey: "agent:main:telegram:direct:123",
-          channel: "telegram",
-          idempotencyKey: secondRegistration.idempotencyKey,
-          internalRuntimeHandoffId: secondRegistration.handoffId,
-        },
+        telegramFollowupParams("exec followup duplicate", secondRegistration),
         {
           reqId: "exec-followup-preaccept-abort-2",
           client,
@@ -1310,13 +1163,7 @@ describe("gateway agent handler chat.abort integration", () => {
       });
       expect(mocks.agentCommand).not.toHaveBeenCalled();
     } finally {
-      const settlement = captureAgentRunSettlement(runId);
-      agentResult.resolve({ payloads: [], meta: { durationMs: 1 } });
-      releaseSessionWrite?.();
-      await Promise.allSettled([pending, abortPending]);
-      await flushScheduledDispatchStep();
-      await settlement;
-      await captureAgentRunSettlement(runId);
+      await settleAbortedRun(runId, agentResult, sessionWrite.release, pending, abortPending);
     }
   });
 
@@ -1402,13 +1249,11 @@ describe("gateway agent handler chat.abort integration", () => {
     prime();
     const agentResult = createDeferred<HeldAgentResult>();
     let settlement: Promise<void> | undefined;
-    let onExecutionStarted: (() => void | Promise<void>) | undefined;
-    mocks.agentCommand.mockImplementation(
-      (opts: { onExecutionStarted?: () => void | Promise<void> }) => {
-        onExecutionStarted = opts.onExecutionStarted;
-        return agentResult.promise;
-      },
-    );
+    let onExecutionStarted: AgentCommandGatewayIngressOpts["onExecutionStarted"];
+    mocks.agentCommand.mockImplementation((opts) => {
+      onExecutionStarted = opts.onExecutionStarted;
+      return agentResult.promise;
+    });
 
     const context = makeContext();
     const respond = vi.fn();
@@ -1472,13 +1317,11 @@ describe("gateway agent handler chat.abort integration", () => {
     await mutationStarted;
     const agentResult = createDeferred<HeldAgentResult>();
     let settlement: Promise<void> | undefined;
-    let onExecutionStarted: (() => void | Promise<void>) | undefined;
-    mocks.agentCommand.mockImplementation(
-      (opts: { onExecutionStarted?: () => void | Promise<void> }) => {
-        onExecutionStarted = opts.onExecutionStarted;
-        return agentResult.promise;
-      },
-    );
+    let onExecutionStarted: AgentCommandGatewayIngressOpts["onExecutionStarted"];
+    mocks.agentCommand.mockImplementation((opts) => {
+      onExecutionStarted = opts.onExecutionStarted;
+      return agentResult.promise;
+    });
     const context = makeContext();
     const respond = vi.fn();
     const admissionStartedAtMs = nowMs;
@@ -1539,8 +1382,7 @@ describe("gateway agent handler chat.abort integration", () => {
 
   it("sets the maintenance expiry to the configured agent timeout, not the 24h chat default", async () => {
     prime();
-    const agentResult = createDeferred<HeldAgentResult>();
-    mocks.agentCommand.mockReturnValueOnce(agentResult.promise);
+    const agentResult = holdNextAgentCommand();
 
     mocks.loadConfigReturn = {
       agents: { defaults: { timeoutSeconds: 48 * 60 * 60 } },
@@ -1782,8 +1624,7 @@ describe("gateway agent handler chat.abort integration", () => {
     const dispatchYield = vi
       .spyOn(agentHandlerHelpers, "yieldAfterAgentAcceptedAck")
       .mockReturnValue(dispatchGate.promise);
-    const agentResult = createDeferred<HeldAgentResult>();
-    mocks.agentCommand.mockReturnValueOnce(agentResult.promise);
+    const agentResult = holdNextAgentCommand();
 
     const context = makeContext();
     const runId = "idem-sessionless-active-collision";

@@ -1,14 +1,28 @@
+import { clientRecoveryKitLines } from "../../../../packages/openclaw-id-protocol/src/index.ts";
+import { downloadTextFile } from "../download.ts";
 import { reserveExternalWindowForDeferredNavigation } from "../open-external-url.ts";
 import type { OpenClawIdKit } from "./link.ts";
 
 export type RecoveryKitDetails = {
-  kit: OpenClawIdKit;
+  kit: Pick<OpenClawIdKit, "text" | "rootFingerprint">;
   hostname: string;
   owner: string | null;
   createdAt: Date;
+  /** Present for v2 client recovery kits, whose file also names the account and claw. */
+  subject?: { accountId: string; clawId: string };
 };
 
 function recoveryKitLines(details: RecoveryKitDetails): string[] {
+  if (details.subject) {
+    return clientRecoveryKitLines({
+      ...details.subject,
+      code: details.kit.text,
+      kitId: details.kit.rootFingerprint,
+      account: details.owner,
+      hostname: details.hostname,
+      createdAt: details.createdAt,
+    });
+  }
   return [
     "OpenClaw Recovery Kit",
     "",
@@ -22,14 +36,19 @@ function recoveryKitLines(details: RecoveryKitDetails): string[] {
   ];
 }
 
+/** v2 copies the whole kit so the address and kit ID travel with the code; v1 copies the code. */
+export function recoveryKitCopyText(details: RecoveryKitDetails): string {
+  return details.subject ? recoveryKitLines(details).join("\n") : details.kit.text;
+}
+
 export function downloadRecoveryKit(details: RecoveryKitDetails): void {
-  const blob = new Blob([`${recoveryKitLines(details).join("\n")}\n`], { type: "text/plain" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "openclaw-recovery-kit.txt";
-  link.click();
-  URL.revokeObjectURL(url);
+  const date = details.createdAt.toISOString().slice(0, 10);
+  downloadTextFile(
+    details.subject
+      ? `${details.hostname}-recovery-${date}-${details.kit.rootFingerprint}.txt`
+      : "openclaw-recovery-kit.txt",
+    `${recoveryKitLines(details).join("\n")}\n`,
+  );
 }
 
 export function printRecoveryKit(details: RecoveryKitDetails): boolean {

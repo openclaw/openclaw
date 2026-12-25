@@ -23,6 +23,7 @@ import { createModelContextPairing } from "./session-model-context-pairing.js";
 import {
   collectSessionModelContextRequests,
   collectSessionPendingBackgroundResultRequests,
+  isModelContextSource,
 } from "./session-model-context-read.js";
 import type { ContextEntry, ModelContextRequest } from "./session-model-context-window.js";
 import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
@@ -204,12 +205,7 @@ function appendRows(snapshot: NavigationSnapshot, rows: ModelContextNavigationRo
     return false;
   }
   for (const [index, entry] of entries.entries()) {
-    if (
-      entry.type === "model_change" ||
-      (entry.type === "message" &&
-        entry.message.role === "assistant" &&
-        !isPendingBackgroundResultMessage(entry.message))
-    ) {
+    if (isModelContextSource(entry)) {
       snapshot.model = entry;
     }
     if (entry.type === "thinking_level_change") {
@@ -460,13 +456,7 @@ export function readModelContextNavigationPages(params: {
       prefixCount: 0,
       prefixBytes: 0,
       prefixHasUser: false,
-      model: entries.findLast(
-        (entry) =>
-          entry.type === "model_change" ||
-          (entry.type === "message" &&
-            entry.message.role === "assistant" &&
-            !isPendingBackgroundResultMessage(entry.message)),
-      ),
+      model: entries.findLast(isModelContextSource),
       thinking: entries.findLast((entry) => entry.type === "thinking_level_change"),
       pairing: createModelContextPairing(messages(requests), messages(requests.slice(-maxEvents))),
     };

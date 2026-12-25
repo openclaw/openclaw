@@ -1,13 +1,10 @@
-import {
-  action,
-  createMemo,
-  createOptimistic,
-  createSignal,
-  onSettled,
-  Show,
-  untrack,
-} from "solid-js";
+import { createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
+import { isDesktopPanelAvailable } from "../../../app/panel-availability.ts";
 import type { QuestionDraft } from "../../../app/question-prompt.ts";
+import {
+  DESKTOP_PANEL_TOGGLE_EVENT,
+  type DesktopPanelToggleDetail,
+} from "../../../components/panel-toggle-contract.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { nextRadio } from "../../../components/solid/radio-navigation.ts";
 import { SessionLink } from "../../../components/solid/session-link.tsx";
@@ -16,6 +13,8 @@ import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-sessio
 import { EXTERNAL_LINK_TARGET, buildExternalLinkRel } from "../../../lib/external-link.ts";
 import { formatRelativeTimestamp } from "../../../lib/format.ts";
 import { focusProgrammatically } from "../../../lib/programmatic-focus.ts";
+import { projectGateway } from "../../../lib/reactive/application.ts";
+import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../../lib/reactive/pending-focus.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
@@ -41,14 +40,19 @@ type PanelBridgeProps = { props?: QuestionPanelProps };
 export type ChatQuestionPanel = SolidBridgeElement<PanelBridgeProps>;
 
 function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
+  const context = useOptionalApplication();
+  const gateway = context && projectGateway(context.gateway);
+  const desktopAvailable = () => gateway && isDesktopPanelAvailable(gateway.read().snapshot);
   const initialModel = untrack(() => props.panel.model);
   initializeQuestionDrafts(initialModel.questions, initialModel.drafts);
   const [currentQuestionIndex, setCurrentQuestionIndex] = createSignal(0);
   const [uncontrolledCollapsed, setUncontrolledCollapsed] = createSignal(initialModel.collapsed);
   const [draftRevision, setDraftRevision] = createSignal(0);
-  const [pendingKind, setPendingKind] = createOptimistic<"submit" | "skip" | null>(null);
+  const [pendingKind, setPendingKind] = createSignal<"submit" | "skip" | null>(null);
   let resolving = false;
   let panel: HTMLElement | undefined;
+  let header: HTMLElement | undefined;
+  let heading: HTMLElement | undefined;
   let expandButton: HTMLButtonElement | undefined;
   let answerControl: HTMLInputElement | HTMLTextAreaElement | undefined;
   let hostsInput: HTMLInputElement | undefined;
@@ -99,6 +103,24 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
     setDraftRevision((revision) => revision + 1);
     props.panel.onChange?.();
   };
+  const moveQuestion = (step: -1 | 1) => {
+    setCurrentQuestionIndex((index) => index + step);
+    onSettled(() => {
+      const prompt = heading?.isConnected ? heading : header;
+      if (!prompt || !panel) {
+        return;
+      }
+      const scrollOptions = {
+        block:
+          prompt.offsetHeight > Math.min(panel.clientHeight, window.innerHeight)
+            ? "start"
+            : "center",
+        inline: "nearest",
+        container: "nearest",
+      } as const;
+      prompt.scrollIntoView(scrollOptions);
+    });
+  };
   const toggleOption = (item: QuestionPanelQuestion, value: string, advance = true) => {
     const previous = model().drafts.get(item.questionId);
     const selected = new Set(item.multiSelect ? previous?.selected : []);
@@ -109,7 +131,7 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
     }
     updateDraft(item, { selected, freeText: item.multiSelect ? (previous?.freeText ?? "") : "" });
     if (advance && !item.multiSelect && currentQuestionIndex() < model().questions.length - 1) {
-      setCurrentQuestionIndex((index) => index + 1);
+      moveQuestion(1);
     }
   };
   const setFreeText = (item: QuestionPanelQuestion, value: string) => {
@@ -122,13 +144,6 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
       freeText: value,
     });
   };
-  const presentResolution = action(function* (
-    kind: "submit" | "skip",
-    result: void | Promise<void>,
-  ) {
-    setPendingKind(kind);
-    yield result;
-  });
   const resolve = async (kind: "submit" | "skip") => {
     const value = model();
     if (value.disabled || value.submitting || resolving) {
@@ -155,13 +170,15 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
       run = onSkip;
     }
     resolving = true;
+    // The callback owns its updates; a presentation action would hold queue
+    // progress until the transport settles.
+    setPendingKind(kind);
     try {
-      const result = run();
-      await Promise.resolve();
-      await presentResolution(kind, result);
+      await run();
     } catch {
     } finally {
       resolving = false;
+      setPendingKind(null);
     }
   };
   const advanceOrSubmit = (item: QuestionPanelQuestion) => {
@@ -169,7 +186,7 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
       return;
     }
     if (currentQuestionIndex() < model().questions.length - 1) {
-      setCurrentQuestionIndex((index) => index + 1);
+      moveQuestion(1);
     } else {
       void resolve("submit");
     }
@@ -229,7 +246,7 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
       if (option) {
         event.preventDefault();
         toggleOption(item, option.value ?? option.label, false);
-        next.focus({ preventScroll: true });
+        next.focus();
         return;
       }
     }
@@ -248,9 +265,7 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
       index === item.options.length
     ) {
       event.preventDefault();
-      [hostsInput, answerControl]
-        .find((element) => element?.isConnected)
-        ?.focus({ preventScroll: true });
+      [hostsInput, answerControl].find((element) => element?.isConnected)?.focus();
     }
   };
   const requestNavigation = () =>
@@ -359,7 +374,7 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
               data-chat-autotype-shortcuts="active"
               onKeyDown={(event) => handleKeyDown(event, item())}
             >
-              <div class="chat-question-panel__header">
+              <div class="chat-question-panel__header" ref={(element) => (header = element)}>
                 <div
                   class={[
                     "chat-question-panel__topline",
@@ -401,11 +416,50 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
               </div>
               <QuestionMessage message={model().message} />
               {!model().nonBlocking && item().question !== model().message && (
-                <div class="chat-question-panel__heading">
+                <div class="chat-question-panel__heading" ref={(element) => (heading = element)}>
                   <QuestionMessage
                     class="chat-question-message chat-question-panel__prompt"
                     message={item().question}
                   />
+                </div>
+              )}
+              {item().desktop && (
+                <div class="chat-question-panel__external">
+                  <button
+                    class="btn btn--sm"
+                    type="button"
+                    disabled={disabled() || !desktopAvailable()}
+                    onClick={() => {
+                      const source = question()?.desktop?.source;
+                      if (!source || disabled() || !desktopAvailable()) {
+                        return;
+                      }
+                      const detail: DesktopPanelToggleDetail = {
+                        open: true,
+                        requestId: model().requestKey,
+                        sessionKey: model().sessionKey,
+                        environmentId:
+                          source.kind === "host"
+                            ? "gateway"
+                            : source.kind === "node"
+                              ? `node:${source.nodeId}`
+                              : source.environmentId,
+                      };
+                      window.dispatchEvent(new CustomEvent(DESKTOP_PANEL_TOGGLE_EVENT, { detail }));
+                      // Keep the child-targeted intent in the existing buffer
+                      // until its requesting conversation mounts.
+                      if (model().requestedBySession) {
+                        props.panel.onOpenSession?.();
+                      }
+                    }}
+                  >
+                    <Icon name="monitor" /> {t("chat.questions.openDesktop")}
+                  </button>
+                  <span class="muted">
+                    {t(
+                      desktopAvailable() ? "chat.questions.desktopStepHint" : "desktop.unavailable",
+                    )}
+                  </span>
                 </div>
               )}
               {item().url && (
@@ -547,7 +601,7 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
                   <Action
                     name="back"
                     label={t("chat.questions.back")}
-                    onClick={() => setCurrentQuestionIndex((index) => index - 1)}
+                    onClick={() => moveQuestion(-1)}
                   />
                 )}
                 {props.panel.onSkip && (

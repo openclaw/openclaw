@@ -3,6 +3,8 @@
   "categories": ["models"],
   "name": "Amazon Bedrock",
   "description": "OpenClaw Amazon Bedrock provider plugin with model discovery, embeddings, and guardrail support.",
+  "homepage": "https://aws.amazon.com/bedrock/",
+  "termsOfServiceUrl": "https://aws.amazon.com/service-terms/",
   "activation": {
     "onStartup": false
   },

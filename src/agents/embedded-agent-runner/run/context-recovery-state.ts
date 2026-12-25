@@ -39,6 +39,7 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
     lastContextBudgetStatus: undefined as EmbeddedAgentMeta["contextBudgetStatus"],
     overflowRecoveryAttempted: false,
     rejectedHistoryCompactionAttempted: false,
+    requestTooLargeRecoveryAttempted: false,
     itemConflictRecoveryAttempted: false,
     degenerateOutputRetryAttempted: false,
     repetitiveOutputContinueAttempted: false,
@@ -56,6 +57,7 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
         state.lastCompactionTokensAfter = tokens;
       } else if (event.kind === "model" && event.successful) {
         state.overflowRecoveryAttempted = false;
+        state.requestTooLargeRecoveryAttempted = false;
         state.degenerateOutputRetryAttempted = false;
       }
     },

@@ -64,7 +64,7 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
       modelOverride: params.modelOverride,
       inheritedModel: params.inheritedModel,
     });
-  const { model: requestedModel, profile: authProfileId } =
+  const { model: requestedModel, profile: requestedProfileId } =
     splitTrailingAuthProfile(rawResolvedModel);
 
   const thinkingPlan = resolveSubagentThinkingOverride(params);
@@ -113,6 +113,7 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
       error: `sessions_spawn model "${requestedModel}" is not usable: ${choice.error}`,
     };
   }
+  const authProfileId = choice.fallbackProfileId ?? requestedProfileId;
   const resolvedModel = `${choice.ref.provider}/${choice.ref.model}`;
   if (params.requiresTools && choice.kind === "resolved" && !supportsModelTools(choice.model)) {
     return {
@@ -152,10 +153,10 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
           }
         : {}),
       ...(authProfileId
-        ? {
+        ? ({
             authProfileOverride: authProfileId,
-            authProfileOverrideSource: "user" as const,
-          }
+            authProfileOverrideSource: choice.fallbackProfileId ? "auto" : "user",
+          } as const)
         : {}),
       ...thinkingPlan.initialSessionPatch,
       ...(params.fastMode !== undefined ? { fastMode: params.fastMode } : {}),

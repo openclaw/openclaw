@@ -1,12 +1,13 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { INTERRUPTED_SETTINGS_WAIT_ERROR } from "../../lib/chat/outbox-store-codec.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
   expectNoRpc,
+  expectRequestCounts,
   findChatSendPayload,
   makeChatHost,
   requireRecord,
@@ -40,6 +41,179 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.doUnmock("./chat-send-delivery.runtime.ts"));
+
+it.each([
+  { timing: "at admission", intervening: false, required: true },
+  { timing: "while loading transport", intervening: false, required: true },
+  { timing: "after another refresh", intervening: true, required: true },
+  { timing: "after another refresh", intervening: true, required: false },
+  { timing: "after a same-branch append", intervening: true, required: false },
+  { timing: "after a branch switch", intervening: true, required: false },
+  { timing: "during a second reconciliation", intervening: true, required: true },
+])(
+  "waits only for required history $timing and uses the selected leaf (required: $required)",
+  async ({ timing, intervening, required }) => {
+    const initial = idleChatHistory();
+    initial.sessionInfo.sessionId = "conversation";
+    initial.sessionInfo.activeLeafEntryId = "previous";
+    const refresh = createDeferred<ChatHistoryResult>();
+    const history = vi.fn().mockResolvedValueOnce(initial).mockReturnValue(refresh.promise);
+    const first = intervening ? createDeferred<ChatHistoryResult>() : undefined;
+    const switched = timing === "after a branch switch";
+    const appended =
+      timing === "after a same-branch append"
+        ? {
+            messages: [{ role: "assistant", content: "One more reply" }],
+            sessionInfo: { ...initial.sessionInfo, activeLeafEntryId: "appended" },
+          }
+        : initial;
+    const selected = {
+      ...initial,
+      sessionInfo: { ...initial.sessionInfo, activeLeafEntryId: "selected" },
+    };
+    if (first) {
+      history.mockReturnValueOnce(first.promise);
+    }
+    const host = makeChatHost({
+      chatMessage: "On the selected branch",
+      requestHandlers: { "chat.history": history, "chat.send": { status: "started" } },
+    });
+    await loadChatHistory(host, { deferBranches: true });
+    const initialReconcile = timing === "during a second reconciliation";
+    const loading = loadChatHistory(host, {
+      deferBranches: true,
+      reconcileBeforeSend: initialReconcile,
+    });
+    const start = createDeferred();
+    const transport = createDeferred();
+    if (timing !== "at admission") {
+      vi.doMock("./chat-send-delivery.runtime.ts", async (importOriginal) => {
+        start.resolve();
+        await transport.promise;
+        return importOriginal<typeof import("./chat-send-delivery.runtime.ts")>();
+      });
+    }
+    let next: ReturnType<typeof loadChatHistory> | undefined;
+    const reload = () => {
+      next = loadChatHistory(host, { deferBranches: true, reconcileBeforeSend: required });
+    };
+    const sending = handleSendChat(host, undefined, {
+      onOutboxAdmitted: timing === "at admission" ? reload : undefined,
+    });
+    try {
+      if (timing !== "at admission") {
+        if (initialReconcile) {
+          first?.resolve(initial);
+          await loading;
+        }
+        await awaitGateBeforeSettlement(start.promise, sending, "Delivery skipped transport");
+        if (first && !initialReconcile) {
+          if (switched) {
+            void loadChatHistory(host, { deferBranches: true, reconcileBeforeSend: true });
+          }
+          first.resolve(switched ? selected : appended);
+          await loading;
+        }
+        reload();
+        transport.resolve();
+      }
+      if (required) {
+        await vi.dynamicImportSettled();
+        expectNoRpc(host.request, "chat.send");
+      } else {
+        await expect(sending).resolves.toBe(true);
+        expect(findChatSendPayload(host)).toMatchObject({
+          expectedLeafEntryId: switched ? "selected" : "previous",
+        });
+      }
+      expect(host.chatLoading).toBe(true);
+    } finally {
+      first?.resolve(initial);
+      transport.resolve();
+      refresh.resolve(switched || required ? selected : appended);
+      await Promise.all([loading, next, sending]);
+      host.sessions.dispose();
+    }
+    expect(history).toHaveBeenCalledTimes(intervening ? 3 : 2);
+    expectRequestCounts(host.request, { "chat.send": 1 });
+    expect(findChatSendPayload(host)).toMatchObject({
+      expectedLeafEntryId: switched || required ? "selected" : "previous",
+    });
+  },
+);
+
+it.each(["active run", "removed session", "first leaf"] as const)(
+  "does not send while history prepares a response (%s)",
+  async (reason) => {
+    const active = reason === "active run";
+    const empty = reason === "first leaf";
+    const initial = idleChatHistory();
+    initial.sessionInfo.sessionId = "conversation";
+    initial.sessionInfo.activeLeafEntryId = empty ? null : "displayed";
+    const preparing = createDeferred();
+    const release = createDeferred();
+    const host = makeChatHost({
+      requestHandlers: {
+        "chat.history": vi
+          .fn()
+          .mockResolvedValueOnce(initial)
+          .mockResolvedValue(
+            active
+              ? {
+                  ...initial,
+                  sessionInfo: {
+                    ...initial.sessionInfo,
+                    hasActiveRun: true,
+                    activeRunIds: ["other"],
+                    status: "running",
+                  },
+                  inFlightRun: { runId: "other", text: "Working", events: [] },
+                }
+              : empty
+                ? {
+                    messages: [{ role: "assistant", content: "First reply" }],
+                    sessionInfo: { ...initial.sessionInfo, activeLeafEntryId: "first" },
+                  }
+                : { messages: [] },
+          ),
+        "chat.send": { status: "started", messageSeq: 3 },
+      },
+    });
+    await loadChatHistory(host, { deferBranches: true });
+    await import("./chat-send-delivery.runtime.ts");
+    const module = active ? "./chat-history-live-stream.ts" : "./chat-history-held-gap.ts";
+    vi.doMock(module, async (importOriginal) => {
+      preparing.resolve();
+      await release.promise;
+      return importOriginal();
+    });
+    const loading = loadChatHistory(host, { deferBranches: true });
+    let sending: ReturnType<typeof handleSendChat> | undefined;
+    try {
+      await awaitGateBeforeSettlement(preparing.promise, loading, "No response to prepare");
+      sending = handleSendChat(host, "Queue for later");
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expectNoRpc(host.request, "chat.send");
+    } finally {
+      release.resolve();
+      await Promise.all([loading, sending]);
+      vi.doUnmock(module);
+      host.sessions.dispose();
+    }
+    if (empty) {
+      expect(findChatSendPayload(host)).toMatchObject({
+        sessionId: "conversation",
+        expectedLeafEntryId: "first",
+      });
+      expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
+      return;
+    }
+    expectNoRpc(host.request, "chat.send");
+    expect(host.chatQueue).toMatchObject([{ sendState: "waiting-idle", sendAttempts: 0 }]);
+  },
+);
 
 it("sends once when a connected resume overlaps lazy delivery of a memory-only input", async () => {
   const requested = createDeferred();

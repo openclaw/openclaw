@@ -3,9 +3,11 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { getAgentToolAssistantTurnId } from "../../../packages/agent-core/src/tool-execution-context.js";
 import { SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY } from "../../../packages/gateway-protocol/src/system-run-execution-context.js";
+import type { GatewayNodesConfig } from "../../config/types.gateway.js";
 import { parseNodeList } from "../../shared/node-list-parse.js";
 import type { NodeListNode } from "../../shared/node-list-types.js";
 import { resolveNodeFromNodeList, resolveNodeIdFromNodeList } from "../../shared/node-resolve.js";
+import { visibleNodes } from "../../shared/ssh-nodes.js";
 import { callGatewayTool, type GatewayCallOptions } from "./gateway.js";
 
 export type { NodeListNode };
@@ -103,6 +105,14 @@ function pickDefaultNode(nodes: NodeListNode[]): NodeListNode | null {
 export async function listNodes(
   opts: GatewayCallOptions,
   signal?: AbortSignal,
+  ssh?: GatewayNodesConfig["ssh"],
+): Promise<NodeListNode[]> {
+  return visibleNodes(await readNodeCatalog(opts, signal), ssh);
+}
+
+export async function readNodeCatalog(
+  opts: GatewayCallOptions,
+  signal?: AbortSignal,
 ): Promise<NodeListNode[]> {
   let supportsContext = true;
   const res = await callGatewayTool(
@@ -139,15 +149,20 @@ export function resolveNodeIdFromList(
   });
 }
 
-export async function resolveAgentNodeId(opts: GatewayCallOptions, query: string) {
-  return (await resolveAgentNode(opts, query)).nodeId;
+export async function resolveAgentNodeId(
+  opts: GatewayCallOptions,
+  query: string,
+  ssh?: GatewayNodesConfig["ssh"],
+) {
+  return (await resolveAgentNode(opts, query, ssh)).nodeId;
 }
 
 export async function resolveAgentNode(
   opts: GatewayCallOptions,
   query: string,
+  ssh?: GatewayNodesConfig["ssh"],
 ): Promise<NodeListNode> {
-  return resolveNodeFromNodeList(await listNodes(opts), query);
+  return resolveNodeFromNodeList(await listNodes(opts, undefined, ssh), query);
 }
 
 export async function invokeAgentNodeCommand(params: {

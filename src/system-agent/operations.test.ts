@@ -8,10 +8,12 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import * as configSchema from "../config/schema.js";
 import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { listSecretStoreEntries, readSecretStoreValue } from "../secrets/store/secret-store.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import { SystemAgentChatHistory } from "./chat-history.js";
 import {
   describeSystemAgentPersistentOperation,
@@ -512,6 +514,17 @@ describe("system agent operations", () => {
     );
   });
 
+  it("reads fresh config values without rebuilding the schema on each config get", async () => {
+    await withMetadata({ gateway: { port: 19_001 } }, async () => {
+      const buildSchema = vi.spyOn(configSchema, "buildConfigSchemaCore");
+      for (const port of [19_001, 19_002, 19_003]) {
+        mockConfig.setConfig({ gateway: { port } });
+        expect(await readConfigOutput("gateway.port")).toBe(`gateway.port = ${port}`);
+      }
+      expect(buildSchema).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("redacts sensitive config values using their complete paths", async () => {
     mockConfig.setConfig({
       models: {
@@ -780,13 +793,11 @@ describe("system agent operations", () => {
     });
     expect(result.applied).toBe(true);
 
-    expect(installManagedPluginMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        request: expect.objectContaining({ source: "clawhub", packageName: "openclaw-demo" }),
-        beforePersistentApply: expect.any(Function),
-        applyRuntime: applyPluginRuntime,
-      }),
-    );
+    expectPartialCall(installManagedPluginMock, {
+      request: expect.objectContaining({ source: "clawhub", packageName: "openclaw-demo" }),
+      beforePersistentApply: expect.any(Function),
+      applyRuntime: applyPluginRuntime,
+    });
     expect(beforePersistentApply).toHaveBeenCalledOnce();
     expect(loggedOutput()).toContain("[openclaw] done: plugin.install");
     expect(loggedOutput()).not.toContain("Restart the Gateway to apply installed plugin changes.");
@@ -803,11 +814,9 @@ describe("system agent operations", () => {
     expect(await run({ kind: "plugin-install", spec }, { approved: true })).toMatchObject({
       applied: true,
     });
-    expect(installManagedPluginMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        request: expect.objectContaining({ source: "git", spec }),
-      }),
-    );
+    expectPartialCall(installManagedPluginMock, {
+      request: expect.objectContaining({ source: "git", spec }),
+    });
     const audit = readLastAuditEntry();
     expect(JSON.stringify(audit)).not.toContain("SYNTHETIC_AUDIT_CREDENTIAL");
     expect(audit).toMatchObject({

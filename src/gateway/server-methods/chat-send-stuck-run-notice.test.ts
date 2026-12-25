@@ -148,6 +148,7 @@ it("queues quietly behind a healthy run", async ({ signal }) => {
   try {
     expectNoAnswerDelta(fixture);
     expect(await readQueuedPage(fixture)).not.toHaveProperty("items.0.stuck");
+    expect(events).toContain("agent.input.queued");
     expect(events).not.toContain("agent.input.queue-status");
     expect(runtime.execute).not.toHaveBeenCalled();
   } finally {

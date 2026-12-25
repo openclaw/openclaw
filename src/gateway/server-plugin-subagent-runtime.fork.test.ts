@@ -17,12 +17,14 @@ import {
   withPluginRuntimeGatewayRequestScope,
   withPluginRuntimePluginScope,
 } from "../plugins/runtime/gateway-request-scope.js";
+import { getBackgroundOwnerLane } from "../process/background-work.js";
 import * as commandQueue from "../process/command-queue.js";
 import { resetCommandQueueStateForTest } from "../process/command-queue.test-support.js";
 import { CommandLane } from "../process/lanes.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import {
   disposeSessionReadContexts,
   identifiedClient,
@@ -67,18 +69,11 @@ function fork(client?: GatewayRequestOptions["client"]) {
 async function withSession(run: (client: GatewayClient) => Promise<void>) {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const owner = ensureProfileForEmail("fork-owner@example.test");
-    config.gateway = {
-      roles: {
-        default: "limited",
-        definitions: {
-          limited: {
-            agents: ["research"],
-            scopes: ["operator.read", "operator.write"],
-            sessions: { others: "none" },
-          },
-        },
-      },
-    };
+    config.gateway = gatewayWithRole("limited", {
+      agents: ["research"],
+      scopes: ["operator.read", "operator.write"],
+      sessions: { others: "none" },
+    });
     await state.writeConfig(config);
     setRuntimeConfigSnapshot(config);
     await upsertSessionEntryCore(
@@ -180,6 +175,29 @@ describe("plugin session forks", () => {
         expect.stringContaining("lane task error:"),
         expect.objectContaining({ taskKind: "plugin-session-fork" }),
       );
+    });
+  });
+
+  it("reports a fork failure from its background owner lane once", async () => {
+    await withSession(async (client) => {
+      const logError = vi.spyOn(diagnosticLogger, "error").mockImplementation(() => {});
+      const failure = new Error("The operation was aborted due to timeout");
+      sideQuestion.mockImplementationOnce((params) =>
+        commandQueue.enqueueCommandInLane(
+          getBackgroundOwnerLane(params.owner),
+          async () => {
+            throw failure;
+          },
+          { priority: "background" },
+        ),
+      );
+      await expect(fork(client)).rejects.toBe(failure);
+      const laneErrors = logError.mock.calls
+        .map(([message]) => message)
+        .filter((message) => message.startsWith("lane task error:"));
+      expect(laneErrors).toEqual([
+        expect.stringContaining(`lane task error: lane=background:plugin:${PLUGIN_ID} `),
+      ]);
     });
   });
 

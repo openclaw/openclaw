@@ -189,6 +189,7 @@ const WORD_SEPARATORS = /[^\p{L}\p{N}_]{1,1024}/u;
 const UPPERCASE_CHARACTER = /\p{Lu}/u;
 const LOWERCASE_CHARACTER = /\p{Ll}/u;
 const NUMBER_CHARACTER = /\p{N}/u;
+const HAN_RUN = /\p{Script=Han}{2,}/gu;
 
 function characterAt(input: string, index: number): string {
   const point = input.codePointAt(index);
@@ -239,6 +240,24 @@ function readWordParts(input: string): string[] {
   return parts;
 }
 
+/**
+ * Chinese puts no spaces between words, so a whole phrase arrives as one raw token.
+ * Overlapping character pairs let a shorter term match inside a longer phrase.
+ */
+function readHanPairs(input: string): string[] {
+  const pairs: string[] = [];
+  for (const [run] of input.matchAll(HAN_RUN)) {
+    let previous = "";
+    for (const character of run) {
+      if (previous) {
+        pairs.push(previous + character);
+      }
+      previous = character;
+    }
+  }
+  return pairs;
+}
+
 function splitWords(input: string): string[] {
   const words: string[] = [];
   for (const raw of input.split(WORD_SEPARATORS)) {
@@ -246,8 +265,15 @@ function splitWords(input: string): string[] {
       continue;
     }
     words.push(raw.toLowerCase());
+    const hanPairs = readHanPairs(raw);
+    if (hanPairs[0] !== raw) {
+      // Pushed one by one: a long description has more pairs than a call accepts as arguments.
+      for (const pair of hanPairs) {
+        words.push(pair);
+      }
+    }
     const parts = readWordParts(raw);
-    if (parts.length >= 2) {
+    if (parts.length >= 2 || hanPairs.length > 0) {
       for (const part of parts) {
         words.push(part.toLowerCase());
       }
@@ -275,7 +301,12 @@ function normalizeTrigger(word: string): string {
   if (word.length > 4 && word.endsWith("ies")) {
     return `${word.slice(0, -3)}y`;
   }
-  return word.length > 4 && word.endsWith("s") && !word.endsWith("ss") ? word.slice(0, -1) : word;
+  return word.length > 3 &&
+    word.endsWith("s") &&
+    !word.endsWith("ss") &&
+    !NON_PLURAL_S_WORDS.has(word)
+    ? word.slice(0, -1)
+    : word;
 }
 
 const NORMALIZED_EXPANSIONS: ReadonlyArray<{

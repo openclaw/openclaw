@@ -15,6 +15,7 @@ import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
 } from "../../state/openclaw-agent-db.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { markCompleteReplyConfig } from "./get-reply-fast-path.test-support.js";
 import {
@@ -199,6 +200,36 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
     expect(result).toEqual({
       handled: true,
       reply: expect.objectContaining({ text: expected }),
+    });
+  });
+
+  it("pins a named default when the channel would otherwise use another model", async () => {
+    const storePath = path.join(tempDirs.make("native-channel-model-"), "sessions.json");
+    const target = { sessionKey: "agent:main:main", storePath };
+    await replaceSessionEntry(target, {
+      sessionId: "shared",
+      updatedAt: Date.now(),
+      delivery: normalizeSessionDeliveryState({ context: { channel: "discord" } }),
+    });
+    handleCommandsMock.mockResolvedValue({ shouldContinue: true });
+    const result = await runTestNativeSlashFastReply({
+      ctx: buildNativeCommandCtx("/model openai/gpt-5.5", {
+        Provider: "telegram",
+        Surface: "telegram",
+        CommandTargetSessionKey: target.sessionKey,
+      }),
+      cfg: markCompleteReplyConfig({
+        session: { store: storePath },
+        agents: { defaults: { model: "openai/gpt-5.5" } },
+        channels: { modelByChannel: { telegram: { "*": "anthropic/claude-fable-5" } } },
+      }),
+    });
+    expect(result).toMatchObject({
+      reply: { text: expect.stringContaining("Model set to openai/gpt-5.5") },
+    });
+    expect(loadSessionEntry(target)).toMatchObject({
+      modelOverride: "gpt-5.5",
+      modelOverrideSource: "user",
     });
   });
 
