@@ -555,6 +555,31 @@ it.each<[string, Seed[], OpenClawConfig["auth"], string[]?]>([
   },
 );
 
+it.each(["unlisted", "listed", "personal"])(
+  "changes no other agent's accounts when replacing one agent's named key: %s plan",
+  async (kind) => {
+    const listed = { "sample:plan": { provider: "sample", mode: "token" } } as const;
+    severalAgents(kind === "listed" ? { auth: { profiles: listed } } : {});
+    await replaceCredential("sample:plan", plan());
+    if (kind === "personal") {
+      await replaceCredential("sample:own", plan("own"), "reader");
+    }
+    await replaceCredential("sample:office", keyCredential("reader-key"), "reader");
+    await replaceCredential("sample:office", keyCredential("old-key"), "writer");
+    const target = { agentDir: agentDir("writer"), provider: "sample" };
+    await setAuthProfileOrder({ ...target, order: ["sample:office"] });
+    const others = async () => {
+      const cfg = await readConfig();
+      const store = ensureAuthProfileStoreWithoutExternalProfiles(agentDir("reader"));
+      return [cfg.auth, resolveAuthProfileOrder({ cfg, store, provider: "sample" })];
+    };
+    const before = await others();
+    await save("new-key", "sample:office");
+    expect(profiles()).toEqual({ "sample:office": keyCredential("new-key") });
+    expect(await others()).toEqual(before);
+  },
+);
+
 it("names one agent's key after nothing another agent can have", async () => {
   severalAgents();
   expect((await save()).profileId).toEqual(generatedId);

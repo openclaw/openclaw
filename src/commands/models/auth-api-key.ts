@@ -141,8 +141,7 @@ export async function saveModelProviderApiKey(params: {
     const { providerConfig, ref } = resolveProviderConfigSecretInput(cfg, providerId);
     return ref ?? providerConfig?.apiKey;
   };
-  const forOneAgent =
-    !params.profileId &&
+  const hasOwnStore =
     params.agentId !== LEGACY_IMPLICIT_AGENT_ID &&
     listAgentIds(config).length > 1 &&
     !isSharedAuthProfileWrite({
@@ -150,6 +149,7 @@ export async function saveModelProviderApiKey(params: {
       allowExplicitMain: true,
       env: process.env,
     });
+  const forOneAgent = hasOwnStore && !params.profileId;
   const agentOnly = forOneAgent && params.keepSharedKey === true;
   const configuredId = params.profileId ? undefined : configuredKey(config);
   if (agentOnly && configuredId && configuredBinding(config, configuredId) !== undefined) {
@@ -227,8 +227,9 @@ export async function saveModelProviderApiKey(params: {
         (saved !== undefined && accounts.profileIds.every((id) => id === existingId)));
   const profileId = agentKey && !keepsId ? `${provider}:agent-key-${randomUUID()}` : existingId;
   const agentDir = agentKey ? params.agentDir : ownerDir;
+  const replacesOwnKey = hasOwnStore && saved !== undefined && ownerDir !== undefined;
   const listProfile = (cfg: OpenClawConfig) =>
-    agentKey
+    agentKey || replacesOwnKey
       ? cfg
       : applyAuthProfileConfig(cfg, {
           ...cfg.auth?.profiles?.[profileId],
