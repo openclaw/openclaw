@@ -24,9 +24,9 @@ const TARGET_UNIT_MS = 25;
 export async function finishDeletedSessionState(
   options: OpenClawAgentDatabaseOptions,
   params: { sessionId?: string; assertCurrent?: () => void; signal?: AbortSignal } = {},
-): Promise<void> {
+): Promise<boolean> {
   const databaseOptions = resolveSessionReclamationDatabaseOptions(options);
-  await withSqliteMutationWorkerLifetime(
+  return await withSqliteMutationWorkerLifetime(
     databaseOptions,
     async (lifetime) => {
       const assertCurrent = () => {
@@ -66,6 +66,7 @@ export async function finishDeletedSessionState(
       };
       const budget = { deferredMs: 0 };
       let maxRows = INITIAL_UNIT_ROWS;
+      let removed = false;
       try {
         for (;;) {
           assertCurrent();
@@ -77,8 +78,9 @@ export async function finishDeletedSessionState(
             execution ? budget : "foreground",
             lifetime.signal,
           );
+          removed ||= unit.rows > 0;
           if (!unit.hasMore) {
-            return;
+            return removed;
           }
           if (unit.rows > 1) {
             maxRows = Math.min(

@@ -64,6 +64,7 @@ import {
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
 import { withSqliteMutationWorkerLifetime } from "./session-accessor.sqlite-worker-request.js";
+import { finishDeletedSessionState } from "./session-deleted-state.js";
 import {
   pruneAllSessionTranscriptArchivesToHighWater,
   reclaimSqliteFreePages,
@@ -453,7 +454,11 @@ async function enforceSessionHistoryMaintenanceSerialized(
       }
     }
   }
-  if (saved || deferred) {
+  assertDatabasePathIdentity(resolved.path, expectedIdentity);
+  const finishedDeletions =
+    usage.totalBytes - saved - deferred > maxDiskBytes &&
+    (await finishDeletedSessionState(toDatabaseOptions(resolved)));
+  if (saved || deferred || finishedDeletions) {
     usage = await measureSessionPhysicalDiskUsage(params.storePath);
   }
   if (usage.totalBytes - deferred <= maxDiskBytes) {

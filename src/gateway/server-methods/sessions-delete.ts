@@ -561,6 +561,7 @@ async function deleteGatewaySessionInScope(
               },
               deleteDeliveryArtifacts: true,
               deleteTranscriptWithoutArchive: incognito || purge,
+              finishHistoryInBackground: !purge,
               ...(purge ? { reclaimColdWithoutArchive: true as const } : {}),
               expectedLifecycleRevision: initialDeleteEntry?.lifecycleRevision,
               expectedSessionId: initialDeleteEntry?.sessionId ?? null,

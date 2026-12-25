@@ -260,7 +260,16 @@ async function createLongStoredSession() {
       expectedSessionId: sessionId,
     });
   const search = () => directSessionReq("sessions.search", { query });
-  return { databasePath, hiddenNodes, purge, remaining, search, storePath };
+  return {
+    databasePath,
+    hiddenNodes,
+    purge,
+    remaining,
+    search,
+    sessionId,
+    sessionKey,
+    storePath,
+  };
 }
 
 test("permanent purge of a long chat saves other chats before every row is gone", async () => {
@@ -283,6 +292,45 @@ test("permanent purge of a long chat saves other chats before every row is gone"
   expect(observed.some((count) => count > 0 && count < initialRows)).toBe(true);
   expect(remaining()).toEqual({});
   expect(hiddenNodes()).toEqual([]);
+});
+
+test("deleting a long archived chat replies before its history is gone", async () => {
+  const { hiddenNodes, remaining, sessionId, sessionKey, storePath } =
+    await createLongStoredSession();
+  expect(
+    await directSessionReq("sessions.patch", {
+      key: sessionKey,
+      archived: true,
+      expectedSessionId: sessionId,
+    }),
+  ).toMatchObject({ ok: true });
+  const finish = deletedSessionState.finishDeletedSessionState;
+  const started = Promise.withResolvers<void>();
+  let cleanup: ReturnType<typeof finish> | undefined;
+  vi.spyOn(deletedSessionState, "finishDeletedSessionState").mockImplementationOnce((...args) => {
+    cleanup = started.promise.then(() => finish(...args));
+    return cleanup;
+  });
+
+  expect(
+    await directSessionReq("sessions.delete", {
+      key: sessionKey,
+      archivedOnly: true,
+      deleteTranscript: true,
+    }),
+  ).toMatchObject({ ok: true, payload: { deleted: true } });
+  expect(loadSessionEntry({ sessionKey, storePath })).toBeUndefined();
+  expect(remaining().transcript_events).toBe(1_501);
+  await expect(
+    upsertSessionEntryCore({ sessionKey, storePath }, { sessionId, updatedAt: 1 }),
+  ).rejects.toThrow("history is still being removed");
+
+  started.resolve();
+  await cleanup;
+  expect(remaining()).toEqual({});
+  expect(hiddenNodes()).toEqual([]);
+  await upsertSessionEntryCore({ sessionKey, storePath }, { sessionId, updatedAt: 2 });
+  expect(loadSessionEntry({ sessionKey, storePath })?.sessionId).toBe(sessionId);
 });
 
 test("Gateway startup finishes an interrupted purge of a long chat", async () => {
