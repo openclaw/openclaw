@@ -584,6 +584,10 @@ export async function recoverEmbeddedRunAttempt(input: {
     attemptAssistant?.stopReason === "error" &&
     attemptAssistant.content.length === 0;
   const terminalAssistantError = isTerminalAssistantError(attemptAssistant);
+  const providerAnswered =
+    inferSignalStatus(
+      promptError ? describeFailoverError(promptError) : (assistantSignal ?? {}),
+    ) !== undefined;
   if (
     !boundaryCompacted &&
     !externalAbort &&
@@ -611,6 +615,7 @@ export async function recoverEmbeddedRunAttempt(input: {
         : assistantSignal?.retryAfterMs,
       maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
       idleTimedOut,
+      providerAnswered,
       failoverEligible: currentAttemptReplaySafe || canHandOffSilentTurn,
       fallbackAfterRetry:
         canFallback &&
@@ -623,9 +628,7 @@ export async function recoverEmbeddedRunAttempt(input: {
         isConnectionFailureCode(retryCode) &&
         currentAttemptReplaySafe &&
         (Boolean(promptError) || providerTransportFailed === true) &&
-        inferSignalStatus(
-          promptError ? describeFailoverError(promptError) : (assistantSignal ?? {}),
-        ) === undefined &&
+        !providerAnswered &&
         isEmbeddedRunReplaySafe(normalizedAttempt.replayState, attempt),
       onRetry: emitRetryStatus,
       onNetworkWait: emitNetworkWaitStatus,

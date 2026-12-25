@@ -836,23 +836,25 @@ describe("recoverEmbeddedRunAttempt", () => {
       ["a command that still runs", { asyncStarted: true }, true],
       ["a certificate error", { errorCode: "CERT_HAS_EXPIRED" }, true],
       ["a command in a run without a model chain", { isFinalFallbackAttempt: undefined }, true],
-    ])(
-      "waits for the network after %s only if no fallback can follow",
-      async (_, scenario, waits) => {
-        vi.mocked(isNetworkOffline).mockResolvedValueOnce(true);
-        const effectiveModel = { baseUrl: "https://models.example.test/v1" } as Model;
-        const { recovery, onAgentEvent } = await recoverAfterTransportDrop({
-          fallbackConfigured: true,
-          isFinalFallbackAttempt: false,
-          effectiveModel,
-          ...scenario,
-        });
-        vi.mocked(isNetworkOffline).mockReset().mockResolvedValue(false);
-        expect(recovery.action).toBe("retry");
-        const statuses = onAgentEvent.mock.calls.map(([event]) => event.data.reason);
-        expect(statuses).toEqual([waits ? "offline" : "timeout"]);
-      },
-    );
+      [
+        "an HTTP 408 answer",
+        { isFinalFallbackAttempt: undefined, errorMessage: "408 Request Timeout" },
+        false,
+      ],
+    ])("decides whether to wait for the network after %s", async (_, scenario, waits) => {
+      vi.mocked(isNetworkOffline).mockResolvedValueOnce(true);
+      const effectiveModel = { baseUrl: "https://models.example.test/v1" } as Model;
+      const { recovery, onAgentEvent } = await recoverAfterTransportDrop({
+        fallbackConfigured: true,
+        isFinalFallbackAttempt: false,
+        effectiveModel,
+        ...scenario,
+      });
+      vi.mocked(isNetworkOffline).mockReset().mockResolvedValue(false);
+      expect(recovery.action).toBe("retry");
+      const statuses = onAgentEvent.mock.calls.map(([event]) => event.data.reason);
+      expect(statuses).toEqual([waits ? "offline" : "timeout"]);
+    });
 
     it("leaves an offline turn to the first model when the fallback's window is too small", async () => {
       const run = {

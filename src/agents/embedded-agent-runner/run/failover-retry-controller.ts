@@ -441,6 +441,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       retryAfterMs?: number;
       maxRetryDelayMs?: number;
       idleTimedOut?: boolean;
+      providerAnswered?: boolean;
       failoverEligible?: boolean;
       fallbackAfterRetry?: boolean;
       connectionFailureReplaySafe?: boolean;
@@ -488,7 +489,9 @@ export function createEmbeddedRunFailoverRetryController(input: {
         return false;
       }
       const noFallbackAvailable = !hasFallback || retry.failoverEligible === false;
-      const connectionFailed = retry.reason === "timeout" || retry.reason === "tls_certificate";
+      const connectionFailed =
+        !retry.providerAnswered &&
+        (retry.reason === "timeout" || retry.reason === "tls_certificate");
       if (
         (!hasFallback ||
           (retry.failoverEligible === false && !retry.fallbackAfterRetry) ||
