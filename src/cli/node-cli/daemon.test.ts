@@ -23,6 +23,7 @@ import type {
 import { distroboxTestEnv, setHostUserRuntime } from "../../test-utils/container-host-fs.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
+import { quoteCliArg } from "../quote-cli-arg.js";
 import { runNodeDaemonInstall, runNodeDaemonLifecycle, runNodeDaemonStatus } from "./daemon.js";
 
 const TLS_FINGERPRINT = "ab".repeat(32);
@@ -480,13 +481,27 @@ describe("runNodeDaemonInstall", () => {
     service?: Record<string, string>;
     shell?: Record<string, string>;
     stops?: boolean;
+    keep?: string;
     force?: boolean;
   }>([
-    { name: "stops when only the shell has a home", shell: { OPENCLAW_HOME: "b" }, stops: true },
+    {
+      name: "stops when only the shell has a home",
+      shell: { OPENCLAW_HOME: "b" },
+      stops: true,
+      keep: "reinstall the node with OPENCLAW_HOME unset",
+    },
     {
       name: "stops when only the service has a home",
       service: { OPENCLAW_HOME: "b" },
       stops: true,
+      keep: `reinstall the node with OPENCLAW_HOME=${quoteCliArg(path.resolve("b"))} set`,
+    },
+    {
+      name: "stops when the service has a state directory and the shell a home",
+      service: { OPENCLAW_STATE_DIR: "a/.openclaw" },
+      shell: { OPENCLAW_HOME: "b" },
+      stops: true,
+      keep: `OPENCLAW_STATE_DIR=${quoteCliArg(path.resolve("a", ".openclaw"))} set and OPENCLAW_HOME unset`,
     },
     { name: "accepts the default home written out", shell: { OPENCLAW_HOME: "a" }, stops: false },
     {
@@ -500,7 +515,7 @@ describe("runNodeDaemonInstall", () => {
       shell: { OPENCLAW_HOME: "b" },
       force: false,
     },
-  ])("on reinstall $name", async ({ shell, service, stops, force = true }) => {
+  ])("on reinstall $name", async ({ shell, service, stops, keep, force = true }) => {
     const env = (values: Record<string, string> = {}): Record<string, string> =>
       Object.fromEntries(
         Object.entries({ HOME: "a", ...values }).map(([key, value]) => [key, path.resolve(value)]),
@@ -509,6 +524,10 @@ describe("runNodeDaemonInstall", () => {
     mocks.service.readCommand.mockResolvedValue({
       programArguments: [NODE_RUNTIME_PATH, "node", "run"],
       environment: env(service),
+      managedDefinition: {
+        programArguments: [NODE_RUNTIME_PATH, "node", "run"],
+        environment: env(),
+      },
     });
 
     await withEnvAsync(
@@ -522,6 +541,7 @@ describe("runNodeDaemonInstall", () => {
       const message = mocks.runtime.error.mock.calls.join("\n");
       expect(message).toContain(path.resolve("a", ".openclaw"));
       expect(message).toContain(path.resolve("b", ".openclaw"));
+      expect(mocks.runtime.log.mock.calls.join("\n")).toContain(keep);
     }
   });
 

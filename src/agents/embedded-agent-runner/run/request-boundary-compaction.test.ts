@@ -30,6 +30,7 @@ import {
 } from "../../../sessions/user-turn-transcript.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
+import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
 import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import {
   registerProviderPlugin,
@@ -92,7 +93,10 @@ import {
   createEngineRequestedCompactionBoundary,
   createRequestBoundaryCompaction,
 } from "./request-boundary-compaction.js";
-import { isRequestBoundaryCompactedMessage } from "./request-boundary-signal.js";
+import {
+  isRequestBoundaryCompactedMessage,
+  RequestBoundaryCompactedSignal,
+} from "./request-boundary-signal.js";
 import { buildRuntimeContextCustomMessage } from "./runtime-context-prompt.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
 
@@ -139,7 +143,9 @@ type Reply =
   | "hang"
   | "slow-summary"
   | "slow-done"
-  | "billing-error";
+  | "billing-error"
+  | "overloaded"
+  | "too-long";
 let requests: Payload[];
 let requestUrls: string[];
 let replies: Reply[];
@@ -149,7 +155,13 @@ let slowDeltas: number;
 const anthropicEvents = (
   reply: Exclude<
     Reply,
-    "tool-unless-none" | "hang" | "slow-summary" | "slow-done" | "billing-error"
+    | "tool-unless-none"
+    | "hang"
+    | "slow-summary"
+    | "slow-done"
+    | "billing-error"
+    | "overloaded"
+    | "too-long"
   >,
 ) => {
   const toolBlock = { type: "tool_use", id: "toolu_fixture", name: "lookup", input: {} };
@@ -252,6 +264,14 @@ beforeEach(() => {
     ) as Payload;
     requests.push(payload);
     const next = replies.shift() ?? "done";
+    if (next === "too-long") {
+      const message = "Your input exceeds the context window of this model.";
+      return Response.json({ error: { type: "invalid_request_error", message } }, { status: 400 });
+    }
+    if (next === "overloaded") {
+      const error = { type: "overloaded_error", message: "Overloaded" };
+      return Response.json({ type: "error", error }, { status: 529 });
+    }
     if (next === "billing-error") {
       return new Response(
         JSON.stringify({
@@ -363,6 +383,7 @@ async function fixture(
     initialHistoryGuard?: boolean;
     sessionKey?: string;
     toolSafe?: boolean;
+    isToolBoundarySafe?: () => boolean;
     engineRequest?: Parameters<typeof createRequestBoundaryCompaction>[0]["engineRequest"];
     compactBeforeRequest?: (
       session: AgentSession,
@@ -464,7 +485,7 @@ async function fixture(
             (await outputResolver(activeModel, options.outputProvider)),
           contextTokenBudget,
           reserveTokens: settingsManager.getCompactionReserveTokens(),
-          isToolBoundarySafe: () => options.toolSafe ?? true,
+          isToolBoundarySafe: options.isToolBoundarySafe ?? (() => options.toolSafe ?? true),
           projectedHistory: options.projectedHistory,
           runId: "warm-run",
           timeoutMs: options.timeoutMs ?? 30_000,
@@ -587,10 +608,11 @@ describe("history guard compaction at the request boundary", () => {
     scope: Awaited<ReturnType<typeof stored>>["scope"],
     limits = { maxBytes: 65_536, maxEvents: 40 },
   ) => SessionManager.openBoundedAsync(scope, limits);
-  const run = (history: SessionManager, sessionKey?: string) =>
+  const run = (history: SessionManager, sessionKey?: string, isToolBoundarySafe?: () => boolean) =>
     fixture({
       history,
       sessionKey,
+      isToolBoundarySafe,
       initialHistoryGuard: true,
       model: guardModel,
       contextTokenBudget: 128_000,
@@ -1030,6 +1052,66 @@ describe("history guard compaction at the request boundary", () => {
     },
   );
 
+  it.each<{
+    name: string;
+    safe?: boolean;
+    contextTokens?: number;
+    next?: Reply[];
+    message?: string;
+    sent: number;
+  }>([
+    { name: "summarizes at a safe boundary", next: ["summary"], sent: 3 },
+    { name: "stops at an unsafe boundary", safe: false, sent: 2 },
+    { name: "stops there over the window too", safe: false, contextTokens: 130_000, sent: 2 },
+    { name: "stops after one refused round", next: ["too-long", "length"], sent: 4 },
+    {
+      name: "reports an overload after a refusal for length",
+      next: ["too-long", "overloaded"],
+      message: "Overloaded",
+      sent: 4,
+    },
+    {
+      name: "reports a billing failure",
+      next: ["billing-error", "billing-error"],
+      message: "Insufficient Balance",
+      sent: 4,
+    },
+  ])(
+    "at the history limit after a cut-off summary: $name",
+    async ({
+      safe = true,
+      contextTokens = 100,
+      next = [],
+      message = HISTORY_SUMMARY_FAILED_MESSAGE,
+      sent,
+    }) => {
+      const { scope, writer } = await stored();
+      for (let i = 0; i < 14; i++) {
+        await appendTurn(writer, i);
+      }
+      const manager = await open(scope);
+      let boundarySafe = true;
+      const f = await run(manager, undefined, () => boundarySafe);
+      replies = ["length", "length"];
+      await expect(f.prepareRequest(120_000)).resolves.toBeUndefined();
+      expect(requests).toHaveLength(2);
+      for (let i = 14; i < 18; i++) {
+        await appendTurn(manager, i);
+      }
+      boundarySafe = safe;
+      replies = [...next];
+      const error: unknown = await f.prepareRequest(contextTokens).catch((e: unknown) => e);
+      expect(requests).toHaveLength(sent);
+      expect(requests.every(isSummaryRequest)).toBe(true);
+      if (next[0] === "summary") {
+        expect(error).toBeInstanceOf(RequestBoundaryCompactedSignal);
+        expect(completedCompactions(f.events)).toMatchObject([{ reason: "history_guard" }]);
+      } else {
+        expect(error).toMatchObject({ message: expect.stringContaining(message) });
+      }
+    },
+  );
+
   it("does not send a normal request when guard summarization fails", async () => {
     const { scope, writer } = await stored();
     for (let i = 0; i < 16; i++) {
@@ -1038,7 +1120,7 @@ describe("history guard compaction at the request boundary", () => {
     const manager = await open(scope);
     const f = await run(manager);
     replies = ["done", "done"];
-    await expect(f.prepareRequest(100)).rejects.toThrow("History maintenance could not summarize");
+    await expect(f.prepareRequest(100)).rejects.toThrow(HISTORY_SUMMARY_FAILED_MESSAGE);
     expect(manager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
     expect(requests.every(isSummaryRequest)).toBe(true);
     expect((await open(scope)).getEntries().some((entry) => entry.type === "compaction")).toBe(

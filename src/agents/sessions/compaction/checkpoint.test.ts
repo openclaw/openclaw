@@ -913,6 +913,10 @@ describe("checkpoint compaction", () => {
       tools?: string[];
       parameters?: Record<string, Record<string, unknown>>;
       promptTokens?: number;
+      largerReply?: { maxTokens: number; promptTokens: number };
+      onMaxTokens?: (maxTokens: number | undefined) => void;
+      replies?: string[];
+      refusal?: string;
     } = {},
   ) {
     const pathEntries = messages.map((message, index) => ({
@@ -923,17 +927,21 @@ describe("checkpoint compaction", () => {
       message,
     })) as SessionEntry[];
     let sent: AgentMessage[] = [];
-    const streamFn: StreamFn = (model, context) => {
+    const streamFn: StreamFn = (model, context, streamOptions) => {
       sent = context.messages as AgentMessage[];
+      options.onMaxTokens?.(streamOptions?.maxTokens);
+      const { refusal } = options;
+      options.refusal = undefined;
       const stream = createAssistantMessageEventStream();
       const message = {
         role: "assistant",
-        content: [{ type: "text", text: checkpointText() }],
+        content: [{ type: "text", text: options.replies?.shift() ?? checkpointText() }],
         api: model.api,
         provider: model.provider,
         model: model.id,
         usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
-        stopReason: "stop",
+        stopReason: refusal ? "error" : "stop",
+        ...(refusal ? { errorMessage: refusal } : {}),
         timestamp: 9,
       } as AssistantMessage;
       stream.push({ type: "done", reason: "stop", message });
@@ -955,8 +963,9 @@ describe("checkpoint compaction", () => {
         (name) =>
           ({ name, description: name, parameters: options.parameters?.[name] ?? {} }) as Tool,
       ),
-      options: {},
+      options: { maxTokens: 16_000 },
       promptTokens: options.promptTokens ?? 100_000,
+      largerReply: options.largerReply,
     });
     const { details } = await run({ cold });
     return { sent, details };
@@ -986,26 +995,44 @@ describe("checkpoint compaction", () => {
   });
 
   it.each([
+    ["empty name", "", "unknown", 100_000],
     ["overlong", "x".repeat(201), "unknown", 100_000],
     ["command", "git status --short", "unknown", 100_000],
     ["path", "./build.sh", "unknown", 100_000],
     ["leading space", " exec", "exec", 100_000],
     ["over budget", "x".repeat(16_000), "unknown", 3_000],
-  ] as const)(
-    "repairs cold tool names before fitting history (%s)",
-    async (_, name, expected, promptTokens) => {
-      const historyFor = (tool: string) => [
-        { role: "user", content: "Check status.", timestamp: 1 } as const,
-        toolCall(tool, 2),
-        toolOutput(tool, "STATUS", 3),
-        { role: "user", content: "Continue.", timestamp: 4 } as const,
+  ] as const)("repairs cold tool names (%s)", async (_, name, expected, promptTokens) => {
+    const historyFor = (tool: string) => [
+      { role: "user", content: "Check status.", timestamp: 1 } as const,
+      toolCall(tool, 2),
+      toolOutput(tool, "STATUS", 3),
+      { role: "user", content: "Continue.", timestamp: 4 } as const,
+    ];
+    const history = historyFor(name);
+    const stored = structuredClone(history);
+    const options = { api: "anthropic-messages", promptTokens } as const;
+    const { sent, details } = await requestCold(history, options);
+    expect(sent.slice(0, -1)).toEqual(historyFor(expected));
+    expect(details).not.toHaveProperty("qualityDegraded");
+    expect(history).toEqual(stored);
+  });
+
+  it.each([3_000, 100_000])(
+    "matches legacy results by stored name with %i tokens",
+    async (promptTokens) => {
+      const history = [
+        { role: "user", content: "old ".repeat(16_000), timestamp: 0 } as const,
+        toolCall("unknown", 1),
+        { ...toolOutput("./build.sh", "UNRELATED", 2), toolCallId: "" },
+        { ...toolOutput("unknown", "STATUS", 3), toolCallId: "" },
       ];
-      const history = historyFor(name);
       const stored = structuredClone(history);
-      const options = { api: "anthropic-messages", promptTokens } as const;
-      const { sent, details } = await requestCold(history, options);
-      expect(sent.slice(0, -1)).toEqual(historyFor(expected));
-      expect(details).not.toHaveProperty("qualityDegraded");
+      const sent = await sendCold(history, { api: "anthropic-messages", promptTokens });
+      expect(sent.filter((message) => message.role === "toolResult")).toEqual(
+        promptTokens === 3_000
+          ? [toolOutput("unknown", "[tool result omitted: unknown, message e3]", 3)]
+          : [stored[2], toolOutput("unknown", "STATUS", 3)],
+      );
       expect(history).toEqual(stored);
     },
   );
@@ -1156,6 +1183,23 @@ describe("checkpoint compaction", () => {
     },
   );
 
+  it("keeps a late result beside a call whose padded name is repaired", async () => {
+    const sent = await sendCold(
+      [
+        { role: "user", content: "Read the file.", timestamp: 1 },
+        toolCall(" read", 2),
+        { role: "user", content: "FOLLOW_UP", timestamp: 3 },
+        toolOutput(" read", "REAL_RESULT", 4),
+      ],
+      { tools: ["read"] },
+    );
+    expect(sent.slice(0, 3)).toEqual([
+      { role: "user", content: "Read the file.", timestamp: 1 },
+      toolCall("read", 2),
+      toolOutput("read", "REAL_RESULT", 4),
+    ]);
+  });
+
   it("keeps recorded order for a retired tool that Chat Completions quotes", async () => {
     const followUp: AgentMessage = { role: "user", content: "Also check tomorrow.", timestamp: 3 };
     const sent = await sendCold(
@@ -1220,6 +1264,88 @@ describe("checkpoint compaction", () => {
       }
     },
   );
+
+  it.each([
+    { name: "all history fits beside it", room: 0, largerRoom: 0, expected: 24_000, kept: 2 },
+    { name: "it would shorten history", room: 0, largerRoom: -1, expected: 16_000, kept: 2 },
+    { name: "history is cut anyway", room: -1, largerRoom: -2, expected: 24_000, kept: 1 },
+    { name: "it leaves no history", room: -1, largerRoom: -5_000, expected: 16_000, kept: 1 },
+  ])("sets a $expected-token reply when $name", async ({ room, largerRoom, expected, kept }) => {
+    const history: AgentMessage[] = [
+      { role: "user", content: "OLD ".repeat(1_000), timestamp: 1 },
+      { role: "user", content: "NEW ".repeat(1_000), timestamp: 2 },
+    ];
+    const cost = (messages: AgentMessage[]) =>
+      messages.reduce((sum, message) => sum + estimateMessageTokenPressure(message), 0);
+    const full = cost(await sendCold(history));
+    const limits: Array<number | undefined> = [];
+    const sent = await sendCold(history, {
+      promptTokens: full + room,
+      largerReply: { maxTokens: 24_000, promptTokens: full + largerRoom },
+      onMaxTokens: (maxTokens) => limits.push(maxTokens),
+    });
+    expect(limits).toEqual([expected]);
+    expect(sent.slice(0, -1)).toEqual(history.slice(-kept));
+  });
+
+  it.each([
+    "Your input exceeds the context window of this model.",
+    "input length and `max_tokens` exceed context limit: 180000 + 24000 > 200000",
+  ])("returns to the original reply limit after a refusal: %s", async (refusal) => {
+    const limits: Array<number | undefined> = [];
+    const history: AgentMessage[] = [
+      { role: "user", content: "OLD ".repeat(1_000), timestamp: 1 },
+      { role: "user", content: "NEW ".repeat(1_000), timestamp: 2 },
+    ];
+    await sendCold(history, {
+      largerReply: { maxTokens: 24_000, promptTokens: 90_000 },
+      onMaxTokens: (maxTokens) => limits.push(maxTokens),
+      refusal,
+    });
+    expect(limits).toEqual([24_000, 16_000]);
+  });
+
+  it("counts the omitted-history marker before using the larger reply", async () => {
+    const history: AgentMessage[] = [
+      makeAgentAssistantMessage({
+        content: [{ type: "text", text: "OLD ".repeat(1_000) }],
+        timestamp: 1,
+      }),
+      { role: "user", content: "NEW ".repeat(1_000), timestamp: 2 },
+    ];
+    const full = (await sendCold(history)).reduce(
+      (sum, message) => sum + estimateMessageTokenPressure(message),
+      0,
+    );
+    const limits: Array<number | undefined> = [];
+    const sent = await sendCold(history, {
+      promptTokens: full,
+      largerReply: { maxTokens: 24_000, promptTokens: full - 1 },
+      onMaxTokens: (maxTokens) => limits.push(maxTokens),
+    });
+    expect(limits).toEqual([16_000]);
+    expect(sent.slice(1, -1)).toEqual(history);
+  });
+
+  it("keeps all history when retry guidance no longer fits beside the larger reply", async () => {
+    const history: AgentMessage[] = [
+      { role: "user", content: "OLD ".repeat(1_000), timestamp: 1 },
+      { role: "user", content: "NEW ".repeat(1_000), timestamp: 2 },
+    ];
+    const full = (await sendCold(history)).reduce(
+      (sum, message) => sum + estimateMessageTokenPressure(message),
+      0,
+    );
+    const limits: Array<number | undefined> = [];
+    const sent = await sendCold(history, {
+      promptTokens: full + 5_000,
+      largerReply: { maxTokens: 24_000, promptTokens: full },
+      onMaxTokens: (maxTokens) => limits.push(maxTokens),
+      replies: ["No headings."],
+    });
+    expect(limits).toEqual([24_000, 16_000]);
+    expect(sent.slice(0, -1)).toEqual(history);
+  });
 
   it("shortens the older of two relocated results first", async () => {
     const calls = makeAgentAssistantMessage({

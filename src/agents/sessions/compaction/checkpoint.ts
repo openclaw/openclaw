@@ -48,6 +48,7 @@ import {
 } from "../../../../packages/agent-core/src/harness/session/tool-pairing-facts.js";
 import {
   collectToolPairingMessageFact,
+  extractToolResultId,
   isStoppedRunToolResultText,
   isSyntheticMissingToolResult,
 } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
@@ -481,11 +482,13 @@ export function fitColdHistory(
   maxTokens: number,
 ): { messages: AgentMessage[]; dropped: boolean } {
   const messages = history.map(({ message }) => message);
-  const costs = messages.map((message) => estimateMessageTokenPressure(message));
+  const pressure = (message: AgentMessage) =>
+    estimateMessageTokenPressure(withReplayableToolNames(message));
+  const costs = messages.map(pressure);
   const totalCost = () => costs.reduce((total, cost) => total + cost, 0);
   let tokens = totalCost();
   const replaceMessage = (index: number, message: AgentMessage) => {
-    const cost = estimateMessageTokenPressure(message);
+    const cost = pressure(message);
     const delta = cost - costs[index]!;
     costs[index] = cost;
     messages[index] = message;
@@ -499,7 +502,10 @@ export function fitColdHistory(
     const stub: AgentMessage = {
       ...message,
       content: [
-        { type: "text", text: `[tool result omitted: ${message.toolName}, message ${id}]` },
+        {
+          type: "text",
+          text: `[tool result omitted: ${replayToolName(message.toolName)}, message ${id}]`,
+        },
       ],
     };
     tokens += replaceMessage(index, stub);
@@ -577,7 +583,11 @@ function replayToolName(name: string): string {
 }
 
 function withReplayableToolNames(message: AgentMessage): AgentMessage {
-  if (message.role === "toolResult" && message.toolName) {
+  if (message.role === "toolResult") {
+    // Without an ID, later pairing goes by name; a repaired name could claim another call.
+    if (!extractToolResultId(message)) {
+      return message;
+    }
     const toolName = replayToolName(message.toolName);
     return toolName === message.toolName ? message : { ...message, toolName };
   }
@@ -649,7 +659,7 @@ function nativeResultFrames(messages: readonly AgentMessage[], isNative: NativeT
           block?.type === "toolCall" &&
           !block.async &&
           call?.role === "assistant" &&
-          isNative(block.name, call)
+          isNative(replayToolName(block.name), call)
           ? [{ index: occurrence.result.index, id: occurrence.id }]
           : [];
       }),
@@ -695,24 +705,33 @@ function dropSupersededPlaceholders(
 // after any results already beside it, in recorded order.
 function pairNativeToolResults(
   messages: AgentMessage[],
-  isNative: NativeToolReplay,
+  isNative: NativeToolReplay = () => false,
 ): AgentMessage[] {
-  let paired = messages;
+  const paired = messages.map(withReplayableToolNames);
   const moved = new Set<number>();
   const placed = new Map<number, number[]>();
-  for (const { frame, results } of nativeResultFrames(messages, isNative)) {
+  const frames = nativeResultFrames(messages, isNative);
+  const calls = frames.flatMap(({ frame }) => frame.occurrences);
+  for (const { frame, results } of frames) {
+    for (const { id, name, result } of frame.occurrences) {
+      const row = result && messages[result.index];
+      if (result && row?.role === "toolResult") {
+        const recorded = row.toolName?.trim();
+        const reused =
+          recorded &&
+          recorded !== name &&
+          calls.some((call) => call.id === id && call.name?.trim() === recorded);
+        const toolName = replayToolName(reused ? recorded : (name ?? ""));
+        if (row.toolName !== toolName || row.toolCallId !== id) {
+          paired[result.index] = { ...row, toolName, toolCallId: id };
+        }
+      }
+    }
     let adjacent = frame.startIndex + 1;
     while (messages[adjacent]?.role === "toolResult") {
       adjacent += 1;
     }
-    for (const { index, id } of results) {
-      const result = paired[index];
-      if (result?.role === "toolResult" && result.toolCallId !== id) {
-        if (paired === messages) {
-          paired = [...messages];
-        }
-        paired[index] = { ...result, toolCallId: id };
-      }
+    for (const { index } of results) {
       if (index >= adjacent) {
         moved.add(index);
         placed.set(adjacent - 1, [...(placed.get(adjacent - 1) ?? []), index]);
@@ -800,6 +819,7 @@ export function createColdCheckpointRequest(params: {
   options: SimpleStreamOptions;
   getDeferredToolNames?: () => ReadonlySet<string> | undefined;
   promptTokens: number;
+  largerReply?: { maxTokens: number; promptTokens: number };
   onResponse?: (response: AssistantMessage) => void;
   rejectedRequests?: ReadonlyMap<string, Error>;
 }): CheckpointRequest {
@@ -807,15 +827,11 @@ export function createColdCheckpointRequest(params: {
     (selected) => {
       const message = projectSessionContextMessage(selected);
       return message && message.role !== "compactionSummary"
-        ? [
-            {
-              id: selected.entry.id,
-              message: withReplayableToolNames(withoutImages(message, selected.entry.id)),
-            },
-          ]
+        ? [{ id: selected.entry.id, message: withoutImages(message, selected.entry.id) }]
         : [];
     },
   );
+  let { largerReply } = params;
   let retryHistoryLimit = Number.POSITIVE_INFINITY;
   let refusedReasoning: ReadonlySet<unknown> | undefined;
   return async (instruction, signal, onProgress) => {
@@ -830,11 +846,18 @@ export function createColdCheckpointRequest(params: {
       params.getDeferredToolNames?.();
     const isNative = nativeToolNames(params.model, params.tools, deferred);
     const paired = isNative ? dropSupersededPlaceholders(history, isNative) : history;
-    const { messages: fitted, dropped } = fitColdHistory(
-      paired,
-      Math.min(retryHistoryLimit, params.promptTokens - estimateMessageTokenPressure(request)),
-    );
-    const shortened = isNative ? pairNativeToolResults(fitted, isNative) : fitted;
+    const requestTokens = estimateMessageTokenPressure(request);
+    const fitBeside = (promptTokens: number) => {
+      const fit = fitColdHistory(paired, Math.min(retryHistoryLimit, promptTokens - requestTokens));
+      const kept = fit.messages.slice(-paired.length);
+      return { ...fit, complete: paired.every(({ message }, index) => kept[index] === message) };
+    };
+    const original = fitBeside(params.promptTokens);
+    const larger = largerReply && { ...largerReply, ...fitBeside(largerReply.promptTokens) };
+    const useLarger =
+      larger && (larger.complete || (!original.complete && larger.messages.length > 0));
+    const { messages: fitted, dropped } = useLarger ? larger : original;
+    const shortened = pairNativeToolResults(fitted, isNative);
     const messages = refusedReasoning
       ? shortenSentReasoning(shortened, refusedReasoning)
       : shortened;
@@ -845,6 +868,7 @@ export function createColdCheckpointRequest(params: {
     }
     const options = {
       ...params.options,
+      ...(useLarger ? { maxTokens: larger.maxTokens } : {}),
       signal,
       toolChoice: "none" as const,
       ...(deferred ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferred } : {}),
@@ -894,15 +918,17 @@ export function createColdCheckpointRequest(params: {
       !isRateLimitErrorMessage(response.errorMessage ?? "") &&
       (isContextOverflow(response) ||
         isContextOverflowErrorFromTables(response.errorMessage) ||
-        matchesContextOverflowMessage(response.errorMessage ?? "", "request-body-too-large")) &&
-      extractObservedOverflowTokenCount(response.errorMessage) === undefined
+        matchesContextOverflowMessage(response.errorMessage ?? "", "request-body-too-large"))
     ) {
-      const sentHistory = messages.reduce(
-        (sum, message) => sum + estimateMessageTokenPressure(message),
-        0,
-      );
-      retryHistoryLimit = Math.floor(sentHistory / SAFETY_MARGIN);
-      refusedReasoning = sentReasoning;
+      largerReply = undefined;
+      if (extractObservedOverflowTokenCount(response.errorMessage) === undefined) {
+        const sentHistory = messages.reduce(
+          (sum, message) => sum + estimateMessageTokenPressure(message),
+          0,
+        );
+        retryHistoryLimit = Math.floor(sentHistory / SAFETY_MARGIN);
+        refusedReasoning = sentReasoning;
+      }
     }
     const reply = dropped ? { ...response, historyDropped: true } : response;
     return requestKey && response.stopReason === "error" && response.api === requestApi

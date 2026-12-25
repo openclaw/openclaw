@@ -281,13 +281,12 @@ A stricter approvals document on the host still wins, except in a full-permissio
 
 ## Allowlist (per agent)
 
-Each agent has its own allowlist. A pattern is one of these:
+Allowlist patterns:
 
-- A path, with globs: `/opt/homebrew/bin/rg`, `~/.local/bin/*`, `~/path/to/**/bin/peekaboo`.
-- A bare command name: `rg` matches only when the command is started through `PATH`, not as `./rg` or `/tmp/rg`.
+- Paths or globs: `/opt/homebrew/bin/rg`, `~/.local/bin/*`, `~/path/to/**/bin/peekaboo`.
+- Bare names: `rg` matches via `PATH` only, never `./rg` or `/tmp/rg`.
 
-For `host=node`, bare names do not match, because the Gateway does not know the node's `PATH`. Use the full path, such as
-`/opt/homebrew/bin/git push`, or choose **Always allow here**.
+For `host=node`, the Gateway cannot see the node's `PATH`. Use a full path or **Always allow here**.
 
 Use the agent id `main`; writes with `agents.default` are rejected. `openclaw doctor --fix` migrates older policies. See
 [Exec approval policy](/gateway/doctor/config-migrations#exec-approval-policy).
@@ -311,11 +310,15 @@ Use `^` and `$` for an exact match.
 }
 ```
 
-This allows only `python3 safe.py`. Replace any path-only entry for `python3`, which still allows all arguments.
+Replace path-only `python3` rules (all arguments) to allow only `python3 safe.py`.
 
-**Always allow here** requires the same arguments and working directory. Edit entries in the UI.
-Reapprove entries saved before 2026.8.1. They are inactive and `openclaw update` or
-`openclaw doctor --fix` removes them.
+**Always allow here** binds arguments and working directory. Reapprove inactive pre-2026.8.1 entries;
+`openclaw update` or `openclaw doctor --fix` removes them.
+
+**POSIX directories containing backslashes:** Older approvals may still match the slash spelling.
+Pause affected jobs. In Devices, remove the old generated entry for the enforcing host and agent, then save.
+With prompts off, retries can fail. Use a session permitting `ask: "on-miss"` and `allowAlways: true`.
+Rerun in the original directory, select **Always allow here**, and verify before resuming.
 
 | Field              | Meaning                                                              |
 | ------------------ | -------------------------------------------------------------------- |
