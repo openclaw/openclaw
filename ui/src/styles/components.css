@@ -2429,6 +2429,10 @@ openclaw-tooltip:last-child > .refresh-button,
   color: var(--danger);
 }
 
+.confirm-dialog:has(> .oc-dialog__body > .checkbox) {
+  grid-template-rows: auto minmax(4rem, 1fr) auto;
+}
+
 .confirm-dialog .oc-dialog__description {
   white-space: pre-line;
 }
