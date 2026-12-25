@@ -918,6 +918,11 @@ final class NodeAppModel {
         self.gatewayDictation != nil || self.chatDictationCaptureId != nil
     }
 
+    var isChatMediaPlaybackAllowed: Bool {
+        !self.talkMode.isEnabled && !self.talkMode.hasActivePushToTalkSession &&
+            !self.voiceNoteRecorder.ownsPendingChatAttachment && self.gatewayDictation?.blocksPlayback != true
+    }
+
     var allowsSendWithoutPreview: Bool {
         self.gatewayDictation?.phase == .listening
     }
@@ -4076,7 +4081,6 @@ extension NodeAppModel {
             personalTailscaleAuthentication: nextConfig.personalTailscaleAuthentication,
             deviceIdentityProfile: nextConfig.nodeOptions.deviceIdentityProfile)
         if let activeConfig = activeGatewayConnectConfig,
-           activeConfig.hasSameConnectionInputs(as: nextConfig),
            nodeGatewayTask != nil,
            operatorGatewayTask != nil || !operatorLoopRequired,
            preconnectProblem == nil,
@@ -4084,10 +4088,20 @@ extension NodeAppModel {
            !self.connection.isPaused,
            !forceReconnect
         {
-            if case .probe = self.pendingForegroundRecovery?.step {
-                self.pendingForegroundRecovery?.connectGeneration = self.gatewayConnectGeneration
+            if activeConfig.hasSameConnectionInputs(as: nextConfig) {
+                if case .probe = self.pendingForegroundRecovery?.step {
+                    self.pendingForegroundRecovery?.connectGeneration = self.gatewayConnectGeneration
+                }
+                return
             }
-            return
+            // The first mic prompt updates the node registration. Replacing the operator route
+            // here would cancel the very dictation the user just authorized.
+            if self.gatewayDictation != nil, self.operatorConnected,
+               GatewayChatDictation.isMicrophoneGrantOnly(from: activeConfig, to: nextConfig)
+            {
+                self.activeGatewayConnectConfig = nextConfig
+                return
+            }
         }
 
         self.gatewayRouteGeneration &+= 1
@@ -5488,6 +5502,10 @@ extension NodeAppModel {
                     profile: options.deviceIdentityProfile,
                     fallbackAllowed: options.allowStoredDeviceAuth)
                 var candidateOptions = options
+                // Pick up in-place permission grants without changing the loop's auth handoff.
+                candidateOptions.permissions = self.currentGatewayReconnectOptions(
+                    stableID: stableID,
+                    fallback: options).permissions
                 candidateOptions.allowStoredDeviceAuth = nodeAuthState.allowStoredDeviceAuth
                 let connectedOptions = candidateOptions
                 GatewayDiagnostics.log("connect attempt epochMs=\(epochMs) url=\(config.url.absoluteString)")

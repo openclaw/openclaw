@@ -1,5 +1,6 @@
 import Foundation
 import OpenClawKit
+import OpenClawProtocol
 import SwiftUI
 import Testing
 @testable import OpenClaw
@@ -23,6 +24,34 @@ struct ChatDictationRelayTests {
         #expect(ChatDictationSource.selected(in: defaults) == .gateway)
         defaults.set("system", forKey: ChatDictationSource.key)
         #expect(ChatDictationSource.selected(in: defaults) == .system)
+    }
+
+    @Test func `only the first microphone grant can keep dictation on the same operator route`() throws {
+        let url = try #require(URL(string: "wss://gateway.example"))
+        let options = GatewayConnectOptions(
+            role: "node",
+            scopes: [],
+            caps: [],
+            commands: [],
+            permissions: ["microphone": false],
+            clientId: "ios",
+            clientMode: "node",
+            clientDisplayName: nil)
+        let current = GatewayConnectConfig(url: url, stableID: "one", nodeOptions: options)
+        var granted = current
+        granted.nodeOptions.permissions["microphone"] = true
+        #expect(GatewayChatDictation.isMicrophoneGrantOnly(from: current, to: granted))
+        #expect(!GatewayChatDictation.isMicrophoneGrantOnly(from: granted, to: current))
+        let other = GatewayConnectConfig(url: url, stableID: "two", nodeOptions: granted.nodeOptions)
+        #expect(!GatewayChatDictation.isMicrophoneGrantOnly(from: current, to: other))
+        let renewed = GatewayConnectConfig(
+            url: url,
+            stableID: "one",
+            token: "changed",
+            nodeOptions: granted.nodeOptions)
+        #expect(!GatewayChatDictation.isMicrophoneGrantOnly(from: current, to: renewed))
+        granted.nodeOptions.permissions["camera"] = true
+        #expect(!GatewayChatDictation.isMicrophoneGrantOnly(from: current, to: granted))
     }
 
     @Test func `commits only once after stop`() throws {
@@ -143,6 +172,59 @@ struct ChatDictationRelayTests {
         #expect(sizes.dropLast().allSatisfy { $0 == 8000 })
         #expect(sizes.last == received.count % 8000)
         #expect(capture.elapsed < Double(seconds) + 1)
+    }
+
+    @Test @MainActor func `closing dictation allows a full file transcription after upload`() async throws {
+        let capture = GatewayChatDictation()
+        let events = AsyncStream<EventFrame>.makeStream()
+        let transport = RealtimeTalkRelayTransport(
+            subscribeServerEvents: { _ in events.stream },
+            request: { method, params, timeoutMs in
+                if method == "talk.session.create" {
+                    return Data(#"""
+                    {"sessionId":"s","audio":{"inputEncoding":"g711_ulaw","inputSampleRateHz":8000}}
+                    """#.utf8)
+                }
+                #expect(method == "talk.session.close")
+                #expect(params?["discard"] == nil)
+                #expect(timeoutMs > 60000)
+                for payload: [String: Any] in [
+                    ["transcriptionSessionId": "s", "type": "transcript", "final": true, "text": "Bonjour"],
+                    ["transcriptionSessionId": "s", "type": "close", "reason": "completed"],
+                ] {
+                    events.continuation.yield(EventFrame(
+                        type: "event", event: "talk.event", payload: AnyCodable(payload), seq: nil, stateversion: nil))
+                }
+                return Data()
+            })
+        let text = try await capture.run(transport: transport, key: "main") {
+            #expect(capture.blocksPlayback)
+            Task { @MainActor in
+                #expect(capture.phase == .listening)
+                #expect(capture.blocksPlayback)
+                capture.finish()
+                #expect(!capture.blocksPlayback)
+            }
+        }
+        #expect(text == "Bonjour")
+    }
+
+    @Test @MainActor func `gateway refusal offers local dictation without exposing details`() async {
+        let transport = RealtimeTalkRelayTransport(
+            subscribeServerEvents: { _ in AsyncStream { $0.finish() } },
+            request: { method, _, _ in
+                #expect(method == "talk.session.create")
+                throw GatewayResponseError(
+                    method: method,
+                    code: "UNAVAILABLE",
+                    message: "private details",
+                    details: nil)
+            })
+        await #expect(throws: ChatDictationRelay.Failure.refused) {
+            try await GatewayChatDictation().run(transport: transport, key: "main") {
+                Issue.record("Capture started after a refusal")
+            }
+        }
     }
 
     @Test @MainActor func `short dictation flushes once without padding`() async throws {

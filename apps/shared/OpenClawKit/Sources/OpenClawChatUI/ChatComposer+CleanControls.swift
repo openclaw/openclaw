@@ -86,15 +86,13 @@ extension OpenClawChatComposer {
     }
 
     private func canRequestDictationSend(_ control: OpenClawChatDictationControl) -> Bool {
-        guard self.dictationTask != nil, self.dictationDelivery.pending == nil,
-              control.phase == .listening,
-              control.allowsSendWithoutPreview || self.viewModel.hasDraftToSend || !control.partialTranscript.isEmpty,
+        guard self.dictationTask != nil,
               self.isComposerEnabled, self.inputModel === self.viewModel,
               self.voiceNoteControl?.recorder.ownsPendingChatAttachment != true,
               self.isAttachmentInputEnabled ||
               (self.viewModel.composerAttachments.isEmpty && self.viewModel.composerPreparingAttachments.isEmpty)
         else { return false }
-        return self.viewModel.usesSuggestionComposer ? self.viewModel.canSend : self.viewModel.canAcceptDraft
+        return self.dictationDelivery.canRequestSend(control, in: self.viewModel)
     }
 
     /// The level, stop (keep the words) and send. Send stops first and goes once the final words arrive.

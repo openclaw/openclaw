@@ -11,6 +11,16 @@ final class GatewayChatDictation {
     typealias Failure = ChatDictationRelay.Failure
     static let recordingLimitSeconds = 5 * 60
 
+    nonisolated static func isMicrophoneGrantOnly(
+        from current: GatewayConnectConfig,
+        to next: GatewayConnectConfig) -> Bool
+    {
+        guard current.nodeOptions.permissions["microphone"] == false else { return false }
+        var granted = current
+        granted.nodeOptions.permissions["microphone"] = true
+        return granted.hasSameConnectionInputs(as: next)
+    }
+
     private(set) var phase: OpenClawChatDictationControl.Phase = .starting
     private let capture = IOSRealtimeTalkAudioCapture(voiceProcessing: false)
     private let frames = AsyncThrowingStream<RealtimeTalkAudioFrame, Error>.makeStream()
@@ -21,6 +31,10 @@ final class GatewayChatDictation {
     @ObservationIgnored private var deadline: Task<Void, Never>?
     private var activated = false
     private var meter = Meter()
+    var blocksPlayback: Bool {
+        !self.cancelled && self.failure == nil && self.phase != .processing
+    }
+
     var level: Double {
         self.meter.level(at: ProcessInfo.processInfo.systemUptime)
     }
@@ -69,11 +83,17 @@ final class GatewayChatDictation {
     func finish() {
         guard self.phase == .listening else { return }
         self.phase = .processing
+        self.armDeadline(seconds: 25)
+        self.stopAudio()
+    }
+
+    private func armDeadline(seconds: Int) {
+        self.deadline?.cancel()
         self.deadline = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(25)) } catch { return }
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            guard !Task.isCancelled else { return }
             self?.fail(.timeout)
         }
-        self.stopAudio()
     }
 
     private func stopAudio() {
@@ -88,6 +108,7 @@ final class GatewayChatDictation {
 
     func cancel() {
         self.cancelled = true
+        self.deadline?.cancel()
         self.relay?.cancel()
         self.stopAudio()
         self.results.continuation.finish(throwing: CancellationError())
@@ -105,23 +126,49 @@ final class GatewayChatDictation {
         if let failure { throw failure }
     }
 
+    private func startAudio() throws {
+        let audio = AVAudioSession.sharedInstance()
+        try audio.setCategory(.record, mode: .measurement)
+        try audio.setActive(true)
+        self.activated = true
+        try self.capture.start(
+            targetSampleRate: Double(ChatDictationRelay.AudioEncoder.captureRate),
+            onAudio: { [weak self, continuation = self.frames.continuation] frame in
+                continuation.yield(frame)
+                let time = ProcessInfo.processInfo.systemUptime
+                Task { @MainActor [weak self, rms = frame.rms] in self?.meter.update(rms: rms, at: time) }
+            },
+            onFailure: { [weak self] _ in self?.fail(.unavailable) })
+    }
+
     func run(gateway: GatewayNodeSession, key: String) async throws -> String {
         guard let route = await gateway.currentRoute() else { throw Failure.unavailable }
         try self.check()
         guard await VoicePermissionSupport.requestMicrophonePermission() else { throw Failure.microphone }
         try self.check()
-        let transport = RealtimeTalkRelayTransport.ios(gateway: gateway, route: route)
+        return try await self.run(
+            transport: .ios(gateway: gateway, route: route),
+            key: key,
+            startAudio: self.startAudio)
+    }
+
+    func run(transport: RealtimeTalkRelayTransport, key: String, startAudio: () throws -> Void) async throws -> String {
         let stream = await transport.subscribeServerEvents(512)
         try self.check()
-        let data = try await transport.request(
-            "talk.session.create",
-            [
-                "sessionKey": AnyCodable(key),
-                "mode": AnyCodable("transcription"),
-                "transport": AnyCodable("gateway-relay"),
-                "brain": AnyCodable("none"),
-            ],
-            15000)
+        let data: Data
+        do {
+            data = try await transport.request(
+                "talk.session.create",
+                [
+                    "sessionKey": AnyCodable(key),
+                    "mode": AnyCodable("transcription"),
+                    "transport": AnyCodable("gateway-relay"),
+                    "brain": AnyCodable("none"),
+                ],
+                15000)
+        } catch is GatewayResponseError {
+            throw Failure.refused
+        }
         let created = try JSONDecoder().decode(ChatDictationRelay.Created.self, from: data)
         let session = AnyCodable(created.sessionId)
         var delivered = false
@@ -162,18 +209,7 @@ final class GatewayChatDictation {
             if !Task.isCancelled { self.fail(.unavailable) }
         }
         defer { events.cancel() }
-        let audio = AVAudioSession.sharedInstance()
-        try audio.setCategory(.record, mode: .measurement)
-        try audio.setActive(true)
-        self.activated = true
-        try self.capture.start(
-            targetSampleRate: Double(ChatDictationRelay.AudioEncoder.captureRate),
-            onAudio: { [weak self, continuation = self.frames.continuation] frame in
-                continuation.yield(frame)
-                let time = ProcessInfo.processInfo.systemUptime
-                Task { @MainActor [weak self, rms = frame.rms] in self?.meter.update(rms: rms, at: time) }
-            },
-            onFailure: { [weak self] _ in self?.fail(.unavailable) })
+        try startAudio()
         self.phase = .listening
         let limit = Task {
             try await Task.sleep(for: .seconds(Self.recordingLimitSeconds))
@@ -182,7 +218,7 @@ final class GatewayChatDictation {
         let connection = Task {
             while !Task.isCancelled {
                 try await Task.sleep(for: .seconds(1))
-                if await gateway.currentRoute() != route {
+                if await !transport.isCurrent() {
                     self.fail(.unavailable)
                     return
                 }
@@ -201,14 +237,16 @@ final class GatewayChatDictation {
                 5000)
         }
         try self.check()
+        let transcriptionSeconds = 70
+        self.armDeadline(seconds: transcriptionSeconds)
         self.relay?.close()
         _ = try await transport.request(
             "talk.session.close",
             ["sessionId": session],
-            25000)
+            Double(transcriptionSeconds * 1000))
         for try await text in self.results.stream {
             try self.check()
-            guard await gateway.currentRoute() == route else { throw Failure.unavailable }
+            guard await transport.isCurrent() else { throw Failure.unavailable }
             try self.check()
             delivered = true
             return text

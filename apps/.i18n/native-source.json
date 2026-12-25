@@ -2220,6 +2220,7 @@
     {"path":"apps/ios/Sources/Model/WatchReplyCoordinator.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.e7ebc9a0e2bfcec4","source":"Watch delivery could not be saved. Open Apple Watch settings to review it."},
     {"path":"apps/ios/Sources/Voice/ChatDictationRelay.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.5b23b8faa7e6e3e4","source":"Allow microphone access to dictate."},
     {"path":"apps/ios/Sources/Voice/ChatDictationRelay.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.f986a0102508dc02","source":"Gateway dictation failed. Check your connection and try again."},
+    {"path":"apps/ios/Sources/Voice/ChatDictationRelay.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.5a0d6a8d50657967","source":"Gateway dictation is unavailable. Choose System (Apple Speech) in Voice & Talk."},
     {"path":"apps/ios/Sources/Voice/ChatDictationRelay.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.aa87c17cb3fba331","source":"Gateway dictation timed out. Try again."},
     {"path":"apps/ios/Sources/Voice/ChatDictationRelay.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.cbbbadf8c46d760c","source":"No speech heard. Try again and speak near the microphone."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatPlacementNotices.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.bd7608f483539474","source":"Cloud disk %lld%% full"},

@@ -83,6 +83,13 @@ struct ChatDictationDelivery {
     private(set) var pending: Bool?
     private var ready: OpenClawChatViewModel.SessionSnapshot?
 
+    func canRequestSend(_ control: OpenClawChatDictationControl, in model: OpenClawChatViewModel) -> Bool {
+        guard self.pending == nil, control.phase == .listening,
+              control.allowsSendWithoutPreview || model.hasDraftToSend || !control.partialTranscript.isEmpty
+        else { return false }
+        return model.usesSuggestionComposer ? model.canAcceptSuggestion : model.canAcceptDraft
+    }
+
     mutating func request(send: Bool) -> Bool {
         guard self.pending == nil else { return false }
         self.pending = send

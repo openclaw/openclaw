@@ -41,12 +41,14 @@ struct ChatDictationRelay {
     }
 
     enum Failure: LocalizedError {
-        case microphone, unavailable, empty, timeout
+        case microphone, unavailable, refused, empty, timeout
 
         var errorDescription: String? {
             switch self {
             case .microphone: String(localized: "Allow microphone access to dictate.")
             case .unavailable: String(localized: "Gateway dictation failed. Check your connection and try again.")
+            case .refused: String(
+                    localized: "Gateway dictation is unavailable. Choose System (Apple Speech) in Voice & Talk.")
             case .empty: String(localized: "No speech heard. Try again and speak near the microphone.")
             case .timeout: String(localized: "Gateway dictation timed out. Try again.")
             }
