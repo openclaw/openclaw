@@ -10,6 +10,7 @@ import {
   isReplyPayloadTerminalContent,
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
+import { settleReplyPendingFinalDelivery } from "./dispatch-from-config.pending-final.js";
 import type { SessionEventOptions, SessionEventTarget } from "./session-event-contract.js";
 import { getSessionEventRuntimeConfig } from "./session-event-target.js";
 
@@ -25,6 +26,12 @@ type SessionEventDeliveryParams = Pick<
   | "beforeDeliver"
   | "assertCurrent"
 >;
+
+// What the reply dispatcher reads as "handed over, not yet confirmed".
+const UNCONFIRMED_ANSWER = {
+  visibleReplySent: false,
+  suppression: { reason: "adapter_returned_no_identity" },
+} as const;
 
 async function prepareSessionEventDelivery(
   route: DeliveryContext,
@@ -80,7 +87,10 @@ export function createSessionEventReplyDelivery(params: {
     deliveryError?: string;
     summary?: string;
     readonly channelRoute: DeliveryContext | undefined;
-    deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<void>;
+    deliver: (
+      payload: ReplyPayload,
+      kind: "tool" | "block" | "final",
+    ) => Promise<typeof UNCONFIRMED_ANSWER | undefined>;
     confirmSources: () => Promise<void>;
   } = {
     delivered: false,
@@ -106,8 +116,13 @@ export function createSessionEventReplyDelivery(params: {
       state.delivered ||= results.some((result) => result.status === "fulfilled" && result.value);
       if (failed) {
         state.deliveryError = formatErrorMessage(failed.reason);
-      } else if (sourceAnswered && state.delivered) {
-        params.onDelivered?.();
+      } else if (state.delivered) {
+        for (const payload of new Set(replies.flatMap((reply) => reply.finals))) {
+          await settleReplyPendingFinalDelivery(payload, "delivered", ["unknown"]);
+        }
+        if (sourceAnswered) {
+          params.onDelivered?.();
+        }
       }
     },
     async deliver(payload, kind) {
@@ -129,8 +144,10 @@ export function createSessionEventReplyDelivery(params: {
         if (kind === "final") {
           sourceReplies.forEach((reply) => reply.finals.push(payload));
           sourceAnswered ||= terminalAnswer;
+          // confirmSources records the delivery once the waiting task has stored the answer.
+          return UNCONFIRMED_ANSWER;
         }
-        return;
+        return undefined;
       }
       if (!route) {
         if (
@@ -143,14 +160,14 @@ export function createSessionEventReplyDelivery(params: {
           params.assertEffectCurrent();
           params.onDelivered?.();
         }
-        return;
+        return undefined;
       }
       if (
         (params.options.source === "cron_failure_repair" && payload.isCompactionNotice === true) ||
         (params.options.suppressErrorDelivery && payload.isError === true) ||
         (kind === "final" && params.sourceReplyDelivered())
       ) {
-        return;
+        return undefined;
       }
       const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
       state.deliveryAttempted = true;
@@ -163,7 +180,7 @@ export function createSessionEventReplyDelivery(params: {
         });
         if (stale) {
           state.deliveryError = stale;
-          return;
+          return undefined;
         }
       }
       const assertDeliveryCurrent = () => {
@@ -213,6 +230,7 @@ export function createSessionEventReplyDelivery(params: {
         }
         state.deliveryError = result.error ?? "Session event delivery failed";
       }
+      return undefined;
     },
   };
   return state;

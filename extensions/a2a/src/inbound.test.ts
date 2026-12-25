@@ -164,7 +164,9 @@ describe("A2A channel inbound dispatch", () => {
       turn.replyOptions?.onQueuedFollowupReplyBatch?.onYielded?.("original");
       turn.replyOptions?.onAgentRunTerminalOutcome?.("failed");
       turn.delivery.onError?.(error, { kind: "final" });
-      await turn.delivery.deliver({ text: "Predecessor status" }, { kind: "final" });
+      await expect(
+        turn.delivery.deliver({ text: "Predecessor status" }, { kind: "final" }),
+      ).resolves.toMatchObject({ visibleReplySent: false });
       throw error;
     });
     await fixture.run();

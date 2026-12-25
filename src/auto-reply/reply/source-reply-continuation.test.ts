@@ -134,7 +134,11 @@ it.each(["stores", "rejects"] as const)(
       sourceReplyDelivered: () => false,
       onDelivered,
     });
-    await delivery.deliver({ text: "answer" }, "final");
+    // The reply dispatcher must not record the buffered answer as sent.
+    await expect(delivery.deliver({ text: "answer" }, "final")).resolves.toMatchObject({
+      visibleReplySent: false,
+      suppression: { reason: "adapter_returned_no_identity" },
+    });
     const confirmed = delivery.confirmSources();
     expect(delivery.delivered).toBe(false);
     expect(onDelivered).not.toHaveBeenCalled();
