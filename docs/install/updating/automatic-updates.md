@@ -121,6 +121,8 @@ Then restart the node. Preserve the runtime selector and its recovery backup;
 the launcher uses them to recover the previously selected runtime after an
 interrupted activation.
 
+When updating by hand, use the same profile, `OPENCLAW_HOME`, and `OPENCLAW_STATE_DIR` as the node.
+
 ## Auto-updater
 
 Gateway automatic updates are off by default. Enable them in
