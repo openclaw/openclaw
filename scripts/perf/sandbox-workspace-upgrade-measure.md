@@ -33,8 +33,8 @@ Rootless Podman needs a running systemd user manager on the disposable host and
 cgroups v2 so the Gateway can pause active workspaces. The workload uses that
 user's D-Bus socket and keeps its Podman storage and runtime directory private.
 It records both verified package digests, checks a seeded file in every managed
-worktree, and verifies that each previously running runtime is still running
-after every sample. It compares health latency during first and warm chats
+worktree, and verifies every runtime's running or stopped state after each
+sample. It compares health latency during first and warm chats
 separately. Health timings include the complete response body. Each native pair
 starts with the same registrations eligible for the existing 15-minute idle
 stop. The workload also reads the settled registrations after each Gateway exits

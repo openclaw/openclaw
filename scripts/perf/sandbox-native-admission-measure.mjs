@@ -599,9 +599,7 @@ async function assertPreserved(saved, retainedIds = []) {
   for (const old of saved) {
     const current = inspect(old.name);
     assert.equal(current.Id, old.id, "Private runtime generation changed");
-    if (old.running) {
-      assert(current.State.Running, "Previously running private runtime stopped");
-    }
+    assert.equal(current.State.Running, old.running, "Private runtime running state changed");
     const row = rows.find((x) => x.containerName === old.name);
     assert(row, "Private runtime registration disappeared");
     assert.equal(row.sessionKey, old.sessionKey, "Private runtime session registration changed");
