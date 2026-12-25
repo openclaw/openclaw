@@ -126,7 +126,7 @@ Use the **Owners** section in the sidebar's session filter:
 
 When someone types in a session you are watching, you see their draft above the composer, labeled **Typing · not sent**. Drafts are not saved, and the model does not see them.
 
-These controls are hidden until sessions have at least two owners or outside participants.
+These controls are hidden until sessions have at least two owners or outside participants. A Gateway with one user has no owner filter, even when channel chats have other participants.
 
 ## People cards
 

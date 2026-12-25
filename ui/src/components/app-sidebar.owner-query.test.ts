@@ -48,6 +48,42 @@ it.each(["visible", "bounded"])(
   },
 );
 
+it.each([
+  ["a plain title to a single user who also writes on Telegram", null, false],
+  [
+    "the owner menu when another signed-in person took part",
+    { identity: { type: "profile" as const, id: "other" } },
+    true,
+  ],
+])("shows %s", async (_case, extraParticipant, menu) => {
+  const telegram: GatewaySessionRow = {
+    key: "agent:main:telegram:direct:1001",
+    agentId: "main",
+    kind: "direct",
+    label: "Weekend plans",
+    participants: [
+      {
+        identity: {
+          type: "observation",
+          pluginId: "telegram",
+          accountId: "default",
+          senderKind: "unknown",
+          id: "1001",
+        },
+      },
+      ...(extraParticipant ? [extraParticipant] : []),
+    ],
+    participantCount: extraParticipant ? 2 : 1,
+  };
+  await withOwnerSidebar([mine(), telegram], [viewer], "query", async ({ sidebar, settle }) => {
+    await settle();
+    expect(Boolean(sidebar.querySelector(".sidebar-session-owner-filter"))).toBe(menu);
+    if (!menu) {
+      expect(sidebar.querySelector(".sidebar-panel-header__title")?.textContent).toBe("Sessions");
+    }
+  });
+});
+
 it("settles with multiple owners and keeps an explicitly selected owner's empty list", async () => {
   await withOwnerSidebar(
     [mine()],
