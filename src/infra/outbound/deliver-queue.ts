@@ -10,7 +10,6 @@ import {
   captureDeliveryQueueStateContext,
   type DeliveryQueueStateContext,
 } from "../delivery-queue-sqlite.js";
-import { parseDeliveryQueueCompletionRetention } from "../delivery-queue-sqlite.types.js";
 import { isDeliveryRecoveryOwnedRetry } from "../delivery-recovery.shared.js";
 import { formatErrorMessage } from "../errors.js";
 import { runWithQuestionChannelDeliveries } from "../question-channel-runtime.js";
@@ -152,24 +151,6 @@ async function runDelivery(
   }
 }
 
-function emitOutboundPreQueueFailure(
-  params: InternalDeliverOutboundPayloadsParams,
-  startedAt: number,
-): void {
-  if (params.deliveryQueueId !== undefined) {
-    return;
-  }
-  emitOutboundAuditTerminals({
-    context: params,
-    terminals: () =>
-      uniformOutboundAuditTerminals(params.payloads.length, {
-        outcome: "failed",
-        failureStage: "queue",
-      }),
-    startedAt,
-  });
-}
-
 async function runOutboundDeliveryWithIntent(
   input: InternalDeliverOutboundPayloadsParams,
   prepare: typeof prepareOutboundPayloadBatch,
@@ -178,16 +159,6 @@ async function runOutboundDeliveryWithIntent(
   const reply = normalizeOutboundReplyFacts({ reply: input.reply, replyToId, replyToMode });
   const params = { ...currentParams, ...(reply ? { reply } : {}) };
   const stableIntentId = params.deliveryIntentId?.trim();
-  if (
-    params.deliveryQueueId === undefined &&
-    params.completionRetention !== undefined &&
-    !parseDeliveryQueueCompletionRetention(params.completionRetention, stableIntentId ?? "")
-  ) {
-    emitOutboundPreQueueFailure(params, Date.now());
-    throw new Error(
-      `Invalid bounded delivery completion retention: ${stableIntentId ?? "(no delivery intent)"}`,
-    );
-  }
   if (stableIntentId) {
     params.deliveryIntentId = stableIntentId;
     const claim = await withActiveDeliveryClaim(stableIntentId, async () => {
@@ -295,7 +266,20 @@ async function runOutboundDeliveryWithQueue(
     params.deliveryQueueOwner?.signal?.throwIfAborted();
     params.deliveryQueueStateContext?.workerContext.admission.assertCurrent();
   };
-  const emitPreQueueFailure = (): void => emitOutboundPreQueueFailure(params, auditStartedAt);
+  const emitPreQueueFailure = (): void => {
+    if (params.deliveryQueueId !== undefined) {
+      return;
+    }
+    emitOutboundAuditTerminals({
+      context: params,
+      terminals: () =>
+        uniformOutboundAuditTerminals(params.payloads.length, {
+          outcome: "failed",
+          failureStage: "queue",
+        }),
+      startedAt: auditStartedAt,
+    });
+  };
   const emitPreparationFailure = (error: unknown): void => {
     emitPreQueueFailure();
     if (params.payloads.length > 0) {
