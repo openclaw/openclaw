@@ -920,9 +920,13 @@ const reviewedOperations = new Map([
     [
       {
         tier: "W",
-        operations: ["readIndexedTranscriptReport"],
+        operations: [
+          "readIndexedTranscriptHeader",
+          "readIndexedTranscriptReport",
+          "readIndexedCustomBranchSequences",
+        ],
         evidence:
-          "Three worker paths reach this lookup: the prepare command in session-accessor.sqlite-transcript-reports.worker.ts, readSessionTranscriptReportInWorker in session-cold-storage-read.worker.ts, and legacy owed output recovery through session-pending-input-legacy-output.kernel.ts.",
+          "Three worker paths reach readIndexedTranscriptReport (session-accessor.sqlite-transcript-reports.worker.ts, session-cold-storage-read.worker.ts, and legacy owed output recovery through session-pending-input-legacy-output.kernel.ts). readIndexedCustomBranchSequences is called only by readSessionTranscriptMaintenance in session-transcript-hydration-read.worker.ts, and readIndexedTranscriptHeader is shared exclusively by those two indexed readers.",
       },
       {
         tier: "W",

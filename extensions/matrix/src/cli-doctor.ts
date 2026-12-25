@@ -29,7 +29,7 @@ export function registerMatrixDoctorCommands(
         rootDir,
       }));
       if (options.json) {
-        console.log(JSON.stringify({ blocked: accounts }, null, 2));
+        process.stdout.write(`${JSON.stringify({ blocked: accounts }, null, 2)}\n`);
       } else {
         console.log(
           accounts.length

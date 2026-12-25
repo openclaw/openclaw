@@ -320,6 +320,7 @@ export function createEngineIdleScenarios(durationMs = 30_000): readonly EngineS
         {
           ...clocks,
           fixtureOverrides: (_sandbox, base) => ({
+            assistantAvatar: "",
             sessions: base.sessions.map((row, index) =>
               index > count && index <= 200
                 ? { ...row, hasActiveRun: false, activeRunIds: [], status: "done" }
@@ -338,8 +339,9 @@ export function createEngineIdleScenarios(durationMs = 30_000): readonly EngineS
             }
             await page.waitForFunction(
               (expected) =>
-                document.querySelectorAll(".sidebar-recent-session openclaw-elapsed-time")
-                  .length === expected,
+                document.querySelectorAll(
+                  ".sidebar-recent-session :is(.session-glyph__ring, .session-glyph__trace)",
+                ).length === expected,
               count,
             );
             const viewport = page.viewportSize()!;
@@ -358,10 +360,10 @@ export function createEngineIdleScenarios(durationMs = 30_000): readonly EngineS
         desktop,
         {
           ...desktop,
-          id: "idle-sidebar-clock-mobile-open-1",
+          id: "idle-sidebar-running-mobile-open-1",
           viewports: ["mobile"],
           expected:
-            "A touch-capable mobile page retains one visible running-session clock in its open navigation drawer without input.",
+            "A touch-capable mobile page retains one visible running-session ring in its open navigation drawer without input.",
           prepare: async (page, gateway) => {
             await desktop.prepare(page, gateway);
             const viewport = page.viewportSize()!;
@@ -369,18 +371,12 @@ export function createEngineIdleScenarios(durationMs = 30_000): readonly EngineS
               const drawer = document.querySelector<HTMLElement>(
                 ".shell--mobile-nav.shell--nav-drawer-open > .shell-nav",
               );
-              const runningClocks = drawer?.querySelectorAll<HTMLElement>(
-                ".sidebar-recent-session openclaw-elapsed-time",
+              const rings = drawer?.querySelectorAll(
+                ".sidebar-recent-session :is(.session-glyph__ring, .session-glyph__trace)",
               );
-              const clock = runningClocks?.[0];
-              const row = clock?.closest(".sidebar-recent-session");
-              const clockStyle = clock ? getComputedStyle(clock) : undefined;
-              const range = document.createRange();
-              if (clock) {
-                range.selectNodeContents(clock);
-              }
-              const bounds = range.getBoundingClientRect();
-              const port = clock?.closest(".sidebar-shell__body")?.getBoundingClientRect();
+              const ring = rings?.[0];
+              const bounds = ring?.getBoundingClientRect() ?? new DOMRect();
+              const port = ring?.closest(".sidebar-shell__body")?.getBoundingClientRect();
               return {
                 viewport: innerWidth === width && innerHeight === height,
                 coarsePointer: matchMedia("(pointer: coarse)").matches,
@@ -389,16 +385,10 @@ export function createEngineIdleScenarios(durationMs = 30_000): readonly EngineS
                   drawer?.getAttribute("aria-modal") === "true" &&
                   drawer.getAttribute("aria-hidden") !== "true" &&
                   !drawer.inert,
-                oneClock: runningClocks?.length === 1,
-                visibleRow:
-                  row?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) === true,
-                labeledClock: Boolean(clock?.textContent?.trim()),
-                running: Boolean(
-                  row?.querySelector(".session-glyph__ring, .session-glyph__trace-run"),
-                ),
-                visibleText:
-                  clockStyle?.visibility === "visible" &&
-                  clockStyle.opacity !== "0" &&
+                oneRing: rings?.length === 1,
+                visibleRing:
+                  ring?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ===
+                    true &&
                   bounds.width > 0 &&
                   bounds.height > 0 &&
                   bounds.right > 0 &&
@@ -409,7 +399,7 @@ export function createEngineIdleScenarios(durationMs = 30_000): readonly EngineS
             }, viewport);
             if (Object.values(ready).some((condition) => !condition)) {
               throw new Error(
-                `Mobile idle requires the selected touch viewport, an open modal drawer, and one visible running-session clock: ${JSON.stringify(ready)}`,
+                `Mobile idle requires the selected touch viewport, an open modal drawer, and one visible running-session ring: ${JSON.stringify(ready)}`,
               );
             }
           },

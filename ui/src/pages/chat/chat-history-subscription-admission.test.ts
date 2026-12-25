@@ -132,6 +132,24 @@ it.each<[string, boolean]>([
 });
 
 it.each([false, true])(
+  "keeps the timeout outcome of a failed subscription (history waiting: %s)",
+  async (waiting) => {
+    const admitted = createDeferred<never>();
+    const state = makeChatHost({
+      sessionKey: "agent:main:selected",
+      requestHandlers: { "sessions.messages.subscribe": () => admitted.promise },
+    });
+    onTestFinished(() => state.sessions.dispose());
+    const subscription = syncSelectedSessionMessageSubscription(state);
+    const history = waiting ? loadChatHistory(state) : undefined;
+    admitted.reject(new GatewayRequestError({ code: "GATEWAY_TIMEOUT", message: "Too slow" }));
+    await Promise.all([subscription, history]);
+
+    expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", outcome: "timeout" });
+  },
+);
+
+it.each([false, true])(
   "subscribes authenticated people with only session read (recipient capability: %s)",
   async (advertised) => {
     const key = "agent:main:creator";

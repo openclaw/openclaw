@@ -16,10 +16,13 @@ import {
 } from "../../lib/openclaw-id/account.ts";
 import { openClawIdFeatureSignal } from "../../lib/openclaw-id/feature-lifetime.ts";
 import {
+  openOwnerKitProvider,
+  type OwnerKitProblem,
+} from "../../lib/openclaw-id/owner-kit-provider.ts";
+import {
   canSetUpRemoteAccess,
   distinguishMembers,
   prepareRemoteSetup,
-  supportsOwnerKit,
   type FormerPeople,
   type RemoteSetupApproval,
 } from "../../lib/openclaw-id/remote-setup.ts";
@@ -164,6 +167,8 @@ export function showRemoteSetupDialog(options: Options) {
       const [excluded, setExcluded] = createSignal(new Set<string>());
       const [awaitingPopup, setAwaitingPopup] = createSignal(false);
       const [profile, setProfile] = createSignal<ProfileNotice | null>(null);
+      const [kitProblem, setKitProblem] = createSignal<OwnerKitProblem>("browser");
+      const [loadingKit, setLoadingKit] = createSignal(false);
       const [saved, setSaved] = createSignal(false);
       const [matched, setMatched] = createSignal(false);
       const upgrade = () => status().upgrade;
@@ -228,6 +233,23 @@ export function showRemoteSetupDialog(options: Options) {
         readGatewayOperatorAccess(gateway.snapshot).canAdmin;
       const usesDeviceCode = options.status.accountSignIn === "device";
       const dialogLifetime = new AbortController();
+      let kitProvider: Parameters<typeof prepareRemoteSetup>[1] | undefined;
+      const canMakeKit = async () => {
+        if (!kitProvider) {
+          setLoadingKit(true);
+          setStep("progress");
+          const support = await openOwnerKitProvider(dialogLifetime.signal).finally(() =>
+            setLoadingKit(false),
+          );
+          if ("problem" in support) {
+            setKitProblem(support.problem);
+            setStep("unsupported");
+            return false;
+          }
+          kitProvider = support.provider;
+        }
+        return true;
+      };
       let account: OpenClawIdSignedIn;
       let ownerAccountId: string | undefined;
       let signedInAs: string | undefined;
@@ -306,8 +328,7 @@ export function showRemoteSetupDialog(options: Options) {
         }
       };
       const changes = async (next: OpenClawIdStatusResult) => {
-        if (next.upgrade && !insecureDiscovery(next) && !(await supportsOwnerKit())) {
-          setStep("unsupported");
+        if (next.upgrade && !insecureDiscovery(next) && !(await canMakeKit())) {
           return;
         }
         setStep("changes");
@@ -650,11 +671,15 @@ export function showRemoteSetupDialog(options: Options) {
         if (!address) {
           throw new Error("Missing address");
         }
+        if (!kitProvider) {
+          throw new Error("Missing recovery kit provider");
+        }
         const upgrading = Boolean(upgrade());
         let setup: Setup;
         try {
           setup = await prepareRemoteSetup(
             client,
+            kitProvider,
             {
               hostname: address,
               accountId: account.sub,
@@ -766,8 +791,8 @@ export function showRemoteSetupDialog(options: Options) {
               if (!needsHttps()) {
                 await signIn();
               }
-            } else {
-              setStep((await supportsOwnerKit()) ? "sign" : "unsupported");
+            } else if (await canMakeKit()) {
+              setStep("sign");
             }
             return;
           case "cancel":
@@ -876,8 +901,9 @@ export function showRemoteSetupDialog(options: Options) {
             return 2;
           case "confirm":
           case "expired":
-          case "progress":
             return 3;
+          case "progress":
+            return loadingKit() ? 1 : 3;
           case "people":
             return 4;
           default:
@@ -927,13 +953,15 @@ export function showRemoteSetupDialog(options: Options) {
         );
       const progress = () =>
         t(
-          upgrade()?.state === "retiring"
-            ? "openclawId.remoteRetiring"
-            : upgrade()?.state === "confirmed"
-              ? "openclawId.remoteConfirmed"
-              : upgrade()?.state === "preparing"
-                ? "openclawId.remotePreparing"
-                : "openclawId.remoteSwitching",
+          loadingKit()
+            ? "openclawId.remoteKitLoading"
+            : upgrade()?.state === "retiring"
+              ? "openclawId.remoteRetiring"
+              : upgrade()?.state === "confirmed"
+                ? "openclawId.remoteConfirmed"
+                : upgrade()?.state === "preparing"
+                  ? "openclawId.remotePreparing"
+                  : "openclawId.remoteSwitching",
         );
       return (
         <openclaw-modal-dialog
@@ -1028,7 +1056,15 @@ export function showRemoteSetupDialog(options: Options) {
                   </Show>
                 </Match>
                 <Match when={step() === "unsupported"}>
-                  <p>{t("openclawId.remoteUnsupported")}</p>
+                  <p>
+                    {t(
+                      {
+                        insecure: "openclawId.remoteKitInsecure",
+                        browser: "openclawId.remoteKitBrowser",
+                        module: "openclawId.remoteKitModule",
+                      }[kitProblem()],
+                    )}
+                  </p>
                 </Match>
                 <Match when={step() === "sign"}>
                   <p>{t("openclawId.remoteSign")}</p>
@@ -1120,7 +1156,7 @@ export function showRemoteSetupDialog(options: Options) {
                   <Show when={!message()}>
                     <p role="status">{progress()}</p>
                   </Show>
-                  <Show when={upgrade()}>
+                  <Show when={upgrade() && !loadingKit()}>
                     <p>{t("openclawId.remoteDuring")}</p>
                   </Show>
                 </Match>

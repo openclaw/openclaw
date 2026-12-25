@@ -226,6 +226,15 @@ export function createChatPageState(
       syncRouteBindings();
       retainedSessions.settleRoute();
     }
+    if (data) {
+      const pane = retainedSessions.findPane(layout.activePaneId, data.sessionKey);
+      const shownHref = routeHref;
+      void pane?.updateComplete?.then(() => {
+        if (!disposed && conversationPresented() && window.location.href === shownHref) {
+          pane.settleSessionSwitch?.();
+        }
+      });
+    }
     if (data && routeHandoffRendered && renderedSnapshot?.options.pane.data === data) {
       const pane = retainedSessions.findPane(renderedSnapshot.layout.activePaneId, data.sessionKey);
       const draftRouteHref = routeHref;
