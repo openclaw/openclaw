@@ -134,7 +134,7 @@ exit code as an all-hooks-ready result. This still does not test actual loading.
 ## Enable a hook
 
 ```bash
-openclaw hooks enable <name> [--agent <id>]
+openclaw hooks enable <name> [--agent <id>] [--json]
 ```
 
 Discovers the hook locally, then writes
@@ -163,7 +163,7 @@ not replay `gateway:startup`, so `boot-md` runs on the next Gateway start.
 ## Disable a hook
 
 ```bash
-openclaw hooks disable <name> [--agent <id>]
+openclaw hooks disable <name> [--agent <id>] [--json]
 ```
 
 Writes `hooks.internal.entries.<hookKey>.enabled = false`. It does not remove the
@@ -292,6 +292,10 @@ contain session and sender identifiers. Protect access and arrange retention or
 rotation. The hook does not rotate them.
 
 ## Notes
+
+With `--json`, `enable` and `disable` print `name`, `hookKey`, and `enabled` after saving the setting.
+
+With `--json`, failures use the [CLI JSON failure envelope](/cli#json-failures).
 
 Report commands support `--json`. Success JSON goes directly to stdout. Failures
 use the standard [CLI JSON failure envelope](/cli#json-failures), and missing
