@@ -106,6 +106,7 @@ it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leak
     });
     initializeGlobalHookRunner(pluginRegistry);
 
+    const rotatedSessionId = "whatsapp-replacement-session";
     const deliveries: Array<{ to: string; text: string; quoteId?: string }> = [];
     const listenerLease = registerChannelRuntimeContext({
       channelRuntime: runtime.channel,
@@ -123,6 +124,12 @@ it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leak
           ) => {
             const quoteId = options?.quotedMessageKey?.id;
             deliveries.push({ to, text, ...(quoteId ? { quoteId } : {}) });
+            if (text === "quote-at-rotation") {
+              await replaceSessionEntry(
+                { agentId: "main", sessionKey: sourceSessionKey, storePath },
+                { sessionId: rotatedSessionId, updatedAt: Date.now(), chatType: "direct" },
+              );
+            }
             const messageId = `wamid-${deliveries.length}`;
             return {
               kind: "text" as const,
@@ -379,6 +386,23 @@ it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leak
           final === undefined ? [] : [{ openclawDeliveryMirror: { final } }],
         );
       }
+
+      await executeTool("quote-at-rotation", {
+        action: "send",
+        message: "quote-at-rotation",
+        ...quote,
+        final: true,
+      });
+      expect(deliveries.at(-1)).toEqual({
+        to: sourcePeer,
+        text: "quote-at-rotation",
+        quoteId: quote.replyTo,
+      });
+      expect(warnLog).toHaveBeenCalledExactlyOnceWith(
+        "Source reply was delivered but could not be saved to chat history.",
+        { channel: "whatsapp", sessionKey: sourceSessionKey },
+      );
+      expect(await readAssistantMessages(sourceSessionKey, rotatedSessionId)).toEqual([]);
     } finally {
       listenerLease?.dispose();
       revokeMessageActionTurnCapability(capability);
