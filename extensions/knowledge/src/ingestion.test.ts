@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { copyFile, cp, writeFile, readFile, rename } from "node:fs/promises";
 import path from "node:path";
+import * as memoryHistory from "openclaw/plugin-sdk/memory-host-search";
 import { Check } from "typebox/value";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { contract } from "./contract.js";
@@ -532,11 +533,37 @@ function literalClaim(
   };
 }
 
-it.each(["deleted", "edited", "unavailable", "legacy", "unrelated", "excerpt", "partial"] as const)(
+const acceptedMemoryGroupChanges = [
+  "deleted",
+  "edited",
+  "unavailable",
+  "legacy",
+  "unrelated",
+  "excerpt",
+  "partial",
+  "history",
+  "history-unrelated",
+] as const;
+
+it.each(acceptedMemoryGroupChanges)(
   "resumes an accepted memory group when the latest row is %s",
   async (change) => {
     const f = await batchFixture();
-    const unrelated = change === "unrelated" || change === "excerpt";
+    const history = change === "history" || change === "history-unrelated";
+    if (history) {
+      f.owner.tool.sessionKey = "agent:main:memory-import";
+      f.owner.tool.workspaceDir = tempDirs.make("knowledge-import-workspace-");
+      const reader = vi.spyOn(memoryHistory, "openMemoryHistoryReader").mockResolvedValue({
+        assertCurrent() {},
+        close() {},
+        listSources: async () => [],
+        canResume: async () => true,
+        open: async () => null,
+      });
+      onTestFinished(() => reader.mockRestore());
+    }
+    const unrelated =
+      change === "unrelated" || change === "excerpt" || change === "history-unrelated";
     const partial = change === "partial";
     const text = "Morgan attended the review.";
     const entries = ["one", "two"].map((id) => ({ id, text, category: "fact", createdAt: 1234 }));
@@ -591,7 +618,10 @@ it.each(["deleted", "edited", "unavailable", "legacy", "unrelated", "excerpt", "
     }
     const observe = vi.fn<(progress: { expectsLanceDb?: boolean }) => void>();
     f.owner.tool.toolBindings = {
-      knowledge_scribe: { kind: "memory", sources: ["memory-md", "lancedb"] },
+      knowledge_scribe: {
+        kind: "memory",
+        sources: ["memory-md", "lancedb", ...(history ? ["sessions"] : [])],
+      },
       knowledge_memory_import_progress: observe,
       knowledge_memory_import_expects_lancedb: false,
       knowledge_memory_import_lancedb: { read },
@@ -600,9 +630,32 @@ it.each(["deleted", "edited", "unavailable", "legacy", "unrelated", "excerpt", "
       openKeyedStoreV2: () => ({ lookupMany: async () => [] }),
     });
     const check = async () => {
-      await f.service.memory_import_progress({ operation: "check", files: [] }, f.owner);
+      await f.service.memory_import_progress(
+        { operation: "check", ...(history ? {} : { files: [] }) },
+        f.owner,
+      );
       return observe.mock.lastCall?.[0].expectsLanceDb;
     };
+    if (history) {
+      if (unrelated) {
+        await expect(check()).rejects.toThrow(/publication pending/);
+        expect(interrupted.mutation(f.access(), claims[0]!.requestId).receipt?.state).toBe(
+          "accepted",
+        );
+        expect(read).not.toHaveBeenCalled();
+        return;
+      }
+      await check();
+      expect(read).not.toHaveBeenCalled();
+      for (const { requestId } of claims) {
+        expect((await f.service.mutation({ requestId }, f.owner)).receipt?.state).toBe("published");
+      }
+      expect((await f.service.records_detail({}, f.owner)).total).toBe(2);
+      await expect(
+        f.service.memory_import_progress({ operation: "import_lancedb" }, f.owner),
+      ).resolves.toMatchObject({ completed: ["lancedb"], saved: 0, alreadyKnown: 2 });
+      return;
+    }
     if (change === "unavailable") {
       expect(await check()).toBe(true);
       expect(read).not.toHaveBeenCalled();

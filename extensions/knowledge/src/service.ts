@@ -530,6 +530,25 @@ export function createKnowledgeService(
               );
             }
             if (history) {
+              await runtime.enqueue(
+                access.assertCurrent,
+                async () => {
+                  if (await runtime.client.call("memoryImportPending", access)) {
+                    savedMemories = true;
+                    const latest = (await runtime.client.call("history", access, { limit: 1 }))
+                      .mutations[0];
+                    const source =
+                      latest &&
+                      (await runtime.client.call("historyPublicationSource", access, {
+                        requestId: latest.requestId,
+                      }));
+                    if (latest && !source) {
+                      await runtime.client.call("resumeMemoryImport", access);
+                    }
+                  }
+                },
+                { signal: access.signal },
+              );
               const { importMemoryHistorySource } = await import("./memory-history-import.js");
               await importMemoryHistorySource({ api, tool, runtime, access, recoverOnly: true });
             }

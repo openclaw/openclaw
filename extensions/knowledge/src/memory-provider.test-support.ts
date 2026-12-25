@@ -129,8 +129,12 @@ export async function memoryFixture(
     vaultId,
     root,
     interruptHistory() {
-      // oxlint-disable-next-line typescript/unbound-method -- Invoked below with the original client receiver.
-      const original = StorageClient.prototype.call;
+      const descriptor: TypedPropertyDescriptor<StorageClient["call"]> | undefined =
+        Object.getOwnPropertyDescriptor(StorageClient.prototype, "call");
+      const original = descriptor?.value;
+      if (!original) {
+        throw new Error("Storage call implementation is unavailable");
+      }
       return vi.spyOn(StorageClient.prototype, "call").mockImplementation(function (
         this: StorageClient,
         op,
