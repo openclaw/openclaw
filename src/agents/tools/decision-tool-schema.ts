@@ -24,22 +24,22 @@ const criteriaByQuestionType = {
   score: { type: "array", minItems: 2, items: entry },
 };
 
+const contractVersion = {
+  type: "integer",
+  const: 2,
+  description: "Use 2 for tagged state and native question types; omit for legacy text/JSON state.",
+} as const;
+
+const stateDescription =
+  "With contractVersion 2: {type: 'text', text}, {type: 'json', value}, {type: 'image' | 'audio' | 'video' | 'document', dataUri, text?}, or {type: 'list', items: [{id, content}]}. Use one inline base64 data URI (up to 4 MiB decoded). Images: PNG/JPEG/WebP. Documents: PDF. The selected model must support the media type.";
+
 export const DecisionEvaluateInput = Type.Unsafe({
   type: "object",
   additionalProperties: false,
   required: ["state", "questions"],
   properties: {
-    contractVersion: {
-      type: "integer",
-      const: 2,
-      description:
-        "Use 2 for tagged state and native question types; omit for legacy text/JSON state.",
-    },
-    state: {
-      ...entry,
-      description:
-        "With contractVersion 2: {type: 'text', text}, {type: 'json', value}, {type: 'image' | 'audio' | 'video' | 'document', dataUri, text?}, or {type: 'list', items: [{id, content}]}. Use one inline base64 data URI (up to 4 MiB decoded). Images: PNG/JPEG/WebP. Documents: PDF. The selected model must support the media type.",
-    },
+    contractVersion,
+    state: { ...entry, description: stateDescription },
     questions: {
       type: "object",
       minProperties: 1,
@@ -74,6 +74,42 @@ export const DecisionEvaluateInput = Type.Unsafe({
             },
           },
         ],
+      },
+    },
+  },
+});
+
+const unionFreeEntry = {
+  type: ["string", "object", "array", "null"],
+  additionalProperties: true,
+  items: {},
+};
+
+export const DecisionEvaluateUnionFreeInput = Type.Unsafe({
+  type: "object",
+  additionalProperties: false,
+  required: ["state", "questions"],
+  properties: {
+    contractVersion,
+    state: { ...unionFreeEntry, description: stateDescription },
+    questions: {
+      type: "object",
+      minProperties: 1,
+      additionalProperties: {
+        type: "object",
+        additionalProperties: false,
+        required: ["type"],
+        properties: {
+          type: { type: "string", enum: ["boolean", "choice", "score", "sort", "box", "tags"] },
+          instructions: { ...unionFreeEntry, description: "Required and non-null for box." },
+          criteria: {
+            type: ["object", "array", "null"],
+            additionalProperties: unionFreeEntry,
+            items: unionFreeEntry,
+            description:
+              "choice (required): object of at least 2 labels to descriptions. score (required): array of at least 2 levels, lowest first. tags (required): object of tag IDs to descriptions. boolean (optional): object with true and/or false descriptions, or null. Omit for sort and box.",
+          },
+        },
       },
     },
   },

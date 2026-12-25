@@ -1,3 +1,4 @@
+import { validateToolArguments } from "@openclaw/llm-core/validation";
 import type { ModelDecisionCapabilities } from "@openclaw/model-catalog-core/model-catalog-types";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
@@ -5,18 +6,25 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import type { ModelCompatConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderDecisionOutcome } from "../decisions/provider-outcomes.js";
 import type { DecisionProviderV1 } from "../decisions/provider-types.js";
 import { registered } from "../decisions/runtime.test-support.js";
 import type { DecisionBatch } from "../decisions/types.js";
 import {
+  inspectDeepSeekToolSchemas,
+  normalizeDeepSeekToolSchemas,
+} from "../plugin-sdk/provider-tools.js";
+import {
   clearCurrentPluginMetadataSnapshot,
   setCurrentPluginMetadataSnapshotState,
 } from "../plugins/current-plugin-metadata-state.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { finalizeAgentTools } from "./agent-tools.finalize.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
 
 const batch: DecisionBatch = {
@@ -175,4 +183,103 @@ it("propagates caller cancellation before and during provider work", async () =>
   await entered.promise;
   controller.abort(cancellation);
   await rejection;
+});
+
+function deepSeekTool(modelCompat?: ModelCompatConfig) {
+  const finalized = finalizeAgentTools({
+    tools: [requiredTool()],
+    modelProvider: "deepseek",
+    modelId: "deepseek-v4-pro",
+    modelCompat,
+    hookContext: {},
+    wrapBeforeToolCallHook: false,
+  });
+  const context = {
+    provider: "deepseek",
+    modelId: "deepseek-v4-pro",
+    model: { compat: modelCompat } as ProviderRuntimeModel,
+    tools: finalized,
+  };
+  const tools = normalizeDeepSeekToolSchemas(context);
+  expect(inspectDeepSeekToolSchemas({ ...context, tools })).toEqual([]);
+  return expectDefined(tools[0], "DeepSeek decision tool");
+}
+
+function validateOnDeepSeek(args: Record<string, unknown>, modelCompat?: ModelCompatConfig) {
+  fixture();
+  const tool = deepSeekTool(modelCompat);
+  return validateToolArguments(tool, {
+    type: "toolCall",
+    id: "call",
+    name: tool.name,
+    arguments: args,
+  });
+}
+
+it.each([
+  ["boolean", { type: "boolean", criteria: { true: "failed", false: "passed" } }],
+  ["boolean without criteria", { type: "boolean", criteria: null }],
+  ["choice", { type: "choice", criteria: { build: "Build step", test: { step: 2 } } }],
+  ["score", { type: "score", criteria: ["low", null, "high"] }],
+  ["sort", { type: "sort", instructions: { by: "urgency" } }],
+  ["box", { type: "box", instructions: "Find the button" }],
+  ["tags", { type: "tags", criteria: { bug: "A defect" } }],
+])("accepts %s questions with structured state on DeepSeek", (_name, question) => {
+  for (const state of [{ type: "json", value: { code: 1 } }, ["a", 1], "text", null]) {
+    const args = { contractVersion: 2, state, questions: { q: question } };
+    expect(validateOnDeepSeek(args)).toEqual(args);
+  }
+});
+
+it("keeps the DeepSeek schema when model compatibility strips keywords", () => {
+  const modelCompat = { unsupportedToolSchemaKeywords: ["minItems", "description"] };
+  expect(JSON.stringify(deepSeekTool(modelCompat).parameters)).not.toMatch(
+    /"(?:minItems|description)":/,
+  );
+  for (const question of [
+    { type: "score", criteria: ["low", "high"] },
+    { type: "choice", criteria: { build: "Build step", test: "Test step" } },
+  ]) {
+    const args = { state: { code: 1 }, questions: { q: question } };
+    expect(validateOnDeepSeek(args, modelCompat)).toEqual(args);
+  }
+});
+
+it("decodes JSON-encoded criteria on DeepSeek", () => {
+  const questions = (criteria: unknown, type: string) => ({
+    state: "s",
+    questions: { q: { type, criteria } },
+  });
+  expect(validateOnDeepSeek(questions('{"true":"failed"}', "boolean"))).toEqual(
+    questions({ true: "failed" }, "boolean"),
+  );
+  expect(validateOnDeepSeek(questions('["low","high"]', "score"))).toEqual(
+    questions(["low", "high"], "score"),
+  );
+});
+
+it.each([
+  [{ type: "boolean", criteria: { maybe: "retry" } }, 'only "true" and "false" to descriptions'],
+  [{ type: "choice", criteria: { only: "one" } }, "at least 2 labels to descriptions"],
+  [{ type: "choice" }, "at least 2 labels to descriptions"],
+  [{ type: "score", criteria: { low: "a", high: "b" } }, "an array of at least 2 descriptions"],
+  [{ type: "score", criteria: [1, 2] }, "a description can be a string"],
+  [{ type: "tags", criteria: {} }, "at least 1 tag ID"],
+  [{ type: "sort", criteria: { a: "b" } }, "criteria must be omitted"],
+  [{ type: "box", instructions: null }, "instructions are required"],
+])("names the invalid question and its rule for %j on DeepSeek", async (question, rule) => {
+  const evaluate = fixture();
+  const questions = { ok: { type: "boolean" }, q: question };
+  for (const args of [
+    { state: "secret evidence", questions },
+    { contractVersion: 2, state: { type: "text", text: "secret evidence" }, questions },
+  ]) {
+    const error = await deepSeekTool()
+      .execute("call", args)
+      .catch((reason: unknown) => String(reason));
+    expect(error).toContain(`Invalid decision_evaluate input: question "q" (${question.type}): `);
+    expect(error).toContain(rule);
+    expect(error).not.toMatch(/secret evidence|retry/);
+  }
+  expect(evaluate).not.toHaveBeenCalled();
 });
