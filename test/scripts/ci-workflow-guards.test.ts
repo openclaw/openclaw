@@ -1203,7 +1203,7 @@ AFTER_CD
       packages: "write",
     });
     expect(releaseWorkflow.jobs.approve.environment).toBe("docker-release");
-    expect(releaseWorkflow.jobs.publish.environment).toBeUndefined();
+    expect(releaseWorkflow.jobs.publish.environment).toBe("docker-publish");
     expect(releaseWorkflow.jobs.publish.needs).toContain("approve");
   });
 
@@ -2744,21 +2744,10 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
     const javaStep = requiredWorkflowStep(action.runs.steps, "Setup Java");
     const installStep = requiredWorkflowStep(action.runs.steps, "Install Android SDK packages");
 
-    expect(javaStep.uses).toBe("actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad");
-    expect(javaStep.with).toMatchObject({
-      distribution: "temurin",
-      "java-version": 17,
-    });
-    expect(javaStep.with?.["set-default"]).not.toBe(false);
-    const gradleJavaStep = requiredWorkflowStep(action.runs.steps, "Setup Gradle Java");
-    expect(gradleJavaStep).toMatchObject({
+    expect(javaStep).toMatchObject({
       id: "gradle-java",
-      uses: javaStep.uses,
-      with: {
-        distribution: "temurin",
-        "java-version": "${{ inputs.gradle-java-version }}",
-        "set-default": false,
-      },
+      env: { GRADLE_JAVA_VERSION: "${{ inputs.gradle-java-version }}" },
+      run: 'bash "$GITHUB_ACTION_PATH/setup-java.sh"',
     });
     expect(action.outputs["gradle-java-home"].value).toBe("${{ steps.gradle-java.outputs.path }}");
     expect(action.outputs["gradle-java-version"].value).toBe(
@@ -2776,6 +2765,27 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
       (step: WorkflowStep) => step.uses === "./.github/actions/setup-android-toolchain",
     );
     expect(releaseSetup?.with).not.toHaveProperty("gradle-java-version");
+    for (const [file, job] of [
+      ["android-emulator-diagnostic.yml", "diagnose"],
+      ["android-release-e2e.yml", "qualify"],
+      ["codeql-android-critical-security.yml", "android"],
+    ] as const) {
+      const jobs = readWorkflow(`.github/workflows/${file}`).jobs;
+      const setup = jobs[job]?.steps?.find((step: WorkflowStep) =>
+        step.uses?.endsWith("/setup-android-toolchain"),
+      );
+      expect(setup?.with?.["gradle-java-version"], file).toBe("21");
+    }
+    const testbox = readWorkflow(".github/actions/prepare-testbox-shell/action.yml");
+    const ssh = requiredWorkflowStep(
+      testbox.runs.steps,
+      "Expose Android tools to Testbox commands",
+    );
+    expect(ssh.run).toContain(
+      'org.gradle.java.installations.paths=%s,%s\\n\' "$JAVA_HOME" "$ANDROID_GRADLE_JAVA_HOME"',
+    );
+    expect(ssh.run).toContain("org.gradle.java.installations.auto-detect=false");
+    expect(ssh.run).toContain("org.gradle.java.installations.auto-download=false");
     expect(action.inputs["cache-mode"].default).toBe("off");
     expect(sdkRestoreStep.if).toBe("inputs.cache-mode != 'off'");
     expect(sdkRestoreStep.uses).toBe(CACHE_V5);
@@ -8810,6 +8820,8 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
       .filter(([, job]) => JSON.stringify(job).includes("${{ secrets.TAURI_SIGNING_PRIVATE_KEY"))
       .map(([name]) => name),
   ).toEqual(["sign_linux", "sign_desktop"]);
+  expect(linux.jobs.sign_linux.environment).toBe("release-signing");
+  expect(linux.jobs.sign_desktop.environment).toBe("release-signing");
   const linuxSteps = linux.jobs.validate_release.steps as WorkflowStep[];
   expect(requiredWorkflowStep(linuxSteps, "Checkout trusted release tooling").with).toMatchObject({
     ref: "${{ steps.request.outputs.workflow_sha }}",
