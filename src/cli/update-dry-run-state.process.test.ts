@@ -1,5 +1,6 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { copyFileSync, linkSync, mkdirSync, readdirSync } from "node:fs";
 import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
@@ -113,16 +114,38 @@ async function snapshotTree(root: string, includeLogs = false): Promise<string[]
   return snapshot;
 }
 
+function linkTreeSync(source: string, target: string) {
+  mkdirSync(target, { recursive: true });
+  for (const entry of readdirSync(source, { withFileTypes: true })) {
+    const from = path.join(source, entry.name);
+    const to = path.join(target, entry.name);
+    if (entry.isDirectory()) {
+      linkTreeSync(from, to);
+    } else if (entry.isFile()) {
+      try {
+        linkSync(from, to);
+      } catch {
+        copyFileSync(from, to);
+      }
+    }
+  }
+}
+
 function runUpdateProcess(
   root: string,
   args: string[],
   env: NodeJS.ProcessEnv = {},
   preload?: string,
   nodeExecutable?: string,
+  launcher?: string,
 ) {
   return runCliProcessChild({
     nodeExecutable,
-    nodeArgs: [...(preload ? ["--import", preload] : []), path.resolve("openclaw.mjs"), ...args],
+    nodeArgs: [
+      ...(preload ? ["--import", preload] : []),
+      launcher ?? path.resolve("openclaw.mjs"),
+      ...args,
+    ],
     env: {
       ...process.env,
       ...clearedChildEnv,
@@ -198,25 +221,43 @@ describe("update process state", () => {
     });
     const address = mirror.address();
     const port = typeof address === "object" && address ? address.port : 0;
+    const repoRoot = path.resolve(".");
+    const pkgBase = path.join(repoRoot, ".artifacts", `update-status-pkg-${randomUUID()}`);
     try {
       const appData = path.join(root, "appdata");
       const cache = path.join(root, "cache");
+      const pkgRoot = path.join(pkgBase, "node_modules", "openclaw");
       await fs.mkdir(appData, { recursive: true });
       await fs.mkdir(cache, { recursive: true });
+      await fs.mkdir(pkgRoot, { recursive: true });
+      for (const entry of await fs.readdir(repoRoot, { withFileTypes: true })) {
+        if (entry.isFile() && (entry.name.endsWith(".mjs") || entry.name === "package.json")) {
+          await fs.copyFile(path.join(repoRoot, entry.name), path.join(pkgRoot, entry.name));
+        }
+      }
+      linkTreeSync(path.join(repoRoot, "dist"), path.join(pkgRoot, "dist"));
       await fs.writeFile(
         path.join(root, ".npmrc"),
         `registry=http://127.0.0.1:${port}/
 `,
       );
-      const args = ["update", "status", "--timeout", "4", "--json"];
+      const args = ["update", "status", "--timeout", "10", "--json"];
       const before = await snapshotTree(root, true);
-      const status = await runUpdateProcess(root, args, {
-        LOCALAPPDATA: appData,
-        XDG_CACHE_HOME: cache,
-      });
+      const status = await runUpdateProcess(
+        root,
+        args,
+        {
+          LOCALAPPDATA: appData,
+          XDG_CACHE_HOME: cache,
+        },
+        undefined,
+        undefined,
+        path.join(pkgRoot, "openclaw.mjs"),
+      );
       expect(status.code, status.stderr).toBe(0);
       const { activeRun, lastRun, update } = JSON.parse(status.stdout);
       expect([activeRun, lastRun]).toEqual([undefined, undefined]);
+      expect(update.installKind).toBe("package");
       expect(update.registry.error).toContain("TimeoutError: request timed out");
       expect(requests.length).toBeGreaterThan(0);
       expect(await snapshotTree(root, true)).toEqual(before);
@@ -228,6 +269,7 @@ describe("update process state", () => {
       await new Promise<void>((resolve) => {
         mirror.close(() => resolve());
       });
+      await fs.rm(pkgBase, { recursive: true, force: true });
     }
   });
 
