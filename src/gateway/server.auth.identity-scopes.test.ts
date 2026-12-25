@@ -1142,6 +1142,9 @@ test("keeps a personal sign-in when the same browser signs in with the shared to
     const browser = { deviceId, role: "operator" };
 
     const beforeRotation = await saveWork(shared.ws);
+    const replaced = await ensureDeviceToken({ ...browser, scopes: UPGRADE_SCOPES });
+    expect(replaced?.token).not.toBe(personalToken);
+    await tailscale(login, { ...options, prePairDevice: false });
     (await beforeRotation()).release();
     expect(await rotateDeviceToken(browser)).toMatchObject({ ok: true });
     await expect(beforeRotation()).rejects.toThrow(ended);
@@ -1166,6 +1169,8 @@ test("keeps a personal sign-in when the same browser signs in with the shared to
     const beforeSecondRevoke = await saveWork((await signInShared()).ws);
     (await beforeSecondRevoke()).release();
     expect(await revokeDeviceToken(browser)).toMatchObject({ ok: true });
+    expect(await ensureDeviceToken({ ...browser, scopes: UPGRADE_SCOPES })).toBeTruthy();
+    await expect(beforeSecondRevoke()).rejects.toThrow(ended);
     expect(await rotateDeviceToken(browser)).toMatchObject({ ok: true });
     await expect(beforeSecondRevoke()).rejects.toThrow(ended);
   });

@@ -41,7 +41,9 @@ export function createDeviceAuthToken(params: {
     scopes: params.scopes,
     person: params.person,
     issuer: params.issuer ?? (params.preserveExistingIssuer ? params.existing?.issuer : undefined),
-    createdAtMs: params.existing?.createdAtMs ?? params.now,
+    createdAtMs: params.existing?.revokedAtMs
+      ? params.now
+      : (params.existing?.createdAtMs ?? params.now),
     rotatedAtMs: params.rotatedAtMs,
     revokedAtMs: undefined,
     lastUsedAtMs: params.existing?.lastUsedAtMs,
