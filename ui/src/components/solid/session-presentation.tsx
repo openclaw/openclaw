@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { Match, Show, Switch, createMemo, createSignal } from "solid-js";
+import { Match, Show, Switch, createMemo } from "solid-js";
 import type {
   SessionParticipant,
   SessionParticipantIdentity,
@@ -27,14 +27,10 @@ import {
   type SessionRowBadgesParams,
 } from "../session-row-badge-presentation.ts";
 import type { resolveSidebarSessionSubtitle } from "../session-row-subtitle.ts";
-import { createSessionRunVisibility as sessionRunVisibility } from "../session-run-visibility-controller.ts";
 import { ChannelAvatar } from "./channel-avatar.tsx";
 import "../tooltip.ts";
 import { Icon, sessionIcon, sessionIconMask } from "./icon.tsx";
 import { SessionOwnerAvatar, SessionOwnerChip } from "./session-owner-chip.tsx";
-
-type SessionRunVisibility = typeof sessionRunVisibility;
-export { sessionRunVisibility };
 
 function SessionAttentionIcon(props: { attention: SidebarSessionAttention; size: number }) {
   const parts = createMemo(() => sessionAttentionTooltipParts(props.attention, t));
@@ -95,7 +91,6 @@ export function SessionGlyph(props: {
   circular?: boolean;
   badge?: JSX.Element;
   ring?: "circle" | "pair";
-  runVisibility?: SessionRunVisibility;
 }) {
   const label = () =>
     props.runningLabel ?? t(props.queued ? "sessionsView.statusQueued" : "sessionsView.activeRun");
@@ -111,50 +106,27 @@ export function SessionGlyph(props: {
       ]}
     >
       <span class="session-glyph__content">{props.content}</span>
-      <Show when={props.running && (props.runVisibility ?? true)} keyed>
-        {(createVisibility) => {
-          const [offscreen, setOffscreen] = createSignal(false);
-          const observe = (typeof createVisibility === "function" ? createVisibility : undefined)?.(
-            setOffscreen,
-          );
-          return (
-            <Show
-              when={props.ring === "pair"}
-              fallback={
-                <span
-                  ref={(element) => observe?.(element)}
-                  class={[
-                    "session-glyph__ring",
-                    {
-                      "session-glyph__ring--queued": props.queued,
-                      "session-run-indicator--offscreen": offscreen(),
-                    },
-                  ]}
-                  role="img"
-                  aria-label={label()}
-                />
-              }
-            >
-              <svg
-                class={["session-glyph__trace", { "session-glyph__trace--queued": props.queued }]}
-                viewBox="-16 -11 32 22"
-                role="img"
-                aria-label={label()}
-              >
-                <path class="session-glyph__trace-track" d={PAIR_TRACE_PATH} />
-                <path
-                  ref={(element) => observe?.(element)}
-                  class={[
-                    "session-glyph__trace-run",
-                    { "session-run-indicator--offscreen": offscreen() },
-                  ]}
-                  d={PAIR_TRACE_PATH}
-                  pathLength="100"
-                />
-              </svg>
-            </Show>
-          );
-        }}
+      <Show when={props.running}>
+        <Show
+          when={props.ring === "pair"}
+          fallback={
+            <span
+              class={["session-glyph__ring", { "session-glyph__ring--queued": props.queued }]}
+              role="img"
+              aria-label={label()}
+            />
+          }
+        >
+          <svg
+            class={["session-glyph__trace", { "session-glyph__trace--queued": props.queued }]}
+            viewBox="-16 -11 32 22"
+            role="img"
+            aria-label={label()}
+          >
+            <path class="session-glyph__trace-track" d={PAIR_TRACE_PATH} />
+            <path class="session-glyph__trace-run" d={PAIR_TRACE_PATH} />
+          </svg>
+        </Show>
       </Show>
       {props.badge}
     </span>
@@ -312,7 +284,6 @@ export type TeamSessionSlotsProps = {
   includeChildren: boolean;
   childCount: number;
   groupConflicts?: number;
-  runVisibility?: SessionRunVisibility;
   statusOnly?: boolean;
 };
 
@@ -386,7 +357,6 @@ export function TeamSessionSlots(props: TeamSessionSlotsProps) {
                   content={undefined}
                   running={true}
                   queued={summary().active === summary().queued}
-                  runVisibility={props.runVisibility}
                 />
               </Match>
             </Switch>
@@ -435,7 +405,6 @@ export function renderSessionLeadingState(props: {
   avatarAuth?: { authTokens: readonly string[]; authReady: boolean };
   trailingState?: boolean;
   icon?: JSX.Element;
-  runVisibility?: SessionRunVisibility;
 }) {
   const session = () => props.session;
   const subagentsWorking = createMemo(
@@ -544,7 +513,6 @@ export function renderSessionLeadingState(props: {
         running={showRun()}
         queued={ownRunQueued() && !subagentsWorking()}
         runningLabel={runningLabel()}
-        runVisibility={props.runVisibility}
         circular={!hasIcon() && Boolean(channelAvatarUrl() || hasOwner())}
         ring={
           !hasIcon() && !channelAvatarUrl() && hasOwner() && stackedParticipants() > 0
