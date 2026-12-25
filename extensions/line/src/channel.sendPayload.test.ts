@@ -234,7 +234,7 @@ it("recovers only the text and controls after the accepted prefix of a rejected 
   const image = { type: "image", originalContentUrl: imageUrl, previewImageUrl: imageUrl };
   const text = chunks.map((value) => ({ type: "text", text: value }));
   expect(mocks.pushMessagesLine.mock.calls.map(([, batch]) => batch)).toEqual([
-    Array(5).fill(image),
+    Array.from({ length: 5 }, () => ({ ...image })),
     [image, ...text.slice(0, 4)],
     text.slice(0, 5),
     [{ type: "text", text: "six", quickReply: createQuickReply("Continue") }],
