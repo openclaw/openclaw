@@ -181,10 +181,11 @@ function resolveConfiguredPath(filePath: string, cwd: unknown): string {
   if (path.isAbsolute(filePath)) {
     return filePath;
   }
-  const base = readNonBlankString(cwd) ?? process.cwd();
   if (process.platform === "win32") {
+    const base = typeof cwd === "string" && cwd.trim() ? cwd.trim() : process.cwd();
     return path.resolve(base, filePath);
   }
+  const base = readNonBlankString(cwd) ?? process.cwd();
   return base.endsWith("/") ? `${base}${filePath}` : `${base}/${filePath}`;
 }
 
