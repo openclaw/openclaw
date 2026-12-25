@@ -165,8 +165,17 @@ describe("pw-session refLocator", () => {
   ])("resolves %s to its own snapshot style", (ref, selector) => {
     const { page, mocks, state } = observedPage();
     state.roleRefs = { e1: { role: "button", name: "OK", domMarker: true } };
+    state.roleRefsMode = "aria";
     refLocator(page, ref);
     expect(mocks.locator).toHaveBeenCalledWith(selector);
+  });
+
+  it("rejects first-page AI refs once a role snapshot replaces them", () => {
+    const { page, mocks, state } = observedPage();
+    state.roleRefs = { e1: { role: "button", name: "OK", domMarker: true } };
+    state.roleRefsMode = "role";
+    expect(() => refLocator(page, "f0e1")).toThrow(/Unknown ref "f0e1"/);
+    expect(mocks.locator).not.toHaveBeenCalled();
   });
 
   it("rejects unknown ax refs instead of timing out on aria-ref locators", () => {

@@ -442,6 +442,12 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SCOPED_REFS_E2E === "1")(
         first: { interactive: true },
         next: {},
       },
+      {
+        name: "an interactive snapshot follows a full one",
+        html: `${messageBox}${searchBox}`,
+        first: {},
+        next: { interactive: true },
+      },
     ])(
       "never types an old search ref into the message box when $name",
       async ({ html = searchBox, first, next, change, keeps }) => {
