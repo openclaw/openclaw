@@ -22,7 +22,7 @@ import type { executeSlashCommand } from "./chat-command-executor.ts";
 import {
   captureChatCommandTarget,
   dispatchChatSlashCommand,
-  readChatResetTargetAccess,
+  readChatCommandTargetAccess,
   currentSessionAccessSnapshot,
   isChatCommandConnectionCurrent,
   isChatCommandTargetCurrent,
@@ -320,13 +320,13 @@ export async function executeQueuedChatCommand(
     return "blocked";
   }
   chatOutboxOwner(host).syncHost(host);
-  if (commandName === "reset") {
-    const resetTarget = captureChatCommandTarget(host);
-    if (!resetTarget) {
+  if (commandName === "reset" || (commandName === "compact" && item.localCommandArgs)) {
+    const commandTarget = captureChatCommandTarget(host);
+    if (!commandTarget) {
       setCommandState("failed", "The Gateway connection changed. Retry the command.");
       return "stop";
     }
-    const initialAccess = readChatResetTargetAccess(host, resetTarget);
+    const initialAccess = readChatCommandTargetAccess(host, commandTarget);
     if (!initialAccess.allowed) {
       if (!setCommandState("failed", initialAccess.reason)) {
         return "stop";
@@ -334,10 +334,13 @@ export async function executeQueuedChatCommand(
       setChatError(host, initialAccess.reason);
       return "blocked";
     }
-    const confirmation = await confirmConversationResetForCurrentSession(host, {
-      sessionKey: route,
-      ...(outbox.agentId ? { agentId: outbox.agentId } : {}),
-    });
+    const confirmation =
+      commandName === "reset"
+        ? await confirmConversationResetForCurrentSession(host, {
+            sessionKey: route,
+            ...(outbox.agentId ? { agentId: outbox.agentId } : {}),
+          })
+        : "confirmed";
     // Confirmation may outlive its connection or account; protect both cancellation and dispatch.
     if (!ownerIsCurrent()) {
       return "stop";
@@ -351,7 +354,7 @@ export async function executeQueuedChatCommand(
       }
       return "continue";
     }
-    const currentAccess = readChatResetTargetAccess(host, resetTarget);
+    const currentAccess = readChatCommandTargetAccess(host, commandTarget);
     if (!currentAccess.allowed) {
       if (!setCommandState("failed", currentAccess.reason)) {
         return "stop";
@@ -361,7 +364,7 @@ export async function executeQueuedChatCommand(
     }
     state.pendingOptions.set(item.id, {
       ...state.pendingOptions.get(item.id),
-      target: resetTarget,
+      target: commandTarget,
     });
     const result = await sendQueuedChatMessage(
       host,

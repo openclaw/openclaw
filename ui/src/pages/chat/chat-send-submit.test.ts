@@ -644,43 +644,46 @@ describe("handleSendChat immediate local commands", () => {
     expect(host.request.mock.calls.some(([method]) => method.endsWith(".abort"))).toBe(false);
   });
 
-  it.each(["/compact Focus on the API design decisions", "/compact: Keep the open questions"])(
-    "sends %s to the Gateway with its instructions",
-    async (command) => {
-      const host = makeChatHost({
-        chatMessage: command,
-        requestHandlers: { "chat.send": { status: "started" } },
-      });
-      await handleSendChat(host);
-      expect(findChatSendPayload(host).message).toBe(command);
-      expectRequestCounts(host.request, { "chat.send": 1, "sessions.compact": 0 });
-    },
-  );
+  const compactCommand = "/compact Focus on the API design decisions";
 
-  it("keeps refusing /compact with instructions without admin access", async () => {
-    const command = "/compact Focus on the API design decisions";
+  it("sends /compact instructions alone and keeps the staged file", async () => {
+    const attachment = createStagedAttachment("compact-attachment");
     const host = makeChatHost({
-      chatMessage: command,
-      hello: sessionMutationGatewayHello(["operator.write"]),
+      chatMessage: compactCommand,
+      chatAttachments: [attachment],
+      chatReplyTarget: { messageId: "unsaved-message", text: "Earlier question" },
       requestHandlers: { "chat.send": { status: "started" } },
     });
     await handleSendChat(host);
-    expect(host.request).not.toHaveBeenCalled();
-    expect(host.lastError).toBeTruthy();
-    expect(host.chatMessage).toBe(command);
+    expectRequestCounts(host.request, { "chat.send": 1, "sessions.compact": 0 });
+    expect(findChatSendPayload(host).message).toBe(compactCommand);
+    expect(findChatSendPayload(host).attachments).toBeUndefined();
+    expect(host.chatAttachments).toMatchObject([attachment]);
   });
 
-  it("holds /compact instructions until the active reply ends, even when follow-ups steer", async () => {
-    const command = "/compact Focus on the API design decisions";
+  it("rechecks access and the active reply before delivering /compact instructions", async () => {
     const host = makeChatHost({
-      chatMessage: command,
+      chatMessage: compactCommand,
       chatRunId: "active-source-run",
       requestHandlers: { "chat.send": { status: "started" } },
     });
     await handleSendChat(host, undefined, { followUpMode: "steer" });
-    expectRequestCounts(host.request, { "chat.send": 0, "sessions.compact": 0 });
-    expect(host.chatQueue).toMatchObject([{ text: command }]);
     expect(steerableQueuedMessage(host.chatQueue, undefined)).toBeUndefined();
+
+    host.hello = sessionMutationGatewayHello(["operator.write"]);
+    host.chatRunId = null;
+    await resumeStoredChatOutboxes(host);
+    expect(host.chatQueue).toMatchObject([{ text: compactCommand, sendState: "failed" }]);
+
+    host.hello = sessionMutationGatewayHello();
+    host.chatRunId = "next-source-run";
+    await retryQueuedChatMessage(host, host.chatQueue[0]!.id, { source: "user" });
+    expectRequestCounts(host.request, { "chat.send": 0, "sessions.compact": 0 });
+
+    host.chatRunId = null;
+    await resumeStoredChatOutboxes(host);
+    expectRequestCounts(host.request, { "chat.send": 1, "sessions.compact": 0 });
+    expect(findChatSendPayload(host).message).toBe(compactCommand);
   });
 
   it.each(["completed", "failed"] as const)(

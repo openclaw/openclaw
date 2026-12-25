@@ -283,8 +283,6 @@ async function submitChat(
     }
   }
 
-  const compactsWithInstructions =
-    rawParsedCommand?.command.key === "compact" && rawParsedCommand.args !== "";
   const connectionBound = Boolean(rawParsedCommand || intent || inlineEdit);
   const message = connectionBound
     ? userMessage
@@ -389,11 +387,7 @@ async function submitChat(
     }
     const localCommand =
       parsed?.command.executeLocal &&
-      !compactsWithInstructions &&
       !(parsed.command.key === "model" && shouldForwardModelCommandToServer(parsed.args));
-    if (compactsWithInstructions && host.connected && !requireChatSessionAction(host, "compact")) {
-      return undefined;
-    }
     if (!localCommand && chatProviderReviewRow(host)?.sendDisabledReason) {
       return undefined;
     }
@@ -635,8 +629,7 @@ async function submitChat(
         : (opts.followUpMode ??
           host.chatFollowUpMode ??
           normalizeChatFollowUpModeOverride(host.settings?.chatFollowUpMode));
-    const allowActiveRunSend =
-      !intent && !compactsWithInstructions && applyRunPolicy && followUpMode !== "queue";
+    const allowActiveRunSend = !intent && applyRunPolicy && followUpMode !== "queue";
     const inheritedSteer =
       followUpMode === "steer" &&
       !opts.followUpMode &&
