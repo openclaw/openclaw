@@ -20,6 +20,7 @@ function createProbe(
   rootDir: string,
   cache: ReturnType<typeof createPluginCache>,
   reason = "probe is configured",
+  marker?: string,
 ) {
   const source = path.join(rootDir, "setup-api.cjs");
   fs.mkdirSync(rootDir, { recursive: true });
@@ -27,7 +28,11 @@ function createProbe(
   fs.writeFileSync(
     source,
     `module.exports = { id: "${id}", register(api) {
-      api.registerAutoEnableProbe(() => ${JSON.stringify(reason)});
+      api.registerAutoEnableProbe(() => {
+        const marker = ${JSON.stringify(marker)};
+        if (marker) require("node:fs").appendFileSync(marker, "probe");
+        return ${JSON.stringify(reason)};
+      });
     } };`,
   );
   return withPluginCache(cache, () =>
@@ -106,6 +111,35 @@ it("uses the replacement inventory and cache for the next config edit", async ()
       expect((await reload()).plugins?.entries?.[id]?.enabled).toBe(true);
       expect(initial.setupModules.size).toBe(1);
       expect(replacement.setupModules.size).toBe(1);
+    });
+  });
+});
+
+it("discards a cancelled reload after capture and lets the next one run the probe", async () => {
+  await withOpenClawTestState({ label: "gateway-cancelled-probe" }, async (state) => {
+    await using cache = createPluginCache();
+    const marker = state.path("calls");
+    const metadataSnapshot = createProbe(state.path("plugin"), cache, "configured", marker);
+    const sourceConfig: OpenClawConfig = {
+      plugins: { allow: [id], entries: { [id]: { config: {} } } },
+    };
+    const params = { sourceConfig, env: state.env, metadataSnapshot };
+    const metrics = createPluginGenerationMetrics();
+    await withPluginGenerationMetrics(metrics, async () => {
+      const cancelled = resolveGatewayReloadPluginActivationCandidate({
+        ...params,
+        assertCurrent() {
+          if (metrics.captures > 0) {
+            throw new Error("invoker closed after capture");
+          }
+        },
+      });
+      await expect(cancelled).rejects.toThrow("invoker closed after capture");
+      expect(cache.setupModules.size).toBe(0);
+      expect(fs.existsSync(marker)).toBe(false);
+      const next = await resolveGatewayReloadPluginActivationCandidate(params);
+      expect(next.plugins?.entries?.[id]?.enabled).toBe(true);
+      expect(fs.readFileSync(marker, "utf8")).toBe("probe");
     });
   });
 });

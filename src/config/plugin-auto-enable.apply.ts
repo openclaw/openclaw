@@ -12,7 +12,6 @@ import { resolvePluginAutoEnableManifestRegistry } from "./plugin-auto-enable.sh
 import type {
   PluginAutoEnableCandidate,
   PluginAutoEnableConfigCache,
-  PluginAutoEnableDiscoveryCache,
   PluginAutoEnableResult,
   PluginAutoEnableRuntimePreparation,
 } from "./plugin-auto-enable.types.js";
@@ -83,40 +82,44 @@ type AutoEnableParams = Parameters<typeof planPluginAutoEnableCandidates>[0] & {
   runtimePreparation?: PluginAutoEnableRuntimePreparation;
 };
 
+function lookupAutoEnable(params: AutoEnableParams) {
+  const { config, discovery, manifestRegistry, runtimePreparation: runtime } = params;
+  const key = runtime?.metadataKey ?? discovery;
+  if (!config || !manifestRegistry || !key) {
+    return undefined;
+  }
+  const envCache = getOrCreateWeakMap(
+    runtime?.cache ?? (sameTurnApplyCache ??= new WeakMap()),
+    config,
+  );
+  const registryCache = getOrCreateWeakMap(envCache, runtime?.envKey ?? params.env ?? process.env);
+  const entries = getOrCreateWeakMap(registryCache, manifestRegistry);
+  const cached = entries.get(key);
+  const result =
+    cached &&
+    cached.capturedConfig === runtime?.capturedConfig &&
+    cached.candidates === discovery?.candidates &&
+    cached.plugins === manifestRegistry.plugins &&
+    cached.ambientEnvTriggers === (params.ambientEnvTriggers ?? "allow")
+      ? cached.result
+      : undefined;
+  return { entries, key, result };
+}
+
 export function applyPluginAutoEnable(params: AutoEnableParams): PluginAutoEnableResult {
-  return applyAutoEnablePlan(params);
+  return applyAutoEnablePlan(params, lookupAutoEnable(params));
 }
 
 function applyAutoEnablePlan(
   params: AutoEnableParams,
+  cache: ReturnType<typeof lookupAutoEnable>,
   prepared?: ReturnType<typeof planPluginAutoEnableCandidates>,
 ): PluginAutoEnableResult {
-  const config = params.config;
-  const ambientEnvTriggers = params.ambientEnvTriggers ?? "allow";
-  const env = params.env ?? process.env;
-  const runtime = params.runtimePreparation;
-  const capturedConfig = runtime?.capturedConfig;
-  const discoveryKey = runtime?.metadataKey ?? params.discovery;
-  let discoveryCache: PluginAutoEnableDiscoveryCache | undefined;
-  if (config && params.manifestRegistry && discoveryKey) {
-    const envCache = getOrCreateWeakMap(
-      runtime?.cache ?? (sameTurnApplyCache ??= new WeakMap()),
-      config,
-    );
-    const registryCache = getOrCreateWeakMap(envCache, runtime?.envKey ?? env);
-    discoveryCache = getOrCreateWeakMap(registryCache, params.manifestRegistry);
-    const cached = discoveryCache.get(discoveryKey);
-    if (
-      cached &&
-      cached.capturedConfig === capturedConfig &&
-      cached.candidates === params.discovery?.candidates &&
-      cached.plugins === params.manifestRegistry.plugins &&
-      cached.ambientEnvTriggers === ambientEnvTriggers
-    ) {
-      return cached.result;
-    }
+  if (cache?.result) {
+    return cache.result;
   }
-
+  const { config, runtimePreparation: runtime } = params;
+  const capturedConfig = runtime?.capturedConfig;
   const preparationConfig = capturedConfig ?? config;
   const plan = prepared ?? planPluginAutoEnableCandidates({ ...params, config: preparationConfig });
   const result = materializePluginAutoEnableCandidates({
@@ -132,12 +135,12 @@ function applyAutoEnablePlan(
       freezeJsonSnapshot(result.config);
     }
   }
-  if (discoveryCache && discoveryKey && params.manifestRegistry) {
-    discoveryCache.set(discoveryKey, {
+  if (cache && params.manifestRegistry) {
+    cache.entries.set(cache.key, {
       capturedConfig,
       candidates: params.discovery?.candidates,
       plugins: params.manifestRegistry.plugins,
-      ambientEnvTriggers,
+      ambientEnvTriggers: params.ambientEnvTriggers ?? "allow",
       result,
     });
     if (!runtime) {
@@ -153,11 +156,15 @@ export async function applyPluginAutoEnableAsync(
   return withPluginSetupPreparation(
     { assertCurrent: params.assertCurrent },
     async ({ assertCurrent }) => {
+      let cache = lookupAutoEnable(params);
+      if (cache?.result) {
+        return cache.result;
+      }
       const config = params.runtimePreparation?.capturedConfig ?? params.config;
       const plan = planPluginAutoEnableCandidates({ ...params, config });
       if (plan.setup) {
-        // Prepare just the probes left after manifest matching. Do not carry a same-turn
-        // cache entry across the await or publish this plan against a replacement inventory.
+        // A turn or inventory may end while the worker prepares the remaining probes.
+        // Check the inventory and reacquire the result cache before publication.
         const plugins = plan.manifestRegistry?.plugins;
         const candidates = params.discovery?.candidates;
         const assertPlanCurrent = () => {
@@ -174,8 +181,9 @@ export async function applyPluginAutoEnableAsync(
           assertCurrent: assertPlanCurrent,
         });
         assertPlanCurrent();
+        cache = lookupAutoEnable(params);
       }
-      return applyAutoEnablePlan(params, plan);
+      return applyAutoEnablePlan(params, cache, plan);
     },
   );
 }

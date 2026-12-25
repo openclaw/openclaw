@@ -572,7 +572,8 @@ describe("applyPluginAutoEnable core", () => {
     expect(second.config).toEqual(first.config);
   });
 
-  it("reuses same-turn auto-enable results for identical fanout inputs", async () => {
+  it("reuses same-turn auto-enable results across sync and async fanout", async () => {
+    const prepare = setupRegistryMock.resolvePluginSetupRegistryAsync.mockClear();
     setupRegistryMock.resolvePluginSetupAutoEnableReasons.mockClear();
     const manifestRegistry = makeRegistry([{ id: "browser", channels: [] }]);
     const config = pluginConfig("browser", { config: {} });
@@ -582,14 +583,19 @@ describe("applyPluginAutoEnable core", () => {
     const second = applyPluginAutoEnable(params);
 
     expect(second).toBe(first);
+    expect(await applyPluginAutoEnableAsync(params)).toBe(first);
+    expect(prepare).not.toHaveBeenCalled();
     expect(setupRegistryMock.resolvePluginSetupAutoEnableReasons).toHaveBeenCalledTimes(1);
 
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
-    const third = applyPluginAutoEnable(params);
+    const third = await applyPluginAutoEnableAsync(params);
 
     expect(third).not.toBe(first);
+    expect(await applyPluginAutoEnableAsync(params)).toBe(third);
+    expect(applyPluginAutoEnable(params)).toBe(third);
+    expect(prepare).toHaveBeenCalledOnce();
     expect(third).toEqual(first);
     expect(setupRegistryMock.resolvePluginSetupAutoEnableReasons).toHaveBeenCalledTimes(2);
   });
