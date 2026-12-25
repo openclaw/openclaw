@@ -75,6 +75,8 @@ it.each([
   ["SharePoint folder with an emoji", { sharePointFolder: "Reports \u{1F4C1}" }, true],
   ["SharePoint folder with an unpaired surrogate", { sharePointFolder: "Reports\uD800" }, false],
   ["blank SharePoint folder", { sharePointFolder: "   " }, true],
+  ["SharePoint folder of 255 characters", { sharePointFolder: "a".repeat(255) }, true],
+  ["SharePoint folder over 255 characters", { sharePointFolder: "a".repeat(256) }, false],
   ["SharePoint folder with a colon", { sharePointFolder: "Team:Reports" }, false],
   ["SharePoint folder path", { sharePointFolder: "Team/Reports" }, false],
   ["SharePoint folder with a trailing period", { sharePointFolder: "Reports." }, false],
