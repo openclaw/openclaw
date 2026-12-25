@@ -1142,7 +1142,6 @@ it.each([
   { manager: "npm", version: "2026.11.10", target: true, action: undefined, pending: false },
   { manager: "npm", version: "2026.11.10", target: true, action: undefined, profile: "ops" },
   { manager: "npm", version: "2026.11.10", action: undefined, profile: "ops", typed: true },
-  { manager: "npm", version: "2026.11.10", profile: "ops", typed: true, retry: true },
   { manager: "npm", version: "2026.11.7", target: false, action: undefined, pending: false },
   { manager: "npm", version: "2026.11.10", target: true, action: "restart", pending: false },
   { manager: "npm", version: "2026.11.10", target: false, action: "start", pending: true },
@@ -1152,8 +1151,7 @@ it.each([
 ] as const)(
   "lets the resident update from $manager $version without an implicit downgrade ($action, pending=$pending, profile=$profile, typed=$typed)",
   async (scenario) => {
-    const { manager, version } = scenario;
-    const action = "action" in scenario ? scenario.action : undefined;
+    const { manager, version, action } = scenario;
     const typed = "typed" in scenario;
     const target = typed || scenario.target;
     const pending = "pending" in scenario && scenario.pending;
@@ -1214,9 +1212,6 @@ it.each([
         await fs.writeFile(path.join(frontend, "dist/build-info.json"), '{"buildId":"installed"}');
         await writeTrial({ ...trial, phase: "rolled-back" });
       }
-    }
-    if ("retry" in scenario) {
-      await markForwarding(frontend, launcher);
     }
     if (failedBuild === "installed") {
       vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockResolvedValue(frontend);

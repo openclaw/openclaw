@@ -7,7 +7,7 @@ import { resolveForwardingMarkers } from "./update-npm-frontend.js";
 type PackageUpdate = { tag?: string; timeoutMs?: number };
 
 /** Whether a named profile is given the folder of this package, in any spelling. */
-export async function appliesPackageFolder(root: string, tag?: string): Promise<boolean> {
+async function appliesPackageFolder(root: string, tag?: string): Promise<boolean> {
   const [own] = resolveForwardingMarkers(root, process.env);
   const folder = tag?.startsWith("file:") && (await realpathOrResolve(tag.slice(5)));
   return (

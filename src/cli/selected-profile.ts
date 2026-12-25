@@ -1,7 +1,8 @@
 import path from "node:path";
 import { resolveStateDir } from "../config/state-dir.js";
 import { loadGlobalRuntimeDotEnvFilesCore } from "../infra/dotenv-global-core.js";
-import { getPrimaryCommand } from "./argv.js";
+import { normalizePackageTagInput } from "../infra/package-tag.js";
+import { getFlagValue, getPrimaryCommand, rewriteUpdateFlagArgv } from "./argv.js";
 import { normalizeProfileName } from "./profile-utils.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
 
@@ -14,7 +15,7 @@ function copyEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return copy;
 }
 
-/** The named profile that a command selects and its launcher, or null for the default one. */
+/** The named profile that a command selects, its launcher and the target of an update, or null for the default profile. */
 export function resolveSelectedProfile(
   argv: string[] = process.argv,
   env: NodeJS.ProcessEnv = process.env,
@@ -39,5 +40,10 @@ export function resolveSelectedProfile(
     applyCliProfileEnv({ profile: name, env: selected });
     return path.join(resolveStateDir(selected), "git-install", "openclaw-launcher.mjs");
   };
-  return { name, launcher };
+  const command = rewriteUpdateFlagArgv(parsed.ok ? parsed.argv : argv);
+  const updateTag =
+    getPrimaryCommand(command) === "update"
+      ? normalizePackageTagInput(getFlagValue(command, "--tag"), ["openclaw"])
+      : null;
+  return { name, launcher, updateTag };
 }

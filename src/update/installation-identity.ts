@@ -28,7 +28,6 @@ import { resolveUpdateSqlitePath } from "../infra/update-database-path.js";
 import { readBuiltGatewayBuildId, readServingBuildVersion } from "../infra/update-git-runtime.js";
 import { detectGlobalInstallManagerForRoot } from "../infra/update-global.js";
 import { resolveUpdateInstallRoot } from "../infra/update-install-root.js";
-import { appliesPackageFolder } from "../infra/update-installed-archive.js";
 import {
   prepareManagedHandoffLeaseStore,
   resolveManagedUpdateLeaseDatabasePath,
@@ -361,17 +360,13 @@ export async function resolveInstalledPackageFrontend(
   const prefix = resolvePrefix();
   const active = readPackageReleaseSlotSync(path.join(prefix, "openclaw"));
   const installed = active && (await fs.stat(root));
-  const retried = process.geteuid?.() !== 0 && (await appliesPackageFolder(root, opts.tag));
   if (
     !active ||
     !installed?.isDirectory() ||
     (opts.serviceRoot && (await realpathOrResolve(opts.serviceRoot)) !== active.releaseRoot) ||
     (await resolveUpdateInstallKind(root)) !== "package" ||
     (await resolveUpdateGitCommonDir(active.releaseRoot)) ||
-    (!retried &&
-      isDeepStrictEqual(await resolveUpdateInstallationIdentity(root), {
-        packageRoot: active.slot,
-      }))
+    isDeepStrictEqual(await resolveUpdateInstallationIdentity(root), { packageRoot: active.slot })
   ) {
     return undefined;
   }
