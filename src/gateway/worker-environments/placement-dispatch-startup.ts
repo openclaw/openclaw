@@ -85,7 +85,11 @@ export function createWorkerPlacementDispatchStartup(options: {
       config: getRuntimeConfig(),
     });
     if (!eligibility.ok) {
-      throw new DevicePlacementUnavailableError(request.deviceId, eligibility.error);
+      throw new DevicePlacementUnavailableError(
+        request.deviceId,
+        eligibility.error,
+        eligibility.offline,
+      );
     }
   };
   const requireNodePlacementEligibility = async (
