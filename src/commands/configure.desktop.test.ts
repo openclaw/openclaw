@@ -324,6 +324,106 @@ it("keeps managed hosting intact but blocks computer control after Off until the
   });
 });
 
+it.each([false, undefined, true])(
+  "clears only local approval on a managed restore (provider %s)",
+  async (enabled) => {
+    const managed = {
+      desktop: { host: { enabled: true, managed: true } },
+      ...(enabled === undefined ? {} : { plugins: { entries: { [provider]: { enabled } } } }),
+    };
+    await fixture(managed, async ({ attempt, check, read, restore }) => {
+      expect((await attempt([])).select).not.toHaveBeenCalled();
+      await restore({});
+      check.mockResolvedValueOnce();
+      await attempt(["allow"]);
+      const approved = await read();
+      const selection = approved.desktop!.computer!;
+      await restore(managed);
+      await closeOpenClawStateDatabaseAsync();
+      const choose = vi.fn(async () => "main");
+      using save = vi.spyOn(shared, "writeWizardConfigFile");
+      await attempt(["skip"]);
+      expect(await hasComputerConsent(selection)).toBe(true);
+      const prompts = await attempt(["off"], undefined, choose);
+      expect(prompts.select).toHaveBeenCalledWith(
+        expect.objectContaining({
+          initialValue: "skip",
+          options: [
+            expect.objectContaining({ value: "skip" }),
+            expect.objectContaining({ value: "off" }),
+          ],
+        }),
+      );
+      expect(prompts.note).toHaveBeenLastCalledWith(
+        expect.stringContaining("managed desktop is unchanged"),
+        expect.any(String),
+      );
+      expect(choose).not.toHaveBeenCalled();
+      expect(save).not.toHaveBeenCalled();
+      expect(check).toHaveBeenCalledOnce();
+      expect(await read()).toEqual(managed);
+      expect((await attempt([])).select).not.toHaveBeenCalled();
+      await restore(approved);
+      await closeOpenClawStateDatabaseAsync();
+      expect(await hasComputerConsent(selection)).toBe(false);
+    });
+  },
+);
+
+it("revokes the same approval through a directory alias but not a copied profile", async () => {
+  await fixture({}, async ({ attempt, check, read, restore }) => {
+    check.mockResolvedValue();
+    await attempt(["allow"]);
+    const approved = await read();
+    const selection = approved.desktop!.computer!;
+    const file = process.env.OPENCLAW_CONFIG_PATH!;
+    const alias = path.join(path.dirname(path.dirname(file)), "alias");
+    await fs.symlink(path.dirname(file), alias, "junction");
+    const copy = path.join(path.dirname(file), "copy.json");
+    await fs.copyFile(file, copy);
+    expect(await hasComputerConsent(selection, copy)).toBe(false);
+    const configPath = path.join(alias, path.basename(file));
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    await closeOpenClawStateDatabaseAsync();
+    expect(await hasComputerConsent(selection)).toBe(true);
+    const run = async (choice: string) =>
+      setupGatewayDesktop({
+        config: await read(),
+        configPath,
+        manage: true,
+        prompter: createWizardPrompter({}, { selectValues: [choice] }),
+      });
+    await run("off");
+    expect((await read()).desktop?.computer).toBe("off");
+    await restore(approved);
+    await closeOpenClawStateDatabaseAsync();
+    expect(await hasComputerConsent(selection, file)).toBe(false);
+    await run("test");
+    expect(await hasComputerConsent((await read()).desktop!.computer!, file)).toBe(true);
+  });
+});
+
+it("offers a versioned recovery command from a disposable CLI", async () => {
+  await fixture({}, async ({ attempt }) => {
+    vi.stubEnv("OPENCLAW_PROFILE", "example");
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    const argv = process.argv;
+    try {
+      process.argv = [
+        argv[0],
+        path.join(process.env.OPENCLAW_STATE_DIR!, "_npx", "fixture", "openclaw.mjs"),
+      ];
+      const prompts = await attempt(["skip"]);
+      expect(prompts.note).toHaveBeenCalledWith(
+        expect.stringMatching(/npx openclaw@\S+ --profile example configure --section desktop/),
+        expect.any(String),
+      );
+    } finally {
+      process.argv = argv;
+    }
+  });
+});
+
 it("revokes the previous approval even after restoring manual provider settings", async () => {
   await fixture(active, async ({ attempt, read, check, restore }) => {
     check.mockResolvedValueOnce();

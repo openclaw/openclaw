@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import path from "node:path";
 import { resolveConfigPath } from "../../config/paths.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { readProcessMachineIdentity } from "../../infra/current-machine-identity.js";
@@ -7,6 +6,7 @@ import {
   loadDeviceIdentityIfPresentAsync,
   loadOrCreateDeviceIdentityAsync,
 } from "../../infra/device-identity-async.js";
+import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
 import { withPluginLifecycleLeaseAsync } from "../../plugins/plugin-lifecycle-lease.js";
 import {
   readConfigMachineStateAsync,
@@ -46,10 +46,11 @@ async function localKey(configPath: string, create: boolean) {
   const identity = create
     ? await loadOrCreateDeviceIdentityAsync()
     : await loadDeviceIdentityIfPresentAsync();
-  return (
-    identity &&
-    "desktop.computer." + sha256Hex(JSON.stringify([identity.deviceId, path.resolve(configPath)]))
-  );
+  if (!identity) {
+    return null;
+  }
+  const profile = await resolveIdentityPathViaExistingAncestor(configPath);
+  return "desktop.computer." + sha256Hex(JSON.stringify([identity.deviceId, profile]));
 }
 
 export async function captureComputerConsent(selection: string, configPath = resolveConfigPath()) {
