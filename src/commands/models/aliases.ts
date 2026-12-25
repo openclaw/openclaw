@@ -95,18 +95,18 @@ export async function modelsAliasesAddCommand(
 }
 
 export async function modelsAliasesRemoveCommand(aliasRaw: string, runtime: RuntimeEnv) {
-  const alias = normalizeAlias(aliasRaw);
-  const normalizedAlias = alias.toLowerCase();
+  const normalizedAlias = aliasRaw.trim().toLowerCase();
   const updated = await updateConfig((cfg) => {
     const nextModels = { ...cfg.agents?.defaults?.models };
     let found = false;
     for (const [key, entry] of Object.entries(nextModels)) {
-      if (entry?.alias?.trim().toLowerCase() === normalizedAlias) {
+      if (normalizedAlias && entry?.alias?.trim().toLowerCase() === normalizedAlias) {
         nextModels[key] = { ...entry, alias: undefined };
         found = true;
       }
     }
     if (!found) {
+      const alias = normalizeAlias(aliasRaw);
       const builtinTarget = DEFAULT_MODEL_ALIASES[normalizedAlias];
       const normalizedModels = normalizeAgentModelMapForConfig(nextModels);
       if (
