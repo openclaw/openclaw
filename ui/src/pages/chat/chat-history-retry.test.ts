@@ -1562,6 +1562,8 @@ describe("shared chat history transient recovery", () => {
     "live receipt",
     "current live row",
     "current live receipt",
+    "newer Latest fails",
+    "newer Earlier fails",
     "detached",
     "own-only",
     "absent",
@@ -1575,9 +1577,13 @@ describe("shared chat history transient recovery", () => {
       const pending = (runId: string) => ({ runId, state: "pending", queued: true });
       const cancelled = { ...first, state: "cancelled", queued: undefined };
       const receipt = { runId: "first", state: "pending", cancelled: true };
-      const currentLive = kind === "current live row" || kind === "current live receipt";
+      const failedRefresh = kind === "newer Latest fails" || kind === "newer Earlier fails";
+      const currentLive =
+        kind === "current live row" || kind === "current live receipt" || failedRefresh;
       const selectedBefore =
-        kind === "earlier page" || kind === "current live receipt" ? 11 : undefined;
+        kind === "earlier page" || kind === "current live receipt" || kind === "newer Earlier fails"
+          ? 11
+          : undefined;
       const selected = {
         items: [first, later],
         total: 22,
@@ -1613,7 +1619,12 @@ describe("shared chat history transient recovery", () => {
       if (!currentLive) {
         await navigate(selectedBefore);
       }
-      if (kind === "live final" || kind === "live receipt" || kind === "current live row") {
+      if (
+        kind === "live final" ||
+        kind === "live receipt" ||
+        kind === "current live row" ||
+        failedRefresh
+      ) {
         finish();
       }
       await vi.advanceTimersByTimeAsync(29_125);
@@ -1645,7 +1656,8 @@ describe("shared chat history transient recovery", () => {
             kind === "pending" ||
             kind === "consumed" ||
             kind === "live receipt" ||
-            kind === "current live receipt"
+            kind === "current live receipt" ||
+            failedRefresh
               ? undefined
               : { items: [cancelled], queuedCount: 0, total: 1 },
           inputReceipts:
@@ -1679,6 +1691,23 @@ describe("shared chat history transient recovery", () => {
           expect(refresh.params.pendingBefore).toBe(selectedBefore);
         } else {
           expect(refresh.params).not.toHaveProperty("pendingBefore");
+        }
+        if (failedRefresh) {
+          socket.emitMessage({
+            type: "res",
+            id: refresh.id,
+            ok: false,
+            error: { code: "INVALID_REQUEST", message: "Refresh failed" },
+          });
+          await vi.advanceTimersByTimeAsync(0);
+          expect(view.error).toBe("Refresh failed");
+          expect(view.before).toBe(selectedBefore);
+          expect(view.page).toEqual(selected);
+          expect(view.queuedInputs.map((item) => item.id)).toEqual(["first", "later"]);
+          expect(view.queuedCount).toBe(2);
+          expect(history()).toHaveLength(prior.length + 1);
+          expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+          return;
         }
         socket.emitMessage(
           gatewaySuccessFrame(refresh.id, {

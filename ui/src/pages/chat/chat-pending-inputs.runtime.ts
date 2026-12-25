@@ -210,7 +210,7 @@ export function preparePartialInputs<Response extends ChatHistoryResult | ChatHi
           state,
           view.before,
           "refresh",
-          current ? { page, receipts: confirmed, sameSelection: sameSelection() } : undefined,
+          current && sameSelection() ? { page, receipts: confirmed } : undefined,
         );
       }
       if (accepted?.length || confirmed?.length) {
@@ -427,7 +427,7 @@ export async function fetchPendingInputPage(
   }
   while (current()) {
     const inputRunIds = readChatInputRunIds(state);
-    if (history?.sameSelection && request.kind === "refresh") {
+    if (history && request.kind === "refresh") {
       settleSelectedCancellations(view, observed);
       publishPendingInputs(state, view);
     }
@@ -450,16 +450,12 @@ export async function fetchPendingInputPage(
       result = await response;
     } catch (error) {
       const { cancelledRows } = observed;
-      if (request.kind === "refresh" && current() && view.page === selected) {
-        if (history && view.queuedInputs === queuedAtRequest) {
-          settleSelectedCancellations(view, observed);
-        } else if (cancelledRows) {
-          const items = selected.items.map((item) =>
-            !item.queued && item.state === "queued" ? (cancelledRows.get(item.id) ?? item) : item,
-          );
-          if (items.some((item, index) => item !== selected.items[index])) {
-            view.page = { ...selected, items };
-          }
+      if (cancelledRows && request.kind === "refresh" && current() && view.page === selected) {
+        const items = selected.items.map((item) =>
+          !item.queued && item.state === "queued" ? (cancelledRows.get(item.id) ?? item) : item,
+        );
+        if (items.some((item, index) => item !== selected.items[index])) {
+          view.page = { ...selected, items };
         }
       }
       throw error;

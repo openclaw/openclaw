@@ -11,7 +11,6 @@ export type ChatPendingInputAction =
 export type PendingInputHistory = {
   page?: ChatPendingInputsPage;
   receipts?: ChatInputReceipts;
-  sameSelection: boolean;
 };
 
 export type PendingInputRequest = {
