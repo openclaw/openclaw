@@ -17,7 +17,7 @@ type PostgresBatch = NonNullable<OtelDiagnosticEventPrivateData["postgres"]>;
 type LiveDispatch = {
   span: Span;
   startedAt: number;
-  postgres?: Array<() => void>;
+  postgres?: Array<{ record: () => void; release?: () => void }>;
   pending?: number;
   dropped?: number;
   droppedRequests?: number;
@@ -40,8 +40,12 @@ export function createRpcDispatchSpans() {
     if (entry.droppedFailures) {
       entry.span.setAttribute("openclaw.postgresql.failed_requests_dropped", entry.droppedFailures);
     }
-    entry.span.end(ts);
-    entry.postgres?.forEach((record) => record());
+    try {
+      entry.span.end(ts);
+      entry.postgres?.forEach(({ record }) => record());
+    } finally {
+      entry.postgres?.forEach(({ release }) => release?.());
+    }
   };
   const retained = new Map<string, SpanContext>();
   const keyOf = (traceContext: DiagnosticTraceContext | undefined) =>
@@ -51,6 +55,7 @@ export function createRpcDispatchSpans() {
     recordPostgres(
       traceContext: DiagnosticTraceContext | undefined,
       batch: PostgresBatch,
+      retain: OtelDiagnosticEventPrivateData["retainPostgres"],
       record: (batch: PostgresBatch) => void,
     ): void {
       const key = keyOf(traceContext);
@@ -60,7 +65,7 @@ export function createRpcDispatchSpans() {
         return;
       }
       const slots = Math.max(1, batch.statements.length);
-      if (pendingStatements + slots > MAX_PENDING_POSTGRES_STATEMENTS) {
+      if (batch.omitted || pendingStatements + slots > MAX_PENDING_POSTGRES_STATEMENTS) {
         entry.dropped = (entry.dropped ?? 0) + batch.dropped + batch.statements.length;
         entry.droppedRequests = (entry.droppedRequests ?? 0) + 1;
         if (batch.failed) {
@@ -70,7 +75,7 @@ export function createRpcDispatchSpans() {
       }
       pendingStatements += slots;
       entry.pending = (entry.pending ?? 0) + slots;
-      (entry.postgres ??= []).push(() => record(batch));
+      (entry.postgres ??= []).push({ record: () => record(batch), release: retain?.() });
     },
     has(traceContext: DiagnosticTraceContext | undefined): boolean {
       const key = keyOf(traceContext);

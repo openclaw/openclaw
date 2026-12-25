@@ -205,7 +205,7 @@ export function createOperationsRecorders(
         runtime.sessionEventRowsResetCounter.add(evt.count, { cause: evt.cause });
       }
     },
-    "worker.request"(evt, metadata, { postgres }) {
+    "worker.request"(evt, metadata, { postgres, retainPostgres }) {
       if (
         !runtime.tracesEnabled ||
         !metadata.trusted ||
@@ -252,7 +252,7 @@ export function createOperationsRecorders(
       }
       const { durationMs, ts } = evt;
       if (postgres) {
-        dispatchSpans.recordPostgres(traceContext, postgres, (batch) =>
+        dispatchSpans.recordPostgres(traceContext, postgres, retainPostgres, (batch) =>
           recordDatabaseRequest(runtime, attrs, durationMs, ts, batch),
         );
       } else {

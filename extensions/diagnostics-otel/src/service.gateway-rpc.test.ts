@@ -1064,9 +1064,20 @@ test("counts PostgreSQL overflow on the RPC without exporting history or broker 
     durationMs: 0.2,
   } as const;
   const statements = Array.from({ length: 1024 }, () => statement);
+  let held = 0;
+  const retainPostgres = () => {
+    held++;
+    return () => {
+      held--;
+    };
+  };
+  emitHostPostgres(worker, {
+    postgres: { traceparent, statements: [], dropped: 1027, omitted: true, failed: true },
+  });
   for (let i = 0; i < 8; i++) {
     emitHostPostgres(worker, {
       postgres: { traceparent, statements, dropped: 0 },
+      retainPostgres,
     });
   }
   await waitForDiagnosticEventsDrained();
@@ -1087,14 +1098,16 @@ test("counts PostgreSQL overflow on the RPC without exporting history or broker 
     { postgres },
   );
   await waitForDiagnosticEventsDrained();
+  expect(held).toBe(8);
   expect(spanNamed(sdk.exporter.getFinishedSpans(), "openclaw.postgresql.request")).toBeUndefined();
   emit({ ...rpc, ...dispatched(5) });
   await waitForDiagnosticEventsDrained();
   const spans = sdk.exporter.getFinishedSpans();
   const dispatch = spanNamed(spans, "openclaw.gateway.rpc.dispatch")!;
-  expect(dispatch.attributes["openclaw.postgresql.statements_dropped"]).toBe(6);
-  expect(dispatch.attributes["openclaw.postgresql.requests_dropped"]).toBe(3);
-  expect(dispatch.attributes["openclaw.postgresql.failed_requests_dropped"]).toBe(1);
+  expect(held).toBe(0);
+  expect(dispatch.attributes["openclaw.postgresql.statements_dropped"]).toBe(1027 + 6);
+  expect(dispatch.attributes["openclaw.postgresql.requests_dropped"]).toBe(4);
+  expect(dispatch.attributes["openclaw.postgresql.failed_requests_dropped"]).toBe(2);
   expect(spans.filter((span) => span.name === "openclaw.postgresql.request")).toHaveLength(8);
   expect(spans.indexOf(dispatch)).toBeLessThan(
     spans.indexOf(spanNamed(spans, "openclaw.postgresql.request")!),

@@ -287,7 +287,7 @@ export function createToolAndSystemRecorders(
       });
       span.end(evt.ts);
     },
-    "diagnostic.phase.completed"(evt, metadata, { postgres }) {
+    "diagnostic.phase.completed"(evt, metadata, { postgres, retainPostgres }) {
       if (
         !runtime.tracesEnabled ||
         (typeof evt.details?.intervals === "number" && evt.details.intervalsTruncated !== true)
@@ -322,7 +322,7 @@ export function createToolAndSystemRecorders(
         evt.durationMs !== undefined
       ) {
         const { durationMs } = evt;
-        dispatchSpans.recordPostgres(traceContext, postgres, (batch) =>
+        dispatchSpans.recordPostgres(traceContext, postgres, retainPostgres, (batch) =>
           recordDatabaseRequest(
             runtime,
             {
