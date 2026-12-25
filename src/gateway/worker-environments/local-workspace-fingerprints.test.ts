@@ -407,7 +407,11 @@ it("preserves v1 slots and exact u64 identities when file paths are added and re
   bytes.writeBigUInt64LE(9007199254740993n, 61);
   bytes.writeBigInt64LE(1n, 69);
   const walks = vi.spyOn(current, "values");
+  const insertions = vi.spyOn(Map.prototype, "set");
   const accepted = scan.encode(current, currentRoot)!;
+  const indexed = insertions.mock.calls.filter(([key]) => key === "a.txt" || key === "b.txt");
+  insertions.mockRestore();
+  expect(indexed).toHaveLength(0);
   expect(codec.decompress(accepted)).toEqual(bytes);
   const reopened = prepareLocalWorkspaceFingerprints(current, currentRoot, accepted, Date.now());
   expect(

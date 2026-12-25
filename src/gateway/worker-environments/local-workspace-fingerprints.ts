@@ -12,12 +12,10 @@ const RACY_CTIME_NS = -1n;
 
 type FileRecords = ReadonlyMap<string, Pick<LocalWorkspaceManifestRecord, "node">>;
 
-const fileIndexes = new WeakMap<
-  FileRecords,
-  { treeRef: string; paths: string[]; slots: Map<string, number> }
->();
+type FileIndex = { treeRef: string; paths: string[]; slots?: Map<string, number> };
+const fileIndexes = new WeakMap<FileRecords, FileIndex>();
 
-function fileIndex(records: FileRecords, treeRef: string) {
+function fileIndex(records: FileRecords, treeRef: string): FileIndex {
   const existing = fileIndexes.get(records);
   if (existing?.treeRef === treeRef) {
     return existing;
@@ -29,13 +27,17 @@ function fileIndex(records: FileRecords, treeRef: string) {
     }
   }
   paths.sort();
+  const index = { treeRef, paths };
+  fileIndexes.set(records, index);
+  return index;
+}
+
+function fileSlots(paths: readonly string[]) {
   const slots = new Map<string, number>();
   for (let index = 0; index < paths.length; index++) {
     slots.set(paths[index]!, index);
   }
-  const index = { treeRef, paths, slots };
-  fileIndexes.set(records, index);
-  return index;
+  return slots;
 }
 
 function decodeFingerprints(blob: Uint8Array, reference: string, fileCount?: number) {
@@ -85,10 +87,12 @@ export function prepareLocalWorkspaceFingerprints(
     blob === null || Buffer.isBuffer(blob)
       ? blob
       : Buffer.from(blob.buffer, blob.byteOffset, blob.byteLength);
-  const { paths, slots } = fileIndex(records, treeRef);
+  const layout = fileIndex(records, treeRef);
+  const { paths } = layout;
   const decoded = blob ? decodeFingerprints(blob, treeRef, paths.length) : undefined;
+  const slots = decoded ? (layout.slots ??= fileSlots(paths)) : undefined;
   const device = decoded?.readBigUInt64LE(1);
-  const reused = new Uint8Array(paths.length);
+  const reused = new Uint8Array(slots?.size ?? 0);
   const changed = new Map<string, { identity: string; reusable?: boolean }>();
   let allReusable = decoded !== undefined;
 
@@ -98,7 +102,7 @@ export function prepareLocalWorkspaceFingerprints(
       entryPath: string,
       stats: Pick<BigIntStats, "dev" | "ino" | "size" | "ctimeNs">,
     ) {
-      const slot = slots.get(entryPath);
+      const slot = slots?.get(entryPath);
       const previous = records.get(entryPath)?.node;
       if (!decoded || slot === undefined || previous?.type !== "file") {
         allReusable = false;
@@ -120,7 +124,7 @@ export function prepareLocalWorkspaceFingerprints(
     },
     observe(this: void, entryPath: string, identity: string, reusable?: boolean) {
       allReusable = false;
-      const slot = slots.get(entryPath);
+      const slot = slots?.get(entryPath);
       if (slot !== undefined) {
         reused[slot] = 0;
       }
@@ -148,7 +152,7 @@ export function prepareLocalWorkspaceFingerprints(
       for (let index = 0; index < currentPaths.length; index++) {
         const entryPath = currentPaths[index]!;
         const targetOffset = HEADER_BYTES + index * FILE_BYTES;
-        const slot = slots.get(entryPath);
+        const slot = slots?.get(entryPath);
         if (
           slot !== undefined &&
           (reused[slot] || (invalidatedPaths && !invalidatedPaths.has(entryPath)))
