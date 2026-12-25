@@ -14,9 +14,9 @@
     "@solidjs/web": "2.0.5",
     "solid-js": "2.0.5",
     "json5": "2.2.3",
-    "kysely": "0.29.9",
-    "markdown-it": "15.0.3",
-    "typebox": "1.4.5"
+    "kysely": "0.29.10",
+    "markdown-it": "15.1.0",
+    "typebox": "1.4.10"
   },
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*",

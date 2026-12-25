@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "eslint": "10.14.0",
-    "eslint-plugin-solid": "0.18.1",
+    "eslint": "10.17.0",
+    "eslint-plugin-solid": "0.20.1",
     "typescript": "6.0.3"
   }
 }

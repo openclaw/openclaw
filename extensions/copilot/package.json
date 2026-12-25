@@ -8,7 +8,7 @@
   },
   "type": "module",
   "dependencies": {
-    "@microsoft/copilot-sdk": "2.0.10"
+    "@microsoft/copilot-sdk": "2.0.16"
   },
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*"
