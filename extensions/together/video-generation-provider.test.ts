@@ -84,8 +84,7 @@ it("expires after 20 minutes by default", async () => {
   await vi.advanceTimersByTimeAsync(1_001);
   expect(failed).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
-      message:
-        "Together video generation task video_pending did not finish in time (timed out after 1200000ms)",
+      message: "Together video generation task video_pending timed out after 1200000ms",
     }),
   );
   expect(release).toHaveBeenCalledOnce();

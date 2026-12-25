@@ -99,7 +99,6 @@ export function buildAudioTranscriptionFormData(params: {
 export type ProviderOperationDeadline = {
   deadlineAtMs?: number;
   label: string;
-  timeoutMessage?: string;
   timeoutMs?: number;
 };
 
@@ -177,11 +176,7 @@ export function resolveProviderOperationTimeoutMs(params: {
 export function createProviderOperationTimeoutError(deadline: ProviderOperationDeadline): Error {
   const timeoutLabel =
     typeof deadline.timeoutMs === "number" ? ` after ${deadline.timeoutMs}ms` : "";
-  return new Error(
-    deadline.timeoutMessage
-      ? `${deadline.timeoutMessage} (timed out${timeoutLabel})`
-      : `${deadline.label} timed out${timeoutLabel}`,
-  );
+  return new Error(`${deadline.label} timed out${timeoutLabel}`);
 }
 
 function resolveProviderRequestTimeoutMs(
@@ -225,9 +220,6 @@ export async function pollProviderOperation<TPayload>(params: {
 }): Promise<TPayload> {
   const deadline = Number.isFinite(params.deadline?.deadlineAtMs) ? params.deadline : undefined;
   const maxAttempts = deadline ? Infinity : params.maxAttempts;
-  if (deadline) {
-    deadline.timeoutMessage = params.timeoutMessage;
-  }
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     if (deadline) {
       resolveProviderOperationTimeoutMs({
