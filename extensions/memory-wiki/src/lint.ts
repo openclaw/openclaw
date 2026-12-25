@@ -15,6 +15,7 @@ import {
 import { compileMemoryWikiVault } from "./compile.js";
 import type { ResolvedMemoryWikiConfig } from "./config.js";
 import { appendMemoryWikiLog } from "./log.js";
+import { normalizeExactVaultPath } from "./markdown-links.js";
 import {
   decodeWikiPageUtf8,
   isUnmanagedRawSourceSummary,
@@ -114,7 +115,7 @@ function buildWikiLinkTargetIndex(pages: WikiPageSummary[]): WikiLinkTargetIndex
     aliasTargets: new Set(),
   };
   for (const page of pages) {
-    index.exactPathTargets.add(normalizeLintTarget(page.relativePath));
+    index.exactPathTargets.add(normalizeExactVaultPath(page.relativePath));
     addPathTarget(index, page.relativePath);
     const title = normalizeLowercaseStringOrEmpty(normalizeLintTarget(page.title, false));
     if (title) {
@@ -135,9 +136,6 @@ function hasValidWikiLinkTarget(index: WikiLinkTargetIndex, rawTarget: string): 
   }
   const withoutFragment = rawTarget.trim().replace(/\\/g, "/").split("#")[0] ?? "";
   const withoutQuery = withoutFragment.split("?")[0] ?? "";
-  if (withoutQuery.startsWith("/") && !pathTarget.includes("/")) {
-    return index.exactPathTargets.has(pathTarget);
-  }
   const pathStyle = withoutQuery.includes("/") || /\.md$/i.test(withoutQuery);
   if (index.pathTargets.has(pathTarget) && (!withoutFragment.includes("?") || pathStyle)) {
     return true;
@@ -309,6 +307,17 @@ function collectPageIssues(
     for (const linkTarget of page.linkTargets) {
       if (!hasValidWikiLinkTarget(validTargets, linkTarget)) {
         addIssue("broken-wikilink", page.relativePath, `Broken wikilink target \`${linkTarget}\`.`);
+      }
+    }
+    for (const rootTarget of page.rootMarkdownLinkTargets ?? []) {
+      const normalized = normalizeExactVaultPath(rootTarget);
+      if (normalized && !validTargets.exactPathTargets.has(normalized)) {
+        const displayTarget = rootTarget.startsWith("../") ? rootTarget : `/${rootTarget}`;
+        addIssue(
+          "broken-wikilink",
+          page.relativePath,
+          `Broken wikilink target \`${displayTarget}\`.`,
+        );
       }
     }
   }

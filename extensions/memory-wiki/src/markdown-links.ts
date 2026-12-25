@@ -88,18 +88,23 @@ function maskMarkdownLiteralRanges(
   return masked.join("");
 }
 
-export function extractWikiLinks(markdown: string, sourceRelativePath: string): string[] {
+type ExtractedWikiLink = {
+  target: string;
+  rootMarkdown: boolean;
+};
+
+function collectWikiLinks(markdown: string, sourceRelativePath: string): ExtractedWikiLink[] {
   if (!markdown.includes("[")) {
     return [];
   }
   const withoutRelatedBlock = markdown.replace(RELATED_BLOCK_PATTERN, "");
   const tree = fromMarkdown(withoutRelatedBlock);
   const searchable = maskMarkdownLiteralRanges(withoutRelatedBlock, tree, true);
-  const links: string[] = [];
+  const links: ExtractedWikiLink[] = [];
   for (const match of searchable.matchAll(OBSIDIAN_LINK_PATTERN)) {
     const target = match[1]?.trim();
     if (target) {
-      links.push(target);
+      links.push({ target, rootMarkdown: false });
     }
   }
   const visit = (node: MarkdownAstNode): void => {
@@ -117,11 +122,13 @@ export function extractWikiLinks(markdown: string, sourceRelativePath: string): 
         if (rawTarget.startsWith("/")) {
           const normalized = path.posix.normalize(target.replace(/^\/+/, ""));
           if (normalized !== "." && normalized !== "./") {
-            const trimmed = normalized.replace(/\/+$/, "");
-            links.push(trimmed.includes("/") ? normalized : `/${trimmed}`);
+            links.push({ target: normalized.replace(/\/+$/, ""), rootMarkdown: true });
           }
         } else if (target) {
-          links.push(path.posix.join(path.posix.dirname(sourceRelativePath), target));
+          links.push({
+            target: path.posix.join(path.posix.dirname(sourceRelativePath), target),
+            rootMarkdown: false,
+          });
         }
       }
     }
@@ -131,4 +138,34 @@ export function extractWikiLinks(markdown: string, sourceRelativePath: string): 
   };
   visit(tree);
   return links;
+}
+
+export function extractWikiLinkTargets(
+  markdown: string,
+  sourceRelativePath: string,
+): { linkTargets: string[]; rootMarkdownLinkTargets: string[] } {
+  const linkTargets: string[] = [];
+  const rootMarkdownLinkTargets: string[] = [];
+  for (const link of collectWikiLinks(markdown, sourceRelativePath)) {
+    if (link.rootMarkdown) {
+      rootMarkdownLinkTargets.push(link.target);
+    } else {
+      linkTargets.push(link.target);
+    }
+  }
+  return { linkTargets, rootMarkdownLinkTargets };
+}
+
+export function normalizeExactVaultPath(value: string): string {
+  return value
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/\.md$/i, "")
+    .replace(/^\.\/+/, "")
+    .replace(/^\/+/, "")
+    .replace(/\/+$/, "");
+}
+
+export function extractWikiLinks(markdown: string, sourceRelativePath: string): string[] {
+  return collectWikiLinks(markdown, sourceRelativePath).map((link) => link.target);
 }

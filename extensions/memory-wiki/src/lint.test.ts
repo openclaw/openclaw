@@ -10,6 +10,7 @@ import {
   WIKI_RELATED_END_MARKER,
   WIKI_RELATED_START_MARKER,
 } from "./markdown.js";
+import { buildRelatedPageIndex, selectRelatedPages } from "./related-pages.js";
 import { writeMemoryWikiSourceSyncState } from "./source-sync-state.js";
 import { createMemoryWikiTestHarness } from "./test-helpers.js";
 
@@ -161,7 +162,7 @@ describe("lintMemoryWikiVault", () => {
     ).toEqual(broken.map((target) => `Broken wikilink target \`${target}\`.`));
   });
 
-  it("keeps explicit vault-root links distinct from basenames and aliases", async () => {
+  it("matches root-relative Markdown by exact vault path while preserving Obsidian links", async () => {
     const { config, page, read } = await createLintVault();
     await page("entities/alpha.md", { pageType: "entity", id: "entity.alpha", title: "Page" });
     await page("sources/alpha.md", {
@@ -170,22 +171,40 @@ describe("lintMemoryWikiVault", () => {
       title: "/alpha",
       bridgeRelativePath: "notes/alpha.md",
     });
-    await page("entities/beta.md", { pageType: "entity", id: "entity.beta", title: "Beta" });
+    await page("entities/plan.md", { pageType: "entity", id: "entity.plan", title: "Plan" });
     await page(
       "concepts/guide.md",
       { pageType: "concept", id: "concept.guide", title: "Guide" },
-      "# Guide\n\n[Beta](/entities/beta.md) [[/notes/alpha.md]] [Root](/) [Top](/#top) [Dot](/./) " +
-        "[Alpha](/alpha.md) [Escape](/../outside.md) [Up](/..)",
+      "# Guide\n\n[Plan](/entities/plan.md) [Cap](/entities/PLAN.md) " +
+        "[Hash](/entities/plan%23draft.md) [Root](/) [Top](/#top) [Dot](/./) " +
+        "[Alpha](/alpha.md) [Notes](/notes/alpha.md) [Escape](/../outside.md) [Up](/..)",
+    );
+    await page(
+      "concepts/obsidian.md",
+      { pageType: "concept", id: "concept.obsidian", title: "Obsidian" },
+      "# Obsidian\n\n[[/alpha]] [[/notes/alpha.md]]",
     );
     const { issues } = await lintMemoryWikiVault(config);
     expect(issues.filter((issue) => issue.code === "broken-wikilink")).toMatchObject([
-      { message: "Broken wikilink target `/alpha.md`." },
-      { message: "Broken wikilink target `../outside.md`." },
-      { message: "Broken wikilink target `/..`." },
+      { path: "concepts/guide.md", message: "Broken wikilink target `/entities/PLAN.md`." },
+      { path: "concepts/guide.md", message: "Broken wikilink target `/entities/plan#draft.md`." },
+      { path: "concepts/guide.md", message: "Broken wikilink target `/alpha.md`." },
+      { path: "concepts/guide.md", message: "Broken wikilink target `/notes/alpha.md`." },
+      { path: "concepts/guide.md", message: "Broken wikilink target `../outside.md`." },
+      { path: "concepts/guide.md", message: "Broken wikilink target `/..`." },
     ]);
-    expect(await read("entities/beta.md")).toContain("[Guide](../concepts/guide.md)");
+    expect(await read("entities/plan.md")).toContain("[Guide](../concepts/guide.md)");
     expect(await read("entities/alpha.md")).not.toContain("guide.md");
     expect(await read("sources/alpha.md")).not.toContain("guide.md");
+    expect(await read("sources/alpha.md")).toContain("[Obsidian](../concepts/obsidian.md)");
+    const { pages } = await compiler.compileMemoryWikiVault(config);
+    const plan = pages.find((entry) => entry.relativePath === "entities/plan.md")!;
+    const cap = { ...plan, relativePath: "entities/Plan.md", id: "entity.plan-cap", title: "Cap" };
+    const index = buildRelatedPageIndex([...pages, cap]);
+    expect(selectRelatedPages(plan, index).backlinkPages.map((p) => p.relativePath)).toContain(
+      "concepts/guide.md",
+    );
+    expect(selectRelatedPages(cap, index).backlinkPages).toEqual([]);
   });
 
   it("resolves CommonMark and percent-encoded destinations for lint and backlinks", async () => {

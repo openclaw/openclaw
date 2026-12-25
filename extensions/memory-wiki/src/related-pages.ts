@@ -1,5 +1,6 @@
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { normalizeExactVaultPath } from "./markdown-links.js";
 import type { WikiPageSummary } from "./markdown.js";
 
 const MAX_RELATED_PAGES_PER_SECTION = 12;
@@ -11,7 +12,7 @@ export type RelatedPageIndex = {
   positionsBySourceId: Map<string, number[]>;
   sourceIdOccurrences: Map<string, number>;
   positionsByLinkTarget: Map<string, number[]>;
-  positionsByRootPath: Map<string, number[]>;
+  positionsByExactVaultPath: Map<string, number[]>;
 };
 
 function normalizeComparableTarget(value: string): string {
@@ -65,7 +66,7 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
   const positionsBySourceId = new Map<string, number[]>();
   const sourceIdOccurrences = new Map<string, number>();
   const positionsByLinkTarget = new Map<string, number[]>();
-  const positionsByRootPath = new Map<string, number[]>();
+  const positionsByExactVaultPath = new Map<string, number[]>();
   candidatePages.forEach((candidate, position) => {
     if (candidate.id) {
       pagesById.set(candidate.id, candidate);
@@ -75,11 +76,16 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
       sourceIdOccurrences.set(sourceId, (sourceIdOccurrences.get(sourceId) ?? 0) + 1);
     }
     for (const target of candidate.linkTargets) {
-      const normalized = normalizeComparableTarget(target.split("#")[0] ?? "");
-      if (normalized.startsWith("/")) {
-        pushPosition(positionsByRootPath, normalized.replace(/^\/+/, "/"), position);
-      } else {
-        pushPosition(positionsByLinkTarget, normalized, position);
+      pushPosition(
+        positionsByLinkTarget,
+        normalizeComparableTarget(target.split("#")[0] ?? ""),
+        position,
+      );
+    }
+    for (const target of candidate.rootMarkdownLinkTargets ?? []) {
+      const exactPath = normalizeExactVaultPath(target);
+      if (exactPath) {
+        pushPosition(positionsByExactVaultPath, exactPath, position);
       }
     }
   });
@@ -89,7 +95,7 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
     positionsBySourceId,
     sourceIdOccurrences,
     positionsByLinkTarget,
-    positionsByRootPath,
+    positionsByExactVaultPath,
   };
 }
 
@@ -118,12 +124,11 @@ export function selectRelatedPages(
       return sourcePage ? [sourcePage] : [];
     }),
   );
-  const normalizedPath = normalizeComparableTarget(page.relativePath);
   const backlinkKeys = buildPageLookupKeys(page);
   const backlinks = uniquePages(
     collectCandidatePositions([
       positionsBySourceId.get(page.id ?? ""),
-      index.positionsByRootPath.get(`/${normalizedPath.replace(/^\/+/, "")}`),
+      index.positionsByExactVaultPath.get(normalizeExactVaultPath(page.relativePath)),
       ...[...backlinkKeys].map((key) => index.positionsByLinkTarget.get(key)),
     ]).flatMap((position) => {
       const candidate = candidatePages[position]!;

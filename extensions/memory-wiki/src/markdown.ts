@@ -12,7 +12,7 @@ import {
 import { truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
 import YAML from "yaml";
 import { FRONTMATTER_PATTERN, renderWikiFrontmatter } from "./frontmatter-source.js";
-import { extractWikiLinks, maskMarkdownCode } from "./markdown-links.js";
+import { extractWikiLinkTargets, maskMarkdownCode } from "./markdown-links.js";
 import { WIKI_PAGE_GROUPS, type WikiPageKind } from "./wiki-page-kinds.js";
 
 export { WIKI_RELATED_END_MARKER, WIKI_RELATED_START_MARKER } from "./markdown-links.js";
@@ -49,6 +49,7 @@ export type WikiPageSummary = {
   aliases: string[];
   sourceIds: string[];
   linkTargets: string[];
+  rootMarkdownLinkTargets?: string[];
   claims: WikiClaim[];
   contradictions: string[];
   questions: string[];
@@ -529,6 +530,10 @@ export function scanWikiPageSummary(params: {
     !hasWikiSourceFrontmatter(parsed.frontmatter) &&
     detectUnmanagedRawSourceBody(parsed.body);
 
+  const extractedLinks =
+    params.includeLinks === false
+      ? { linkTargets: [], rootMarkdownLinkTargets: [] }
+      : extractWikiLinkTargets(params.raw, params.relativePath.split(path.sep).join("/"));
   return {
     status: "valid",
     parsed,
@@ -544,10 +549,10 @@ export function scanWikiPageSummary(params: {
       canonicalId: normalizeOptionalString(parsed.frontmatter.canonicalId),
       aliases: normalizeSingleOrTrimmedStringList(parsed.frontmatter.aliases),
       sourceIds: normalizeSingleOrTrimmedStringList(parsed.frontmatter.sourceIds),
-      linkTargets:
-        params.includeLinks === false
-          ? []
-          : extractWikiLinks(params.raw, params.relativePath.split(path.sep).join("/")),
+      linkTargets: extractedLinks.linkTargets,
+      ...(extractedLinks.rootMarkdownLinkTargets.length > 0
+        ? { rootMarkdownLinkTargets: extractedLinks.rootMarkdownLinkTargets }
+        : {}),
       claims: normalizeWikiClaims(parsed.frontmatter.claims),
       contradictions: normalizeSingleOrTrimmedStringList(parsed.frontmatter.contradictions),
       questions: normalizeSingleOrTrimmedStringList(parsed.frontmatter.questions),

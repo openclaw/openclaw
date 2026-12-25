@@ -222,10 +222,10 @@ it.each(["index.md", "concepts/guide.md", "concepts\\guide.md"])(
       "assets/diagram.png",
       "entities/alpha.md",
       "../outside.md",
-      "/alpha.md",
-      "/alpha",
-      "/..",
-      "/..",
+      "alpha.md",
+      "alpha",
+      "..",
+      "..",
     ]);
   },
 );
