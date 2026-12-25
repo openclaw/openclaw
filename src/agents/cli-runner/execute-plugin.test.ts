@@ -1173,6 +1173,41 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(started).toHaveBeenCalledOnce();
   });
 
+  it("keeps unrelated idle handles when an expired CLI fallback cannot start immediately", async () => {
+    vi.useFakeTimers();
+    const { context: owner } = await createExecution();
+    const [first, idle] = await fillLiveSessions(owner);
+    assert(first && idle);
+    const { context } = await createExecution({ timeoutMs: 30_000 });
+    context.params.trigger = "user";
+    const deadline = performance.now() + 30_000;
+    context.params.getFallbackQueueDeadlineAtMs = () => deadline;
+    const started = vi.fn();
+    const primary = expect(runTurn(context, started, { liveSession: true })).rejects.toMatchObject({
+      code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
+    });
+    await vi.advanceTimersByTimeAsync(15_000);
+    await primary;
+    first.handle.close("idle");
+    await vi.advanceTimersByTimeAsync(1);
+    vi.spyOn(idle.handle, "isIdle").mockReturnValue(true);
+    hostMemory.freeBytes.mockReturnValue(LOW_MEMORY);
+    const fallback = { ...context, modelId: "alternate-cli" };
+    try {
+      const failure = await runTurn(fallback, started, { liveSession: true }).catch(
+        (error: unknown) => error,
+      );
+      expect(idle.close).not.toHaveBeenCalled();
+      expect(started).not.toHaveBeenCalled();
+      expect(failure).toMatchObject({ code: "cli_live_session_host_memory" });
+    } finally {
+      hostMemory.freeBytes.mockReturnValue(8 * 1024 ** 3);
+    }
+    await runTurn(fallback, started, { liveSession: true });
+    expect(started).toHaveBeenCalledOnce();
+    expect(idle.close).not.toHaveBeenCalled();
+  });
+
   it("reserves Gateway fallback time after required replacement cleanup", async () => {
     vi.useFakeTimers();
     const { context: owner } = await createExecution({ timeoutMs: 30_000 });

@@ -366,7 +366,9 @@ export async function prepareCliLiveSessionStart(
         !liveSessions.has(entry.key) &&
         !retiringSessions.has(entry.key),
     );
-    if (!earlier && tryReserveSlot(context, signal, foreground) === "reserved") {
+    const deadline = slotDeadlines.get(context.params.admittedRunContext.operationalRunInstance);
+    const canWait = deadline === undefined || deadline > performance.now();
+    if (!earlier && tryReserveSlot(context, signal, foreground, canWait) === "reserved") {
       if (unconfirmedExits.size && !exitRecheck) {
         void recheckUnconfirmedExits().catch(logCleanupFailure);
       }
