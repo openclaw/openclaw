@@ -235,7 +235,8 @@ export async function setupGatewayDesktop(params: {
   const { isToolAllowedByPolicies } = await import("../agents/tool-policy-match.js");
   const { mergeAlsoAllowPolicy, resolveToolProfilePolicy } =
     await import("../agents/tool-policy.js");
-  const { resolveSessionAgentId } = await import("../agents/agent-scope.js");
+  const { resolveAgentWorkspaceDir, resolveSessionAgentId } =
+    await import("../agents/agent-scope.js");
   const { resolveDefaultModelForAgent } = await import("../agents/model-selection-config.js");
   const agentId = resolveSessionAgentId({
     config: current,
@@ -277,15 +278,16 @@ export async function setupGatewayDesktop(params: {
     return config;
   }
   if (model) {
-    const { resolveStaticToolInventoryRuntimeModelContext } =
-      await import("../agents/tools-effective-inventory.js");
-    const { modelSupportsInput } = await import("../agents/model-catalog-lookup.js");
-    const { runtimeModel } = resolveStaticToolInventoryRuntimeModelContext({
-      cfg: current,
-      agentId,
-      modelProvider: model.provider,
-      modelId: model.model,
+    const { loadManifestModelCatalog, overlayConfiguredModelCatalog } =
+      await import("../agents/model-catalog.js");
+    const { findModelInCatalog, modelSupportsInput } =
+      await import("../agents/model-catalog-lookup.js");
+    const context = { config: current, workspaceDir: resolveAgentWorkspaceDir(current, agentId) };
+    const catalog = overlayConfiguredModelCatalog({
+      ...context,
+      catalog: loadManifestModelCatalog(context),
     });
+    const runtimeModel = findModelInCatalog(catalog, model.provider, model.model);
     if (!modelSupportsInput(runtimeModel, "image")) {
       const configure = await formatUserCliCommand("configure --section model");
       const selected = terminalText`${agentId}’s model (${model.provider}/${model.model})`;

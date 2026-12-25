@@ -157,6 +157,25 @@ it("checks image input for the selected agent before testing or approving the de
   });
 });
 
+it("accepts bundled image input without changing the selected agent’s model", async () => {
+  const agents: OpenClawConfig["agents"] = {
+    ownership: "explicit",
+    entries: { main: { model: "fixture/text" }, beta: { model: "openai/gpt-6-astra" } },
+  };
+  await fixture({ agents }, async ({ attempt, check, read }) => {
+    check.mockResolvedValue();
+    const prompts = await attempt(["allow"], undefined, async () => "beta");
+    expect(prompts.note).not.toHaveBeenCalledWith(
+      expect.stringContaining("Gateway settings changed"),
+      expect.any(String),
+    );
+    expect(check).toHaveBeenCalledOnce();
+    const saved = await read();
+    expect(saved.agents).toEqual(agents);
+    expect(await hasComputerConsent(saved.desktop!.computer!)).toBe(true);
+  });
+});
+
 it("refuses a configured provider shadowing the bundled desktop before the check", async () => {
   await withTempHome(async (home) => {
     const root = path.join(home, "override");
