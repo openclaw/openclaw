@@ -37,6 +37,10 @@ export const DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SIZE_BYTES = 309_855_456;
 export const DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256 =
   "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135";
 
+export const LLAMA_CPP_EMBEDDING_MEDIA_ID = "embeddinggemma-2-media";
+export const LLAMA_CPP_EMBEDDING_PROJECTOR =
+  "hf:ggml-org/embeddinggemma-2-GGUF/mmproj-embeddinggemma-2-Q8_0.gguf";
+
 export const LEGACY_LLAMA_CPP_EMBEDDING_MODEL = {
   source: "hf:ggml-org/embeddinggemma-300m-qat-q8_0-GGUF/embeddinggemma-300m-qat-Q8_0.gguf",
   cacheFile: "hf_ggml-org_embeddinggemma-300m-qat-Q8_0.gguf",

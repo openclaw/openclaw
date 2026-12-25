@@ -44,6 +44,7 @@ export type EmbeddingProviderRuntime = {
   inlineQueryTimeoutMs?: number;
   inlineBatchTimeoutMs?: number;
   inlineIndexConcurrency?: number;
+  inlineMedia?: { mimeTypes: readonly string[]; preservesTextEmbeddings: boolean };
 } & Partial<EmbeddingProviderBatchRuntime>;
 
 export type EmbeddingProviderIndexIdentity = {

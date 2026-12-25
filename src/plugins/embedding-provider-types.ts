@@ -27,6 +27,8 @@ export type EmbeddingProviderCreateOptions = {
   };
   dimensions?: number;
   taskType?: string;
+  mediaModalities?: readonly EmbeddingMediaModality[];
+  signal?: AbortSignal;
 };
 
 export type EmbeddingProviderCreateResult = {
@@ -48,7 +50,13 @@ export type EmbeddingProviderAdapter = {
   resolveIndexIdentity?: (
     options: EmbeddingProviderCreateOptions,
   ) => EmbeddingProviderIndexIdentity;
-  mediaModalities?: (params: { model: string }) => readonly EmbeddingMediaModality[];
+  mediaModalities?: (
+    params: { model: string },
+    selection?: Pick<EmbeddingProviderCreateOptions, "config" | "local"> & {
+      allowPartial?: boolean;
+    },
+  ) => readonly EmbeddingMediaModality[];
+  mediaMimeTypes?: (modalities: readonly EmbeddingMediaModality[]) => readonly string[];
   create: (options: EmbeddingProviderCreateOptions) => Promise<EmbeddingProviderCreateResult>;
   formatSetupError?: (err: unknown) => string;
 };

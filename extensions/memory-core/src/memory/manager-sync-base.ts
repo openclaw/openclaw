@@ -496,12 +496,15 @@ export abstract class MemoryManagerSyncBase {
     }
   }
 
-  protected resolveConfiguredMemoryScopeHash(): string {
+  protected resolveConfiguredMemoryScopeHash(
+    multimodal = this.settings.multimodal,
+    extraPaths = this.settings.extraPaths,
+  ): string {
     return resolveConfiguredScopeHash({
       workspaceDir: this.workspaceDir,
-      extraPaths: this.settings.extraPaths,
+      extraPaths,
       excludePaths: this.settings.excludePaths,
-      multimodal: this.settings.multimodal,
+      multimodal,
     });
   }
 

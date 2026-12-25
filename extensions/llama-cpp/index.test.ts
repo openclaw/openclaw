@@ -23,6 +23,8 @@ import { withMockedPlatform } from "openclaw/plugin-sdk/test-node-mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  queryVersion: vi.fn(),
+  sha256: vi.fn(async () => "a".repeat(64)),
   discoverServer: vi.fn(),
   ensureModel: vi.fn(),
   ensureRuntime: vi.fn(),
@@ -42,7 +44,8 @@ vi.mock("./src/hardware.js", async (importOriginal) => ({
 vi.mock("./src/llama-server-install.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./src/llama-server-install.js")>()),
   ensureLlamaServerInstalled: mocks.ensureRuntime,
-  sha256File: async () => "a".repeat(64),
+  runServerCommand: mocks.queryVersion,
+  sha256File: mocks.sha256,
 }));
 vi.mock("openclaw/plugin-sdk/embedding-providers", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/embedding-providers")>()),
@@ -72,6 +75,9 @@ import llamaCppPlugin from "./index.js";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE as CACHE_FILE,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL as DEFAULT_MODEL,
+  DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256,
+  LLAMA_CPP_EMBEDDING_PROJECTOR,
+  LEGACY_LLAMA_CPP_EMBEDDING_MODEL,
   DEFAULT_LLAMA_CPP_MODEL_REVISION,
   DEFAULT_LLAMA_CPP_MODEL_URI,
   LLAMA_CPP_PROVIDER_ID as PROVIDER_ID,
@@ -92,8 +98,12 @@ let fixture: ReturnType<typeof createFixture>;
 
 beforeEach(() => {
   fixture = createFixture();
+  mocks.sha256.mockReset();
   mocks.detectHardware.mockReset();
   mocks.discoverServer.mockReset();
+  mocks.queryVersion.mockResolvedValue(
+    `version: 0.1.0-dev (build ${assets.LLAMA_SERVER_BUILD}, commit ${assets.LLAMA_SERVER_COMMIT.slice(0, 9)})`,
+  );
   mocks.ensureModel.mockResolvedValue("/models/model.gguf");
   mocks.ensureRuntime.mockResolvedValue({ command: "/runtime/llama-server" });
   mocks.ensureChat.mockResolvedValue(undefined);
@@ -157,7 +167,7 @@ function createFixture() {
     apiKey: "llama-cpp-local",
     baseUrl: model.baseUrl,
     localService: {
-      command: "/runtime/llama-server",
+      command: path.resolve("/runtime/llama-server"),
       args: ["--models-preset", "/runtime/models.ini"],
       healthUrl: "http://127.0.0.1:19432/health",
     },
@@ -345,6 +355,232 @@ describe("llama.cpp provider plugin", () => {
     expect(mocks.ensureModel).not.toHaveBeenCalled();
     expect(mocks.prepareServer).not.toHaveBeenCalled();
   });
+  it("only equips verified EmbeddingGemma 2 with requested inline modalities", async () => {
+    const { mediaModalities } = llamaCppEmbeddingProviderAdapter;
+    expect(mediaModalities?.({ model: DEFAULT_MODEL })).toEqual(["image", "audio"]);
+    expect(mediaModalities?.({ model: LEGACY_LLAMA_CPP_EMBEDDING_MODEL.source })).toEqual([]);
+    expect(mediaModalities?.({ model: "/custom.gguf" })).toEqual([]);
+    const selection = { config: fixture.config, local: { modelPath: DEFAULT_MODEL } };
+    const partial = mediaModalities?.(
+      { model: DEFAULT_MODEL },
+      { ...selection, allowPartial: true },
+    );
+    mocks.sha256.mockResolvedValueOnce(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256);
+    const plain = await createEmbedding({
+      ...fixture.options,
+      ...selection,
+      mediaModalities: partial,
+    });
+    expect(partial).toEqual([]);
+    expect(mocks.ensureModel).toHaveBeenCalledTimes(1);
+    expect(plain.runtime?.inlineMedia).toBeUndefined();
+    expect(mocks.queryVersion).not.toHaveBeenCalled();
+    mocks.sha256.mockResolvedValueOnce(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256);
+    mocks.ensureModel.mockResolvedValueOnce("/text.gguf").mockResolvedValueOnce("/media.gguf");
+    const result = await createEmbedding({
+      ...fixture.options,
+      ...selection,
+      mediaModalities: mediaModalities?.({ model: DEFAULT_MODEL }, selection),
+    });
+    expect(mocks.ensureModel).toHaveBeenLastCalledWith(
+      expect.objectContaining({ source: LLAMA_CPP_EMBEDDING_PROJECTOR }),
+    );
+    expect(mocks.prepareServer).toHaveBeenLastCalledWith(
+      expect.objectContaining({ embeddingProjectorPath: "/media.gguf" }),
+    );
+    expect(result.runtime?.cacheKeyData).toEqual(plain.runtime?.cacheKeyData);
+    expect(result.runtime?.inlineMedia?.preservesTextEmbeddings).toBe(true);
+    const media = mocks.genericCreate.mock.lastCall?.[0].openAICompatibleMedia;
+    expect(media.model).toBe("embeddinggemma-2-media");
+    const serialize = (mimeType: string) =>
+      media.serialize({
+        text: "label",
+        parts: [
+          { type: "text", text: "label" },
+          { type: "inline-data", data: "AA==", mimeType },
+        ],
+      }).content;
+    expect(serialize("image/png")).toEqual([
+      { type: "text", text: "label" },
+      { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } },
+    ]);
+    expect(serialize("audio/mpeg")[1]).toEqual({
+      type: "input_audio",
+      input_audio: { data: "AA==", format: "mp3" },
+    });
+    expect(() => serialize("image/heic")).toThrow("Unsupported");
+  });
+  it("checks media and creates the provider against the configured cache directory", async () => {
+    const cacheDir = path.resolve("custom-cache");
+    fixture.providerConfig.params = { modelCacheDir: cacheDir };
+    const local = { modelPath: path.join(cacheDir, CACHE_FILE) };
+    const selection = { config: fixture.config, local };
+    const { mediaModalities } = llamaCppEmbeddingProviderAdapter;
+    expect(mediaModalities?.({ model: local.modelPath }, selection)).toEqual(["image", "audio"]);
+    expect(
+      mediaModalities?.(
+        { model: DEFAULT_MODEL },
+        { ...selection, local: { modelPath: "custom.gguf" } },
+      ),
+    ).toEqual([]);
+    mocks.sha256.mockResolvedValueOnce(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256);
+    const result = await createEmbedding({ ...fixture.options, local, mediaModalities: ["image"] });
+    expect(result.provider?.model).toBe(DEFAULT_MODEL);
+    expectCall(mocks.ensureModel, { source: local.modelPath, cacheDir });
+  });
+
+  it.each([
+    "version: 0.1.0-dev (build 10809, commit 5266f24da)",
+    `version: 0.1.0-dev (build ${assets.LLAMA_SERVER_BUILD}, commit deadbeef0)`,
+    "unknown build",
+  ])(
+    "rejects incompatible media runtime %s before changing the preset or downloading",
+    async (version) => {
+      const service = expectDefined(fixture.providerConfig.localService, "local service");
+      service.command = path.resolve("retained", "llama-server");
+      service.cwd = path.dirname(service.command);
+      service.env = { LLAMA_TEST: "launch" };
+      mocks.sha256.mockResolvedValue(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256);
+      mocks.queryVersion.mockResolvedValueOnce(version);
+      await expect(
+        createEmbedding({ ...fixture.options, mediaModalities: ["audio"] }),
+      ).rejects.toThrow("openclaw models auth login --provider llama-cpp --method local");
+      expect(mocks.queryVersion).toHaveBeenCalledWith(
+        service.command,
+        ["--version"],
+        undefined,
+        120_000,
+        undefined,
+        expect.objectContaining({ cwd: service.cwd, env: expect.objectContaining(service.env) }),
+      );
+      expect(mocks.ensureModel).not.toHaveBeenCalled();
+      expect(mocks.prepareServer).not.toHaveBeenCalled();
+      expect(mocks.genericCreate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("identifies an unsupported custom build without replacing its executable", async () => {
+    mocks.queryVersion.mockResolvedValueOnce("version: 0.1.0-dev (build 10809, commit 5266f24da)");
+    await expect(
+      createEmbedding({ ...fixture.options, mediaModalities: ["image", "audio"] }),
+    ).rejects.toMatchObject({ code: "UNSUPPORTED_EMBEDDING_MEDIA" });
+    expect(mocks.ensureRuntime).not.toHaveBeenCalled();
+    expect(mocks.ensureModel).not.toHaveBeenCalled();
+    expect(mocks.prepareServer).not.toHaveBeenCalled();
+  });
+
+  it("restores the selected managed executable before probing and preparing media", async () => {
+    const service = expectDefined(fixture.providerConfig.localService, "local service");
+    service.command = path.join(tempDirs.make("llama-missing-"), "llama-server");
+    const asset = assets.selectLlamaServerAsset("linux", "x64", {
+      kind: "cuda",
+      devices: [{ driverVersion: "580.0" }],
+      speedUp: true,
+    });
+    using lookup = vi.spyOn(assets, "findManagedLlamaServerAsset");
+    lookup.mockReturnValue(asset);
+    mocks.ensureRuntime.mockResolvedValueOnce({ command: service.command });
+    mocks.sha256.mockResolvedValueOnce(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256);
+    const { signal } = new AbortController();
+    const result = await createEmbedding({
+      ...fixture.options,
+      mediaModalities: ["image"],
+      signal,
+    });
+    expect(mocks.ensureRuntime).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ asset, signal }),
+    );
+    expect(mocks.queryVersion.mock.lastCall?.[2]).toBe(signal);
+    expect(mocks.ensureModel).toHaveBeenLastCalledWith(
+      expect.objectContaining({ source: LLAMA_CPP_EMBEDDING_PROJECTOR, signal }),
+    );
+    expect(mocks.prepareServer).toHaveBeenCalledWith(expect.objectContaining({ signal }));
+    expect(mocks.ensureRuntime).toHaveBeenCalledBefore(mocks.queryVersion);
+    expect(mocks.queryVersion).toHaveBeenCalledBefore(mocks.ensureModel);
+    expect(mocks.queryVersion).toHaveBeenCalledBefore(mocks.prepareServer);
+    expect(result.runtime?.inlineMedia?.mimeTypes).toContain("image/jpeg");
+  });
+
+  it("preserves the missing library diagnostic when the media probe cannot launch", async () => {
+    const diagnostic = new Error(
+      "Missing llama-server shared library libssl.so.3. Install libssl3t64.",
+    );
+    mocks.queryVersion.mockRejectedValueOnce(diagnostic);
+    await expect(
+      createEmbedding({ ...fixture.options, mediaModalities: ["image"] }),
+    ).rejects.toThrow(diagnostic.message);
+    expect(mocks.ensureModel).not.toHaveBeenCalled();
+    expect(mocks.prepareServer).not.toHaveBeenCalled();
+  });
+
+  it("declines media for replacement weights but retains their text fingerprint", async () => {
+    const modelCacheDir = path.resolve("custom-cache");
+    fixture.providerConfig.params = { modelCacheDir };
+    const local = { modelPath: path.join(modelCacheDir, CACHE_FILE) };
+    const digest = "a".repeat(64);
+    mocks.sha256.mockResolvedValue(digest);
+    await expect(
+      createEmbedding({ ...fixture.options, local, mediaModalities: ["image"] }),
+    ).rejects.toMatchObject({
+      code: "UNSUPPORTED_EMBEDDING_MEDIA",
+      message: expect.stringContaining("verified"),
+    });
+    expect(mocks.ensureModel).toHaveBeenCalledTimes(1);
+    expect(mocks.prepareServer).not.toHaveBeenCalled();
+    const text = await createEmbedding({ ...fixture.options, local });
+    expect(text.provider?.weightsSha256).toBe(digest);
+    expect(text.runtime?.inlineMedia).toBeUndefined();
+  });
+
+  it("requires a direct worker before preparing media and again at dispatch", async () => {
+    const options = { ...fixture.options, mediaModalities: ["image" as const] };
+    const endpoint = fixture.providerConfig.baseUrl + "/embeddings";
+    vi.stubEnv("http_proxy", "http://proxy.example.test:8080");
+    vi.stubEnv("no_proxy", "");
+    try {
+      await expect(createEmbedding(options)).rejects.toThrow("NO_PROXY");
+      expect(mocks.ensureModel).not.toHaveBeenCalled();
+      vi.stubEnv("no_proxy", "127.0.0.1");
+      mocks.sha256.mockResolvedValueOnce(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256);
+      await createEmbedding(options);
+      const media = mocks.genericCreate.mock.lastCall?.[0].openAICompatibleMedia;
+      expect(() => media.assertDirectLoopback(endpoint)).not.toThrow();
+      expect(() => media.assertDirectLoopback("http://127.0.0.1:8081/embeddings")).toThrow(
+        "direct loopback",
+      );
+      vi.stubEnv("no_proxy", "");
+      expect(() => media.assertDirectLoopback(endpoint)).toThrow("NO_PROXY");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("refuses media on external servers before fetching a projector", async () => {
+    fixture.providerConfig.baseUrl = "https://example.com:8080/v1";
+    await expect(
+      createEmbedding({ ...fixture.options, mediaModalities: ["image"] }),
+    ).rejects.toThrow("loopback");
+    expect(mocks.ensureModel).not.toHaveBeenCalled();
+    expect(mocks.prepareServer).not.toHaveBeenCalled();
+  });
+
+  it("keeps explicit direct-model EmbeddingGemma 2 text-only for partial indexing", async () => {
+    const cacheDir = path.resolve("custom-cache");
+    fixture.providerConfig.params = { modelCacheDir: cacheDir };
+    const local = { modelPath: path.join(cacheDir, CACHE_FILE) };
+    const service = expectDefined(fixture.providerConfig.localService, "local service");
+    service.args = ["--model", local.modelPath, "--embedding"];
+    const mediaModalities = llamaCppEmbeddingProviderAdapter.mediaModalities?.(
+      { model: DEFAULT_MODEL },
+      { config: fixture.config, local },
+    );
+    expect(mediaModalities).toEqual([]);
+    const result = await createEmbedding({ ...fixture.options, local, mediaModalities });
+    expect(result.provider?.model).toBe(DEFAULT_MODEL);
+    expect(result.runtime?.inlineMedia).toBeUndefined();
+    expect(mocks.queryVersion).not.toHaveBeenCalled();
+  });
+
   it("requires an explicit embedding model for direct-model services", async () => {
     const service = expectDefined(fixture.providerConfig.localService, "local service");
     const modelPath = "/models/previous-embedding.gguf";

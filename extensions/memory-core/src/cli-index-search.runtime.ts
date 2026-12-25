@@ -129,7 +129,7 @@ export async function runMemoryIndex(
           postIndexStatus.vector?.available ??
           postIndexStatus.vector?.storeAvailable;
         const vectorLoadErr = postIndexStatus.vector?.loadError;
-        defaultRuntime.log(terminalText`${outcome}`);
+        defaultRuntime.log(outcome);
         if (vectorEnabled && vectorAvailable === false) {
           defaultRuntime.error(
             terminalText`Memory index WARNING (${agentId}): chunks_vec not updated — ${formatMemoryVectorDegradedWriteReason(vectorLoadErr)}. Vector recall degraded.`,
@@ -150,9 +150,14 @@ export async function runMemorySearch(
   query: string,
   opts: MemorySearchCommandOptions,
   hostOptions?: MemoryCoreRuntimeHost,
+  signal?: AbortSignal,
 ) {
+  if (signal?.aborted) {
+    return;
+  }
   await withMemoryCommand({
     commandName: "memory search",
+    signal,
     options: opts,
     requiresMemorySlot: true,
     purpose: "cli",
@@ -165,8 +170,14 @@ export async function runMemorySearch(
         query,
         maxResults: opts.maxResults,
         minScore: opts.minScore,
+      }).catch((error: unknown) => {
+        if (!signal?.aborted) {
+          throw error;
+        }
       });
-      renderMemorySearch(result, opts.json);
+      if (result && !signal?.aborted) {
+        renderMemorySearch(result, opts.json);
+      }
     },
   });
 }

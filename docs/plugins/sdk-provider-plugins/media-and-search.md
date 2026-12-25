@@ -61,11 +61,29 @@ merge a nested value such as voice settings.
 
     If a model embeds images or audio into the same space as text, return them
     from `mediaModalities({ model })` (for example `["image", "audio"]`), and
-    send `inline-data` parts of `EmbeddingInput` in the request. Omitting media
-    capability means text only. Memory rejects unsupported configured modalities
-    unless the user sets `memory.search.multimodal.allowPartial`. The
+    send `inline-data` parts of `EmbeddingInput` in the request. `model` is the
+    configured model, not a local file path. Local adapters can use the optional
+    second argument, `{ config, local, allowPartial }`, to check the selected
+    file and the effective partial-mode setting before starting a service.
+    Declare `mediaMimeTypes(modalities)` to restrict the formats counted by
+    read-only status and indexing without starting the provider.
+    Omitting media capability means text only. Memory rejects unsupported
+    modalities unless the user sets `memory.search.multimodal.allowPartial`.
+    The adapter receives only supported, requested `mediaModalities` at creation. The
     `supportsMultimodalEmbeddings({ model })` boolean is deprecated; `true`
     counts as image and audio.
+
+    For local media only, pass `openAICompatibleMedia: { model, serialize, assertDirectLoopback }`
+    to the adapter returned by `getEmbeddingProvider("openai-compatible")` when
+    calling `create`. The transport calls `serialize` only for inputs with inline
+    data and uses the media model for the entire batch. Text-only batches use
+    the normal model.
+
+    Implement `assertDirectLoopback(url: string): void` as a synchronous check.
+    Throw unless the resolved request URL uses the configured loopback origin
+    directly, without a provider or environment proxy. The transport calls it
+    after waiting for the local service, just before sending media, and refuses
+    redirects. Text-only requests do not call it.
 
     OpenAI-compatible endpoints can use `createRemoteEmbeddingProvider`
     from `openclaw/plugin-sdk/memory-core-host-engine-embeddings`. Its optional

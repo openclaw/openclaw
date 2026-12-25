@@ -490,17 +490,16 @@ search, including keyword search, pauses until the index is rebuilt.
 
 ### Upgrading local embeddings
 
-Fresh managed setup selects EmbeddingGemma 2 Q8_0 (768 dimensions, text only). An
-existing setup that never named a model stays on EmbeddingGemma 300M, so its index
-keeps working. If you upgrade a package or source install directly, run
-`openclaw doctor --fix` before restarting.
+EmbeddingGemma 2 Q8_0 (768 dimensions) defaults to text only.
+[Media indexing](/reference/memory-config#multimodal-memory) requires the current
+managed loopback preset (`openclaw models auth login --provider llama-cpp --method local`).
+Set `memory.search.multimodal.enabled: true` with `allowPartial: false` to download
+a verified 555 MB projector for CPU indexing. Partial mode stays text-only.
 
-Set `memory.search.local.modelPath` explicitly in these cases:
-
-- You wrote the router configuration by hand. Without it, the setup counts as an
-  existing 300M setup.
-- Your service starts with a direct `--model` argument instead of `--models-preset`.
-  Use the model the service actually loads; otherwise embeddings do not start.
+Existing setups without `memory.search.local.modelPath` keep EmbeddingGemma 300M.
+Set that path explicitly for hand-written routers (otherwise treated as 300M)
+and direct `--model` services (must match the loaded model, text only).
+After direct package or source upgrades, run `openclaw doctor --fix` before restarting.
 
 To switch from 300M to EmbeddingGemma 2:
 

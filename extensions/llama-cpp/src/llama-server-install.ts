@@ -118,7 +118,7 @@ async function runExpand(command: string, args: string[], signal?: AbortSignal):
 
 const DOWNLOAD_IDLE_TIMEOUT_MS = 5 * 60_000;
 const PROBE_TIMEOUT_MS = 15_000;
-const VERSION_TIMEOUT_MS = 120_000;
+export const VERSION_TIMEOUT_MS = 120_000;
 
 export type LlamaDownloadProgress = (status: {
   downloadedSize: number;
@@ -427,7 +427,7 @@ function queryServerVersion(command: string, signal?: AbortSignal): Promise<stri
   return runServerCommand(command, ["--version"], signal, VERSION_TIMEOUT_MS);
 }
 
-function validateServerVersionOutput(command: string, version: string): void {
+export function validateServerVersionOutput(command: string, version: string): void {
   const versionLine = version.split(/\r?\n/u, 1)[0]?.trim() ?? "";
   const match = versionLine.match(/^version: .+ \(build (\d+), commit ([a-f\d]{9})\)$/u);
   const build = match?.[1] ? Number(match[1]) : undefined;

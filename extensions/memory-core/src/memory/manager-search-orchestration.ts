@@ -82,6 +82,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         });
     const results = await this.searchCandidates(normalizedQuery, {
       ...opts,
+      signal: opts?.signal ?? this.cliSignal,
       maxResults: candidateMaxResults,
       minScore,
       onPartialResults: opts?.onPartialResults
@@ -242,7 +243,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           { reason: "cli-search" },
           { allowEmbeddingBootstrapFallback: true },
         ).catch((error: unknown) => {
-          if (shouldPropagateSearchSyncError(error)) {
+          if (this.cliSignal?.aborted || shouldPropagateSearchSyncError(error)) {
             throw error;
           }
           log.warn(`memory sync failed (cli-search): ${formatErrorMessage(error)}`);

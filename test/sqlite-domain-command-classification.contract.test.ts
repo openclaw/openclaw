@@ -37,6 +37,7 @@ const domains = {
     "database.stage.publish": true,
     "database.stage.start": true,
     "index.facts": true,
+    "index.expandMediaScope": true,
     "index.upgradeProviderKey": true,
     "index.writeEmbeddingRefusal": true,
     "index.writeMetadata": true,

@@ -857,6 +857,41 @@ it.each([false, true])(
   },
 );
 
+it.each(["preparation", "search"])(
+  "closes an interrupted offline search during %s without reporting results",
+  async (phase) => {
+    const owner = await import("openclaw/plugin-sdk/cli-state-owner");
+    const runWithOwner = owner.runWithLocalStateOwner;
+    const controller = new AbortController();
+    vi.spyOn(owner, "runWithLocalStateOwner").mockImplementationOnce((options) =>
+      runWithOwner({
+        ...options,
+        runLocal: (scope) => options.runLocal({ ...scope, signal: controller.signal }),
+      }),
+    );
+    const close = vi.fn(async () => {});
+    const search = vi.fn(async () => {
+      controller.abort();
+      controller.signal.throwIfAborted();
+      return [];
+    });
+    getMemorySearchManager.mockImplementationOnce(async () => {
+      if (phase === "preparation") {
+        controller.abort();
+      }
+      return { manager: { search, close, status: () => memoryStatus() } };
+    });
+    const output = spyRuntimeJson(defaultRuntime);
+    await run("search example --json");
+    expect(getMemorySearchManager).toHaveBeenCalledWith(
+      expect.objectContaining({ purpose: "cli", signal: controller.signal }),
+    );
+    expect(search).toHaveBeenCalledTimes(phase === "search" ? 1 : 0);
+    expect(close).toHaveBeenCalledOnce();
+    expect(output).not.toHaveBeenCalled();
+  },
+);
+
 it("propagates search failure and rebuild notice after closing the manager", async () => {
   const warning = "Memory index rebuilt; embedding provider cost may apply.";
   const notice: { sequence: number; warning?: string } = { sequence: 0 };
@@ -973,4 +1008,43 @@ it("qualifies json search results when the index remains stale", async () => {
     action:
       "Run: openclaw memory status --index --agent main. Rebuilding may call the configured embedding provider and can incur provider cost.",
   });
+});
+
+it.each(["index", "status --index"])(
+  "prints skipped media separately without trusting filename newlines in %s",
+  async (command) => {
+    mockStatus(
+      { files: 1, custom: { skippedMediaFiles: ["Skipped a\nb.webp", "Skipped c.webp"] } },
+      {
+        sync: async () => {},
+        probeVectorAvailability: async () => true,
+        probeEmbeddingAvailability: async () => ({ ok: true }),
+      },
+    );
+    const log = spyRuntimeLogs(defaultRuntime);
+    await run(command);
+    expectLogged(
+      log,
+      "Memory index updated (main): 1 file indexed.\nSkipped a\\nb.webp\nSkipped c.webp",
+    );
+  },
+);
+
+it("reports each skipped file once when status inspects the same index", async () => {
+  const warning = "Skipped photo.webp (unsupported media format: image/webp).";
+  mockStatus(
+    {
+      files: 1,
+      custom: { skippedMediaFiles: [warning] },
+      sourceCounts: [{ source: "memory", eligible: 1, files: 1, chunks: 1, issues: [warning] }],
+    },
+    {
+      sync: async () => {},
+      probeVectorAvailability: async () => true,
+      probeEmbeddingAvailability: async () => ({ ok: true }),
+    },
+  );
+  const log = spyRuntimeLogs(defaultRuntime);
+  await run("status --index");
+  expect(loggedOutput(log).split(warning)).toHaveLength(2);
 });

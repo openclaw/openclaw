@@ -3,12 +3,16 @@ import {
   resolvePluginCapabilityProvider,
   resolvePluginCapabilityProviders,
 } from "./capability-provider-runtime.js";
-import { resolveConfiguredGenericEmbeddingProviderId } from "./embedding-provider-config.js";
+import {
+  type OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
+  resolveConfiguredGenericEmbeddingProviderId,
+} from "./embedding-provider-config.js";
 import {
   getRegisteredEmbeddingProvider,
   listRegisteredEmbeddingProviders,
   type EmbeddingProviderAdapter,
 } from "./embedding-providers.js";
+import type { OpenAICompatibleEmbeddingProviderAdapter } from "./openai-compatible-embedding-provider.js";
 
 export function listEmbeddingProviders(cfg?: OpenClawConfig): EmbeddingProviderAdapter[] {
   const merged = new Map(
@@ -26,6 +30,14 @@ export function listEmbeddingProviders(cfg?: OpenClawConfig): EmbeddingProviderA
   return [...merged.values()];
 }
 
+export function getEmbeddingProvider(
+  id: typeof OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
+  cfg?: OpenClawConfig,
+): OpenAICompatibleEmbeddingProviderAdapter | undefined;
+export function getEmbeddingProvider(
+  id: string,
+  cfg?: OpenClawConfig,
+): EmbeddingProviderAdapter | undefined;
 export function getEmbeddingProvider(
   id: string,
   cfg?: OpenClawConfig,

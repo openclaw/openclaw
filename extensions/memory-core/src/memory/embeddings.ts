@@ -1,4 +1,4 @@
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   getMemoryEmbeddingProvider,
   type MemoryEmbeddingProvider,
@@ -20,14 +20,15 @@ export type EmbeddingProviderResult = {
   fallbackReason?: string;
   providerUnavailableReason?: string;
   runtime?: MemoryEmbeddingProviderRuntime;
+  skippedMedia?: MemoryEmbeddingProviderCreateOptions["mediaModalities"];
 };
 
 type CreateEmbeddingProviderOptions = Omit<MemoryEmbeddingProviderCreateOptions, "dimensions"> & {
   provider: string;
   fallback: string;
   outputDimensionality?: number;
+  allowPartialMedia?: boolean;
   createProvider?: MemoryManagerProviderFactory;
-  signal?: AbortSignal;
 };
 
 const DEFAULT_MEMORY_EMBEDDING_PROVIDER = "openai";
@@ -57,7 +58,7 @@ function resolveAdapterCreateOptions(
   const {
     outputDimensionality,
     createProvider: _createProvider,
-    signal: _signal,
+    allowPartialMedia: _allowPartialMedia,
     ...base
   } = options;
   const createOptions = {
@@ -162,6 +163,15 @@ export async function createEmbeddingProvider(
     options.signal?.throwIfAborted();
     if (primaryErr instanceof MemoryManagerReloadError) {
       throw primaryErr;
+    }
+    if (
+      options.allowPartialMedia &&
+      options.mediaModalities?.length &&
+      primaryAdapter.transport === "local" &&
+      extractErrorCode(primaryErr) === "UNSUPPORTED_EMBEDDING_MEDIA"
+    ) {
+      const text = await createEmbeddingProvider({ ...options, mediaModalities: undefined });
+      return { ...text, skippedMedia: options.mediaModalities };
     }
     let reason = formatProviderError(primaryAdapter, primaryErr);
     if (

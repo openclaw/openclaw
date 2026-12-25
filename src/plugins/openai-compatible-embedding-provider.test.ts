@@ -15,9 +15,14 @@ import {
 import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
 import type { ConfiguredProviderLocalServiceTarget } from "../agents/provider-local-service-target.js";
 import type { EmbeddingProviderCreateOptions } from "./embedding-provider-types.js";
-import { openAICompatibleEmbeddingProviderAdapter } from "./openai-compatible-embedding-provider.js";
+import {
+  openAICompatibleEmbeddingProviderAdapter,
+  type OpenAICompatibleEmbeddingProviderCreateOptions,
+} from "./openai-compatible-embedding-provider.js";
 
-async function createProvider(options: Partial<EmbeddingProviderCreateOptions> = {}) {
+async function createProvider(
+  options: Partial<OpenAICompatibleEmbeddingProviderCreateOptions> = {},
+) {
   const result = await openAICompatibleEmbeddingProviderAdapter.create({
     config: {},
     provider: "openai-compatible",
@@ -93,7 +98,7 @@ function localProvider(baseUrl: string, options: Partial<EmbeddingProviderCreate
 
 async function providerAt(
   baseUrl: string,
-  overrides: Partial<EmbeddingProviderCreateOptions> = {},
+  overrides: Partial<OpenAICompatibleEmbeddingProviderCreateOptions> = {},
 ) {
   return createProvider({ remote: { baseUrl }, ...overrides });
 }
@@ -154,7 +159,7 @@ const EMBEDDING_ERROR_BOUNDARY_BODY = `${EMBEDDING_ERROR_BOUNDARY_PREFIX}😀${"
 
 async function embeddingFixture(
   serverOptions?: Parameters<typeof startEmbeddingServer>[0],
-  options: Partial<EmbeddingProviderCreateOptions> = {},
+  options: Partial<OpenAICompatibleEmbeddingProviderCreateOptions> = {},
 ) {
   const server = await startEmbeddingServer(serverOptions);
   return {
@@ -509,6 +514,37 @@ it("maps configured memory input_type labels onto query and document requests", 
     "query",
     "document",
     "default",
+  ]);
+});
+
+it("uses the supplied media route only for batches containing inline data", async () => {
+  const assertDirectLoopback = vi.fn<(url: string) => void>();
+  const { provider, requests } = await embeddingFixture(
+    { respond: (request) => textEmbeddings(request) },
+    {
+      openAICompatibleMedia: {
+        model: "media",
+        assertDirectLoopback,
+        serialize: (input) => ({ content: input.parts }),
+      },
+    },
+  );
+  const image = {
+    text: "image",
+    parts: [{ type: "inline-data" as const, mimeType: "image/png", data: "AA==" }],
+  };
+  assertDirectLoopback.mockImplementationOnce(() => {
+    throw new Error("local route changed");
+  });
+  await expect(provider.embed(image)).rejects.toThrow("local route changed");
+  expect(requests).toHaveLength(0);
+  await provider.embedBatch(["label", image]);
+  await provider.embed("question");
+  expect(assertDirectLoopback).toHaveBeenCalledTimes(2);
+  expect(assertDirectLoopback).toHaveBeenCalledWith(expect.stringMatching(/\/embeddings$/u));
+  expect(requests.map(({ body }) => body)).toEqual([
+    { model: "media", input: ["label", { content: image.parts }] },
+    { model: "text-embedding-bge-m3", input: ["question"] },
   ]);
 });
 

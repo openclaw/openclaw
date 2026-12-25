@@ -30,6 +30,7 @@ import {
   type MemoryEmbeddingCacheSize,
 } from "./manager-embedding-cache.js";
 import {
+  expandMemoryIndexMediaScope,
   upgradeMemoryIndexProviderKey,
   writeMemoryEmbeddingRefusal,
   writeMemoryIndexMetadata,
@@ -490,6 +491,11 @@ export function bindPostgresMemoryPublication(
       header = undefined;
       stageKind = undefined;
       return undefined;
+    }
+    if (command.type === "index.expandMediaScope") {
+      return rebuilding
+        ? { ok: true, value: false }
+        : write(() => expandMemoryIndexMediaScope(db, command.input), { publishFacts: true });
     }
     if (command.type === "index.upgradeProviderKey") {
       return rebuilding

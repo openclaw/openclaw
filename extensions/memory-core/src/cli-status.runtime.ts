@@ -15,7 +15,6 @@ import {
   withProgress,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-cli";
 import {
-  resolveMemorySearchConfig,
   resolveMemorySearchIndexConfig,
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
@@ -150,7 +149,7 @@ export async function runMemoryStatus(
     allAgents: true,
     signal,
     purpose: opts.index ? "cli" : "status",
-    inspectSources: true,
+    inspectSources: deep ? "deferred" : true,
     ...hostOptions,
     run: async ({ manager, cfg: agentCfg, agentId }) => {
       let embeddingProbe: MemoryEmbeddingProbeResult | undefined;
@@ -158,7 +157,9 @@ export async function runMemoryStatus(
       const syncFn = manager.sync ? manager.sync.bind(manager) : undefined;
       if (deep) {
         signal?.throwIfAborted();
-        const initialStatus = await readMemorySearchManagerStatus(manager);
+        const initialStatus = await readMemorySearchManagerStatus(manager, {
+          includeCounts: false,
+        });
         const hasVectorStoreProbe =
           initialStatus.backend === "builtin" &&
           typeof manager.probeVectorStoreAvailability === "function";
@@ -214,8 +215,9 @@ export async function runMemoryStatus(
         ...(resolveMemorySearchIndexConfig(agentCfg, agentId)?.sessionSourceExcluded
           ? { excludedConfiguredSources: ["sessions"] }
           : {}),
-        skippedMultimodalModalities: resolveMemorySearchConfig(agentCfg, agentId)?.multimodal
-          .skippedModalities,
+        skippedMultimodalModalities: Array.isArray(status.custom?.skippedMultimodalModalities)
+          ? status.custom.skippedMultimodalModalities.filter((item) => typeof item === "string")
+          : undefined,
         embeddingProbe,
         indexError,
         scan,
@@ -253,9 +255,9 @@ export async function runMemoryStatus(
         : `${filesIndexed}/${totalFiles} files · ${chunksIndexed} chunks`;
     if (opts.index) {
       const line = indexError
-        ? `Memory index failed: ${indexError}`
-        : formatMemoryIndexOutcome(status, scan, agentId);
-      defaultRuntime.log(terminalText`${line}`);
+        ? terminalText`Memory index failed: ${indexError}`
+        : formatMemoryIndexOutcome(status, scan, agentId, new Set(scan?.issues));
+      defaultRuntime.log(line);
     }
     const requestedProvider = status.requestedProvider ?? status.provider;
     const modelLabel = status.model ?? status.provider;

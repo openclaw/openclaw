@@ -139,7 +139,7 @@ export async function withMemoryCommand(params: {
   allAgents?: boolean;
   signal?: AbortSignal;
   purpose?: MemoryManagerPurpose;
-  inspectSources?: boolean;
+  inspectSources?: Parameters<typeof getMemorySearchManager>[0]["inspectSources"];
   acquireLocalService?: AcquireConfiguredProviderLocalService;
   runInBackgroundContext?: MemoryCoreRuntimeHost["runInBackgroundContext"];
   requiresMemorySlot?: boolean;
@@ -246,11 +246,19 @@ export function formatMemoryIndexOutcome(
   status: ReturnType<MemoryManager["status"]>,
   scan: MemorySourceScan | undefined,
   agentId: string,
+  reportedIssues?: ReadonlySet<string>,
 ): string {
   const indexedFiles = status.files ?? 0;
-  if (indexedFiles === 0 && status.workspaceDir && scan?.totalFiles === 0) {
-    return `No memory files found in ${shortenHomePath(status.workspaceDir)}; nothing indexed (${agentId}).`;
+  const skipped = status.custom?.skippedMediaFiles;
+  const messages = Array.isArray(skipped) ? skipped.filter((item) => typeof item === "string") : [];
+  if (indexedFiles === 0 && status.workspaceDir && scan?.totalFiles === 0 && !messages.length) {
+    return terminalText`No memory files found in ${shortenHomePath(status.workspaceDir)}; nothing indexed (${agentId}).`;
   }
   const fileLabel = indexedFiles === 1 ? "file" : "files";
-  return `Memory index updated (${agentId}): ${indexedFiles} ${fileLabel} indexed.`;
+  return [
+    terminalText`Memory index updated (${agentId}): ${indexedFiles} ${fileLabel} indexed.`,
+    ...messages
+      .filter((message) => !reportedIssues?.has(message))
+      .map((message) => terminalText`${message}`),
+  ].join("\n");
 }

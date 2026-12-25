@@ -83,6 +83,10 @@ export type MemoryPublicationOperations = {
     output: MemoryPublicationResult<{ extensionPath: string; retiredLegacy: boolean }>;
   };
   "index.facts": { input: undefined; output: MemoryDatabaseFacts };
+  "index.expandMediaScope": {
+    input: { meta: MemoryIndexMeta; scopeHash: string };
+    output: MemoryPublicationResult<boolean>;
+  };
   "index.upgradeProviderKey": {
     input: { meta: MemoryIndexMeta; providerKey: string };
     output: MemoryPublicationResult<boolean>;

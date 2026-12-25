@@ -43,14 +43,15 @@ type MemorySourceInspection = {
 
 export async function resolveMemorySourceFileEntries(params: {
   workspaceDir: string;
-  settings: Pick<ResolvedMemorySearchConfig, "extraPaths" | "multimodal"> & {
+  settings: Pick<ResolvedMemorySearchConfig, "extraPaths" | "multimodal" | "mediaMimeTypes"> & {
     excludePaths?: readonly string[];
   };
   concurrency: number;
   signal?: AbortSignal;
+  mediaMimeTypes?: readonly string[];
   onSkippedSymlinkRoot?: (root: string) => void;
   files?: Pick<MemoryWorkspaceFiles, "listFiles" | "inspectFile">;
-}): Promise<MemoryFileEntry[]> {
+}): Promise<{ entries: MemoryFileEntry[]; skippedMedia: string[] }> {
   params.signal?.throwIfAborted();
   const files = await (params.files?.listFiles ?? listMemoryFiles)(
     params.workspaceDir,
@@ -71,21 +72,37 @@ export async function resolveMemorySourceFileEntries(params: {
     params.concurrency,
   );
   params.signal?.throwIfAborted();
-  return entries.filter((entry): entry is MemoryFileEntry => entry !== null);
+  const skippedMedia: string[] = [];
+  const mediaMimeTypes = params.mediaMimeTypes ?? params.settings.mediaMimeTypes;
+  const eligible = entries.filter((entry): entry is MemoryFileEntry => {
+    if (
+      entry?.kind === "multimodal" &&
+      mediaMimeTypes &&
+      (!entry.mimeType || !mediaMimeTypes.includes(entry.mimeType))
+    ) {
+      skippedMedia.push(
+        `Skipped ${entry.path} (unsupported media format: ${entry.mimeType ?? "unknown"}).`,
+      );
+      return false;
+    }
+    return entry !== null;
+  });
+  return { entries: eligible, skippedMedia };
 }
 
 export async function inspectMemorySourceState(params: {
   readIndexedRows: () => Promise<MemorySourceFileStateRow[]>;
+  mediaMimeTypes?: readonly string[];
   signal?: AbortSignal;
   workspaceDir: string;
-  settings: Pick<ResolvedMemorySearchConfig, "extraPaths" | "multimodal"> & {
+  settings: Pick<ResolvedMemorySearchConfig, "extraPaths" | "multimodal" | "mediaMimeTypes"> & {
     excludePaths?: readonly string[];
   };
   concurrency: number;
   files?: MemoryWorkspaceFiles;
 }): Promise<MemorySourceInspection> {
   const skippedRoots = new Set<string>();
-  const entries = await resolveMemorySourceFileEntries({
+  const { entries, skippedMedia } = await resolveMemorySourceFileEntries({
     ...params,
     onSkippedSymlinkRoot: (root) => skippedRoots.add(root),
   });
@@ -100,7 +117,8 @@ export async function inspectMemorySourceState(params: {
       entries.some((entry) => indexedByPath.get(entry.path)?.hash !== entry.hash),
     eligible: entries.length,
     issues: [
-      ...(entries.length === 0 ? ["no eligible memory files found"] : []),
+      ...skippedMedia,
+      ...(entries.length === 0 && !skippedMedia.length ? ["no eligible memory files found"] : []),
       ...Array.from(
         skippedRoots,
         (root) =>
