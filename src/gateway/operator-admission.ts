@@ -32,7 +32,10 @@ import {
   isPairedDeviceTokenIdentityCurrent,
   listApprovedPairedDeviceRoles,
 } from "../infra/device-pairing-identity.js";
-import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pairing-store-readonly.js";
+import {
+  listDevicePairingStoreRecordsReadOnly,
+  loadPairedDevicePairingStoreRecordReadOnly,
+} from "../infra/device-pairing-store-readonly.js";
 import type { PairedDevice } from "../infra/device-pairing.types.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
@@ -60,6 +63,7 @@ import { UserProfileNotFoundError } from "../state/user-profiles-schema.js";
 import type {
   PreparedUserProfileIdentity,
   UserChannelIdentity,
+  UserProfileAccessFacts,
 } from "../state/user-profiles.types.js";
 import { isInternalMessageChannel } from "../utils/message-channel.js";
 import { resolveGatewayAuthPolicyGrant } from "./auth-policy.js";
@@ -83,6 +87,7 @@ import {
 } from "./openclaw-id/tunnel-principal.js";
 import {
   GatewayOperatorAccessDeniedError,
+  resolveGatewayOperatorAccessAuthority,
   resolvePreparedGatewayOperatorAccessAuthority,
 } from "./operator-access-policy.js";
 import { matchesVerifiedIdentity } from "./operator-identity-scopes.js";
@@ -965,6 +970,31 @@ function limitScheduledRequester(
   };
 }
 
+async function readScopesWithoutRole(config: OpenClawConfig, profile: UserProfileAccessFacts) {
+  const { profileId, emails, githubLogin, openclawIdAccountIds } = profile;
+  const ownerAccount = resolveOpenClawIdOwnerAccount();
+  if (
+    !config.gateway?.auth?.identityScopes ||
+    profileId === GATEWAY_OWNER_PROFILE_ID ||
+    (ownerAccount && openclawIdAccountIds?.includes(ownerAccount))
+  ) {
+    return ["operator.admin"];
+  }
+  const logins = githubLogin ? [...emails, `${githubLogin.toLowerCase()}@github`] : emails;
+  const { paired } = await listDevicePairingStoreRecordsReadOnly(undefined, true);
+  const approved = paired.flatMap(({ tokens }) => {
+    const token = tokens?.operator;
+    return token?.person?.profileId === profileId && !token.revokedAtMs
+      ? token.person.deviceScopes
+      : [];
+  });
+  const scopes = [...new Set([...resolveLoginOperatorScopes(config, logins), ...approved])];
+  if (!scopes.length) {
+    throw new OperatorRefusalError("requester-access-ended");
+  }
+  return scopes;
+}
+
 export async function admitScheduledRequesterGrant(
   config: OpenClawConfig,
   agentId: string,
@@ -1036,15 +1066,22 @@ export async function admitScheduledRequesterGrant(
       const { profileId } = requester;
       const current = captureResidentUserProfileAccess(profileId).readCurrentFacts();
       enforced = isOperatorRoleEnforcedFor(config, operatorRoleSubject(current));
-      if (!enforced && !recoveryGrant) {
-        if (requester.scopeLimit) {
-          return limitScheduledRequester(current.profileId, requester.scopeLimit, null);
-        }
-        return {
-          grant: decideTurnGrant(["operator.admin"]),
-          gatewayAccessGrant: null,
-          principal: { kind: "profile", profileId: current.profileId },
-        };
+      if (!enforced) {
+        const access = resolveGatewayOperatorAccessAuthority(current.profileId, config, {
+          grant: recoveryGrant,
+          requireLivePolicySet: recoveryGrant !== undefined,
+        });
+        const gatewayAccessGrant = access ? access.gatewayAccessGrant : null;
+        const scopes = await readScopesWithoutRole(config, current);
+        const limited = intersectOperatorScopes(scopes, requester.scopeLimit ?? scopes);
+        const grant = decideTurnGrant(limited);
+        return grant.owner
+          ? {
+              grant,
+              gatewayAccessGrant,
+              principal: { kind: "profile", profileId: current.profileId },
+            }
+          : limitScheduledRequester(current.profileId, limited, gatewayAccessGrant);
       }
       facts = {
         kind: "person",

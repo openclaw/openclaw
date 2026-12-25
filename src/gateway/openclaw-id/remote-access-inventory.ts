@@ -3,7 +3,6 @@ import type { ScheduledWorkImpact } from "../../cron/service/openclaw-id-impact.
 import type { AuthorityRefusal } from "./authority-result.js";
 import type { StoredClaw } from "./claw-store.js";
 import {
-  scheduleLineageOfBinding,
   type ClientRecoveryTrustSource,
 } from "./client-recovery-operations.js";
 import { matchesRecoveryRegistration } from "./client-recovery.js";

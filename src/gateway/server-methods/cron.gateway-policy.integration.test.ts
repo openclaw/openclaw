@@ -1357,12 +1357,11 @@ function resetOwnerFixture() {
     ...principal,
     authority: { ...previous, generation: "current", grantId: "active" },
   };
-  const retired = { ...current, authority: { ...previous, grantId: "retired" } };
-  return { previous, current, retired };
+  return { previous, current };
 }
 
 it("restores paused and enabled main events with their reviewed delivery after reset", async () => {
-  const { previous, current, retired } = resetOwnerFixture();
+  const { previous, current } = resetOwnerFixture();
   await withSharedOwner(
     async ({ cron, admin, context, readJobs, enqueueSystemEvent }) => {
       const add = (enabled: boolean, delivery?: CronJobCreate["delivery"]) =>
@@ -1433,7 +1432,7 @@ it("restores paused and enabled main events with their reviewed delivery after r
 });
 
 it("checks the owner and host approval on each reset review item", async () => {
-  const { previous, current, retired } = resetOwnerFixture();
+  const { previous, current } = resetOwnerFixture();
   await withSharedOwner(
     async ({ cron, writer, admin, call, readJobs, stateDir, context, rpc }) => {
       const alex = profileWriter("alex");
