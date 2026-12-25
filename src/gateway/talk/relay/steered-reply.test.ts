@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
 import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
+import { emitSessionTranscriptUpdate } from "../../../sessions/transcript-events.js";
 import { RUN_FAILURE_FALLBACK_SUMMARY } from "../../../shared/run-failure-notice.js";
 import { resolveClientVoiceRunBinding } from "../../../talk/client-voice-session.js";
 import { useRelayFixtures } from "./fixture.test-support.js";
@@ -98,6 +99,20 @@ describe("steered realtime relay consults", () => {
     emit("tool", { phase: "start", name: "exec" });
   }
 
+  function send(text: string, final: boolean, sentRunId = runId) {
+    emit("tool", { phase: "start", name: "message" });
+    emitSessionTranscriptUpdate({
+      target: { agentId: "main", sessionId: "session", sessionKey: "agent:main:main" },
+      runId: sentRunId,
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text }],
+        openclawDeliveryMirror: { kind: "message-tool-source-reply", final },
+      },
+    });
+    emit("tool", { phase: "result", name: "message" });
+  }
+
   async function end(data: Record<string, unknown> = { phase: "end" }) {
     emit("lifecycle", data);
     await vi.advanceTimersByTimeAsync(0);
@@ -168,6 +183,44 @@ describe("steered realtime relay consults", () => {
     expect(results().slice(1)).toEqual([["first", { result: "All done" }]]);
     expect(laterTexts()).toEqual(["Halfway done"]);
     expect(relay.steeredReplies.size).toBe(0);
+  });
+
+  it("speaks an answer the agent sends with the message tool", async () => {
+    steer("second");
+    send("Another run's message", false, "other-run");
+    expect(results()).toEqual([]);
+
+    send("The answer", false);
+    reply("Answered; continuing");
+    expect(results()).toEqual([["second", { result: "The answer" }]]);
+    await playResponse();
+    expect(laterTexts()).toEqual(["Answered; continuing"]);
+  });
+
+  it("leaves a closing message-tool reply to the consult that started the run", async () => {
+    startConsult("first");
+    steer("second");
+    send("The answer", true);
+    expect(results()).toEqual([]);
+    await end();
+    void submit("first", { result: "The answer" });
+    await playResponse();
+    expect(results()).toEqual([
+      ["second", delivered, silent],
+      ["first", { result: "The answer" }],
+    ]);
+    expect(laterTexts()).toEqual([]);
+  });
+
+  it("speaks a closing message-tool reply once when no consult started the run", async () => {
+    voiceBound(false);
+    steer("second");
+    send("The answer", true);
+    emit("assistant", { text: "The answer", delta: "The answer", itemId: "closing" });
+    await end();
+    await playResponse();
+    expect(results()).toEqual([["second", { result: "The answer" }]]);
+    expect(laterTexts()).toEqual([]);
   });
 
   it("gives the reply to the newest of several consults steered into one run", async () => {

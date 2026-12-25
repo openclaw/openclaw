@@ -1,10 +1,16 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   buildAgentRunTerminalOutcome,
   classifyAgentRunTerminalOutcome,
 } from "../../../agents/agent-run-terminal-outcome.js";
 import { isSilentReplyText } from "../../../auto-reply/tokens.js";
 import { onAgentEventForRun, type AgentEventPayload } from "../../../infra/agent-events.js";
+import {
+  onSessionTranscriptUpdate,
+  type SessionTranscriptUpdate,
+} from "../../../sessions/transcript-events.js";
 import { runOutsideAsyncWorkScope } from "../../../shared/async-work-scope.js";
+import { extractAssistantPhaseText } from "../../../shared/chat-message-content.js";
 import { RUN_FAILURE_FALLBACK_SUMMARY } from "../../../shared/run-failure-notice.js";
 import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
 import { resolveClientVoiceRunBinding } from "../../../talk/client-voice-session.js";
@@ -41,7 +47,7 @@ export class SteeredReplyFollower implements SteeredReplies {
   private unanswered: string[] = [];
   private joinedMidReply: string[] = [];
   private readonly closingSpokenByCaller: boolean;
-  private readonly unsubscribe: () => void;
+  private readonly unsubscribes: Array<() => void>;
   private itemId: string | undefined;
   private seenText: string | undefined;
   private segmentStart = 0;
@@ -62,7 +68,10 @@ export class SteeredReplyFollower implements SteeredReplies {
   ) {
     this.epoch = session.toolResultEpoch;
     this.closingSpokenByCaller = resolveClientVoiceRunBinding(runId)?.voiceSessionId === session.id;
-    this.unsubscribe = onAgentEventForRun(runId, (event) => this.observe(event));
+    this.unsubscribes = [
+      onAgentEventForRun(runId, (event) => this.observe(event)),
+      onSessionTranscriptUpdate((update) => this.observeSentReply(update)),
+    ];
     void runOutsideAsyncWorkScope(() =>
       waitForAgentJob({ runId, timeoutMs: RELAY_SESSION_TTL_MS }),
     ).then((job) => this.finish(job));
@@ -91,6 +100,26 @@ export class SteeredReplyFollower implements SteeredReplies {
     if (this.session.steeredReplies.get(this.runId) === this) {
       this.session.steeredReplies.delete(this.runId);
     }
+  }
+
+  private unsubscribe(): void {
+    for (const unsubscribe of this.unsubscribes) {
+      unsubscribe();
+    }
+  }
+
+  /** The agent may answer with the `message` tool, which reaches the chat without assistant text. */
+  private observeSentReply({ runId, message }: SessionTranscriptUpdate): void {
+    if (runId !== this.runId || !this.isCurrent) {
+      return;
+    }
+    const mirror = asOptionalRecord(asOptionalRecord(message)?.openclawDeliveryMirror);
+    const isClosing = mirror?.final !== false;
+    if (mirror?.kind !== "message-tool-source-reply" || (isClosing && this.closingSpokenByCaller)) {
+      return;
+    }
+    this.flush();
+    this.speak(extractAssistantPhaseText(message) ?? "");
   }
 
   private observe({ stream, data }: AgentEventPayload): void {
