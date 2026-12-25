@@ -120,6 +120,10 @@ export function projectChatTranscript(
     !searchFiltering
       ? activeSession.yieldWaitReasons
       : undefined;
+  const talkHistory = createMemo(() => placeTalkCaptions(props, state), {
+    equals: (left, right) =>
+      left.messages === right.messages && left.displayedTails === right.displayedTails,
+  })();
   const chatItemsInput = {
     paneId: props.paneId,
     sessionKey: props.sessionKey,
@@ -129,7 +133,7 @@ export function projectChatTranscript(
     compactionStatus: props.compactionStatus,
     locale,
     // A caption delta only affects the transcript when it changes the order of saved rows.
-    messages: createMemo(() => placeTalkCaptions(props, state))(),
+    messages: talkHistory.messages,
     toolMessages: props.toolMessages,
     projectAutomations,
     guardianNotices: props.guardianNotices,
@@ -189,6 +193,7 @@ export function projectChatTranscript(
       show: avatarPlacement === "gutter",
     }),
     liveAnswerRunId,
+    talkHistory.displayedTails,
   );
   const chatItems = snapshot.items;
   const activeInputRunId =

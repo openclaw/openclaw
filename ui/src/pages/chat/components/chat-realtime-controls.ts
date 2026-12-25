@@ -19,7 +19,10 @@ const linkedSpeech = createTranscriptMemo<Map<string, RealtimeTalkConversationEn
 const persistedMessageIds = createTranscriptMemo<Set<string | null>>();
 const visibleSuccessors = createTranscriptMemo<Map<string | null, string>>();
 
-const orderedTalkHistory = createTranscriptMemo<unknown[]>();
+const orderedTalkHistory = createTranscriptMemo<{
+  messages: unknown[];
+  displayedTails?: ReadonlyMap<string, string>;
+}>();
 
 // A typed follow-up can reach history before a caption already visible above it.
 // Preserve that position in this pane without rewriting storage or crossing a divider.
@@ -88,19 +91,26 @@ export function placeTalkCaptions(
       visible.set(entry.transcriptId, entry.afterMessageId);
     }
   }
-  const anchors = state.talkCaptionAnchors;
-  if (!anchors?.size) {
-    return messages;
+  const savedAnchors = state.talkCaptionAnchors;
+  if (!savedAnchors?.size) {
+    return { messages };
   }
-  return orderedTalkHistory(messages, [...anchors].flat(), () => {
+  return orderedTalkHistory(messages, [...savedAnchors].flat(), () => {
+    // Resolve siblings against their displayed positions without mutating the call's IDs.
+    const anchors = new Map(savedAnchors);
     const positions = new Map(Array.from(anchors.keys(), (id, index) => [id, index]));
     let result = messages;
+    const displayedTails = new Map<string, string>();
     for (let from = 1; from < result.length; from++) {
       const id = persistedMessageEntryId(result[from]);
       if (!id) {
         continue;
       }
-      const anchor = anchors.get(id);
+      let anchor = anchors.get(id);
+      if (anchor && displayedTails.has(anchor)) {
+        anchor = displayedTails.get(anchor)!;
+        anchors.set(id, anchor);
+      }
       if (anchor === undefined) {
         continue;
       }
@@ -143,10 +153,16 @@ export function placeTalkCaptions(
         if (result === messages) {
           result = messages.slice();
         }
+        // New captions reference the raw history tail. If this row moved up,
+        // later speech follows the row that was already visible below it.
+        const tail = persistedMessageEntryId(result[from - 1]);
+        if (tail) {
+          displayedTails.set(id, tail);
+        }
         result.splice(to, 0, ...result.splice(from, 1));
       }
     }
-    return result;
+    return { messages: result, displayedTails };
   });
 }
 
@@ -161,6 +177,7 @@ export function projectRealtimeTalkConversation(
     show: boolean;
   },
   liveAnswerRunId?: () => string | undefined,
+  displayedTails?: ReadonlyMap<string, string>,
 ) {
   const presentation = createMemo(() => projectPresentation(props.transcriptVisible ?? true));
   const presented = () => presentation().read();
@@ -251,6 +268,9 @@ export function projectRealtimeTalkConversation(
           // Advance only across earlier captions. A late save must never pull
           // pending speech past an intervening typed message.
           let anchor = entry.afterMessageId;
+          if (anchor) {
+            anchor = displayedTails?.get(anchor) ?? anchor;
+          }
           if (anchor !== undefined && saved.size) {
             const next = successors();
             let id = next.get(anchor);

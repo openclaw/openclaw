@@ -1399,4 +1399,36 @@ it("keeps a spoken turn ahead of a reply to an earlier typed prompt", async () =
   renderChatPropsInto(fixture, props);
   await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(3);
   expect(order()).toEqual(expected);
+
+  // The raw tail is the saved question, but the displayed tail is the reply.
+  const previous = props.readRealtimeTalkConversation!();
+  const next = "Read the headlines.";
+  props.readRealtimeTalkConversation = () => [
+    ...previous,
+    {
+      id: "next",
+      role: "user",
+      text: next,
+      isStreaming: true,
+      afterMessageId: "voice:call:1",
+    },
+  ];
+  renderChatPropsInto(fixture, props);
+  await expect.poll(() => order().length).toBe(4);
+  expect(order()).toEqual([...expected, next]);
+  props.readRealtimeTalkConversation = () => [
+    ...previous,
+    {
+      id: "next",
+      role: "user",
+      text: next,
+      isStreaming: false,
+      afterMessageId: "voice:call:1",
+      transcriptId: "voice:call:2",
+    },
+  ];
+  props.messages = [...props.messages, nativeMessage("user", next, 4, { id: "voice:call:2" })];
+  renderChatPropsInto(fixture, props);
+  await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(4);
+  expect(order()).toEqual([...expected, next]);
 });
