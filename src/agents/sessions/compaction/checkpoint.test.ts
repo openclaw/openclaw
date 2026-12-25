@@ -968,7 +968,9 @@ describe("checkpoint compaction", () => {
           : { api: "anthropic-messages", promptTokens },
       );
       expect(sent.slice(0, -1)).toEqual(
-        expectedName ? [first, toolCall(expectedName, 2), output, ...tail] : [first, ...tail],
+        expectedName
+          ? [first, toolCall(expectedName, 2), { ...output, toolName: expectedName }, ...tail]
+          : [first, ...tail],
       );
       expect(history).toEqual(stored);
       if (expectedName || scenario === "placeholder only") {
@@ -976,6 +978,35 @@ describe("checkpoint compaction", () => {
       } else {
         expect(details).toMatchObject({ qualityDegraded: true });
       }
+    },
+  );
+
+  it.each(["shared ID", "delayed placeholder"])(
+    "keeps only the valid cold tool exchange (%s)",
+    async (scenario) => {
+      const first = { role: "user", content: "Check status.", timestamp: 1 } as const;
+      const bad = toolCall("bad name", 2);
+      const output = toolOutput("bad name", "STATUS", 5);
+      const delayed = scenario === "delayed placeholder";
+      const id = delayed ? "call_2" : "call_1";
+      const read = makeAgentAssistantMessage({
+        content: [{ type: "toolCall", id, name: "read", arguments: {} }],
+        stopReason: "toolUse",
+        timestamp: 3,
+      });
+      const file = { ...toolOutput("read", "FILE", 6), toolCallId: id };
+      const placeholder = {
+        ...toolOutput("bad name", LEGACY_MISSING_TOOL_RESULT_TEXT, 4),
+        isError: true,
+      };
+      const history = delayed
+        ? [first, bad, read, placeholder, output, file]
+        : [first, { ...read, content: [...bad.content, ...read.content] }, output, file];
+      const stored = structuredClone(history);
+      const { sent, details } = await requestCold(history, { compat: { strictMessageKeys: true } });
+      expect(sent.slice(0, -1)).toEqual([first, read, file]);
+      expect(details).toMatchObject({ qualityDegraded: true });
+      expect(history).toEqual(stored);
     },
   );
 
@@ -1003,13 +1034,18 @@ describe("checkpoint compaction", () => {
       ];
       const stored = structuredClone(history);
       const sent = await sendCold(history, { api: "anthropic-messages" });
-      const [, assistant, status, file] = stored;
+      const [, assistant, , file] = stored;
       const trimmed = name === " exec";
       const content = trimmed ? [text, ...toolCall("exec", 2).content, read] : [text, read];
       expect(sent.slice(0, -1)).toEqual(
         name === "exec"
           ? stored
-          : [first, { ...assistant, content }, ...(trimmed ? [status] : []), file],
+          : [
+              first,
+              { ...assistant, content },
+              ...(trimmed ? [toolOutput("exec", "STATUS", 3)] : []),
+              file,
+            ],
       );
       expect(history).toEqual(stored);
     },

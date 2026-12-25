@@ -590,23 +590,35 @@ function omitMalformedToolCalls(history: HistoryEntry[]) {
   }
   const facts = history.map(({ message }) => collectToolPairingMessageFact(message));
   let droppedOutput = false;
-  for (const { startIndex, endIndex, occurrences } of classifyToolPairingFacts(facts)) {
+  const frames = classifyToolPairingFacts(facts);
+  const owned = new Set(frames.flatMap((f) => f.occurrences.map((o) => o.result?.index)));
+  const extra = facts.flatMap((row, i) =>
+    row?.role === "toolResult" && !owned.has(i) ? [{ row, i }] : [],
+  );
+  for (const { startIndex, endIndex, occurrences } of frames) {
     if (sanitized[startIndex] === history[startIndex]) {
       continue;
     }
     const message = sanitized[startIndex]?.message;
     const kept = message?.role === "assistant" ? extractToolCallsFromAssistant(message) : [];
     for (const { id, name, result } of occurrences) {
-      if (result && !kept.some((call) => call.id === id && call.name === name?.trim())) {
+      const toolName = name?.trim();
+      if (result && !kept.some((call) => call.id === id && call.name === toolName)) {
         sanitized[result.index] = undefined;
         droppedOutput ||= !result.synthetic;
-        facts.slice(startIndex + 1, endIndex).forEach((row, offset) => {
-          const owner =
-            row?.role === "toolResult" && resolveLegacyToolResultId(row.id, row.name, occurrences);
-          if (owner === id) {
-            sanitized[startIndex + 1 + offset] = undefined;
+        for (const { row, i } of extra) {
+          const here = i < endIndex;
+          const key = here ? resolveLegacyToolResultId(row.id, row.name, occurrences) : row.id;
+          if (i > startIndex && key === id && (here || isPlaceholderResult(history[i]!.message))) {
+            sanitized[i] = undefined;
+            droppedOutput ||= !row.synthetic;
           }
-        });
+        }
+      } else if (result && toolName && toolName !== name) {
+        const entry = history[result.index]!;
+        if (entry.message.role === "toolResult") {
+          sanitized[result.index] = { ...entry, message: { ...entry.message, toolName } };
+        }
       }
     }
   }
