@@ -512,10 +512,10 @@ it.each(["maintenance", "native", "both"])(
     const failure = new Error("schema failed");
     const maintenanceFailure = new Error("maintenance close failed");
     const nativeFailure = new Error("native close failed");
-    const configure = sqliteWal.configureSqliteConnectionPragmas;
+    const configure = sqliteWal.configureStateSqliteConnectionPragmas;
     const maintenanceFails = cleanupFailure !== "native";
     const nativeFails = cleanupFailure !== "maintenance";
-    vi.spyOn(sqliteWal, "configureSqliteConnectionPragmas").mockImplementation((...args) => {
+    vi.spyOn(sqliteWal, "configureStateSqliteConnectionPragmas").mockImplementation((...args) => {
       const maintenance = configure(...args);
       const close = maintenance.close;
       vi.spyOn(maintenance, "close").mockImplementation((options) => {

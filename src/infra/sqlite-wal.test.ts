@@ -353,6 +353,31 @@ describe("sqlite WAL maintenance", () => {
     }
   });
 
+  it.runIf(process.platform === "linux")(
+    "keeps standalone sidecar inspections on the full interval only",
+    async () => {
+      const clock = sqliteSchedulerClock();
+      const databasePath = resources.file();
+      const writer = resources.open(databasePath);
+      const maintenance = configureSqliteWalMaintenance(writer, {
+        databasePath,
+        checkpointIntervalMs: 60_000,
+      });
+      try {
+        writer.exec("CREATE TABLE events(value TEXT)");
+        const scans = vi.spyOn(directoryFs, "readdir").mockResolvedValue([]);
+        await clock.advanceBy(10_000);
+        expect(scans).not.toHaveBeenCalled();
+        await clock.advanceBy(50_000);
+        expect(scans).toHaveBeenCalledOnce();
+        expect(scans).toHaveBeenCalledWith("/proc/self/fd");
+      } finally {
+        await maintenance.stop();
+        maintenance.close();
+      }
+    },
+  );
+
   it.each([false, true])(
     "joins a delayed sidecar scan without blocking host work (retire: %s)",
     async (retire) => {
