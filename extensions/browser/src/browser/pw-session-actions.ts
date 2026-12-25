@@ -127,7 +127,8 @@ export function refLocator(page: Page, ref: string) {
   if (
     /^e\d+$/.test(normalized) ||
     AX_REF_PATTERN.test(normalized) ||
-    (isMainFrameAiRef && state?.roleRefsMode !== "aria")
+    state?.roleRefsMode === "role" ||
+    (isMainFrameAiRef && !state?.roleRefsMode)
   ) {
     const info = state?.roleRefs?.[normalized];
     if (!info) {

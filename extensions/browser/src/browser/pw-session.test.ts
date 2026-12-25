@@ -170,11 +170,11 @@ describe("pw-session refLocator", () => {
     expect(mocks.locator).toHaveBeenCalledWith(selector);
   });
 
-  it("rejects first-page AI refs once a role snapshot replaces them", () => {
+  it.each(["f0e1", "f3e1"])("rejects AI ref %s once a role snapshot replaces it", (ref) => {
     const { page, mocks, state } = observedPage();
     state.roleRefs = { e1: { role: "button", name: "OK", domMarker: true } };
     state.roleRefsMode = "role";
-    expect(() => refLocator(page, "f0e1")).toThrow(/Unknown ref "f0e1"/);
+    expect(() => refLocator(page, ref)).toThrow(`Unknown ref "${ref}"`);
     expect(mocks.locator).not.toHaveBeenCalled();
   });
 
