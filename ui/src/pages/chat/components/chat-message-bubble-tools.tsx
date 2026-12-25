@@ -1,6 +1,6 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
-import { createMemo, For, lazy, merge, Show, type Component } from "solid-js";
+import { createMemo, For, lazy, merge, Show, type ComponentProps } from "solid-js";
 import { readNodePermissionRequest } from "../../../../../packages/gateway-protocol/src/node-permissions.js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { Icon } from "../../../components/solid/icon.tsx";
@@ -30,31 +30,28 @@ export { ActivityOperation };
 
 registerEnglishCatalog(registerChatToolContentEnglish);
 
-// Isolate row loading so a slow import cannot hide the live activity headline or its siblings.
-function activityRow<P extends object>(Row: Component<P>, title: (props: P) => string) {
-  return (props: P & { position: number }) => (
+const LifecycleRows = lazy(() => import("./chat-message-activity-operation.tsx"), {
+  export: "LifecycleOperations",
+});
+
+export function LifecycleOperations(
+  props: ComponentProps<typeof LifecycleRows> & { position: number; errorContent: JSX.Element },
+) {
+  const label = () => resolveToolDisplayIdentity(props.operations[0]?.group.card.name).label;
+  return (
     <ChatLazyBoundary
-      recoveryTarget={`${title(props)} (${props.position})`}
+      recoveryTarget={`${label()} (${props.position})`}
+      errorContent={props.errorContent}
       fallback={
         <LoadingToolRow icon={null} running={false}>
-          {title(props)}
+          {label()}
         </LoadingToolRow>
       }
     >
-      <Row {...props} />
+      <LifecycleRows operations={props.operations} kind={props.kind} />
     </ChatLazyBoundary>
   );
 }
-
-const loadActivity = () => import("./chat-message-activity-operation.tsx");
-export const PreparedActivityRow = activityRow(
-  lazy(loadActivity, { export: "PreparedActivityRow" }),
-  (row) => row.activity.title || resolveToolDisplayIdentity(row.activity.name).label,
-);
-export const LifecycleOperations = activityRow(
-  lazy(loadActivity, { export: "LifecycleOperations" }),
-  (row) => resolveToolDisplayIdentity(row.operations[0]?.group.card.name).label,
-);
 
 const StandaloneToolRow = lazy(() => import("./chat-tool-card-row.solid.tsx"), {
   export: "StandaloneToolRow",

@@ -60,35 +60,6 @@ it("shows reviews for separate results from the same tool as standalone rows", a
   expect(view.getByText("Second result")).toBeTruthy();
 });
 
-it("identifies each failed activity row even when the same tool runs twice", async () => {
-  // mock-isolation: Exercise recovery for a failed deferred activity module.
-  vi.doMock("./chat-message-activity-operation.tsx", () => {
-    throw new Error("Activity unavailable");
-  });
-  onTestFinished(() => vi.doUnmock("./chat-message-activity-operation.tsx"));
-  const { PreparedActivityRow } = await import("./chat-message-bubble-tools.tsx");
-  const view = mountSolid(() => (
-    <>
-      <PreparedActivityRow
-        activity={{ itemId: "first", phase: "start", kind: "tool", title: "Search" }}
-        position={1}
-        options={{}}
-      />
-      <PreparedActivityRow
-        activity={{ itemId: "second", phase: "start", kind: "tool", title: "Search" }}
-        position={2}
-        options={{}}
-      />
-    </>
-  ));
-  onTestFinished(view.unmount);
-  await waitForSolid(() =>
-    expect(view.container.querySelectorAll('[role="alert"]')).toHaveLength(2),
-  );
-  expect(view.getByRole("button", { name: "Retry · Search (1)" })).toBeTruthy();
-  expect(view.getByRole("button", { name: "Retry · Search (2)" })).toBeTruthy();
-});
-
 it("keeps failed reads distinct across visible assistant text", async () => {
   // mock-isolation: every deferred operation shares the unavailable module.
   vi.doMock("./chat-tool-card-row.solid.tsx", () => {
