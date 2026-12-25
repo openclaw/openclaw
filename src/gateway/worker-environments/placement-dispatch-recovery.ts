@@ -36,7 +36,11 @@ import {
   isExactAttachedEnvironment,
 } from "./placement-target.js";
 import { WorkerRuntimeRefreshPendingError } from "./provider-runtime-refresh.js";
-import { isKeptPlacementWorkspace } from "./unsaved-workspace-retention.js";
+import {
+  holdsUnsavedDeviceWorkspace,
+  isKeptPlacementWorkspace,
+} from "./unsaved-workspace-retention.js";
+import { boundedWorkerError } from "./worker-error.js";
 
 const admitRecovery: WorkerPlacementRecoveryAdmission = async (_sessionIds, run) => {
   await run();
@@ -107,6 +111,19 @@ export function createPlacementRecoveryActions(
       ));
     await placements.retainInterruptedTurnWorkspace(claim, assertCurrent);
     return true;
+  };
+
+  const failActive = async (
+    placement: WorkerActiveDispatchPlacement,
+    error: unknown,
+    options?: { forceClaimFence?: boolean },
+  ): Promise<void> => {
+    if (!holdsUnsavedDeviceWorkspace(environments.get(placement.environmentId), placement)) {
+      await failure.failActive(placement, error, options);
+      return;
+    }
+    log.warn(`Saving device files before cleanup: ${boundedWorkerError(error)}`);
+    await retainDrainingWorkspace(await failure.startDrain(placement));
   };
 
   const reconcileActivePlacement = async (
@@ -197,7 +214,7 @@ export function createPlacementRecoveryActions(
           log.warn(`Disk-authoritative workspace recovery held: ${executionError.message}`);
           return;
         }
-        await failure.failActive(placement, executionError, { forceClaimFence: true });
+        await failActive(placement, executionError, { forceClaimFence: true });
       }
       return;
     }
@@ -226,7 +243,7 @@ export function createPlacementRecoveryActions(
       if (error instanceof WorkerRuntimeRefreshPendingError) {
         return;
       }
-      await failure.failActive(placement, error);
+      await failActive(placement, error);
     }
   };
 

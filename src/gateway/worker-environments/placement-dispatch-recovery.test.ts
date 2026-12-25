@@ -81,38 +81,54 @@ describe("worker placement restart recovery", () => {
     },
   );
 
-  it("releases the chat and keeps the device files when recovery cannot save them", async () => {
-    const workspacePath = path.join(support.testState.root, "unsaved-workspace");
-    await fs.mkdir(workspacePath);
-    await gitInit(workspacePath);
-    const placements = createPlacementStore();
-    const harness = await createHarness(support.testState.stateDb, placements, {
-      workspacePath,
-      reconcileFails: true,
-    });
-    const active = await harness.placements.seedActive(2, "remote-exec");
-    assert(active.state === "active");
-    harness.markEnvironmentOwnerEpoch(active.activeOwnerEpoch);
-    harness.markEnvironmentNodeDeviceId("paired-device");
-    const claim = await placements.claimTurn(makeClaimInput(active, "unsaved-claim"));
-    await placements.markWorkspaceResultPending(claim);
-    await placements.handoffWorkspaceResultRecovery(claim);
+  it.each(["interrupted save", "failed adoption", "unsupported mode"] as const)(
+    "saves the device files once an error passes instead of deleting them (%s)",
+    async (scenario) => {
+      const workspacePath = path.join(support.testState.root, "unsaved-workspace");
+      await fs.mkdir(workspacePath);
+      await gitInit(workspacePath);
+      const placements = createPlacementStore();
+      const harness = await createHarness(support.testState.stateDb, placements, {
+        workspacePath,
+        deviceRunnerAvailable: true,
+      });
+      const active = await harness.placements.seedActive(2, "remote-exec");
+      assert(active.state === "active");
+      harness.markEnvironmentOwnerEpoch(active.activeOwnerEpoch);
+      harness.markEnvironmentNodeDeviceId("paired-device");
+      const locked = new Error("database is locked");
+      if (scenario === "interrupted save") {
+        const claim = await placements.claimTurn(makeClaimInput(active, "unsaved-claim"));
+        await placements.markWorkspaceResultPending(claim);
+        await placements.handoffWorkspaceResultRecovery(claim);
+        vi.mocked(harness.environments.startTunnel).mockRejectedValueOnce(locked);
+        await harness.service.reconcileActive(active.environmentId);
+        expect(harness.reportWorkspaceResultRecoveryFailure).toHaveBeenCalledWith(
+          expect.objectContaining({
+            unsaved: { directory: active.remoteWorkspaceDir, chat: "waiting" },
+          }),
+        );
+      } else if (scenario === "failed adoption") {
+        vi.spyOn(placements, "adoptActive").mockRejectedValueOnce(locked);
+        await harness.service.reconcile();
+      } else {
+        vi.mocked(harness.environments.supportsProviderExecutionMode).mockReturnValueOnce(false);
+        await harness.service.reconcileActive(active.environmentId);
+      }
 
-    await harness.service.reconcileActive(active.environmentId);
+      expect(await placements.listPendingWorkspaceResultsAsync()).toHaveLength(1);
+      expect(harness.environments.destroy).not.toHaveBeenCalled();
+      expect(harness.log).not.toContain("workspace:reconcile");
 
-    expect(harness.reportWorkspaceResultRecoveryFailure).toHaveBeenCalledWith(
-      expect.objectContaining({
-        unsaved: { directory: active.remoteWorkspaceDir, stopped: false },
-      }),
-    );
-    expectPlacement(placements, "active", {
-      generation: active.generation,
-      environmentId: active.environmentId,
-      turnClaim: null,
-    });
-    expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
-    expect(harness.environments.destroy).not.toHaveBeenCalled();
-  });
+      await harness.service.reconcileActive(active.environmentId);
+
+      expect(harness.log).toContain("workspace:reconcile");
+      expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
+      expectPlacement(placements, scenario === "interrupted save" ? "active" : "reclaimed", {
+        turnClaim: null,
+      });
+    },
+  );
 
   it("saves the device files on the next try when a restarted Stop fails its final check", async () => {
     const workspacePath = path.join(support.testState.root, "interrupted-stop");
@@ -126,6 +142,7 @@ describe("worker placement restart recovery", () => {
     const restarted = await createHarness(support.testState.stateDb, placements, {
       workspacePath,
       leaseFailureCount: 1,
+      deviceRunnerAvailable: true,
     });
     restarted.markEnvironmentOwnerEpoch(active.activeOwnerEpoch);
     restarted.markEnvironmentNodeDeviceId("paired-device");

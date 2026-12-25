@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it as baseIt } from "vitest";
+import { expect, it as baseIt, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { captureRuntimeConfigAsyncReader } from "../config/io.runtime.js";
@@ -15,6 +15,7 @@ import { captureSessionTranscriptTargetBinding } from "../config/sessions/transc
 import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
 import { CURRENT_SESSION_VERSION } from "../config/sessions/version.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { onSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import {
   closeOpenClawStateDatabaseForTest,
@@ -242,9 +243,12 @@ it("persists bounded recovery failures and deduplicates identical consecutive at
   );
   const firstError = `snapshot rejected token=${secret} ${"detail ".repeat(200)}`;
 
+  const updates = vi.fn();
+  onTestFinished(onSessionTranscriptUpdate(updates));
   await reportFailure(firstError);
   await reportFailure(firstError);
 
+  expect(updates).toHaveBeenCalledOnce();
   const firstEvents = await readRecoveryEvents();
   expect(firstEvents).toMatchObject([
     {
@@ -260,8 +264,13 @@ it("persists bounded recovery failures and deduplicates identical consecutive at
   await reportFailure("snapshot verification failed");
   await reportFailure("permission denied, open 'private.txt'", {
     directory: "/device/workspace",
-    stopped: false,
+    chat: "running",
   });
+  const unreadable = (file: string) =>
+    `workspace-transfer-failed: operation=upload stage=capture: EACCES: permission denied, open '${file}' | EACCES`;
+  const waiting = { directory: "/device/workspace", chat: "waiting" } as const;
+  await reportFailure(unreadable("/device/workspace/notes/it's private.txt"), waiting);
+  await reportFailure(unreadable("notes/it's private.txt"), waiting);
 
   expect(await readRecoveryEvents()).toMatchObject([
     {},
@@ -269,6 +278,10 @@ it("persists bounded recovery failures and deduplicates identical consecutive at
     {
       content:
         "OpenClaw couldn’t save this chat’s latest files. They stay on the device in /device/workspace until a save works. Reason: permission denied, open 'private.txt'",
+    },
+    {
+      content:
+        "This chat is waiting until its latest files are saved. OpenClaw couldn’t save them yet and will try again. They are on the device in /device/workspace. To stop waiting, choose “Stop session on device”. The files then stay on the device for 7 days, and you can use the chat again once the device is connected. Reason: OpenClaw can’t read notes/it's private.txt on the device.",
     },
   ]);
 });

@@ -98,10 +98,6 @@ it.each([
       },
       {
         placementStartupStatus: { phase, targetKind },
-        placementReclaimDisabledReason:
-          status === "offline"
-            ? "Reconnect the device to stop and sync its workspace, or continue on the Gateway."
-            : undefined,
       },
     );
     expect(text(container, "chip")).toBe(label);
@@ -110,13 +106,11 @@ it.each([
     const reclaim = part(container, "reclaim");
     expect(part(container, "move")?.hasAttribute("disabled")).toBe(false);
     expect(reclaim?.textContent?.trim()).toBe(stopLabel);
+    expect(reclaim?.hasAttribute("disabled")).toBe(false);
     if (status === "offline") {
       expect(text(container, "note")).toContain("Waiting for the device to reconnect");
-      expect(reclaim?.hasAttribute("disabled")).toBe(true);
-      expect(reclaim?.title).toContain("Reconnect the device");
     } else {
       expect(part(container, "note")).toBeNull();
-      expect(reclaim?.hasAttribute("disabled")).toBe(false);
     }
   },
 );

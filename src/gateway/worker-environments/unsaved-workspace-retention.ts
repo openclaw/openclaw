@@ -10,15 +10,39 @@ import type { WorkerWorkspacePendingResult } from "./placement-workspace-result.
 const UNSAVED_WORKSPACE_RETENTION_DAYS = IDLE_GC_MS / (24 * 60 * 60 * 1_000);
 const UNSAVED_WORKSPACE_PREFIX = "Kept unsaved files of a stopped chat";
 
-export type UnsavedWorkerWorkspace = { directory: string; stopped: boolean };
+export type UnsavedWorkerWorkspace = {
+  directory: string;
+  chat: "running" | "waiting" | "stopped";
+};
 type AttachedPlacement = Extract<WorkerSessionPlacementRecord, { state: "active" | "draining" }>;
+
+const DEVICE_READ_ERROR =
+  /^workspace-transfer-failed: operation=upload stage=capture: (.*) \| (EACCES|EPERM|OVERSIZED_WORKSPACE_FILE)$/u;
+
+function describeSaveError(error: string, directory: string): string {
+  const [, detail, code] = DEVICE_READ_ERROR.exec(error) ?? [];
+  if (!detail || code === "OVERSIZED_WORKSPACE_FILE") {
+    return detail ?? error;
+  }
+  const file = /, \w+ '(.+)'$/u.exec(detail)?.[1];
+  if (!file) {
+    return error;
+  }
+  const name = file.startsWith(`${directory}/`) ? file.slice(directory.length + 1) : file;
+  return `OpenClaw can’t read ${name} on the device.`;
+}
 
 export function formatUnsavedWorkerWorkspace(
   error: string,
-  { directory, stopped }: UnsavedWorkerWorkspace,
+  { directory, chat }: UnsavedWorkerWorkspace,
 ): string {
-  const until = stopped ? `for ${UNSAVED_WORKSPACE_RETENTION_DAYS} days` : "until a save works";
-  return `OpenClaw couldn’t save this chat’s latest files. They stay on the device in ${directory} ${until}. Reason: ${error}`;
+  const reason = describeSaveError(error, directory);
+  if (chat === "waiting") {
+    return `This chat is waiting until its latest files are saved. OpenClaw couldn’t save them yet and will try again. They are on the device in ${directory}. To stop waiting, choose “Stop session on device”. The files then stay on the device for ${UNSAVED_WORKSPACE_RETENTION_DAYS} days, and you can use the chat again once the device is connected. Reason: ${reason}`;
+  }
+  const until =
+    chat === "stopped" ? `for ${UNSAVED_WORKSPACE_RETENTION_DAYS} days` : "until a save works";
+  return `OpenClaw couldn’t save this chat’s latest files. They stay on the device in ${directory} ${until}. Reason: ${reason}`;
 }
 
 export function describeKeptUnsavedWorkspace(directory: string): string {

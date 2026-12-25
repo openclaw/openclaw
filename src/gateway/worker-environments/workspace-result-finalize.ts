@@ -423,7 +423,7 @@ export async function reconcileWorkspaceAfterTurn(params: {
     await createWorkerWorkspaceConflictTranscriptHandlers(transcriptTarget, assertResultCurrent)
       .reportFailure(
         workspaceError(error),
-        unsaved ? { directory: currentPlacement.remoteWorkspaceDir, stopped: false } : undefined,
+        unsaved ? { directory: currentPlacement.remoteWorkspaceDir, chat: "running" } : undefined,
       )
       .catch(() => undefined);
     if (params.beforeTurn) {

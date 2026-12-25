@@ -6,7 +6,6 @@ import {
   type WorkerDispatchPlacement,
 } from "./placement-dispatch-failure.js";
 import { createPendingGatewayMovePreparation } from "./placement-dispatch-pending-move.js";
-import { keepUnsavedDeviceWorkspace } from "./placement-keep-unsaved.js";
 import type { WorkerSessionPlacementProjection } from "./placement-read-projection.types.js";
 import { placementTurnOwner } from "./placement-record.js";
 import type { PlacementRecoveryDeps } from "./placement-recovery-contract.js";
@@ -26,10 +25,7 @@ import {
 import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
 import { hasAppliedWorkspaceSave } from "./unsaved-workspace-retention.js";
 import { boundedWorkerError } from "./worker-error.js";
-import {
-  isRetryableWorkspaceFenceError,
-  verifyReconciledWorkspaceFinal,
-} from "./workspace-finalize.js";
+import { verifyReconciledWorkspaceFinal } from "./workspace-finalize.js";
 import { recoverWorkerWorkspaceReconciliation } from "./workspace-reconcile.js";
 import {
   adoptReclaimedWorkspaceHistory,
@@ -698,27 +694,13 @@ export async function recoverPendingWorkspaceResults(
                 );
               }
             } finally {
-              const kept =
-                pendingPlacement.state === "draining" &&
-                !projection.moves.has(pending.sessionId) &&
-                !(error instanceof WorkerTunnelOwnerDisconnectedError) &&
-                !isRetryableWorkspaceFenceError(error) &&
-                !deps.isShuttingDown?.() &&
-                (await keepUnsavedDeviceWorkspace(deps, {
-                  placement: pendingPlacement,
-                  recovery,
-                  error,
-                  assertCurrent: recovery.assertCurrent,
-                }));
-              if (!kept) {
-                await reportPendingWorkspaceResultFailure({
-                  placements,
-                  environments,
-                  pending,
-                  recovery,
-                  error,
-                });
-              }
+              await reportPendingWorkspaceResultFailure({
+                placements,
+                environments,
+                pending,
+                recovery,
+                error,
+              });
             }
           }
         },

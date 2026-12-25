@@ -145,7 +145,7 @@ export async function keepUnsavedDeviceWorkspace(
     await recovery
       .reportFailure(boundedWorkerError(params.error), {
         directory: placement.remoteWorkspaceDir,
-        stopped: true,
+        chat: "stopped",
       })
       .catch((error: unknown) => {
         log.warn(`Unsaved workspace notice failed: ${boundedWorkerError(error)}`);

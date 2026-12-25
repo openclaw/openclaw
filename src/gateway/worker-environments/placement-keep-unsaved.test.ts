@@ -33,6 +33,7 @@ async function pairedDevice(
   const harness = await createHarness(database, placements, {
     workspacePath: root,
     reconcileFails: true,
+    deviceRunnerAvailable: !options.offline,
   });
   const environmentId = harness.ready.environmentId;
   const receipt = expectDefined(
@@ -138,7 +139,7 @@ it.each([{ offline: false }, { offline: true }])(
     expect(await placements.listWorkspaceReconciliationOwners()).toEqual([]);
     expect(harness.reportWorkspaceResultRecoveryFailure).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
-        unsaved: { directory: active.remoteWorkspaceDir, stopped: true },
+        unsaved: { directory: active.remoteWorkspaceDir, chat: "stopped" },
       }),
     );
     expect(support.testState.store.getCredential(environmentId)).toBeUndefined();
@@ -285,3 +286,26 @@ it.each([
     expectFilesKept(device);
   },
 );
+
+it("keeps retrying an interrupted stop until another Stop frees the chat", async () => {
+  const device = await pairedDevice();
+  const { harness, placements, active, environmentId } = device;
+  await placements.startDrain({
+    sessionId: active.sessionId,
+    environmentId,
+    ownerEpoch: active.activeOwnerEpoch,
+    expectedGeneration: active.generation,
+  });
+  await harness.service.reconcileActive(environmentId);
+  await harness.service.reconcileActive(environmentId);
+  await harness.service.reconcileActive(environmentId);
+
+  expect(harness.log.filter((entry) => entry === "workspace:reconcile")).toHaveLength(2);
+  expect(placements.get(active.sessionId)?.state).toBe("draining");
+  expect(await placements.listPendingWorkspaceResultsAsync()).toHaveLength(1);
+
+  await expect(harness.service.reclaim(REQUEST)).resolves.toMatchObject({ state: "reclaimed" });
+
+  expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
+  expectFilesKept(device);
+});

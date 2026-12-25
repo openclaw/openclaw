@@ -25,7 +25,6 @@ import type {
 } from "./service-contract.js";
 import type { WorkerEnvironmentService } from "./service.js";
 import { isTerminalWorkerEnvironmentState } from "./state.js";
-import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
 import {
   hasAppliedWorkspaceSave,
   holdsUnsavedDeviceWorkspace,
@@ -173,11 +172,7 @@ export function workerDisappearanceError(
 export async function reportPendingWorkspaceResultFailure(params: {
   placements: Pick<
     WorkerDispatchPlacementStore,
-    | "readProjection"
-    | "loadWorkspaceReconciliation"
-    | "failWorkspaceResultAndReleaseTurn"
-    | "cancelWorkspaceResultAndReleaseTurn"
-    | "abandonWorkspaceResult"
+    "readProjection" | "loadWorkspaceReconciliation" | "failWorkspaceResultAndReleaseTurn"
   >;
   environments: Pick<WorkerDispatchEnvironmentService, "get">;
   pending: WorkerWorkspacePendingResult;
@@ -217,30 +212,14 @@ export async function reportPendingWorkspaceResultFailure(params: {
     !facts.moves.has(pending.sessionId) &&
     holdsUnsavedDeviceWorkspace(environments.get(placement.environmentId), placement, pending) &&
     !(await hasAppliedWorkspaceSave(placements, pending));
-  const release =
-    unsaved &&
-    placement.state === "active" &&
-    placement.executionMode === "remote-exec" &&
-    !(error instanceof WorkerTunnelOwnerDisconnectedError);
   try {
     await recovery.reportFailure(
       boundedError(failure),
-      unsaved ? { directory: placement.remoteWorkspaceDir, stopped: false } : undefined,
+      unsaved ? { directory: placement.remoteWorkspaceDir, chat: "waiting" } : undefined,
     );
   } finally {
     if (reject) {
       await placements.failWorkspaceResultAndReleaseTurn(pending, failure, recovery.assertCurrent);
-    } else if (release) {
-      const claim = projectPlacementTurnClaim(placement);
-      if (claim) {
-        await placements.cancelWorkspaceResultAndReleaseTurn(
-          claim,
-          { reason: "save-failed" },
-          recovery.assertCurrent,
-        );
-      } else {
-        await placements.abandonWorkspaceResult(pending, recovery.assertCurrent);
-      }
     }
   }
 }
@@ -494,6 +473,7 @@ export function createPlacementFailureActions(deps: {
     failDraining,
     reclaimActive,
     retryFailedTeardown,
+    startDrain,
     teardownEnvironment,
   };
 }
