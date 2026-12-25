@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { resumeParkedGoal } from "../../../auto-reply/reply/goal-continuation.js";
 import {
   isRestartResumeEntryOutOfScope,
@@ -13,6 +12,7 @@ import {
   deliveryContextKey,
   type DeliveryContext,
 } from "../../../utils/delivery-context.shared.js";
+import { getFollowupCohortOwner } from "../completion/session-followup-cohort.js";
 import { hasSubagentControllerInput } from "../registry/subagent-controller-inputs.js";
 import {
   hasConsumedRequesterInput,
@@ -114,16 +114,18 @@ function readDeliveredYieldWakes(rows: readonly SubagentRunRecord[]): DeliveredY
 }
 
 function canShareWake(
-  { newest: older }: DeliveredYieldWake,
-  { newest: later }: DeliveredYieldWake,
+  { entries: olderEntries, newest: older }: DeliveredYieldWake,
+  { entries: laterEntries, newest: later }: DeliveredYieldWake,
 ): boolean {
+  const entries = [...olderEntries, ...laterEntries];
   return (
     isDeliveredAfter(later, older) &&
     later.requesterSettleWake?.yieldedFinalDeliverable ===
       older.requesterSettleWake?.yieldedFinalDeliverable &&
     later.completionTarget === older.completionTarget &&
     deliveryContextKey(later.requesterOrigin) === deliveryContextKey(older.requesterOrigin) &&
-    isDeepStrictEqual(later.requesterOperatorSource, older.requesterOperatorSource)
+    !entries.some(getFollowupCohortOwner) &&
+    subagentRuns.hasSameCompletionRequester(entries)
   );
 }
 

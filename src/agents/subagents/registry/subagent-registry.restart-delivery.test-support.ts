@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { expect, it, onTestFinished, vi, type Mock } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/users.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createQueueTestRun } from "../../../auto-reply/reply/queue.test-helpers.js";
 import * as sessionEvents from "../../../auto-reply/reply/session-event-handoff.js";
@@ -47,6 +48,11 @@ import { captureSessionTarget } from "../../../sessions/session-controller.targe
 import { buildAgentRunTerminalOutcome } from "../../agent-run-terminal-outcome.js";
 import { createSubagentRunParams } from "../../subagent-test-fixtures.test-helpers.js";
 import { maybeWakeRequesterAfterAllChildrenSettled } from "../announce/subagent-announce.requester-settle-wake.js";
+import {
+  promoteFollowupYield,
+  readFollowupSuccessor,
+  SessionFollowupCompletion,
+} from "../completion/session-followup-completion.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
 import type { GatewayRequest } from "./subagent-registry.lifecycle-fixture.test-support.js";
@@ -214,6 +220,11 @@ export function registerRequesterRestartDeliveryTests<Response>({
     { name: "the older turn was cancelled", turn: "later", older: "cancelled", wakes: 2 },
     { name: "the older input was used", turn: "later", older: "consumed", wakes: 1 },
     { name: "nothing was delivered", turn: "later", status: "done", delivery: "pending", wakes: 2 },
+    { name: "two people without a sign-in asked", turn: "later", people: "two", wakes: 2 },
+    { name: "one person without a sign-in asked", turn: "later", people: "one", wakes: 1 },
+    { name: "nobody knows who asked", turn: "later", people: "unknown", wakes: 2 },
+    { name: "one person's access changed", turn: "later", people: "changed", wakes: 2 },
+    { name: "a session awaits the older answer", turn: "later", followup: true, wakes: 2 },
   ] as const)("gives saved child results $wakes turns when $name", async (scenario) => {
     const { sessionStore, sessionStorePath } = getFixture();
     const facts: {
@@ -230,6 +241,8 @@ export function registerRequesterRestartDeliveryTests<Response>({
       pile?: boolean;
       unqueued?: boolean;
       older?: "cancelled" | "consumed";
+      people?: "two" | "one" | "unknown" | "changed";
+      followup?: boolean;
     } = scenario;
     const hasRunningChild = facts.sibling || facts.nested;
     const olderStarts = hasRunningChild || facts.stopped;
@@ -320,6 +333,14 @@ export function registerRequesterRestartDeliveryTests<Response>({
         ...(facts.routes
           ? { requesterOrigin: { channel: ["telegram", "discord"][index], to: "dm:operator" } }
           : {}),
+        ...(facts.people && facts.people !== "changed"
+          ? {}
+          : {
+              requesterOperatorSource: {
+                kind: "local-owner" as const,
+                snapshot: { profileId: GATEWAY_OWNER_PROFILE_ID, scopes: ["operator.write"] },
+              },
+            }),
         completionRequesterSessionId: parent.sessionId,
         endedAt: at(0),
         outcome: { status: "ok" },
@@ -346,6 +367,9 @@ export function registerRequesterRestartDeliveryTests<Response>({
           batchRunIds: facts.sibling && index === 1 ? [child.runId, sibling.runId] : [child.runId],
           requesterYieldBatch: true,
           requesterRunId: `yielded-turn-${index}`,
+          ...(facts.followup && index === 0
+            ? { status: "pending" as const, nextAttemptAt: Date.now() + 30_000 }
+            : {}),
           ...(savedRunId
             ? {
                 privateInput: {
@@ -403,6 +427,73 @@ export function registerRequesterRestartDeliveryTests<Response>({
     for (const child of hasRunningChild ? [...children, sibling] : children) {
       bindGatewayContextResolver(subagentRuns.get(child.runId)!, context.resolveGatewayContext);
     }
+    const custody = {
+      signal: new AbortController().signal,
+      assertCurrent: () => {},
+      release: () => {},
+      run: <T>(run: () => T) => run(),
+      runWithRequester: <T>(run: () => T) => run(),
+    };
+    if (facts.people && facts.people !== "unknown") {
+      for (const [index, child] of children.entries()) {
+        subagentRuns.bindCompletionAuthority(subagentRuns.get(child.runId)!, {
+          ...custody,
+          operatorAuthority: undefined,
+          scopes: ["operator.write"],
+          requesterOrigin: {
+            sessionKey: requesterSessionKey,
+            messageProvider: "telegram",
+            conversationId: "group",
+            senderId: facts.people === "two" ? `person-${index}` : "person",
+          },
+          ...(facts.people === "changed" ? { runtimePolicySessionKey: `policy-${index}` } : {}),
+        });
+      }
+    }
+    const followup = facts.followup
+      ? SessionFollowupCompletion.bind({
+          runId: "yielded-turn-0",
+          requesterSessionKey: "agent:main:waiting",
+          requesterSessionId: "waiting-session",
+          requesterAgentId: "main",
+          targetAgentId: "main",
+          targetSessionKey: requesterSessionKey,
+          custody,
+        })
+      : undefined;
+    if (followup) {
+      onTestFinished(() => followup.close());
+      followup.markAccepted("yielded-turn-0");
+      promoteFollowupYield({
+        requesterTurnRunId: "yielded-turn-0",
+        entries: [subagentRuns.get(olderRunId)!],
+        rearmGeneration: wake.rearmGeneration,
+      });
+      await followup.settle("yielded-turn-0", {
+        status: "ok",
+        yielded: true,
+        terminalReply: { disposition: "empty" },
+      });
+      followup.finishExecution("yielded-turn-0");
+      const dispatch = callGatewayMock.getMockImplementation()!;
+      onTestFinished(() => void callGatewayMock.mockImplementation(dispatch));
+      callGatewayMock.mockImplementation(async (request) => {
+        const runId = String(request.params?.idempotencyKey);
+        const next = readFollowupSuccessor(runId, requesterSessionKey);
+        if (request.method === "agent" && next) {
+          await followup.prepareSuccessor(next);
+          followup.adopt(next);
+          followup.markAccepted(runId);
+          await followup.settle(runId, {
+            status: "ok",
+            terminalReply: { disposition: "visible", text: "Answer" },
+            replyText: "Answer",
+          });
+          followup.finishExecution(runId);
+        }
+        return dispatch(request);
+      });
+    }
     if (facts.fails) {
       const dispatch = callGatewayMock.getMockImplementation()!;
       onTestFinished(() => void callGatewayMock.mockImplementation(dispatch));
@@ -437,8 +528,20 @@ export function registerRequesterRestartDeliveryTests<Response>({
     }
     await registry.testing.sweepOnceForTests();
     await flushOwnedWork();
+    if (followup) {
+      await vi.advanceTimersByTimeAsync(30_000);
+      await registry.testing.sweepOnceForTests();
+      await flushOwnedWork();
+      await expect(followup.take(0)).resolves.toMatchObject({ replyText: "Answer" });
+    }
 
     expect(getRequesterWakeCalls()).toHaveLength(scenario.wakes);
+    if (scenario.wakes === 2 && (facts.people || followup)) {
+      for (const call of getRequesterWakeCalls()) {
+        const message = String(call.params?.message);
+        expect(children.filter((child) => message.includes(child.runId))).toHaveLength(1);
+      }
+    }
     if (facts.fails) {
       expect(getRequesterWakeCalls()[1]?.params?.idempotencyKey).toContain(children[0]!.runId);
     }
