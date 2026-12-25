@@ -141,7 +141,11 @@ struct ChatBlockReaderTests {
         #expect(Self.listCode(markdown) == "ls")
     }
 
-    @Test(arguments: ["1. run\n\n   ```sh\n   ls\n       `", "1. run\n\n     ```sh\n     ls\n       `"])
+    @Test(arguments: [
+        "1. run\n\n   ```sh\n   ls\n       `",
+        "1. run\n\n     ```sh\n     ls\n       `",
+        "-\n\t```sh\n\tls\n      `"
+    ])
     func `a literal marker in a list stays`(markdown: String) {
         #expect(Self.listCode(markdown)?.contains("`") == true)
     }

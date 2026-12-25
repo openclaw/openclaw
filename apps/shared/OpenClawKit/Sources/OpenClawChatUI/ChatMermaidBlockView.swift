@@ -191,7 +191,7 @@ struct ChatMermaidBlockView: View {
         if self.source.allSatisfy(\.isWhitespace) { return String(localized: "This diagram is empty.") }
         return switch error {
         case .rendering(_, retryable: false): String(localized: "Couldn’t render this diagram. Check its syntax.")
-        case .invalidRequest, .tooLarge: String(localized: "This diagram is too large to render.")
+        case .invalidRequest, .tooLarge: String(localized: "This diagram is too large to render. Simplify or split it.")
         default: String(localized: "Couldn’t render this diagram")
         }
     }

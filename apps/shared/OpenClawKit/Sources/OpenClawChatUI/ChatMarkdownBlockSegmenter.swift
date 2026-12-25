@@ -346,8 +346,7 @@ enum ChatMarkdownBlockSegmenter {
                     block: .code(self.codeBlock(
                         code,
                         isComplete: closed || isComplete,
-                        endsInPartialFence: lineRange.count > 1 && lineRange.upperBound == source.lines.count
-                            && opener.isPartialClose(source.lines[lineRange.upperBound - 1])))))
+                        endsInPartialFence: !isComplete && self.endsInPartialFence(code, source: source)))))
                 continue
             }
 
@@ -1001,7 +1000,7 @@ enum ChatMarkdownBlockSegmenter {
                     content.append(.code(self.codeBlock(
                         code,
                         isComplete: isComplete || self.fenceIsClosed(code, source: source),
-                        endsInPartialFence: self.endsInPartialFence(code, in: item, source: source))))
+                        endsInPartialFence: !isComplete && self.endsInPartialFence(code, source: source))))
                 } else if child is Markdown.OrderedList || child is Markdown.UnorderedList {
                     guard let nested = self.list(
                         child,
@@ -1034,21 +1033,17 @@ enum ChatMarkdownBlockSegmenter {
         return lines.count > 1 && opener.isClose(lines[lines.count - 1])
     }
 
-    private static func endsInPartialFence(
-        _ code: Markdown.CodeBlock,
-        in item: Markdown.ListItem,
-        source: SourceBuffer) -> Bool
-    {
+    private static func endsInPartialFence(_ code: Markdown.CodeBlock, source: SourceBuffer) -> Bool {
         guard let range = code.range, range.upperBound.line == source.lines.count,
               range.upperBound.line > range.lowerBound.line,
-              let content = item.children.first(where: { _ in true })?.range?.lowerBound,
-              source.lines.indices.contains(content.line - 1),
-              let marker = source.utf8Slice(source.lines[content.line - 1], from: 0, to: content.column - 1),
-              let first = source.dedentedText(in: range)?.split(separator: "\n", maxSplits: 1).first,
-              let opener = FenceOpener.parse(String(first)),
-              let last = source.lines.last
+              let line = source.lines.last?.trimmingCharacters(in: .whitespaces),
+              let mark = line.first, mark == "`" || mark == "~", line.allSatisfy({ $0 == mark })
         else { return false }
-        return opener.isPartialClose(source.droppingIndent(columns: source.visualWidth(of: marker), from: last))
+        var node: (any Markup)? = Document(parsing: source.markdown + String(repeating: mark, count: 100))
+        while let current = node, !(current is Markdown.CodeBlock) {
+            node = current.children.reversed().first
+        }
+        return (node as? Markdown.CodeBlock).map { $0.code.utf8.count < code.code.utf8.count } ?? false
     }
 
     fileprivate struct SourceBuffer {
@@ -1137,7 +1132,7 @@ enum ChatMarkdownBlockSegmenter {
             }).joined(separator: "\n")
         }
 
-        func visualWidth(of indentation: String) -> Int {
+        private func visualWidth(of indentation: String) -> Int {
             indentation.reduce(into: 0) { column, character in
                 if character == "\t" {
                     column += 4 - (column % 4)
@@ -1147,7 +1142,7 @@ enum ChatMarkdownBlockSegmenter {
             }
         }
 
-        func droppingIndent(columns target: Int, from line: String) -> String {
+        private func droppingIndent(columns target: Int, from line: String) -> String {
             var index = line.startIndex
             var column = 0
             while index < line.endIndex, column < target {
@@ -1170,7 +1165,7 @@ enum ChatMarkdownBlockSegmenter {
             return String(line[index...])
         }
 
-        func utf8Slice(_ line: String, from start: Int, to end: Int) -> String? {
+        private func utf8Slice(_ line: String, from start: Int, to end: Int) -> String? {
             let bytes = line.utf8
             guard start >= 0, start <= end, end <= bytes.count else { return nil }
             let lower = bytes.index(bytes.startIndex, offsetBy: start)
@@ -1250,12 +1245,6 @@ enum ChatMarkdownBlockSegmenter {
             }
             let fence = line[afterIndent...].prefix { $0 == self.character }
             return fence.count >= self.count && line[fence.endIndex...].allSatisfy(\.isWhitespace)
-        }
-
-        func isPartialClose(_ line: String) -> Bool {
-            let (indent, afterIndent) = Self.leadingSpaces(of: line)
-            return indent <= 3 && afterIndent < line.endIndex
-                && line[afterIndent...].allSatisfy { $0 == self.character }
         }
 
         fileprivate static func leadingSpaces(of line: String) -> (count: Int, end: String.Index) {
