@@ -153,6 +153,7 @@ it.each(["npm", "git"] as const)(
     }
     expect(start(["update", "--tag", folder, "--tag", `file:${home}`], ops)).toBe(".openclaw-ops");
     expect(start(["agent", "--tag", folder], ops)).toBe(".openclaw-ops");
+    expect(start(["update", "--tag", folder, "--dry-run"], ops)).toBe(".openclaw-ops");
 
     await reinstall();
     await update(".openclaw");

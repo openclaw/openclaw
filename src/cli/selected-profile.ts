@@ -2,7 +2,7 @@ import path from "node:path";
 import { resolveStateDir } from "../config/state-dir.js";
 import { loadGlobalRuntimeDotEnvFilesCore } from "../infra/dotenv-global-core.js";
 import { normalizePackageTagInput } from "../infra/package-tag.js";
-import { getFlagValue, getPrimaryCommand, rewriteUpdateFlagArgv } from "./argv.js";
+import { getFlagValue, getPrimaryCommand, hasFlag, rewriteUpdateFlagArgv } from "./argv.js";
 import { normalizeProfileName } from "./profile-utils.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
 
@@ -42,7 +42,7 @@ export function resolveSelectedProfile(
   };
   const command = rewriteUpdateFlagArgv(parsed.ok ? parsed.argv : argv);
   const updateTag =
-    getPrimaryCommand(command) === "update"
+    getPrimaryCommand(command) === "update" && !hasFlag(command, "--dry-run")
       ? normalizePackageTagInput(getFlagValue(command, "--tag"), ["openclaw"])
       : null;
   return { name, launcher, updateTag };
