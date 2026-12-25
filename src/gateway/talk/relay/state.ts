@@ -29,7 +29,6 @@ import type { GatewayRequestContext } from "../../server-methods/shared-types.js
 import type { TalkClientRunAuthority } from "../client-run-authority.js";
 import type { TalkAgentConsultAuthority } from "../client-tool-authority.js";
 import type { PreparedTalkSessionTarget } from "../session-target.types.js";
-import type { RelayLateResults } from "./late-results.js";
 import type { RelayToolCallLedger } from "./tool-call-ledger.js";
 
 export const RELAY_SESSION_TTL_MS = 30 * 60 * 1000;
@@ -319,7 +318,12 @@ export type RelaySession = {
   pendingWorkingToolResults: Map<string, Promise<void>>;
   forcedTerminalProviderResults: Map<string, ForcedTerminalProviderResult>;
   toolResultEpoch: number;
-  lateResults: RelayLateResults;
+  lateResults: {
+    follow: (runId: string) => void;
+    settle: (registration: RelayAgentRunRegistration | undefined, result: unknown) => unknown;
+    discard: () => void;
+    close: () => void;
+  };
   voiceConfig?: OpenClawConfig;
   voiceSessionSource?: ClientVoiceSessionSource;
   voiceSessionCreated: boolean;
