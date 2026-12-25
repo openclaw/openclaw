@@ -576,6 +576,7 @@ export function createAskUserTool(params: {
               id,
             })),
             gatewayCall: params.gatewayCall,
+            recommendedSuffixOptional: true,
             onCancel: () => {
               prompt.close();
               if (

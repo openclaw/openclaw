@@ -665,56 +665,81 @@ describe("ask_user", () => {
     expectCancelled(gateway, reservation.questionId, "run-abort");
   });
 
-  it("claims unmatched plain text as free text without steering it into the run", async () => {
-    let finishWait: ((value: unknown) => void) | undefined;
-    const answer = createDeferred<unknown>();
-    const gateway = registeredGateway({
-      "question.waitAnswer": async () => {
-        finishWait = answer.resolve;
-        return await answer.promise;
-      },
-      "question.resolve": async (params) => {
-        const answers = params.answers;
-        finishWait?.({ status: "answered", answers });
-        return { status: "answered", answers };
-      },
-    });
-    const pending = createAskUserTool({
-      sessionKey: "agent:main:claim",
-    }).execute("call-claim", validArgs);
-    settleOnCleanup(pending, () => answer.resolve({ status: "cancelled" }));
-    await gateway.waitForCall("question.waitAnswer");
-    expect(finishWait).toBeTypeOf("function");
-    const questionId = requestedQuestionId(gateway.mock);
-    const steer = vi.fn(async () => undefined);
-    const persistApproved = vi.fn(async () => undefined);
-    const recorder = { persistApproved } as unknown as UserTurnTranscriptRecorder;
+  it.each([
+    ["as free text", [], "A custom destination", ["A custom destination"]],
+    [
+      "as picks without the recommended suffix",
+      ["Staging (Recommended)", "Production"],
+      "staging, Production",
+      ["Staging (Recommended)", "Production"],
+    ],
+    [
+      "as a list before a recommended option with the same words",
+      ["Staging, Production (Recommended)", "Staging", "Production"],
+      "Staging, Production",
+      ["Staging", "Production"],
+    ],
+  ])(
+    "claims plain text %s without steering it into the run",
+    async (_name, labels, text, picked) => {
+      const [deployment] = validArgs.questions;
+      const args = labels.length
+        ? {
+            questions: [
+              { ...deployment, multiSelect: true, options: labels.map((label) => ({ label })) },
+            ],
+          }
+        : validArgs;
+      let finishWait: ((value: unknown) => void) | undefined;
+      const answer = createDeferred<unknown>();
+      const gateway = registeredGateway({
+        "question.waitAnswer": async () => {
+          finishWait = answer.resolve;
+          return await answer.promise;
+        },
+        "question.resolve": async (params) => {
+          const answers = params.answers;
+          finishWait?.({ status: "answered", answers });
+          return { status: "answered", answers };
+        },
+      });
+      const pending = createAskUserTool({
+        sessionKey: "agent:main:claim",
+      }).execute("call-claim", args);
+      settleOnCleanup(pending, () => answer.resolve({ status: "cancelled" }));
+      await gateway.waitForCall("question.waitAnswer");
+      expect(finishWait).toBeTypeOf("function");
+      const questionId = requestedQuestionId(gateway.mock);
+      const steer = vi.fn(async () => undefined);
+      const persistApproved = vi.fn(async () => undefined);
+      const recorder = { persistApproved } as unknown as UserTurnTranscriptRecorder;
 
-    await steerReply(
-      steer,
-      "A custom destination",
-      {
-        isInboundUserMessage: true,
-        waitForTranscriptCommit: true,
-        userTurnTranscriptRecorder: recorder,
-      },
-      "agent:main:claim",
-    );
+      await steerReply(
+        steer,
+        text,
+        {
+          isInboundUserMessage: true,
+          waitForTranscriptCommit: true,
+          userTurnTranscriptRecorder: recorder,
+        },
+        "agent:main:claim",
+      );
 
-    expect(steer).not.toHaveBeenCalled();
-    expect(persistApproved).toHaveBeenCalledOnce();
-    expect(gateway.mock).toHaveBeenCalledWith(
-      "question.resolve",
-      {},
-      {
-        id: questionId,
-        answers: { answers: { deploy_target: ["A custom destination"] } },
-        resolvedBy: "plain-text",
-        resolutionId: expect.stringMatching(/^[a-f0-9]{32}$/),
-      },
-    );
-    await expect(pending).resolves.toMatchObject({ details: { status: "answered" } });
-  });
+      expect(steer).not.toHaveBeenCalled();
+      expect(persistApproved).toHaveBeenCalledOnce();
+      expect(gateway.mock).toHaveBeenCalledWith(
+        "question.resolve",
+        {},
+        {
+          id: questionId,
+          answers: { answers: { deploy_target: picked } },
+          resolvedBy: "plain-text",
+          resolutionId: expect.stringMatching(/^[a-f0-9]{32}$/),
+        },
+      );
+      await expect(pending).resolves.toMatchObject({ details: { status: "answered" } });
+    },
+  );
 
   it.each([
     ["cancellation succeeds", false],

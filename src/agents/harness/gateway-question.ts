@@ -44,6 +44,7 @@ import {
 } from "./host-private-capabilities.js";
 import {
   buildAgentHarnessUserInputAnswers,
+  parseAgentHarnessUserInputAnswers,
   deliverAgentHarnessQuestionPrompt,
   deliverAgentHarnessUserInputPrompt,
   type RunAgentHarnessGatewayQuestionParams,
@@ -67,6 +68,7 @@ type PendingAgentGatewayQuestion = {
   answer?: Promise<QuestionWaitAnswerResult>;
   cancelRequested: boolean;
   onCancel?: (resolvedBy: string) => void;
+  recommendedSuffixOptional?: boolean;
   resolving: boolean;
 };
 
@@ -159,6 +161,7 @@ export function registerPendingAgentQuestion(params: {
   gatewayCall?: AgentHarnessQuestionGatewayCall | AgentQuestionDispatcher;
   answer?: Promise<QuestionWaitAnswerResult>;
   onCancel?: (resolvedBy: string) => void;
+  recommendedSuffixOptional?: boolean;
 }): {
   attachRegistration: (promise: Promise<unknown>) => void;
   setAnswer: (answer: Promise<QuestionWaitAnswerResult>) => void;
@@ -437,7 +440,11 @@ async function claimQuestionAnswer(
       return consumed;
     }
     state.answerAuthority?.admitTranscriptAnswer?.(sourceRecorder);
-    const parsed = buildAgentHarnessUserInputAnswers(state.questions, params.text);
+    const parsed = parseAgentHarnessUserInputAnswers(
+      state.questions,
+      params.text,
+      state.recommendedSuffixOptional ?? false,
+    );
     const answers = buildAgentQuestionAnswers(parsed);
     const resolutionId = randomBytes(16).toString("hex");
     try {
