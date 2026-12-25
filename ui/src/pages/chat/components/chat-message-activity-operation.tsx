@@ -12,11 +12,10 @@ import {
   resolveSpawnedSubagent,
   readSubagentCancellation,
 } from "../chat-spawned-subagent.ts";
-import { descendantCards } from "./chat-activity-operations.ts";
 import type { ActivityOperationProps } from "./chat-message-bubble-options.ts";
 import { SubagentName } from "./chat-subagent-badge.tsx";
 import { ChatToolIcon } from "./chat-tool-card-chrome.tsx";
-import { ChatToolCard } from "./chat-tool-cards.solid.tsx";
+import { ActivityOperation, operationRunInterrupted } from "./chat-tool-cards.solid.tsx";
 import { createToolOperationCopy } from "./chat-tool-operation-copy-loader.ts";
 import { ToolOutcomeSummary } from "./chat-tool-outcome-summary.solid.tsx";
 import {
@@ -25,49 +24,6 @@ import {
 } from "./chat-tool-row-presentation.ts";
 
 registerEnglishCatalog(registerChatToolLabelsEnglish);
-
-function operationRunInterrupted(operation: ActivityOperationProps): boolean {
-  const runId = operation.contexts.get(operation.group.card)?.runId;
-  return Boolean(runId && operation.options.interruptedRunIds?.has(runId));
-}
-
-export function ActivityOperation(props: ActivityOperationProps & { hideSummary?: boolean }) {
-  const context = () => props.contexts.get(props.group.card)!;
-  const expanded = createMemo(
-    () =>
-      props.hideSummary ||
-      (props.options.isToolExpanded?.(context().disclosureId, props.group.card) ?? false),
-  );
-  return (
-    <ChatToolCard
-      card={props.group.card}
-      options={{
-        ...props.options,
-        messageKey: context().messageKey,
-        interrupted: operationRunInterrupted(props),
-        onOpenWorkspaceFile: context().onOpenWorkspaceFile,
-        expanded: expanded(),
-        hideSummary: props.hideSummary,
-        onToggleExpanded: () =>
-          props.options.onToggleToolExpanded?.(context().disclosureId, expanded()),
-        activityCards: [props.group.card, ...descendantCards(props.group)],
-        executionCards: props.group.executionCards,
-      }}
-      hasChildren={props.group.children.length > 0}
-    >
-      <Show when={expanded()}>
-        <For
-          each={props.group.children}
-          keyed={(group) => group.card.callId ?? props.contexts.get(group.card)!.disclosureId}
-        >
-          {(group) => (
-            <ActivityOperation group={group()} options={props.options} contexts={props.contexts} />
-          )}
-        </For>
-      </Show>
-    </ChatToolCard>
-  );
-}
 
 export function PreparedActivityRow(props: {
   activity: AgentActivityItem;

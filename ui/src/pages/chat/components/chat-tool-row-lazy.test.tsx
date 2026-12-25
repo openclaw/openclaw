@@ -122,6 +122,7 @@ it("keeps card chrome through import recovery and retains the current resolved r
   ));
   flush();
   await vi.waitFor(() => expect(load).toHaveBeenCalled());
+  await checkLiveFileOperations();
   await waitForSolid(() =>
     expect(root.container.querySelector(".chat-tool-msg-body")?.textContent).toContain(
       "Example output",
@@ -234,17 +235,7 @@ it("keeps card chrome through import recovery and retains the current resolved r
   expect(row.querySelector(".chat-tool-row__cmd")?.textContent).toBe("echo latest");
 });
 
-it("keeps live file operations readable while the expanded Activity module loads", async () => {
-  const pending = createDeferred();
-  // mock-isolation: hold the outer import before the detailed tool card can mount.
-  vi.doMock(import("./chat-message-activity-operation.tsx"), async (original) => {
-    await pending.promise;
-    return original();
-  });
-  onTestFinished(() => {
-    pending.resolve();
-    vi.doUnmock("./chat-message-activity-operation.tsx");
-  });
+async function checkLiveFileOperations() {
   const [added, setAdded] = createSignal(1);
   const group = () =>
     createToolGroup(
@@ -281,7 +272,7 @@ it("keeps live file operations readable while the expanded Activity module loads
       }}
     />
   ));
-  onTestFinished(view.unmount);
+
   await waitForSolid(() =>
     expect(view.container.querySelectorAll(".chat-tool-row[aria-busy]")).toHaveLength(2),
   );
@@ -296,4 +287,5 @@ it("keeps live file operations readable while the expanded Activity module loads
   ]);
   setAdded(4);
   await waitForSolid(() => expect(rows().filter((text) => text?.includes("+4"))).toHaveLength(2));
-});
+  view.unmount();
+}

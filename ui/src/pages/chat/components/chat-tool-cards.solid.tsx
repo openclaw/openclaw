@@ -1,6 +1,6 @@
 import type { ProgressCardStep } from "@openclaw/gateway-protocol";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { Show, createMemo, lazy, useContext } from "solid-js";
+import { For, Show, createMemo, lazy, useContext } from "solid-js";
 import { readNodePermissionRequest } from "../../../../../packages/gateway-protocol/src/node-permissions.js";
 import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
@@ -10,13 +10,16 @@ import {
   resolveToolCardOutcome,
   type ToolCardOutput,
 } from "../../../lib/chat/tool-cards.ts";
+import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { liveToolDisplays } from "../../../lib/chat/tool-live-output.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { projectSource } from "../../../lib/reactive/projection.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
+import { descendantCards } from "./chat-activity-operations.ts";
 import { ChatImportBoundary } from "./chat-import-boundary.tsx";
+import type { ActivityOperationProps } from "./chat-message-bubble-options.ts";
 import { ChatPermissionCard } from "./chat-message-deferred.tsx";
 import { ToolIcon } from "./chat-tool-card-chrome.tsx";
 import { ToolCardRowPlaceholder } from "./chat-tool-card-placeholder.tsx";
@@ -98,6 +101,11 @@ function ToolCardView(props: ToolCardProps & { output?: ToolCardOutput }) {
               <ChatImportBoundary
                 identity={[props.options.sessionKey, props.options.messageKey, card().id]}
                 connected={() => Boolean(host?.isConnected)}
+                recoveryTarget={
+                  props.position
+                    ? `${resolveToolDisplayIdentity(card().name).label} (${props.position})`
+                    : undefined
+                }
                 fallback={() => (
                   <Show when={!props.options.hideSummary}>
                     <ToolCardRowPlaceholder card={card()} options={props.options} />
@@ -184,6 +192,7 @@ export function ChatToolCard(props: ToolCardProps) {
         <openclaw-chat-tool-card style={{ display: "contents" }}>
           <ToolCardView
             card={props.card}
+            position={props.position}
             output={output()}
             options={props.options}
             hasChildren={props.hasChildren ?? Boolean(props.children)}
@@ -193,5 +202,51 @@ export function ChatToolCard(props: ToolCardProps) {
         </openclaw-chat-tool-card>
       )}
     />
+  );
+}
+
+export function operationRunInterrupted(operation: ActivityOperationProps): boolean {
+  const runId = operation.contexts.get(operation.group.card)?.runId;
+  return Boolean(runId && operation.options.interruptedRunIds?.has(runId));
+}
+
+export function ActivityOperation(
+  props: ActivityOperationProps & { hideSummary?: boolean; position?: number },
+) {
+  const context = () => props.contexts.get(props.group.card)!;
+  const expanded = createMemo(
+    () =>
+      props.hideSummary ||
+      (props.options.isToolExpanded?.(context().disclosureId, props.group.card) ?? false),
+  );
+  return (
+    <ChatToolCard
+      card={props.group.card}
+      position={props.position}
+      options={{
+        ...props.options,
+        messageKey: context().messageKey,
+        interrupted: operationRunInterrupted(props),
+        onOpenWorkspaceFile: context().onOpenWorkspaceFile,
+        expanded: expanded(),
+        hideSummary: props.hideSummary,
+        onToggleExpanded: () =>
+          props.options.onToggleToolExpanded?.(context().disclosureId, expanded()),
+        activityCards: [props.group.card, ...descendantCards(props.group)],
+        executionCards: props.group.executionCards,
+      }}
+      hasChildren={props.group.children.length > 0}
+    >
+      <Show when={expanded()}>
+        <For
+          each={props.group.children}
+          keyed={(group) => group.card.callId ?? props.contexts.get(group.card)!.disclosureId}
+        >
+          {(group) => (
+            <ActivityOperation group={group()} options={props.options} contexts={props.contexts} />
+          )}
+        </For>
+      </Show>
+    </ChatToolCard>
   );
 }
