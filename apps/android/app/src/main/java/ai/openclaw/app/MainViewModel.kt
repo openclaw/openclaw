@@ -577,6 +577,7 @@ class MainViewModel internal constructor(
   internal suspend fun loadMoreChatSessions(): Boolean = ensureRuntime().chat.loadMoreSessions()
 
   val sessionCustomGroups: StateFlow<List<String>> = prefs.sessionCustomGroups
+  val groupThreadsByProject: StateFlow<Boolean> = prefs.groupThreadsByProject
   val sidebarPageOrder: StateFlow<List<String>> = prefs.sidebarPageOrder
   val sidebarVisiblePages: StateFlow<List<String>> = prefs.sidebarVisiblePages
   val sessionCatalogAvailable: StateFlow<Boolean> =
@@ -1921,6 +1922,8 @@ class MainViewModel internal constructor(
   fun createSessionCatalogEntry(catalogId: String) {
     viewModelScope.launch { ensureRuntime().createSessionCatalogEntry(catalogId) }
   }
+
+  fun setGroupThreadsByProject(value: Boolean): Unit = prefs.setGroupThreadsByProject(value)
 
   fun setSidebarPageOrder(pageIds: List<String>): Unit = prefs.setSidebarPageOrder(pageIds)
 

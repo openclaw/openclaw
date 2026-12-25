@@ -1156,6 +1156,29 @@ class ChatControllerTranscriptCacheTest {
     }
 
   @Test
+  fun partialSessionEventsKeepOmittedProjectFieldsAndClearExplicitNulls() =
+    runTest {
+      val controller =
+        createScriptedChatController {
+          respond("sessions.list", """{"sessions":[{"key":"main","worktree":{"id":"w","repoRoot":"/src/atlas"},"spawnedCwd":"/src/other"}]}""")
+        }
+      controller.refreshSessions()
+      advanceUntilIdle()
+
+      fun project() =
+        controller.sessions.value
+          .single()
+          .projectSource.identity
+          ?.path
+
+      assertEquals("/src/atlas", project())
+      controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"main","agentId":"main","lastActivityAt":30}}""")
+      assertEquals("/src/atlas", project())
+      controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"main","agentId":"main","worktree":null}}""")
+      assertEquals("/src/other", project())
+    }
+
+  @Test
   fun sessionListRetainsActiveHistoryAndDeepTranscriptWhenSelectionIsOmitted() =
     runTest {
       for (truncated in listOf(false, true)) {
