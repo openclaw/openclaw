@@ -427,8 +427,8 @@ async function matchesDeferredStore(
   return capturePath
     ? matchedCaptureManifest(capturePath, directory, schema, storeId)
         .then(Boolean)
-        .catch(() => undefined)
-    : undefined;
+        .catch(() => false)
+    : false;
 }
 
 async function assertCaptureHasNoExternalDependents(client: Client, schema: string) {
@@ -545,7 +545,8 @@ export async function pruneOrphanedPostgresCaptures(
     reserveControl?: () => Promise<boolean>;
   } = {},
 ) {
-  let hasControl: boolean | undefined;
+  let manualOnly = params.manualOnly;
+  let checkedCapacity = false;
   const assertCurrent = async () => {
     await params.assertCurrent();
     params.signal?.throwIfAborted();
@@ -624,14 +625,14 @@ export async function pruneOrphanedPostgresCaptures(
         continue;
       }
       const needsAutomaticCleanup = Boolean(existing || automatic);
-      if (hasControl === undefined && !(params.manualOnly && needsAutomaticCleanup)) {
-        const available = reserveControl ? await reserveControl() : true;
-        if (available && !params.manualOnly) {
+      if (!checkedCapacity && !(manualOnly && needsAutomaticCleanup)) {
+        if (reserveControl && !(await reserveControl())) {
+          manualOnly ??= "capacity";
+        } else if (!manualOnly) {
           await preparePostgresCaptureCatalog(client);
         }
-        hasControl = available;
+        checkedCapacity = true;
       }
-      const manualOnly = params.manualOnly ?? (hasControl === false ? "capacity" : undefined);
       if (manualOnly && needsAutomaticCleanup) {
         if (manualOnly === "startup") {
           continue;
@@ -650,8 +651,6 @@ export async function pruneOrphanedPostgresCaptures(
             existing && params.retained ? path.dirname(directory) : cleanupTarget,
             retry,
           );
-        } else if (matches === undefined && manualOnly === "update" && hasControl !== false) {
-          deferred.set(`${cleanupTarget} (store identity unavailable)`, retry);
         }
         continue;
       }
@@ -781,8 +780,8 @@ export async function pruneOrphanedPostgresCaptures(
       );
     }
   }
-  if (deferred.size > 0 && params.manualOnly !== "startup") {
-    const error = new PostgresRetirementDeferredError(params.manualOnly);
+  if (deferred.size > 0 && manualOnly !== "startup") {
+    const error = new PostgresRetirementDeferredError(manualOnly);
     if (!params.warn) {
       throw error;
     }

@@ -2375,6 +2375,18 @@ it.skipIf(!connection)(
       await admin.query(`ALTER ROLE "${runtime}" CONNECTION LIMIT 1`);
       await expect(reclaim()).resolves.toEqual([]);
       expect(warn).not.toHaveBeenCalled();
+      const unverified = expectedRetirementPath(
+        `${prefix}${predecessorId}.postgres.bak`,
+        schemas.predecessor,
+      );
+      await fs.mkdir(unverified);
+      const prior = await admin.query<{ note: string }>(
+        "SELECT (obj_description(to_regnamespace($1), 'pg_namespace')::jsonb #- '{openclawCapture,storeId}')::text AS note",
+        [schemas.predecessor],
+      );
+      await admin.query(
+        `COMMENT ON SCHEMA "${schemas.predecessor}" IS ${admin.escapeLiteral(prior.rows[0]!.note)}`,
+      );
       await admin.query(
         `BEGIN; LOCK TABLE "${schemas.predecessor}".openclaw_schema_meta IN ACCESS EXCLUSIVE MODE`,
       );
