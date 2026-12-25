@@ -21,7 +21,11 @@ import {
   isMissingCatalogTarget,
   readToolEffectReceipt,
 } from "./tool-effect-receipt.js";
-import { resolveCronExecDenial, type ToolErrorSummary } from "./tool-error-summary.js";
+import {
+  isSuccessfulCronExecExit,
+  resolveCronExecDenial,
+  type ToolErrorSummary,
+} from "./tool-error-summary.js";
 import { buildToolMutationState, isReplaySafeToolCall } from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy-shared.js";
 import { readToolResultDetails } from "./tool-result-error.js";
@@ -117,14 +121,24 @@ export function createToolTerminalObserver(
       : undefined;
     const requestId = typeof receipt?.requestId === "string" ? receipt.requestId : undefined;
     if (!preservesFailure && observation.outcome === "success" && executionStarted) {
-      if (
-        cronWork?.pendingCronExecDenial &&
-        details?.status === "completed" &&
-        details.exitCode === 0 &&
-        normalizeLowercaseStringOrEmpty(cronWork.pendingCronExecDenial.toolName) ===
-          normalizeLowercaseStringOrEmpty(observation.toolName)
-      ) {
-        cronWork.pendingCronExecDenial = undefined;
+      if (cronWork?.pendingCronExecDenial) {
+        const name = normalizeLowercaseStringOrEmpty(observation.toolName);
+        const sameTool =
+          name === normalizeLowercaseStringOrEmpty(cronWork.pendingCronExecDenial.toolName);
+        const sessionId = typeof details?.sessionId === "string" ? details.sessionId : undefined;
+        if (sameTool && details?.status === "running" && sessionId) {
+          (cronWork.cronExecRecoverySessions ??= new Set()).add(sessionId);
+        }
+        const matchingProcess =
+          name === "process" && sessionId && cronWork.cronExecRecoverySessions?.has(sessionId);
+        if (
+          (sameTool || matchingProcess) &&
+          details &&
+          isSuccessfulCronExecExit(details.status, details)
+        ) {
+          cronWork.pendingCronExecDenial = undefined;
+          cronWork.cronExecRecoverySessions = undefined;
+        }
       }
       if (requestId && (receipt?.state === undefined || receipt.state === "published")) {
         unresolvedPublications.delete(requestId);
@@ -169,6 +183,7 @@ export function createToolTerminalObserver(
         const denial = resolveCronExecDenial(failure);
         if (denial) {
           cronWork.pendingCronExecDenial = denial;
+          cronWork.cronExecRecoverySessions = undefined;
         }
       }
       if (conflicted) {

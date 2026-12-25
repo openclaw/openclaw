@@ -1,4 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
+import {
+  addSession,
+  deleteSession,
+  getExecYieldResume,
+  markExited,
+} from "../../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
 import type { RunModelWorkState } from "../../agents/embedded-agent-runner/run/retry-budget.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import {
@@ -6,6 +13,7 @@ import {
   runInitialModelFallbackAttempt,
   type TestModelFallbackRunnerParams,
 } from "../../agents/test-helpers/model-fallback-runner.test-support.js";
+import { createToolTerminalObserver } from "../../agents/tool-terminal-outcome.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
 import * as harness from "./run.test-harness.js";
@@ -129,6 +137,52 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
           ]),
         },
       });
+    },
+  );
+
+  it.each([0, 1])(
+    "settles a replacement command across a cron yield (exit %i)",
+    async (exitCode) => {
+      harness.mockRunCronFallbackPassthrough();
+      const session = createProcessSessionFixture({
+        id: `cron-recovery-${exitCode}`,
+        backgrounded: true,
+      });
+      harness.runEmbeddedAgentMock.mockImplementationOnce(
+        async ({ agentId, sessionKey, modelWorkState }) => {
+          session.agentId = agentId;
+          session.sessionKey = sessionKey;
+          addSession(session);
+          const observe = createToolTerminalObserver("cron-yield", modelWorkState);
+          observe({
+            toolName: "exec",
+            outcome: "failure",
+            failure: { errorCode: "SYSTEM_RUN_DENIED", error: "allowlist miss" },
+          });
+          observe({
+            toolName: "exec",
+            outcome: "success",
+            result: { details: { status: "running", sessionId: session.id } },
+          });
+          markExited(session, exitCode, null, "completed", "exit");
+          getExecYieldResume(session)?.exits.push("Command finished");
+          return { payloads: [], meta: { yielded: true, agentMeta: {} } };
+        },
+      );
+      harness.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: "done" }],
+        meta: { agentMeta: {} },
+      });
+      try {
+        const result = await runJob({});
+        expect(harness.runEmbeddedAgentMock).toHaveBeenCalledTimes(2);
+        expect(result.status).toBe(exitCode === 0 ? "ok" : "error");
+        if (exitCode !== 0) {
+          expect(result.error).toContain("allowlist miss");
+        }
+      } finally {
+        deleteSession(session.id);
+      }
     },
   );
 
