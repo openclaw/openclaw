@@ -9,6 +9,7 @@ import {
   controlUiSessionUrl,
   defaultControlUiFeatureMethods,
   installMockGateway,
+  navigateToControlUiSession,
   pauseVirtualClock,
 } from "../test-helpers/control-ui-e2e.ts";
 import { openChatModelPicker, selectChatModelOption } from "../test-helpers/select-picker-e2e.ts";
@@ -1186,15 +1187,21 @@ suite.define(() => {
         },
       });
       const failure = page.locator(".chat-run-failure-row");
-      const draft = page.locator(".agent-chat__input textarea");
+      const draft = page.getByRole("textbox", { name: "Chat composer", exact: true });
       const rejected = page.locator('.chat-send-status[data-send-state="failed"]');
-      for (const { key } of chats) {
-        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+      // Keep the intervening chats in one document, but revisit the first from storage.
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, chats[0]!.key));
+      for (const [index, { key }] of chats.entries()) {
+        if (index > 0) {
+          await navigateToControlUiSession(page, key);
+        }
         await failure.locator(".chat-run-failure").waitFor();
         await draft.fill("A new request");
         await page.getByRole("button", { name: "Send message" }).click();
         await rejected.getByText("Not sent", { exact: true }).waitFor();
-        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+        const sends = await gateway.getRequests("chat.send");
+        expect(sends).toHaveLength(index + 1);
+        expect(sends[index]?.params).toMatchObject({ sessionKey: key, message: "A new request" });
         await rejected.getByRole("button", { name: "Discard", exact: true }).click();
         await rejected.waitFor({ state: "detached" });
         expect(await failure.count()).toBe(0);
