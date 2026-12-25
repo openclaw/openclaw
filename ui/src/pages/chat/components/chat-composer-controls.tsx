@@ -28,6 +28,12 @@ const MicrophoneMenu = lazy(() => import("./chat-composer-microphone-menu.tsx"),
 });
 
 const MICROPHONE_HOVER_DELAY_MS = 250;
+// Idle Talk takes Stop's place in the primary slot once cancellation
+// settles. Keep Talk unavailable until this long after a pointer Stop
+// click so the second click of a double-click cannot start a voice
+// conversation (#232370); the window covers the settle time plus a
+// brief guard after Talk appears.
+const STOP_TO_TALK_GUARD_MS = 1_800;
 const microphoneHoverStyle = {
   "--chat-microphone-reveal-delay": `${MICROPHONE_HOVER_DELAY_MS}ms`,
 };
@@ -235,7 +241,9 @@ export function ComposerDictationSendAction(props: {
 }
 
 export function renderChatAbortActionSolid(
-  props: Pick<ChatRunControlsProps, "canStop" | "onAbort">,
+  props: Pick<ChatRunControlsProps, "canStop" | "onAbort"> & {
+    onStopClick?: (event: MouseEvent) => void;
+  },
 ) {
   const label = () => t("chat.runControls.stop");
   return (
@@ -247,7 +255,10 @@ export function renderChatAbortActionSolid(
           </span>
           <button
             class="chat-send-btn chat-send-btn--stop"
-            onClick={() => props.onAbort?.()}
+            onClick={(event: MouseEvent) => {
+              props.onStopClick?.(event);
+              props.onAbort?.();
+            }}
             disabled={!props.onAbort}
             aria-label={label()}
           >
@@ -281,13 +292,14 @@ function canStartTalk(props: ChatRunControlsProps) {
   );
 }
 
-export function ComposerTalkStartButton(props: { onStart: () => void }) {
+export function ComposerTalkStartButton(props: { onStart: () => void; disabled?: boolean }) {
   const label = () => t("chat.composer.realtimeTalkCapability");
   return (
     <openclaw-tooltip prop:content={label()}>
       <button
         class="chat-send-btn chat-send-btn--talk-idle"
         type="button"
+        disabled={props.disabled}
         onClick={() => props.onStart()}
         aria-label={label()}
         aria-pressed="false"
@@ -395,6 +407,21 @@ export function renderChatPrimaryActionsSolid(
     !props.preparingAttachments &&
     !props.draft &&
     !props.hasAttachments;
+  // Stop-to-Talk handoff guard: a pointer click on Stop disables the
+  // idle Talk button that inherits its slot for a brief window. Typing
+  // a follow-up is unaffected because Send replaces Talk then.
+  const [talkGuardUntil, setTalkGuardUntil] = createSignal(0);
+  let talkGuardTimer: ReturnType<typeof setTimeout> | undefined;
+  const armStopToTalkGuard = (event: MouseEvent) => {
+    // Keyboard activation (detail 0) has no pointer handoff to guard.
+    if (event.detail === 0) {
+      return;
+    }
+    setTalkGuardUntil(Date.now() + STOP_TO_TALK_GUARD_MS);
+    clearTimeout(talkGuardTimer);
+    talkGuardTimer = setTimeout(() => setTalkGuardUntil(0), STOP_TO_TALK_GUARD_MS);
+  };
+  const talkGuarded = () => talkGuardUntil() > Date.now();
   const microphonePicker = (
     <Show when={!props.mobileComposer && microphonePickerWithTalk(props)}>
       {(picker) => <MicrophonePicker {...picker()} />}
@@ -426,7 +453,7 @@ export function renderChatPrimaryActionsSolid(
   const PrimaryAction = () => (
     <>
       {props.voiceActive ? (
-        <AbortAction {...props} />
+        <AbortAction {...props} onStopClick={armStopToTalkGuard} />
       ) : props.readDictation?.()?.active ? (
         !props.submitDisabledReason || canSubmitBeforeChatHistory(props.draft) ? (
           <ComposerDictationSendAction readDictation={props.readDictation} onSend={props.onSend} />
@@ -434,9 +461,9 @@ export function renderChatPrimaryActionsSolid(
           <SendAction />
         )
       ) : props.canStop && !hasSendableContent() ? (
-        <AbortAction {...props} />
+        <AbortAction {...props} onStopClick={armStopToTalkGuard} />
       ) : showIdleTalk() ? (
-        <ComposerTalkStartButton onStart={() => props.onToggleVoice?.()} />
+        <ComposerTalkStartButton disabled={talkGuarded()} onStart={() => props.onToggleVoice?.()} />
       ) : (
         <SendAction />
       )}

@@ -283,6 +283,52 @@ describe("renderChatComposer controls", () => {
     expect(query(container, ".chat-send-btn--talk-idle")).toBeNull();
   });
 
+  it("guards idle Talk briefly after Stop so a second click cannot start Talk", async () => {
+    const onAbort = vi.fn();
+    const { container, props, onToggleRealtimeTalk } = await renderTalkComposer(
+      activeRun({ onAbort }),
+    );
+    const stop = primaryButton(container);
+    expect(stop).toBe(query(container, ".chat-send-btn--stop"));
+    // Pointer click (detail > 0), as in the reported double-click.
+    stop.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+    expect(onAbort).toHaveBeenCalledOnce();
+
+    // Cancellation settles: Stop leaves the primary slot and idle Talk takes its place.
+    props.canAbort = false;
+    renderComposerInto(container, props);
+    const talk = await vi.waitFor(
+      () => {
+        const found = query(container, ".chat-send-btn--talk-idle");
+        expect(found).not.toBeNull();
+        return found;
+      },
+      { timeout: 4_000, interval: 10 },
+    );
+    expect(talk?.disabled).toBe(true);
+    talk?.click();
+    expect(onToggleRealtimeTalk).not.toHaveBeenCalled();
+
+    // A typed follow-up can still be sent immediately during the guard.
+    props.draft = "follow up";
+    renderComposerInto(container, props);
+    const send = primaryButton(container);
+    expect(send.disabled).toBe(false);
+    send.click();
+    expect(props.onSend).toHaveBeenCalledOnce();
+    props.draft = "";
+    renderComposerInto(container, props);
+    expect(query(container, ".chat-send-btn--talk-idle")?.disabled).toBe(true);
+
+    // After the brief guard, Talk works again.
+    await vi.waitFor(
+      () => expect(query(container, ".chat-send-btn--talk-idle")?.disabled).toBe(false),
+      { timeout: 4_000, interval: 50 },
+    );
+    query(container, ".chat-send-btn--talk-idle")?.click();
+    expect(onToggleRealtimeTalk).toHaveBeenCalledOnce();
+  });
+
   it("holds Talk during initial history while preserving draft input and dictation", async () => {
     const { container } = await renderTalkComposer({
       submitDisabledReason: t("chat.thread.loading"),

@@ -557,6 +557,37 @@ suite.define(() => {
     });
   });
 
+  it("does not start Talk when Stop is clicked twice at the same spot", async () => {
+    await suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+      const gateway = await installTalkGateway(page, relaySession("stop-talk-guard"), {
+        inFlightRun: { runId: "active-run", text: "Working on it." },
+        sessionInfo: { activeRunIds: ["active-run"], hasActiveRun: true, key: "agent:main:main" },
+      });
+      await installTalkBrowserFixtures(page);
+      await openTalk(page);
+
+      const stop = page.getByRole("button", { name: "Stop", exact: true });
+      await expect.poll(() => stop.isVisible()).toBe(true);
+      const box = await stop.boundingBox();
+      expect(box).not.toBeNull();
+      const x = box!.x + box!.width / 2;
+      const y = box!.y + box!.height / 2;
+
+      await page.mouse.click(x, y);
+      const talk = page.locator(".chat-send-btn--talk-idle");
+      await expect.poll(() => talk.count()).toBe(1);
+      // Idle Talk inherits Stop's slot but stays briefly unavailable, so a
+      // second click at the same coordinates cannot start a voice session.
+      expect(await talk.isEnabled()).toBe(false);
+      await page.mouse.click(x, y);
+      expect(await gateway.getRequests("talk.client.create")).toHaveLength(0);
+
+      await expect.poll(() => talk.isEnabled()).toBe(true);
+      await page.mouse.click(x, y);
+      await gateway.waitForRequest("talk.client.create");
+    });
+  });
+
   it("shows a decoded camera preview during OpenAI Talk and removes it on stop", async () => {
     await suite.withPage({ permissions: ["camera", "microphone"] }, async ({ page }) => {
       const gateway = await installMockGateway(page, {
