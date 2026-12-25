@@ -63,8 +63,9 @@ You can answer from any supported conversation surface:
   prompt.
 - On a supported messaging channel, a plain-text reply can answer a question
   created by an active OpenClaw run when your current permissions match the
-  creator's. Reply with a number, an option label, or your own answer. For
-  multi-select questions, separate choices with commas.
+  creator's. Reply with a number, an option label (you can omit `(Recommended)`),
+  or your own answer. Separate several choices with commas. If any part does not
+  match an option, nothing is selected and your whole message is a free-text answer.
 
 With `messages.queue.allowCollaborativeSteering: false`, native channel buttons for a channel-started turn accept answers only from the person who started that turn. Other admitted participants can answer when collaborative steering is enabled. This does not change questions started by Gateway clients, including `chat.send` with `deliver: true`.
 
