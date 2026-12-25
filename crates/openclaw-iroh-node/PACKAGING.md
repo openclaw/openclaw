@@ -7,7 +7,9 @@ install still succeeds and OpenClaw ID reports its transport as unavailable. Sou
 an in-place build through the Gateway's existing loader fallback.
 
 `.github/workflows/iroh-node.yml` builds every target, packs the loader and platform packages
-with `napi create-npm-dirs` and `napi artifacts`, and checks the version lock. To publish, push a
+with `napi create-npm-dirs` and `napi artifacts`, and checks the version lock.
+The full Linux job runs `cargo deny --locked check licenses` across all targets with default
+features, including `portmapper`. Review new licenses in `deny.toml` before packing. To publish, push a
 `release-publish/iroh-node-v<version>` tag on a `main` commit and dispatch the workflow on that tag
 with `publish: true`. The `npm-publish` environment admits only `release-publish/*` tags, and the
 job refuses a tag that is not on `main` or does not match the loader version. Packages publish with
@@ -30,8 +32,3 @@ of the default build. See [source checkout setup](https://docs.openclaw.ai/gatew
 | Bundle every `.node` file in the `openclaw` tarball      | About 70 MB raw for seven targets, paid by every install                                                                                                                   |
 | Download the binary at first use, pinned by SHA-256      | A second distribution channel next to npm; offline installs break                                                                                                          |
 | Wait for an upstream fix in `@number0/iroh` (`iroh-ffi`) | Best long-term outcome, but the timing is not ours, and upstream ships no darwin-x64 build. File the fix upstream anyway, and drop this package if upstream reaches parity |
-
-## Before the first publish
-
-- Add a `cargo deny` license gate for the locked dependency graph, including iroh's default
-  `portmapper` feature.
