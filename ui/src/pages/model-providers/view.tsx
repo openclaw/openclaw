@@ -181,15 +181,17 @@ export function ModelProviders(props: ModelProvidersViewProps) {
   const connected = createMemo(() => {
     const ids = new Map<string, string>();
     for (const card of props.cards) {
-      if (!isProviderUsable(card) || providerSignInRejected(card)) {
+      if (!isProviderUsable(card)) {
         continue;
       }
-      for (const id of [
+      for (const id of new Set([
         ...card.credentialProviderIds,
         ...Object.values(card.profileProviderIds),
         ...(card.catalogProviderIds ?? []),
-      ]) {
-        ids.set(normalizeProviderId(id), card.id);
+      ])) {
+        if (!providerSignInRejected(card, id)) {
+          ids.set(normalizeProviderId(id), card.id);
+        }
       }
     }
     return ids;

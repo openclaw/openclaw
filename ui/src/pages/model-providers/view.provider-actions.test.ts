@@ -188,6 +188,43 @@ it("opens the matching saved member of a grouped provider from search", async ()
   expect(onCatalogConnect).not.toHaveBeenCalled();
 });
 
+it("keeps a usable regional model manageable when its sibling needs another key", async () => {
+  await i18n.setLocale("en");
+  const onManageProvider = vi.fn();
+  const container = mount(
+    props({
+      cards: [
+        card({
+          id: "minimax",
+          credentialProviderIds: ["minimax"],
+          catalogProviderIds: ["minimax-cn"],
+          auth: { kind: "missing" },
+          profiles: [{ profileId: "minimax:key", type: "api_key", status: "missing" }],
+          profileProviderIds: { "minimax:key": "minimax" },
+        }),
+      ],
+      catalogProviders: ["minimax", "minimax-cn"].map((id) => ({
+        id,
+        label: id,
+        choices: [],
+        authProviders: [id],
+        apiKeyProviders: [id],
+      })),
+      onManageProvider,
+      renderCatalog: (catalog) =>
+        createComponent(ProviderCatalog, { ...catalog, renderLocal: () => undefined }),
+    }),
+  );
+  const action = (id: string) =>
+    container.querySelector<HTMLButtonElement>(
+      '[data-models-catalog-provider="' + id + '"] button',
+    )!;
+  expect(text(action("minimax"))).toBe("Connect");
+  expect(text(action("minimax-cn"))).toBe("Manage");
+  action("minimax-cn").click();
+  expect(onManageProvider).toHaveBeenCalledExactlyOnceWith("minimax");
+});
+
 it("names connected and unconnected provider actions with their displayed provider", () => {
   const container = mount(props({ cards: providerCards, canConnect: () => true }));
   container
@@ -292,6 +329,7 @@ it("keeps connected providers first in the default and expanded Remote lists", a
       ...(markFeatured && featured.includes(id) ? { featured: true as const } : {}),
     }));
   const [providers, setProviders] = createSignal(inventory(true));
+  const [inline, setInline] = createSignal(true);
   const { container } = mountSolid(() =>
     createComponent(ProviderCatalog, {
       get providers() {
@@ -306,7 +344,9 @@ it("keeps connected providers first in the default and expanded Remote lists", a
       onDiscover: vi.fn(),
       onManage: vi.fn(),
       searchRef: vi.fn(),
-      renderLocal: () => undefined,
+      get renderLocal() {
+        return inline() ? () => undefined : undefined;
+      },
     }),
   );
   const rows = () =>
@@ -332,4 +372,12 @@ it("keeps connected providers first in the default and expanded Remote lists", a
   flush();
   toggle();
   expect(rows()).toEqual(popular);
+  setInline(false);
+  flush();
+  expect(rows()).toEqual(featured);
+  toggle();
+  expect(rows()).toEqual(ids);
+  setProviders(inventory(false));
+  toggle();
+  expect(rows()).toEqual(ids.slice(0, 8));
 });

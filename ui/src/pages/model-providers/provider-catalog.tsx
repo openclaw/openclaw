@@ -209,6 +209,9 @@ export function ProviderCatalog(props: {
     return rows;
   });
   const ranked = createMemo(() => {
+    if (!props.renderLocal) {
+      return providers();
+    }
     const connected: CatalogProvider[] = [];
     const others: CatalogProvider[] = [];
     for (const provider of providers()) {
@@ -218,9 +221,11 @@ export function ProviderCatalog(props: {
   });
   const popular = createMemo(() => {
     const featured = providers().filter((provider) => provider.featured);
-    const defaults = new Set(
-      featured.length ? featured : providers().slice(0, POPULAR_FALLBACK_SIZE),
-    );
+    const initial = featured.length ? featured : providers().slice(0, POPULAR_FALLBACK_SIZE);
+    if (!props.renderLocal) {
+      return initial;
+    }
+    const defaults = new Set(initial);
     return ranked().filter((provider) => connectedId(provider) || defaults.has(provider));
   });
   const needle = () => query().trim().toLocaleLowerCase().normalize("NFC");

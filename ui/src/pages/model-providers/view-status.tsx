@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelAuthStatusProfile, ModelsProbeResult } from "../../api/types.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { providerUsageAttention } from "../../components/solid/provider-usage.tsx";
@@ -132,14 +133,17 @@ export function isProviderUsable(card: ModelProviderCard): boolean {
   );
 }
 
-export function providerSignInRejected(card: ModelProviderCard): boolean {
+export function providerSignInRejected(card: ModelProviderCard, owner?: string): boolean {
   return (
     card.auth?.kind === "missing" &&
     card.profiles.some(
       (profile) =>
         profile.type === "api_key" &&
         profile.status === "missing" &&
-        profile.reasonCode !== "setup_inactive",
+        profile.reasonCode !== "setup_inactive" &&
+        (owner === undefined ||
+          normalizeProviderId(card.profileProviderIds[profile.profileId] ?? card.id) ===
+            normalizeProviderId(owner)),
     )
   );
 }
