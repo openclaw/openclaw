@@ -124,6 +124,13 @@ async function restoreEmptyPredecessorTables(client: pg.Client, previousVersion:
     "Registered historical shared-state schema",
   );
   const eager = expectDefined(source.postgres, "Historical PostgreSQL DDL");
+  for (const name of ["idx_state_leases_expiry", "idx_meeting_transcript_sessions_id"]) {
+    const index = expectDefined(
+      eager.match(new RegExp('CREATE INDEX "' + name + '" [^;]+;', "u"))?.[0],
+      name,
+    );
+    await client.query(index);
+  }
   for (const table of [
     "operator_approvals",
     "worker_environments",
