@@ -1,4 +1,5 @@
 import { resolveGroupToolPolicy } from "../../agents/agent-tools.policy.js";
+import { getFinishedSession } from "../../agents/bash-process-registry.js";
 import {
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
@@ -25,6 +26,7 @@ import { isPreparedModelRuntimePublicationSupersededError } from "../../agents/p
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { resolveScheduledToolCallerContext } from "../../agents/scheduled-tool-policy.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
+import { isSuccessfulCronExecExit } from "../../agents/tool-error-summary.js";
 import { resolveDeferredLifecycleTerminal } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
 import type { VerboseLevel } from "../../auto-reply/thinking.js";
 import { hasCliSessionReuseMetadata } from "../../config/sessions/cli-session-binding.js";
@@ -142,6 +144,7 @@ export function createCronPromptExecutor(
     hasNewGeneratedMediaTaskForSessionKey(params.runSessionKey, attemptMediaTaskIds);
 
   let sandboxPlacement: CronSandboxPlacement | undefined;
+  let modelWorkState: RunModelWorkState | undefined;
 
   const resolveLiveAuth = (provider: string) =>
     resolveProviderIdForAuth(provider, { config: params.cfgWithAgentDefaults }) ===
@@ -243,7 +246,6 @@ export function createCronPromptExecutor(
         params.cronSession.sessionEntry,
         params.agentId,
       ) ?? params.liveSelection;
-    let modelWorkState: RunModelWorkState | undefined;
     const entryParams: Parameters<typeof runEmbeddedAgentEntry>[0] = {
       preparedRunAdmission: cronAdmission.preparedRunAdmission,
       modelResolve,
@@ -287,7 +289,27 @@ export function createCronPromptExecutor(
       sessionOverride: { kind: "preserve" },
       abortSignal: params.abortSignal,
       runCandidate: async (providerOverride, modelOverride, runOptions) => {
-        modelWorkState = runOptions.modelWorkState;
+        const work = runOptions.modelWorkState;
+        // A yielded command resumes in a fresh prompt. Carry only unresolved denial evidence.
+        if (work && work !== modelWorkState && modelWorkState?.pendingCronExecDenial) {
+          const sessions = modelWorkState.cronExecRecoverySessions;
+          const recovered =
+            sessions &&
+            Array.from(sessions).some((id) => {
+              const session = getFinishedSession(id);
+              return (
+                session &&
+                session.agentId === params.agentId &&
+                session.sessionKey === params.runSessionKey &&
+                isSuccessfulCronExecExit(session.terminalStatus, session)
+              );
+            });
+          if (!recovered) {
+            work.pendingCronExecDenial = modelWorkState.pendingCronExecDenial;
+            work.cronExecRecoverySessions = sessions;
+          }
+        }
+        modelWorkState = work;
         currentContextSnapshot = undefined;
         const preparedSessionPersisted = canReusePreparedSession;
         canReusePreparedSession = false;
@@ -619,10 +641,6 @@ export function createCronPromptExecutor(
         throw error;
       })
       .finally(() => cronRunExecSource.dispose());
-    // Apply carried denials only after routing so they cannot mask a candidate’s provider error.
-    if (trigger === "cron" && modelWorkState?.pendingCronExecDenial) {
-      fallbackResult.result.meta.failureSignal ??= modelWorkState.pendingCronExecDenial;
-    }
     const executionFailed = Boolean(
       fallbackResult.result.meta.error || fallbackResult.outcome === "exhausted",
     );
@@ -649,6 +667,7 @@ export function createCronPromptExecutor(
     });
     const completed = {
       runResult: fallbackResult.result,
+      carriedExecDenial: trigger === "cron" ? modelWorkState?.pendingCronExecDenial : undefined,
       currentContextSnapshot,
       fallbackProvider: fallbackResult.provider,
       fallbackModel: fallbackResult.model,
