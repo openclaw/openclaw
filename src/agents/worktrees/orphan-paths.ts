@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { hasErrnoCode, isMissingPathError } from "../../infra/errors.js";
-import { sameFsObject } from "../../infra/path-case.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { hasMissingManagedWorktreeGitdir } from "./checkout-inspection.js";
 import { listGitWorktrees, worktreePathExists } from "./git.js";
@@ -41,29 +40,20 @@ export function defaultWorktreeRootKey(env: NodeJS.ProcessEnv): Promise<string |
 
 export async function resolveWorktreeGcRoots(defaultPath: string, configuredPath?: string) {
   const errors = new Map<string, unknown>();
-  const recordFailure = (root: string) => (error: unknown) => {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      errors.set(root, error);
-    }
-    return undefined;
-  };
-  const resolve = (root: string) => canonicalPathKey(root).catch(recordFailure(root));
+  const resolve = (root: string) =>
+    canonicalPathKey(root).catch((error: unknown) => {
+      if (!hasErrnoCode(error, "ENOENT")) {
+        errors.set(root, error);
+      }
+      return undefined;
+    });
   const defaultRoot = await resolve(defaultPath);
   const customPath = configuredPath !== defaultPath ? configuredPath : undefined;
-  let customRoot = customPath ? await resolve(customPath) : undefined;
+  const customRoot = customPath ? await resolve(customPath) : undefined;
   const customError = customPath ? errors.get(customPath) : undefined;
-  if (customRoot === defaultRoot) {
-    customRoot = undefined;
-  } else if (defaultRoot && customRoot) {
-    const identity = (root: string) => fs.stat(root, { bigint: true }).catch(recordFailure(root));
-    const [original, configured] = await Promise.all([identity(defaultRoot), identity(customRoot)]);
-    if (original && configured && original.ino !== 0n && sameFsObject(original, configured)) {
-      customRoot = undefined;
-    }
-  }
   return {
     defaultRoot,
-    customRoot,
+    customRoot: customRoot === defaultRoot ? undefined : customRoot,
     reportOnly: customError !== undefined && !isMissingPathError(customError),
     errors,
   };

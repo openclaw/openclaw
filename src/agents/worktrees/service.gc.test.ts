@@ -14,6 +14,8 @@ import {
 import * as backoff from "../../infra/backoff.js";
 import * as gitExec from "../../infra/git-exec.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
+import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
+import { createDiagnosticLogRecordCapture } from "../../logging/test-helpers/diagnostic-log-capture.js";
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import * as execOutput from "../../process/exec-output.js";
 import * as commandRunner from "../../process/exec-runner.js";
@@ -1084,7 +1086,14 @@ describe("ManagedWorktreeService garbage collection", () => {
     });
     expect(first.retiredCheckoutPaths).toEqual([custom]);
 
-    const previous = await leaveRetirement(path.join(stateDir, "worktrees"));
+    const defaultRoot = path.join(stateDir, "worktrees");
+    const previous = await leaveRetirement(defaultRoot);
+    const stat = fs.stat;
+    using _ = vi
+      .spyOn(fs, "stat")
+      .mockImplementation((target, options) =>
+        stat(target === worktreeRoot ? defaultRoot : target, options),
+      );
     const result = await service.gc({ retryDeferred: true });
     expect(result.retiredCheckoutBacklog).toMatchObject({ directories: 2, bytes: 20 });
     expect(result.retiredCheckoutPaths.toSorted()).toEqual([custom, previous].toSorted());
@@ -1102,7 +1111,16 @@ describe("ManagedWorktreeService garbage collection", () => {
     }
   });
 
-  it("counts a mounted alias once when the storage paths have different realpaths", async () => {
+  it("counts a mounted alias once when the storage paths have different realpaths", async ({
+    onTestFinished,
+  }) => {
+    const logs = createDiagnosticLogRecordCapture();
+    setLoggerOverride({ level: "info", consoleLevel: "silent", file: path.join(root, "gc.log") });
+    onTestFinished(() => {
+      logs.cleanup();
+      setLoggerOverride(null);
+      resetLogger();
+    });
     const storage = path.join(stateDir, "worktrees");
     const retired = await leaveRetirement(storage);
     const worktreeRoot = path.join(root, "mount");
@@ -1132,15 +1150,26 @@ describe("ManagedWorktreeService garbage collection", () => {
     });
     expect(result.retiredCheckoutPaths).toEqual([retired]);
     expect(result.deferredCount).toBe(1);
+    await logs.flush();
+    expect(logs.records.map((entry) => entry.message)).toContainEqual(
+      expect.stringContaining("remaining=1 skipped=missing registry record (1)"),
+    );
   });
 
-  it("reports a retirement moved away from its recorded parent without removing it", async () => {
+  it.each([
+    ["moved", "parent"],
+    ["markerless", "Git marker"],
+  ])("reports a %s custom retirement without removing it", async (layout, reason) => {
     const worktreeRoot = path.join(root, "custom");
     const retired = await leaveRetirement(worktreeRoot);
     await insertRegistryWorktree(
       env,
       makeWorktreeRecord(repo, "expired", {
-        path: path.join(root, "old", "0123456789abcdef", "original"),
+        path: path.join(
+          layout === "moved" ? path.join(root, "old") : worktreeRoot,
+          "0123456789abcdef",
+          "original",
+        ),
         removedAt: now,
       }),
     );
@@ -1153,7 +1182,7 @@ describe("ManagedWorktreeService garbage collection", () => {
       expect.objectContaining({
         id: retired,
         outcome: "deferred",
-        reason: expect.stringContaining("parent"),
+        reason: expect.stringContaining(reason),
       }),
     );
     expect(await fs.readFile(path.join(retired, "edits"), "utf8")).toBe("unverified");
