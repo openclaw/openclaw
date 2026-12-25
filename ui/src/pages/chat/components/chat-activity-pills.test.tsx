@@ -148,20 +148,45 @@ it("keeps saved step status in the progress pill during later work", () => {
     onOpen: vi.fn(),
   };
   const view = mountPills({ progress, navigate: false });
-  for (const [status, label] of [
-    ["pending", "Pending"],
-    ["completed", "Completed"],
-    ["in_progress", "Running"],
+  for (const [status, sessionStatus, hasActiveSubagentRun, label, spinning] of [
+    ["pending", "running", false, "Pending", false],
+    ["completed", "running", false, "Completed", false],
+    ["in_progress", "running", false, "Running", true],
+    ["in_progress", "queued", false, "Queued", false],
+    ["in_progress", "queued", true, "Running", true],
   ] as const) {
     view.update({
       progress: {
         ...progress,
         card: { ...progress.card, steps: [{ step: "Compare inputs", status }] },
+        pane: {
+          ...progress.pane,
+          subagentParentKey: progress.pane.selectedSession!.key,
+          subagentSessionsHydrated: true,
+          subagentSessionsPending: false,
+          subagentSessions: hasActiveSubagentRun
+            ? [
+                {
+                  key: "agent:main:subagent:comparison",
+                  kind: "direct",
+                  spawnedBy: progress.pane.selectedSession!.key,
+                  status: "running",
+                  hasActiveRun: true,
+                },
+              ]
+            : [],
+          selectedSession: {
+            ...progress.pane.selectedSession!,
+            status: sessionStatus,
+            hasActiveSubagentRun,
+          },
+        },
       },
     });
     const button = view.button(/Compare inputs/);
     expect(button.getAttribute("aria-label")).toContain(label);
-    expect(button.querySelector(".activity-pill__spinner") !== null).toBe(status === "in_progress");
+    expect(button.getAttribute("title")).toContain(label);
+    expect(button.querySelector(".activity-pill__spinner") !== null).toBe(spinning);
   }
 });
 

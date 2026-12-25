@@ -265,10 +265,14 @@ describe("renderSessionProgressCard", () => {
     ["fresh", undefined, undefined],
     ["reused", RUN_STARTED_MS - 1_000, RUN_STARTED_MS],
   ] as const)(
-    "uses actual activity while a %s session run is queued",
+    "pauses a queued parent while keeping running helper work active for a %s session",
     (_name, startedAt, endedAt) => {
       const container = createContainer();
-      for (const hasActiveRun of [false, true]) {
+      for (const [hasActiveRun, hasActiveSubagentRun, expectedStatus] of [
+        [false, false, "paused"],
+        [true, false, "paused"],
+        [true, true, "in_progress"],
+      ] as const) {
         render(
           {
             card: { ...progressCard, updatedAt: RUN_STARTED_MS - 1 },
@@ -276,13 +280,28 @@ describe("renderSessionProgressCard", () => {
             startedAt,
             endedAt,
             hasActiveRun,
+            runtime: {
+              known: true,
+              connected: true,
+              hasActiveSubagentRun,
+              children: {
+                running: hasActiveSubagentRun ? 1 : 0,
+                queued: 0,
+                waiting: 0,
+                failed: 0,
+                stopped: 0,
+              },
+            },
           },
           container,
         );
-        expect(
-          cardPart(container, hasActiveRun ? "step--in_progress" : "step--paused"),
-        ).not.toBeNull();
-        expect(query(container, ".session-run-spinner") !== null).toBe(hasActiveRun);
+        expect(cardPart(container, `step--${expectedStatus}`)).not.toBeNull();
+        expect(query(container, ".session-run-spinner") !== null).toBe(
+          expectedStatus === "in_progress",
+        );
+        expect(query(container, '[role="status"]')?.textContent).toBe(
+          hasActiveSubagentRun ? "1 running" : "Queued",
+        );
       }
     },
   );

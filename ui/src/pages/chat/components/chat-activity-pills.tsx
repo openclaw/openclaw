@@ -192,7 +192,10 @@ function progressView(input: NonNullable<ChatActivityPillsProps["progress"]>): P
   } else if (view.presentedCurrentStatus === "in_progress") {
     status = { icon: "spinner", tone: "normal", label: t("common.running") };
   } else if (view.presentedCurrentStatus === "paused") {
-    status = { icon: "pause", tone: "warn", label: t("chat.activityPills.paused") };
+    status =
+      session?.status === "queued"
+        ? { icon: "clock", tone: "normal", label: t("sessionProgressCard.runtime.queuedSelf") }
+        : { icon: "pause", tone: "warn", label: t("chat.activityPills.paused") };
   } else {
     status = { icon: "clock", tone: "warn", label: t("chat.activityPills.pending") };
   }

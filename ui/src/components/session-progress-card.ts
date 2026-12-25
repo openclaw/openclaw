@@ -101,7 +101,9 @@ export function progressCardHeadsUp(
     return null;
   }
   const status =
-    step.status === "in_progress" && !hasActiveRun && !hasActiveSubagentRun
+    step.status === "in_progress" &&
+    !hasActiveSubagentRun &&
+    (!hasActiveRun || sessionStatus === "queued")
       ? "paused"
       : step.status;
   return { ...counts, status, step: step.step };
@@ -158,7 +160,7 @@ export function progressCardPresentation(
   const hasCurrentRunActivity =
     runtime?.connected !== false &&
     runtime?.known !== false &&
-    (hasActiveRun || runtime?.hasActiveSubagentRun === true);
+    (runtime?.hasActiveSubagentRun === true || (hasActiveRun && sessionStatus !== "queued"));
   const terminalTimestamp =
     runOutcome &&
     !runtime?.hasActiveSubagentRun &&
