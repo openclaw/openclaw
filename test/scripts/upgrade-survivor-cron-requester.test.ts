@@ -108,6 +108,7 @@ it.skipIf(process.platform === "win32").each([
   ["2026.11.5", "success", "0"],
   ["2026.12.7", "success", "0"],
   ["2026.12.8", "success", "0"],
+  ["2026.12.21", "success", "0"],
   ["2026.11.5", "failure", "0"],
   ["2026.11.5", "success", "1"],
 ])(
@@ -194,6 +195,7 @@ it.skipIf(process.platform === "win32").each([
   ["2026.11.5", true],
   ["2026.12.7", true],
   ["2026.12.8", true],
+  ["2026.12.21", true],
   ["2026.12.9", false],
 ])("validates the audited requester worker baseline %s", (version, accepted) => {
   const source = readFileSync("scripts/e2e/lib/upgrade-survivor/run.sh", "utf8");

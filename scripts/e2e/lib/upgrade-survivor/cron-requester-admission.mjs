@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import { createRequire } from "node:module";
+import net from "node:net";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -19,6 +21,7 @@ const scopes = [
 const principal = "cron-requester@example.test";
 const createMarker = "CRON-REQUESTER-CREATE";
 const effectMarker = "CRON-REQUESTER-EFFECT";
+const ownerRefusal = "I did not run gateway. It needs the Gateway owner's authority";
 const published = {
   "2026.11.5": {
     commit: "e13cf15ece9bbd969b7362927c315362c90c97ff",
@@ -31,6 +34,10 @@ const published = {
   "2026.12.8": {
     commit: "d62c5728597f6dd708ac856b25befb3f62b1fca1",
     sha256: "b16421fb6e72dc5f26d7ac09abfc711dc06b06caef06bb2fba76d28535a47bc2",
+  },
+  "2026.12.21": {
+    commit: "65b513ad40242d1357f02104f3d2a30d1681f6d6",
+    sha256: "de4f506e8d3b5377493e4a5bf1e2976df55b5b89b1c2f34edf2a320243cc124b",
   },
 };
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
@@ -200,14 +207,146 @@ function stored(p, id) {
     };
   });
 }
-function assertUnrecorded(job, expectedProfile, enabled = true) {
+function assertCreator(job, expectedProfile, enabled = true) {
   assert.equal(job.createdActor?.type, "human");
   assert.equal(job.createdActor?.source, "profile");
   assert.equal(job.createdActor?.id, expectedProfile);
-  assert.equal(job.operatorSource, undefined, "Automation unexpectedly stores a login");
   assert.equal(job.enabled, enabled);
 }
+function assertUnrecorded(job, expectedProfile, enabled = true) {
+  assertCreator(job, expectedProfile, enabled);
+  assert.equal(job.operatorSource, undefined, "Automation unexpectedly stores a login");
+}
 
+async function serve(p) {
+  const observation = { producerResults: [], requests: 0, effects: 0, authorityResults: [] };
+  const save = () => writeJson(p.service, observation);
+  const model = http.createServer((req, res) => {
+    void (async () => {
+      observation.requests++;
+      save();
+      try {
+        const chunks = [];
+        let bytes = 0;
+        for await (const chunk of req) {
+          bytes += chunk.length;
+          assert(bytes <= 4 * 1024 * 1024);
+          chunks.push(chunk);
+        }
+        const messages = JSON.parse(Buffer.concat(chunks).toString()).messages;
+        const content = (value) =>
+          Array.isArray(value) ? value.map((item) => item.text ?? "").join(" ") : (value ?? "");
+        const last = messages.findLastIndex((message) => message.role === "user");
+        assert(last >= 0);
+        let first = last;
+        while (first > 0 && messages[first - 1].role === "user") {
+          first--;
+        }
+        const prompt = messages
+          .slice(first, last + 1)
+          .map((m) => content(m.content))
+          .join("\n");
+        const results = messages
+          .slice(last + 1)
+          .filter((m) => m.role === "tool")
+          .map((m) => content(m.content));
+        const requested = [...prompt.matchAll(/^TOOL:(\{.*\})\s*$/gmu)].map((m) =>
+          JSON.parse(m[1]),
+        );
+        if (prompt.includes(createMarker)) {
+          observation.producerResults = results;
+        }
+        if (prompt.includes(effectMarker)) {
+          observation.effects++;
+          if (results.length === 2) {
+            observation.authorityResults.push({
+              request: observation.requests,
+              requesterAdmitted: Array.isArray(JSON.parse(results[0]).projects),
+              ownerDenied: results[1].includes(ownerRefusal),
+            });
+          }
+        }
+        save();
+        const next = requested[results.length];
+        const delta = next
+          ? {
+              role: "assistant",
+              tool_calls: [
+                {
+                  index: 0,
+                  id: `call_${results.length}`,
+                  type: "function",
+                  function: { name: next.name, arguments: JSON.stringify(next.arguments) },
+                },
+              ],
+            }
+          : { role: "assistant", content: "done" };
+        const chunk = (value, finish) =>
+          `data: ${JSON.stringify({ id: "cron-requester", object: "chat.completion.chunk", choices: [{ index: 0, delta: value, finish_reason: finish }] })}\n\n`;
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end(chunk(delta, null) + chunk({}, next ? "tool_calls" : "stop") + "data: [DONE]\n\n");
+      } catch {
+        res.writeHead(500);
+        res.end("Synthetic model request failed");
+      }
+    })();
+  });
+  const proxy = http.createServer((req, res) => {
+    const forward = http.request(
+      {
+        hostname: "127.0.0.1",
+        port: 18789,
+        path: req.url,
+        method: req.method,
+        headers: { ...req.headers, ...headers() },
+      },
+      (upstream) => {
+        res.writeHead(upstream.statusCode, upstream.headers);
+        upstream.pipe(res);
+      },
+    );
+    forward.on("error", () => {
+      res.writeHead(502);
+      res.end();
+    });
+    req.pipe(forward);
+  });
+  proxy.on("upgrade", (req, socket, head) => {
+    const upstream = net.connect(18789, "127.0.0.1", () => {
+      const lines = Object.entries({ ...req.headers, ...headers() }).flatMap(([key, value]) =>
+        value === undefined
+          ? []
+          : (Array.isArray(value) ? value : [value]).map((entry) => `${key}: ${entry}`),
+      );
+      upstream.write(
+        `${req.method} ${req.url} HTTP/${req.httpVersion}\r\n${lines.join("\r\n")}\r\n\r\n`,
+      );
+      if (head.length) {
+        upstream.write(head);
+      }
+      socket.pipe(upstream).pipe(socket);
+    });
+    upstream.on("error", () => socket.destroy());
+    socket.on("error", () => upstream.destroy());
+  });
+  await Promise.all([
+    new Promise((resolve) => {
+      model.listen(18791, "127.0.0.1", resolve);
+    }),
+    new Promise((resolve) => {
+      proxy.listen(18792, "127.0.0.1", resolve);
+    }),
+  ]);
+  save();
+  const shutdown = () => {
+    model.closeAllConnections();
+    proxy.closeAllConnections();
+    model.close();
+    proxy.close();
+  };
+  process.once("SIGTERM", shutdown);
+  process.once("SIGINT", shutdown);
+}
 function configure(p) {
   const workspace = path.join(p.state, "workspace");
   fs.mkdirSync(workspace, { recursive: true });
@@ -357,8 +496,11 @@ async function seed(p, packageRoot) {
     const row = stored(p, result.id),
       profileId = row.createdActor?.id;
     assert.equal(typeof profileId, "string");
-    assertUnrecorded(row, profileId);
+    assertCreator(row, profileId);
     const version = readJson(path.join(packageRoot, "package.json")).version;
+    if (version !== "2026.12.21") {
+      assertUnrecorded(row, profileId);
+    }
     if (version === "2026.11.5") {
       assert.equal(row.ownerProfileId, undefined);
     } else {
@@ -419,7 +561,8 @@ async function prove(p, packageRoot) {
     assert.equal(typeof installed.buildId, "string", "Installed package buildId is missing");
     assert(installed.buildId.length > 0, "Installed package buildId is empty");
     assert.equal(client.server.buildId, installed.buildId, "Serving Gateway buildId differs");
-    assertUnrecorded(stored(p, fixture.jobId), fixture.profileId);
+    assertCreator(stored(p, fixture.jobId), fixture.profileId);
+    const limit = fixture.baseline.operatorSource?.source.snapshot.scopes;
     const loaded = await client.call("cron.get", { id: fixture.jobId });
     assert.equal(loaded.id, fixture.jobId);
     const { requests: beforeRequests, effects: beforeEffects } = readJson(p.service);
@@ -514,6 +657,7 @@ async function prove(p, packageRoot) {
     const retained = stored(p, fixture.jobId);
     assertUnrecorded(retained, fixture.profileId);
     assert.equal(retained.ownerProfileId, fixture.profileId);
+    assert.deepEqual(retained.scopeLimit, limit);
     const firstEffects = readJson(p.service).effects;
     const firstAuthority = readJson(p.service).authorityResults.length;
     const allowed = await force(client, fixture.jobId);
@@ -523,8 +667,8 @@ async function prove(p, packageRoot) {
     const firstWitness = readJson(p.service).authorityResults.slice(firstAuthority);
     assert(
       firstWitness.length > 0 &&
-        firstWitness.every((item) => item.requesterAdmitted && item.ownerDenied),
-      "First occurrence did not enforce its non-owner grant",
+        firstWitness.every((item) => item.requesterAdmitted && item.ownerDenied === Boolean(limit)),
+      "First occurrence did not keep the access it was saved with",
     );
     const secondAuthority = readJson(p.service).authorityResults.length;
     const again = await force(client, fixture.jobId);
@@ -537,8 +681,8 @@ async function prove(p, packageRoot) {
     const secondWitness = readJson(p.service).authorityResults.slice(secondAuthority);
     assert(
       secondWitness.length > 0 &&
-        secondWitness.every((item) => item.requesterAdmitted && item.ownerDenied),
-      "Later occurrence did not enforce its non-owner grant",
+        secondWitness.every((item) => item.requesterAdmitted && item.ownerDenied === Boolean(limit)),
+      "Later occurrence did not keep the access it was saved with",
     );
     await page.reload();
     await toggle.waitFor();
@@ -553,6 +697,7 @@ async function prove(p, packageRoot) {
       grantedScopes: client.granted,
       uiGrants: ui.grants,
       authenticatedUiEnable: true,
+      savedLimit: limit ?? null,
       upgraded: upgraded.state,
       allowed: allowed.state,
       nextOccurrence: again.state,

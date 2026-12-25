@@ -293,7 +293,7 @@ if [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migr
   worker_baseline_supported=0
   if { [ "$SCENARIO" != "cron-requester-admission" ] && [ "$BASELINE_SPEC" = "openclaw@2026.9.4" ]; } ||
     { [ "$SCENARIO" = "cron-owner-doctor" ] && [ "$BASELINE_SPEC" = "openclaw@2026.9.7" ]; } ||
-    { [ "$SCENARIO" = "cron-requester-admission" ] && { [ "$BASELINE_SPEC" = "openclaw@2026.11.5" ] || [ "$BASELINE_SPEC" = "openclaw@2026.12.7" ]; }; }; then
+    { [ "$SCENARIO" = "cron-requester-admission" ] && { [ "$BASELINE_SPEC" = "openclaw@2026.11.5" ] || [ "$BASELINE_SPEC" = "openclaw@2026.12.7" ] || [ "$BASELINE_SPEC" = "openclaw@2026.12.8" ] || [ "$BASELINE_SPEC" = "openclaw@2026.12.21" ]; }; }; then
     worker_baseline_supported=1
   fi
   if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" != "1" ] ||
