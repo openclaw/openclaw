@@ -193,8 +193,17 @@ const STOP_TAP = {
 
 const LIVE_STOP_MESSAGE = { message_id: 78, reply_markup: STOP_TAP.message.reply_markup };
 beforeEach(() => {
+  liveTelegramStopButtons.clear();
   liveTelegramStopButtons.add("default:1234:78");
 });
+
+const dispatchedStops = () =>
+  dispatchReplyWithBufferedBlockDispatcher.mock.calls.map(([{ ctx }]) => ({
+    text: ctx.CommandBody,
+    authorized: ctx.CommandAuthorized,
+    cancelled: ctx.CommandCancelledQueuedCount,
+  }));
+const STOPPED = { text: "/stop", authorized: true, cancelled: undefined };
 
 it("answers a Stop tap from someone who may not stop the run without posting", async () => {
   useConfig({ groupPolicy: "allowlist", groupAllowFrom: ["1"], groups: { "*": {} } });
@@ -232,18 +241,16 @@ it("lets someone allowed only through commands.allowFrom stop a live run", async
   getLoadConfigMock().mockReturnValue(
     makeTelegramConfig(
       { groupPolicy: "allowlist", groupAllowFrom: ["1"], groups: { "*": {} } },
-      { commands: { allowFrom: { telegram: ["9"] } } },
+      { commands: { native: true, allowFrom: { telegram: ["9"] } } },
     ),
   );
   liveTelegramStopButtons.add("default:-100999:77");
   await tap(STOP_TAP.data, { ...STOP_TAP.message, message_id: 77 }, { id: 9 });
 
   expect(answerCallbackQuerySpy.mock.calls).toEqual([["cbq-agent-choice"]]);
-  expect(sendMessageSpy.mock.calls.map((call) => call[1])).toEqual([
-    expect.stringContaining("Nothing was running"),
-  ]);
+  expect(dispatchedStops()).toEqual([STOPPED]);
   expect(answerCallbackQuerySpy.mock.invocationCallOrder[0]).toBeLessThan(
-    sendMessageSpy.mock.invocationCallOrder[0] ?? 0,
+    dispatchReplyWithBufferedBlockDispatcher.mock.invocationCallOrder[0] ?? 0,
   );
 });
 
@@ -252,7 +259,7 @@ it("stops without waiting for Telegram to confirm the tap", async () => {
   answerCallbackQuerySpy.mockImplementationOnce(() => confirmed.promise);
   const tapped = tap(STOP_TAP.data, LIVE_STOP_MESSAGE);
   try {
-    await vi.waitFor(() => expect(sendMessageSpy).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(dispatchedStops()).toEqual([STOPPED]));
   } finally {
     confirmed.resolve(true);
     await tapped;
@@ -262,7 +269,7 @@ it("stops without waiting for Telegram to confirm the tap", async () => {
 it("leaves removing the button to the run that owns the live message", async () => {
   await tap(STOP_TAP.data, LIVE_STOP_MESSAGE);
 
-  expect(sendMessageSpy).toHaveBeenCalledOnce();
+  expect(dispatchedStops()).toEqual([STOPPED]);
   expect(editMessageReplyMarkupSpy).not.toHaveBeenCalled();
 });
 
@@ -286,14 +293,12 @@ it("stops in a private chat for someone allowed only through commands.allowFrom"
   getLoadConfigMock().mockReturnValue(
     makeTelegramConfig(
       { dmPolicy: "allowlist", allowFrom: ["1"] },
-      { commands: { allowFrom: { telegram: ["9"] } } },
+      { commands: { native: true, allowFrom: { telegram: ["9"] } } },
     ),
   );
   await tap(STOP_TAP.data, LIVE_STOP_MESSAGE, { id: 9 });
 
-  expect(sendMessageSpy.mock.calls.map((call) => call[1])).toEqual([
-    expect.stringContaining("Nothing was running"),
-  ]);
+  expect(dispatchedStops()).toEqual([STOPPED]);
 });
 
 it("cancels the sender's waiting message when Stop is tapped", async () => {
@@ -333,8 +338,6 @@ it("cancels the sender's waiting message when Stop is tapped", async () => {
   });
   await pressButton(STOP_TAP.data, LIVE_STOP_MESSAGE);
 
-  expect(sendMessageSpy.mock.calls.map((call) => call[1])).toEqual([
-    expect.stringContaining("Cancelled 1 queued message"),
-  ]);
+  expect(dispatchedStops()).toEqual([{ ...STOPPED, cancelled: 1 }]);
   expect(replySpy).not.toHaveBeenCalled();
 });
