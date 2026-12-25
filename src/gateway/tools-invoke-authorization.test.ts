@@ -84,6 +84,45 @@ const postToolsInvoke = async (body: Record<string, unknown>, scopes = "operator
     body: JSON.stringify(body),
   });
 
+it("keeps Voice Call union selectors without changing other tools", async () => {
+  await withToolsInvokeTestState({ label: "voice-selectors" }, async () => {
+    const invoke = (name: string, action: unknown, args: Record<string, string>) => {
+      runtime.createTools.mockResolvedValueOnce([
+        {
+          name,
+          parameters: Type.Union([
+            Type.Object({ action: Type.String() }),
+            Type.Object({ to: Type.String() }),
+          ]),
+          execute: runtime.execute,
+        },
+      ]);
+      return invokeGatewayTool({
+        cfg: runtime.cfg,
+        input: { name, action, args },
+        senderIsOwner: true,
+        toolCallIdPrefix: "http",
+      });
+    };
+    const target = { to: "explicit-recipient" };
+    for (const action of [null, 42, " "]) {
+      expect(await invoke("voice_call", action, target)).toMatchObject({ ok: false, status: 400 });
+    }
+    expect(runtime.beforeHook).not.toHaveBeenCalled();
+    expect(runtime.execute).not.toHaveBeenCalled();
+    for (const [name, args, expected] of [
+      ["voice_call", target, { ...target, action: "get_status" }],
+      ["voice_call", { action: "end_call" }, { action: "end_call" }],
+      ["plugin_doctor", target, target],
+    ] as const) {
+      expect(await invoke(name, "get_status", args)).toMatchObject({ ok: true });
+      expect(runtime.beforeHook).toHaveBeenLastCalledWith(
+        expect.objectContaining({ params: expected }),
+      );
+    }
+  });
+});
+
 it("refuses tool execution when its memory session closes during the before-tool hook", async () => {
   await withToolsInvokeTestState({ label: "memory-tool-closure" }, async () => {
     const sessionKey = "agent:main:dashboard:incognito-tool-closure";

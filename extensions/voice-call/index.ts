@@ -34,6 +34,10 @@ import {
 import { TELEPHONY_DEFAULT_TTS_TIMEOUT_MS } from "./src/telephony-tts.js";
 import { VoiceCallToolSchema } from "./src/tool-schema.js";
 
+const voiceCallOperationFields = ["sid", "callId", "digits"] as const;
+const VOICE_CALL_TOOL_ACTIONS = VoiceCallToolSchema.anyOf
+  .flatMap(({ properties }) => ("action" in properties ? [properties.action.const] : []))
+  .join(", ");
 const VOICE_CALL_WRITE_METHOD_SCOPE = { scope: "operator.write" as const };
 const VOICE_CALL_READ_METHOD_SCOPE = { scope: "operator.read" as const };
 
@@ -373,7 +377,8 @@ export default definePluginEntry({
       return {
         name: "voice_call",
         label: "Voice Call",
-        description: "Make phone calls and have voice conversations via the voice-call plugin.",
+        description:
+          "Use initiate_call with a message to dial, or get_status with a callId to check a call. Without an action, dialing requires mode 'call' or an explicit to. Legacy status requires mode 'status' and sid.",
         parameters: VoiceCallToolSchema,
         async execute(_toolCallId, params, signal) {
           const rawParams = asParamRecord(params);
@@ -428,36 +433,36 @@ export default definePluginEntry({
               requesterSessionKey,
               brief: rawParams.brief,
             };
-            if (typeof rawParams.action === "string") {
+            const validatedCallParams = () => {
+              if (rawParams.to !== undefined && !initiateParams.to) {
+                throw new VoiceCallCommandInputError("to must be a non-empty string");
+              }
+              return initiateParams;
+            };
+            const { mode } = rawParams;
+            if ("action" in rawParams) {
+              if (typeof rawParams.action !== "string") {
+                throw new VoiceCallCommandInputError("action must be a string");
+              }
               switch (rawParams.action) {
                 case "initiate_call": {
-                  const message = initiateParams.message;
-                  if (!message) {
+                  if (!initiateParams.message) {
                     throw new VoiceCallCommandInputError("message required");
                   }
-                  return json(
-                    await commands.initiate({
-                      ...initiateParams,
-                      mode:
-                        rawParams.mode === "notify" || rawParams.mode === "conversation"
-                          ? rawParams.mode
-                          : undefined,
-                    }),
-                  );
+                  if (mode !== undefined && mode !== "notify" && mode !== "conversation") {
+                    throw new VoiceCallCommandInputError("mode must be notify or conversation");
+                  }
+                  return json(await commands.initiate({ ...validatedCallParams(), mode }));
                 }
                 case "steer_call":
-                  if (
-                    rawParams.mode !== undefined &&
-                    rawParams.mode !== "say" &&
-                    rawParams.mode !== "guidance"
-                  ) {
+                  if (mode !== undefined && mode !== "say" && mode !== "guidance") {
                     throw new VoiceCallCommandInputError("mode must be say or guidance");
                   }
                   return json(
                     await commands.steer({
                       callId: normalizeOptionalString(rawParams.callId),
                       message: initiateParams.message,
-                      mode: rawParams.mode,
+                      mode,
                       requesterSessionKey,
                       assertCurrent: () => signal?.throwIfAborted(),
                     }),
@@ -500,10 +505,13 @@ export default definePluginEntry({
                   }
                   return json(await commands.status(callId));
                 }
+                default:
+                  throw new VoiceCallCommandInputError(
+                    `Unknown action: ${JSON.stringify(rawParams.action)}. Valid actions: ${VOICE_CALL_TOOL_ACTIONS}`,
+                  );
               }
             }
 
-            const mode = rawParams.mode ?? "call";
             if (mode === "status") {
               const sid = normalizeOptionalString(rawParams.sid) ?? "";
               if (!sid) {
@@ -512,7 +520,21 @@ export default definePluginEntry({
               return json(await commands.status(sid));
             }
 
-            return json(await commands.initiate(initiateParams, "to required for call"));
+            if (mode !== undefined && mode !== "call") {
+              throw new VoiceCallCommandInputError(
+                "Without an action, mode must be call or status",
+              );
+            }
+            if (
+              mode === undefined &&
+              (!initiateParams.to || voiceCallOperationFields.some((key) => key in rawParams))
+            ) {
+              throw new VoiceCallCommandInputError(
+                `action required. Valid actions: ${VOICE_CALL_TOOL_ACTIONS}`,
+              );
+            }
+
+            return json(await commands.initiate(validatedCallParams(), "to required for call"));
           } catch (err) {
             return json({
               error: formatErrorMessage(err),

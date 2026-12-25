@@ -533,15 +533,22 @@ async function invokeGatewayToolWithSignal(
       ? `${params.toolCallIdPrefix}-${conversationReadOrigin}-${idempotencyKey}`
       : `${params.toolCallIdPrefix}-${conversationReadOrigin}-${Date.now()}`;
     const schemaObj = tool.parameters as { properties?: Record<string, unknown> } | null;
+    // Voice Call declares action on union branches, not the root. Never drop an
+    // explicit selector and let a status request fall through to legacy dialing.
+    const voiceCall = toolName === "voice_call";
+    if (voiceCall && args.action === undefined && params.input.action !== undefined && !action) {
+      return failure(400, "invalid_request", "action must be a non-empty string");
+    }
     const toolArgs =
       action &&
       args.action === undefined &&
-      Boolean(
-        schemaObj &&
-        typeof schemaObj === "object" &&
-        schemaObj.properties &&
-        "action" in schemaObj.properties,
-      )
+      (voiceCall ||
+        Boolean(
+          schemaObj &&
+          typeof schemaObj === "object" &&
+          schemaObj.properties &&
+          "action" in schemaObj.properties,
+        ))
         ? { ...args, action }
         : args;
     assertInvocationCurrent();
