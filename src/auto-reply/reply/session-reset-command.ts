@@ -5,6 +5,7 @@ import { isResetAuthorizedForContext } from "../command-auth.js";
 import { projectChannelCommandText, readChannelCommandSource } from "../command-source.js";
 import { normalizeCommandBody } from "../commands-registry.js";
 import type { MsgContext } from "../templating.js";
+import { isTranscriptCommand } from "../transcript-command.js";
 import { parseSoftResetCommand } from "./commands-reset-mode.js";
 import {
   CURRENT_MESSAGE_MARKER,
@@ -203,13 +204,18 @@ export function resolveSessionResetCommand(
     resetAuthorized: boolean;
   },
 ): ResolvedSessionResetCommand {
-  if (params.ctx.CommandBodyFromTranscript) {
-    return { softResetMatched: false, triggerBodyNormalized: "" };
-  }
   const triggerBodyNormalized = resolveCommandTextForSession(params);
   const normalizedResetBody = normalizeCommandBody(triggerBodyNormalized, {
     botUsername: params.ctx.BotUsername,
   });
+  if (isTranscriptCommand(params.ctx)) {
+    return {
+      softResetMatched: false,
+      triggerBodyNormalized: /^\/(?:new|reset)(?:\s|$)/i.test(normalizedResetBody)
+        ? ""
+        : triggerBodyNormalized,
+    };
+  }
   const softResetMatched = parseSoftResetCommand(normalizedResetBody).matched;
   const result = {
     softResetMatched,

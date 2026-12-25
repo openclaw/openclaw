@@ -6,6 +6,7 @@ import { isAcpSessionKey } from "../../routing/session-key.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { isResetAuthorizedForContext } from "../command-auth.js";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
+import { isTranscriptCommand } from "../transcript-command.js";
 import { applyCommandTextToContext } from "./command-context-rewrite.js";
 import { commandReply } from "./command-gates.js";
 import { resolveBoundAcpThreadSessionKey } from "./commands-acp/targets.js";
@@ -39,7 +40,7 @@ async function isResetAuthorized(params: ResetCommandParams): Promise<boolean> {
 export async function maybeHandleResetCommand(
   params: ResetCommandParams,
 ): Promise<CommandHandlerResult | null> {
-  if (params.ctx.CommandBodyFromTranscript) {
+  if (isTranscriptCommand(params.ctx)) {
     return null;
   }
   const resetMatch = params.command.commandBodyNormalized.match(/^\/(new|reset)(?:\s|$)/i);

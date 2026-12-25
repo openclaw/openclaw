@@ -16,6 +16,7 @@ import type {
 } from "../../packages/media-understanding-common/src/types.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 import type { MsgContext } from "../auto-reply/templating.js";
+import { markTranscriptCommand } from "../auto-reply/transcript-command.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
 import { normalizeMediaFacts } from "../media/media-facts.js";
@@ -230,7 +231,7 @@ export async function applyMediaUnderstanding(params: {
         );
         const senderTranscript =
           senderOutputs.length > 0 ? formatAudioTranscripts(senderOutputs) : "";
-        ctx.CommandBodyFromTranscript = originalUserText == null && senderTranscript.length > 0;
+        markTranscriptCommand(ctx, originalUserText == null && senderTranscript.length > 0);
         ctx.CommandBody = originalUserText ?? senderTranscript;
         ctx.RawBody = originalUserText ?? senderTranscript;
         const audioCfg = cfg.tools?.media?.audio;

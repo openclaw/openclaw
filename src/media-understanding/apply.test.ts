@@ -2,9 +2,10 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import "../test-utils/prepare-compiled-subprocesses.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import "../test-utils/prepare-compiled-subprocesses.js";
 import type { MsgContext } from "../auto-reply/templating.js";
+import { isTranscriptCommand } from "../auto-reply/transcript-command.js";
 import type {
   MediaUnderstandingCapabilityConfig,
   MediaUnderstandingModelConfig,
@@ -555,7 +556,8 @@ describe("applyMediaUnderstanding", () => {
       });
 
       expect(ctx.BodyForAgent).toContain("heard quoted.ogg");
-      expect(ctx.CommandBodyFromTranscript).toBe(own);
+      expect(isTranscriptCommand(ctx)).toBe(own);
+      expect(isTranscriptCommand({ ...ctx })).toBe(own);
       expect(ctx).toMatchObject({
         CommandBody: command,
         RawBody: command,

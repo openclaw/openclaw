@@ -213,7 +213,6 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   OutputBase?: string;
   MediaRemoteHost?: string;
   Transcript?: string;
-  CommandBodyFromTranscript?: boolean;
   MediaUnderstanding?: MediaUnderstandingOutput[];
   MediaUnderstandingDecisions?: MediaUnderstandingDecision[];
   MediaUnderstandingTranscriptText?: string;
