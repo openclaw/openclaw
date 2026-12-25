@@ -1,4 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
+import { captureSqliteSchemaFacts } from "../infra/sqlite-schema-admission.js";
+import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 
 const retireMeetingIndex = "DROP INDEX IF EXISTS idx_meeting_transcript_sessions_id;";
 
@@ -7,13 +9,13 @@ export const stateIndexRetirementMigration = {
   tables: ["meeting_transcript_sessions"],
   columns: [],
   migrate(db: DatabaseSync, previousVersion: number): boolean {
+    if (previousVersion >= 43) {
+      return false;
+    }
+    const facts = getAdmittedSqliteSchemaFacts(db) ?? captureSqliteSchemaFacts(db);
     if (
-      previousVersion >= 43 ||
-      !db // sqlite-allow-raw -- Only retire the historical index on its owning table.
-        .prepare(
-          "SELECT 1 FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'meeting_transcript_sessions' AND name = 'idx_meeting_transcript_sessions_id'",
-        )
-        .get()
+      facts.indexDefinitions.get("idx_meeting_transcript_sessions_id")?.table !==
+      "meeting_transcript_sessions"
     ) {
       return false;
     }
