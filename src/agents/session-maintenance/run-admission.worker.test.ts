@@ -124,10 +124,15 @@ it("skips store discovery for an incognito turn and schedules the durable siblin
     const sessionId = "private-maintenance";
     const storePath = resolveIncognitoOpenClawAgentSqlitePath({ agentId, env });
     const scope = { agentId, sessionKey, sessionId, storePath };
-    const entry = { sessionId, lifecycleRevision: "initial", updatedAt: 1, incognito: true };
+    const lifecycleRevision = "initial";
     using cleanup = new DisposableStack();
     cleanup.defer(() => memorySessionActorOwners.closeDatabase({ agentId, path: storePath }));
-    await replaceSessionEntry(scope, entry);
+    await replaceSessionEntry(scope, {
+      sessionId,
+      lifecycleRevision,
+      updatedAt: 1,
+      incognito: true,
+    });
 
     const run = async (
       target: typeof scope,
@@ -156,7 +161,7 @@ it("skips store discovery for an incognito turn and schedules the durable siblin
             prepared: { cfg: {}, sessionKey, storePath, timeoutMs: 60_000 },
             followupRun: createTestFollowupRun({ sessionKey, sessionId }),
             sessionId,
-            lifecycleRevision: entry.lifecycleRevision,
+            lifecycleRevision,
             lifecycleGeneration: getAgentEventLifecycleGeneration(),
             startedAt: Date.now(),
           }),

@@ -125,6 +125,10 @@ function sessionChangeKey(
   return `${routingAgentId ?? payload.agentId ?? ""}\0${key}`;
 }
 
+function matchesChangedSession(payload: SessionChangedPayload, sessionId: string | undefined) {
+  return !payload.sessionId || payload.sessionId === sessionId;
+}
+
 function snapshotTarget(payload: SessionChangedPayload, scope: SessionEventAgentScope | null) {
   return payload.reason !== "delete" &&
     payload.sessionKey &&
@@ -272,8 +276,7 @@ function broadcastSessionsChanged(
     broadcastInvalidation();
     return;
   }
-  const sessionRow =
-    payload.sessionId && payload.sessionId !== currentRow?.sessionId ? null : currentRow;
+  const sessionRow = matchesChangedSession(payload, currentRow?.sessionId) ? currentRow : null;
   const activeRunState =
     sessionRow && preparedRow && (sessionRow.key !== "global" || routingAgentId !== undefined)
       ? resolveVisibleActiveSessionRunState({
@@ -341,7 +344,7 @@ async function publishSessionChange(context: SessionChangeContext, change: Sessi
     incognito &&
     (!incognito.record ||
       incognito.projection !== projection ||
-      (payload.sessionId && payload.sessionId !== incognito.record.entry?.sessionId))
+      !matchesChangedSession(payload, incognito.record.entry?.sessionId))
   ) {
     invalidate();
     return;
