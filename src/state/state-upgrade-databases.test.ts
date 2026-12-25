@@ -345,9 +345,17 @@ it.each<{
     refused: "former",
   },
   { folder: "agents/former", stored: "scribe", registered: ["scribe"], used: true },
-  { folder: "agents/former", stored: "former", registered: ["scribe"] },
+  { folder: "agents/former", stored: "former", registered: ["scribe"], refused: "scribe" },
+  {
+    folder: "agents/former",
+    stored: "former",
+    registered: ["former", "scribe"],
+    refused: "scribe",
+  },
+  { folder: "agents/former", stored: "former", registered: ["scribe"], used: true },
   { folder: "archive", stored: "scribe", registered: ["scribe"] },
   { folder: "archive", stored: "scribe", registered: ["former"], refused: "former" },
+  { folder: "archive", stored: "scribe", registered: ["scribe", "former"], refused: "former" },
 ])(
   "compares an older $stored store in $folder with registry owners $registered (configured: $used)",
   async ({ folder, stored, registered, used, refused }) => {
@@ -376,7 +384,7 @@ it.each<{
 
     const { targets } = await discoverDatabases(
       root,
-      agents({ main: {}, ...(used ? { scribe: { agentDir: path.dirname(file) } } : {}) }),
+      agents({ main: {}, ...(used ? { [stored]: { agentDir: path.dirname(file) } } : {}) }),
       { OPENCLAW_STATE_DIR: root },
     );
 

@@ -283,13 +283,17 @@ export async function discoverDatabases(
     if (kind === "agent" && image.storedOwner) {
       const storedOwner = normalizeAgentId(image.storedOwner);
       const isConflicting = (claimant: string) => claimant !== storedOwner;
-      const configured = claimants.configured(pathname).find(isConflicting);
+      const claims = claimants.configured(pathname);
+      const configured = claims.find(isConflicting);
+      const registered = claimants.registered(pathname).find(isConflicting);
       const namedOwner = agentId ? normalizeAgentId(agentId) : storedOwner;
-      const recorded = isConflicting(namedOwner)
-        ? inferredFromFolder
-          ? claimants.registered(pathname).find(isConflicting)
-          : namedOwner
-        : undefined;
+      const settledByConfig = namedOwner === storedOwner && claims.length > 0;
+      const recorded =
+        inferredFromFolder || namedOwner === storedOwner
+          ? settledByConfig
+            ? undefined
+            : registered
+          : namedOwner;
       const conflicting = configured ?? recorded;
       if (conflicting) {
         owner = conflicting;
