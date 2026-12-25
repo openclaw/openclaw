@@ -140,8 +140,6 @@ def desktop(mode):
 
 
 def launch():
-    # This process and the worker inherit only the private dbus-run-session bus.
-    # Keeping the fixture alive retains its bus name until the worker exits.
     peer = desktop(sys.argv[2]) if sys.argv[2] != 'cli' else None
     worker = subprocess.Popen([sys.executable, str(Path(__file__).with_name('bridge.py'))])
     try:
