@@ -1060,16 +1060,17 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
   let loopFailure: { error: unknown } | undefined;
   try {
     if (ownsProcessLifecycle) {
-      releaseOutputOwner = registerSignalExitOwner((code, reason) => {
+      const requestHostExit = (code: number | string, reason?: string) => {
         hostExitCode ||= Number(code);
         if (!hostExitRequested) {
           hostExitRequested = true;
           request("stop", "process exit", reason);
         }
-      });
-      releaseReplacedDatabaseStop = onReplacedSqliteDatabaseStop(() => {
-        hostExitCode ||= 1;
-      });
+      };
+      releaseOutputOwner = registerSignalExitOwner(requestHostExit);
+      releaseReplacedDatabaseStop = onReplacedSqliteDatabaseStop(() =>
+        requestHostExit(1, "SQLite database file swapped"),
+      );
     }
     releaseHostLifeline = installGatewayHostLifeline(() => {
       hostExitRequested = true;

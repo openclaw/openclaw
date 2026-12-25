@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { Worker } from "node:worker_threads";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -195,30 +197,31 @@ export function registerNaturalExitTests(waitForLoopTurn: () => Promise<void>) {
     }
   });
 
-  it("exits nonzero after a clean stop for a replaced database so on-failure supervisors restart it", async () => {
-    const { onReplacedSqliteDatabaseStop, stopForReplacedSqliteDatabase } =
-      await import("../../infra/sqlite-wal-split-brain.js");
-    const closeGate = createLifecycleGate();
-    const delivered = createDeferredCore();
-    const release = onReplacedSqliteDatabaseStop(() => delivered.resolve());
+  it("stops with exit code 1 when a worker or the main thread finds a replaced database", async () => {
+    const { stopForReplacedSqliteDatabase } = await import("../../infra/sqlite-wal-split-brain.js");
     const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+    const reportFromWorker = async () => {
+      const worker = new Worker(
+        `const { BroadcastChannel } = require("node:worker_threads");
+        const channel = new BroadcastChannel("openclaw.sqlite-replaced-database-stop");
+        channel.postMessage(undefined);
+        channel.close();`,
+        { eval: true },
+      );
+      await once(worker, "exit");
+    };
     try {
-      await f.withRunningGateway(async ({ captureSignal, close, start, exited }) => {
-        close.mockImplementationOnce(closeGate.wait);
-        stopForReplacedSqliteDatabase();
-        expect(kill).toHaveBeenCalledExactlyOnceWith(process.pid, "SIGTERM");
-        captureSignal("SIGTERM")();
-        await closeGate.entered;
-        await delivered.promise;
-        await waitForLoopTurn();
-        closeGate.release();
-        await expect(exited).resolves.toBe(1);
-        expect(start).toHaveBeenCalledOnce();
-      }, true);
+      for (const report of [stopForReplacedSqliteDatabase, reportFromWorker]) {
+        await f.withRunningGateway(async ({ close, start, exited }) => {
+          await report();
+          await expect(exited).resolves.toBe(1);
+          expect(close).toHaveBeenCalledOnce();
+          expect(start).toHaveBeenCalledOnce();
+          expect(kill).not.toHaveBeenCalled();
+        }, true);
+      }
     } finally {
       kill.mockRestore();
-      release();
-      closeGate.release();
     }
   });
 

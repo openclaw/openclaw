@@ -389,11 +389,13 @@ describe("sqlite WAL maintenance", () => {
       try {
         writer.exec("CREATE TABLE events(value TEXT)");
         const scans = vi.spyOn(directoryFs, "readdir").mockResolvedValue([]);
+        const blockingStat = vi.spyOn(fs, "statSync");
         await clock.advanceBy(10_000);
         expect(scans).not.toHaveBeenCalled();
         await clock.advanceBy(50_000);
         expect(scans).toHaveBeenCalledOnce();
         expect(scans).toHaveBeenCalledWith("/proc/self/fd");
+        expect(blockingStat.mock.calls.map(([file]) => file)).not.toContain(databasePath);
       } finally {
         await maintenance.stop();
         maintenance.close();

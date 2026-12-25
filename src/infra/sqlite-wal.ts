@@ -317,18 +317,38 @@ type SqliteWalInspection = "periodic" | "writeback";
 
 type DatabaseFileState = "original" | "missing" | "replaced";
 
-function readDatabaseFileState(
+function classifyDatabaseFile(
+  opened: BigIntStats | undefined,
+  current: BigIntStats | undefined,
+): DatabaseFileState {
+  if (!current) {
+    return "missing";
+  }
+  return opened && !sameFile(opened, current) ? "replaced" : "original";
+}
+
+function readDatabaseFileStateSync(
   databasePath: string,
   opened: BigIntStats | undefined,
 ): DatabaseFileState {
   try {
-    const current = fs.statSync(databasePath, { bigint: true, throwIfNoEntry: false });
-    if (!current) {
-      return "missing";
-    }
-    return opened && !sameFile(opened, current) ? "replaced" : "original";
+    return classifyDatabaseFile(
+      opened,
+      fs.statSync(databasePath, { bigint: true, throwIfNoEntry: false }),
+    );
   } catch {
     return "original";
+  }
+}
+
+async function readDatabaseFileState(
+  databasePath: string,
+  opened: BigIntStats | undefined,
+): Promise<DatabaseFileState> {
+  try {
+    return classifyDatabaseFile(opened, await fs.promises.stat(databasePath, { bigint: true }));
+  } catch (error) {
+    return hasErrnoCode(error, "ENOENT") ? "missing" : "original";
   }
 }
 
@@ -367,9 +387,10 @@ export function guardSqliteWalWriteback(
   const contain = (
     databaseFile: string,
     event: SqliteWalSplitBrainEvent | undefined,
+    state: DatabaseFileState,
     closing = false,
   ) => {
-    if (readDatabaseFileState(databaseFile, openedFile) === "replaced") {
+    if (state === "replaced") {
       // Generic stores may swap their own file; only a sidecar mismatch stops them.
       if (!closing && !stopRequested && (event || inspection === "writeback")) {
         stopRequested = true;
@@ -412,10 +433,11 @@ export function guardSqliteWalWriteback(
     }
     // SQLite neither checkpoints nor deletes sidecars when it closes a database
     // whose main file has left its path, so this close cannot write stale pages.
-    if (closing && event && readDatabaseFileState(databasePath, openedFile) === "missing") {
+    const state = readDatabaseFileStateSync(databasePath, openedFile);
+    if (closing && event && state === "missing") {
       return false;
     }
-    contain(databasePath, event, closing);
+    contain(databasePath, event, state, closing);
     return true;
   };
   const requireSettled = () => {
@@ -469,10 +491,11 @@ export function guardSqliteWalWriteback(
           }
           return false;
         }
+        const state = await readDatabaseFileState(databasePath, openedFile);
         if (!db.isOpen) {
           return false;
         }
-        contain(databasePath, event);
+        contain(databasePath, event, state);
         return true;
       } finally {
         release?.();

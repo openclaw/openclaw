@@ -1,11 +1,16 @@
 import fs, { type BigIntStats } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { BroadcastChannel } from "node:worker_threads";
+import { BroadcastChannel, isMainThread } from "node:worker_threads";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { hasErrnoCode, isErrno } from "./errno.js";
 
 const PROC_SELF_FD_PATH = "/proc/self/fd";
 const REPLACED_DATABASE_STOP_CHANNEL = "openclaw.sqlite-replaced-database-stop";
+const gatewayStop = resolveGlobalSingleton(
+  Symbol.for("openclaw.sqliteReplacedDatabaseStop"),
+  () => ({ registered: false }),
+);
 const SQLITE_WAL_SPLIT_BRAIN_FATAL_MESSAGE =
   "SQLite WAL sidecar identity mismatch; terminating without SQLite cleanup";
 
@@ -231,17 +236,26 @@ export function terminateForSqliteWalSplitBrain(
   }
 }
 
+// The Gateway takes this request instead of a signal: its SIGTERM handler can
+// commit a restart handoff that belongs to an external controller.
 export function stopForReplacedSqliteDatabase(): void {
+  if (isMainThread && !gatewayStop.registered) {
+    process.kill(process.pid, "SIGTERM");
+    return;
+  }
   const channel = new BroadcastChannel(REPLACED_DATABASE_STOP_CHANNEL);
   // oxlint-disable-next-line unicorn/require-post-message-target-origin
   channel.postMessage(undefined);
   channel.close();
-  process.kill(process.pid, "SIGTERM");
 }
 
 export function onReplacedSqliteDatabaseStop(listener: () => void): () => void {
   const channel = new BroadcastChannel(REPLACED_DATABASE_STOP_CHANNEL);
   channel.addEventListener("message", listener);
   channel.unref();
-  return () => channel.close();
+  gatewayStop.registered = true;
+  return () => {
+    gatewayStop.registered = false;
+    channel.close();
+  };
 }
