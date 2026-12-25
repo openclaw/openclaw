@@ -34,7 +34,7 @@ If a tool policy disables automations in that chat, use **Edit** on the
 openclaw status
 openclaw gateway status
 openclaw automations status
-openclaw automations list
+openclaw automations list --all
 openclaw automations runs <jobId> --limit 20
 openclaw automations show <jobId>
 openclaw logs --follow
@@ -51,7 +51,7 @@ openclaw doctor
     First check the Gateway and the job:
 
     - Confirm the Gateway is running continuously.
-    - Check `cron.enabled` and `OPENCLAW_SKIP_CRON` in the Gateway's launch environment. Either can disable automatic runs. Fix the setting and restart the Gateway.
+    - If `openclaw automations status` shows `"enabled": false`, the Gateway's scheduler is off. To resume automatic runs, set `cron.enabled` to `true` if it's `false` in the Gateway config. If the Gateway starts with `OPENCLAW_SKIP_CRON=1`, remove that variable from its launch environment and restart the Gateway. Check that status now shows `"enabled": true`.
     - Use `openclaw automations list --all` to find disabled automations, and check run history. A job can be disabled because it lost permission, or because its creating conversation was removed or archived. See [Disabled automations](/automation/cron-jobs/delivery#retired-models-and-disabled-jobs).
     - For `cron` schedules, check the timezone (`--tz`) against the host timezone.
     - Restart interruptions show in history but do not count as failures. Some jobs [retry once](/automation/cron-jobs/how-it-works#task-reconciliation); check history before continuing the others manually.
