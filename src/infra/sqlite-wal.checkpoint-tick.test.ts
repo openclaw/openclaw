@@ -10,6 +10,7 @@ import {
   registerSqliteWalWorkerMaintenance,
 } from "./sqlite-wal-write-admission.js";
 import { configureSqlitePreSchemaPragmas } from "./sqlite-wal.js";
+import { readDatabasePathIdentitySync } from "./sqlite-worker-identity.js";
 
 const resources = sqliteMaintenanceFixture();
 
@@ -21,6 +22,22 @@ function createDatabase() {
 }
 
 describe("sqlite WAL checkpoint tick", () => {
+  it("completes a small WAL tick without running a checkpoint on the session writer", async () => {
+    const clock = sqliteSchedulerClock();
+    const { db, dbPath } = createDatabase();
+    const maintenance = resources.maintain(db, {
+      databasePath: dbPath,
+      checkpointWorker: readDatabasePathIdentitySync(dbPath),
+    });
+    const { counts } = resources.count(db, "inline", /wal_checkpoint/iu);
+    db.exec("CREATE TABLE events(value TEXT); INSERT INTO events VALUES ('one')");
+    await clock.advanceBy(10_000);
+    expect(maintenance.health?.state).toBe("complete");
+    expect(maintenance.health?.checkpointedFrames).toBeGreaterThan(0);
+    expect(maintenance.health?.walBytes).toBeLessThan(4 * 1024 * 1024);
+    expect(counts.inline).toBe(0);
+  });
+
   it.each(["before", "after"])(
     "cancels delegated checkpoint wakeups when registered %s configuration",
     async (registrationOrder) => {

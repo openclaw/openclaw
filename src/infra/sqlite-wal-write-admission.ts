@@ -81,12 +81,20 @@ export function createSqliteWalMaintenanceScheduler(
   onError: (error: unknown) => void,
   inspect: ((scan: SqliteWalScan) => Promise<boolean>) | undefined,
   stopCheckpointTick: () => void,
+  runWorkerTick?: (request: SqliteWalPeriodicRequest) => Promise<void>,
 ) {
   const existingAdmission = admissions.get(database);
   admissions.set(database, { ...existingAdmission, stopCheckpointTick });
   let pending: Promise<void> | undefined;
   let requestedPages = 0;
   const run = async () => {
+    if (runWorkerTick && requestedPages === 0 && !admissions.get(database)?.admit) {
+      const request = prepare(0);
+      if (request && !isSqliteWalWorkerMaintained(database)) {
+        await runWorkerTick(request);
+      }
+      return;
+    }
     // A deferred worker must queue before yielding. It checks synchronously
     // when the next write lease flushes the operation.
     const scan = admissions.get(database)?.admit ? undefined : inspect;

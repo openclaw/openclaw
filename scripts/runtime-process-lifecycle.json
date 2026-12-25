@@ -325,6 +325,14 @@
       "memory": { "scope": "worker-heap", "expectedMiB": null }
     }
   },
+  "sqliteWalTick": {
+    "agentCheckpoints": {
+      "owner": "src/infra/sqlite-wal-tick.ts",
+      "start": "lazy",
+      "retire": "One dedicated thread per active writer isolate. Close the connection before replying, drain scheduled work on database retirement and retire the thread after idle timeout.",
+      "memory": { "scope": "worker-heap", "expectedMiB": 128 }
+    }
+  },
   "sqliteStore": {
     "standaloneCarriers": {
       "owner": "src/infra/sqlite-worker-broker-lifecycle.ts",

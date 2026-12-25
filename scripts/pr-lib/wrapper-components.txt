@@ -1480,6 +1480,8 @@ src/infra/sqlite-wal-checksum.ts
 src/infra/sqlite-wal-filesystem.ts
 src/infra/sqlite-wal-reclamation.ts
 src/infra/sqlite-wal-split-brain.ts
+src/infra/sqlite-wal-tick.ts
+src/infra/sqlite-wal-tick.worker.ts
 src/infra/sqlite-wal-write-admission.ts
 src/infra/sqlite-wal.ts
 src/infra/sqlite-worker-admission-retry.ts
