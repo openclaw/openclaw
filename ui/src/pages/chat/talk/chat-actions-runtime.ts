@@ -15,10 +15,13 @@ import { RealtimeTalkSession } from "./session.ts";
 import type { SplitTalkOptions } from "./split.ts";
 import { RealtimeTalkVoiceSelection } from "./voice-selection.ts";
 
-function talkCaptionAnchor(messages: readonly unknown[]): string | null | undefined {
+function talkCaptionAnchor(
+  messages: readonly unknown[],
+  activeRunId: string | null,
+): string | null | undefined {
   let end = messages.length;
   const progress = talkProgressRunId(messages.at(-1));
-  if (progress) {
+  if (progress && progress === activeRunId) {
     do {
       end--;
     } while (end > 0 && talkProgressRunId(messages[end - 1]) === progress);
@@ -325,7 +328,10 @@ export async function startChatRealtimeSession(
                     itemId: `${itemPrefix}${entry.itemId}`,
                     order: entry.order === undefined ? undefined : orderOffset + entry.order,
                   }),
-              afterMessageId: talkCaptionAnchor(state.chatMessages),
+              afterMessageId: talkCaptionAnchor(
+                state.chatMessages,
+                state.realtimeTalk.snapshot.realtimeTalkConsultRunId,
+              ),
             },
           ),
         });

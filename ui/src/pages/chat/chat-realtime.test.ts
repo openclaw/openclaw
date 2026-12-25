@@ -917,6 +917,7 @@ it.each([null, "stop", "aborted"] as const)(
   async (terminal) => {
     const { callbacks } = await start();
     const runId = "talk-realtime-consult-42";
+    callbacks.onTalkEvent?.({ type: "tool.call", name: "openclaw_agent_consult", runId });
     state.chatMessages = [
       { role: "user", content: "Add the links.", __openclaw: { id: "voice:call:3" } },
       {
@@ -938,3 +939,17 @@ it.each([null, "stop", "aborted"] as const)(
     expect(entries().at(-1)?.afterMessageId).toBe(terminal ? "answer" : "voice:call:3");
   },
 );
+
+it("keeps a new voice question below tool activity left by a previous call", async () => {
+  const { callbacks } = await start();
+  state.chatMessages = [
+    { role: "user", content: "First question", __openclaw: { id: "previous" } },
+    {
+      role: "toolResult",
+      content: "Search",
+      __openclaw: { id: "tool", runId: "talk-realtime-consult-previous" },
+    },
+  ];
+  callbacks.onTranscript?.({ role: "user", text: "New question", final: false });
+  expect(entries().at(-1)?.afterMessageId).toBe("tool");
+});
