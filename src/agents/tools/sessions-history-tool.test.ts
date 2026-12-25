@@ -9,6 +9,7 @@ import {
 } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import { createSessionVisibilityChecker } from "../../plugin-sdk/session-visibility.js";
+import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { deleteTestEnvValue, setTestEnvValue } from "../../test-utils/env.js";
 import { describeSessionLinkRule } from "../tool-description-presets.js";
 import { compactToolOutputHint } from "../tool-schema-hints.js";
@@ -154,13 +155,14 @@ beforeAll(() => {
   useLoggingConfig("redaction-off.json", { redactSensitive: "off" });
 });
 
-afterAll(() => {
+afterAll(async () => {
   if (previousConfigPath === undefined) {
     deleteTestEnvValue("OPENCLAW_CONFIG_PATH");
   } else {
     setTestEnvValue("OPENCLAW_CONFIG_PATH", previousConfigPath);
   }
   if (tempDir) {
+    await closeOpenClawAgentDatabasesAsync(tempDir);
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });

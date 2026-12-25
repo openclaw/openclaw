@@ -7,10 +7,15 @@ import {
   respondJson,
 } from "../../../../test/helpers/gateway-integration-fixtures.js";
 import { sleepWithAbort } from "../../../infra/backoff.js";
+import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
 import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import { registerSingleProviderPlugin } from "../../../test-utils/plugin-registration.js";
-import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
+import {
+  buildAssistantFailoverSignal,
+  classifyAssistantFailoverReason,
+} from "../../embedded-agent-helpers/assistant-message-failures.js";
 import { coerceToFailoverError } from "../../failover-error.js";
+import { buildEmbeddedRunnerAssistant } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { recoverAfterTransportDrop } from "./attempt-recovery.test-support.js";
 
@@ -29,30 +34,36 @@ function recoverRateLimit(scenario: Parameters<typeof recoverAfterTransportDrop>
   });
 }
 
-async function fetchRealPerDayCapErrorMessage(): Promise<string | undefined> {
-  const { default: openrouterPlugin } = await loadBundledPluginFacade<{
+async function fetchRateLimit(
+  pluginId: "openrouter" | "zai",
+  error: { code: string | number; message?: string; type?: string; detail?: string },
+  retryAfter?: string,
+) {
+  const { default: plugin } = await loadBundledPluginFacade<{
     default: Parameters<typeof registerSingleProviderPlugin>[0];
-  }>({ pluginId: "openrouter", artifactBasename: "index.js" });
-  await registerSingleProviderPlugin(openrouterPlugin);
-  const message = "Rate limit exceeded: free-models-per-day-high-balance.";
+  }>({ pluginId, artifactBasename: "index.js" });
+  const provider = await registerSingleProviderPlugin(plugin);
   const server = createServer((request, response) => {
     request.resume();
-    respondJson(response, { error: { code: 429, message } }, 429);
+    if (retryAfter) {
+      response.setHeader("Retry-After", retryAfter);
+    }
+    respondJson(response, { error }, 429);
   });
   const url = await listenLoopback(server);
   try {
     const model = makeProviderModelFixture<"openai-completions">({
-      id: "example/model",
+      id: pluginId === "zai" ? "glm-4.7" : "example/model",
       api: "openai-completions",
-      provider: "openrouter",
+      provider: provider.id,
       baseUrl: `${url}/api/v1`,
     });
-    const result = await streamOpenAICompletions(
-      model,
-      { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
-      { apiKey: ["test", "key"].join("-") },
-    ).result();
-    return buildAssistantFailoverSignal(result).message;
+    const context = { messages: [{ role: "user" as const, content: "hello", timestamp: 1 }] };
+    const streamFn = () =>
+      streamOpenAICompletions(model, context, { apiKey: ["test", "key"].join("-") });
+    const wrapped = provider.wrapStreamFn?.({ provider: provider.id, modelId: model.id, streamFn });
+    const stream = wrapped ? await wrapped(model, context) : streamFn();
+    return { assistant: await stream.result(), provider };
   } finally {
     await closeHttpServer(server);
   }
@@ -91,7 +102,11 @@ it.each(["assistant", "prompt", "coerced"] as const)(
 );
 
 it("routes a real HTTP per-day 429 straight to fallback with zero same-model retries", async () => {
-  const realErrorMessage = await fetchRealPerDayCapErrorMessage();
+  const { assistant } = await fetchRateLimit("openrouter", {
+    code: 429,
+    message: "Rate limit exceeded: free-models-per-day-high-balance.",
+  });
+  const realErrorMessage = buildAssistantFailoverSignal(assistant).message;
   expect(realErrorMessage).toContain("free-models-per-day-high-balance");
 
   const fixture = await recoverRateLimit({ errorMessage: realErrorMessage });
@@ -123,4 +138,126 @@ it.each<[string, "proceed" | "retry", number]>([
   expect(fixture.recovery.action).toBe(action);
   expect(sleepWithAbort).toHaveBeenCalledTimes(retries);
   expect(fixture.failoverRetryController.transientRetryCount).toBe(retries);
+});
+
+async function zaiFailure(errorCode: string, errorMessage: string) {
+  const { default: plugin } = await loadBundledPluginFacade<{
+    default: Parameters<typeof registerSingleProviderPlugin>[0];
+  }>({ pluginId: "zai", artifactBasename: "index.js" });
+  const provider = await registerSingleProviderPlugin(plugin);
+  const model = makeProviderModelFixture<"openai-completions">({
+    id: "glm-4.7",
+    api: "openai-completions",
+    provider: provider.id,
+    baseUrl: "https://example.test/v1",
+  });
+  const stream = createAssistantMessageEventStream();
+  const error = buildEmbeddedRunnerAssistant({
+    provider: model.provider,
+    model: model.id,
+    stopReason: "error",
+    errorMessage,
+    errorCode,
+  });
+  stream.push({ type: "error", reason: "error", error });
+  const wrapped = provider.wrapStreamFn?.({
+    provider: model.provider,
+    modelId: model.id,
+    streamFn: () => stream,
+  });
+  if (!wrapped) {
+    throw new Error("Expected Z.AI stream wrapper");
+  }
+  const response = await wrapped(model, { messages: [] });
+  return { assistant: await response.result(), provider };
+}
+
+it.each([
+  { code: "1308", retryAfter: undefined },
+  { code: 1314, retryAfter: "1" },
+])(
+  "skips a Z.AI retry for HTTP 429 with an empty message ($code)",
+  async ({ code, retryAfter }) => {
+    const { assistant, provider } = await fetchRateLimit("zai", { code, message: "" }, retryAfter);
+    expect(assistant.errorCode).toBe(String(code));
+    expect(assistant.errorType).toBe("usage_limit_reached");
+    const fixture = await recoverRateLimit({ assistant, providerOwner: provider });
+    expect(fixture.recovery.action).toBe("proceed");
+    expect(sleepWithAbort).not.toHaveBeenCalled();
+  },
+);
+
+it("skips retries for a China-region Z.AI enterprise expiry over HTTP", async () => {
+  const { assistant, provider } = await fetchRateLimit("zai", {
+    code: "1314",
+    message: "您的企业套餐已失效，请联系企业管理员。",
+  });
+  expect(assistant.errorType).toBe("usage_limit_reached");
+  const fixture = await recoverRateLimit({ assistant, providerOwner: provider });
+  expect(fixture.recovery.action).toBe("proceed");
+  expect(sleepWithAbort).not.toHaveBeenCalled();
+});
+
+it.each([
+  { code: "1113" },
+  { code: "1113", message: "" },
+  { code: 1113, message: "   " },
+  { code: 1113, message: "   ", retryAfter: "1" },
+  { code: "1113", message: "", type: "insufficient_quota" },
+  { code: "1113", message: "", detail: "Insufficient balance" },
+  { code: "1113", message: "   ", detail: "Insufficient balance" },
+])("classifies Z.AI HTTP 429 code 1113 as billing (%j)", async ({ retryAfter, ...error }) => {
+  const { assistant, provider } = await fetchRateLimit("zai", error, retryAfter);
+  expect(classifyAssistantFailoverReason(assistant, { providerOwner: provider })).toBe("billing");
+  const fixture = await recoverRateLimit({ assistant, providerOwner: provider });
+  expect(fixture.recovery.action).toBe("proceed");
+  expect(sleepWithAbort).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["1308", "proceed", 0],
+  ["1314", "proceed", 0],
+  ["1316", "proceed", 0],
+  ["1302", "retry", 1],
+  ["1313", "retry", 1],
+] as const)("routes a code-only Z.AI 429 (%s)", async (errorCode, action, retries) => {
+  const { assistant, provider } = await zaiFailure(errorCode, "429 status code (no body)");
+  expect(assistant.errorType).toBe(retries ? undefined : "usage_limit_reached");
+  const fixture = await recoverRateLimit({ assistant, providerOwner: provider });
+  expect(fixture.recovery.action).toBe(action);
+  expect(sleepWithAbort).toHaveBeenCalledTimes(retries);
+  expect(fixture.failoverRetryController.transientRetryCount).toBe(retries);
+});
+
+it.each([
+  ["1113", "Insufficient balance or no resource package. Please recharge."],
+  ["1113", "您的账户已欠费，请充值后重试"],
+  [
+    "1113",
+    "Insufficient balance or no resource package. Please recharge.; Retry-After: 30 seconds",
+  ],
+  ["1316", "Usage limit reached for the past 5 hours. Insufficient balance for extra usage."],
+  ["1318", "Usage limit reached. Extra usage is not available due to monthly spend limit."],
+])("preserves billing for a Z.AI 429 with funding evidence (%s)", async (code, message) => {
+  const { assistant, provider } = await zaiFailure(code, `429 ${message}`);
+  expect(classifyAssistantFailoverReason(assistant, { providerOwner: provider })).toBe("billing");
+});
+
+it.each([
+  ["1308", '429 {"code":"1308"}'],
+  ["1308", '429 {"code":"1308"}; Retry-After: 30 seconds'],
+  ["1314", "429 status code (no body); Retry-After: 0.5 seconds"],
+  ["1316", '429: {"code":1316}'],
+  [
+    "1314",
+    "429 Your enterprise package has expired. Please contact your enterprise administrator.",
+  ],
+  [
+    "1314",
+    "429 Your enterprise package has expired. Please contact your enterprise administrator.; Retry-After: 30 seconds",
+  ],
+])("recognizes a Z.AI plan limit in the projected response (%s)", async (code, message) => {
+  const { assistant } = await zaiFailure(code, message);
+  expect(assistant.errorMessage).toBe(message);
+  expect(assistant.errorType).toBe("usage_limit_reached");
 });

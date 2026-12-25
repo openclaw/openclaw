@@ -108,6 +108,7 @@ it.for(["snapshot", "discover"] as const)(
         await fs.mkdir(path.dirname(file), { recursive: true });
         using db = openNodeSqliteDatabase(file);
         db.exec(`
+          PRAGMA synchronous = OFF;
           PRAGMA journal_mode = WAL;
           PRAGMA user_version = ${file === supplemental ? 0 : 3};
           CREATE TABLE witness (id INTEGER PRIMARY KEY, generation INTEGER, inverse INTEGER);

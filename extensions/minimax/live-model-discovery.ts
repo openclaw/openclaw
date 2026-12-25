@@ -8,8 +8,12 @@ import type {
   ModelDefinitionConfig,
   ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
-import { MINIMAX_TEXT_MODEL_CATALOG } from "./provider-models.js";
-import { isMinimaxLegacyThinkingModel, MINIMAX_M4_MODEL_ID } from "./thinking.js";
+import { DEEPSEEK_FLASH_THINKING_LEVELS, MINIMAX_TEXT_MODEL_CATALOG } from "./provider-models.js";
+import {
+  DEEPSEEK_FLASH_MODEL_ID,
+  isMinimaxLegacyThinkingModel,
+  MINIMAX_M4_MODEL_ID,
+} from "./thinking.js";
 
 // Pagination may repeat an id. A sparse or more permissive duplicate is not an
 // account upgrade: intersect only accepted rows, using the SDK's admission rules.
@@ -100,6 +104,12 @@ export function buildMinimaxModelDiscovery(
                 ...model.compat?.thinkingLevelLabels,
                 adaptive: "provider default",
               },
+            };
+          }
+          if (model.id === DEEPSEEK_FLASH_MODEL_ID) {
+            model.compat = {
+              ...model.compat,
+              thinkingLevels: [...DEEPSEEK_FLASH_THINKING_LEVELS],
             };
           }
         }

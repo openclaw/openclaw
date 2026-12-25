@@ -62,7 +62,7 @@ export async function recordShellProcessExit(
   try {
     await bound.receipt.recordDeferredOutcome(
       { kind: "exited", exitCode: outcome.exitCode },
-      { requireAdmittingWriter: true },
+      { requireAdmittingWriter: true, noticeStored: session.exitNoticeStored },
     );
   } catch {}
 }

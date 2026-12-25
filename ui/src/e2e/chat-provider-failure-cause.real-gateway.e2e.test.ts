@@ -182,13 +182,15 @@ suite.define(() => {
           await page.getByRole("button", { name: "Send message", exact: true }).click();
           await expect.poll(() => failures.count(), { timeout: 60_000 }).toBe(priorFailures + 1);
           const failure = failures.last();
+          await expect
+            .poll(() => terminalCodes, { timeout: 60_000 })
+            .toContain("degenerate_output");
           await openPrivateChatDocument(page, entryUrl);
           await failure.waitFor();
           const shot = process.env.OPENCLAW_E2E_SHOT;
           if (shot) {
             await page.screenshot({ path: `${shot}-collapsed.png`, animations: "disabled" });
           }
-          expect(terminalCodes).toContain("degenerate_output");
           await expect.poll(() => failure.textContent()).toContain("returned only blank output");
           expect(await failure.textContent()).not.toContain("Tool-call argument stream exceeded");
         },
@@ -502,6 +504,10 @@ suite.define(() => {
           expect(await row.getByRole("button", { name: "Continue", exact: true }).count()).toBe(0);
           const offer = row.getByRole("button", { name: /^Try again at / });
           await row.getByRole("button", { name: "Cancel", exact: true }).waitFor();
+          const shot = process.env.OPENCLAW_E2E_SHOT;
+          if (shot) {
+            await page.screenshot({ path: `${shot}-rate-limit.png`, animations: "disabled" });
+          }
           expect(await offer.count()).toBe(0);
           expect(await row.getByRole("button", { name: "Try again", exact: true }).count()).toBe(0);
           await openPrivateChatDocument(page, entryUrl);

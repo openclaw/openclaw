@@ -479,7 +479,13 @@ extension OpenClawChatViewModel {
         let notice = failure.map { failure in
             let reason = (OpenClawChatSQLiteTranscriptCache.outboxDisplayError(failure.lastError) ?? "")
                 .trimmingCharacters(in: CharacterSet(charactersIn: ". ").union(.whitespacesAndNewlines))
+            #if os(iOS)
+            return reason.isEmpty ? String(localized: "Not sent") : String(
+                format: String(localized: "Not sent · %@"),
+                reason)
+            #else
             return String(format: String(localized: "Not sent: %@. Your message is back in the composer."), reason)
+            #endif
         }
         self.removeOutboxMessage(messageID, commandID: commandID) { [weak self] in
             // Row text never changes, so this snapshot is what the store moves.

@@ -370,7 +370,7 @@ export default defineControlUiPlugin({
           recentExpanded.clear();
           updates.hidden = true;
           s.pendingSnapshot = undefined;
-          root.querySelector(".knowledge-chat-handoff")?.remove();
+          root.querySelector("dialog")?.remove();
           if (!sameScope) {
             s.scopeChecked = false;
             s.scopeMismatch = false;
@@ -562,6 +562,7 @@ export default defineControlUiPlugin({
           }
         }
 
+        const reload = () => void load("background");
         async function load(mode?: "background" | "page"): Promise<boolean> {
           const background = mode === "background";
           if (s.disposed) {
@@ -582,6 +583,7 @@ export default defineControlUiPlugin({
           }
           if (!background) {
             s.connectionPages = 1;
+            s.version = undefined;
           }
           const target = el("div");
           s.staging = target;
@@ -664,6 +666,11 @@ export default defineControlUiPlugin({
                   .map((node) => evidenceLoaders.get(node)?.() ?? Promise.resolve()),
               );
               if (!live(n) || n !== s.generation) {
+                return false;
+              }
+              const menu = content.querySelector<HTMLElement>(":popover-open");
+              if (menu) {
+                menu.addEventListener("toggle", reload, { once: true });
                 return false;
               }
               reading = captureReadingState(content);
