@@ -31,6 +31,10 @@ const promptGateUrl = process.argv
 const captureWorkerEnv = process.argv.slice(3).includes("--capture-worker-env");
 const forgetConfigOnLoad = process.argv.slice(3).includes("--forget-config-on-load");
 const antigravity = process.argv.slice(3).includes("--antigravity");
+const scriptedReply = process.argv
+  .slice(3)
+  .find((value) => value.startsWith("--reply-base64="))
+  ?.slice("--reply-base64=".length);
 const backendError = process.argv
   .slice(3)
   .find((value) => value.startsWith("--backend-error="))
@@ -257,7 +261,11 @@ agent()
         sessionUpdate: "agent_message_chunk",
         content: {
           type: "text",
-          text: holdPromptReply ? "First chunk" : JSON.stringify({ sessionId, ...state }),
+          text: scriptedReply
+            ? Buffer.from(scriptedReply, "base64url").toString("utf8")
+            : holdPromptReply
+              ? "First chunk"
+              : JSON.stringify({ sessionId, ...state }),
         },
       },
     });

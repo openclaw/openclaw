@@ -126,6 +126,7 @@ function mayBecomeAcpSilentText(text: string): boolean {
 }
 
 const log = createSubsystemLogger("acpx");
+const deferredHandoffs = new Map<string, { runId: string; record: ContextHandoffRecord }>();
 const LOOPBACK_TOOL_TITLE_PREFIXES = ["openclaw_", "mcp_openclaw_"];
 const ACP_ACTIVITY_GRACE_MS = 60_000;
 const ACP_QUIET_TOOL_MS = 15 * 60_000;
@@ -2300,15 +2301,23 @@ export async function runAcpHarnessAttempt(params: {
         beforeAgentFinalizeRevisionReason = finalizeOutcome.reason;
       }
     }
-    if (!beforeAgentFinalizeRevisionReason) {
+    const deferred = deferredHandoffs.get(sessionKey);
+    const replyRecord =
+      handoffRecord ?? (deferred?.runId === input.runId ? deferred.record : undefined);
+    if (beforeAgentFinalizeRevisionReason) {
+      if (replyRecord) {
+        deferredHandoffs.set(sessionKey, { runId: input.runId, record: replyRecord });
+      }
+    } else {
       if (finalizeHookRunner && answer !== SILENT_REPLY_TOKEN) {
         await publishText(answer);
       }
       const written = await append(
-        handoffRecord ? withContextHandoff(assistant, handoffRecord) : assistant,
+        replyRecord ? withContextHandoff(assistant, replyRecord) : assistant,
         assistantItemId,
         "assistant",
       );
+      deferredHandoffs.delete(sessionKey);
       assistant = written.message;
       assistantIdempotencyKey = assistantItemId;
       terminalAnchor = written.anchor;
