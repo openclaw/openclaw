@@ -44,7 +44,10 @@ import { createAgentHarnessPromptToolPolicy } from "../src/agents/harness/prompt
 import { createPreparedAgentHarnessToolSurfaceRuntime } from "../src/agents/harness/tool-surface-runtime.js";
 import { IsolatedCompletionError } from "../src/agents/isolated-completion-error.js";
 import { MemoryScribeWork, wrapReadSourceCapture } from "../src/agents/knowledge-memory-scribe.js";
-import { memoryImportResult } from "../src/agents/knowledge-scribe-scope.js";
+import {
+  memoryImportResult,
+  type MemoryScribeSource,
+} from "../src/agents/knowledge-scribe-scope.js";
 import * as pluginTools from "../src/agents/openclaw-plugin-tools.js";
 import * as toolFactory from "../src/agents/openclaw-tools.js";
 import { holdParticipationTool } from "../src/agents/participation-access-hold.js";
@@ -72,13 +75,19 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../src/config/runtime-snapshot.js";
-import { replaceSessionEntrySync } from "../src/config/sessions/session-accessor.js";
+import {
+  deleteSessionEntryLifecycle,
+  persistSessionTranscriptTurn,
+  replaceSessionEntrySync,
+} from "../src/config/sessions/session-accessor.js";
 import { resolveSessionStorePathForScope } from "../src/config/sessions/session-store-path.js";
 import { resolveCronRunToolsAllow } from "../src/cron/tools-allow.js";
 import { activateMcpLoopbackClientGrantCapture } from "../src/gateway/mcp-grant-store.js";
 import * as mcp from "../src/gateway/mcp-http-request.test-support.js";
 import { closeMcpLoopbackServer, ensureMcpLoopbackServer } from "../src/gateway/mcp-http.js";
 import { readMcpPayload } from "../src/gateway/mcp-http.test-support.js";
+import { withMemoryOperatorRequest } from "../src/gateway/server-methods/memory-provider.test-support.js";
+import { sessionPathForSessionIdentity } from "../src/plugin-sdk/memory-core-host-engine-sessions.js";
 import { createPluginStateRuntimeStores } from "../src/plugin-state/plugin-state-store.js";
 import {
   initializeGlobalHookRunner,
@@ -132,7 +141,7 @@ it("prioritizes correction alongside new saves and their supporting reads", asyn
   );
 });
 
-async function openImport(text: string) {
+async function openImport(text: string, sources: readonly MemoryScribeSource[] = ["memory-md"]) {
   const f = await register();
   const workspace = f.f.root;
   vi.stubEnv("OPENCLAW_STATE_DIR", f.f.stateDir);
@@ -141,7 +150,6 @@ async function openImport(text: string) {
   });
   const stores = createPluginStateRuntimeStores("knowledge", () => {});
   Object.assign(f.f.api.runtime.state, stores);
-  const sources = ["memory-md"] as const;
   const work = new MemoryScribeWork(sources);
   Object.assign(f.context, {
     workspaceDir: workspace,
@@ -150,6 +158,41 @@ async function openImport(text: string) {
       knowledge_memory_import_progress: work.observe,
     },
   });
+  if (sources.includes("sessions")) {
+    const config: OpenClawConfig = {
+      ...f.f.api.runtime.config.current({ clone: true }),
+      agents: { entries: { main: { workspace } } },
+      memory: { search: { sources: ["sessions"], experimental: { sessionMemory: true } } },
+      tools: { sessions: { visibility: "all" } },
+    };
+    f.f.api.runtime.config.current = () => config;
+    const entry = {
+      sessionId: randomUUID(),
+      lifecycleRevision: randomUUID(),
+      updatedAt: Date.now(),
+      chatType: "direct" as const,
+    };
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:import-proof",
+      sessionId: entry.sessionId,
+      storePath: resolveSessionStorePathForScope({ agentId: "main" }, config),
+    };
+    replaceSessionEntrySync(target, entry);
+    const audience = await resolveMemoryAudienceFromEntry(
+      { ...target, senderIsOwner: true },
+      entry,
+    );
+    if (audience.status !== "granted") {
+      throw new Error(audience.reason);
+    }
+    onTestFinished(audience.release);
+    Object.assign(f.context, {
+      sessionKey: target.sessionKey,
+      sessionId: entry.sessionId,
+      memoryAudience: audience.audience,
+    });
+  }
   const file = { path: "MEMORY.md", sha256: createHash("sha256").update(text).digest("hex") };
   await writeFile(path.join(workspace, file.path), text);
   const checkpoints = stores.openKeyedStoreV2<string>(
@@ -174,15 +217,287 @@ async function openImport(text: string) {
     const read = wrapReadSourceCapture(createReadTool(workspace), workspace, (readPage) =>
       attempt.observe({ completed: [], readPage }),
     );
-    return attempt.runSelected({
-      tools: [read, ...f.registeredTools()],
-      provider: "test",
-      model: "scribe",
-      timeoutMs: 10000,
-    });
+    const run = () =>
+      attempt.runSelected({
+        tools: [read, ...f.registeredTools()],
+        provider: "test",
+        model: "scribe",
+        timeoutMs: 10000,
+      });
+    return sources.includes("sessions")
+      ? withMemoryOperatorRequest(f.f.api.runtime.config.current({ clone: true }), run)
+      : run();
   }
   return { f, workspace, work, file, checkpoints, key, selectSavedMemories, runSelected };
 }
+
+type HistoryPrompt = { source: { id: string }; fragments: { text: string; line: number }[] };
+
+function historyReply(fragments: HistoryPrompt["fragments"], misquote = false) {
+  return {
+    text: JSON.stringify({
+      lessons: fragments.map(({ text }, fragment) => ({
+        fragment,
+        kind: "fact",
+        text: text.replace(/^User: /u, "").trim(),
+        excerpt: misquote ? "Quotation absent from this conversation." : text.trim(),
+      })),
+    }),
+    provider: "test",
+    model: "history",
+    agentId: "main",
+    usage: {},
+    execution: {
+      mode: "isolated-agent-runtime" as const,
+      owner: { kind: "harness" as const, id: "fixture" },
+    },
+    audit: { caller: { kind: "plugin" as const, id: "knowledge" } },
+    stopReason: "stop" as const,
+  };
+}
+
+async function openHistoryWorkflow() {
+  const opened = await openImport("The project depot is Violet Orchard.", [
+    "memory-md",
+    "daily-notes",
+    "lancedb",
+    "sessions",
+  ]);
+  const { f, workspace } = opened;
+  await mkdir(path.join(workspace, "memory"), { recursive: true });
+  await writeFile(
+    path.join(workspace, "memory", "2026-12-24.md"),
+    "The daily meeting is at Amber Station.",
+  );
+  const events: string[] = [];
+  const notes = vi
+    .spyOn(await import("../src/agents/isolated-completion.js"), "runIsolatedCompletion")
+    .mockImplementation(async ({ prompt }) => {
+      events.push("note");
+      const { note }: { note: string } = JSON.parse(prompt);
+      return {
+        text: JSON.stringify({ items: [{ kind: "fact", excerpt: note.trim() }] }),
+        provider: "test",
+        model: "scribe",
+        owner: { kind: "harness", id: "openclaw" },
+      };
+    });
+  onTestFinished(() => notes.mockRestore());
+  Object.assign(f.context.toolBindings, {
+    knowledge_memory_import_expects_lancedb: true,
+    knowledge_memory_import_lancedb: {
+      read: async () => {
+        events.push("saved");
+        return {
+          entries: [
+            {
+              id: "saved-depot",
+              text: "The saved depot is Silver Kestrel.",
+              category: "fact",
+              createdAt: 1700000000000,
+            },
+          ],
+        };
+      },
+    },
+  });
+  const history = vi.fn<typeof f.f.api.runtime.llm.complete>(async (input) => {
+    events.push("history");
+    const parsed: HistoryPrompt = JSON.parse(input.messages[0]!.content);
+    return historyReply(parsed.fragments);
+  });
+  f.f.api.runtime.llm = {
+    complete: history,
+    acquireLocalService: async () => {
+      throw new Error("unused");
+    },
+  };
+  const claims = async (query: string) =>
+    (await f.ui("grep", { query, kind: "claim", mode: "phrase", limit: 50 })).hits;
+  const notesSaved = async () => {
+    for (const marker of ["Violet Orchard", "Amber Station", "Silver Kestrel"]) {
+      expect(await claims(marker), marker).toHaveLength(1);
+    }
+  };
+  return { ...opened, events, notes, history, claims, notesSaved };
+}
+
+it.each(["none", "misquote", "append"] as const)(
+  "keeps notes and other chats available after a history source failure (%s)",
+  async (fault) => {
+    const h = await openHistoryWorkflow();
+    const config = h.f.f.api.runtime.config.current({ clone: true });
+    const storePath = resolveSessionStorePathForScope({ agentId: "main" }, config);
+    const chats = ["Indigo Heron", "Copper Meadow"].map((marker, index) => ({
+      marker,
+      sessionKey: "agent:main:direct:history-proof-" + index,
+      sessionId: randomUUID(),
+    }));
+    for (const chat of chats) {
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey: chat.sessionKey, storePath },
+        {
+          sessionId: chat.sessionId,
+          lifecycleRevision: randomUUID(),
+          updatedAt: Date.now(),
+          chatType: "direct",
+        },
+      );
+      await persistSessionTranscriptTurn(
+        { agentId: "main", sessionKey: chat.sessionKey, sessionId: chat.sessionId, storePath },
+        {
+          messages: [
+            {
+              message: {
+                role: "user",
+                content: "The supplier is " + chat.marker + ".",
+                timestamp: 1700000000000,
+                __openclaw: { senderIsOwner: true },
+              },
+            },
+          ],
+          touchSessionEntry: true,
+          updateMode: "none",
+        },
+      );
+    }
+    let firstSource: string | undefined;
+    let fail = fault !== "none";
+    h.history.mockImplementation(async (input) => {
+      h.events.push("history");
+      const parsed: HistoryPrompt = JSON.parse(input.messages[0]!.content);
+      firstSource ??= parsed.source.id;
+      const first = parsed.source.id === firstSource;
+      if (fail && first && fault === "append") {
+        const chat = expectDefined(
+          chats.find((c) => sessionPathForSessionIdentity("main", c.sessionId) === firstSource),
+          "selected fixture chat",
+        );
+        await persistSessionTranscriptTurn(
+          { agentId: "main", sessionKey: chat.sessionKey, sessionId: chat.sessionId, storePath },
+          {
+            messages: [
+              {
+                message: {
+                  role: "user",
+                  content: "The rehearsal uses Marigold Pier.",
+                  timestamp: 1700000001000,
+                  __openclaw: { senderIsOwner: true },
+                },
+              },
+            ],
+            touchSessionEntry: true,
+            updateMode: "none",
+          },
+        );
+      }
+      return historyReply(parsed.fragments, fail && first && fault === "misquote");
+    });
+    const result = vi.fn();
+    await memoryImportResult.run(result, h.runSelected).catch(() => undefined);
+    await h.notesSaved();
+    const failed = expectDefined(
+      chats.find((c) => sessionPathForSessionIdentity("main", c.sessionId) === firstSource),
+      "first selected chat",
+    );
+    const other = expectDefined(
+      chats.find((c) => c !== failed),
+      "independent chat",
+    );
+    expect(await h.claims(other.marker)).toHaveLength(1);
+    expect(await h.claims(failed.marker)).toHaveLength(fault === "none" ? 1 : 0);
+    expect(result.mock.lastCall?.[0]).toBe(fault === "none");
+    if (fault === "none") {
+      return;
+    }
+    expect(h.events.slice(0, h.events.indexOf("history"))).toEqual(["note", "note", "saved"]);
+    fail = false;
+    h.notes.mockClear();
+    h.history.mockClear();
+    await memoryImportResult.run(result, h.runSelected);
+    expect(result.mock.lastCall?.[0]).toBe(true);
+    await h.notesSaved();
+    expect(h.notes).not.toHaveBeenCalled();
+    for (const chat of chats) {
+      expect(await h.claims(chat.marker)).toHaveLength(1);
+    }
+    expect(
+      h.history.mock.calls.every(
+        ([input]) =>
+          (JSON.parse(input.messages[0]!.content) as HistoryPrompt).source.id === firstSource,
+      ),
+    ).toBe(true);
+    expect(await h.claims("Marigold Pier")).toHaveLength(fault === "append" ? 1 : 0);
+  },
+);
+
+it.each([true, false])(
+  "finishes Retry after a partially imported chat is deleted (archived=%s)",
+  async (archiveTranscript) => {
+    const h = await openHistoryWorkflow();
+    const config = h.f.f.api.runtime.config.current({ clone: true });
+    const sessionKey = "agent:main:direct:partial-history";
+    const entry = {
+      sessionId: randomUUID(),
+      lifecycleRevision: randomUUID(),
+      updatedAt: Date.now(),
+      chatType: "direct" as const,
+    };
+    const target = {
+      agentId: "main",
+      sessionKey,
+      sessionId: entry.sessionId,
+      storePath: resolveSessionStorePathForScope({ agentId: "main" }, config),
+    };
+    replaceSessionEntrySync(target, entry);
+    await persistSessionTranscriptTurn(target, {
+      messages: Array.from({ length: 25 }, (_, index) => ({
+        message: {
+          role: "user" as const,
+          content: "ArchiveRack " + index + " holds kit " + index + ".",
+          timestamp: 1800000000000 + index,
+          __openclaw: { senderIsOwner: true },
+        },
+      })),
+      touchSessionEntry: true,
+      updateMode: "none",
+    });
+    h.history
+      .mockImplementationOnce(expectDefined(h.history.getMockImplementation(), "history model"))
+      .mockRejectedValueOnce(new Error("provider unavailable"));
+    const result = vi.fn();
+    await memoryImportResult.run(result, h.runSelected).catch(() => undefined);
+    const before: { record: { id: string } }[] = await h.claims("ArchiveRack");
+    expect(before).toHaveLength(24);
+    await h.notesSaved();
+    const deleted = await deleteSessionEntryLifecycle({
+      agentId: "main",
+      archiveTranscript,
+      ...(archiveTranscript ? {} : { deleteTranscriptWithoutArchive: true }),
+      deleteDeliveryArtifacts: true,
+      expectedSessionId: entry.sessionId,
+      expectedLifecycleRevision: entry.lifecycleRevision,
+      storePath: target.storePath,
+      target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+    });
+    expect(deleted.deleted).toBe(true);
+    h.history.mockClear();
+    await memoryImportResult.run(result, h.runSelected);
+    expect(result.mock.lastCall?.[0]).toBe(true);
+    await h.notesSaved();
+    expect(
+      h.history.mock.calls.every(
+        ([input]) =>
+          (JSON.parse(input.messages[0]!.content) as HistoryPrompt).source.id !==
+          sessionPathForSessionIdentity("main", entry.sessionId),
+      ),
+    ).toBe(true);
+    const after: { record: { id: string } }[] = await h.claims("ArchiveRack");
+    expect(after.map(({ record }) => record.id)).toEqual(
+      expect.arrayContaining(before.map(({ record }) => record.id)),
+    );
+  },
+);
 
 it.each(["check", "import_lancedb"])("keeps the hook refusal for %s", async (operation) => {
   const { f, workspace, selectSavedMemories } = await openImport("");

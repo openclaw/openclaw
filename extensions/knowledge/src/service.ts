@@ -435,6 +435,25 @@ export function createKnowledgeService(
             : undefined;
         const selection = tool.toolBindings?.knowledge_scribe;
         let savedMemories = tool.toolBindings?.knowledge_memory_import_expects_lancedb === true;
+        if (input.operation === "import_history") {
+          if (!hasMemorySourceSelection(selection) || !selection.sources.includes("sessions")) {
+            throw new Error("Past conversations weren’t selected for this import.");
+          }
+          const { importMemoryHistorySource } = await import("./memory-history-import.js");
+          const imported = await withStore(
+            context,
+            "write",
+            (runtime, access) => importMemoryHistorySource({ api, tool, runtime, access }),
+            { requiredVisibility: "private" },
+          );
+          if (typeof observe === "function") {
+            await observe({ completed: [], historyComplete: imported.complete });
+          }
+          return {
+            completed: [],
+            ...(!imported.complete && { nextAction: "Retry the incomplete past conversations." }),
+          };
+        }
         if (input.operation === "import_lancedb") {
           if (!hasMemorySourceSelection(selection) || !selection.sources.includes("lancedb")) {
             throw new Error(
@@ -512,17 +531,7 @@ export function createKnowledgeService(
             }
             if (history) {
               const { importMemoryHistorySource } = await import("./memory-history-import.js");
-              const imported = await importMemoryHistorySource({ api, tool, runtime, access });
-              if (typeof observe === "function") {
-                await observe({ completed: [], historyComplete: imported.complete });
-              }
-              if (!imported.complete) {
-                return {
-                  completed: [],
-                  nextAction:
-                    "Continue importing past conversations by checking import progress again.",
-                };
-              }
+              await importMemoryHistorySource({ api, tool, runtime, access, recoverOnly: true });
             }
             let workspaceCursor: string | undefined;
             if (check && requestedFiles === undefined) {
@@ -719,9 +728,6 @@ export function createKnowledgeService(
           },
           { requiredVisibility: "private" },
         );
-        if (history && "nextAction" in result) {
-          return result;
-        }
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
             {

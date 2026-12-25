@@ -194,7 +194,12 @@ export class MemoryScribeWork {
       const reply = await tool.execute(randomUUID(), args, signal);
       current();
       const refusal = readToolExecutionRefusal(reply);
-      if (refusal && (args.operation === "check" || args.operation === "import_lancedb")) {
+      if (
+        refusal &&
+        (args.operation === "check" ||
+          args.operation === "import_lancedb" ||
+          args.operation === "import_history")
+      ) {
         return { refusal };
       }
       if (refusal) {
@@ -348,6 +353,10 @@ export class MemoryScribeWork {
     if (!saved?.refusal && !modelIterations && providerFailure) {
       throw providerFailure;
     }
+    const history = this.historyPending
+      ? await invoke(progress, { operation: "import_history" })
+      : undefined;
+    const refusal = saved?.refusal ?? history?.refusal;
     current();
     const usage = toNormalizedUsage(totals);
     const transcriptUsage = buildCliTranscriptCounters(usage);
@@ -358,10 +367,10 @@ export class MemoryScribeWork {
       ...usage?.cost,
       status: usage?.cost ? "complete" : "unavailable",
     };
-    const outcome = saved?.refusal
-      ? { complete: false, text: `Scribe status: failed — ${saved.refusal.reason}` }
+    const outcome = refusal
+      ? { complete: false, text: `Scribe status: failed — ${refusal.reason}` }
       : this.outcome(blockedReason);
-    memoryImportResult.getStore()?.(outcome.complete, saved?.refusal?.reason ?? blockedReason);
+    memoryImportResult.getStore()?.(outcome.complete, refusal?.reason ?? blockedReason);
     return { text: outcome.text, usage, transcriptUsage, modelIterations };
   }
 

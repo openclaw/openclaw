@@ -147,11 +147,12 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
       (service: { id: string }) => service.id === "knowledge:live-state",
     );
     const run = () =>
-      withMemoryOperatorRequest(f.api.runtime.config.current({ clone: true }), () =>
-        f.service.memory_import_progress({ operation: "check" }, f.tool),
-      );
+      withMemoryOperatorRequest(f.api.runtime.config.current({ clone: true }), async () => {
+        await f.service.memory_import_progress({ operation: "check" }, f.tool);
+        return f.service.memory_import_progress({ operation: "import_history" }, f.tool);
+      });
     try {
-      await expect(run()).rejects.toThrow("interrupted extraction");
+      await expect(run()).resolves.toMatchObject({ nextAction: expect.any(String) });
       expect(complete).toHaveBeenCalledTimes(2);
       expect((await f.service.records_detail({ kind: "claim" }, f.tool)).total).toBe(5);
       await live.stop();
@@ -170,7 +171,7 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
         expect(page.lineProvenance[0]!.observedAt).toBeGreaterThan(firstObservedAt);
       });
       complete.mockClear();
-      await expect(run()).resolves.toMatchObject({ files: [], completed: [] });
+      await expect(run()).resolves.toMatchObject({ completed: [] });
       expect(complete).toHaveBeenCalledTimes(3);
       const resumed = complete.mock.calls.flatMap(([input]) =>
         (JSON.parse(input.messages[0]!.content) as Prompt).fragments.map(
@@ -232,7 +233,7 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
         expect(passage.text).toBe(rendered[index]);
       }
       complete.mockClear();
-      await expect(run()).resolves.toMatchObject({ files: [], completed: [] });
+      await expect(run()).resolves.toMatchObject({ completed: [] });
       expect(complete).not.toHaveBeenCalled();
       expect((await f.service.records_detail({ kind: "claim" }, f.tool)).total).toBe(6);
     } finally {
@@ -295,9 +296,10 @@ it("imports unread retained windows without relearning the current window's cove
         },
         f.tool,
       );
-      await withMemoryOperatorRequest(f.api.runtime.config.current({ clone: true }), () =>
-        f.service.memory_import_progress({ operation: "check" }, f.tool),
-      );
+      await withMemoryOperatorRequest(f.api.runtime.config.current({ clone: true }), async () => {
+        await f.service.memory_import_progress({ operation: "check" }, f.tool);
+        return f.service.memory_import_progress({ operation: "import_history" }, f.tool);
+      });
       const learned = complete.mock.calls.flatMap(([input]) =>
         (JSON.parse(input.messages[0]!.content) as Prompt).fragments.map(({ text }) => text),
       );

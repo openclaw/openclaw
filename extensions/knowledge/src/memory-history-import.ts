@@ -141,6 +141,7 @@ export async function importMemoryHistorySource(params: {
   tool: OpenClawPluginToolContext;
   runtime: StoreRuntime;
   access: VaultAccess;
+  recoverOnly?: boolean;
 }) {
   const { api, tool, runtime, access: destination } = params;
   const assertCurrent = () => {
@@ -210,10 +211,14 @@ export async function importMemoryHistorySource(params: {
     return saved;
   };
   const imported = await progress();
+  if (params.recoverOnly) {
+    return { complete: false };
+  }
+  let publicationPending = false;
   const importSource = async (selectedPath: string) => {
     const source = await reader.open(selectedPath);
     if (!source) {
-      return { complete: true };
+      return;
     }
     const revision = source.reference.revision;
     if (!revision) {
@@ -244,16 +249,16 @@ export async function importMemoryHistorySource(params: {
     });
     assertCurrent();
     if (validationRead === null) {
-      return { complete: true };
+      return;
     }
     if (!verified) {
       throw changed();
     }
     if (validationRead.lineCount === 0) {
-      return { complete: true };
+      return;
     }
     if (saved?.sourceWindow.complete && scanned === saved.sourceWindow.end) {
-      return { complete: true };
+      return;
     }
     const conversation = source.conversation;
     const plan = conversation
@@ -359,6 +364,7 @@ export async function importMemoryHistorySource(params: {
       }
       assertCurrent();
       await source.assertUnchanged();
+      publicationPending = true;
       const receipt = await call(() =>
         runtime.client.call("finishConversation", access, {
           input,
@@ -372,57 +378,47 @@ export async function importMemoryHistorySource(params: {
           "History lessons and checkpoint are not published; retry the original window.",
         );
       }
+      publicationPending = false;
       saved = { through, sourceWindow: { end, prefixHash: window.prefixHash, complete } };
       start = end;
       fragments = [];
     };
-    try {
-      const read = await source.read(async (page) => {
-        assertCurrent();
-        for (const line of historyLines(page)) {
-          if (fragments.length === 24) {
-            await publish(false);
-          }
-          prefix.append(line);
-          end += line.text.length;
-          if (end <= start) {
-            if (end === start && prefix.digest() !== saved?.sourceWindow.prefixHash) {
-              throw changed();
-            }
-            continue;
-          }
-          through = Math.max(through, line.timestamp);
-          if (
-            learnedThrough !== undefined &&
-            line.timestamp > 0 &&
-            line.timestamp <= learnedThrough
-          ) {
-            continue;
-          }
-          fragments.push({ ...line, offset: end - line.text.length });
-        }
-      });
+    const read = await source.read(async (page) => {
       assertCurrent();
-      if (
-        !read ||
-        read.lineCount !== validationRead.lineCount ||
-        prefix.digest() !== validation.digest()
-      ) {
-        throw new Error(
-          "The selected history source changed or was not completely read; completion was not published.",
-        );
+      for (const line of historyLines(page)) {
+        if (fragments.length === 24) {
+          await publish(false);
+        }
+        prefix.append(line);
+        end += line.text.length;
+        if (end <= start) {
+          if (end === start && prefix.digest() !== saved?.sourceWindow.prefixHash) {
+            throw changed();
+          }
+          continue;
+        }
+        through = Math.max(through, line.timestamp);
+        if (
+          learnedThrough !== undefined &&
+          line.timestamp > 0 &&
+          line.timestamp <= learnedThrough
+        ) {
+          continue;
+        }
+        fragments.push({ ...line, offset: end - line.text.length });
       }
-      await publish(true);
-      return { complete: true };
-    } catch (error) {
-      if (
-        error instanceof Error &&
-        error.message === "History continuation changed; refresh saved progress."
-      ) {
-        return { complete: false };
-      }
-      throw error;
+    });
+    assertCurrent();
+    if (
+      !read ||
+      read.lineCount !== validationRead.lineCount ||
+      prefix.digest() !== validation.digest()
+    ) {
+      throw new Error(
+        "The selected history source changed or was not completely read; completion was not published.",
+      );
     }
+    await publish(true);
   };
   const sources = new Set(await reader.listSources());
   for (const [id, saved] of Object.entries(imported.sources ?? {})) {
@@ -430,13 +426,26 @@ export async function importMemoryHistorySource(params: {
       sources.add(id);
     }
   }
+  let complete = true;
   for (const sourcePath of sources) {
     reader.assertCurrent();
-    const result = await importSource(sourcePath);
-    if (!result.complete) {
-      return result;
+    try {
+      await importSource(sourcePath);
+    } catch (error) {
+      access.assertCurrent();
+      if (
+        publicationPending &&
+        !(
+          error instanceof Error &&
+          error.message === "History continuation changed; refresh saved progress."
+        )
+      ) {
+        throw error;
+      }
+      publicationPending = false;
+      complete = false;
     }
   }
   reader.assertCurrent();
-  return { complete: true };
+  return { complete };
 }

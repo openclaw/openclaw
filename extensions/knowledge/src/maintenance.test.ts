@@ -205,53 +205,63 @@ it.each([
   },
 );
 
-it("retries permitted agents while preserving another agent's permission refusal", async () => {
-  const { host, boot } = await fixture({ enabled: false });
-  const id = randomUUID();
-  const refusal = "Your role on this Gateway does not include this agent.";
-  const saved = {
-    id,
-    agents: ["main", "ops", "idle"].map((agentId) => ({
-      id: agentId,
-      status: "failed",
-      sources: ["sessions"],
-    })),
-  };
-  const register = vi.fn();
-  const respond = vi.fn();
-  const run = vi.fn(async (request) => {
-    request.toolBindings.knowledge_memory_import_progress.onResult(true);
-    return { payloads: [], meta: { durationMs: 0 } };
-  });
-  const scheduler = fakeScheduler(Date.now());
-  host.api.pluginConfig = { ...host.api.pluginConfig, memoryImportId: id };
-  host.api.registerGatewayMethod = register;
-  host.api.on = vi.fn();
-  host.api.runtime.agent.runCommandFromIngress = run;
-  host.api.runtime.state.openKeyedStoreV2 = vi.fn().mockReturnValue({
-    lookup: async () => saved,
-    register: vi.fn(),
-  });
-  admitHistory.mockResolvedValueOnce(new Map([["ops", refusal]]));
-  await boot(scheduler);
-  await register.mock.calls.find(([name]) => name === "knowledge.memoryImport.retry")![1]({
-    respond,
-  });
-  expect(admitHistory).toHaveBeenCalledWith({ requestId: id, agentIds: ["main", "ops", "idle"] });
-  await scheduler.fire("knowledge-memory-import");
-  expect(run.mock.calls.map(([request]) => request.agentId)).toEqual(["main", "idle"]);
-  await register.mock.calls.find(([name]) => name === "knowledge.memoryImport.status")![1]({
-    respond,
-  });
-  expect(respond).toHaveBeenLastCalledWith(true, {
-    agents: [
-      { id: "main", status: "imported", refusal: undefined },
-      { id: "ops", status: "failed", refusal },
-      { id: "idle", status: "imported", refusal: undefined },
-    ],
-    unavailable: false,
-  });
-});
+it.each(["role", "restart credential"])(
+  "retries permitted agents while preserving another agent's refusal (%s)",
+  async (failure) => {
+    const { host, boot } = await fixture({ enabled: false });
+    const id = randomUUID();
+    const refusal =
+      failure === "role"
+        ? "Your role on this Gateway does not include this agent."
+        : "This connection cannot authorize a background history import.";
+    const saved = {
+      id,
+      agents: ["main", "ops", "idle"].map((agentId) => ({
+        id: agentId,
+        status: "failed",
+        sources:
+          failure === "restart credential" && agentId !== "ops" ? ["memory-md"] : ["sessions"],
+      })),
+    };
+    const register = vi.fn();
+    const respond = vi.fn();
+    const run = vi.fn(async (request) => {
+      request.toolBindings.knowledge_memory_import_progress.onResult(true);
+      return { payloads: [], meta: { durationMs: 0 } };
+    });
+    const scheduler = fakeScheduler(Date.now());
+    host.api.pluginConfig = { ...host.api.pluginConfig, memoryImportId: id };
+    host.api.registerGatewayMethod = register;
+    host.api.on = vi.fn();
+    host.api.runtime.agent.runCommandFromIngress = run;
+    host.api.runtime.state.openKeyedStoreV2 = vi.fn().mockReturnValue({
+      lookup: async () => saved,
+      register: vi.fn(),
+    });
+    admitHistory.mockResolvedValueOnce(new Map([["ops", refusal]]));
+    await boot(scheduler);
+    await register.mock.calls.find(([name]) => name === "knowledge.memoryImport.retry")![1]({
+      respond,
+    });
+    expect(admitHistory).toHaveBeenCalledWith({
+      requestId: id,
+      agentIds: failure === "role" ? ["main", "ops", "idle"] : ["ops"],
+    });
+    await scheduler.fire("knowledge-memory-import");
+    expect(run.mock.calls.map(([request]) => request.agentId)).toEqual(["main", "idle"]);
+    await register.mock.calls.find(([name]) => name === "knowledge.memoryImport.status")![1]({
+      respond,
+    });
+    expect(respond).toHaveBeenLastCalledWith(true, {
+      agents: [
+        { id: "main", status: "imported", refusal: undefined },
+        { id: "ops", status: "failed", refusal },
+        { id: "idle", status: "imported", refusal: undefined },
+      ],
+      unavailable: false,
+    });
+  },
+);
 
 it("stopping the service ends maintenance: a pass in flight neither re-arms nor records state afterwards", async () => {
   const f = await fixture(),

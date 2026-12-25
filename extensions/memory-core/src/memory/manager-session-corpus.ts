@@ -15,37 +15,26 @@ export async function listMemorySessionCorpusEntries(params: {
   config: OpenClawConfig;
   agentId: string;
   selectTargets?: (entries: SessionTranscriptCorpusEntry[]) => SessionTranscriptCorpusEntry[];
-  onExcluded?: (entry: SessionTranscriptCorpusEntry) => void;
 }) {
-  const { config, agentId, selectTargets, onExcluded } = params;
+  const { config, agentId, selectTargets } = params;
   let entries = selectRetainedChatWindows(
     await listSessionTranscriptCorpusEntriesForAgent(agentId, {
       config,
       includeRetainedSqlite: true,
       readOnly: true,
     }),
-  ).filter((entry) => {
-    const included = isMemorySessionIndexable(
+  ).filter((entry) =>
+    isMemorySessionIndexable(
       entry,
       entry.artifactKind === "active-session" ? undefined : entry.sessionKey,
-    );
-    if (!included) {
-      onExcluded?.(entry);
-    }
-    return included;
-  });
+    ),
+  );
   entries = selectTargets ? selectTargets(entries) : entries;
   const forgotten = await findForgottenMemorySessionIds({
     agentId: params.agentId,
     sessionIds: entries.map((entry) => entry.sessionId),
   });
-  return entries.filter((entry) => {
-    if (forgotten.has(entry.sessionId)) {
-      onExcluded?.(entry);
-      return false;
-    }
-    return true;
-  });
+  return entries.filter((entry) => !forgotten.has(entry.sessionId));
 }
 
 export async function readMemorySessionSource(

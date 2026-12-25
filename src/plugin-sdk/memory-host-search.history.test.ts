@@ -13,6 +13,7 @@ import {
   persistSessionTranscriptTurn,
 } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { prepareGatewayOperatorRunAuthority } from "../gateway/operator-run-authority.js";
 import { pairedOperator, recoveryFixture } from "../gateway/operator-run-recovery.test-support.js";
 import { runWithMemoryHistoryImportAdmission } from "../gateway/server-methods/memory-provider.js";
 import {
@@ -23,6 +24,7 @@ import {
   createContext,
   createOperatorClient,
 } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
+import * as pairingStore from "../infra/device-pairing-store-readonly.js";
 import { resolveMemoryAudienceFromEntry } from "../plugins/memory-audience.js";
 import {
   AUDIENCE_ROOT_KEY,
@@ -270,7 +272,7 @@ it("reads selected raw history without embedding secrets while honoring source s
     }
   }));
 
-it("keeps failed and disappeared partial history pending through the scribe binding (fake model control flow)", () =>
+it("retries failed history and completes removed partial sources through the scribe binding (fake model control flow)", () =>
   withChildAudience(true, async ({ audience }) => {
     const f = await historyImport(audience);
     const work = new MemoryScribeWork(["sessions"]);
@@ -301,12 +303,12 @@ it("keeps failed and disappeared partial history pending through the scribe bind
       f.complete
         .mockImplementationOnce(f.complete.getMockImplementation()!)
         .mockRejectedValueOnce(new Error("extraction unavailable"));
-      await expect(f.run()).rejects.toThrow("extraction unavailable");
+      await expect(f.run()).resolves.toMatchObject({ nextAction: expect.any(String) });
       expect(work.report()).toMatch(/^Scribe status: failed/);
       const hidden = path.join(tempDirs.make("history-unavailable-"), "partial.jsonl");
       await fs.rename(archive, hidden);
-      await expect(f.run()).rejects.toThrow("unavailable");
-      expect(work.report()).toMatch(/^Scribe status: failed/);
+      await f.run();
+      expect(work.report()).toMatch(/^Scribe status: done/);
       await fs.rename(hidden, archive);
       const publications = (await f.service.history({}, f.tool)).mutations;
       f.complete.mockClear();
@@ -611,6 +613,62 @@ it("preserves scope, configured-agent, role and shared-Gateway gates for global 
     }
   }));
 
+it("returns a history-only refusal when live authority has no restart snapshot", () =>
+  withChildAudience(true, async () => {
+    using catalog = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+    void catalog;
+    const fixture = await recoveryFixture(
+      process.env.OPENCLAW_STATE_DIR!,
+      ensureProfileForEmail("history-live-operator@example.test").id,
+      {
+        config: { ...cfg, agents: { entries: { main: {}, ops: {} } } },
+        device: pairedOperator(),
+        tokenlessDevice: true,
+        sourceIngress: "internal",
+      },
+    );
+    using unavailable = vi
+      .spyOn(pairingStore, "loadPairedDevicePairingStoreRecordReadOnly")
+      .mockRejectedValue(new Error("pairing evidence unavailable"));
+    const admitted = await prepareGatewayOperatorRunAuthority({
+      client: fixture.client,
+      context: fixture.context,
+      sourceAuthority: null,
+    });
+    if (!admitted) {
+      throw new Error("Expected a valid live operator");
+    }
+    using release = { [Symbol.dispose]: admitted.release };
+    void release;
+    expect(admitted.authority.recoverySnapshot).toBeUndefined();
+    expect(admitted.authority.signal?.aborted).not.toBe(true);
+    await withGatewayToolCallerIdentity(
+      { agentId: "main", sessionKey: AUDIENCE_CHILD_KEY, operatorAuthority: admitted.authority },
+      () =>
+        withMemoryOperatorRequest(
+          fixture.context.getRuntimeConfig(),
+          async () => {
+            const requestId = randomUUID();
+            await expect(
+              admitMemoryHistoryImport({
+                requestId,
+                agentIds: ["ops"],
+                initialAgentIds: ["main", "ops"],
+              }),
+            ).rejects.toThrow("cannot authorize a background history import");
+            await expect(
+              admitMemoryHistoryImport({ requestId, agentIds: ["ops"] }),
+            ).resolves.toEqual(
+              new Map([
+                ["ops", expect.stringContaining("cannot authorize a background history import")],
+              ]),
+            );
+          },
+          fixture.client,
+        ),
+    );
+  }));
+
 it("lets a bound history callback validate and outlive the read budget, then cancels its next pass", () =>
   withChildAudience(true, async ({ audience, root, write, storePath }) => {
     write(AUDIENCE_ROOT_KEY, { ...root, updatedAt: Date.now() });
@@ -734,7 +792,10 @@ async function historyImport(audience: Parameters<typeof childMemoryContext>[0])
     run: (client = createMemoryOperatorClient(["operator.admin"])) =>
       withMemoryOperatorRequest(
         api.runtime.config.current({ clone: true }),
-        () => f.service.memory_import_progress({ operation: "check" }, f.tool),
+        async () => {
+          await f.service.memory_import_progress({ operation: "check" }, f.tool);
+          return f.service.memory_import_progress({ operation: "import_history" }, f.tool);
+        },
         client,
       ),
     claims: () => f.service.records_detail({ kind: "claim" }, f.tool),

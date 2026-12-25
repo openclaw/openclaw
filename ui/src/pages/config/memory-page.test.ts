@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { expect, it, onTestFinished, vi } from "vitest";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { configSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
 import { setPluginEnabled, type PluginCatalogItem } from "../../lib/plugins/index.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -117,6 +118,31 @@ it("hands off one switch request and leaves the saved choice alone when Settings
     ["memory.knowledgeImport.start", { baseHash: "new-settings" }],
     ["memory.knowledgeImport.start", { baseHash: "later-settings" }],
   ]);
+});
+
+it.each([
+  'OpenClaw did not use agent "ops". Your role on this Gateway does not include this agent. Choose an allowed agent, or ask a Gateway admin to add it to your role.',
+  "This connection cannot authorize a background history import. Reconnect and retry from Memory settings.",
+])("shows the initial switch refusal without changing the selected engine: %s", async (reason) => {
+  const request = vi.fn(async () => {
+    throw new GatewayRequestError({ code: "UNAVAILABLE", message: reason });
+  });
+  const { context, element } = buildPage({
+    configObject: {},
+    routeData: memoryTabRoute("overview"),
+    selectedAgentId: "main",
+    catalog: [engine("memory-core", true), { ...engine("knowledge", false), origin: "bundled" }],
+    settingsRequest: request,
+  });
+  Object.assign(context.runtimeConfig, { canPatch: true });
+  context.runtimeConfig.state.configSnapshot = configSnapshot({});
+  onTestFinished(() => element.remove());
+  mountMemoryPage(element);
+  await waitText(element, "Switch to Knowledge");
+  element.querySelector<HTMLButtonElement>(".settings-row button")!.click();
+  await waitText(element, reason);
+  expect(activeEngine(element)).toBe("memory-core");
+  expect(request).toHaveBeenCalledOnce();
 });
 
 it("defaults to the disabled slot owner and offers Enable even when another engine is enabled", async () => {

@@ -92,12 +92,11 @@ async function openHistorySources(params: MemoryHistoryOpenParams): Promise<Memo
     entry.transcriptSource === "sqlite"
       ? sessionPathForSessionIdentity(entry.agentId, entry.sessionId)
       : sessionPathForFile(entry.sessionFile);
-  type Source = Awaited<ReturnType<typeof listMemorySessionCorpusEntries>>[number];
   const historyEnabled = () => {
     const config = resolveMemorySearchSourceConfig(cfg, agentId);
     return config.enabled && config.sources.includes("sessions");
   };
-  const selected = async (sourcePath?: string, onExcluded?: (entry: Source) => void) => {
+  const selected = async (sourcePath?: string) => {
     assertCurrent();
     const settings = resolveMemorySearchSourceConfig(cfg, agentId);
     if (!settings.enabled || !settings.sources.includes("sessions")) {
@@ -107,7 +106,6 @@ async function openHistorySources(params: MemoryHistoryOpenParams): Promise<Memo
       await listMemorySessionCorpusEntries({
         config: cfg,
         agentId,
-        onExcluded,
         ...(sourcePath
           ? {
               selectTargets: (
@@ -116,13 +114,7 @@ async function openHistorySources(params: MemoryHistoryOpenParams): Promise<Memo
             }
           : {}),
       })
-    ).filter((entry) => {
-      if (excludedSessionKey && entry.sessionKey === excludedSessionKey) {
-        onExcluded?.(entry);
-        return false;
-      }
-      return true;
-    });
+    ).filter((entry) => !excludedSessionKey || entry.sessionKey !== excludedSessionKey);
     const visible = await filterMemorySearchHitsBySessionVisibility({
       cfg,
       agentId,
@@ -144,29 +136,14 @@ async function openHistorySources(params: MemoryHistoryOpenParams): Promise<Memo
     });
     assertCurrent();
     const allowed = new Set(visible.map((entry) => entry.path));
-    return sources.filter((entry) => {
-      if (!allowed.has(pathOf(entry))) {
-        onExcluded?.(entry);
-        return false;
-      }
-      return true;
-    });
+    return sources.filter((entry) => allowed.has(pathOf(entry)));
   };
   const select = async (sourcePath: string) => {
     assertCurrent();
     if (!historyEnabled()) {
       return undefined;
     }
-    let excluded = false;
-    const [source] = await selected(sourcePath, (entry) => {
-      excluded ||= pathOf(entry) === sourcePath;
-    });
-    if (!source && !excluded) {
-      throw new Error(
-        "The selected Memory Core history source is unavailable or not visible to this requester.",
-      );
-    }
-    return source;
+    return (await selected(sourcePath))[0];
   };
   try {
     if (
