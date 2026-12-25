@@ -233,6 +233,18 @@ export async function resolveSystemdEnvironmentFiles(
   return resolved;
 }
 
+export function isSystemdEnvironmentUnset(
+  unsetEnvironment: readonly string[] | undefined,
+  key: string,
+  value: string,
+): boolean {
+  return (
+    unsetEnvironment?.some(
+      (assignment) => assignment === key || assignment === `${key}=${value}`,
+    ) ?? false
+  );
+}
+
 type SystemdCommandSnapshotParams = SystemdEnvironmentFilesParams & {
   programArguments: string[];
   workingDirectory: string;
@@ -271,6 +283,9 @@ export async function buildSystemdCommandSnapshot(
     programArguments: params.programArguments,
     ...(params.workingDirectory ? { workingDirectory: params.workingDirectory } : {}),
     ...(Object.keys(environment).length > 0 ? { environment, environmentValueSources } : {}),
+    ...(params.unsetEnvironment.length > 0
+      ? { unsetEnvironment: [...params.unsetEnvironment] }
+      : {}),
     ...(stateIdentityUnverified ? { stateIdentityUnverified: true } : {}),
   };
 }

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { buildGatewayInstallPlan } from "../commands/daemon-install-helpers.js";
 import { execFileUtf8 } from "./exec-file.js";
-import { auditGatewayServiceConfig } from "./service-audit.js";
+import { auditGatewayServiceConfig, SERVICE_AUDIT_CODES } from "./service-audit.js";
 import { resolveManagedGatewayServiceCommand } from "./service-types.js";
 import {
   buildSystemdManagerPropertyOutput,
@@ -451,5 +451,104 @@ it.skipIf(process.platform === "win32")(
       });
       expect(audit.issues).toEqual([]);
     }
+  },
+);
+
+it.skipIf(process.platform === "win32").each([
+  {
+    name: "drop-in UnsetEnvironment=MALLOC_ARENA_MAX=8 (different value)",
+    baseUnset: undefined,
+    dropInLines: ["UnsetEnvironment=MALLOC_ARENA_MAX=8"],
+    effectiveUnset: ["MALLOC_ARENA_MAX=8"],
+    expectMissing: true,
+  },
+  {
+    name: "drop-in bare UnsetEnvironment=MALLOC_ARENA_MAX",
+    baseUnset: undefined,
+    dropInLines: ["UnsetEnvironment=MALLOC_ARENA_MAX"],
+    effectiveUnset: ["MALLOC_ARENA_MAX"],
+    expectMissing: false,
+  },
+  {
+    name: "drop-in matching UnsetEnvironment=MALLOC_ARENA_MAX=2",
+    baseUnset: undefined,
+    dropInLines: ["UnsetEnvironment=MALLOC_ARENA_MAX=2"],
+    effectiveUnset: ["MALLOC_ARENA_MAX=2"],
+    expectMissing: false,
+  },
+  {
+    name: "base UnsetEnvironment=MALLOC_ARENA_MAX cleared by drop-in UnsetEnvironment=",
+    baseUnset: "MALLOC_ARENA_MAX",
+    dropInLines: ["UnsetEnvironment="],
+    effectiveUnset: [],
+    expectMissing: true,
+  },
+  {
+    name: "drop-in Environment=MALLOC_ARENA_MAX=8 combined with UnsetEnvironment=MALLOC_ARENA_MAX=8",
+    baseUnset: undefined,
+    dropInLines: ["Environment=MALLOC_ARENA_MAX=8", "UnsetEnvironment=MALLOC_ARENA_MAX=8"],
+    effectiveUnset: ["MALLOC_ARENA_MAX=8"],
+    expectMissing: false,
+  },
+])(
+  "evaluates effective systemd unset semantics for MALLOC_ARENA_MAX ($name)",
+  async ({ baseUnset, dropInLines, effectiveUnset, expectMissing }) => {
+    const home = await fs.realpath(tempDirs.make("systemd-malloc-unset-"));
+    const stateDir = path.join(home, "state");
+    const env = { HOME: home, OPENCLAW_STATE_DIR: stateDir };
+    const unitPath = resolveSystemdUnitPath(env);
+    const dropInPath = `${unitPath}.d/override.conf`;
+    const wrapperPath = path.join(home, "openclaw-wrapper");
+    const servicePath = "/usr/local/bin:/usr/bin:/bin";
+    await fs.mkdir(stateDir, { mode: 0o700 });
+    await fs.mkdir(path.dirname(dropInPath), { recursive: true, mode: 0o755 });
+    await fs.writeFile(wrapperPath, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const programArguments = [wrapperPath, "gateway", "--port", "18789"];
+    const baseUnit = buildSystemdUnit({
+      programArguments,
+      environment: { PATH: servicePath, OPENCLAW_STATE_DIR: stateDir },
+    });
+    await fs.writeFile(
+      unitPath,
+      baseUnset
+        ? baseUnit.replace(
+            `Environment=PATH=${servicePath}`,
+            `Environment=PATH=${servicePath}\nUnsetEnvironment=${baseUnset}`,
+          )
+        : baseUnit,
+    );
+    await fs.writeFile(dropInPath, `[Service]\n${dropInLines.join("\n")}\n`);
+    mockSystemdManagerSnapshot({
+      programArguments,
+      fragmentPath: unitPath,
+      dropInPaths: [dropInPath],
+      environment: [
+        `PATH=${servicePath}`,
+        `OPENCLAW_STATE_DIR=${stateDir}`,
+        ...(dropInLines.includes("Environment=MALLOC_ARENA_MAX=8") ? ["MALLOC_ARENA_MAX=8"] : []),
+      ],
+      environmentFiles: [],
+      unsetEnvironment: effectiveUnset,
+    });
+
+    const command = expectDefined(
+      await readSystemdServiceExecStart(env, { requireEffective: true }),
+      "effective systemd command",
+    );
+    expect(command.environment?.MALLOC_ARENA_MAX).toBeUndefined();
+    const audit = await auditGatewayServiceConfig({
+      env,
+      command,
+      expectedServicePath: servicePath,
+      expectedDurableEnvironment: { PATH: servicePath, MALLOC_ARENA_MAX: "2" },
+      platform: "linux",
+    });
+
+    expect(
+      audit.issues.some((issue) => issue.code === SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing),
+    ).toBe(expectMissing);
+    expect(
+      (audit.definitionDrift ?? []).some((fact) => fact.key === "Environment.MALLOC_ARENA_MAX"),
+    ).toBe(expectMissing);
   },
 );

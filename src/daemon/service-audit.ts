@@ -20,7 +20,6 @@ import { auditGatewayRuntime, SERVICE_RUNTIME_AUDIT_CODES } from "./service-audi
 import { auditScheduledTaskDefinition } from "./service-audit-schtasks.js";
 import {
   auditSystemdUnit,
-  hasSystemdUnitUnsetEnvKey,
   isUnmanagedSystemdDefinition,
   SYSTEMD_SERVICE_AUDIT_CODES,
 } from "./service-audit-systemd.js";
@@ -45,6 +44,7 @@ import {
 } from "./service-managed-env.js";
 import { isNonMinimalServicePathEntry, normalizeServicePathEntry } from "./service-path-policy.js";
 import { resolveManagedGatewayServiceCommand } from "./service-types.js";
+import { isSystemdEnvironmentUnset } from "./systemd-environment-files.js";
 
 export type {
   GatewayServiceCommand,
@@ -414,16 +414,31 @@ export function checkManagedServiceEnvDrift(params: {
       };
 }
 
-function hasOperatorMallocArenaMaxReset(command: GatewayServiceCommand): boolean {
+function hasOperatorMallocArenaMaxReset(
+  command: GatewayServiceCommand,
+  expectedValue: string,
+): boolean {
   const managedEnvironment = command?.managedDefinition?.environment;
   if (managedEnvironment && Object.hasOwn(managedEnvironment, "MALLOC_ARENA_MAX")) {
     return true;
   }
+  if (isSystemdEnvironmentUnset(command?.unsetEnvironment, "MALLOC_ARENA_MAX", expectedValue)) {
+    return true;
+  }
   const overrides = command?.managedOverrides?.environment;
-  if (typeof overrides !== "object" || !overrides) {
+  if (overrides === true) {
+    return true;
+  }
+  if (!overrides) {
     return false;
   }
-  return Boolean(overrides.resetInline || overrides.keys?.includes("MALLOC_ARENA_MAX"));
+  if (overrides.resetInline) {
+    return true;
+  }
+  return Boolean(
+    overrides.keys?.includes("MALLOC_ARENA_MAX") &&
+    !overrides.unsetOnlyKeys?.includes("MALLOC_ARENA_MAX"),
+  );
 }
 
 export async function auditGatewayServiceConfig(params: {
@@ -532,39 +547,28 @@ export async function auditGatewayServiceConfig(params: {
       params.expectedDurableEnvironment?.MALLOC_ARENA_MAX,
     );
     if (
-      params.command &&
+      params.command?.sourcePath &&
       expectedMallocArenaMax &&
+      !definitionUnmanaged &&
+      !definitionDriftError &&
+      !params.command.stateIdentityUnverified &&
       !Object.hasOwn(environment, "MALLOC_ARENA_MAX") &&
-      !hasOperatorMallocArenaMaxReset(params.command)
+      !hasOperatorMallocArenaMaxReset(params.command, expectedMallocArenaMax)
     ) {
-      const unsetPaths = [
-        ...new Set(
-          definitionDrift
-            .filter(
-              (fact): fact is ServiceDefinitionDrift & { sourcePath: string } =>
-                fact.key === "Service.UnsetEnvironment" && typeof fact.sourcePath === "string",
-            )
-            .map((fact) => fact.sourcePath),
-        ),
-      ];
-      const unsetInUnit =
-        unsetPaths.length > 0 && (await hasSystemdUnitUnsetEnvKey(unsetPaths, "MALLOC_ARENA_MAX"));
-      if (!unsetInUnit) {
-        issues.push({
-          code: SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing,
-          message: `Gateway service does not set MALLOC_ARENA_MAX (default ${expectedMallocArenaMax} on Linux); run \`${formatCliCommand("openclaw gateway install --force", params.env)}\` or set it in the service environment.`,
-          environmentKeys: ["MALLOC_ARENA_MAX"],
-          level: "recommended",
-        });
-        definitionDrift.push({
-          kind: "outdated",
-          key: "Environment.MALLOC_ARENA_MAX",
-          current: null,
-          expected: expectedMallocArenaMax,
-          sourcePath: params.command.sourcePath,
-          message: `Gateway service Environment.MALLOC_ARENA_MAX is missing; installer sets ${expectedMallocArenaMax}.`,
-        });
-      }
+      issues.push({
+        code: SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing,
+        message: `Gateway service does not set MALLOC_ARENA_MAX (default ${expectedMallocArenaMax} on Linux); run \`${formatCliCommand("openclaw gateway install --force", params.env)}\` or set it in the service environment.`,
+        environmentKeys: ["MALLOC_ARENA_MAX"],
+        level: "recommended",
+      });
+      definitionDrift.push({
+        kind: "outdated",
+        key: "Environment.MALLOC_ARENA_MAX",
+        current: null,
+        expected: expectedMallocArenaMax,
+        sourcePath: params.command.sourcePath,
+        message: `Gateway service Environment.MALLOC_ARENA_MAX is missing; installer sets ${expectedMallocArenaMax}.`,
+      });
     }
   }
 

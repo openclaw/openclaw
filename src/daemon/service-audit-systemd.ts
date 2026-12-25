@@ -29,7 +29,6 @@ import {
 import { parseSystemdTimeSpanMs, SYSTEMD_DEFAULT_STOP_TIMEOUT_MS } from "./systemd-time-span.js";
 import {
   parseSystemdEnvAssignments,
-  splitSystemdEnvironmentWords,
   splitSystemdLogicalLines,
   SYSTEMD_FIXED_POLICY,
   renderSystemdEnvironmentFile,
@@ -123,34 +122,6 @@ function parseSystemdUnit(directives: UnitDirective[]) {
   }
 
   return { after, wants, restartSec, killMode, stopTimeoutMs, delegate, delegateSubgroup };
-}
-
-export async function hasSystemdUnitUnsetEnvKey(
-  paths: readonly string[],
-  targetKey: string,
-): Promise<boolean> {
-  let unset = false;
-  for (const filePath of paths) {
-    const content = await fs.readFile(filePath, "utf8").catch(() => undefined);
-    if (content === undefined) {
-      continue;
-    }
-    for (const { section, key, value } of readUnitDirectives(content)) {
-      if (section !== "[Service]" || key !== "UnsetEnvironment") {
-        continue;
-      }
-      if (!value) {
-        unset = false;
-        continue;
-      }
-      for (const word of splitSystemdEnvironmentWords(value)) {
-        if (word.split("=", 1)[0] === targetKey) {
-          unset = true;
-        }
-      }
-    }
-  }
-  return unset;
 }
 
 export function isUnmanagedSystemdDefinition(

@@ -283,12 +283,20 @@ export type GatewayServiceCommandSnapshot = {
   workingDirectory?: string;
   environment?: Record<string, string>;
   environmentValueSources?: Record<string, GatewayServiceEnvironmentValueSource>;
+  unsetEnvironment?: string[];
   stateIdentityUnverified?: true;
 };
 
 export type GatewayServiceManagedOverrides = {
   launcher?: "command" | "working-directory";
-  environment?: true | { keys?: string[]; resetInline?: true; resetFiles?: true };
+  environment?:
+    | true
+    | {
+        keys?: string[];
+        unsetOnlyKeys?: string[];
+        resetInline?: true;
+        resetFiles?: true;
+      };
 };
 
 export type GatewayServiceCommandConfig = GatewayServiceCommandSnapshot & {
