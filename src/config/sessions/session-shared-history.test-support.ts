@@ -8,7 +8,9 @@ import {
   openOpenClawAgentDatabase,
   type OpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
+import { readSessionTranscriptVisibleMessageDeltaCore } from "./session-accessor.sqlite-active-events.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
+import { readTranscriptRawDelta } from "./session-accessor.sqlite-delta.js";
 import { deleteSqliteSessionStateRows } from "./session-accessor.sqlite-lifecycle-state.js";
 import {
   appendTranscriptEventsInTransaction,
@@ -33,6 +35,7 @@ import {
   finalizePreparedSessionTranscriptProjectionInTransaction,
   prepareSessionTranscriptProjection,
 } from "./session-transcript-projection-rebuild.js";
+import { readSessionTranscriptReplayGroupsCore } from "./session-transcript-replay.kernel.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 import {
   scanSessionTranscriptTree,
@@ -117,6 +120,59 @@ function logical(side: Side, sessionId: string) {
     ),
     search: database.db.prepare(search).all(...(shared ? [sessionId, sessionId] : [sessionId])),
   };
+}
+
+type Cursors = { visible?: string; raw?: string };
+
+function decodeCursor(cursor: string) {
+  const { generation, ...position } = JSON.parse(
+    Buffer.from(cursor, "base64url").toString("utf8"),
+  ) as { generation: string } & Record<string, unknown>;
+  expect(generation).toBeTruthy();
+  return position;
+}
+
+function followHistory({ database }: Side, sessionId: string, cursors: Cursors) {
+  const scope = transcriptScope(process.env, sessionId, database.path);
+  const follow = (
+    kind: keyof Cursors,
+    read: (cursor?: string) => { kind: string; cursor?: string; hasMore?: boolean },
+  ) => {
+    const pages: unknown[] = [];
+    for (let more = true; more;) {
+      try {
+        const page = read(cursors[kind]);
+        cursors[kind] = page.cursor;
+        pages.push({ ...page, cursor: page.cursor && decodeCursor(page.cursor) });
+        more = page.kind === "reset" || page.hasMore === true;
+      } catch (error) {
+        pages.push(String(error).replaceAll(database.path, "store"));
+        more = false;
+      }
+      expect(pages.length).toBeLessThan(200);
+    }
+    return pages;
+  };
+  return {
+    visible: follow("visible", (cursor) =>
+      readSessionTranscriptVisibleMessageDeltaCore(scope, { cursor, maxMessages: 3 }),
+    ),
+    raw: follow("raw", (cursor) => readTranscriptRawDelta(scope, { cursor, maxEvents: 4 })),
+  };
+}
+
+function replayHistory(side: Side, sessionId: string) {
+  const entryIds = readEvents(side, sessionId)
+    .filter(({ event }) => (event.message as { role?: string } | undefined)?.role === "user")
+    .map(({ event }) => String(event.id));
+  try {
+    return readSessionTranscriptReplayGroupsCore(
+      transcriptScope(process.env, sessionId, side.database.path),
+      { entryIds, maxBytes: 1_000_000 },
+    );
+  } catch (error) {
+    return String(error).replaceAll(side.database.path, "store");
+  }
 }
 
 const steps = {
@@ -320,8 +376,26 @@ async function compareHistories(
         counts.refused = (counts.refused ?? 0) + 1;
       }
     };
+    const cursors = new Map<string, [Cursors, Cursors]>();
+    const checkReaders = (id: string) => {
+      const [wantedCursors, actualCursors] = cursors.get(id) ?? [{}, {}];
+      cursors.set(id, [wantedCursors, actualCursors]);
+      const wanted = followHistory(copied, id, wantedCursors);
+      const actual = followHistory(shared, id, actualCursors);
+      const context = "seed " + seed + ": " + log.slice(-6).join(", ") + " @" + id;
+      for (const page of [...wanted.visible, ...wanted.raw]) {
+        const { kind, reason } = page as { kind?: string; reason?: string };
+        const name = "read:" + (reason ?? kind ?? "error");
+        counts[name] = (counts[name] ?? 0) + 1;
+      }
+      expect(actual, context).toEqual(wanted);
+      expect(replayHistory(shared, id), context).toEqual(replayHistory(copied, id));
+    };
     const check = () => {
       for (const id of sessions) {
+        if (next() < 0.5) {
+          checkReaders(id);
+        }
         const [actual, wanted] = [logical(shared, id), logical(copied, id)];
         const cached = new Map(wanted.facts.map((row) => [(row as { seq: number }).seq, row]));
         const facts = actual.facts.filter((row) => cached.has((row as { seq: number }).seq));

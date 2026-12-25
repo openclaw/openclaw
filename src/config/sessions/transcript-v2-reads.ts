@@ -1,4 +1,5 @@
 import {
+  AggregateFunctionNode,
   AliasNode,
   AndNode,
   BinaryOperationNode,
@@ -68,8 +69,28 @@ function rowColumns(relation: (typeof relations)[number]): string {
   return relation.columns.map((column) => "e." + column).join(", ");
 }
 
-function rowBounds(relation: (typeof relations)[number]): string {
-  return `e.session_id = r.owner_id and e.${relation.seq} >= r.first_seq and e.${relation.seq} < r.end_seq`;
+type RowAccess = "sequence" | "position" | "last";
+
+function rowBounds(relation: (typeof relations)[number], access: RowAccess = "sequence"): string {
+  const seq = (access === "position" ? "+e." : "e.") + relation.seq;
+  return `e.session_id = r.owner_id and ${seq} >= r.first_seq and ${seq} < r.end_seq`;
+}
+
+function boundRowsSql(
+  relation: (typeof relations)[number],
+  access: RowAccess,
+  postgres: boolean,
+): { columns: string; source: string } {
+  const bounds = rowBounds(relation, access);
+  return access === "last"
+    ? {
+        columns: `(select max(e.${relation.seq}) from ${relation.table} as e where ${bounds}) as ${relation.seq}`,
+        source: "",
+      }
+    : {
+        columns: rowColumns(relation),
+        source: ` ${postgres ? "" : "cross "}join ${relation.table} as e on ${bounds}`,
+      };
 }
 
 export function logicalTranscriptRowsSql(table: (typeof relations)[number]["table"]): string {
@@ -458,10 +479,33 @@ function resolveLookups(node: SelectQueryNode): SelectQueryNode {
   };
 }
 
+/** Session IDs that a query names once in a one-row source and then joins to. */
+function namedSessions(node: SelectQueryNode): ReadonlyMap<string, OperationNode> {
+  const named = new Map<string, OperationNode>();
+  for (const source of node.from?.froms ?? []) {
+    if (!AliasNode.is(source) || !SelectQueryNode.is(source.node) || source.node.from) {
+      continue;
+    }
+    for (const { selection } of source.node.selections ?? []) {
+      if (
+        AliasNode.is(selection) &&
+        IdentifierNode.is(selection.alias) &&
+        selection.alias.name === "session_id" &&
+        !SelectQueryNode.is(selection.node) &&
+        !referencedTables(selection.node).length
+      ) {
+        named.set(sourceAlias(source), selection.node);
+      }
+    }
+  }
+  return named;
+}
+
 function boundSession(
   alias: string,
   terms: readonly OperationNode[],
   local: ReadonlySet<string>,
+  named: ReadonlyMap<string, OperationNode>,
 ): OperationNode | undefined {
   for (const term of terms) {
     if (
@@ -482,6 +526,11 @@ function boundSession(
           !own.table &&
           ColumnNode.is(own.column) &&
           own.column.column.name === "session_id");
+      const source = ReferenceNode.is(other) ? other.table?.table.identifier.name : undefined;
+      const value = source === undefined ? undefined : named.get(source);
+      if (matches && value && columnOf(other, source!) === "session_id") {
+        return value;
+      }
       if (
         matches &&
         !SelectQueryNode.is(other) &&
@@ -494,11 +543,71 @@ function boundSession(
   return undefined;
 }
 
+function localColumn(
+  node: OperationNode,
+  alias: string,
+  local: ReadonlySet<string>,
+): string | undefined {
+  return (
+    columnOf(node, alias) ??
+    (local.size === 1 && ReferenceNode.is(node) && !node.table && ColumnNode.is(node.column)
+      ? node.column.column.name
+      : undefined)
+  );
+}
+
+/** Position indexes must stay usable: SQLite otherwise prefers the sequence bounds of a whole chat. */
+function readsByPosition(
+  node: SelectQueryNode,
+  terms: readonly OperationNode[],
+  alias: string,
+  local: ReadonlySet<string>,
+): boolean {
+  const positioned = (operand: OperationNode) =>
+    ["active_position", "message_position"].includes(localColumn(operand, alias, local) ?? "");
+  return (
+    (node.orderBy?.items ?? []).some((item) => positioned(item.orderBy)) ||
+    terms.some(
+      (term) =>
+        BinaryOperationNode.is(term) &&
+        (positioned(term.leftOperand) ||
+          positioned(term.rightOperand) ||
+          (localColumn(term.leftOperand, alias, local) === "context_eligible" &&
+            OperatorNode.is(term.operator) &&
+            term.operator.operator === "is")),
+    )
+  );
+}
+
+function readsLastSequence(node: SelectQueryNode, terms: readonly OperationNode[]): boolean {
+  const { kind: _kind, from, selections, where: _where, ...rest } = node;
+  const [source] = from?.froms ?? [];
+  const table = source && from?.froms.length === 1 ? unqualifiedTable(source) : undefined;
+  const relation = relations.find((entry) => entry.view === table?.name);
+  const [only] = selections ?? [];
+  if (!table || !relation || !only || selections?.length !== 1 || terms.length !== 1) {
+    return false;
+  }
+  const value = AliasNode.is(only.selection) ? only.selection.node : only.selection;
+  const [operand] = AggregateFunctionNode.is(value) ? value.aggregated : [];
+  return (
+    AggregateFunctionNode.is(value) &&
+    value.func.toLowerCase() === "max" &&
+    !value.filter &&
+    !value.over &&
+    operand !== undefined &&
+    localColumn(operand, table.alias, new Set([table.alias])) === relation.seq &&
+    Object.values(rest).every((clause) => clause === undefined)
+  );
+}
+
 function bindSource(
   source: OperationNode,
   terms: readonly OperationNode[],
   local: ReadonlySet<string>,
   postgres: boolean,
+  node?: SelectQueryNode,
+  named: ReadonlyMap<string, OperationNode> = new Map(),
 ): OperationNode {
   const table = unqualifiedTable(source);
   const relation = relations.find((entry) => entry.view === table?.name);
@@ -506,21 +615,28 @@ function bindSource(
     return source;
   }
   const alias = IdentifierNode.create(table.alias);
-  const session = boundSession(table.alias, terms, local);
+  const session = boundSession(table.alias, terms, local, named);
   if (!session) {
     /* kysely-allow-raw: Fixed identifiers join every session's ranges to their stored rows. */
     const rows = RawNode.createWithSql(logicalTranscriptRowsSql(relation.table));
     inlinedRows.set(rows, relation.view);
     return AliasNode.create(rows, alias);
   }
+  const access =
+    node && readsLastSequence(node, terms)
+      ? "last"
+      : node && !postgres && readsByPosition(node, terms, table.alias, local)
+        ? "position"
+        : "sequence";
+  const rows = boundRowsSql(relation, access, postgres);
   /* kysely-allow-raw: Fixed identifiers bind one session's ranges before its keyed rows. */
   return AliasNode.create(
     RawNode.create(
       [
         postgres ? "(select cast(" : "(select ",
-        `${postgres ? " as text)" : ""} as session_id, ${rowColumns(relation)} from (select first_seq, end_seq, owner_id from transcript_v2_ranges where session_id = `,
+        `${postgres ? " as text)" : ""} as session_id, ${rows.columns} from (select first_seq, end_seq, owner_id from transcript_v2_ranges where session_id = `,
         ` union all select 0, ${LAST_SEQ}, `,
-        `) as r ${postgres ? "" : "cross "}join ${relation.table} as e on ${rowBounds(relation)})`,
+        `) as r${rows.source})`,
       ],
       [session, session, session],
     ),
@@ -531,13 +647,16 @@ function bindSource(
 function bindSources(node: SelectQueryNode, postgres: boolean): SelectQueryNode {
   const local = new Set(sourceAliases(node));
   const where = node.where ? conjuncts(node.where.where) : [];
+  const named = namedSessions(node);
   return {
     ...node,
     ...(node.from
       ? {
           from: {
             ...node.from,
-            froms: node.from.froms.map((source) => bindSource(source, where, local, postgres)),
+            froms: node.from.froms.map((source) =>
+              bindSource(source, where, local, postgres, node, named),
+            ),
           },
         }
       : {}),
@@ -553,6 +672,8 @@ function bindSources(node: SelectQueryNode, postgres: boolean): SelectQueryNode 
               ],
               local,
               postgres,
+              node,
+              named,
             ),
           })),
         }

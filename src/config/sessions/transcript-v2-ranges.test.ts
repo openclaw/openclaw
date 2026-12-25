@@ -282,6 +282,70 @@ it("resolves index-hinted identity reads to one owner per row", () => {
   expect(plan.filter((row) => /AUTOMATIC|MATERIALIZE/.test(String(row.detail)))).toEqual([]);
 });
 
+it("goes straight to the rows it needs instead of walking the chat or other chats", () => {
+  shareTranscriptRuns(db, "parent", "child", [{ first: 1, end: 4 }]);
+  append("child", 4);
+  append("child", 5);
+  const reader = getTranscriptKysely<DB>(db);
+  const read = (query: Parameters<typeof executeSqliteQuerySync>[1]) => {
+    const { sql, parameters } = query.compile();
+    // SAFETY: these queries bind only the string and number values written below.
+    const plan = db
+      .prepare("EXPLAIN QUERY PLAN " + sql)
+      .all(...(parameters as (string | number)[]));
+    return {
+      rows: executeSqliteQuerySync(db, query).rows,
+      plan: plan.map((row) => String(row.detail)).join("\n"),
+    };
+  };
+  const last = read(
+    reader
+      .selectFrom("transcript_events")
+      .select((eb) => eb.fn.max("seq").as("seq"))
+      .where("session_id", "=", "child"),
+  );
+  expect(last.rows).toEqual([{ seq: 5 }]);
+  expect(last.plan).toContain("CORRELATED SCALAR SUBQUERY");
+
+  const tail = read(
+    reader
+      .selectFrom("session_transcript_active_events as active")
+      .select(["active.event_seq", "active.message_position"])
+      .where("active.session_id", "=", "child")
+      .where("active.message_position", ">=", 2)
+      .orderBy("active.message_position"),
+  );
+  expect(tail.rows).toEqual([
+    { event_seq: 3, message_position: 2 },
+    { event_seq: 4, message_position: 3 },
+    { event_seq: 5, message_position: 4 },
+  ]);
+  expect(tail.plan).toContain("idx_agent_transcript_active_messages");
+
+  const pending = read(
+    reader
+      .selectFrom("session_transcript_active_events")
+      .select("event_seq")
+      .where("session_id", "=", "child")
+      .where("context_eligible", "is", null),
+  );
+  expect(pending.rows).toEqual([]);
+  expect(pending.plan).toContain("idx_agent_transcript_context_pending");
+
+  const named = read(
+    reader
+      .selectFrom(reader.selectNoFrom((eb) => eb.val("child").as("session_id")).as("target"))
+      .leftJoin("transcript_event_identities as identity", (join) =>
+        join
+          .onRef("identity.session_id", "=", "target.session_id")
+          .on("identity.event_id", "=", "parent:2"),
+      )
+      .select(["identity.event_id", "identity.seq"]),
+  );
+  expect(named.rows).toEqual([{ event_id: "parent:2", seq: 2 }]);
+  expect(named.plan).not.toContain("session_windows");
+});
+
 it("keeps required and cross joins on one owner without temporary indexes", () => {
   shareTranscriptRuns(db, "parent", "child", [{ first: 1, end: 4 }]);
   append("child", 4);
