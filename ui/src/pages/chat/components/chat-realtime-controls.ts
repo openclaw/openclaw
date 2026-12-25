@@ -17,9 +17,9 @@ const visibleSuccessors = createTranscriptMemo<Map<string | null, string>>();
 
 const orderedTalkHistory = createTranscriptMemo<unknown[]>();
 
-// An acknowledgement can finish saving in the middle of tool activity. Keep
+// A spoken question or acknowledgement can finish saving in the middle of tool activity. Keep
 // it where its live caption started without changing the stored transcript.
-export function placeTalkAcknowledgements(
+export function placeTalkCaptions(
   props: Pick<ChatThreadProps, "messages" | "readRealtimeTalkConversation">,
   state: ChatThreadState,
 ) {
@@ -29,16 +29,11 @@ export function placeTalkAcknowledgements(
   // End Talk clears the call owner. Keep only row IDs for this session so
   // the next history update does not undo a placement the user already saw.
   for (const entry of captions ?? []) {
-    if (
-      entry.role === "assistant" &&
-      entry.transcriptId &&
-      !entry.findConsultReply &&
-      entry.afterMessageId !== undefined
-    ) {
-      (state.talkAcknowledgements ??= new Map()).set(entry.transcriptId, entry.afterMessageId);
+    if (entry.transcriptId && !entry.findConsultReply && entry.afterMessageId !== undefined) {
+      (state.talkCaptionAnchors ??= new Map()).set(entry.transcriptId, entry.afterMessageId);
     }
   }
-  const anchors = state.talkAcknowledgements;
+  const anchors = state.talkCaptionAnchors;
   if (!anchors?.size) {
     return messages;
   }
