@@ -58,6 +58,7 @@ const getMissingLocalMemoryEmbeddingProviderMessage = vi.hoisted(() =>
       "Unknown memory embedding provider: local.\n" +
       "Local GGUF embeddings are provided by the official llama.cpp provider plugin.\n" +
       "Install it with: openclaw plugins install @openclaw/llama-cpp-provider\n" +
+      "Then run `openclaw configure` and choose llama.cpp to set up the managed llama-server.\n" +
       "Then restart OpenClaw and retry: openclaw memory status --deep",
   ),
 );
@@ -739,9 +740,10 @@ it.each([
     note.mockClear();
     inspectConfiguredEmbeddingProviderSetup.mockResolvedValueOnce({
       provider: "local",
-      reason: "Selected provider needs setup.",
+      reason: "Selected provider needs setup. Run `openclaw configure` first.",
       requirement: "selected-provider-setup",
-      fixHint: "Configure the selected provider.",
+      fixHint:
+        "Run `openclaw models --agent main auth login --provider llama-cpp --method local` in an interactive terminal.",
     });
     await runMemorySearchHealth("local", {
       ...failedGatewayOptions("local provider is unavailable"),
@@ -753,6 +755,24 @@ it.each([
       agentId: "agent-default",
       provider: "local",
     });
+    expectFirstNoteContains(
+      `Setup: Selected provider needs setup. Run \`openclaw ${selector} configure\` first.`,
+      `Fix: Run \`openclaw ${selector} models --agent main auth login --provider llama-cpp --method local\` in an interactive terminal.`,
+    );
+    expectFirstNoteExcludes("Run `openclaw configure` first", "`openclaw models --agent main");
+
+    note.mockClear();
+    listProviderPolicyOwners.mockReturnValueOnce([]);
+    await runMemorySearchHealth("local", { env: contextEnv });
+    expectFirstNoteContains(
+      `Install it with: openclaw ${selector} plugins install @openclaw/llama-cpp-provider`,
+      `Then run \`openclaw ${selector} configure\` and choose llama.cpp`,
+      `Then restart OpenClaw and retry: openclaw ${selector} memory status --deep`,
+    );
+    expectFirstNoteExcludes(
+      "Install it with: openclaw plugins install",
+      "Then run `openclaw configure`",
+    );
   },
 );
 

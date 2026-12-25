@@ -1,6 +1,6 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { formatCliCommand } from "./command-format.js";
+import { formatCliCommand, formatRecoveryHint } from "./command-format.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
 
 function inheritedEnv(profile = "main", overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
@@ -168,5 +168,38 @@ describe("formatCliCommand", () => {
     ],
   ])("formats %s with %j", (cmd, env, expected = cmd) => {
     expect(formatCliCommand(cmd, env)).toBe(expected);
+  });
+});
+
+describe("formatRecoveryHint", () => {
+  it.each<[string, NodeJS.ProcessEnv, string]>([
+    [
+      "Install it with: openclaw plugins install @openclaw/llama-cpp-provider\nThen run `openclaw configure` and retry: openclaw memory status --deep",
+      { OPENCLAW_PROFILE: "default" },
+      "Install it with: openclaw --profile default plugins install @openclaw/llama-cpp-provider\nThen run `openclaw --profile default configure` and retry: openclaw --profile default memory status --deep",
+    ],
+    [
+      "Run `openclaw models --agent main auth login --provider llama-cpp --method local` in a terminal.",
+      { OPENCLAW_PROFILE: "work" },
+      "Run `openclaw --profile work models --agent main auth login --provider llama-cpp --method local` in a terminal.",
+    ],
+    [
+      "Run `openclaw gateway restart` and openclaw doctor.",
+      { OPENCLAW_CONTAINER_HINT: "demo" },
+      "Run `openclaw --container demo gateway restart` and openclaw --container demo doctor.",
+    ],
+    [
+      "The openclawctl helper and myopenclaw are not CLI commands.",
+      { OPENCLAW_PROFILE: "work" },
+      "The openclawctl helper and myopenclaw are not CLI commands.",
+    ],
+    [
+      "Run `openclaw --profile work doctor` again.",
+      { OPENCLAW_PROFILE: "work" },
+      "Run `openclaw --profile work doctor` again.",
+    ],
+    ["Run `openclaw doctor` again.", {}, "Run `openclaw doctor` again."],
+  ])("scopes embedded CLI commands in %j", (text, env, expected) => {
+    expect(formatRecoveryHint(text, env)).toBe(expected);
   });
 });

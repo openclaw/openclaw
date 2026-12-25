@@ -2,6 +2,7 @@ import { tryResolveConfiguredAgentWorkspaceDir } from "../agents/agent-scope.js"
 import { resolveDefaultAgentWorkspaceDir } from "../agents/workspace-default.js";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import { validateConfiguredBindings } from "../channels/plugins/configured-binding-registry.js";
+import { formatRecoveryHint } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
 import { readInstallOwner } from "../infra/install-owner.js";
@@ -348,8 +349,10 @@ async function warnConfiguredMemoryEmbeddingProviderSetup(params: {
             provider: provider.configuredId,
           });
           if (setup) {
+            const reason = formatRecoveryHint(setup.reason, process.env);
+            const fixHint = setup.fixHint ? formatRecoveryHint(setup.fixHint, process.env) : "";
             params.log.warn(
-              `Agent "${agentId}": semantic memory recall is degraded (${provider.source}="${provider.configuredId}"). ${setup.reason}${setup.fixHint ? ` ${setup.fixHint}` : ""}`,
+              `Agent "${agentId}": semantic memory recall is degraded (${provider.source}="${provider.configuredId}"). ${reason}${fixHint ? ` ${fixHint}` : ""}`,
             );
           }
         } catch (error) {

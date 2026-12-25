@@ -4,6 +4,7 @@ import type {
   ExplainToolAvailabilityParams,
   ToolAvailabilityReport,
 } from "../agents/tool-availability-explanation.js";
+import { formatRecoveryHint } from "../cli/command-format.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type {
@@ -171,6 +172,75 @@ export function registerBundledHealthChecks(
   );
 }
 
+function scopeEmbeddingSetupInspection(
+  inspection: EmbeddingProviderSetupInspectionResult,
+  env: NodeJS.ProcessEnv,
+): EmbeddingProviderSetupInspectionResult {
+  if (!inspection) {
+    return inspection;
+  }
+  return {
+    ...inspection,
+    reason: formatRecoveryHint(inspection.reason, env),
+    ...(inspection.fixHint === undefined
+      ? {}
+      : { fixHint: formatRecoveryHint(inspection.fixHint, env) }),
+  };
+}
+
+type ScopedMemoryCoreRegistrar = {
+  register: typeof registerHealthCheck;
+  env: NodeJS.ProcessEnv;
+  wrappedChecks: WeakMap<HealthCheck, HealthCheck>;
+};
+
+const scopedMemoryCoreRegistrars = new WeakMap<
+  typeof registerHealthCheck,
+  ScopedMemoryCoreRegistrar
+>();
+
+function getScopedMemoryCoreRegistrar(
+  registerCheck: typeof registerHealthCheck,
+  env: NodeJS.ProcessEnv,
+): typeof registerHealthCheck {
+  const existing = scopedMemoryCoreRegistrars.get(registerCheck);
+  if (existing) {
+    existing.env = env;
+    return existing.register;
+  }
+  const state: ScopedMemoryCoreRegistrar = {
+    env,
+    register: registerCheck,
+    wrappedChecks: new WeakMap(),
+  };
+  state.register = (check) => {
+    let wrapped = state.wrappedChecks.get(check);
+    if (!wrapped) {
+      wrapped = {
+        ...check,
+        async detect(ctx, scope) {
+          const findings = await check.detect(ctx, scope);
+          const findingEnv = ctx.env ?? state.env;
+          return findings.map((finding) => ({
+            ...finding,
+            message: formatRecoveryHint(finding.message, findingEnv),
+            ...(finding.fixHint === undefined
+              ? {}
+              : { fixHint: formatRecoveryHint(finding.fixHint, findingEnv) }),
+          }));
+        },
+      };
+      state.wrappedChecks.set(check, wrapped);
+    }
+    if (getHealthCheck(wrapped.id) === wrapped) {
+      return;
+    }
+    registerCheck(wrapped);
+  };
+  scopedMemoryCoreRegistrars.set(registerCheck, state);
+  return state.register;
+}
+
 function registerMemoryCoreHealthChecks(
   params: BundledHealthCheckParams,
   registerCheck: typeof registerHealthCheck,
@@ -178,7 +248,7 @@ function registerMemoryCoreHealthChecks(
   const env = params.env ?? process.env;
   loadMemoryCoreHealthApi().registerMemoryCoreDoctorChecks?.({
     getHealthCheck,
-    registerHealthCheck: registerCheck,
+    registerHealthCheck: getScopedMemoryCoreRegistrar(registerCheck, env),
     async inspectEmbeddingProviderSetup(providerParams) {
       const inspect = async (pluginMetadataEnv: NodeJS.ProcessEnv) => {
         const manifestRegistry: PluginManifestRegistry =
@@ -190,9 +260,10 @@ function registerMemoryCoreHealthChecks(
         const inspector = resolveProviderPolicySurface(providerParams.provider, {
           manifestRegistry,
         })?.inspectEmbeddingProviderSetup;
-        return inspector
+        const inspection = inspector
           ? await inspector({ ...providerParams, env: pluginMetadataEnv })
           : undefined;
+        return scopeEmbeddingSetupInspection(inspection, pluginMetadataEnv);
       };
       return params.runWithPluginStateSnapshot
         ? await params.runWithPluginStateSnapshot(inspect)

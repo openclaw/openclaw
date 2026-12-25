@@ -17,7 +17,7 @@ import {
   resolveEnvApiKey,
   resolveUsableCustomProviderApiKey,
 } from "../agents/model-auth.js";
-import { formatRecoveryCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand, formatRecoveryHint } from "../cli/command-format.js";
 import { resolveCommandSecretRefsViaGateway } from "../cli/command-secret-gateway.js";
 import { getMemoryEmbeddingCommandSecretTargetIds } from "../cli/command-secret-targets.js";
 import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
@@ -470,7 +470,7 @@ async function inspectMemorySearchHealthForAgent(
     });
     const installedOwners = listProviderPolicyOwners(provider, manifestRegistry);
     if (installedOwners.length === 0) {
-      report(getMissingLocalMemoryEmbeddingProviderMessage());
+      report(formatRecoveryHint(getMissingLocalMemoryEmbeddingProviderMessage(), env));
       return;
     }
     const ownerPolicies = installedOwners.map((owner) => ({
@@ -497,8 +497,12 @@ async function inspectMemorySearchHealthForAgent(
       ? undefined
       : providerPolicy?.inspectEmbeddingProviderSetup;
     const setup = inspectSetup ? await inspectSetup({ config: cfg, env, agentId, provider }) : null;
-    const setupReason = setup?.reason.trim();
-    const setupFix = setup?.fixHint?.trim();
+    const setupReason = setup?.reason.trim()
+      ? formatRecoveryHint(setup.reason.trim(), env)
+      : undefined;
+    const setupFix = setup?.fixHint?.trim()
+      ? formatRecoveryHint(setup.fixHint.trim(), env)
+      : undefined;
     const updateFix =
       !ownerPolicyBlock && !inspectSetup
         ? `Fix: Update the installed plugin. ${formatOfflinePluginUpdateHint([installedOwner.id], { env })}`

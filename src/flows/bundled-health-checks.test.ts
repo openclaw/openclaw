@@ -175,6 +175,72 @@ it("scopes plugin state only while the selected provider setup is inspected", as
   );
 });
 
+it.each([
+  { OPENCLAW_PROFILE: "default" },
+  { OPENCLAW_PROFILE: "work" },
+  { OPENCLAW_CONTAINER_HINT: "demo" },
+])("keeps the selected CLI context in provider setup diagnostics for %j", async (contextEnv) => {
+  const selector = contextEnv.OPENCLAW_PROFILE
+    ? `--profile ${contextEnv.OPENCLAW_PROFILE}`
+    : `--container ${contextEnv.OPENCLAW_CONTAINER_HINT}`;
+  mocks.inspectEmbeddingProviderSetup.mockResolvedValueOnce({
+    provider: "local",
+    reason: "Run `openclaw configure` to finish setup.",
+    requirement: "managed-llama-cpp-setup",
+    fixHint: "Run `openclaw models --agent main auth login --provider llama-cpp --method local`.",
+  });
+  register({}, { env: contextEnv });
+
+  await expect(inspectMemory(contextEnv)).resolves.toEqual({
+    provider: "local",
+    reason: `Run \`openclaw ${selector} configure\` to finish setup.`,
+    requirement: "managed-llama-cpp-setup",
+    fixHint: `Run \`openclaw ${selector} models --agent main auth login --provider llama-cpp --method local\`.`,
+  });
+});
+
+it("scopes plugin health check findings to the selected CLI context", async () => {
+  const detect = vi.fn(async () => [
+    {
+      checkId: STATE_DEFERRED_CHECK_ID,
+      severity: "warning" as const,
+      message: "Run `openclaw doctor --fix` to repair local embeddings.",
+      fixHint: "Then run openclaw plugins install @openclaw/llama-cpp-provider.",
+    },
+  ]);
+  mocks.registerMemoryCoreDoctorChecks.mockImplementationOnce((host) => {
+    host.registerHealthCheck({
+      id: STATE_DEFERRED_CHECK_ID,
+      kind: "plugin",
+      source: "memory-core",
+      description: "fixture",
+      detect,
+    });
+  });
+  const env = { ...process.env, OPENCLAW_PROFILE: "work" };
+  register({}, { env });
+  const check = getHealthCheck(STATE_DEFERRED_CHECK_ID);
+  if (!check) {
+    throw new Error("expected memory-core check");
+  }
+
+  await expect(
+    check.detect({
+      cfg: {},
+      env,
+      mode: "lint",
+      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+    }),
+  ).resolves.toEqual([
+    {
+      checkId: STATE_DEFERRED_CHECK_ID,
+      severity: "warning",
+      message: "Run `openclaw --profile work doctor --fix` to repair local embeddings.",
+      fixHint: "Then run openclaw --profile work plugins install @openclaw/llama-cpp-provider.",
+    },
+  ]);
+});
+
 it("loads CUA Driver artifact health when the plugin is enabled", () => {
   register({ plugins: { entries: { "cua-computer": { enabled: true } } } });
 
