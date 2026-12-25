@@ -13,6 +13,7 @@ import {
   onTestFinished,
   test,
   vi,
+  type MockInstance,
 } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
@@ -44,6 +45,7 @@ import { chatRef } from "../sessions/chat-ref.js";
 import * as owedResults from "../sessions/owed.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import * as wakeOwner from "../sessions/wake.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
@@ -129,7 +131,9 @@ beforeAll(async () => {
   openOpenClawStateDatabase();
 });
 
+let owedWakes: MockInstance<typeof wakeOwner.wakeForOwed>;
 beforeEach(() => {
+  owedWakes = vi.spyOn(wakeOwner, "wakeForOwed");
   setRuntimeConfigSnapshot(config);
   model.mockReset().mockImplementation(async (params: RunEmbeddedAgentParams) => {
     await admitModelTurn(params);
@@ -143,9 +147,13 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  // A wake starts a moment after its command exits; it must not reach the next test.
+  const waiting = owedWakes.mock.results.map(({ value }) => value);
+  waiting.forEach((wake) => wake.withdraw());
   for (const receipt of receipts) {
     receipt.cancel();
   }
+  await Promise.all(waiting.map((wake) => wake.settled));
   await Promise.all(receipts.map((receipt) => receipt.settled));
   receipts.length = 0;
   checkedReceipts = 0;
