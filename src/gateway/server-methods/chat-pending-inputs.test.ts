@@ -696,6 +696,7 @@ describe("pending input read boundary", () => {
       const hidden = [
         await stage("exec", "restart-unrecoverable"),
         await stage("exec", "user-stop"),
+        await stage("exec", "reset"),
         await stage("exec", "failed"),
         await stage("exec", undefined),
         await stage("restart", "revoked"),

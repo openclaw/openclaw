@@ -297,7 +297,11 @@ export async function runAgentHarnessAttempt(
   const requestedAudio = retained?.submitted ? "recording" : promptAudio;
   let inputAudio = false;
   let recordingAccount: string | undefined;
-  if (requestedAudio && selection.ownerPluginId === harness.id) {
+  const readAudio =
+    !selection.builtIn &&
+    harness.id === "codex" &&
+    params.config?.gateway?.controlUi?.experimental?.audioRecordings === true;
+  if ((requestedAudio || readAudio) && selection.ownerPluginId === harness.id) {
     const {
       supportsRecordingRuntime,
       runtimeRejectsRecording,
@@ -604,7 +608,7 @@ export async function runAgentHarnessAttempt(
     harness,
     selection.builtIn,
     selection.ownerPluginId,
-    inputAudio,
+    { inputAudio: inputAudio && Boolean(requestedAudio), readAudio: inputAudio && readAudio },
   );
   if (recordingAccount) {
     pluginAttempt.params.recordingAccount = recordingAccount;
@@ -896,7 +900,7 @@ async function withoutInternalHarnessAuthority(
   harness: AgentHarnessImplementation,
   builtIn: boolean,
   ownerPluginId: string | undefined,
-  inputAudio: boolean,
+  audio: { inputAudio: boolean; readAudio: boolean },
 ): Promise<{
   params: import("./types.js").AgentHarnessAttemptParamsV3;
   closeHostCapabilities: () => void;
@@ -923,7 +927,7 @@ async function withoutInternalHarnessAuthority(
   const pluginParams = withoutPluginHarnessPrivateState(params);
   const host = createAgentHarnessHostCapabilities({
     attempt: params,
-    inputAudio,
+    ...audio,
     requiredNodeCommands: harness.cloudPlacement?.devicePlacement?.requiredNodeCommands,
     nativeModelPolicySupport: harness.nativeModelPolicySupport,
     nativeTools:
