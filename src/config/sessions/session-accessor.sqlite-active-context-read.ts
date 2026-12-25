@@ -24,6 +24,7 @@ import type {
   TranscriptEvent,
 } from "./session-accessor.sqlite-contract.js";
 import {
+  hasForkRowsStoredBeforeParents,
   iterateForkCodeModeStoreRows,
   iterateUnindexedForkRows,
   readLastCompletedForkCut,
@@ -199,8 +200,9 @@ export function createSessionTranscriptActiveContextReader(
           database: projection.database,
           ...projection.resolved,
         });
+    const requiresFullFork = forkFrom !== undefined && hasForkRowsStoredBeforeParents(projection);
     const fence =
-      (forkFrom === "last-completed"
+      (forkFrom === "last-completed" && !requiresFullFork
         ? readLastCompletedForkCut(projection, readFence?.beforeRawSeq)
         : undefined) ??
       (readFence && {
@@ -217,7 +219,7 @@ export function createSessionTranscriptActiveContextReader(
         throw new Error("Transcript snapshot consumers must remain synchronous");
       }
     };
-    if (projection.version.rawSeq === null) {
+    if (requiresFullFork || projection.version.rawSeq === null) {
       const activeLeafEntryId = fence ? fence.leafId : projection.state.leafEventId;
       consume([]);
       return {
@@ -234,7 +236,11 @@ export function createSessionTranscriptActiveContextReader(
         totalEvents: 0,
         transcriptMutationAt: projection.version.updatedAt,
         truncated: false,
-        ...(!fence ? { completeActivePath: true as const } : {}),
+        ...(requiresFullFork
+          ? { requiresFullFork: true as const }
+          : !fence
+            ? { completeActivePath: true as const }
+            : {}),
       };
     }
     const db = getActiveTranscriptKysely(projection.database);

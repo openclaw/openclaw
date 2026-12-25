@@ -26,6 +26,7 @@ import {
   type SessionActorStorageBinding,
 } from "./session-actor-storage-binding.js";
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
+import type { SessionTranscriptContextSelection } from "./session-history-read.types.js";
 import {
   forkMemorySessionEntryFromParent,
   readMemoryParentForkSource,
@@ -102,19 +103,23 @@ export async function prepareSessionForkTranscript(
         storePath: params.targetStorePath,
       });
     }
-    const hydration = withSessionTranscriptHydrationCaller("parent-fork", () =>
-      prepareSessionTranscriptHydration(
-        sourceScope,
-        params.contextOnly
-          ? { compaction: true, forkFrom: params.forkFrom ?? "current" }
-          : undefined,
-      ),
-    );
     const { readRestoredSessionTranscript } = await import("./session-cold-storage-read.js");
-    const snapshot = await readRestoredSessionTranscript(sourceScope, hydration.read, {
-      assertCurrent: params.commitGuard,
-    });
-    hydration.assertCurrent();
+    const read = async (selection?: SessionTranscriptContextSelection) => {
+      const hydration = withSessionTranscriptHydrationCaller("parent-fork", () =>
+        prepareSessionTranscriptHydration(sourceScope, selection),
+      );
+      const prepared = await readRestoredSessionTranscript(sourceScope, hydration.read, {
+        assertCurrent: params.commitGuard,
+      });
+      hydration.assertCurrent();
+      return prepared;
+    };
+    let snapshot = await read(
+      params.contextOnly ? { compaction: true, forkFrom: params.forkFrom ?? "current" } : undefined,
+    );
+    if (snapshot.kind === "bounded" && snapshot.snapshot.requiresFullFork) {
+      snapshot = await read();
+    }
     source =
       snapshot.kind === "bounded"
         ? resolveParentForkSourceTranscript(readForkContextEvents(snapshot.snapshot))

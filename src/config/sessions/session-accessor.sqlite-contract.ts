@@ -78,6 +78,7 @@ export type SessionTranscriptBoundedActiveContext = {
   omittedAfterBoundary?: true;
   /** The read omitted nothing except `skippedPromptCheckpoints`. */
   completeActivePath?: true;
+  requiresFullFork?: true;
   skippedPromptCheckpoints?: readonly SkippedPromptCheckpoint[];
 };
 

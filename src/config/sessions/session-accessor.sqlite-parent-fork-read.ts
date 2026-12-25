@@ -1,7 +1,11 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { CODE_MODE_STORE_CUSTOM_TYPE } from "../../agents/code-mode-session-store-replay.js";
-import { iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
 import {
+  executeSqliteQueryTakeFirstSync,
+  iterateSqliteQuerySync,
+} from "../../infra/kysely-sync.js";
+import {
+  getActiveTranscriptKysely,
   readSnapshotEventRows,
   selectActiveTranscriptEventRows,
   selectActiveTranscriptIdentityRows,
@@ -16,6 +20,32 @@ import {
 } from "./transcript-payload.js";
 
 export type ActiveContextCut = { beforeRawSeq: number; leafId: string | null };
+
+export function hasForkRowsStoredBeforeParents(projection: CurrentTranscriptProjection): boolean {
+  const { db } = projection.database;
+  return (
+    executeSqliteQueryTakeFirstSync(
+      db,
+      getActiveTranscriptKysely(projection.database)
+        .selectFrom((eb) =>
+          eb
+            .selectFrom("session_transcript_active_events")
+            .select((row) => [
+              "event_seq",
+              row.fn
+                .agg<number | null>("lag", ["event_seq"])
+                .over((window) => window.orderBy("active_position"))
+                .as("parent_seq"),
+            ])
+            .where("session_id", "=", projection.resolved.sessionId)
+            .as("active"),
+        )
+        .select("active.event_seq")
+        .whereRef("active.event_seq", "<", "active.parent_seq")
+        .limit(1),
+    ) !== undefined
+  );
+}
 
 export function readLastCompletedForkCut(
   projection: CurrentTranscriptProjection,

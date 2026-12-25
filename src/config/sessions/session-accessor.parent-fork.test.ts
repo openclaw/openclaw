@@ -629,6 +629,30 @@ const beforeWindow = [
 ];
 const carried = ["model", "thinking", "saved"];
 
+async function prepareContext(
+  storePath: string,
+  sessionId: string,
+  contextOnly: boolean,
+  forkFrom?: "last-completed",
+) {
+  const fork = await prepareSessionForkTranscript({
+    agentId: "main",
+    parentEntry: { sessionId, updatedAt: 1 },
+    parentSessionKey: "agent:main:main",
+    sessionKey: "agent:main:child",
+    storePath,
+    contextOnly,
+    ...(forkFrom ? { forkFrom } : {}),
+  });
+  assert(fork.status === "prepared");
+  return {
+    header: fork.events[0],
+    leaf: resolveSessionTranscriptActiveLeafEntryId(fork.events),
+    ids: fork.events.slice(1).map((entry) => (entry as { id: string }).id),
+    context: buildSessionContext(fork.events.filter(isIndexedSessionEntry)),
+  };
+}
+
 it.each<{
   name: string;
   forkFrom?: "last-completed";
@@ -768,30 +792,52 @@ it.each<{
         .db.prepare("DELETE FROM transcript_event_identities WHERE session_id = ? AND seq <= ?")
         .run(sessionId, beforeWindow.length);
     }
-    const prepare = async (contextOnly: boolean) => {
-      const fork = await prepareSessionForkTranscript({
-        agentId: "main",
-        parentEntry: { sessionId, updatedAt: 1 },
-        parentSessionKey: "agent:main:main",
-        sessionKey: "agent:main:child",
-        storePath,
-        contextOnly,
-        ...(forkFrom ? { forkFrom } : {}),
-      });
-      assert(fork.status === "prepared");
-      return {
-        header: fork.events[0],
-        leaf: resolveSessionTranscriptActiveLeafEntryId(fork.events),
-        ids: fork.events.slice(1).map((entry) => (entry as { id: string }).id),
-        context: buildSessionContext(fork.events.filter(isIndexedSessionEntry)),
-      };
-    };
-    const side = await prepare(true);
-    const full = await prepare(false);
+    const side = await prepareContext(storePath, sessionId, true, forkFrom);
+    const full = await prepareContext(storePath, sessionId, false, forkFrom);
     expect(side.ids).toEqual([...carried, ...copied]);
     expect(side.header).toMatchObject({ inheritedThrough: [copied.at(-1)] });
     expect([side.leaf, full.leaf]).toEqual([copied.at(-1), copied.at(-1)]);
     expect(full.ids).toEqual(expect.arrayContaining(["retired-user", "retired-reply"]));
+    expect(side.context).toEqual(full.context);
+  },
+);
+
+it.each([undefined, "last-completed"] as const)(
+  "keeps the message order of imported history stored before its parents (forkFrom=%s)",
+  async (forkFrom) => {
+    const { root, storePath } = await createStore();
+    const sessionId = "parent-imported";
+    const [question, answer] = turn("imported");
+    const [nextQuestion, nextAnswer] = turn("next");
+    const [busyQuestion, busyCall] = turn("busy", "toolUse");
+    const rows: Record<string, unknown>[] = [
+      messageEvent("first", null, "user", "first question"),
+      { ...answer, parentId: "imported-user", appendMode: "side" },
+      { ...question, parentId: "first", appendMode: "side" },
+      leafEvent("selected", "imported-user", "imported-reply", {
+        appendParentId: "imported-reply",
+      }),
+      { ...compaction("cut", "imported-user"), parentId: "imported-reply" },
+      { ...nextQuestion, parentId: "cut" },
+      { ...nextAnswer, parentId: "next-user" },
+      { ...busyQuestion, parentId: "next-reply" },
+      { ...busyCall, parentId: "busy-user" },
+    ];
+    await seedParentTranscript(storePath, sessionId, [
+      header(sessionId, root),
+      ...rows.map((row) => ({ timestamp: "2026-06-15T00:00:01.000Z", ...row })),
+    ]);
+    const side = await prepareContext(storePath, sessionId, true, forkFrom);
+    const full = await prepareContext(storePath, sessionId, false, forkFrom);
+    expect(side.ids.slice(0, 6)).toEqual([
+      "first",
+      "imported-user",
+      "imported-reply",
+      "cut",
+      "next-user",
+      "next-reply",
+    ]);
+    expect([side.ids, side.leaf]).toEqual([full.ids, full.leaf]);
     expect(side.context).toEqual(full.context);
   },
 );
