@@ -18,9 +18,7 @@ import { resolveSkillSnapshotExecutionFileHost } from "../../skills/runtime/skil
 import { resolveUserPath } from "../../utils.js";
 import { hasAgentRosterProperty, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
 import { resolveAgentDir, resolveSessionAgentIds } from "../agent-scope.js";
-import { FailoverError } from "../failover/error.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
-import { CUSTOM_LOCAL_AUTH_MARKER } from "../model-auth-markers.js";
 import { MissingProviderAuthError } from "../model-auth.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
 import { applyPreparedRuntimeAuthToModel } from "../provider-request-config.js";
@@ -55,7 +53,6 @@ export type PreparedCompactEmbeddedAgentSessionParams = CompactEmbeddedAgentSess
   pluginExecutionAuthority?: import("../admitted-run-context.js").AdmittedRunOperatorAuthority;
   preparedModelRuntime: PreparedModelRuntimeSnapshot;
   requestedRouteResolution?: "resolved";
-  cliFallback?: boolean;
   seedCompaction?: CompactionAppendPersistenceAsync;
   sandbox?: SandboxContext | null;
 };
@@ -234,7 +231,6 @@ export async function prepareDirectCompactionAttempt(
   } = harnessAuth;
   const preparedHarnessRuntime = selectedPreparedHarness.id;
   let resolvedAuthAttempt;
-  let cliLoginRefusal: FailoverError | undefined;
   try {
     resolvedAuthAttempt = await resolvePreparedRuntimeAuthAttempts({
       attempts: runtimeAuthPreparation.attempts,
@@ -264,8 +260,8 @@ export async function prepareDirectCompactionAttempt(
             }),
         })) ?? materializeParams.model,
       forceCredentialScopedDirectModelResolve: providerUsesProfileScopedModelMetadata,
-      resolveAuth: async ({ attempt: preparedAttempt, model: attemptModel }) => {
-        const resolved = await resolvePreparedRuntimeModelAuth({
+      resolveAuth: async ({ attempt: preparedAttempt, model: attemptModel }) =>
+        await resolvePreparedRuntimeModelAuth({
           plan: preparedAttempt.plan,
           model: attemptModel,
           cfg: params.config,
@@ -276,23 +272,11 @@ export async function prepareDirectCompactionAttempt(
             ? { allowAuthProfileFallback: preparedAttempt.allowAuthProfileFallback }
             : {}),
           secretSentinels: true,
-        });
-        if (params.cliFallback && resolved.auth.apiKey === CUSTOM_LOCAL_AUTH_MARKER) {
-          cliLoginRefusal ??= new FailoverError(
-            `${provider}/${modelId} runs through a CLI in this chat, and its CLI login can't write the summary. Save an API key or subscription token for ${provider} to let it summarize.`,
-            { reason: "route_unavailable", provider, model: modelId },
-          );
-          throw cliLoginRefusal;
-        }
-        return resolved;
-      },
+        }),
       errorMessage: `Prepared compaction auth attempts could not be resolved for ${provider}/${modelId}.`,
     });
     params.abortSignal?.throwIfAborted();
   } catch (err) {
-    if (cliLoginRefusal) {
-      throw cliLoginRefusal;
-    }
     return { ok: false as const, result: fail(formatErrorMessage(err), err) };
   }
   const apiKeyInfo = resolvedAuthAttempt.auth;

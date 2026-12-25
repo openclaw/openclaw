@@ -32,9 +32,7 @@ import {
 } from "../agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
 import { createProcessSessionFixture } from "../bash-process-registry.test-helpers.js";
-import { createClaudeCliBackends } from "../cli-backends.test-support.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
-import { CUSTOM_LOCAL_AUTH_MARKER } from "../model-auth-markers.js";
 import { recordModelFallbackStop } from "../model-fallback-stop.js";
 import { createSessionMaintenanceOwner } from "../session-maintenance/coordinator.js";
 import { agentSessionAutomaticCompaction } from "../sessions/agent-session-compaction.js";
@@ -1298,56 +1296,21 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
   it.each([
     { outcome: "a listed fallback", models: ["claude-fallback"] },
     { outcome: "no request to a fallback the operator may not use", deny: true, models: [] },
-    { outcome: "a CLI fallback on its saved API key", cli: true, models: ["claude-fallback"] },
     {
-      outcome: "a CLI fallback on its subscription token",
-      cli: true,
-      token: true,
-      models: ["claude-fallback"],
-    },
-    {
-      outcome: "no request on a CLI fallback's local login placeholder",
-      cli: true,
-      localLogin: true,
-      models: [],
-    },
-    {
-      outcome: "/compact keeps a CLI fallback's saved API key",
-      cli: true,
+      outcome: "/compact asks the primary and announces its own compaction",
       manual: true,
       models: ["gpt-primary", "claude-fallback"],
     },
     { outcome: "no request without a fallback", fallbacks: [], models: [] },
   ])("after the turn's own summary failed: $outcome", async (testCase) => {
-    const [bridge, { FailoverError }, authority, policy, cliBackends] = await Promise.all([
+    const [bridge, { FailoverError }, authority, policy] = await Promise.all([
       import("./run/compaction-accounting-bridge.js"),
       import("../failover/error.js"),
       import("../admitted-run-context.test-support.js"),
       import("../operator-model-policy.js"),
-      import("../../plugins/cli-backends.runtime.js"),
     ]);
-    using backends = vi.spyOn(cliBackends, "resolveRuntimeCliBackends");
-    if (testCase.cli) {
-      backends.mockReturnValue(createClaudeCliBackends());
-    }
     const fallback = "anthropic/claude-fallback";
-    const config: OpenClawConfig = defaultsConfig(
-      testCase.cli ? { models: { [fallback]: { agentRuntime: { id: "claude-cli" } } } } : {},
-    );
-    if (testCase.token) {
-      getApiKeyForModelMock.mockResolvedValue({
-        apiKey: "made-up-token",
-        mode: "token",
-        source: "profile:anthropic:token",
-      });
-    }
-    if (testCase.localLogin) {
-      getApiKeyForModelMock.mockResolvedValue({
-        apiKey: CUSTOM_LOCAL_AUTH_MARKER,
-        mode: "api-key",
-        source: "cli:claude-cli",
-      });
-    }
+    const config: OpenClawConfig = defaultsConfig({});
     if (testCase.manual) {
       sessionCompactImpl.mockRejectedValueOnce(rateLimited());
     }

@@ -50,7 +50,6 @@ import {
   applyAgentRunSessionTargetIdentity,
   resolveAgentRunSessionTarget,
 } from "../run-session-target.js";
-import { resolveSessionRuntimeOverrideForProvider } from "../session-runtime-compat.js";
 import type { CompactionAppendPersistenceAsync } from "../sessions/session-compaction-persistence.js";
 import { buildCompactionFailureResult, describeCompactionFailure } from "./compact-reasons.js";
 import { runForegroundCompactionWork } from "./compact.foreground-work.js";
@@ -66,7 +65,6 @@ import {
   type PreparedCompactEmbeddedAgentSessionParams,
 } from "./direct-compaction-preparation.js";
 import { compactEmbeddedAgentSessionDirectOnce } from "./direct-compaction.js";
-import { resolveRunEntryCandidateRoute } from "./run-entry-runtime.js";
 import { readCompactionAccountingRecorder } from "./run/compaction-accounting-bridge.js";
 import { resolveSharedPluginRuntimeWorkspace } from "./run/prepared-runtime-context.js";
 import type { EmbeddedAgentCompactResult, EmbeddedAgentMeta } from "./types.js";
@@ -570,27 +568,11 @@ export async function compactEmbeddedAgentSessionDirect(
           const authProfileId = preservesPrimaryAuth
             ? params.authProfileId
             : configuredFallbackProfileId;
-          const cliFallback =
-            !isPrimaryCandidate &&
-            resolveRunEntryCandidateRoute({
-              config: params.config ?? {},
-              provider,
-              model,
-              agentId: fallbackAgentId,
-              authProfileId,
-              sessionRuntimeOverride: resolveSessionRuntimeOverrideForProvider({
-                provider,
-                entry: params.sessionEntry,
-                cfg: params.config,
-              }),
-              pinnedHarnessId: resolveSessionPinnedHarnessId(params.sessionEntry),
-            }).kind === "cli";
           return await compactEmbeddedAgentSessionDirectOnce({
             ...params,
             provider,
             model,
             agentHarnessId: isPrimaryCandidate ? params.agentHarnessId : undefined,
-            cliFallback,
             requestedRouteResolution: isPrimaryCandidate ? undefined : "resolved",
             authProfileId,
             authProfileIdSource: preservesPrimaryAuth
