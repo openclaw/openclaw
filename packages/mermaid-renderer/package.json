@@ -15,6 +15,6 @@
     "pele": "1.13.0"
   },
   "devDependencies": {
-    "vite": "8.3.7"
+    "vite": "8.4.4"
   }
 }

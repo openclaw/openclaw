@@ -71,9 +71,9 @@
     "libdeflate": "0.1.0",
     "openclaw": "workspace:*",
     "pako": "3.0.3",
-    "playwright": "1.66.0",
-    "postcss": "8.5.33",
-    "vite": "8.3.7",
+    "playwright": "1.66.1",
+    "postcss": "8.5.35",
+    "vite": "8.4.4",
     "vitest": "5.1.2"
   }
 }
