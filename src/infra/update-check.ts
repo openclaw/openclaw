@@ -18,10 +18,7 @@ import {
   selectNpmChannelVersion,
   type UpdateChannel,
 } from "./update-channels.js";
-import {
-  createNpmMetadataCommandRunner,
-  fetchNpmPackageTargetStatus,
-} from "./update-check-package-target.js";
+import { fetchNpmPackageTargetStatus } from "./update-check-package-target.js";
 import {
   readGitUpdateFetchTarget,
   resolveGitUpdateTrackingRef,
@@ -631,16 +628,12 @@ export async function checkUpdateStatus(params: {
 }): Promise<UpdateCheckResult> {
   params.signal?.throwIfAborted();
   const timeoutMs = params.timeoutMs ?? UPDATE_NETWORK_TIMEOUT_MS;
-  const fetchRegistry = async (
-    channel: UpdateChannel | undefined,
-    isGit = false,
-  ): Promise<RegistryStatus> => {
+  const fetchRegistry = async (channel: UpdateChannel | undefined): Promise<RegistryStatus> => {
     const result = await resolveNpmChannelTag({
       channel: channel ?? "stable",
       timeoutMs,
       signal: params.signal,
       env: { npm_config_fetch_retries: "0" },
-      runCommand: isGit ? undefined : createNpmMetadataCommandRunner(),
     });
     return {
       latestVersion: result.version,
@@ -734,7 +727,7 @@ export async function checkUpdateStatus(params: {
             error: "unsupported_git_channel",
             reason: "unsupported_git_channel" as const,
           }
-        : fetchRegistry(registryChannel, isGit)
+        : fetchRegistry(registryChannel)
       : undefined;
   });
   const [git, deps, registry] = await Promise.all([

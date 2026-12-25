@@ -428,7 +428,6 @@ describe("interactive Dev update discovery", () => {
       expect(getUpdateAvailable()?.latestVersion).toBe("9.0.0");
       expect(getUpdateSchedule()?.target).toEqual({ kind: "package", version: "9.0.0" });
       expect(resolveNpmChannelTag).toHaveBeenCalledOnce();
-      expect(vi.mocked(resolveNpmChannelTag).mock.calls[0]?.[0]?.runCommand).toBeTypeOf("function");
       expectNoCalls(runCampaignUpdate);
 
       if (channel === "beta") {

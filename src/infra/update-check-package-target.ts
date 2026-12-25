@@ -200,7 +200,14 @@ export async function fetchNpmPackageTargetStatus(params: {
 }): Promise<NpmPackageTargetStatus> {
   const timeoutMs = params.timeoutMs ?? UPDATE_NETWORK_TIMEOUT_MS;
   try {
-    if (!params.command && !params.runCommand) {
+    const runCommand =
+      params.runCommand ??
+      (params.command
+        ? runCommandWithTimeout
+        : params.registryUrl
+          ? undefined
+          : createNpmMetadataCommandRunner());
+    if (!runCommand) {
       const json = await fetchRegistryPackageDocument<{
         version?: unknown;
         engines?: { node?: unknown };
@@ -219,7 +226,6 @@ export async function fetchNpmPackageTargetStatus(params: {
         ...(unpackedSize ? { unpackedSize } : {}),
       };
     }
-    const runCommand = params.runCommand ?? runCommandWithTimeout;
     const spec = params.spec?.trim() || `openclaw@${params.target.trim() || "latest"}`;
     const res = await runCommand(
       [

@@ -38,7 +38,6 @@ import {
   currentUpdateCheckLifecycle,
   type UpdateCheckLifecycle,
 } from "./update-check-lifecycle.js";
-import { createNpmMetadataCommandRunner } from "./update-check-package-target.js";
 import { resolveNpmChannelTag, type UpdateCheckResult } from "./update-check.js";
 import { devUpdateTargetFromGitTarget } from "./update-dev-target.js";
 import { prepareStartupUpdateInstall, withUpdateInstallStatus } from "./update-install-status.js";
@@ -632,11 +631,7 @@ async function runGatewayUpdateCheckOwned(
   const channel = configuredChannel;
   const resolved: Awaited<ReturnType<typeof resolveNpmChannelTag>> =
     shouldRunAutoUpdate || channel !== "stable"
-      ? await resolveNpmChannelTag({
-          channel,
-          signal: params.signal,
-          runCommand: createNpmMetadataCommandRunner(),
-        })
+      ? await resolveNpmChannelTag({ channel, signal: params.signal })
       : {
           tag: "latest",
           version:

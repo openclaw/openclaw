@@ -18,7 +18,6 @@ import {
   normalizeUpdateChannel,
   resolveEffectiveUpdateChannel,
 } from "../../infra/update-channels.js";
-import { createNpmMetadataCommandRunner } from "../../infra/update-check-package-target.js";
 import { resolveNpmChannelTag } from "../../infra/update-check.js";
 import { UPDATE_RUN_ID_ENV } from "../../infra/update-control-plane-sentinel.js";
 import { readBuiltGatewayBuildId } from "../../infra/update-git-runtime.js";
@@ -280,12 +279,11 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
       installKind: "package",
     });
     if (snapshot.valid && (channel !== "dev" || lastRun.target.tag)) {
-      const runCommand = createNpmMetadataCommandRunner();
       const targetVersion =
         lastRun.target.version ??
         (lastRun.target.tag
-          ? (await resolveTargetVersion(lastRun.target.tag, timeoutMs, { env, runCommand })).version
-          : (await resolveNpmChannelTag({ channel, timeoutMs, env, runCommand })).version);
+          ? (await resolveTargetVersion(lastRun.target.tag, timeoutMs, { env })).version
+          : (await resolveNpmChannelTag({ channel, timeoutMs, env })).version);
       await assertUpdateRecoveryAdmission(options);
       const currentVersion = await readPackageVersion(root);
       const comparison = compareSemverStrings(currentVersion, targetVersion);
