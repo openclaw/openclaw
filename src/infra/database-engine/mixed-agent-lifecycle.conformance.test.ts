@@ -98,7 +98,11 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
       const enabled = areDiagnosticsEnabledForProcess();
       setDiagnosticsEnabledForProcess(true);
       const trace = createDiagnosticTraceContext();
-      const events: { request: string; postgres: DiagnosticExporterPrivateData["postgres"] }[] = [];
+      const events: {
+        request: string;
+        owner: DiagnosticExporterPrivateData["workerDatabase"];
+        postgres: DiagnosticExporterPrivateData["postgres"];
+      }[] = [];
       const stop = registerDiagnosticExporterListener(
         markTrustedOtelDiagnosticListener(
           (event, _metadata, data: DiagnosticExporterPrivateData) => {
@@ -108,7 +112,11 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
               event.trace?.traceId === trace.traceId &&
               event.requestClass.startsWith("session.")
             ) {
-              events.push({ request: event.requestClass, postgres: data.postgres });
+              events.push({
+                request: event.requestClass,
+                owner: data.workerDatabase,
+                postgres: data.postgres,
+              });
             }
           },
         ),
@@ -154,12 +162,9 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
         "session.turn.prepare",
         "session.turn.commit",
       ]);
+      expect(writes.every(({ owner }) => owner?.engine === agentEngine)).toBe(true);
+      expect(writes[0]?.postgres).toBeUndefined();
       if (agentEngine === "postgres") {
-        expect(writes[0]?.postgres).toEqual({
-          requestEngine: agentEngine,
-          statements: [],
-          dropped: 0,
-        });
         for (const { postgres } of writes.slice(1)) {
           expect(postgres?.statements.length).toBeGreaterThan(0);
         }
@@ -244,11 +249,11 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
           await expect(fixture.remove()).resolves.toMatchObject({ deleted: true });
         });
         if (stateEngine === "postgres") {
-          const batch = writes.find(
+          const deletion = writes.find(
             ({ request }) => request === "session.nativeBindings.delete",
-          )?.postgres;
-          expect(batch?.requestEngine).toBe(agentEngine);
-          expect(batch?.statements.some(({ store }) => store === "state")).toBe(true);
+          );
+          expect(deletion?.owner?.engine).toBe(agentEngine);
+          expect(deletion?.postgres?.statements.some(({ store }) => store === "state")).toBe(true);
         }
         expect(fixture.readEntry()).toBeUndefined();
         expect(fixture.readBinding()).toBeUndefined();
@@ -395,12 +400,11 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
               const writes = await traceWrites(async () => {
                 await expect(fixture.remove()).rejects.toMatchObject({ code: "outcome-unknown" });
               });
-              if (agentEngine === "postgres") {
-                expect(
-                  writes.find(({ request }) => request === "session.nativeBindings.delete")
-                    ?.postgres,
-                ).toEqual({ requestEngine: agentEngine, failed: true, statements: [], dropped: 0 });
-              }
+              const deletion = writes.find(
+                ({ request }) => request === "session.nativeBindings.delete",
+              );
+              expect(deletion?.owner).toEqual({ engine: agentEngine, failed: true });
+              expect(deletion?.postgres).toBeUndefined();
               assert(stopped, "worker loss must occur at the requested real commit grant");
               await stopped;
               expect(fixture.readEntry()).toEqual(entry);

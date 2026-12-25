@@ -161,21 +161,23 @@ export function trackWorkerRequest(
       ...(completedTiming ? { timing: completedTiming } : {}),
       ...(lockHolderOperation ? { lockHolderOperation } : {}),
     } satisfies DiagnosticWorkerRequestFields;
+    const workerDatabase =
+      phase === "completed" && durationMs !== undefined && trace && observation.databaseEngine
+        ? { engine: observation.databaseEngine, failed: observation.failed }
+        : undefined;
     const postgres =
       phase === "completed" &&
-      durationMs !== undefined &&
-      trace &&
-      (observation.databaseEngine === "postgres" || observation.postgresStatements)
+      observation.postgresTrace &&
+      (observation.postgresStatements || workerDatabase?.engine === "postgres")
         ? {
             ...(observation.postgresStatements ?? { statements: [], dropped: 0 }),
-            requestEngine: observation.databaseEngine,
-            ...(observation.postgresTrace
-              ? { traceparent: observation.postgresTrace.traceparent }
-              : {}),
+            traceparent: observation.postgresTrace.traceparent,
             ...(observation.failed ? { failed: true as const } : {}),
           }
         : undefined;
-    runWithDiagnosticTraceContext(trace, () => emitWorkerRequestDiagnosticEvent(event, postgres));
+    runWithDiagnosticTraceContext(trace, () =>
+      emitWorkerRequestDiagnosticEvent(event, postgres, workerDatabase),
+    );
   };
   const dequeue = () => queued.set(kind, (queued.get(kind) ?? 0) - 1);
   queued.set(kind, (queued.get(kind) ?? 0) + 1);

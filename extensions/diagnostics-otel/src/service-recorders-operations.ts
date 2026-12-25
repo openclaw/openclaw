@@ -59,14 +59,16 @@ export function recordDatabaseRequest(
   endTimeMs: number,
   postgres: OtelDiagnosticEventPrivateData["postgres"],
   workerParent?: Context,
+  workerDatabase?: OtelDiagnosticEventPrivateData["workerDatabase"],
 ) {
-  const parentContext = postgres?.traceparent
+  const parentContext = postgres
     ? contextForTraceContext(parseDiagnosticTraceparent(postgres.traceparent), "local")
     : workerParent;
   if (!parentContext) {
     return;
   }
-  const system = postgres && postgres.requestEngine !== "sqlite" ? "postgresql" : "sqlite";
+  const engine = workerDatabase?.engine ?? (postgres ? "postgres" : "sqlite");
+  const system = engine === "postgres" ? "postgresql" : "sqlite";
   attrs["db.system.name"] = system;
   if (postgres?.dropped) {
     attrs["openclaw.postgresql.statements_dropped"] = postgres.dropped;
@@ -80,7 +82,7 @@ export function recordDatabaseRequest(
     postgres && request.isRecording()
       ? trace.setSpanContext(parentContext, request.spanContext())
       : undefined;
-  if (postgres?.failed) {
+  if (workerDatabase?.failed || postgres?.failed) {
     request.setStatus({ code: SpanStatusCode.ERROR });
   }
   request.end(endTimeMs);
@@ -201,19 +203,19 @@ export function createOperationsRecorders(
         runtime.sessionEventRowsResetCounter.add(evt.count, { cause: evt.cause });
       }
     },
-    "worker.request"(evt, metadata, { postgres, retainPostgres }) {
+    "worker.request"(evt, metadata, { postgres, retainPostgres, workerDatabase }) {
       if (
         !runtime.tracesEnabled ||
         !metadata.trusted ||
         evt.phase !== "completed" ||
         (evt.kind !== "sqlite_read" && evt.kind !== "sqlite_writer") ||
         evt.durationMs === undefined ||
-        (!postgres?.traceparent && evt.durationMs < SQLITE_WORKER_REQUEST_SPAN_MIN_MS)
+        (!postgres && evt.durationMs < SQLITE_WORKER_REQUEST_SPAN_MIN_MS)
       ) {
         return;
       }
       const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
-      const workerParent = postgres?.traceparent
+      const workerParent = postgres
         ? undefined
         : (dispatchSpans.liveContext(traceContext) ??
           runtime.exportedInternalOrTrustedContext(evt, metadata) ??
@@ -249,10 +251,26 @@ export function createOperationsRecorders(
       const { durationMs, ts } = evt;
       if (postgres) {
         dispatchSpans.recordPostgres(traceContext, postgres, retainPostgres, (batch) =>
-          recordDatabaseRequest(runtime, attrs, durationMs, ts, batch, workerParent),
+          recordDatabaseRequest(
+            runtime,
+            attrs,
+            durationMs,
+            ts,
+            batch,
+            workerParent,
+            workerDatabase,
+          ),
         );
       } else {
-        recordDatabaseRequest(runtime, attrs, durationMs, ts, undefined, workerParent);
+        recordDatabaseRequest(
+          runtime,
+          attrs,
+          durationMs,
+          ts,
+          undefined,
+          workerParent,
+          workerDatabase,
+        );
       }
     },
     "gateway.rpc"(evt, metadata) {

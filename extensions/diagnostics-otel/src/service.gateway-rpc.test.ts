@@ -1007,8 +1007,9 @@ test("only the broker can label PostgreSQL writes without captured statements", 
     Extract<Parameters<typeof emit>[0], { type: "worker.request" }>
   >().not.toHaveProperty("databaseEngine");
   const claimed = { ...prepare, databaseEngine: "postgres" };
-  emit(claimed);
-  emitHostPostgres(prepare, { postgres: { statements: [], dropped: 0, failed: true } });
+  const privateClaim = { errorMessage: "ignored", workerDatabase: { engine: "postgres" } };
+  emitTrustedDiagnosticEventWithPrivateData(claimed, privateClaim);
+  emitHostPostgres(prepare, { workerDatabase: { engine: "postgres", failed: true } });
   emit({ ...rpc, ...dispatched(5) });
   await waitForDiagnosticEventsDrained();
   const spans = sdk.exporter.getFinishedSpans();
@@ -1041,8 +1042,8 @@ test.each([
     emitHostPostgres(
       { ...worker, trace: child, requestClass },
       {
+        workerDatabase: { engine: requestEngine },
         postgres: {
-          requestEngine,
           traceparent: traceparent!,
           dropped: 0,
           statements: [

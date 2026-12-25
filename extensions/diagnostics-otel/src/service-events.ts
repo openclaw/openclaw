@@ -9,10 +9,10 @@ import type { OtelLogger } from "./service-types.js";
 export type OtelDiagnosticEventPrivateData = DiagnosticEventPrivateData &
   Readonly<{
     hostPluginId?: string;
+    workerDatabase?: Readonly<{ engine: "postgres" | "sqlite"; failed?: true }>;
     retainPostgres?: () => () => void;
     postgres?: {
-      requestEngine?: "postgres" | "sqlite";
-      traceparent?: string;
+      traceparent: string;
       failed?: true;
       omitted?: true;
       dropped: number;
