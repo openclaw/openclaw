@@ -1,9 +1,4 @@
 import { createMemo } from "solid-js";
-import {
-  isRealUserInput,
-  normalizeRoleForGrouping,
-  resolveMessageRole,
-} from "../../../lib/chat/message-normalizer.ts";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
 import {
@@ -28,9 +23,9 @@ const orderedTalkHistory = createTranscriptMemo<{
   displayedTails?: ReadonlyMap<string, string>;
 }>();
 
-// A typed follow-up can reach history before a caption already visible above it.
-// Preserve that position in this pane without rewriting storage or crossing a divider.
-function beforeTypedFollowUp(
+// Keep a caption ahead of later messages and notices, including when its
+// saved copy arrives after them. Stop at a different voice turn or a gap.
+function savedCaptionPosition(
   result: readonly unknown[],
   from: number,
   anchor: string | null,
@@ -50,10 +45,6 @@ function beforeTypedFollowUp(
       return from;
     }
     if (isTalkConsultRun(transcriptRunId(row))) {
-      return from;
-    }
-    const role = normalizeRoleForGrouping(resolveMessageRole(row));
-    if (role !== "assistant" && role !== "tool" && !isRealUserInput(row)) {
       return from;
     }
     to--;
@@ -167,7 +158,7 @@ export function placeTalkCaptions(
         previousId && isStandaloneTalkSpeech(result[from]) ? talkAnswerRunId(previous) : undefined;
       const runId = answerRun ?? talkProgressRunId(previous);
       const progressEnd = answerRun ? from - 1 : from;
-      let to = runId ? progressEnd : beforeTypedFollowUp(result, from, anchor, anchors);
+      let to = runId ? progressEnd : savedCaptionPosition(result, from, anchor, anchors);
       if (runId) {
         while (
           to > 0 &&

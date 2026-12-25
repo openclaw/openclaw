@@ -12,13 +12,18 @@ import {
   stopChatRealtimeTalk,
   type ChatRealtimeState,
 } from "./chat-realtime.ts";
-import { useRealtimeTalkMicrophoneFixture } from "./talk/input.test-support.ts";
+import {
+  audioFixture,
+  stubMedia,
+  useRealtimeTalkMicrophoneFixture,
+} from "./talk/input.test-support.ts";
 import { RealtimeTalkSession } from "./talk/session.ts";
 import type { RealtimeTalkTransport, RealtimeTalkTransportContext } from "./talk/shared.ts";
 
 const transports = vi.hoisted(() => ({
   contexts: [] as RealtimeTalkTransportContext[],
   stop: vi.fn(),
+  drainsOnStop: false,
   onActivated: undefined as (() => void) | undefined,
 }));
 
@@ -33,6 +38,7 @@ vi.mock(import("./talk/transport.runtime.ts"), async (importOriginal) => ({
       start: async () => "ready",
       activate: () => transports.onActivated?.(),
       stop: transports.stop,
+      drainsTranscriptsOnStop: transports.drainsOnStop,
     };
   },
 }));
@@ -172,6 +178,7 @@ describe("browser voice handoff history", () => {
     vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
     transports.contexts.length = 0;
     transports.stop.mockReset();
+    transports.drainsOnStop = false;
     f = fixture();
   });
   afterEach(async () => {
@@ -184,13 +191,14 @@ describe("browser voice handoff history", () => {
   });
 
   it("starts audio with the system default when device discovery cannot load", async () => {
+    const getUserMedia = stubMedia(audioFixture().stream);
     // mock-isolation: A failed module download leaves no discovery exports to spy on.
     vi.doMock(import("./talk/device-discovery.ts"), () => {
       throw new TypeError("Failed to fetch dynamically imported module");
     });
     try {
       await f.state.toggleRealtimeTalk();
-      expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledWith({
+      expect(getUserMedia).toHaveBeenCalledWith({
         audio: expect.not.objectContaining({ deviceId: expect.anything() }),
       });
       expectDefined(transports.contexts[0], "audio transport").callbacks.onStatus?.("listening");
@@ -225,6 +233,78 @@ describe("browser voice handoff history", () => {
       }
     },
   );
+
+  it.each(["switch", "retained", "reset", "end", "withdrawn"] as const)(
+    "reconciles a Duplex final while the previous transport drains (%s)",
+    async (mode) => {
+      transports.drainsOnStop = true;
+      const call = await f.start();
+      const { callbacks } = expectDefined(transports.contexts[0], "Duplex transport");
+      const item = { itemId: "u", role: "user", textMode: "snapshot" } as const;
+      callbacks.onTranscriptItem?.({ type: "created", ...item, previousItemId: null });
+      callbacks.onTranscript?.({ ...item, text: "old", final: false });
+      const entries = () => f.current().realtimeTalkConversationState.entries;
+      expect(entries()[0]?.text).toBe("old");
+      const drain = createDeferred();
+      transports.stop.mockImplementationOnce(() => drain.promise);
+      if (mode === "end") {
+        await f.state.toggleRealtimeTalk();
+      } else if (mode === "retained") {
+        stopChatRealtimeTalk(f.state, { preserveConversation: true });
+      } else {
+        f.changeVoice();
+        if (mode === "reset") {
+          f.state.resetRealtimeTalkConversation();
+        }
+      }
+      const text = mode === "withdrawn" ? "" : "correct";
+      callbacks.onTranscript?.({ ...item, text, final: true });
+      drain.resolve();
+      f.transcript.resolve();
+      f.close.resolve();
+      await call.stop();
+      if (mode !== "end" && mode !== "retained") {
+        await f.replacementActive.promise;
+      }
+      expect(
+        f.request.mock.calls.filter(([method]) => method === "talk.client.transcript"),
+      ).toHaveLength(text ? 1 : 0);
+      if (mode === "switch" || mode === "retained") {
+        expect(entries()).toMatchObject([
+          { text: "correct", isStreaming: false, transcriptId: "voice:voice-1:1" },
+        ]);
+      } else {
+        expect(entries()).toEqual([]);
+      }
+    },
+  );
+
+  it("ignores late Duplex speech when another retained call reuses the item ID", async () => {
+    transports.drainsOnStop = true;
+    const item = { itemId: "u", role: "user", textMode: "snapshot" } as const;
+    const begin = async (text: string) => {
+      await f.start();
+      const { callbacks } = expectDefined(transports.contexts.at(-1), "Duplex transport");
+      callbacks.onTranscriptItem?.({ type: "created", ...item, previousItemId: null });
+      callbacks.onTranscript?.({ ...item, text, final: false });
+      const drain = createDeferred();
+      transports.stop.mockImplementationOnce(() => drain.promise);
+      stopChatRealtimeTalk(f.state, { preserveConversation: true });
+      return () => {
+        callbacks.onTranscript?.({ ...item, text: text + " final", final: true });
+        drain.resolve();
+      };
+    };
+    const finishOld = await begin("old");
+    const finishNew = await begin("new");
+    finishOld();
+    const interim = f.current().realtimeTalkConversationState.entries[0]?.text;
+    finishNew();
+    expect(interim).toBe("new");
+    expect(f.current().realtimeTalkConversationState.entries).toMatchObject([
+      { text: "new final", transcriptId: "voice:voice-2:1" },
+    ]);
+  });
 
   it("Read aloud cancels a realtime voice replacement while provider close drains", async () => {
     f.transcript.resolve();

@@ -15,6 +15,7 @@ import {
   orderRealtimeTalkConversation,
   updateRealtimeTalkConversation,
 } from "./conversation.ts";
+import type { RealtimeTalkInputDevice } from "./input.ts";
 import { RealtimeTalkSession } from "./session.ts";
 import type { SplitTalkOptions } from "./split.ts";
 import { RealtimeTalkVoiceSelection } from "./voice-selection.ts";
@@ -51,10 +52,13 @@ const showCameraError = (state: ChatRealtimeState, error: unknown) => {
   });
 };
 async function refreshCameraDevices(state: ChatRealtimeState, session: RealtimeTalkSession) {
-  const discovery = await import("./device-discovery.ts").catch(ignoreOptionalImportFailure);
-  const devices = discovery
-    ? (await discovery.discoverRealtimeTalkCameras(() => false)).devices
-    : [];
+  let devices: RealtimeTalkInputDevice[] = [];
+  try {
+    const { discoverRealtimeTalkCameras } = await import("./device-discovery.ts");
+    devices = (await discoverRealtimeTalkCameras(() => false)).devices;
+  } catch (error) {
+    ignoreOptionalImportFailure(error);
+  }
   if (state.realtimeTalk.snapshot.realtimeTalkSession === session) {
     state.realtimeTalk.update({ realtimeTalkCameraDevices: devices });
   }
@@ -239,6 +243,7 @@ export async function startChatRealtimeSession(
     voiceController = controller;
     state.realtimeTalk.update({ realtimeTalkVoiceController: controller });
   }
+  const pendingCall = Symbol("Talk caption owner");
   let autoEnableCameraAttempted = false;
   let completedConversation:
     | typeof state.realtimeTalk.snapshot.realtimeTalkConversationState
@@ -323,26 +328,46 @@ export async function startChatRealtimeSession(
       onInputLevel: forCurrentSession((level) => {
         state.realtimeTalk.snapshot.realtimeTalkInputLevel.set(level);
       }),
-      onTranscript: forCurrentSession((entry) => {
+      onTranscript: (entry) => {
+        const { realtimeTalkSession: current, realtimeTalkConversationState: conversation } =
+          state.realtimeTalk.snapshot;
+        const itemId = entry.itemId === undefined ? undefined : `${itemPrefix}${entry.itemId}`;
+        let order = entry.order === undefined ? undefined : orderOffset + entry.order;
+        if (current !== session) {
+          // Duplex can finalize an interim after stop. Only complete this call's retained
+          // caption, in the position assigned when it stopped.
+          if (
+            current ||
+            !state.connected ||
+            !entry.final ||
+            itemId === undefined ||
+            state.client !== client ||
+            state.sessionKey !== sessionKey
+          ) {
+            return;
+          }
+          const retained = conversation.entries.find(
+            (candidate) =>
+              candidate.id === `item-${itemId}` && candidate.pendingCall === pendingCall,
+          );
+          if (!retained) {
+            return;
+          }
+          order = retained.order;
+        }
         state.realtimeTalk.update({
-          realtimeTalkConversationState: updateRealtimeTalkConversation(
-            state.realtimeTalk.snapshot.realtimeTalkConversationState,
-            {
-              ...entry,
-              ...(entry.itemId === undefined
-                ? {}
-                : {
-                    itemId: `${itemPrefix}${entry.itemId}`,
-                    order: entry.order === undefined ? undefined : orderOffset + entry.order,
-                  }),
-              afterMessageId: talkCaptionAnchor(
-                state.chatMessages,
-                state.realtimeTalk.snapshot.realtimeTalkConsultRunId,
-              ),
-            },
-          ),
+          realtimeTalkConversationState: updateRealtimeTalkConversation(conversation, {
+            ...entry,
+            itemId,
+            order,
+            pendingCall,
+            afterMessageId: talkCaptionAnchor(
+              state.chatMessages,
+              state.realtimeTalk.snapshot.realtimeTalkConsultRunId,
+            ),
+          }),
         });
-      }),
+      },
       onTranscriptDelivery: forCurrentSession((itemId, delivery) => {
         state.realtimeTalk.update({
           realtimeTalkConversationState: bindRealtimeTalkDelivery(
