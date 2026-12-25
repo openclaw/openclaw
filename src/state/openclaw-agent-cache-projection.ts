@@ -78,10 +78,11 @@ export function backfillOpenVoiceSql(predecessor: AgentCacheIndexLayout) {
 export function agentCacheProjectionMigrationSql(predecessor: AgentCacheIndexLayout) {
   return [
     `ALTER TABLE cache_entries ${openVoiceColumnDefinitions.map((column) => `ADD COLUMN ${column}`).join(", ")};`,
-    "DROP INDEX idx_agent_cache_updated, idx_agent_voice_session_open_scope, idx_agent_voice_session_open_updated;",
     openVoiceFunctionSql,
     openVoiceTriggerSql,
+    // Keep the predecessor partial indexes available to find the open rows.
     backfillOpenVoiceSql(predecessor),
+    "DROP INDEX idx_agent_cache_updated, idx_agent_voice_session_open_scope, idx_agent_voice_session_open_updated;",
     ...openVoiceIndexSql,
   ].join("\n");
 }
