@@ -8,13 +8,13 @@ import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contra
 import type { SessionParentForkDecision } from "./session-accessor.sqlite-contract.js";
 import {
   estimateParentForkPromptTokens,
-  findLastCompletedForkIndex,
   planParentForkDecision,
   readParentForkUsage,
 } from "./session-accessor.sqlite-parent-fork.js";
 import { prepareTranscriptEventReadQuery } from "./session-accessor.sqlite-read.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
+import { findLastCompletedForkIndex } from "./session-parent-fork-completion.js";
 import type { ParentForkTailOptions } from "./session-parent-fork.types.js";
 import { readTranscriptPayload } from "./transcript-payload.js";
 import type { SessionEntry } from "./types.js";
