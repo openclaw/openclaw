@@ -57,7 +57,7 @@ function withMentions(
 }
 
 suite.define(() => {
-  it.each(["active", "already open", "inside a name", "refocused", "past the mention"] as const)(
+  it.each(["active", "already open", "in name", "refocused", "past end", "deleted"] as const)(
     "restores only an active mention after reconnecting: %s",
     async (mode) => {
       await withMentions({}, async ({ page, input, rawValue, menu, gateway }) => {
@@ -71,27 +71,32 @@ suite.define(() => {
         await page.waitForFunction(
           () => window.openclawControlUi?.snapshot().gatewayPhase === "reconnecting",
         );
-        if (mode === "past the mention") {
+        if (mode === "deleted") {
+          await input.fill("Ask @Harper ");
+        } else if (mode === "past end") {
           await input.fill("the project plan");
           await input.press(process.platform === "darwin" ? "Meta+ArrowUp" : "Control+Home");
         }
         await input.pressSequentially(mode === "already open" ? "a" : "@");
-        if (mode === "inside a name") {
+        if (mode === "in name") {
           await input.pressSequentially("ha name");
           for (const key of Array.from("a name", () => "ArrowLeft")) {
             await input.press(key);
           }
+        } else if (mode === "deleted") {
+          await input.press("Backspace");
+          expect(await rawValue.inputValue()).toBe("Ask @Harper ");
         } else if (mode === "refocused") {
           await input.blur();
           await input.focus();
-        } else if (mode === "past the mention") {
+        } else if (mode === "past end") {
           await input.press(process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End");
         }
         await gateway.setOnline(true);
         await page.waitForFunction(
           () => window.openclawControlUi?.snapshot().gatewayPhase === "connected",
         );
-        if (mode !== "refocused" && mode !== "past the mention") {
+        if (mode === "active" || mode === "already open" || mode === "in name") {
           await expect.poll(() => menu.getByRole("option").count()).toBe(2);
           const lookups = await gateway.getRequests("users.mentionable");
           expect(lookups).toHaveLength(before + 1);

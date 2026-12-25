@@ -257,7 +257,8 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
       intent === "selection" &&
       previous !== null &&
       (value !== previous.value || target?.start !== previous.start || selectionEnd > previous.end);
-    if (!target || leftTarget || (!previous && intent !== "trigger")) {
+    const continuesTarget = previous && (!offline || target?.start === previous.start);
+    if (!target || leftTarget || (!continuesTarget && intent !== "trigger")) {
       if (previous) {
         close(draft);
       }
