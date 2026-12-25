@@ -229,7 +229,8 @@ function captureInputs(state: ChatHistoryHost, fallbackRevision?: number) {
     view,
     request,
     current,
-    ownsFallback: () =>
+    canReplaceFallback: (page: ChatHistoryResult["pendingInputs"]) =>
+      page !== undefined &&
       view?.ownOnly &&
       view.revision === fallbackRevision &&
       !view.request &&
@@ -586,7 +587,7 @@ export async function hydrateChatHistory(
       dispatchedAt !== undefined &&
       inputSnapshot.view &&
       inputSnapshot.view.revision > dispatchedAt &&
-      !inputSnapshot.ownsFallback() &&
+      !inputSnapshot.canReplaceFallback(response.pendingInputs) &&
       !inputSnapshot.issued();
     if (previousSessionId === nextSessionId && (!inputSnapshot.current() || newerInputs)) {
       const { preparePartialInputs } =
@@ -936,7 +937,7 @@ export async function hydrateChatHistory(
             } else if (page && !requiredReset) {
               const { view } = inputSnapshot;
               const hasRows = page.pendingInputs?.items.length;
-              if (page.pendingInputs && inputSnapshot.ownsFallback()) {
+              if (inputSnapshot.canReplaceFallback(page.pendingInputs)) {
                 applyChatPendingInputs(state, page.pendingInputs, {
                   receipts: page.inputReceipts,
                   queriedRunIds: inputRunIds,

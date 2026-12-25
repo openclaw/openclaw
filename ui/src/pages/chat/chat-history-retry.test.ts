@@ -2916,6 +2916,7 @@ describe("shared chat history transient recovery", () => {
   it.each([
     "disconnect",
     "history",
+    "history without page",
     "denial",
     "new queue",
     "live",
@@ -2971,6 +2972,7 @@ describe("shared chat history transient recovery", () => {
       expect(getChatPendingInputs(state)?.page.items).toMatchObject([
         { id: "first", state: "cancelled", endCause: "revoked" },
       ]);
+      const recovered = kind === "history" || kind === "history without page";
       const live = kind.startsWith("live");
       if (kind === "new queue") {
         applyChatPendingInputs(state, page);
@@ -3001,7 +3003,7 @@ describe("shared chat history transient recovery", () => {
         expect(socket.lastClose?.reason).toBe("gateway first reply timeout");
       } else {
         socket.emitMessage(
-          kind === "history" || live
+          recovered || live
             ? gatewaySuccessFrame(id, {
                 sessionInfo: { ...info, status: "done", lastRunId: "run" },
                 messages: [
@@ -3012,7 +3014,7 @@ describe("shared chat history transient recovery", () => {
                     __openclaw: { id: "saved", seq: 1, runId: "run" },
                   },
                 ],
-                pendingInputs: page,
+                ...(kind === "history without page" ? {} : { pendingInputs: page }),
               })
             : {
                 type: "res",
@@ -3051,11 +3053,11 @@ describe("shared chat history transient recovery", () => {
           { id: "first", state: "cancelled", endCause: "revoked" },
         ]);
       }
-      if (kind === "history") {
+      if (recovered) {
         expect(state.chatMessages).toMatchObject([{ content: "Finished" }]);
       }
       expect(getChatHistoryLoadState(state).phase).toBe(
-        live ? "idle" : kind === "history" ? "committed" : "failed",
+        live ? "idle" : recovered ? "committed" : "failed",
       );
       expect(lookups()).toHaveLength(paging ? 2 : 1);
       expect(history()).toHaveLength(3);
