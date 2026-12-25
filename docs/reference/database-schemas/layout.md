@@ -40,54 +40,18 @@ If OpenClaw reports that this file is damaged, follow these steps. Use the same 
 
 ##### Gateway in its own container
 
-Here, stopping the Gateway also stops its container, and `--container` works only with a running one. Use one-off containers instead. The commands below work with and without Docker Compose. They take the image, mounts, environment, user, and network from the Gateway container itself, so a rebuilt image tag or changed Compose settings do not affect them.
+Here, stopping the Gateway also stops its container, and `--container` works only with a running one. Repair the file from one-off containers instead. Create them with the tool that created the Gateway container, such as `docker run` or `docker compose run`, and change only the command that runs.
 
-Do not run `docker compose up` or remove the Gateway container until the repair is done. If it was already removed, first create it again with its original image, mounts, and settings.
+Use the settings of the existing Gateway container, which `docker inspect` shows: image ID, mounts, environment, user, and network. Your Compose file or image tag may have changed since that container was created. Do not remove or recreate the Gateway container until the repair is done.
 
-Find the name of the damaged Gateway's container with `docker ps --all`. Put it in place of `my-gateway`, then paste this in Bash or Zsh:
+1. Before you stop the Gateway, use a one-off container to run `node dist/index.js --version` and to list the folder that Doctor named. Continue only if both work and you see the damaged `services.sqlite`.
+2. Stop the Gateway container.
+3. In a one-off container, move `services.sqlite` and any `services.sqlite-wal`, `-shm`, or `-journal` files together to a new folder. Keep them until the repair is done.
+4. Put a [verified backup](/cli/backup#restore-a-full-archive) of the file in the same place. The user that runs the Gateway must own it, with mode `0600`. Skip this step only if you have no backup and no Gateway or node service is installed with this state directory.
+5. In a one-off container, run `node dist/index.js doctor --fix`. If the Gateway's own command has a `--profile` option, add it: `node dist/index.js --profile <name> doctor --fix`.
+6. Start the same Gateway container again with `docker start`, but only after Doctor succeeds.
 
-```bash
-gateway=my-gateway
-repair() {
-  docker run --rm -i --volumes-from "${gateway:?}" \
-    --env-file <(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$gateway") \
-    --user "$(docker inspect --format '{{.Config.User}}' "$gateway")" \
-    --network "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$gateway")" \
-    --add-host host.docker.internal:host-gateway \
-    --entrypoint "$1" "$(docker inspect --format '{{.Image}}' "$gateway")" "${@:2}"
-}
-```
-
-If you open a new shell, paste it again. The commands take the state directory from `OPENCLAW_STATE_DIR` in the container. If that variable is not set, or Doctor printed a path in another folder, put the folder from Doctor's message in place of `${OPENCLAW_STATE_DIR:?}/control`. Go to the next step only after a command succeeds.
-
-1. Stop the Gateway and move the damaged files to a new `damaged-<time>` folder next to them:
-
-   ```bash
-   docker stop "${gateway:?}" && repair sh -c '
-     cd "${OPENCLAW_STATE_DIR:?}/control" &&
-     old="damaged-$(date +%s)" && mkdir "$old" &&
-     for file in services.sqlite services.sqlite-wal services.sqlite-shm services.sqlite-journal; do
-       if [ -e "$file" ]; then mv "$file" "$old"/ || exit 1; fi
-     done'
-   ```
-
-2. Copy in a [verified backup](/cli/backup#restore-a-full-archive) of the file. Replace `/path/to/backup` with its folder on the host. The command does not overwrite an existing file:
-
-   ```bash
-   repair sh -c '
-     umask 077 && set -C &&
-     cat > "${OPENCLAW_STATE_DIR:?}/control/services.sqlite"' < /path/to/backup/services.sqlite
-   ```
-
-   If you have no backup, skip this step only if no Gateway or node service is installed with this state directory.
-
-3. Run Doctor. The same Gateway container starts again only if Doctor succeeds:
-
-   ```bash
-   repair node dist/index.js doctor --fix && docker start "$gateway"
-   ```
-
-If Doctor says that the restored file is damaged too, repeat these steps with another backup.
+If Doctor says that the restored file is damaged too, repeat steps 3 to 5 with another backup.
 
 ### Retired Tasks and TaskFlow rows
 
