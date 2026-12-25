@@ -133,7 +133,6 @@ export async function prepareSessionForkTranscript(
         commitGuard: params.commitGuard,
       });
       if (shared) {
-        params.commitGuard?.();
         if ("decision" in shared) {
           return { status: "too-large", decision: shared.decision };
         }

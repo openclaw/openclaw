@@ -297,8 +297,8 @@ export async function prepareSharedParentForkInWorker(
       },
     },
     params.commitGuard,
-    async (owner) => {
-      const result = await owner.prepareShared({
+    (owner) =>
+      owner.prepareShared({
         sessionKey: params.sessionKey,
         sessionId: params.sessionId,
         targetSessionId: params.targetSessionId,
@@ -308,10 +308,7 @@ export async function prepareSharedParentForkInWorker(
           ...owner.scope,
           sessionId: params.sessionId,
         }),
-      });
-      owner.assertCurrent();
-      return result;
-    },
+      }),
   );
 }
 
