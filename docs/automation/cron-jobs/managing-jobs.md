@@ -108,8 +108,9 @@ A job belongs to the person who created it, and runs as them. It does not store 
 Each run checks the owner's current role, `gateway.auth.identityScopes` entry, and access-policy plugin:
 
 - If the owner has less access than before, the next run has less access too.
-- If the owner has no access left, an agent job reports the refusal and stays on. It works again when access returns. Jobs that run commands on the host are switched off.
-- To stop a person's jobs, lower their role, delete their profile, or disable the jobs. Removing only their device or their `allowUsers` entry is not enough.
+- If the owner can no longer sign in, the run is skipped and the job stays on. It works again when their sign-in returns.
+- If the owner can sign in but no longer has `operator.write`, jobs that run commands or scripts on the host are switched off. Turn them on again after restoring access.
+- To stop a person's jobs, lower their role, delete their profile, or disable the jobs. Removing only their device is not enough.
 - Limits on which models a role may use apply to conversations, not to automations. Set the job's model with `--model`.
 
 Guests cannot create or change automations. After an upgrade, jobs created by a guest, or with no known owner, are switched off and show the reason. An administrator can review the job, select an **Owner**, and turn it on.
