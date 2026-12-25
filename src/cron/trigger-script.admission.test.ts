@@ -147,10 +147,10 @@ it.each(["admission", "gateway", "abort"] as const)(
 it("keeps concurrent invocations independent while sharing prepared tools", async () => {
   const entered = [createDeferred(), createDeferred()];
   const release = [createDeferred(), createDeferred()];
-  let calls = 0;
+  const owners: unknown[] = [];
   const { runtime, prepare, admitted, input } = fixture(async () => {
-    const index = calls++;
     const before = getGatewayToolCallerIdentity()?.operationalRunInstance;
+    const index = owners.push(before) - 1;
     entered[index]!.resolve();
     await release[index]!.promise;
     return jsonResult({
@@ -158,20 +158,21 @@ it("keeps concurrent invocations independent while sharing prepared tools", asyn
         before !== undefined && before === getGatewayToolCallerIdentity()?.operationalRunInstance,
     });
   });
-  const first = runtime.evaluateTrigger(input);
-  await entered[0]!.promise;
-  const second = runtime.evaluateTrigger(input);
+  const evaluated = { kind: "evaluated", state: { owned: true } };
+  const running = [runtime.evaluateTrigger(input), runtime.evaluateTrigger(input)];
   try {
     await Promise.all(entered.map((entry) => entry.promise));
     release[0]!.resolve();
-    await expect(first).resolves.toMatchObject({ kind: "evaluated", state: { owned: true } });
-    expect(getAdmittedRunDelegatedAuthority(admitted[1]!)).toBeDefined();
+    await expect(Promise.race(running)).resolves.toMatchObject(evaluated);
+    const stillRunning = admitted.filter((run) => run.operationalRunInstance === owners[1]);
+    expect(stillRunning).toHaveLength(1);
+    expect(getAdmittedRunDelegatedAuthority(stillRunning[0]!)).toBeDefined();
     release[1]!.resolve();
-    await expect(second).resolves.toMatchObject({ kind: "evaluated", state: { owned: true } });
+    await expect(Promise.all(running)).resolves.toMatchObject([evaluated, evaluated]);
     expect(prepare).toHaveBeenCalledOnce();
   } finally {
     release.forEach((entry) => entry.resolve());
-    await Promise.all([first, second]);
+    await Promise.all(running);
   }
 });
 
