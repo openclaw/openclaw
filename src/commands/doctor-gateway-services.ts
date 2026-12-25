@@ -381,7 +381,7 @@ export async function maybeRepairGatewayServiceConfig(
     );
   }
 
-  const repairPlan =
+  const rawRepairPlan =
     needsNodeRuntime && systemNodePath
       ? await buildExpectedGatewayServicePlan({
           cfg,
@@ -392,8 +392,11 @@ export async function maybeRepairGatewayServiceConfig(
           runtimePath: systemNodePath,
         })
       : expectedPlan;
+  const repairPlan = auditUi.applyServiceAuditToInstallPlan(rawRepairPlan, audit);
   const runtimeLayout =
-    repairPlan === expectedPlan ? expectedLayout : await summarizeGatewayServiceLayout(repairPlan);
+    rawRepairPlan === expectedPlan
+      ? expectedLayout
+      : await summarizeGatewayServiceLayout(repairPlan);
   if (
     runtimeLayout?.entrypointReal &&
     serviceLayout?.entrypointReal &&
@@ -617,15 +620,18 @@ export async function maybeRepairGatewayServiceConfig(
     }
   }
 
-  const updatedPlan = await buildExpectedGatewayServicePlan({
-    cfg: cfgForServiceInstall,
-    command,
-    serviceInstallEnv,
-    port: repairPort,
-    runtime: needsNodeRuntime && systemNodePath ? "node" : runtimeChoice,
-    runtimePath: needsNodeRuntime && systemNodePath ? systemNodePath : installedRuntimePath,
-    pinnedRuntimePath: pinSnapshot.pin?.path,
-  });
+  const updatedPlan = auditUi.applyServiceAuditToInstallPlan(
+    await buildExpectedGatewayServicePlan({
+      cfg: cfgForServiceInstall,
+      command,
+      serviceInstallEnv,
+      port: repairPort,
+      runtime: needsNodeRuntime && systemNodePath ? "node" : runtimeChoice,
+      runtimePath: needsNodeRuntime && systemNodePath ? systemNodePath : installedRuntimePath,
+      pinnedRuntimePath: pinSnapshot.pin?.path,
+    }),
+    audit,
+  );
   await installDoctorGatewayService({
     onFinding: options.onFinding,
     service,

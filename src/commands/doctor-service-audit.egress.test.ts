@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { SERVICE_AUDIT_CODES } from "../daemon/service-audit.js";
 import {
+  applyServiceAuditToInstallPlan,
   canRepairRuntime,
   hasRepairableServiceDefinitionDrift,
   isOperatorOwnedServiceIssue,
@@ -196,8 +197,18 @@ describe("Doctor systemd MALLOC_ARENA_MAX repair", () => {
     ).toBe(false);
   });
 
-  it("blocks unattended definition and installation repairs when allocator verification is unavailable", () => {
-    const unverifiedAudit = {
+  it("keeps unattended definition and installation repairs available while omitting unverified MALLOC_ARENA_MAX", () => {
+    const verificationNote =
+      "Could not verify whether the systemd user manager inherits MALLOC_ARENA_MAX; the allocator check is incomplete, so Doctor will leave MALLOC_ARENA_MAX unchanged.";
+    const unverifiedCleanAudit = {
+      ok: true,
+      issues: [],
+      definitionNotes: [verificationNote],
+      preserveMissingMallocArenaMax: true as const,
+    };
+    expect(hasRepairableServiceDefinitionDrift(unverifiedCleanAudit)).toBe(false);
+
+    const unverifiedKillModeAudit = {
       ok: false,
       issues: [
         {
@@ -215,10 +226,36 @@ describe("Doctor systemd MALLOC_ARENA_MAX repair", () => {
           message: "Systemd Service.KillMode differs from the installer value mixed.",
         },
       ],
-      definitionDriftError:
-        "Could not verify whether the systemd user manager inherits MALLOC_ARENA_MAX; allocator check is incomplete and automatic repair was skipped.",
+      definitionNotes: [verificationNote],
+      preserveMissingMallocArenaMax: true as const,
     };
-    expect(hasRepairableServiceDefinitionDrift(unverifiedAudit)).toBe(false);
-    expect(isServiceInstallationOnlyRepair(unverifiedAudit)).toBe(false);
+    expect(hasRepairableServiceDefinitionDrift(unverifiedKillModeAudit)).toBe(true);
+    expect(isServiceDefinitionOnlyRepair(unverifiedKillModeAudit)).toBe(true);
+
+    const unverifiedInstallAudit = {
+      ok: false,
+      issues: [
+        {
+          code: SERVICE_AUDIT_CODES.gatewayEntrypointMismatch,
+          message: "Gateway service entrypoint does not match the current install.",
+          level: "recommended" as const,
+        },
+      ],
+      definitionNotes: [verificationNote],
+      preserveMissingMallocArenaMax: true as const,
+    };
+    expect(isServiceInstallationOnlyRepair(unverifiedInstallAudit)).toBe(true);
+
+    const plan = {
+      runtime: "node" as const,
+      programArguments: ["/usr/bin/node", "/app/dist/index.js", "gateway"],
+      environment: { PATH: "/usr/bin:/bin", MALLOC_ARENA_MAX: "2" },
+      environmentValueSources: { PATH: "inline" as const, MALLOC_ARENA_MAX: "inline" as const },
+    };
+    const preservedPlan = applyServiceAuditToInstallPlan(plan, unverifiedKillModeAudit);
+    expect(preservedPlan.environment).toEqual({ PATH: "/usr/bin:/bin" });
+    expect(Object.hasOwn(preservedPlan.environment, "MALLOC_ARENA_MAX")).toBe(false);
+    expect(preservedPlan.environmentValueSources).toEqual({ PATH: "inline" });
+    expect(applyServiceAuditToInstallPlan(plan, {})).toBe(plan);
   });
 });

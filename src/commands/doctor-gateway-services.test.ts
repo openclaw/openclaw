@@ -993,38 +993,113 @@ describe("maybeRepairGatewayServiceConfig", () => {
 
   it.each([
     {
-      mode: "doctor --non-interactive",
+      mode: "doctor --non-interactive (clean unit)",
       options: { nonInteractive: true },
       isTTY: false,
       withKillMode: false,
+      withUnknownDropIn: false,
+      expectInstall: false,
+      acceptInteractivePrompt: false,
+      withVerificationNote: true,
     },
     {
-      mode: "doctor --fix --non-interactive",
+      mode: "doctor --fix --non-interactive (clean unit)",
       options: { repair: true, nonInteractive: true },
       isTTY: false,
       withKillMode: false,
+      withUnknownDropIn: false,
+      expectInstall: false,
+      acceptInteractivePrompt: false,
+      withVerificationNote: true,
     },
     {
-      mode: "interactive doctor --fix",
+      mode: "interactive doctor --fix (clean unit)",
       options: { repair: true },
       isTTY: true,
       withKillMode: false,
+      withUnknownDropIn: false,
+      expectInstall: false,
+      acceptInteractivePrompt: false,
+      withVerificationNote: true,
     },
     {
-      mode: "doctor --fix --non-interactive with KillMode drift",
+      mode: "doctor --non-interactive with KillMode drift",
+      options: { nonInteractive: true },
+      isTTY: false,
+      withKillMode: true,
+      withUnknownDropIn: false,
+      expectInstall: false,
+      acceptInteractivePrompt: false,
+      withVerificationNote: true,
+    },
+    {
+      mode: "doctor --fix --non-interactive with KillMode drift (unattended #151691)",
       options: { repair: true, nonInteractive: true },
       isTTY: false,
       withKillMode: true,
+      withUnknownDropIn: false,
+      expectInstall: true,
+      acceptInteractivePrompt: false,
+      withVerificationNote: true,
+    },
+    {
+      mode: "interactive doctor --fix with KillMode drift",
+      options: { repair: true },
+      isTTY: true,
+      withKillMode: true,
+      withUnknownDropIn: false,
+      expectInstall: true,
+      acceptInteractivePrompt: false,
+      withVerificationNote: true,
+    },
+    {
+      mode: "interactive doctor --fix accepting general repair prompt (KillMode + drop-in unknown-edit)",
+      options: { repair: true },
+      isTTY: true,
+      withKillMode: true,
+      withUnknownDropIn: true,
+      expectInstall: true,
+      acceptInteractivePrompt: true,
+      withVerificationNote: true,
+    },
+    {
+      mode: "interactive doctor accepting KillMode repair prompt",
+      options: {},
+      isTTY: true,
+      withKillMode: true,
+      withUnknownDropIn: false,
+      expectInstall: true,
+      acceptInteractivePrompt: true,
+      withVerificationNote: true,
+    },
+    {
+      mode: "doctor --fix --non-interactive with KillMode drift and inherited MALLOC_ARENA_MAX",
+      options: { repair: true, nonInteractive: true },
+      isTTY: false,
+      withKillMode: true,
+      withUnknownDropIn: false,
+      expectInstall: true,
+      acceptInteractivePrompt: false,
+      withVerificationNote: false,
     },
   ])(
-    "reports unverified inherited MALLOC_ARENA_MAX without rewriting in $mode",
-    async ({ options, isTTY, withKillMode }) => {
+    "preserves unverified or inherited MALLOC_ARENA_MAX in $mode",
+    async ({
+      options,
+      isTTY,
+      withKillMode,
+      withUnknownDropIn,
+      expectInstall,
+      acceptInteractivePrompt,
+      withVerificationNote,
+    }) => {
       mockProcessPlatform("linux");
       Object.defineProperty(process.stdin, "isTTY", { value: isTTY, configurable: true });
       await withTempDir("openclaw-doctor-malloc-unverified-", async (tmp) => {
         const pkgRoot = path.join(tmp, "pkg");
         const stateDir = path.join(tmp, "state");
         const unitPath = path.join(tmp, ".config/systemd/user/openclaw-gateway.service");
+        const dropInPath = `${unitPath}.d/override.conf`;
         await fs.mkdir(path.join(pkgRoot, "dist"), { recursive: true });
         await fs.mkdir(stateDir, { recursive: true });
         await fs.mkdir(path.dirname(unitPath), { recursive: true });
@@ -1035,11 +1110,15 @@ describe("maybeRepairGatewayServiceConfig", () => {
         const entrypoint = path.join(pkgRoot, "dist/index.js");
         await fs.writeFile(entrypoint, "export {};\n");
         await fs.writeFile(unitPath, "[Service]\nExecStart=/usr/bin/node gateway\n");
+        if (withUnknownDropIn) {
+          await fs.mkdir(path.dirname(dropInPath), { recursive: true });
+          await fs.writeFile(dropInPath, "[Service]\nUnsetEnvironment=MALLOC_ARENA_MAX=6\n");
+        }
 
         const command = {
           ...createGatewayCommand(entrypoint),
           sourcePath: unitPath,
-          definitionPaths: [unitPath],
+          definitionPaths: withUnknownDropIn ? [unitPath, dropInPath] : [unitPath],
         };
         const plan = {
           ...createGatewayCommand(entrypoint),
@@ -1048,10 +1127,11 @@ describe("maybeRepairGatewayServiceConfig", () => {
           environmentValueSources: { PATH: "inline" as const, MALLOC_ARENA_MAX: "inline" as const },
         };
         const diagnostic =
-          "Could not verify whether the systemd user manager inherits MALLOC_ARENA_MAX; allocator check is incomplete and automatic repair was skipped. Inspect the user manager environment or verify the running Gateway's MALLOC_ARENA_MAX setting before retrying.";
+          "Could not verify whether the systemd user manager inherits MALLOC_ARENA_MAX; the allocator check is incomplete, so Doctor will leave MALLOC_ARENA_MAX unchanged. Inspect the user manager environment or verify the running Gateway's MALLOC_ARENA_MAX setting before retrying.";
         mocks.readCommand.mockResolvedValue(command);
         mocks.readRuntime.mockResolvedValue({ status: "running" });
         mocks.buildGatewayInstallPlan.mockResolvedValue(plan);
+        mocks.install.mockResolvedValue(undefined);
         mocks.auditGatewayServiceConfig.mockResolvedValue({
           ok: !withKillMode,
           issues: withKillMode
@@ -1074,15 +1154,30 @@ describe("maybeRepairGatewayServiceConfig", () => {
                     sourcePath: unitPath,
                     message: "Systemd Service.KillMode differs from the installer value mixed.",
                   },
+                  ...(withUnknownDropIn
+                    ? [
+                        {
+                          kind: "unknown-edit" as const,
+                          key: "Service.UnsetEnvironment",
+                          sourcePath: dropInPath,
+                          reason: "Operator drop-in overrides installer policy.",
+                          message: "Custom systemd Service.UnsetEnvironment; not changed.",
+                        },
+                      ]
+                    : []),
                 ],
               }
             : {}),
-          definitionDriftError: diagnostic,
+          ...(withVerificationNote ? { definitionNotes: [diagnostic] } : {}),
+          preserveMissingMallocArenaMax: true,
         });
 
         const runtime = makeDoctorIo();
         const prompter = createDoctorPrompter({ runtime, options });
         const confirmSpy = vi.spyOn(prompter, "confirmRuntimeRepair");
+        if (acceptInteractivePrompt) {
+          confirmSpy.mockResolvedValue(true);
+        }
         await withEnvAsync(
           {
             HOME: tmp,
@@ -1099,11 +1194,24 @@ describe("maybeRepairGatewayServiceConfig", () => {
         );
 
         expect(runtime.error).not.toHaveBeenCalled();
-        expectNoteContaining(diagnostic, "Gateway service definition");
+        if (withVerificationNote) {
+          expectNoteContaining(diagnostic, "Gateway service definition");
+        } else {
+          expectNoNoteContaining("Could not verify", "Gateway service definition");
+        }
+        expectNoNoteContaining("MALLOC_ARENA_MAX: not set ->", "Gateway service repair preview");
         if (!withKillMode) {
           expect(confirmSpy).not.toHaveBeenCalled();
         }
-        expectNoServiceWrite("stage", "install");
+        if (expectInstall) {
+          expect(mocks.install).toHaveBeenCalledTimes(1);
+          const installArgs = mocks.install.mock.calls[0]?.[0];
+          expect(installArgs?.environment).toEqual({ PATH: "/usr/bin:/bin" });
+          expect(Object.hasOwn(installArgs?.environment ?? {}, "MALLOC_ARENA_MAX")).toBe(false);
+          expect(installArgs?.environmentValueSources).toEqual({ PATH: "inline" });
+        } else {
+          expectNoServiceWrite("stage", "install");
+        }
       });
     },
   );

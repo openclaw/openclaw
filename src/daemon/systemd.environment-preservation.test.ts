@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { buildGatewayInstallPlan } from "../commands/daemon-install-helpers.js";
 import {
+  applyServiceAuditToInstallPlan,
   hasRepairableServiceDefinitionDrift,
   isServiceDefinitionOnlyRepair,
 } from "../commands/doctor-service-audit.js";
@@ -191,7 +192,7 @@ it.skipIf(process.platform === "win32")(
 function mockSystemdManagerSnapshot(
   snapshot: SystemdManagerSnapshotFixture & {
     fragmentPath: string;
-    managerEnvironment?: string[];
+    managerEnvironment?: string[] | null;
     managerEnvironmentTruncatedBytes?: number;
     killMode?: string;
   },
@@ -212,6 +213,14 @@ function mockSystemdManagerSnapshot(
     } else if (command === "systemctl" && args[0] === "--user" && args[1] === "show") {
       stdout = `After=network-online.target\nWants=network-online.target\nRestartUSec=5s\nKillMode=${snapshot.killMode ?? "mixed"}\nLoadState=loaded\nTimeoutStopUSec=330s\nDelegate=yes\nDelegateSubgroup=gateway\n`;
     } else if (command === "systemctl" && args[0] === "--user" && args[1] === "show-environment") {
+      if (snapshot.managerEnvironment === null) {
+        return {
+          code: 1,
+          termination: "exit",
+          stdout: "",
+          stderr: "Failed to connect to bus",
+        };
+      }
       stdout = (snapshot.managerEnvironment ?? []).join("\n");
       stdoutTruncatedBytes = snapshot.managerEnvironmentTruncatedBytes;
     } else if (
@@ -575,28 +584,75 @@ it.skipIf(process.platform === "win32").each([
     expectUnknownEdit: true,
   },
   {
-    name: "truncated manager environment reports unverified diagnostic and suppresses unattended repair",
+    name: "unavailable manager environment reports unverified diagnostic without rewriting clean unit",
     baseKillMode: undefined,
     baseUnset: undefined,
     dropInLines: undefined as string[] | undefined,
     effectiveUnset: [],
-    managerEnvironment: ["OTHER_VAR=1", "SYNTHETIC_MANAGER_SECRET=manager-secret-value-456"],
-    managerEnvironmentTruncatedBytes: 19,
+    managerEnvironment: null as string[] | null | undefined,
     expectMissing: false,
     expectRepairable: false,
+    expectPreserveMissing: true,
     expectUnverifiedDiagnostic: true,
   },
   {
-    name: "KillMode=control-group with truncated manager environment reports unverified diagnostic and suppresses unattended repair",
+    name: "truncated manager environment reports unverified diagnostic without rewriting clean unit",
+    baseKillMode: undefined,
+    baseUnset: undefined,
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: ["OTHER_VAR=1", "SYNTHETIC_MANAGER_SECRET=manager-secret-value-456"] as
+      | string[]
+      | null
+      | undefined,
+    managerEnvironmentTruncatedBytes: 19,
+    expectMissing: false,
+    expectRepairable: false,
+    expectPreserveMissing: true,
+    expectUnverifiedDiagnostic: true,
+  },
+  {
+    name: "KillMode=control-group with unavailable manager environment repairs KillMode while leaving allocator intact",
     baseKillMode: "control-group",
     baseUnset: undefined,
     dropInLines: undefined as string[] | undefined,
     effectiveUnset: [],
-    managerEnvironment: ["OTHER_VAR=1", "SYNTHETIC_MANAGER_SECRET=manager-secret-value-456"],
+    managerEnvironment: null as string[] | null | undefined,
+    expectMissing: false,
+    expectRepairable: true,
+    expectPreserveMissing: true,
+    expectUnverifiedDiagnostic: true,
+  },
+  {
+    name: "KillMode=control-group with truncated manager environment repairs KillMode while leaving allocator intact",
+    baseKillMode: "control-group",
+    baseUnset: undefined,
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: ["OTHER_VAR=1", "SYNTHETIC_MANAGER_SECRET=manager-secret-value-456"] as
+      | string[]
+      | null
+      | undefined,
     managerEnvironmentTruncatedBytes: 19,
     expectMissing: false,
-    expectRepairable: false,
+    expectRepairable: true,
+    expectPreserveMissing: true,
     expectUnverifiedDiagnostic: true,
+  },
+  {
+    name: "KillMode=control-group with inherited MALLOC_ARENA_MAX=8 repairs KillMode while leaving allocator intact",
+    baseKillMode: "control-group",
+    baseUnset: undefined,
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: [
+      "MALLOC_ARENA_MAX=8",
+      "SYNTHETIC_MANAGER_SECRET=manager-secret-value-456",
+    ] as string[] | null | undefined,
+    expectMissing: false,
+    expectRepairable: true,
+    expectPreserveMissing: true,
+    expectUnverifiedDiagnostic: false,
   },
 ])(
   "evaluates effective systemd unset semantics for MALLOC_ARENA_MAX ($name)",
@@ -610,6 +666,7 @@ it.skipIf(process.platform === "win32").each([
     expectMissing,
     expectRepairable,
     expectUnknownEdit,
+    expectPreserveMissing,
     expectUnverifiedDiagnostic = false,
   }) => {
     const home = await fs.realpath(tempDirs.make("systemd-malloc-unset-"));
@@ -689,33 +746,47 @@ it.skipIf(process.platform === "win32").each([
         ),
       ).toBe(expectUnknownEdit);
     }
+    expect(audit.definitionDriftError).toBeUndefined();
+    if (expectPreserveMissing !== undefined) {
+      expect(audit.preserveMissingMallocArenaMax).toBe(expectPreserveMissing ? true : undefined);
+    }
     if (expectUnverifiedDiagnostic) {
-      expect(audit.definitionDriftError).toMatch(/could not verify.*MALLOC_ARENA_MAX/i);
-      expect(audit.definitionDriftError).toMatch(/user manager environment/i);
-      expect(audit.definitionDriftError).toMatch(/running Gateway/i);
-      expect(audit.definitionDriftError).not.toMatch(/OTHER_VAR/);
+      expect(audit.definitionNotes).toHaveLength(1);
+      expect(audit.definitionNotes?.[0]).toMatch(/could not verify.*MALLOC_ARENA_MAX/i);
+      expect(audit.definitionNotes?.[0]).toMatch(/leave MALLOC_ARENA_MAX unchanged/i);
+      expect(audit.definitionNotes?.[0]).toMatch(/user manager environment/i);
+      expect(audit.definitionNotes?.[0]).toMatch(/running Gateway/i);
+      expect(audit.definitionNotes?.[0]).not.toMatch(/OTHER_VAR/);
     } else {
-      expect(audit.definitionDriftError).toBeUndefined();
+      expect(audit.definitionNotes).toBeUndefined();
     }
     expect(hasRepairableServiceDefinitionDrift(audit)).toBe(expectRepairable);
     if (expectRepairable) {
       expect(isServiceDefinitionOnlyRepair(audit)).toBe(true);
       const managed = expectDefined(resolveManagedGatewayServiceCommand(command), "managed base");
-      const plan = await buildGatewayInstallPlan({
-        env,
-        port: 18789,
-        runtime: "node",
-        platform: "linux",
-        runtimePath: "/usr/bin/node",
-        wrapperPath,
-        existingCommand: command,
-        existingEnvironment: managed.environment,
-        existingEnvironmentValueSources: managed.environmentValueSources,
-        authStore: { version: 1, profiles: {} },
-      });
+      const plan = applyServiceAuditToInstallPlan(
+        await buildGatewayInstallPlan({
+          env,
+          port: 18789,
+          runtime: "node",
+          platform: "linux",
+          runtimePath: "/usr/bin/node",
+          wrapperPath,
+          existingCommand: command,
+          existingEnvironment: managed.environment,
+          existingEnvironmentValueSources: managed.environmentValueSources,
+          authStore: { version: 1, profiles: {} },
+        }),
+        audit,
+      );
       await stageSystemdService({ env, stdout: new PassThrough(), ...plan });
       const repairedUnit = await fs.readFile(unitPath, "utf8");
-      expect(parseSystemdInlineEnvironment(repairedUnit).MALLOC_ARENA_MAX).toBe("2");
+      if (audit.preserveMissingMallocArenaMax) {
+        expect(parseSystemdInlineEnvironment(repairedUnit).MALLOC_ARENA_MAX).toBeUndefined();
+        expect(repairedUnit).not.toContain("MALLOC_ARENA_MAX");
+      } else {
+        expect(parseSystemdInlineEnvironment(repairedUnit).MALLOC_ARENA_MAX).toBe("2");
+      }
       if (baseKillMode === "control-group") {
         expect(repairedUnit).toContain("KillMode=mixed");
       }

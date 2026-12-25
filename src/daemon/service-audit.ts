@@ -61,7 +61,9 @@ export type ServiceConfigAudit = {
   runtimeNote?: string;
   definitionDrift?: ServiceDefinitionDrift[];
   definitionDriftError?: string;
+  definitionNotes?: string[];
   definitionUnmanaged?: true;
+  preserveMissingMallocArenaMax?: true;
 };
 
 export function reportableDefinitionError(audit: ServiceConfigAudit): string | undefined {
@@ -458,8 +460,10 @@ export async function auditGatewayServiceConfig(params: {
 }): Promise<ServiceConfigAudit> {
   const issues: ServiceConfigIssue[] = [];
   const definitionDrift: ServiceDefinitionDrift[] = [];
+  const definitionNotes: string[] = [];
   let definitionDriftError: string | undefined;
   let definitionUnmanaged = false;
+  let preserveMissingMallocArenaMax = false;
   const platform = params.platform ?? process.platform;
   if (params.expectedCommand) {
     auditGatewayInstallPreservation(
@@ -540,12 +544,17 @@ export async function auditGatewayServiceConfig(params: {
     const expectedMallocArenaMax = normalizeOptionalString(
       params.expectedDurableEnvironment?.MALLOC_ARENA_MAX,
     );
-    const canRepairMissingMallocArenaMax = Boolean(
+    const missingInlineMallocArenaMax = Boolean(
       params.command?.sourcePath &&
       expectedMallocArenaMax &&
       !definitionUnmanaged &&
-      !params.command.stateIdentityUnverified &&
       !Object.hasOwn(environment, "MALLOC_ARENA_MAX") &&
+      !Object.hasOwn(params.command.managedDefinition?.environment ?? {}, "MALLOC_ARENA_MAX"),
+    );
+    const canRepairMissingMallocArenaMax = Boolean(
+      missingInlineMallocArenaMax &&
+      expectedMallocArenaMax &&
+      !params.command?.stateIdentityUnverified &&
       !hasOperatorMallocArenaMaxReset(params.command, expectedMallocArenaMax),
     );
     let inheritedMallocArenaMaxState: Promise<SystemdInheritedMallocArenaMaxState> | undefined;
@@ -590,10 +599,16 @@ export async function auditGatewayServiceConfig(params: {
           sourcePath: params.command.sourcePath,
           message: `Gateway service Environment.MALLOC_ARENA_MAX is missing; installer sets ${expectedMallocArenaMax}.`,
         });
-      } else if (inheritedState === "unavailable") {
-        definitionDriftError =
-          "Could not verify whether the systemd user manager inherits MALLOC_ARENA_MAX; allocator check is incomplete and automatic repair was skipped. Inspect the user manager environment or verify the running Gateway's MALLOC_ARENA_MAX setting before retrying.";
+      } else {
+        preserveMissingMallocArenaMax = true;
+        if (inheritedState === "unavailable") {
+          definitionNotes.push(
+            "Could not verify whether the systemd user manager inherits MALLOC_ARENA_MAX; the allocator check is incomplete, so Doctor will leave MALLOC_ARENA_MAX unchanged. Inspect the user manager environment or verify the running Gateway's MALLOC_ARENA_MAX setting before retrying.",
+          );
+        }
       }
+    } else if (missingInlineMallocArenaMax) {
+      preserveMissingMallocArenaMax = true;
     }
   }
 
@@ -630,6 +645,8 @@ export async function auditGatewayServiceConfig(params: {
     ...(runtimeNote ? { runtimeNote } : {}),
     ...(definitionDrift.length ? { definitionDrift } : {}),
     ...(definitionDriftError ? { definitionDriftError } : {}),
+    ...(definitionNotes.length ? { definitionNotes } : {}),
     ...(definitionUnmanaged ? { definitionUnmanaged: true as const } : {}),
+    ...(preserveMissingMallocArenaMax ? { preserveMissingMallocArenaMax: true as const } : {}),
   };
 }

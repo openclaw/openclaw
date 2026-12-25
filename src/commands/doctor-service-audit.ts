@@ -142,10 +142,38 @@ export function formatGatewayServiceRepairPreview(params: {
   return { preview, unresolvedFindings };
 }
 
+export function applyServiceAuditToInstallPlan(
+  plan: GatewayInstallPlan,
+  audit: Pick<ServiceConfigAudit, "preserveMissingMallocArenaMax">,
+): GatewayInstallPlan {
+  if (!audit.preserveMissingMallocArenaMax) {
+    return plan;
+  }
+  if (
+    !Object.hasOwn(plan.environment, "MALLOC_ARENA_MAX") &&
+    !Object.hasOwn(plan.environmentValueSources ?? {}, "MALLOC_ARENA_MAX")
+  ) {
+    return plan;
+  }
+  const { MALLOC_ARENA_MAX: _omitted, ...environment } = plan.environment;
+  if (!plan.environmentValueSources) {
+    return { ...plan, environment };
+  }
+  const { MALLOC_ARENA_MAX: _omittedSource, ...environmentValueSources } =
+    plan.environmentValueSources;
+  const { environmentValueSources: _allSources, ...rest } = plan;
+  return {
+    ...rest,
+    environment,
+    ...(Object.keys(environmentValueSources).length > 0 ? { environmentValueSources } : {}),
+  };
+}
+
 export function reportServiceDefinitionDrift(audit: ServiceConfigAudit) {
   const definitionError = reportableDefinitionError(audit);
   const messages = [
     ...(audit.definitionDrift ?? []).map((fact) => fact.message),
+    ...(audit.definitionNotes ?? []),
     ...(definitionError ? [definitionError] : []),
   ];
   if (messages.length > 0) {

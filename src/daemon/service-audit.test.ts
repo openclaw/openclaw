@@ -1016,18 +1016,21 @@ describe("auditGatewayServiceConfig systemd", () => {
       managerEnv: ["MALLOC_ARENA_MAX=8", "SYNTHETIC_MANAGER_SECRET=manager-secret-canary"],
       command: {},
       expectMissing: false,
+      expectPreserveMissing: true,
     },
     {
       name: "inherited empty value without unit unset",
       managerEnv: ["MALLOC_ARENA_MAX="],
       command: {},
       expectMissing: false,
+      expectPreserveMissing: true,
     },
     {
       name: "ANSI-C quoted inherited value with non-matching UnsetEnvironment",
       managerEnv: ["MALLOC_ARENA_MAX=$'8 '"],
       command: { mallocArenaMaxUnset: ["4"] },
       expectMissing: false,
+      expectPreserveMissing: true,
     },
     {
       name: "inherited value cleared by matching UnsetEnvironment",
@@ -1042,18 +1045,20 @@ describe("auditGatewayServiceConfig systemd", () => {
       expectMissing: true,
     },
     {
-      name: "unavailable user manager environment fails closed",
+      name: "unavailable user manager environment leaves allocator intact with warning",
       managerEnv: null,
       command: {},
       expectMissing: false,
+      expectPreserveMissing: true,
       expectUnverifiedDiagnostic: true,
     },
     {
-      name: "truncated user manager environment fails closed",
+      name: "truncated user manager environment leaves allocator intact with warning",
       managerEnv: ["OTHER_VAR=1", "SYNTHETIC_MANAGER_SECRET=manager-secret-canary"],
       managerEnvExtra: { stdoutTruncatedBytes: 19 },
       command: {},
       expectMissing: false,
+      expectPreserveMissing: true,
       expectUnverifiedDiagnostic: true,
     },
   ])(
@@ -1063,6 +1068,7 @@ describe("auditGatewayServiceConfig systemd", () => {
       managerEnvExtra,
       command,
       expectMissing,
+      expectPreserveMissing = false,
       expectUnverifiedDiagnostic = false,
     }) => {
       await drainingUnit();
@@ -1092,17 +1098,87 @@ describe("auditGatewayServiceConfig systemd", () => {
       expect(
         (result.definitionDrift ?? []).some((fact) => fact.key === "Environment.MALLOC_ARENA_MAX"),
       ).toBe(expectMissing);
+      expect(result.definitionDriftError).toBeUndefined();
+      expect(result.preserveMissingMallocArenaMax).toBe(expectPreserveMissing ? true : undefined);
       if (expectUnverifiedDiagnostic) {
-        expect(result.definitionDriftError).toMatch(/could not verify.*MALLOC_ARENA_MAX/i);
-        expect(result.definitionDriftError).toMatch(/user manager environment/i);
-        expect(result.definitionDriftError).toMatch(/running Gateway/i);
-        expect(result.definitionDriftError).not.toMatch(/OTHER_VAR/);
+        expect(result.definitionNotes).toHaveLength(1);
+        expect(result.definitionNotes?.[0]).toMatch(/could not verify.*MALLOC_ARENA_MAX/i);
+        expect(result.definitionNotes?.[0]).toMatch(/leave MALLOC_ARENA_MAX unchanged/i);
+        expect(result.definitionNotes?.[0]).toMatch(/user manager environment/i);
+        expect(result.definitionNotes?.[0]).toMatch(/running Gateway/i);
+        expect(result.definitionNotes?.[0]).not.toMatch(/OTHER_VAR/);
       } else {
-        expect(result.definitionDriftError).toBeUndefined();
+        expect(result.definitionNotes).toBeUndefined();
       }
       expect(JSON.stringify(result)).not.toMatch(/SYNTHETIC_MANAGER_SECRET|manager-secret-canary/);
     },
   );
+
+  it.each([
+    {
+      name: "preserves KillMode unattended repair when user manager environment is unavailable",
+      managerEnv: null,
+      expectUnverifiedDiagnostic: true,
+    },
+    {
+      name: "preserves KillMode unattended repair when user manager environment is truncated",
+      managerEnv: ["OTHER_VAR=1", "SYNTHETIC_MANAGER_SECRET=manager-secret-canary"],
+      managerEnvExtra: { stdoutTruncatedBytes: 19 },
+      expectUnverifiedDiagnostic: true,
+    },
+    {
+      name: "preserves KillMode unattended repair and inherited MALLOC_ARENA_MAX=8",
+      managerEnv: ["MALLOC_ARENA_MAX=8", "SYNTHETIC_MANAGER_SECRET=manager-secret-canary"],
+      expectUnverifiedDiagnostic: false,
+    },
+  ])("$name", async ({ managerEnv, managerEnvExtra, expectUnverifiedDiagnostic }) => {
+    await writeUnit([...network, "KillMode=control-group", "TimeoutStopSec=330"]);
+    manager(
+      [
+        "LoadState=loaded",
+        ...network.slice(0, 2),
+        "RestartUSec=5s",
+        "KillMode=control-group",
+        "TimeoutStopUSec=5min 30s",
+      ],
+      managerEnv,
+      managerEnvExtra,
+    );
+    const result = await audit(
+      {
+        sourcePath: unitPath,
+        definitionPaths: [unitPath],
+      },
+      {
+        env: env(),
+        expectedDurableEnvironment: { MALLOC_ARENA_MAX: "2" },
+      },
+    );
+    expect(hasIssue(result, codes.systemdKillModeControlGroup)).toBe(true);
+    expect(hasIssue(result, codes.gatewayMallocArenaMaxMissing)).toBe(false);
+    expect(result.definitionDrift).toContainEqual(
+      expect.objectContaining({ kind: "outdated", key: "Service.KillMode" }),
+    );
+    expect(result.definitionDrift).not.toContainEqual(
+      expect.objectContaining({ key: "Environment.MALLOC_ARENA_MAX" }),
+    );
+    expect(result.definitionDrift?.some((fact) => fact.kind === "unknown-edit")).toBe(false);
+    expect(result.definitionDriftError).toBeUndefined();
+    expect(result.preserveMissingMallocArenaMax).toBe(true);
+    if (expectUnverifiedDiagnostic) {
+      expect(result.definitionNotes).toHaveLength(1);
+      expect(result.definitionNotes?.[0]).toMatch(/could not verify.*MALLOC_ARENA_MAX/i);
+      expect(result.definitionNotes?.[0]).toMatch(/leave MALLOC_ARENA_MAX unchanged/i);
+      expect(result.definitionNotes?.[0]).toMatch(/user manager environment/i);
+      expect(result.definitionNotes?.[0]).toMatch(/running Gateway/i);
+    } else {
+      expect(result.definitionNotes).toBeUndefined();
+    }
+    expect(JSON.stringify(result)).not.toMatch(/SYNTHETIC_MANAGER_SECRET|manager-secret-canary/);
+    expect(
+      execSystemctlUserMock.mock.calls.filter(([, args]) => args[0] === "show-environment"),
+    ).toHaveLength(1);
+  });
 
   it.each([
     {
@@ -1204,13 +1280,17 @@ describe("auditGatewayServiceConfig systemd", () => {
           (fact) => fact.kind === "outdated" && fact.key === "Service.KillMode",
         ),
       ).toBe(true);
+      expect(result.definitionDriftError).toBeUndefined();
+      expect(result.preserveMissingMallocArenaMax).toBe(expectMissing ? undefined : true);
       if (expectUnverifiedDiagnostic) {
-        expect(result.definitionDriftError).toMatch(/could not verify.*MALLOC_ARENA_MAX/i);
-        expect(result.definitionDriftError).toMatch(/user manager environment/i);
-        expect(result.definitionDriftError).toMatch(/running Gateway/i);
-        expect(result.definitionDriftError).not.toMatch(/OTHER_VAR/);
+        expect(result.definitionNotes).toHaveLength(1);
+        expect(result.definitionNotes?.[0]).toMatch(/could not verify.*MALLOC_ARENA_MAX/i);
+        expect(result.definitionNotes?.[0]).toMatch(/leave MALLOC_ARENA_MAX unchanged/i);
+        expect(result.definitionNotes?.[0]).toMatch(/user manager environment/i);
+        expect(result.definitionNotes?.[0]).toMatch(/running Gateway/i);
+        expect(result.definitionNotes?.[0]).not.toMatch(/OTHER_VAR/);
       } else {
-        expect(result.definitionDriftError).toBeUndefined();
+        expect(result.definitionNotes).toBeUndefined();
       }
       expect(JSON.stringify(result)).not.toMatch(/SYNTHETIC_MANAGER_SECRET|manager-secret-canary/);
       if (expectMissing || expectUnverifiedDiagnostic) {
