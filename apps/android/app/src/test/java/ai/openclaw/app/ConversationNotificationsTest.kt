@@ -277,10 +277,12 @@ class ConversationNotificationsTest {
     val notification =
       postAssistantReply(
         target,
-        "**The nightly backup now takes 38 minutes instead of 4 hours 10 minutes.** Details are in `backup.log`.",
+        "**The nightly backup now takes 38 minutes instead of 4 hours 10 minutes.** Details are in `backup.log`.\n\n" +
+          "- [x] Back up photos\n- [ ] Verify restore",
       )
     val expected =
-      "The nightly backup now takes 38 minutes instead of 4 hours 10 minutes. Details are in backup.log."
+      "The nightly backup now takes 38 minutes instead of 4 hours 10 minutes. Details are in backup.log.\n" +
+        "- ☑ Back up photos\n- ☐ Verify restore"
 
     assertEquals(expected, notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
     val style = requireNotNull(NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification))

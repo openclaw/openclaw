@@ -3,6 +3,8 @@ package ai.openclaw.app
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.ui.chat.chatMarkdownExtensions
+import ai.openclaw.app.ui.chat.parseChatMarkdown
 import ai.openclaw.app.ui.isHomeSession
 import ai.openclaw.app.ui.sessionPresentationTitle
 import android.Manifest
@@ -31,14 +33,11 @@ import androidx.core.graphics.drawable.IconCompat
 import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
-import org.commonmark.Extension
-import org.commonmark.ext.autolink.AutolinkExtension
-import org.commonmark.ext.gfm.strikethrough.StrikethroughExtension
-import org.commonmark.ext.gfm.tables.TablesExtension
-import org.commonmark.ext.task.list.items.TaskListItemsExtension
+import org.commonmark.ext.task.list.items.TaskListItemMarker
 import org.commonmark.node.Code
 import org.commonmark.node.Link
-import org.commonmark.parser.Parser
+import org.commonmark.node.Node
+import org.commonmark.renderer.NodeRenderer
 import org.commonmark.renderer.text.CoreTextContentNodeRenderer
 import org.commonmark.renderer.text.TextContentNodeRendererContext
 import org.commonmark.renderer.text.TextContentRenderer
@@ -364,22 +363,10 @@ private suspend fun boundedConversationReplyStep(
     null
   }
 
-private val notificationMarkdownExtensions: List<Extension> =
-  listOf(
-    AutolinkExtension.create(),
-    StrikethroughExtension.create(),
-    TablesExtension.create(),
-    TaskListItemsExtension.create(),
-  )
-
-private val notificationMarkdownParser: Parser by lazy {
-  Parser.builder().extensions(notificationMarkdownExtensions).build()
-}
-
 private val notificationPlainTextRenderer: TextContentRenderer by lazy {
   TextContentRenderer
     .builder()
-    .extensions(notificationMarkdownExtensions)
+    .extensions(chatMarkdownExtensions)
     .nodeRendererFactory { context: TextContentNodeRendererContext ->
       object : CoreTextContentNodeRenderer(context) {
         override fun visit(code: Code) {
@@ -390,10 +377,18 @@ private val notificationPlainTextRenderer: TextContentRenderer by lazy {
           visitChildren(link)
         }
       }
+    }.nodeRendererFactory { context: TextContentNodeRendererContext ->
+      object : NodeRenderer {
+        override fun getNodeTypes(): Set<Class<out Node>> = setOf(TaskListItemMarker::class.java)
+
+        override fun render(node: Node) {
+          context.writer.write(if ((node as TaskListItemMarker).isChecked) "☑ " else "☐ ")
+        }
+      }
     }.build()
 }
 
-internal fun conversationNotificationPlainText(markdown: String): String = notificationPlainTextRenderer.render(notificationMarkdownParser.parse(markdown)).trim()
+internal fun conversationNotificationPlainText(markdown: String): String = notificationPlainTextRenderer.render(parseChatMarkdown(markdown)).trim()
 
 internal class ConversationReplyNotifier(
   private val context: Context,
