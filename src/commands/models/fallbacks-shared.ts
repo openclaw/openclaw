@@ -81,8 +81,13 @@ export async function listFallbacksCommand(
   }
 }
 
-function fallbackKey(key: string, raw: string) {
-  return appendAuthProfileSuffix(key, splitTrailingAuthProfile(raw).profile);
+function fallbackKey(key: string, raw: string, alias?: string) {
+  const { model, profile } = splitTrailingAuthProfile(raw);
+  const slash = model.indexOf("/");
+  const suffix = slash > 0 ? raw.trim().slice(slash + 1) : "";
+  return suffix && alias?.trim().toLowerCase() === suffix.trim().toLowerCase()
+    ? key
+    : appendAuthProfileSuffix(key, profile);
 }
 
 export async function changeFallbacksCommand(
@@ -109,13 +114,16 @@ export async function changeFallbacksCommand(
       const canonicalKey = nextModels
         ? upsertCanonicalModelConfigEntry(nextModels, resolved, context)
         : modelKey(resolved.provider, resolved.model);
-      const targetKey = fallbackKey(canonicalKey, modelRaw);
       const existing = getFallbacks(cfg, params.key);
       const entries = getFallbacks(runtimeConfig, params.key);
-      const refs = resolveModelRefsFromEntries({ cfg: runtimeConfig, entries });
-      const existingKeys = entries.map((raw, index) => {
-        const ref = refs[index];
-        return ref ? fallbackKey(modelKey(ref.provider, ref.model), raw) : undefined;
+      const [target, ...refs] = resolveModelRefsFromEntries({
+        cfg: runtimeConfig,
+        entries: [modelRaw, ...entries],
+      });
+      const targetKey = fallbackKey(canonicalKey, modelRaw, target?.alias);
+      const existingKeys = refs.map((entry, index) => {
+        const key = entry && modelKey(entry.ref.provider, entry.ref.model);
+        return key && fallbackKey(key, entries[index] ?? "", entry.alias);
       });
       const fallbacks =
         params.action === "add"
@@ -136,7 +144,7 @@ export async function changeFallbacksCommand(
       ...resolveModelRefsFromEntries({
         cfg: runtimeConfig,
         entries: getFallbacks(runtimeConfig, params.key),
-      }),
+      }).map((entry) => entry?.ref),
     ],
   );
 

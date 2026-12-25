@@ -366,19 +366,18 @@ it("resolves built-in and authored aliases without activating unused providers",
   expect(fs.existsSync(marker)).toBe(false);
 });
 
-it("keeps fallback accounts distinct when adding and removing the same model", async () => {
-  const work = "fixture/current@fixture:work";
-  const backup = "fixture/current@fixture:backup";
+it("keeps fallback accounts distinct and preserves literal-@ aliases", async () => {
+  const [work, backup] = ["fixture/current@fixture:work", "fixture/current@fixture:backup"];
+  config.agents!.defaults!.models = { "fixture/current": { alias: "fast@work" } };
   config.agents!.defaults!.model = { fallbacks: [work] };
   writeConfig();
-
   await fallback("add", "fixture/legacy@fixture:backup");
-  expectModel({ fallbacks: [work, backup] });
-  expect(defaults()?.models).toEqual({ "fixture/current": {} });
+  await fallback("add", "fixture/fast@work");
+  expectModel({ fallbacks: [work, backup, "fixture/current"] });
+  expect(defaults()?.models).toEqual({ "fixture/current": { alias: "fast@work" } });
+  await fallback("remove", "fixture/fast@work");
   await fallback("remove", backup);
-  await expect(fallback("remove", `${backup}\nforged`)).rejects.toThrow(
-    `Fallback not found: ${backup}\\nforged.`,
-  );
+  await expect(fallback("remove", `${backup}\nforged`)).rejects.toThrow(`${backup}\\nforged.`);
   expectModel({ fallbacks: [work] });
 });
 

@@ -205,7 +205,7 @@ function resolveAuthoredModelAliasTarget(params: {
 export function resolveModelRefsFromEntries(params: {
   cfg: OpenClawConfig;
   entries: readonly string[];
-}): Array<ModelRef | undefined> {
+}): Array<{ ref: ModelRef; alias?: string } | undefined> {
   const aliasIndex = buildModelAliasIndex({
     cfg: params.cfg,
     defaultProvider: DEFAULT_PROVIDER,
@@ -218,7 +218,7 @@ export function resolveModelRefsFromEntries(params: {
       defaultProvider: DEFAULT_PROVIDER,
       aliasIndex,
     });
-    return resolved ? canonicalizer.ref(resolved.ref) : undefined;
+    return resolved ? { ref: canonicalizer.ref(resolved.ref), alias: resolved.alias } : undefined;
   });
 }
 
