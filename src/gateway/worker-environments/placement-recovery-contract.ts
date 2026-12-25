@@ -3,6 +3,7 @@ import type {
   WorkerDispatchEnvironmentService,
   WorkerDispatchPlacementStore,
 } from "./placement-dispatch-failure.js";
+import type { WorkerPlacementRunnerAvailabilityReader } from "./placement-projector.js";
 import type { WorkerSessionPlacementProjection } from "./placement-read-projection.types.js";
 import type { WithPreparedWorkerWorkspaceRecovery } from "./placement-reclaim-contract.js";
 import type { WorkerSessionPlacementIdentity, WorkerSessionTurnClaim } from "./placement-record.js";
@@ -33,6 +34,7 @@ export type PlacementRecoveryDeps = {
     | "supportsProviderExecutionMode"
   >;
   failure: Omit<PlacementFailureActions, "cancelProvisioning">;
+  runnerAvailability: Pick<WorkerPlacementRunnerAvailabilityReader, "read">;
   workspaceOperations: WorkerWorkspaceOperationCoordinator;
   resolveWorkspace: (params: WorkerSessionPlacementIdentity) => Promise<WorkerSessionWorkspace>;
   withPreparedRecovery: WithPreparedWorkerWorkspaceRecovery;

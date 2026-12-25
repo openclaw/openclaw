@@ -400,8 +400,14 @@ export async function recoverPendingWorkspaceResults(
               await environments.stopTunnel(active.environmentId, active.activeOwnerEpoch);
               assertPreservedEnvironment();
             }
+            const awaitingDevice =
+              reclaimResult &&
+              !stagedResultRef &&
+              pending.workspaceAcceptedAtMs === null &&
+              deps.runnerAvailability.read(active)?.status === "offline";
             const teardownRequired =
               !preserveEnvironment &&
+              !awaitingDevice &&
               (!sameGatewayInstance ||
                 reclaimResult ||
                 Boolean(stagedResultRef) ||

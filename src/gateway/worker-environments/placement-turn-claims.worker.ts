@@ -164,6 +164,9 @@ export const placementTurnClaimOperations = {
               patch: { recoveryError: null },
             });
       const claim = createPlacementTurnClaimOps(runtime).claimReclaimWorkspaceResult(input.claim);
+      if (resumed) {
+        createPlacementWorkspaceResultOps(runtime).handoffWorkspaceResultRecovery(claim);
+      }
       return { ...resumed, claim, placement: getRequired(runtime.read(), claim.sessionId) };
     },
   ),

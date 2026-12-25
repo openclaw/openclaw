@@ -170,9 +170,8 @@ describe("worker placement restart recovery", () => {
       expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
 
       const claim = vi.spyOn(placements, "claimReclaimWorkspaceResult");
-      const restarted = await createHarness(support.testState.stateDb, placements, {
-        workspacePath,
-      });
+      const options = { workspacePath, deviceRunnerAvailable: false };
+      const restarted = await createHarness(support.testState.stateDb, placements, options);
       restarted.markEnvironmentNodeDeviceId("interrupted-worker-node");
       if (mode === "stale interrupted drain") {
         restarted.markEnvironmentProtocolFeatures([]);
@@ -244,6 +243,7 @@ describe("worker placement restart recovery", () => {
       await expect(fs.readFile(path.join(workspacePath, "result.txt"), "utf8")).resolves.toBe(
         "base\n",
       );
+      options.deviceRunnerAvailable = true;
       await restarted.service.reconcileActive(
         mode === "stop recorded as failed" ? active.environmentId : undefined,
       );

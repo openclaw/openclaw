@@ -72,10 +72,8 @@ export function createPlacementRecoveryActions(
   const startupClaims = new Map(
     initialPlacements.map((placement) => [placement.sessionId, placement.turnClaim]),
   );
-  const failedAtStartup = new Map(
-    initialPlacements.flatMap((placement) =>
-      placement.state === "failed" ? [[placement.sessionId, placement.generation] as const] : [],
-    ),
+  const failedAtStartup = new Set(
+    initialPlacements.flatMap(({ state, sessionId }) => (state === "failed" ? [sessionId] : [])),
   );
   let orphanCleanupPending: PendingWorkspaceResultOrphanCleanup | undefined;
 
@@ -87,8 +85,7 @@ export function createPlacementRecoveryActions(
       !environmentId ||
       activeOwnerEpoch === null ||
       (placement.state === "failed" &&
-        (placement.turnClaim ||
-          failedAtStartup.get(placement.sessionId) !== placement.generation)) ||
+        (placement.turnClaim || !failedAtStartup.has(placement.sessionId))) ||
       !isExactAttachedEnvironment(environments.get(environmentId), placement)
     ) {
       return false;
@@ -117,6 +114,7 @@ export function createPlacementRecoveryActions(
         assertCurrent,
         placement.state === "failed" ? placement.generation : undefined,
       ));
+    failedAtStartup.delete(placement.sessionId);
     await placements.retainInterruptedTurnWorkspace(claim, assertCurrent);
     return true;
   };
