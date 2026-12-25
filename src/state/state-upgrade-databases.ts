@@ -34,7 +34,10 @@ import {
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
-import { formatAgentDatabaseCorruptionRepairHint } from "../infra/state-migrations.agent-owner-guidance.js";
+import {
+  formatAgentDatabaseCorruptionRepairHint,
+  formatAgentDatabaseOwnershipRepairHint,
+} from "../infra/state-migrations.agent-owner-guidance.js";
 import { detectLegacyApnsRegistrations } from "../infra/state-migrations.apns.js";
 import { detectLegacyAuditLogs } from "../infra/state-migrations.audit-checkpoints.js";
 import { detectLegacyChannelPairingState } from "../infra/state-migrations.channel-pairing.js";
@@ -151,7 +154,6 @@ export async function discoverDatabases(
   let stateAppVersion: string | undefined;
   let retainedAgentIds = new Set<string>();
   let registeredAgents: Array<{ agentId: string; path: string }> = [];
-  let claimantsOf: ReturnType<typeof createAgentDatabaseClaimantLookup> = () => [];
   const add = async (
     kind: DatabaseTarget["kind"],
     inputPath: string,
@@ -280,10 +282,21 @@ export async function discoverDatabases(
     let ownershipRefusal: string | undefined;
     if (kind === "agent" && image.storedOwner) {
       const storedOwner = normalizeAgentId(image.storedOwner);
-      const conflicting = claimantsOf(pathname).find((claimant) => claimant !== storedOwner);
+      const isConflicting = (claimant: string) => claimant !== storedOwner;
+      const configured = claimants.configured(pathname).find(isConflicting);
+      const namedOwner = agentId ? normalizeAgentId(agentId) : storedOwner;
+      const recorded = isConflicting(namedOwner)
+        ? inferredFromFolder
+          ? claimants.registered(pathname).find(isConflicting)
+          : namedOwner
+        : undefined;
+      const conflicting = configured ?? recorded;
       if (conflicting) {
         owner = conflicting;
-        ownershipRefusal = `Refused agent ${conflicting}: database ${pathname} belongs to agent ${storedOwner}; requested agent ${conflicting}. The database was not changed. In the config, let only agent ${storedOwner} use this folder (agentDir and session.store), or give agent ${conflicting} a different folder, then retry.`;
+        const repair = configured
+          ? `In the config, let only agent ${storedOwner} use this folder (agentDir and session.store), or give agent ${conflicting} a different folder, then retry.`
+          : formatAgentDatabaseOwnershipRepairHint(pathname);
+        ownershipRefusal = `Refused agent ${conflicting}: database ${pathname} belongs to agent ${storedOwner}; requested agent ${conflicting}. The database was not changed. ${repair}`;
       } else if (inferredFromFolder) {
         owner = storedOwner;
       }
@@ -304,7 +317,7 @@ export async function discoverDatabases(
     env,
     registeredDatabases: registeredAgents,
   });
-  claimantsOf = createAgentDatabaseClaimantLookup(config, env, registeredAgents);
+  const claimants = createAgentDatabaseClaimantLookup(config, env, registeredAgents);
   let agents: string[] = [];
   try {
     agents = fs.readdirSync(path.join(stateDir, "agents"));

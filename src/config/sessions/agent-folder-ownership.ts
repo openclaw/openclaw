@@ -3,6 +3,7 @@ import path from "node:path";
 import { listGatewayOwnedAgentIds } from "../../agents/agent-roster.js";
 import { resolveAgentDir } from "../../agents/agent-scope-config.js";
 import { hasErrnoCode } from "../../infra/errno.js";
+import { isValidAgentId, normalizeAgentId } from "../../routing/session-key.js";
 import { agentEngineInput } from "../../state/openclaw-agent-db-engine.js";
 import { createOpenClawAgentDatabasePathMatcher } from "../../state/openclaw-agent-db.paths.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
@@ -153,6 +154,14 @@ export function createAgentDatabaseClaimantLookup(
   for (const agentId of new Set([...sessionAgentIds, ...listGatewayOwnedAgentIds(cfg)])) {
     claims.push([nativeAgentDatabasePath(cfg, agentId, env), [agentId]]);
   }
-  const lookup = indexByPhysicalPath(claims, (previous, next) => [...previous, ...next]);
-  return (pathname: string): readonly string[] => lookup(pathname)?.value ?? [];
+  const registrations = registeredDatabases
+    .filter((entry) => isValidAgentId(entry.agentId))
+    .map((entry) => [entry.path, [normalizeAgentId(entry.agentId)]] as const);
+  const append = (previous: readonly string[], next: readonly string[]) => [...previous, ...next];
+  const configured = indexByPhysicalPath<readonly string[]>(claims, append);
+  const registered = indexByPhysicalPath<readonly string[]>(registrations, append);
+  return {
+    configured: (pathname: string) => configured(pathname)?.value ?? [],
+    registered: (pathname: string) => registered(pathname)?.value ?? [],
+  };
 }
