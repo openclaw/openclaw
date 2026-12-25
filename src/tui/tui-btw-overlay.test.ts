@@ -6,7 +6,10 @@ import { createBtwPresenter } from "./tui-btw-overlay.js";
 import { createTuiCommandHandlersHarness } from "./tui-command-handlers-test-support.js";
 import { createOverlayHandle } from "./tui-overlay-handle.test-support.js";
 
-vi.mock("../infra/clipboard.js", () => ({ copyToClipboard: vi.fn(async () => true) }));
+vi.mock("../infra/clipboard.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/clipboard.js")>()),
+  copyToClipboard: vi.fn(async () => true),
+}));
 
 function setup(screenReader = true) {
   const openOverlay = vi.fn((_component: Component) => createOverlayHandle());
