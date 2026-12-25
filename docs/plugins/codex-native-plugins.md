@@ -133,20 +133,13 @@ New conversations use current `codexPlugins` settings. Side questions recheck pe
 
 ## Scheduled automations
 
-Creating an automation from an authenticated owner’s Codex turn records available
-apps and approval limits. Scheduled runs use those limits and your current policy.
+An authenticated owner’s Codex turn records app access. Scheduled runs enforce saved and current permissions.
 
-- **Unattended calls:** hosted apps must be allowed by the saved access and current policy.
-  Registered native MCP calls with `allow_destructive_actions: true` can proceed independently.
-  Saved runs, including **Run now**, decline native-plugin and hosted-app approval requests sent to OpenClaw. Run history records the reason. Codex keeps its configured reviewer for native confirmations handled inside Codex.
-- **Access loss:** a changed account or runtime, revoked app, narrower policy, or
-  unavailable inventory stops app actions and reports how to restore access.
-- **`toolsAllow`:** a finite list must match the creator's available tools. If an
-  app tool name cannot be carried, the create or edit is rejected and names the
-  entry. Remove the entry only if the job works without that tool.
-- **Edits:** execution or requester changes retire app access. Reauthorize as the
-  current requester in the recorded Codex session and account, or pause and recreate.
-- **Without saved access:** hosted apps stay disabled. OpenClaw subagents started by a scheduled turn and their automatic completion turns also run without hosted apps. Other tools keep their normal policy. If managed settings require apps, reauthorize the automation or ask an administrator to allow disabling apps for these turns.
+- **Approvals:** OpenClaw declines interactive app and native-plugin requests from saved runs, including **Run now**. Run history gives the reason. Codex keeps its configured reviewer and handles approval-free native MCP calls.
+- **Access loss:** account or runtime changes, revocation, narrower policy, or unavailable inventory stop app actions and show recovery steps.
+- **`toolsAllow`:** finite lists must match the creator’s available tools. Create or edit errors name unsupported app tools.
+- **Edits:** execution or requester changes retire app access. Reauthorize from the recorded Codex session and account, or pause and recreate.
+- **Without saved access:** hosted apps stay disabled. OpenClaw subagents of scheduled runs and their automatic completions also run without hosted apps. When managed settings require apps, reauthorize the job or ask an administrator to allow disabling apps.
 
 See [Automations](/automation/cron-jobs#codex-apps-in-scheduled-automations).
 

@@ -206,8 +206,10 @@ const enCron = {
       acceptTransfer: "Accept and use my account",
       saveUsingOwnAccount: "Save using my account",
       pendingOwnerAuthorization: "The owner must authorize future runs using their account.",
+      pendingOwnerSignIn:
+        "The owner must authorize future runs. Sign in as the owner with Gateway access that supports scheduled runs. The owner also needs access to the target agent and conversations.",
       pendingOwnerHostAuthorization:
-        "The owner needs administrator access to authorize future runs. The owner or an administrator can assign this automation to another profile.",
+        "Host automations require administrator access to authorize future runs. The owner or an administrator can assign this automation to another profile.",
       authorizeOwnerExecution: "Authorize future runs",
       saveUsingOwnAccountHelp:
         "You’ll own this automation. Future runs use your account and permissions. Saving replaces any existing connected-app approval. Use Run now for an immediate run.",

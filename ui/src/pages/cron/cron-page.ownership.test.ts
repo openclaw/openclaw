@@ -1441,9 +1441,7 @@ it("lets the owner pause a host command while only administrators can enable or 
   };
   expect(await controls(job)).toEqual({ disabled: false, run: false });
   expect(await controls(pending)).toEqual({ disabled: true, run: false });
-  expect(page.textContent).toContain(
-    "The owner needs administrator access to authorize future runs",
-  );
+  expect(page.textContent).toContain("Host automations require administrator access");
   expect(page.querySelector('[data-test-id="cron-authorize-owner-execution"]')).toBeNull();
   expect(await controls(paused)).toEqual({ disabled: true, run: false });
   page.querySelector<HTMLButtonElement>('[data-test-id="cron-edit"]')!.click();
@@ -1457,7 +1455,7 @@ it("lets the owner pause a host command while only administrators can enable or 
   await page.settle();
   expect(await controls(paused)).toEqual({ disabled: false, run: true });
   expect(await controls(pending)).toEqual({ disabled: true, run: false });
-  expect(page.textContent).toContain("The owner must authorize future runs using their account");
-  expect(page.textContent).not.toContain("The owner needs administrator access");
+  expect(page.textContent).toContain("Gateway access that supports scheduled runs");
+  expect(page.textContent).not.toContain("Host automations require administrator access");
   expect(page.querySelector('[data-test-id="cron-authorize-owner-execution"]')).toBeNull();
 });

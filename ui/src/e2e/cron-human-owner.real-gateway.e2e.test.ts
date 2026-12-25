@@ -1246,9 +1246,8 @@ suite.define(() => {
     await waitForControlUiGatewayReady(member);
     const notice = member.locator('[data-test-id="cron-owner-authorization-pending"]');
     await notice.waitFor();
-    expect(await notice.textContent()).toContain(
-      "The owner needs administrator access to authorize future runs.",
-    );
+    await captureAccountProof(member, notice, "member-host");
+    expect(await notice.textContent()).toContain("Host automations require administrator access");
     expect(await member.locator('[data-test-id="cron-authorize-owner-execution"]').count()).toBe(0);
     expect(await member.locator('[data-test-id="cron-toggle-enabled"] input').isDisabled()).toBe(
       true,
@@ -1285,8 +1284,10 @@ suite.define(() => {
     const notice = page.locator('[data-test-id="cron-owner-authorization-pending"]');
     await notice.waitFor();
     await captureAccountProof(page, notice, "live-only-host");
-    expect(await notice.textContent()).toContain("The owner must authorize future runs");
-    expect(await notice.textContent()).not.toContain("needs administrator access");
+    expect(await notice.textContent()).toContain("Gateway access that supports scheduled runs");
+    expect(await notice.textContent()).not.toContain(
+      "Host automations require administrator access",
+    );
     expect(await page.locator('[data-test-id="cron-authorize-owner-execution"]').count()).toBe(0);
     expect(await page.locator('[data-test-id="cron-toggle-enabled"] input').isDisabled()).toBe(
       true,
@@ -1398,6 +1399,11 @@ suite.define(() => {
     const authorize = alice.locator('[data-test-id="cron-authorize-owner-execution"]');
     await authorize.waitFor();
     expect(await admin.locator('[data-test-id="cron-authorize-owner-execution"]').count()).toBe(0);
+    const adminNotice = admin.locator('[data-test-id="cron-owner-authorization-pending"]');
+    await captureAccountProof(admin, adminNotice, "admin-pending");
+    expect(await adminNotice.textContent()).toContain(
+      "Gateway access that supports scheduled runs",
+    );
     const adminResume = admin.locator('[data-test-id="cron-toggle-enabled"] input');
     expect(await adminResume.isDisabled()).toBe(true);
     await expect(
