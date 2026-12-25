@@ -173,6 +173,7 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       narrationFormat: status.format,
       plan: planSteps,
       diffStat: resolveDiffStat(),
+      maxOutputChars: params.maxOutputChars,
     });
   };
 

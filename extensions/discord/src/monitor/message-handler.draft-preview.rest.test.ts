@@ -226,6 +226,43 @@ function pushTool(
 }
 
 describe("Discord draft preview REST lifecycle", () => {
+  it("keeps sending and editing an overflowing plan within the Discord limit", async () => {
+    const { controller, visible, stream, requests } = createContinuationHarness({
+      realTimers: true,
+      discordConfig: {
+        streaming: {
+          mode: "progress",
+          progress: { label: false, toolProgress: true, maxLines: 24, maxLineChars: 100 },
+        },
+      },
+    });
+    const plan = Array.from({ length: 50 }, (_, index) => ({
+      step: `Step ${index + 1} ${index > 1 && index < 23 ? "x".repeat(100) : "short"}`,
+      status:
+        index === 0
+          ? ("completed" as const)
+          : index === 1
+            ? ("in_progress" as const)
+            : ("pending" as const),
+    }));
+    await controller.pushPlanProgress(plan);
+    await controller.flush();
+    expect(visible.size).toBe(1);
+    let [content] = visible.values();
+    expect(content!.length).toBeLessThanOrEqual(2_000);
+    expect(content).toContain("Step 3");
+    expect(content).toMatch(/\d+ more/u);
+    const nextPlan = plan.slice();
+    nextPlan[1] = { ...nextPlan[1]!, status: "completed" };
+    await controller.pushPlanProgress(nextPlan);
+    await controller.flush();
+    [content] = visible.values();
+    expect(content!.length).toBeLessThanOrEqual(2_000);
+    expect(content).toContain("Step 3");
+    expect(requests).toContain("PATCH");
+    expect(stream.isStopped()).toBe(false);
+  });
+
   it("keeps ambient room events private even with default progress", async () => {
     const { controller, visible } = createContinuationHarness({
       discordConfig: {},

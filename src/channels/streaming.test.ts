@@ -205,7 +205,7 @@ it("preserves SDK summary exit priority over a full plan", () => {
 });
 
 it.each([
-  { maxLines: 1, steps: plan, expected: ["✅ 1/3 done · 2 more"] },
+  { maxLines: 1, steps: plan, expected: ["✅ 2 more · 1/3 done"] },
   {
     maxLines: 3,
     steps: [
@@ -213,7 +213,7 @@ it.each([
       step("Active", "in_progress"),
       ...["Next", "Later", "Last"].map((name) => step(name)),
     ],
-    expected: ["✅ 1/5 done · 2 more", "▸ Active", "▢ Next"],
+    expected: ["✅ 2 more · 1/5 done", "▸ Active", "▢ Next"],
   },
   {
     maxLines: 4,
@@ -222,17 +222,17 @@ it.each([
       step("Active", "in_progress"),
       ...["Next", "Later", "Last"].map((name) => step(name)),
     ],
-    expected: ["✅ 1/5 done", "▸ Active", "▢ Next", "… 2 more"],
+    expected: ["✅ 1 more · 1/5 done", "▸ Active", "▢ Next", "▢ Later"],
   },
   {
     maxLines: 3,
     steps: [step("Earlier"), step("Active", "in_progress"), step("Next"), step("Last")],
-    expected: ["✅ 0/4 done · 2 more", "▸ Active", "▢ Next"],
+    expected: ["✅ 2 more · 0/4 done", "▸ Active", "▢ Next"],
   },
   {
     maxLines: 3,
     steps: [step("First"), step("Second"), step("Third"), step("Fourth")],
-    expected: ["✅ 0/4 done · 2 more", "▢ First", "▢ Second"],
+    expected: ["✅ 2 more · 0/4 done", "▢ First", "▢ Second"],
   },
   {
     maxLines: 2,
@@ -254,13 +254,59 @@ it("shows upcoming plan steps and an omission count in a bounded channel draft",
   ];
   expect(draftText([], { label: false, maxLines: 8 }, { plan: steps })).toBe(
     [
-      "✅ 1/12 done",
+      "✅ 4 more · 1/12 done",
       "▸ Active",
-      ...Array.from({ length: 5 }, (_, index) => `▢ Pending ${index + 1}`),
-      "… 5 more",
+      ...Array.from({ length: 6 }, (_, index) => `▢ Pending ${index + 1}`),
     ].join("\n"),
   );
 });
+
+it("keeps parallel running steps visible ahead of pending steps", () => {
+  const steps = Array.from({ length: 12 }, (_, index) =>
+    step(
+      `Step ${index + 1}`,
+      index === 0 ? "completed" : index === 1 || index === 11 ? "in_progress" : "pending",
+    ),
+  );
+  const rendered = formatChecklist(steps, { maxLines: 8, maxLineChars: 120 }).join("\n");
+  expect(rendered).toContain("▸ Step 2");
+  expect(rendered).toContain("▸ Step 12");
+  expect(rendered).toContain("▢ Step 3");
+});
+
+it("keeps the omitted count visible in a narrow summary", () => {
+  const steps = [
+    step("Done", "completed"),
+    step("Active", "in_progress"),
+    ...Array.from({ length: 10 }, (_, index) => step(`Pending ${index + 1}`)),
+  ];
+  const rendered = formatChecklist(steps, { maxLines: 3, maxLineChars: 12 }).join("\n");
+  expect(rendered).toContain("9 more");
+});
+
+it.each([24, 100_000])(
+  "keeps a long plan within the channel's draft character limit (%i rows)",
+  (maxLines) => {
+    const longPlan = Array.from({ length: 50 }, (_, index) =>
+      step(
+        `Step ${index + 1} ${index > 1 && index < 23 ? "x".repeat(100) : "short"}`,
+        index === 0 ? "completed" : index === 1 ? "in_progress" : "pending",
+      ),
+    );
+    const rendered = draftText(
+      [],
+      { maxLines, maxLineChars: 100, label: false },
+      {
+        plan: longPlan,
+        maxOutputChars: 2000,
+      },
+    );
+    expect(rendered.length).toBeLessThanOrEqual(2000);
+    expect(rendered).toContain("Step 2");
+    expect(rendered).toContain("Step 3");
+    expect(rendered).toMatch(/\d+ more/u);
+  },
+);
 
 it.each([
   {

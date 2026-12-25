@@ -20,11 +20,33 @@ describe.each([false, true])("progress draft item labels (rich=%s)", (richMessag
     const text = render({ lines: [], plan }, 120).text;
     expect(text).toContain("Step 2");
     expect(text).toContain("Step 3");
-    expect(text).toContain("Step 7");
-    expect(text).not.toContain("Step 8");
-    expect(text).toContain("… 5 more");
+    expect(text).toContain("Step 8");
+    expect(text).not.toContain("Step 9");
+    expect(text).toContain("4 more");
     expect(text.indexOf("Step 2")).toBeLessThan(text.indexOf("Step 3"));
-    expect(text.indexOf("Step 7")).toBeLessThan(text.indexOf("… 5 more"));
+    expect(text.indexOf("4 more")).toBeLessThan(text.indexOf("Step 2"));
+  });
+
+  it("keeps the omitted count in narrow plan summaries", () => {
+    const plan = Array.from({ length: 12 }, (_, index) => ({
+      step: `Step ${index + 1}`,
+      status:
+        index === 0
+          ? ("completed" as const)
+          : index === 1
+            ? ("in_progress" as const)
+            : ("pending" as const),
+    }));
+    const preview = renderPreview(
+      { lines: [], plan },
+      {
+        richMessages,
+        toolProgress: true,
+        maxLines: 3,
+        maxLineChars: 12,
+      },
+    );
+    expect(preview.text).toContain("9 more");
   });
 
   it("renders plain notes as literal prose", () => {
