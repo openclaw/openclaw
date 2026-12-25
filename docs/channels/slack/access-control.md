@@ -201,6 +201,8 @@ briefly reconnect Slack; the Gateway keeps running.
     <a id="bot-messages" />
     **Bot messages.** `allowBots` defaults to `true`: messages from other bots follow the same access and mention rules. Set `false` to ignore them, or `"mentions"` to always require a mention. Channel settings override account settings, which override `channels.slack.allowBots`.
 
+    With `"mentions"`, replies in this bot's threads still count as mentions, so two bots can keep answering each other without tagging. Set `requireExplicitBotMention: true` to require a real mention from other bots. People can still follow up without one, and authorized text commands still work. It resolves from the channel entry, then `"*"`, then the account, then `channels.slack.requireExplicitBotMention`. Default: `false`.
+
     A bot's channel message also requires one of these, or it is dropped:
 
     - the sending bot is listed in that channel's `users`

@@ -21,6 +21,7 @@ export type SlackDmConfig = ChannelGroupDmConfig;
 
 export type SlackChannelConfig = Omit<CommonChannelGroupConfig, "allowFrom"> & {
   requireMentionInBotThreads?: boolean;
+  requireExplicitBotMention?: boolean;
   ignoreOtherMentions?: boolean;
   replyToMode?: ReplyToMode;
   allowBots?: boolean | "mentions";
@@ -107,6 +108,7 @@ export type SlackAccountConfig = Omit<
     userTokenReadOnly?: boolean;
     requireMention?: boolean;
     requireMentionInBotThreads?: boolean;
+    requireExplicitBotMention?: boolean;
     implicitMentions?: ChannelImplicitMentionsConfig;
     unfurlLinks?: boolean;
     unfurlMedia?: boolean;

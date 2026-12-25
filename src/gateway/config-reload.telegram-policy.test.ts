@@ -130,6 +130,21 @@ it.each([
 });
 
 it.each([
+  "channels.slack.requireExplicitBotMention",
+  "channels.slack.accounts.support.requireExplicitBotMention",
+  "channels.slack.channels.C123.requireExplicitBotMention",
+  "channels.slack.accounts.support.channels.C123.requireExplicitBotMention",
+])("applies %s without restarting Slack", async (changedPath) => {
+  const { slackSetupPlugin } = await loadBundledPluginFacade<{
+    slackSetupPlugin: ChannelPlugin;
+  }>({ pluginId: "slack", artifactBasename: "setup-plugin-api.ts" });
+  setActivePluginRegistry(
+    createTestRegistry([{ pluginId: "slack", plugin: slackSetupPlugin, source: "test" }]),
+  );
+  expect(isNoopGatewayReloadPlan(buildGatewayReloadPlan([changedPath]))).toBe(true);
+});
+
+it.each([
   [
     "the channel",
     (allowFrom: string[]): OpenClawConfig => ({ channels: { whatsapp: { allowFrom } } }),

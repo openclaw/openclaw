@@ -793,7 +793,15 @@ export async function prepareSlackMessage(params: {
             ? "implicit_thread"
             : "none";
 
-  if (isBotMessage && allowBotsSetting === "mentions" && isRoomish && !effectiveWasMentioned) {
+  const requireExplicitBotMention =
+    channelConfig?.requireExplicitBotMention ?? account.config.requireExplicitBotMention ?? false;
+  const isAuthorizedCommand = allowTextCommands && hasControlCommandInMessage && commandAuthorized;
+  if (
+    isBotMessage &&
+    allowBotsSetting === "mentions" &&
+    isRoomish &&
+    (!effectiveWasMentioned || (requireExplicitBotMention && !wasMentioned && !isAuthorizedCommand))
+  ) {
     return drop("bot-missing-mention");
   }
 
