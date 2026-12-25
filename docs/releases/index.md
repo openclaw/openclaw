@@ -15,7 +15,7 @@ who contributed, with links to the source changes.
 
 <CardGroup cols={2}>
   <Card title="v2026.12.21" href="/releases/2026.12.21">
-    Ask about a recording, sign in on your agent’s browser tab, or check another computer without installing OpenClaw on it.
+    Let your agent repair failing automation checks, organize chats with drag and drop, and manage other computers over SSH.
   </Card>
   <Card title="v2026.12.20" href="/releases/2026.12.20">
     More reliable chat recovery, Telegram attachments, updates, and memory search.
