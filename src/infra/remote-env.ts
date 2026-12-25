@@ -1,4 +1,4 @@
-import { isWSLEnv } from "./wsl.js";
+import { isWSL, isWSLEnv } from "./wsl.js";
 
 export function isRemoteEnvironment(options?: { wsl?: boolean }): boolean {
   return Boolean(
@@ -12,4 +12,9 @@ export function isRemoteEnvironment(options?: { wsl?: boolean }): boolean {
       !process.env.WAYLAND_DISPLAY &&
       !(options?.wsl ?? isWSLEnv())),
   );
+}
+
+// A WSL shell on the user's own machine: the Windows browser reaches its Gateway on localhost.
+export async function isLocalWslSession(): Promise<boolean> {
+  return process.platform === "linux" && (await isWSL()) && !isRemoteEnvironment({ wsl: true });
 }

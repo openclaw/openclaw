@@ -6,7 +6,7 @@ import { readConfigFileSnapshot } from "../config/config.js";
 import { openUrlPrivately } from "../infra/browser-handoff.js";
 import { copyToClipboard } from "../infra/clipboard.js";
 import { resolveControlUiBrowser } from "../infra/control-ui-browser.js";
-import { isRemoteEnvironment } from "../infra/remote-env.js";
+import { isLocalWslSession, isRemoteEnvironment } from "../infra/remote-env.js";
 import { defaultRuntime, ExitError, type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { sleep } from "../utils/sleep.js";
@@ -360,7 +360,7 @@ export async function dashboardCommand(
   let opened = false;
   let hint: string | undefined;
   if (!options.noOpen) {
-    const browserSupport = await detectBrowserOpenSupport();
+    const browserSupport = await detectBrowserOpenSupport({ localFile: true });
     const browser = browserSupport.ok ? await resolveControlUiBrowser() : { canOpen: false };
     if (browser.notice) {
       runtime.log(browser.notice);
@@ -370,7 +370,14 @@ export async function dashboardCommand(
         ? await openUrlPrivately(browserUrl, browser.openOptions)
         : await openUrlPrivately(browserUrl);
     }
-    if (!browserSupport.ok || (!opened && (!copied || !browser.canOpen) && isRemoteEnvironment())) {
+    if (!browserSupport.ok && (await isLocalWslSession())) {
+      hint = copied
+        ? "No browser opener found. Open the copied one-time pairing URL in your Windows browser."
+        : "No browser opener found. The dashboard is reachable from your Windows browser.";
+    } else if (
+      !browserSupport.ok ||
+      (!opened && (!copied || !browser.canOpen) && isRemoteEnvironment())
+    ) {
       hint = formatControlUiSshHint({
         port,
         basePath,

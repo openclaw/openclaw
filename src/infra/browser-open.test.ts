@@ -167,7 +167,7 @@ describe("browser support and launch", () => {
     await expect(detectSupport()).resolves.toEqual({ ok: false });
   });
 
-  it("prefers wslview on WSL and reports no support without wslview or Windows interop", async () => {
+  it("prefers wslview on WSL and reports no support without an opener", async () => {
     detect.mockImplementation(async (binary) => binary === "wslview");
     mockProcessPlatform("linux");
     vi.stubEnv("WSL_DISTRO_NAME", "Ubuntu");
@@ -178,12 +178,14 @@ describe("browser support and launch", () => {
     openedWith("wslview", url);
 
     detect.mockResolvedValue(false);
-    await expect(detectSupport()).resolves.toEqual({ ok: false });
+    await expect(detectSupport({ localFile: true })).resolves.toEqual({ ok: false });
   });
 
   describe("WSL without wslview", () => {
     const rundll32 = "/mnt/c/Windows/System32/rundll32.exe";
     const handoffFile = "/tmp/openclaw-browser-handoff-X/handoff.html";
+    const sharedHandoffUrl =
+      "file://wsl.localhost/Ubuntu/tmp/openclaw-browser-handoff-X/handoff.html";
 
     beforeEach(() => {
       mockProcessPlatform("linux");
@@ -211,44 +213,39 @@ describe("browser support and launch", () => {
         vi.stubEnv(key, "1");
         vi.stubEnv("DISPLAY", "localhost:10.0");
 
-        await expect(detectSupport()).resolves.toEqual({ ok: false });
-        await expect(openUrl(url)).resolves.toBe(false);
+        await expect(detectSupport({ localFile: true })).resolves.toEqual({ ok: false });
         await expect(openLocalFile(handoffFile)).resolves.toBe(false);
         expect(launch).not.toHaveBeenCalled();
       },
     );
 
-    it("opens URLs in the Windows browser through WSL interop", async () => {
-      await expect(detectSupport()).resolves.toEqual({ ok: true });
-      await expect(openUrl(url)).resolves.toBe(true);
+    it("keeps the Windows opener out of the generic URL path", async () => {
+      await expect(detectSupport()).resolves.toEqual({ ok: false });
+      await expect(openUrl(url)).resolves.toBe(false);
+      expect(launch).not.toHaveBeenCalled();
+    });
 
-      openedWith(rundll32, "url.dll,FileProtocolHandler", url);
+    it("hands the Windows browser the private handoff file through the distro share", async () => {
+      await expect(detectSupport({ localFile: true })).resolves.toEqual({ ok: true });
+      await expect(openLocalFile(handoffFile)).resolves.toBe(true);
+
+      openedWith(rundll32, "url.dll,FileProtocolHandler", sharedHandoffUrl);
       // A rundll32.exe found on PATH could be planted; only the System32 copy is used.
       expect(detect).not.toHaveBeenCalledWith("rundll32.exe");
     });
 
-    it("hands the Windows browser the private handoff file through the distro share", async () => {
-      await expect(openLocalFile(handoffFile)).resolves.toBe(true);
-
-      openedWith(
-        rundll32,
-        "url.dll,FileProtocolHandler",
-        "file://wsl.localhost/Ubuntu/tmp/openclaw-browser-handoff-X/handoff.html",
-      );
-    });
-
     it("keeps an installed Linux opener ahead of WSL interop", async () => {
       detect.mockImplementation(async (binary) => binary === "xdg-open" || binary === rundll32);
-      await expect(openUrl(url)).resolves.toBe(true);
-      openedWith("xdg-open", url);
+      await expect(openLocalFile(handoffFile)).resolves.toBe(true);
+      openedWith("xdg-open", `file://${handoffFile}`);
       expect(detect).not.toHaveBeenCalledWith(rundll32);
     });
 
     it("uses WSL interop when xdg-open has no display", async () => {
       vi.stubEnv("DISPLAY", "");
       detect.mockImplementation(async (binary) => binary === "xdg-open" || binary === rundll32);
-      await expect(openUrl(url)).resolves.toBe(true);
-      openedWith(rundll32, "url.dll,FileProtocolHandler", url);
+      await expect(openLocalFile(handoffFile)).resolves.toBe(true);
+      openedWith(rundll32, "url.dll,FileProtocolHandler", sharedHandoffUrl);
     });
 
     it("does not launch when wslpath cannot map the handoff file", async () => {
@@ -258,7 +255,7 @@ describe("browser support and launch", () => {
 
     it("reports no support when Windows System32 is not mounted", async () => {
       detect.mockResolvedValue(false);
-      await expect(detectSupport()).resolves.toEqual({ ok: false });
+      await expect(detectSupport({ localFile: true })).resolves.toEqual({ ok: false });
     });
   });
 

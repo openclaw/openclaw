@@ -5,13 +5,14 @@ import {
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { formatUserCliCommand } from "../daemon/durable-service-entrypoint.js";
 import { callGateway } from "../gateway/call.js";
 import { resolveGatewayCredentialsWithSecretInputs } from "../gateway/credentials-secret-inputs.js";
 import { READ_SCOPE } from "../gateway/operator-scopes.js";
 import { openUrlPrivately } from "../infra/browser-handoff.js";
 import { resolveControlUiBrowser } from "../infra/control-ui-browser.js";
+import { isLocalWslSession } from "../infra/remote-env.js";
 import type { SystemPresence } from "../infra/system-presence.js";
-import { isWSL } from "../infra/wsl.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
 import { sleep } from "../utils.js";
@@ -127,7 +128,7 @@ export async function runBrowserHatchHandoff(params: {
   if (params.suppressTokenOutput === true || params.config.gateway?.controlUi?.enabled === false) {
     return false;
   }
-  const browserSupport = await detectBrowserOpenSupport();
+  const browserSupport = await detectBrowserOpenSupport({ localFile: true });
   const browser = browserSupport.ok ? await resolveControlUiBrowser() : { canOpen: false };
   const canOpenBrowser = browserSupport.ok && browser.canOpen;
   let target: BrowserHatchTarget;
@@ -240,8 +241,7 @@ export async function runBrowserHatchHandoff(params: {
       env.CODESPACES,
     );
     const directRemoteDisplay = remoteBind && target.tlsConfig?.enabled === true;
-    // A local WSL Gateway is already reachable from the Windows browser on localhost.
-    const localWsl = !remoteSession && process.platform === "linux" && (await isWSL());
+    const localWsl = await isLocalWslSession();
     const tunnelHint =
       !directRemoteDisplay && !localWsl && (!canOpenBrowser || remoteSession)
         ? (target.sshHint ??
@@ -285,7 +285,9 @@ export async function runBrowserHatchHandoff(params: {
   const stopWaiting = async () => {
     if (params.announceTerminalFallback === true) {
       await params.prompter.note(
-        t("wizard.guided.browserHandoffTimedOut"),
+        t("wizard.guided.browserHandoffTimedOut", {
+          dashboardCommand: await formatUserCliCommand("dashboard"),
+        }),
         t("wizard.guided.browserHandoffTitle"),
       );
     }

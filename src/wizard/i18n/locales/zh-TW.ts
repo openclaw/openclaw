@@ -352,7 +352,7 @@ export const zh_TW = {
       browserHandoffOpening: "正在開啟 Control UI 儀表板並等待連線…",
       browserHandoffReady: "瀏覽器已準備好 — 之後可以在設定中找到我。",
       browserHandoffTimedOut:
-        "儀表板沒有連線，設定將在終端機中繼續。之後可執行 `openclaw dashboard` 開啟它。",
+        "儀表板沒有連線，設定將在終端機中繼續。之後可執行 `{dashboardCommand}` 開啟它。",
       browserHandoffTitle: "在瀏覽器中繼續",
       codingAgentQuip:
         "我看到這台機器上有 {labels} — 品味不錯。等 AI 就緒後，我還能把它們的記憶一併帶過來。",

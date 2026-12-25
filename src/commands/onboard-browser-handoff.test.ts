@@ -225,6 +225,13 @@ it("gives a local WSL session the localhost URL without SSH tunnel advice", asyn
   expect(displayed).toContain("setup continues here in the terminal");
 });
 
+it("names the selected profile in the terminal fallback message", async () => {
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+  sharedMocks.callGateway.mockReset().mockResolvedValue([]);
+  expect(await runHandoff({ announceTerminalFallback: true }, 300_000)).toBe(false);
+  expect(displayedNotes()).toContain("Open it later with `openclaw --profile work dashboard`.");
+});
+
 it("leaves the timeout message to callers that do not switch to the terminal UI", async () => {
   sharedMocks.callGateway.mockReset().mockResolvedValue([]);
   expect(await runHandoff({}, 300_000)).toBe(false);
