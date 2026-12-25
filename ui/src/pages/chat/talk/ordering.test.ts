@@ -278,6 +278,52 @@ describe("browser Talk provider item ordering", () => {
     expect(call.writes()).toHaveLength(0);
   });
 
+  async function startHoursReadback() {
+    const call = await start(undefined, "gpt-live-test");
+    const itemId = "item_hours";
+    const binding = { runId: "consult-run", messageId: "consult-reply" };
+    call.dispatch({
+      event: "talk.event",
+      payload: {
+        voiceSessionId: "voice-1",
+        talkEvent: {
+          sessionId: "voice-1",
+          type: "tool.result",
+          itemId,
+          final: true,
+          payload: { name: "openclaw_agent_consult", result: binding },
+        },
+      },
+    });
+    emit(call.peer, { type: "delegation.context.appended", delegation_item_id: itemId });
+    return { call, itemId };
+  }
+
+  it.each([undefined, "", "  "])(
+    "closes a linked caption when its own turn ends without words (%j)",
+    async (transcript) => {
+      const { call } = await startHoursReadback();
+      const turn = { id: "hours", role: "assistant" };
+      emit(call.peer, { type: "turn.created", turn });
+      emit(call.peer, { type: "output_transcript.added", item: { text: "Open on Sundays" } });
+      expect(call.entryStates()[0]?.findConsultReply).toBeDefined();
+      emit(call.peer, { type: "turn.done", turn: { ...turn, transcript } });
+      emit(call.peer, { type: "turn.created", turn: { id: "next", role: "assistant" } });
+      emit(call.peer, { type: "output_transcript.added", item: { text: "New reply." } });
+      expect(call.entryStates()).toMatchObject([
+        { text: "Open on Sundays", isStreaming: false },
+        { text: "New reply.", isStreaming: true },
+      ]);
+      expect(call.entryStates()[1]?.findConsultReply).toBeUndefined();
+      emit(call.peer, {
+        type: "turn.done",
+        turn: { id: "next", role: "assistant", transcript: "New reply." },
+      });
+      await waitForFast(() => expect(call.saved()).toEqual(["New reply."]));
+      expect(call.writes()[0]?.params.delegationItemId).toBeUndefined();
+    },
+  );
+
   it.each([
     { created: true, text: "Other question." },
     { created: true, text: "" },
@@ -287,23 +333,7 @@ describe("browser Talk provider item ordering", () => {
   ])(
     "keeps another turn's final ($text) out of a readback with turn.created=$created",
     async ({ created, text }) => {
-      const call = await start(undefined, "gpt-live-test");
-      const itemId = "item_hours";
-      const binding = { runId: "consult-run", messageId: "consult-reply" };
-      call.dispatch({
-        event: "talk.event",
-        payload: {
-          voiceSessionId: "voice-1",
-          talkEvent: {
-            sessionId: "voice-1",
-            type: "tool.result",
-            itemId,
-            final: true,
-            payload: { name: "openclaw_agent_consult", result: binding },
-          },
-        },
-      });
-      emit(call.peer, { type: "delegation.context.appended", delegation_item_id: itemId });
+      const { call, itemId } = await startHoursReadback();
       const turn = { id: "hours", role: "assistant" };
       if (created) {
         emit(call.peer, { type: "turn.created", turn });
