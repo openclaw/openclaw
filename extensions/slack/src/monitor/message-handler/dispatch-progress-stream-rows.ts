@@ -121,24 +121,32 @@ export function planSlackRolloverCloseout(roll: {
   admittedTaskIds?: ReadonlySet<string>;
   title: string;
 }) {
-  const kept: AnyChunk[] = [{ type: "plan_update", title: roll.title }];
+  const realKept: AnyChunk[] = [{ type: "plan_update", title: roll.title }];
+  const closeoutKept: AnyChunk[] = [{ type: "plan_update", title: roll.title }];
   for (const chunk of roll.full ?? []) {
     if (
       chunk.type === "task_update" &&
       (roll.previous.tasks.has(chunk.id) || roll.admittedTaskIds?.has(chunk.id))
     ) {
-      kept.push(
+      realKept.push(chunk.status === "in_progress" ? { ...chunk, status: "complete" } : chunk);
+      closeoutKept.push(
         chunk.status === "in_progress" || chunk.status === "pending"
           ? { ...chunk, status: "complete" }
           : chunk,
       );
     }
   }
-  return reconcileSlackNativeTaskChunks({
+  const { snapshot } = reconcileSlackNativeTaskChunks({
     previous: roll.previous,
     finalStatus: "complete",
-    chunks: kept,
+    chunks: realKept,
   });
+  const { chunks } = reconcileSlackNativeTaskChunks({
+    previous: roll.previous,
+    finalStatus: "complete",
+    chunks: closeoutKept,
+  });
+  return { chunks, snapshot };
 }
 
 export function resolveSlackRollReason(
