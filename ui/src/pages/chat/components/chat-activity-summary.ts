@@ -1,4 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { DELIVERY_TARGET_STATES } from "../../../../../src/chat/message-delivery-receipt.js";
 import {
   singleActivityIssue,
   type ActivityIssue,
@@ -180,8 +181,11 @@ export function summarizeOperations(
     const { state, targets } =
       (name === "message" && readMessageDelivery(card, args, outcome)) || {};
     if (targets) {
-      for (const [target, count] of Object.entries(targets) as [keyof typeof targets, number][]) {
-        tally[target] = (tally[target] ?? 0) + count;
+      for (const target of DELIVERY_TARGET_STATES) {
+        const count = targets[target];
+        if (count) {
+          tally[target] = (tally[target] ?? 0) + count;
+        }
       }
       deliveries.tools.add(name);
       continue;
