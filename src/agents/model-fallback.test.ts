@@ -779,6 +779,27 @@ describe("runWithModelFallback", () => {
     },
   );
 
+  it("tries a model on cooldown again when the network is back", async () => {
+    const agentDir = installAuthStore(
+      apiKeyStore(["anthropic"], {
+        "anthropic:default": { cooldownUntil: Date.now() + 60_000, cooldownReason: "rate_limit" },
+      }),
+    );
+    const failure = new FailoverError("Connection failed", { reason: "timeout" });
+    const run = failInOrder(failure, failure).mockResolvedValue("ok");
+    await runWithModelFallback({
+      ...configuredFallback("anthropic/claude-opus-4-6", ["groq/openai/gpt-oss-120b"]),
+      agentDir,
+      startsOver: vi.fn(async () => false).mockResolvedValueOnce(true),
+      run,
+    });
+    expect(run.mock.calls.map(([provider]) => provider)).toEqual([
+      "anthropic",
+      "groq",
+      "anthropic",
+    ]);
+  });
+
   it("keeps raw provider schema errors in fallback summaries", async () => {
     const rawError =
       "400 The following tools cannot be used with reasoning.effort 'minimal': web_search.";

@@ -611,6 +611,11 @@ export async function recoverEmbeddedRunAttempt(input: {
       maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
       idleTimedOut,
       failoverEligible: currentAttemptReplaySafe || canHandOffSilentTurn,
+      fallbackAfterRetry:
+        failureReason === "timeout" &&
+        settledRunTools &&
+        canContinueTranscript &&
+        canContinueToolResults,
       connectionFailureReplaySafe:
         isConnectionFailureCode(retryCode) &&
         currentAttemptReplaySafe &&

@@ -15,6 +15,8 @@ import {
 } from "../../../infra/agent-run-registry.js";
 import { sleepWithAbort } from "../../../infra/backoff.js";
 import { flushDiagnosticsTimeline } from "../../../infra/diagnostics-timeline.js";
+import { isNetworkOffline } from "../../../infra/net/network-offline.js";
+import type { Model } from "../../../llm/types.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { forceFullGc } from "../../../test-utils/retention.js";
 import { addSession, deleteSession, markExited } from "../../bash-process-registry.js";
@@ -54,6 +56,11 @@ vi.mock("../../../infra/backoff.js", async (importOriginal) => ({
   sleepWithAbort: vi.fn(async () => {}),
 }));
 
+// mock-isolation: the machine running the tests cannot be taken offline.
+vi.mock("../../../infra/net/network-offline.js", () => ({
+  isNetworkOffline: vi.fn(async () => false),
+}));
+
 const tempDirs = createTempDirTracker();
 const requireRecord = createRequireRecord("record", "expected-label-object-capitalized");
 const PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE =
@@ -86,6 +93,25 @@ it.each(["ECONNREFUSED"])(
     expect(sleepWithAbort).toHaveBeenCalledOnce();
   },
 );
+
+it.each([
+  ["a finished command", {}, false],
+  ["a command that still runs", { asyncStarted: true }, true],
+  ["a certificate error", { errorCode: "CERT_HAS_EXPIRED" }, true],
+])("waits for the network after %s only if no fallback can follow", async (_, scenario, waits) => {
+  vi.mocked(isNetworkOffline).mockResolvedValueOnce(true);
+  const effectiveModel = { baseUrl: "https://models.example.test/v1" } as Model;
+  const { recovery, onAgentEvent } = await recoverAfterTransportDrop({
+    fallbackConfigured: true,
+    isFinalFallbackAttempt: false,
+    effectiveModel,
+    ...scenario,
+  });
+  vi.mocked(isNetworkOffline).mockReset().mockResolvedValue(false);
+  expect(recovery.action).toBe("retry");
+  const statuses = onAgentEvent.mock.calls.map(([event]) => event.data.reason);
+  expect(statuses).toEqual([waits ? "offline" : "timeout"]);
+});
 
 const localProviderOwner = {
   id: "ollama",

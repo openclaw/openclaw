@@ -818,34 +818,6 @@ it("tries the fallback before waiting, and waits once the fallback has failed", 
   await checkRetry({ reason: "overloaded", failoverEligible: true }, false);
 });
 
-it.each([true, false])(
-  "tries the earlier models again after the last one waited, if that repeats nothing: %s",
-  async (failoverEligible) => {
-    const modelWorkState: RunModelWorkState = { hasModelWork: false };
-    const primary = "https://primary.example.test/v1";
-    const primaryModel = { ...effectiveModel, baseUrl: primary };
-    controller = createRetryController({
-      runtime: { snapshot: () => ({ ...remoteRuntime.snapshot(), effectiveModel: primaryModel }) },
-      fallbackConfigured: true,
-      runParams: { modelWorkState, timeoutMs: 2 },
-    });
-    await checkRetry({ reason: "server_error", failoverEligible: true }, false);
-    mocks.isNetworkOffline.mockResolvedValueOnce(true);
-    controller = createRetryController({
-      runtime: remoteRuntime,
-      fallbackConfigured: true,
-      runParams: { modelWorkState, isFinalFallbackAttempt: true },
-    });
-    await checkRetry({ reason: "timeout", failoverEligible });
-    expect(mocks.isNetworkOffline).toHaveBeenLastCalledWith(
-      effectiveModel.baseUrl,
-      undefined,
-      new Set([primary, effectiveModel.baseUrl]),
-    );
-    expect(await modelWorkState.offline).toBe(failoverEligible ? true : undefined);
-  },
-);
-
 it.each(["offline", "online", "stopped"])(
   "puts the account on cooldown only once the network is known to work: %s",
   async (outcome) => {

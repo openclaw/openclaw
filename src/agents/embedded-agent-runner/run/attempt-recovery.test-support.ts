@@ -1,6 +1,6 @@
 import { vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import type { AssistantMessage } from "../../../llm/types.js";
+import type { AssistantMessage, Model } from "../../../llm/types.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
 import { resolveModelExtraParamSources } from "../../model-extra-params.js";
 import type { ReplyDeliveryObserver } from "../../reply-completion.js";
@@ -58,6 +58,7 @@ export type TransportDropScenario = {
     ReturnType<typeof createEmbeddedRunSessionPromptState>
   >["continueFromCurrentTranscript"];
   config?: OpenClawConfig;
+  effectiveModel?: Model;
   assistant?: AssistantMessage;
   providerOwner?: PreparedProviderFailoverOwner;
   assistantTexts?: string[];
@@ -356,6 +357,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
         lastProfileId: undefined,
         pluginHarnessOwnsTransport: scenario.pluginHarnessOwnsTransport ?? false,
         agentHarness: { id: "embedded" },
+        effectiveModel: scenario.effectiveModel,
       }),
       getApiKeyInfo: () => null,
       advanceAttemptAuthProfile: vi.fn(async () => scenario.nextProfileAvailable ?? false),

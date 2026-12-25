@@ -296,7 +296,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
     return (
       baseUrl !== undefined &&
       (await racePromiseWithAbortSignal(
-        isNetworkOffline(baseUrl, params.abortSignal, modelWorkState.triedProviders),
+        isNetworkOffline(baseUrl, params.abortSignal),
         params.abortSignal,
         (stopped) => stopped.reason,
       ))
@@ -442,6 +442,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       maxRetryDelayMs?: number;
       idleTimedOut?: boolean;
       failoverEligible?: boolean;
+      fallbackAfterRetry?: boolean;
       connectionFailureReplaySafe?: boolean;
       onRetry?: (status: {
         attempt: number;
@@ -486,26 +487,21 @@ export function createEmbeddedRunFailoverRetryController(input: {
         recordDecision("rejected", "connection_retry_disabled");
         return false;
       }
-      const providerUrl = waitableProviderUrl();
-      if (providerUrl?.startsWith("https:")) {
-        (modelWorkState.triedProviders ??= new Set()).add(providerUrl);
-      }
       const noFallbackAvailable = !hasFallback || retry.failoverEligible === false;
       const connectionFailed = retry.reason === "timeout" || retry.reason === "tls_certificate";
       if (
-        (noFallbackAvailable || modelWorkState.waitsForNetwork) &&
+        (!hasFallback ||
+          (retry.failoverEligible === false && !retry.fallbackAfterRetry) ||
+          modelWorkState.waitsForNetwork) &&
         connectionFailed &&
         (await isOffline())
       ) {
         await waitForNetwork(retry.onNetworkWait);
-        if (retry.failoverEligible && (modelWorkState.triedProviders?.size ?? 0) > 1) {
-          modelWorkState.offline = Promise.resolve(true);
-        }
         recordDecision("accepted", "network_returned");
         return true;
       }
       const checkNetworkDuringFallback = () => {
-        if (noFallbackAvailable || !connectionFailed || !providerUrl) {
+        if (noFallbackAvailable || !connectionFailed || !waitableProviderUrl()) {
           return;
         }
         offlineCheck = isOffline().catch(() => false);
