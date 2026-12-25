@@ -138,12 +138,13 @@ export function rowToCronJob(
     typeof jobJson.createdAtMs === "number" && Number.isFinite(jobJson.createdAtMs)
       ? jobJson.createdAtMs
       : (createdAtMsFallback ?? Date.now());
+  const decoded = decodeRuntimeCronJobConfig(jobJson);
   const {
     notify: _legacyNotify,
     toolsAllowExecTarget: _rawToolsAllowExecTarget,
     toolsAllowExecTargetRequirement: _rawToolsAllowExecTargetRequirement,
     ...runtimeConfig
-  } = decodeRuntimeCronJobConfig(jobJson);
+  } = decoded.config;
   const payload = isRecord(runtimeConfig.payload) ? runtimeConfig.payload : undefined;
   const toolsAllow = Array.isArray(payload?.toolsAllow)
     ? payload.toolsAllow.filter((tool): tool is string => typeof tool === "string")
@@ -164,7 +165,9 @@ export function rowToCronJob(
     createdAtMs,
     updatedAtMs:
       normalizeNumber(row.runtime_updated_at_ms) ?? normalizeNumber(row.updated_at) ?? createdAtMs,
-    state,
+    state: decoded.disabledError
+      ? { ...state, nextRunAtMs: undefined, lastError: decoded.disabledError }
+      : state,
   } as CronStoredJob;
 }
 

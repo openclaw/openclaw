@@ -11,6 +11,7 @@ import {
   deliveryToJson,
   hasCanonicalCronDeliveryMode,
 } from "./delivery-codec.js";
+import { retireSavedCronLogin } from "./saved-login-retirement.js";
 
 export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Record<string, unknown> {
   const {
@@ -131,10 +132,11 @@ export function decodeStoredCronJobConfig(
   };
 }
 
-export function decodeRuntimeCronJobConfig(
-  jobJson: Record<string, unknown>,
-): Record<string, unknown> {
-  const config = decodeStoredCronJobConfig(jobJson);
+export function decodeRuntimeCronJobConfig(jobJson: Record<string, unknown>): {
+  config: Record<string, unknown>;
+  disabledError?: string;
+} {
+  const { config, disabledError } = retireSavedCronLogin(decodeStoredCronJobConfig(jobJson));
   const actor = isRecord(config.createdActor) ? config.createdActor : undefined;
   if (
     config.ownerProfileId == null &&
@@ -145,5 +147,5 @@ export function decodeRuntimeCronJobConfig(
   ) {
     config.ownerProfileId = actor.id;
   }
-  return config;
+  return { config, ...(disabledError ? { disabledError } : {}) };
 }
