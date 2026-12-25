@@ -33,7 +33,12 @@ export function formatPortCommandLine({
     (arg, index) => arg !== argv[index],
   );
   if (isWindows) {
-    return firstSecret === -1 ? commandLine : redacted.join(" ");
+    const fullyMasked = redactSensitiveArgv(argv, "***");
+    return firstSecret === -1
+      ? commandLine
+      : redacted
+          .map((arg, index) => (/\s/.test(argv[index]!) ? fullyMasked[index] : arg))
+          .join(" ");
   }
   const displayed =
     firstSecret === -1 ? commandLine : [...redacted.slice(0, firstSecret + 1), "..."].join(" ");

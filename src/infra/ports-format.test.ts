@@ -215,6 +215,11 @@ describe("ports-format", () => {
     ],
     [
       "win32",
+      'server.exe password="fixture-head fixture-tail" --dir "C:\\my data" --port 18789',
+      "server.exe *** --dir C:\\my data --port 18789",
+    ],
+    [
+      "win32",
       'server.exe --dir "C:\\my data\\\\" --port 18789',
       'server.exe --dir "C:\\my data\\\\" --port 18789',
     ],
