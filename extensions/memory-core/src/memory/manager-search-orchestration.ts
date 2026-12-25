@@ -52,6 +52,8 @@ function shouldPropagateSearchSyncError(error: unknown): boolean {
 }
 
 export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
+  private formatUpgradeRepair?: Promise<void>;
+
   async search(query: string, opts?: MemoryIndexSearchOptions): Promise<MemorySearchResult[]> {
     const normalizedQuery = query.trim();
     if (!normalizedQuery) {
@@ -407,16 +409,19 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           !indexIdentity.embeddingWeightsChanged &&
           formatUpgradePendingKeywordOnly(indexIdentity)
         ) {
-          void this.runInBackgroundContext(() =>
-            this.withManagerOperation(() =>
-              this.syncAdmitted(
-                { reason: "search" },
-                { allowEmbeddingBootstrapFallback: true, background: true },
-              ),
-            ),
-          ).catch((err: unknown) => {
-            log.warn(`memory sync failed (search-identity-repair): ${formatErrorMessage(err)}`);
-          });
+          // The maintenance manager ignores agent activity, so a busy turn cannot discard the rebuild.
+          this.formatUpgradeRepair ??= this.runInBackgroundContext(() =>
+            this.withManagerOperation(async () => {
+              await this.syncPublishedIndexInBackground({ reason: "search" });
+              await this.publishedDatabase.refreshFacts();
+            }),
+          )
+            .catch((err: unknown) => {
+              log.warn(`memory sync failed (search-identity-repair): ${formatErrorMessage(err)}`);
+            })
+            .finally(() => {
+              this.formatUpgradeRepair = undefined;
+            });
         } else {
           await this.syncAdmitted(
             { reason: "search" },
