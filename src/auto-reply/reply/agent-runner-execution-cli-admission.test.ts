@@ -496,7 +496,6 @@ it("uses the scheduled turn's read-only mode for CLI and MCP without changing th
     job: makeCronJob({ sessionTarget: "session:daily", wakeMode: "now" }),
   };
   followupRun.run.permissionMode = "read-only";
-  followupRun.run.execOverrides = { mode: "auto" };
   const entry: SessionEntry = { sessionId: "session", updatedAt: 1, permissionMode: "workspace" };
   state.runCliAgentMock.mockResolvedValueOnce({ payloads: [{ text: "done" }], meta: {} });
   const result = await executeAgentTurn({
@@ -507,6 +506,7 @@ it("uses the scheduled turn's read-only mode for CLI and MCP without changing th
   const run = state.runCliAgentMock.mock.calls[0]?.[0];
   assert(run);
   expect(run.sessionEntry?.permissionMode).toBe("read-only");
+  expect(run.execOverrides?.mode).toBe("deny");
   expect(
     buildCliMcpGrantContext({
       run,
