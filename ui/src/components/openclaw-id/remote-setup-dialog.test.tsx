@@ -347,7 +347,7 @@ it("explains a refused cancellation and follows the Gateway into switching", asy
   const { request, h } = open(upgrade("preparing"), upgrade("switching"));
   request
     .mockRejectedValueOnce(refusal("setup_refused"))
-    .mockResolvedValueOnce(upgrade("confirmed"))
+    .mockResolvedValueOnce(upgrade("preparing"))
     .mockResolvedValueOnce({
       ...upgrade("confirmed"),
       status: { state: "on", tunnel: { state: "running", relayOnline: false } },
@@ -947,6 +947,42 @@ it("offers Refresh on time when a status read hangs", async () => {
   await shows("Starting remote access");
   await vi.advanceTimersByTimeAsync(2_000);
   await shows("Remote access is ready");
+});
+
+it("counts only visible time before offering Refresh", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  open(startingStatus, startingStatus);
+  await shows("Starting remote access");
+  const visibility = vi.spyOn(document, "visibilityState", "get");
+  const show = (state: "hidden" | "visible") => {
+    visibility.mockReturnValue(state);
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+  for (let index = 0; index < 50; index++) {
+    show("hidden");
+    show("visible");
+  }
+  show("hidden");
+  await vi.advanceTimersByTimeAsync(120_000);
+  show("visible");
+  await vi.advanceTimersByTimeAsync(88_000);
+  expect(refreshButton()).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(2_000);
+  await waitForSolid(() => expect(refreshButton()).toBeDefined());
+});
+
+it("doesn't read the reconnect list for a closed dialog", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const { request, result } = open(startingStatus);
+  await shows("Starting remote access");
+  const status = Promise.withResolvers<OpenClawIdStatusResult>();
+  request.mockReturnValueOnce(status.promise);
+  await vi.advanceTimersByTimeAsync(2_000);
+  await click("Close");
+  await result;
+  status.resolve(active);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(request).toHaveBeenCalledExactlyOnceWith("openclawId.status", {});
 });
 
 it("offers Refresh again on time when the read it started hangs", async () => {

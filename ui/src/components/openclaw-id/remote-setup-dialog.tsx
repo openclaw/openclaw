@@ -30,6 +30,7 @@ import type { OpenClawIdSignedIn, OpenClawIdStatusResult } from "../../lib/openc
 import { openClawIdErrorCode } from "../../lib/openclaw-id/ui-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { createInterval } from "../../lib/reactive/timers.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { showToast } from "../../lib/toast.ts";
 import { hasPausedAutomations } from "../automation-reset-review.tsx";
@@ -116,9 +117,10 @@ function connecting({ status }: OpenClawIdStatusResult) {
   }
 }
 
-function progressKey({ upgrade, status, link, pendingSetup }: OpenClawIdStatusResult) {
+function progressKey(next: OpenClawIdStatusResult) {
+  const { upgrade, status, link, pendingSetup } = next;
   if (upgrade) {
-    return JSON.stringify([upgrade.state, upgrade.reason]);
+    return JSON.stringify([isPreparation(next) || upgrade.state, upgrade.reason]);
   }
   return JSON.stringify([
     status.state,
@@ -337,9 +339,10 @@ export function showRemoteSetupDialog(options: Options) {
       const canRecover = () => step() === "progress" && isPreparation(status()) && !attempt;
       const readStatus = () => client.request<OpenClawIdStatusResult>("openclawId.status", {});
       const readPeople = () => client.request<FormerPeople | null>("openclawId.formerPeople", {});
-      const readProgress = async () => {
+      const readProgress = async (wanted: () => boolean) => {
         const next = await readStatus();
         const ready =
+          wanted() &&
           next.protocol?.active === "v2" &&
           next.link.linked &&
           !next.upgrade &&
@@ -945,7 +948,7 @@ export function showRemoteSetupDialog(options: Options) {
         }
         checking = true;
         const action = actions;
-        const read = readProgress();
+        const read = readProgress(() => action === actions && current());
         const result = await read.catch(() => undefined);
         if (action !== actions) {
           return;
@@ -961,12 +964,11 @@ export function showRemoteSetupDialog(options: Options) {
         }
       };
       const waitForProgress = () => {
-        if (running) {
+        if (running || document.visibilityState === "hidden") {
           return;
         }
         checks++;
         if (checks < PROGRESS_CHECKS) {
-          void checkProgress();
           return;
         }
         const stopped = startingUp()?.stopped;
@@ -975,9 +977,9 @@ export function showRemoteSetupDialog(options: Options) {
           setMessage(t(stopped));
         }
       };
-      useVisiblePoll(PROGRESS_CHECK_MS, waitForProgress, {
-        enabled: () => step() === "progress" && !stalled(),
-      });
+      const waiting = () => step() === "progress" && !stalled();
+      createInterval(waitForProgress, () => (waiting() ? PROGRESS_CHECK_MS : undefined));
+      useVisiblePoll(PROGRESS_CHECK_MS, () => void checkProgress(), { enabled: waiting });
       useVisiblePoll(
         PEOPLE_CHECK_MS,
         () => {
