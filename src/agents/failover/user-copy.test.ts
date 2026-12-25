@@ -346,4 +346,16 @@ describe("failover user copy", () => {
     );
     expect(copy).not.toContain("in a moment");
   });
+
+  it("unwraps provider-prefixed allowance errors with Retry-After without admitting generic 429 JSON", () => {
+    const allowance =
+      '429: Google Interactions API error HTTP 429: {"error":{"message":"You\'ve reached your monthly Google AI Ultra allowance in third-party apps."}}; Retry-After: 30 seconds';
+    expect(rate(allowance)).toBe(
+      "⚠️ You've reached your monthly Google AI Ultra allowance in third-party apps.; Retry-After: 30 seconds",
+    );
+
+    const generic =
+      '429: Google Interactions API error HTTP 429: {"error":{"message":"Too many requests."}}; Retry-After: 30 seconds';
+    expect(rate(generic)).toBe(retryCopy);
+  });
 });

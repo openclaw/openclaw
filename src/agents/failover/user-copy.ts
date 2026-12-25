@@ -16,6 +16,7 @@ import {
   MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE,
   parseApiErrorInfo,
   parseApiErrorPayload,
+  parseDisplayApiErrorInfo,
   readGatewayCredentialFailure,
 } from "../../shared/assistant-error-format.js";
 import { readStandaloneClaudeLimitReset } from "../../shared/claude-cli-usage-limit.js";
@@ -87,7 +88,7 @@ export function renderOverloadCause(modelRef?: string): string {
 const OVERLOADED_ERROR_USER_MESSAGE = `${renderOverloadCause()} Please try again in a moment.`;
 const MODEL_CAPACITY_ERROR_RE = /\b(?:selected\s+)?model\s+(?:is\s+)?at capacity\b/i;
 const RATE_LIMIT_SPECIFIC_HINT_RE =
-  /\bmin(ute)?s?\b|\bhours?\b|\bseconds?\b|\btry again (?:in|at)\b|\bresets?\b|\bplan\b|\bquota\b|重置|分钟|小时|秒后|额度|配额/i;
+  /\bmin(ute)?s?\b|\bhours?\b|\bseconds?\b|\btry again (?:in|at)\b|\bresets?\b|\bplan\b|\bquota\b|\ballowance\b|重置|分钟|小时|秒后|额度|配额/i;
 const CONTEXT_OVERFLOW_ERROR_HEAD_RE =
   /^(?:context overflow:|request_too_large\b|request size exceeds\b|request exceeds the maximum size\b|context (?:length|window) exceeded\b|maximum context length\b|prompt is too long\b|exceeds model context window\b)/i;
 const PROVIDER_PROMPT_SIZE_LIMIT_RE =
@@ -100,7 +101,7 @@ const NON_ERROR_PROVIDER_PAYLOAD_PREFIX_RE = /^codex\s*error(?:\s+\d{3})?[:\s-]+
 
 function extractProviderRateLimitMessage(raw: string): string | undefined {
   const withoutPrefix = raw.replace(ERROR_PREFIX_RE, "").trim();
-  const info = parseApiErrorInfo(raw) ?? parseApiErrorInfo(withoutPrefix);
+  const info = parseDisplayApiErrorInfo(raw) ?? parseDisplayApiErrorInfo(withoutPrefix);
   const candidate =
     info?.message ?? (extractLeadingHttpStatus(withoutPrefix)?.rest || withoutPrefix);
   if (!candidate || !RATE_LIMIT_SPECIFIC_HINT_RE.test(candidate)) {
@@ -117,7 +118,7 @@ function extractProviderRateLimitMessage(raw: string): string | undefined {
   ) {
     return undefined;
   }
-  return `⚠️ ${trimmed}`;
+  return `⚠️ ${trimmed}${info?.retryAfterSuffix ?? ""}`;
 }
 
 function renderProviderPromptSizeLimitCopy(raw: string): string | undefined {

@@ -3,7 +3,9 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
   apiErrorInfo,
+  extractHttpStatusMatch,
   extractLeadingHttpStatus,
+  extractProviderWrappedHttpStatus,
   extractSingleLineHttpStatus,
   extractErrorHttpStatus,
   readDiagnostic,
@@ -19,10 +21,15 @@ export {
   captureApiRejection,
   type ApiRejection,
   isNonValidationStatus,
-  extractProviderWrappedHttpStatus,
   parseApiErrorPayload,
 } from "../../packages/ai/src/utils/provider-failure.js";
-export { extractLeadingHttpStatus, extractErrorHttpStatus, parseApiErrorInfo, stripRetryTiming };
+export {
+  extractErrorHttpStatus,
+  extractLeadingHttpStatus,
+  extractProviderWrappedHttpStatus,
+  parseApiErrorInfo,
+  stripRetryTiming,
+};
 
 const HTML_ERROR_PREFIX_RE = /^\s*(?:<!doctype\s+html\b|<html\b)/i;
 const HTML_CLOSE_RE = /<\/html>/i;
@@ -301,29 +308,18 @@ export function formatGatewayCredentialError(
 }
 
 const DISPLAY_PROVIDER_HTTP_WRAPPER_RE =
-  /^(?:[a-z][\w-]*(?:\s+[a-z][\w-]*){0,3}\s+)?api\s*error(?:\s+http\s+(\d{3})|\s*\((\d{3})\))\s*:\s*([\s\S]+)$/i;
+  /^(?:[a-z][\w-]*(?:\s+[a-z][\w-]*){0,3}\s+)?api\s*error\s+http\s+(\d{3})\s*:\s*([\s\S]+)$/i;
 
 function extractDisplayProviderHttpWrapper(raw: string): { code: number; rest: string } | null {
-  const match = raw.match(DISPLAY_PROVIDER_HTTP_WRAPPER_RE);
-  if (!match) {
-    return null;
-  }
-  const code = Number(match[1] ?? match[2]);
-  if (!Number.isInteger(code) || code < 100 || code > 599) {
-    return null;
-  }
-  return { code, rest: (match[3] ?? "").trim() };
+  return (
+    extractProviderWrappedHttpStatus(raw) ??
+    extractHttpStatusMatch(raw.match(DISPLAY_PROVIDER_HTTP_WRAPPER_RE))
+  );
 }
 
-export function formatRawAssistantErrorForUi(raw?: string, code?: unknown, body?: string): string {
-  const trimmed = (raw ?? "").trim();
-  if (!trimmed) {
-    return "LLM request failed with an unknown error.";
-  }
-
+function parseDisplayCandidate(trimmed: string) {
   const withoutRetryAfter = stripRetryTiming(trimmed);
   const retryAfterSuffix = trimmed.slice(withoutRetryAfter.length);
-
   const leading = extractLeadingHttpStatus(withoutRetryAfter);
   const afterLeading = leading?.rest ?? withoutRetryAfter;
   const wrapped = afterLeading.startsWith("{")
@@ -333,9 +329,43 @@ export function formatRawAssistantErrorForUi(raw?: string, code?: unknown, body?
   const statusCode = leading?.code ?? wrapped?.code;
   const json = candidate.startsWith("{");
   const payload = json ? readDiagnostic(candidate) : undefined;
+  return {
+    withoutRetryAfter,
+    retryAfterSuffix,
+    leading,
+    afterLeading,
+    statusCode,
+    json,
+    payload,
+  };
+}
+
+export function parseDisplayApiErrorInfo(raw?: string) {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) {
+    return null;
+  }
+  const { withoutRetryAfter, retryAfterSuffix, statusCode, json, payload } =
+    parseDisplayCandidate(trimmed);
+  const info = json
+    ? isErrorPayloadObject(payload)
+      ? apiErrorInfo(payload, statusCode)
+      : null
+    : parseApiErrorInfo(withoutRetryAfter);
+  return info ? { ...info, retryAfterSuffix } : null;
+}
+
+export function formatRawAssistantErrorForUi(raw?: string, code?: unknown, body?: string): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) {
+    return "LLM request failed with an unknown error.";
+  }
+
+  const { withoutRetryAfter, retryAfterSuffix, leading, afterLeading, statusCode, json, payload } =
+    parseDisplayCandidate(trimmed);
   const gateway = json
     ? gatewayFailureFromPayload(payload, code, body, statusCode)
-    : readGatewayCredentialFailure(withoutRetryAfter, code, leading?.code, body);
+    : readGatewayCredentialFailure(withoutRetryAfter, code, statusCode, body);
   if (gateway) {
     return GATEWAY_CREDENTIAL_COPY[gateway];
   }

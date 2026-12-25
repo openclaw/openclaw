@@ -52,7 +52,7 @@ export function parseApiErrorPayload(raw?: string): ErrorPayload | null {
   return isErrorPayloadObject(payload) ? payload : null;
 }
 
-function extractHttpStatusMatch(
+export function extractHttpStatusMatch(
   match: RegExpMatchArray | null,
 ): { code: number; rest: string } | null {
   if (!match) {

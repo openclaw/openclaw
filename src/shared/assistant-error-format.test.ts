@@ -285,6 +285,11 @@ it("unwraps provider HTTP error prefixes and preserves Retry-After tails for dis
       '429: {"error":{"type":"rate_limit_error","message":"Rate limit exceeded"}}; Retry-After: 30 seconds',
     ),
   ).toBe("HTTP 429 rate_limit_error: Rate limit exceeded; Retry-After: 30 seconds");
+  expect(
+    formatError(
+      '429: Anthropic API error (429): {"error":{"type":"rate_limit_error","message":"Rate limit exceeded"}}; Retry-After: 30 seconds',
+    ),
+  ).toBe("HTTP 429 rate_limit_error: Rate limit exceeded; Retry-After: 30 seconds");
   expect(formatError("429 Too Many Requests; Retry-After: 30 seconds")).toBe(
     "HTTP 429: Too Many Requests; Retry-After: 30 seconds",
   );
@@ -292,6 +297,22 @@ it("unwraps provider HTTP error prefixes and preserves Retry-After tails for dis
   const invalidStatus =
     'Google Interactions API error HTTP 999: {"error":{"message":"Quota exceeded."}}';
   expect(formatError(invalidStatus)).toBe(invalidStatus);
+  const invalidParenStatus = 'Anthropic API error (999): {"error":{"message":"Quota exceeded."}}';
+  expect(formatError(invalidParenStatus)).toBe(invalidParenStatus);
+  expect(
+    formatError(
+      "Google Interactions API error HTTP 401: Unauthorized",
+      undefined,
+      '{"error":"no_service"}',
+    ),
+  ).toContain("credential gateway");
+  expect(
+    formatError(
+      "Google Interactions API error HTTP 503: Service unavailable",
+      "gateway_credential_missing",
+      '{"error":"no_service"}',
+    ),
+  ).not.toContain("credential gateway");
   expect(extractProviderWrappedHttpStatus(googleQuota)).toBeNull();
   expect(extractErrorHttpStatus(googleQuota)).toBeNull();
 });
