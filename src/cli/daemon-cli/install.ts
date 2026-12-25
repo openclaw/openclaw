@@ -607,7 +607,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
           return undefined;
         }
         return resolveNodeStartupTlsEnvironment({
-          env: { ...autoRefreshEnv, ...currentEnvironment },
+          env: { ...autoRefreshEnv, ...currentEnvironment, NODE_EXTRA_CA_CERTS: undefined },
           execPath: currentExecPath,
           includeDarwinDefaults: false,
         }).NODE_EXTRA_CA_CERTS

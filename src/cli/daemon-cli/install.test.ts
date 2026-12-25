@@ -772,6 +772,22 @@ describe("runDaemonInstall", () => {
     expect(actionState.emitted.at(-1)).toMatchObject({ result: "already-installed" });
   });
 
+  it("leaves a system Node service without a CA installed when the shell has one", async () => {
+    const actual = await vi.importActual<typeof import("../../bootstrap/node-startup-env.js")>(
+      "../../bootstrap/node-startup-env.js",
+    );
+    resolveNodeStartupTlsEnvironmentMock.mockImplementation((params) =>
+      actual.resolveNodeStartupTlsEnvironment({ ...params, platform: "linux" }),
+    );
+    vi.stubEnv("NODE_EXTRA_CA_CERTS", "/opt/shell-ca.pem");
+    loadedService({ programArguments: ["/usr/bin/node", "dist/entry.js"], environment: {} });
+
+    await runDaemonInstall({ json: true });
+
+    expect(installDaemonServiceAndEmitMock).not.toHaveBeenCalled();
+    expect(actionState.emitted.at(-1)).toMatchObject({ result: "already-installed" });
+  });
+
   describe("legacy macOS CA bundle drift check", () => {
     const staleBundleWarning =
       "Gateway service trusts the outdated macOS CA bundle; refreshing the install.";
