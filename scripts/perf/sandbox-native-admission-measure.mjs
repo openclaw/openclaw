@@ -1,3 +1,4 @@
+/// <reference lib="esnext.disposable" />
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
