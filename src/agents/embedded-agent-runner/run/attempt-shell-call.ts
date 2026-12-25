@@ -1,5 +1,8 @@
 import { restartResumeSkipReason } from "../../../config/sessions/session-run-lifecycle-projection.js";
-import { admitSessionShellCall } from "../../../config/sessions/session-shell-call.js";
+import {
+  admitSessionShellCall,
+  captureSessionBackgroundWriter,
+} from "../../../config/sessions/session-shell-call.js";
 import type { DeferredShellOutcome } from "../../../config/sessions/transcript-shell-receipt.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { emitAgentRunStatusEvent } from "../../../infra/agent-run-status-events.js";
@@ -36,10 +39,7 @@ export function createShellCallAdmission(
     | "sourceReplyDeliveryMode"
     | "admittedRunContext"
   >,
-  onAdmitted?: (
-    callId: string,
-    setBackground: (background: boolean, replyToId?: string) => Promise<void>,
-  ) => void,
+  onAdmitted?: (callId: string) => void,
 ) {
   if (
     attempt.oneShotCliRun ||
@@ -149,7 +149,7 @@ export function createShellCallAdmission(
       ),
     };
   };
-  return async (callId: string) => {
+  const admit = async (callId: string) => {
     const moved = getBackgroundSessionOperation(replyOperation);
     if (moved && replyOperation) {
       assertSessionControllerOperation(replyOperation);
@@ -174,7 +174,7 @@ export function createShellCallAdmission(
       if (!replyOperation || !onAdmitted || getBackgroundSessionOperation(replyOperation)) {
         return;
       }
-      onAdmitted(id, receipt.setBackground);
+      onAdmitted(id);
       emitAgentRunStatusEvent({ runId, sessionKey: target.sessionKey, phase: "running_tool" });
     };
     running(callId);
@@ -192,4 +192,9 @@ export function createShellCallAdmission(
       },
     };
   };
+  return Object.assign(admit, {
+    setBackground: replyOperation
+      ? captureSessionBackgroundWriter({ target, runId, fallbackFence })
+      : undefined,
+  });
 }

@@ -178,7 +178,7 @@ function prepareSessionEntryWrite(
               "Too many shell commands are awaiting a saved result; the new command was not started.",
             );
           }
-          return calls.length || run.background ? [{ ...run, calls }] : [];
+          return calls.length || (run.background && run.replyToId) ? [{ ...run, calls }] : [];
         }),
       ),
     };

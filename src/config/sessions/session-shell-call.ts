@@ -19,7 +19,7 @@ import {
   getOwnedSessionTranscriptWriterFence,
 } from "./transcript-write-context.js";
 
-export async function admitSessionShellCall(params: {
+type SessionRequest = {
   target: SessionTranscriptWriteTarget & {
     sessionId: string;
     agentId: string;
@@ -27,18 +27,65 @@ export async function admitSessionShellCall(params: {
     storePath: string;
   };
   fallbackFence?: SessionTranscriptWriteTarget;
-  assertBackgroundOwner?: () => void;
-  replyToId?: string;
   runId: string;
-  callId: string;
-  captureNotice: () => Promise<PendingSessionShellCalls["notice"]>;
-}) {
-  const { target, runId, callId, fallbackFence, captureNotice } = params;
+};
+
+function captureRequestFence({ target, fallbackFence }: SessionRequest) {
   const owner = { sessionKey: target.sessionKey, sessionTarget: target };
   const initial = getOwnedSessionTranscriptInitialWriter(owner);
-  const fence = initial
-    ? initial.committedFence
-    : (getOwnedSessionTranscriptWriterFence(owner) ?? fallbackFence);
+  const captured = getOwnedSessionTranscriptWriterFence(owner) ?? fallbackFence;
+  return () => (initial ? initial.committedFence : captured);
+}
+
+export function captureSessionBackgroundWriter(request: SessionRequest) {
+  const { target, runId } = request;
+  const readFence = captureRequestFence(request);
+  const assertCurrent = captureOwnedTranscriptWriteAssertion(target);
+  return async (background: boolean, replyToId?: string) => {
+    const fence = readFence();
+    const writer = fence?.expectedWriterRunId;
+    if (!writer) {
+      throw new Error("The request no longer owns this chat.");
+    }
+    const expected = {
+      sessionId: target.sessionId,
+      lifecycleRevision: fence.expectedLifecycleRevision,
+      activeWriterRunId: writer,
+    };
+    const saved = await applySessionEntryOperation(
+      target,
+      { kind: "shell-call", runId, background, replyToId, expected },
+      {
+        ...sessionEntryCommitGuardOptions(assertCurrent),
+        preserveActivity: true,
+        skipMaintenance: true,
+        requireWriteSuccess: true,
+      },
+    );
+    const run = findPendingShellRun(saved?.pendingShellCalls, runId);
+    if (
+      saved?.sessionId !== expected.sessionId ||
+      saved.lifecycleRevision !== expected.lifecycleRevision ||
+      saved.activeWriterRunId !== writer ||
+      Boolean(run?.background) !== background
+    ) {
+      throw new Error(
+        "Couldn’t move the request to the background. Queue your message or wait for the reply.",
+      );
+    }
+  };
+}
+
+export async function admitSessionShellCall(
+  params: SessionRequest & {
+    assertBackgroundOwner?: () => void;
+    replyToId?: string;
+    callId: string;
+    captureNotice: () => Promise<PendingSessionShellCalls["notice"]>;
+  },
+) {
+  const { target, runId, callId, captureNotice } = params;
+  const fence = captureRequestFence(params)();
   const writer = fence?.expectedWriterRunId;
   if (!writer) {
     throw new Error(
@@ -91,29 +138,6 @@ export async function admitSessionShellCall(params: {
   let observationKey: string | undefined;
   return {
     ...receipt,
-    setBackground: async (background: boolean, replyToId?: string) => {
-      const saved = await applySessionEntryOperation(
-        target,
-        { kind: "shell-call", runId, background, replyToId, expected },
-        {
-          ...sessionEntryCommitGuardOptions(assertCurrent),
-          preserveActivity: true,
-          skipMaintenance: true,
-          requireWriteSuccess: true,
-        },
-      );
-      const run = findPendingShellRun(saved?.pendingShellCalls, runId);
-      if (
-        saved?.sessionId !== expected.sessionId ||
-        saved.lifecycleRevision !== expected.lifecycleRevision ||
-        saved.activeWriterRunId !== writer ||
-        (run && Boolean(run.background) !== background)
-      ) {
-        throw new Error(
-          "Couldn’t move the request to the background. Queue your message or wait for the reply.",
-        );
-      }
-    },
     recordDeferredOutcome: async (
       outcome: DeferredShellOutcome,
       options?: { requireAdmittingWriter: true; noticeStored?: boolean },

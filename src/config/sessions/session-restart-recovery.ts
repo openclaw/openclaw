@@ -198,7 +198,7 @@ export async function recordInterruptedShellNotice(
       expectedLifecycleRevision: entry.lifecycleRevision ?? null,
       text: run.calls.length
         ? params.text
-        : "The command finished, but a restart interrupted the reply. Ask me to check the result.",
+        : "A restart interrupted the reply. Ask me to check the result before trying again.",
       runId: params.chatRunId,
       beforeMessageWrite: run.replyToId
         ? ({ message }) =>

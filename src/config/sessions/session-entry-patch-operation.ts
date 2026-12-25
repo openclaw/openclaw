@@ -336,15 +336,16 @@ export function reduceSessionEntryPatch(
         };
       }
       if (!call) {
-        if (previous && operation.background !== undefined) {
-          const run = { ...previous };
-          if (operation.background) {
-            run.background = true;
-            run.replyToId = operation.replyToId;
-          } else {
-            delete run.background;
-            delete run.replyToId;
-          }
+        if (operation.background !== undefined) {
+          const run = {
+            runId,
+            calls: previous?.calls ?? [],
+            notice: previous?.notice,
+            ...(operation.background && {
+              background: true as const,
+              replyToId: operation.replyToId,
+            }),
+          };
           return { pendingShellCalls: packPendingShellRuns([run, ...others]) };
         }
         return previous ? { pendingShellCalls: pending } : null;

@@ -192,11 +192,7 @@ export async function runEmbeddedAttemptExecutionPhase(
             : isModelCallActive())
         );
       },
-      backgroundShellWriter: () =>
-        sessionRuntime.sessionManager.hasPendingToolResults?.() ||
-        toolBase.nestedToolActivityState.pending?.size
-          ? toolBase.shellWriter
-          : undefined,
+      backgroundShellWriter: () => toolBase.shellWriter,
     },
     runAbortController: input.runAbortController,
     abortRun,
