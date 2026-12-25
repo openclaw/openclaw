@@ -17,12 +17,10 @@ import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { expandAllowFromWithAccessGroups } from "openclaw/plugin-sdk/security-runtime";
 import {
-  isRecord,
   normalizeOptionalString,
   normalizeStringEntries,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
-import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   GROUP_POLICY_BLOCKED_LABEL,
   resolveAllowlistProviderRuntimeGroupPolicy,
@@ -55,6 +53,7 @@ import { getNextcloudTalkRuntime } from "./runtime.js";
 import { sendMessageNextcloudTalk } from "./send.js";
 import type { CoreConfig, NextcloudTalkInboundMessage } from "./types.js";
 import { canonicalizeNextcloudTalkNativeVoiceMedia } from "./voice-media.js";
+import { decodeNextcloudTalkChatEnvelope } from "./webhook-spool-state.js";
 
 const CHANNEL_ID = "nextcloud-talk" as const;
 
@@ -111,11 +110,7 @@ export async function handleNextcloudTalkInbound(params: {
     cfg: config as OpenClawConfig,
     surface: CHANNEL_ID,
   });
-  const structuredBody = rawBody.startsWith("{") ? safeParseJson<unknown>(rawBody) : undefined;
-  const structuredText =
-    isRecord(structuredBody) && Object.hasOwn(structuredBody, "parameters")
-      ? normalizeOptionalString(structuredBody.message)
-      : undefined;
+  const structuredText = normalizeOptionalString(decodeNextcloudTalkChatEnvelope(rawBody)?.message);
   const commandBody = structuredText?.startsWith("/") ? structuredText : rawBody;
   const hasControlCommand = core.channel.text.hasControlCommand(
     commandBody,
@@ -310,33 +305,8 @@ export async function handleNextcloudTalkInbound(params: {
     return;
   }
 
-  // Per-agent mention gating: build the regex set from the ROUTED agent's config
-  // (route.agentId is resolved again below for the context binding). One call is
-  // enough because the shared pattern resolver already applies the config's own
-  // precedence: the routed agent's mentionPatterns if that agent defines them
-  // (INCLUDING an explicitly empty list, which must mean "this agent opts out and
-  // NO global fallback may wake it"), otherwise the global messages.groupChat
-  // patterns, otherwise the agent's derived identity pattern. Adding an extra
-  // global fallback here would let a global text pattern wake an agent that
-  // explicitly opted out with an empty list (ClawSweeper review finding P2).
-  const scopedMentionRegexes = core.channel.mentions.buildMentionRegexes(
-    config as OpenClawConfig,
-    resolveAgentRoute({
-      cfg: config as OpenClawConfig,
-      channel: CHANNEL_ID,
-      accountId: account.accountId,
-      peer: {
-        kind: isGroup ? "group" : "direct",
-        id: isGroup ? roomToken : senderId,
-      },
-    }).agentId,
-  );
-  const wasMentioned = scopedMentionRegexes.length
-    ? core.channel.mentions.matchesMentionPatterns(
-        message.mentionText ?? rawBody,
-        scopedMentionRegexes,
-      )
-    : false;
+  // Resolve the routed agent once; reuse it for both the mention gate below and
+  // the context binding further down.
   const route = resolveAgentRoute({
     cfg: config as OpenClawConfig,
     channel: CHANNEL_ID,
@@ -346,6 +316,24 @@ export async function handleNextcloudTalkInbound(params: {
       id: isGroup ? roomToken : senderId,
     },
   });
+  // Per-agent mention gating: build the regex set from the ROUTED agent's config.
+  // One call is enough because the shared pattern resolver already applies the
+  // config's own precedence: the routed agent's mentionPatterns if that agent
+  // defines them (INCLUDING an explicitly empty list, which must mean "this agent
+  // opts out and NO global fallback may wake it"), otherwise the global
+  // messages.groupChat patterns, otherwise the agent's derived identity pattern.
+  // Adding an extra global fallback here would let a global text pattern wake an
+  // agent that explicitly opted out with an empty list (ClawSweeper P2).
+  const scopedMentionRegexes = core.channel.mentions.buildMentionRegexes(
+    config as OpenClawConfig,
+    route.agentId,
+  );
+  const wasMentioned = scopedMentionRegexes.length
+    ? core.channel.mentions.matchesMentionPatterns(
+        message.mentionText ?? rawBody,
+        scopedMentionRegexes,
+      )
+    : false;
   const contextBinding: ChannelIngressContextBinding = {
     agentId: route.agentId,
     sessionKey: route.sessionKey,

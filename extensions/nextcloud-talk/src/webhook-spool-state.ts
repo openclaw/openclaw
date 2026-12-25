@@ -1,5 +1,6 @@
 import { isRecord } from "openclaw/plugin-sdk/channel-secret-basic-runtime";
 import type { PersistentDedupeEntry } from "openclaw/plugin-sdk/persistent-dedupe";
+import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
 import { z } from "zod";
 import type {
   NextcloudTalkInboundAttachment,
@@ -269,23 +270,27 @@ function substituteUserMentionPlaceholders(
   });
 }
 
+export function decodeNextcloudTalkChatEnvelope(
+  content: string,
+): { message: string; parameters: Record<string, unknown> } | undefined {
+  const parsed = content.trimStart().startsWith("{") ? safeParseJson<unknown>(content) : undefined;
+  if (
+    !isRecord(parsed) ||
+    !Object.hasOwn(parsed, "parameters") ||
+    typeof parsed.message !== "string"
+  ) {
+    return undefined;
+  }
+  // Talk sends `[]` when a message has no parameters.
+  return {
+    message: parsed.message,
+    parameters: isRecord(parsed.parameters) ? parsed.parameters : {},
+  };
+}
+
 export function resolveMentionTextFromContent(content: string): string | undefined {
-  if (!content.startsWith("{")) {
-    return undefined;
-  }
-  let contentRecord: Record<string, unknown>;
-  try {
-    contentRecord = JSON.parse(content) as Record<string, unknown>;
-  } catch {
-    return undefined;
-  }
-  const rawParameters = contentRecord.parameters;
-  const parameters = Array.isArray(rawParameters) || isRecord(rawParameters) ? rawParameters : null;
-  if (parameters === null) {
-    return undefined;
-  }
-  const message = typeof contentRecord.message === "string" ? contentRecord.message : "";
-  return substituteUserMentionPlaceholders(message, parameters);
+  const envelope = decodeNextcloudTalkChatEnvelope(content);
+  return envelope && substituteUserMentionPlaceholders(envelope.message, envelope.parameters);
 }
 
 export function parseClaimedMessage(payload: NextcloudTalkIngressPayload, claimedId: string) {

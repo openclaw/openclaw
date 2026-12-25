@@ -1,6 +1,10 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { ChannelInboundTurnPlan } from "openclaw/plugin-sdk/channel-inbound";
+import {
+  type ChannelInboundTurnPlan,
+  buildMentionRegexes,
+  matchesMentionPatterns,
+} from "openclaw/plugin-sdk/channel-inbound";
 import { recordOutboundMessageIdentity } from "openclaw/plugin-sdk/channel-outbound";
 import {
   createPluginRuntimeMock,
@@ -807,31 +811,36 @@ describe("nextcloud-talk inbound behavior", () => {
       expect(fixture.requests).toEqual([]);
     });
   });
-});
 
-it("does not fall back to global mention patterns when the routed agent opts out with an empty list", async () => {
-  // ClawSweeper review finding (P2): with requireMention: true, an agent whose
-  // config scope explicitly defines groupChat.mentionPatterns: [] must NOT be
-  // woken by a global text pattern. The old code retried with the unrouted
-  // global pattern set whenever the scoped build returned no regexes, so the
-  // global list overrode an explicit opt-out. The fix uses the scoped result
-  // alone (the shared resolver already applies global patterns when the agent
-  // defines none), so the gate here proves: exactly ONE build call and no
-  // dispatch on the pattern miss.
-  mocks.roomKind.mockResolvedValue("group");
-  const mentions = {
-    buildMentionRegexes: vi.fn(() => []),
-    matchesMentionPatterns: vi.fn(() => false),
-  };
-  const core = createPluginRuntimeMock({ channel: { mentions } });
-  setNextcloudTalkRuntime(core);
-  installPairingController(vi.fn(async () => []));
-  await inbound({
-    account: createAccount({
-      groupAllowFrom: ["user-1"],
-      rooms: { "room-1": { requireMention: true } },
-    }),
-  });
-  expect(mentions.buildMentionRegexes).toHaveBeenCalledTimes(1);
-  expect(core.channel.inbound.dispatch).not.toHaveBeenCalled();
+  it.each([
+    { list: "explicitly empty", agent: { groupChat: { mentionPatterns: [] } }, dispatches: 0 },
+    { list: "omitted", agent: {}, dispatches: 1 },
+  ])(
+    "applies a global wake phrase when the bound agent's list is $list: $dispatches",
+    async (c) => {
+      mocks.roomKind.mockResolvedValue("group");
+      const core = createPluginRuntimeMock({
+        channel: { mentions: { buildMentionRegexes, matchesMentionPatterns } },
+      });
+      setNextcloudTalkRuntime(core);
+      installPairingController(vi.fn(async () => []));
+      const account = createAccount({
+        groupAllowFrom: ["user-1"],
+        rooms: { "room-1": { requireMention: true } },
+      });
+      await inbound({
+        message: createMessage({ isGroupChat: true, text: "wake global" }),
+        account,
+        config: {
+          messages: { groupChat: { mentionPatterns: ["^wake global$"] } },
+          agents: { entries: { main: {}, bound: c.agent } },
+          bindings: [
+            { agentId: "bound", match: { channel: "nextcloud-talk", accountId: "default" } },
+          ],
+          channels: { "nextcloud-talk": account.config },
+        } as CoreConfig,
+      });
+      expect(core.channel.inbound.dispatch).toHaveBeenCalledTimes(c.dispatches);
+    },
+  );
 });
