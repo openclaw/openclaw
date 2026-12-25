@@ -837,7 +837,8 @@ export async function hydrateChatHistory(
     }
     const timedOut =
       !startup && err instanceof GatewayProtocolRequestTimeoutError && err.method === method;
-    if (!timedOut && mayRestoreOwnCancelledInputs(state)) {
+    const lateFailure = continuation !== undefined && !missingReadScope;
+    if (!timedOut && !lateFailure && mayRestoreOwnCancelledInputs(state)) {
       const failed = { ...ownership, version: requests.historyVersion };
       const ownsFailure = () => acceptsHistoryResult(state, failed);
       await loadOwnCancelledInputs(state, ownsFailure);
@@ -879,8 +880,10 @@ export async function hydrateChatHistory(
       rejection.failure = failure;
     }
     setChatHistoryLoad(state, waiting);
-    if (timedOutTurn && retainedHistory) {
-      const ownsResult = () => requests.historyLoad === waiting && Boolean(ownsTurn());
+    const ownsResult = () => requests.historyLoad === waiting && Boolean(ownsTurn());
+    if (lateFailure) {
+      await restoreMissingOwnInputs(state, ownsResult);
+    } else if (timedOutTurn && retainedHistory) {
       continuation = retainedHistory
         .then(
           async (result) => {
@@ -955,17 +958,11 @@ export async function hydrateChatHistory(
               beforeCursorRead,
             });
           },
-          (error: unknown) => {
-            if (!ownsResult()) {
-              return undefined;
-            }
-            if (isChatHistoryDenied(error)) {
-              return fail(error);
-            }
-            return error instanceof GatewayProtocolRequestTimeoutError && error.method === method
-              ? restoreMissingOwnInputs(state, ownsResult)
-              : undefined;
-          },
+          (error: unknown) =>
+            isChatHistoryDenied(error) && ownsResult() ? fail(error) : undefined,
+        )
+        .then(() =>
+          !suppressed && ownsResult() ? restoreMissingOwnInputs(state, ownsResult) : undefined,
         )
         .finally(release);
     } else if (timedOut) {

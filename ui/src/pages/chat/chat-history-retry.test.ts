@@ -2832,6 +2832,10 @@ describe("shared chat history transient recovery", () => {
     "missing page",
     "empty page",
     "retained failure",
+    "retained incomplete",
+    "denied with empty page",
+    "denied then queued",
+    "denied then paging",
     "retained disconnect",
     "last reader",
     "queue arrived",
@@ -2843,7 +2847,8 @@ describe("shared chat history transient recovery", () => {
     const { client, socket, reads, reply, timing } = await connectHistoryClient({ holdOwn: true });
     const own = "chat.pendingInputs.own";
     const methods = kind === "unadvertised" ? ["chat.history"] : ["chat.history", own];
-    const retained = kind === "retained failure" || kind === "retained disconnect";
+    const denied = kind.startsWith("denied");
+    const retained = denied || kind.startsWith("retained");
     const state = makeChatHost({
       client,
       hello: gatewayHelloForMethods(methods, [
@@ -2898,12 +2903,23 @@ describe("shared chat history transient recovery", () => {
         expect(getChatHistoryLoadState(state).phase).toBe("failed");
         return;
       }
-      socket.emitMessage({
-        type: "res",
-        id: history()[1].id,
-        ok: false,
-        error: { code: "UNAVAILABLE", message: "History unavailable" },
-      });
+      const id = history()[1].id;
+      socket.emitMessage(
+        kind === "retained incomplete"
+          ? gatewaySuccessFrame(id, {
+              sessionInfo: { key: "main", sessionId: "s", status: "running", hasActiveRun: true },
+              inFlightRun: { runId: "run", startedAt: 1, events: [] },
+              messages: [],
+            })
+          : {
+              type: "res",
+              id,
+              ok: false,
+              error: denied
+                ? { code: "FORBIDDEN", message: "History denied" }
+                : { code: "UNAVAILABLE", message: "History unavailable" },
+            },
+      );
       await vi.advanceTimersByTimeAsync(0);
       await vi.dynamicImportSettled();
       expect(client.connected).toBe(true);
@@ -2916,7 +2932,13 @@ describe("shared chat history transient recovery", () => {
     expect(ownReads()[0].params).toMatchObject({ sessionKey: "main" });
     const { first, later } = queuedPair();
     const page = { items: [later], total: 1, queuedCount: 1 };
-    if (kind === "queue arrived") {
+    const navigation = kind === "denied then paging" ? loadChatPendingInputs(state, 21) : undefined;
+    if (navigation) {
+      await vi.dynamicImportSettled();
+      expect(history()[2].params.pendingBefore).toBe(21);
+    }
+    const queued = kind === "queue arrived" || kind === "denied then queued";
+    if (queued) {
       applyChatPendingInputs(state, page);
     } else if (kind === "hidden") {
       retireChatHistoryRead(state);
@@ -2943,8 +2965,21 @@ describe("shared chat history transient recovery", () => {
       }),
     );
     await vi.advanceTimersByTimeAsync(0);
+    if (navigation) {
+      socket.emitMessage(
+        gatewaySuccessFrame(history()[2].id, { sessionId: "s", pendingInputs: page }),
+      );
+      await navigation;
+      expect(getChatPendingInputs(state)?.before).toBe(21);
+    }
+    if (denied) {
+      expect(getChatHistoryLoadState(state)).toMatchObject({
+        message: "History denied",
+        retryable: false,
+      });
+    }
     const view = getChatPendingInputs(state);
-    if (kind === "queue arrived" || kind === "manual retry") {
+    if (queued || navigation || kind === "manual retry") {
       expect(view?.page).toEqual(page);
       expect(view?.queuedInputs.map((item) => item.runId)).toEqual(["later"]);
       expect(view?.ownOnly).toBeUndefined();
@@ -2968,6 +3003,7 @@ describe("shared chat history transient recovery", () => {
     "no run",
     "denied",
     "late denial",
+    "late request denial",
     "startup",
     "unadvertised",
     "hidden",
@@ -3028,6 +3064,13 @@ describe("shared chat history transient recovery", () => {
         deny();
       } else if (kind === "late denial") {
         deny();
+      } else if (kind === "late request denial") {
+        socket.emitMessage({
+          type: "res",
+          id: history()[1].id,
+          ok: false,
+          error: { code: "FORBIDDEN", message: "History denied" },
+        });
       } else if (kind === "held") {
         socket.emitMessage(
           gatewaySuccessFrame(history()[1].id, {
@@ -3064,6 +3107,12 @@ describe("shared chat history transient recovery", () => {
       expect(view?.queuedInputs.map((input) => input.runId)).toEqual(
         kind === "held" ? ["first", "later"] : ["first"],
       );
+      if (kind === "late request denial") {
+        expect(getChatHistoryLoadState(state)).toMatchObject({
+          message: "History denied",
+          retryable: false,
+        });
+      }
       if (kind === "held") {
         expect(state.chatMessages.at(-1)).toMatchObject({ content: "Saved" });
       }
