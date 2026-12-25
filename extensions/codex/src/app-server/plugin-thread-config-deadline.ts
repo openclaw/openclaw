@@ -79,7 +79,10 @@ export function resolveCodexPluginThreadConfigStartupPolicy(params: {
     hostedAppsAllowed && (params.nativeToolSurfaceEnabled || params.scheduledRuntimeAuthority)
       ? params.pluginConfig
       : disableCodexPluginThreadConfig(params.pluginConfig);
-  const policy = resolveCodexPluginsPolicy(pluginThreadConfigPluginConfig);
+  const policy = {
+    ...resolveCodexPluginsPolicy(pluginThreadConfigPluginConfig),
+    configured: params.pluginConfig.codexPlugins !== undefined,
+  };
   const pluginThreadConfigRequired =
     !hostedAppsAllowed ||
     Boolean(params.scheduledRuntimeAuthority) ||

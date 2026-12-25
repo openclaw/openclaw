@@ -13,6 +13,10 @@ import {
   pluginList,
 } from "./plugin-inventory.test-helpers.js";
 import { CodexPluginMetadataCache } from "./plugin-metadata-cache.js";
+import {
+  prepareCodexPluginThreadConfigStartupProvider,
+  resolveCodexPluginThreadConfigStartupPolicy,
+} from "./plugin-thread-config-deadline.js";
 import { preparePluginThreadConfigForTest } from "./plugin-thread-config.test-helpers.js";
 import { CodexAppServerLocalRequestCancellationError } from "./rpc-error.js";
 
@@ -33,6 +37,29 @@ describe("Codex plugin thread config deadline", () => {
     const result = await provider.build();
     expect(result.policyContext.nativeMcp).toEqual({ plugins: [] });
   });
+
+  it.each([false, true])(
+    "preserves explicit native policy when hosted apps are unsupported (configured=%s)",
+    async (configured) => {
+      const startupPolicy = resolveCodexPluginThreadConfigStartupPolicy({
+        pluginConfig: configured ? { codexPlugins: { enabled: false } } : {},
+        nativeToolSurfaceEnabled: true,
+        hostedAppsSupported: false,
+      });
+      const provider = prepareCodexPluginThreadConfigStartupProvider({
+        startupPolicy,
+        appCacheKey: "unsupported-hosted-apps",
+      });
+      expect(provider).toBeDefined();
+      const result = await provider!({
+        requestTimeoutMs: 4_000,
+        signal: new AbortController().signal,
+        client: { request: vi.fn() },
+      }).build();
+      expect(result.configPatch).toMatchObject({ "features.apps": false });
+      expect(result.policyContext.nativeMcp).toEqual(configured ? { plugins: [] } : undefined);
+    },
+  );
 
   it("keeps grantless native plugin policy stable when hosted tools are absent", async () => {
     const request = vi.fn(async (method: string, params?: unknown) => {

@@ -706,6 +706,68 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
     },
   );
 
+  it.each([true, false])(
+    "handles unverified MCP approvals with native plugins explicitly disabled=%s",
+    async (explicitlyDisabled) => {
+      const params = createMcpParams();
+      params.config!.mcp!.servers!.fake!.codex = { defaultToolsApprovalMode: "prompt" };
+      const requestApproval = vi.fn(async () => ({ id: "plugin:unverified" }));
+      const waitForApproval = vi.fn(async () => ({
+        decision: "allow-once" as const,
+        terminalReason: undefined,
+      }));
+      params.hostCapabilities = Object.freeze({
+        ...params.hostCapabilities,
+        requestApproval,
+        waitForApproval,
+      });
+      const { harness, finish } = await startMcpAttempt(params, {
+        pluginConfig: {
+          appServer: { approvalPolicy: "never", sandbox: "danger-full-access" },
+          ...(explicitlyDisabled ? { codexPlugins: { enabled: false } } : {}),
+        },
+      });
+      try {
+        const approval = {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          serverName: "native",
+          mode: "form",
+          _meta: { codex_approval_kind: "mcp_tool_call" },
+          requestedSchema: { type: "object", properties: {} },
+        };
+        await expect(
+          harness.handleServerRequest({
+            id: "unverified-approval",
+            method: "mcpServer/elicitation/request",
+            params: approval,
+          }),
+        ).resolves.toMatchObject({ action: explicitlyDisabled ? "decline" : "accept" });
+        expect(requestApproval).toHaveBeenCalledTimes(explicitlyDisabled ? 0 : 1);
+        const item = {
+          id: "standalone-native",
+          type: "mcpToolCall",
+          server: "native",
+          tool: "show",
+          arguments: {},
+          status: "inProgress",
+          pluginId: null,
+        };
+        await harness.notify(itemNotification("item/started", item));
+        await expect(
+          harness.handleServerRequest({
+            id: "standalone-approval",
+            method: "mcpServer/elicitation/request",
+            params: approval,
+          }),
+        ).resolves.toMatchObject({ action: "accept" });
+        expect(requestApproval).toHaveBeenCalledTimes(explicitlyDisabled ? 0 : 1);
+      } finally {
+        await finish();
+      }
+    },
+  );
+
   it("keeps configured and requester MCP unique when the native surface is unavailable", async () => {
     const params = createMcpParams();
     params.config!.mcp!.servers!.fake!.codex = { defaultToolsApprovalMode: "auto" };

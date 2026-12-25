@@ -110,6 +110,7 @@ export function buildCodexPluginThreadConfigInputFingerprint(params: {
       : {}),
     policy: {
       enabled: policy.enabled,
+      ...(policy.configured && !policy.enabled ? { configured: true } : {}),
       allowAllPlugins: policy.allowAllPlugins,
       allowDestructiveActions: policy.allowDestructiveActions,
       destructiveApprovalMode: policy.destructiveApprovalMode,
@@ -155,7 +156,11 @@ export async function buildCodexPluginThreadConfig(
       enabled: false,
       inputFingerprint,
       configPatch,
-      policyContext: buildPluginAppPolicyContext({}, {}, params.parentPolicyContext?.nativeMcp),
+      policyContext: buildPluginAppPolicyContext(
+        {},
+        {},
+        policy.configured ? { plugins: [] } : params.parentPolicyContext?.nativeMcp,
+      ),
     });
   }
 
@@ -701,7 +706,7 @@ export async function refreshCodexNativeMcpPolicyContext(params: {
 }): Promise<PluginAppPolicyContext | undefined> {
   const { context, policy } = params;
   const bound = context?.nativeMcp;
-  if (!bound && !policy.enabled && !Object.keys(context?.apps ?? {}).length) {
+  if (!bound && !policy.configured && !Object.keys(context?.apps ?? {}).length) {
     return context;
   }
   const enabledPlugins = policy.enabled

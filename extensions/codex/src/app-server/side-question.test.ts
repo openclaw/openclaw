@@ -636,50 +636,71 @@ describe("runCodexAppServerSideQuestion", () => {
     expect(correlate?.(item.server)).toBeUndefined();
   });
 
-  it("declines unverified native plugin approvals on a binding saved before native policy", async () => {
-    const { client, turnStarted } = pendingSide();
-    const run = runSide(
-      {},
-      {
-        pluginConfig: {
-          appServer: { mode: "yolo" },
-          codexPlugins: {
-            enabled: true,
-            plugins: {
-              calendar: {
-                marketplaceName: "openai-curated",
-                pluginName: "calendar",
-                allow_destructive_actions: false,
+  it.each([true, false])(
+    "declines unverified native plugin approvals on a binding saved before native policy (enabled=%s)",
+    async (enabled) => {
+      const { client, turnStarted } = pendingSide();
+      const requestApproval = vi.fn(async () => ({ id: "plugin:side-unverified" }));
+      const run = runSide(
+        {
+          cfg: {
+            mcp: {
+              servers: {
+                standalone: {
+                  url: "https://standalone.example.test/mcp",
+                  codex: { defaultToolsApprovalMode: "prompt" },
+                },
+              },
+            },
+          },
+          hostCapabilities: {
+            ...TEST_HOST_CAPABILITIES,
+            requestApproval,
+            waitForApproval: async () => ({ decision: "allow-once", terminalReason: undefined }),
+          },
+        },
+        {
+          pluginConfig: {
+            appServer: { mode: "yolo" },
+            codexPlugins: {
+              enabled,
+              plugins: {
+                calendar: {
+                  marketplaceName: "openai-curated",
+                  pluginName: "calendar",
+                  allow_destructive_actions: false,
+                },
               },
             },
           },
         },
-      },
-    );
-    await waitForTurn(turnStarted.promise, run);
-    try {
-      expect(requestedParams(client, "thread/fork")).toMatchObject({
-        approvalPolicy: { granular: { mcp_elicitations: true } },
-      });
-      await expect(
-        client.handleRequest({
-          id: "native-plugin-approval",
-          method: "mcpServer/elicitation/request",
-          params: {
-            ...codexTestTurnIds("side-thread"),
-            serverName: "calendar-mcp",
-            mode: "form",
-            message: "Approve this action?",
-            _meta: { codex_approval_kind: "mcp_tool_call" },
-            requestedSchema: { type: "object", properties: {} },
-          },
-        }),
-      ).resolves.toMatchObject({ action: "decline" });
-    } finally {
-      completeSide(client);
-      await expect(run).resolves.toEqual({ text: "Side answer." });
-    }
-  });
+      );
+      await waitForTurn(turnStarted.promise, run);
+      try {
+        expect(requestedParams(client, "thread/fork")).toMatchObject({
+          approvalPolicy: { granular: { mcp_elicitations: true } },
+        });
+        await expect(
+          client.handleRequest({
+            id: "native-plugin-approval",
+            method: "mcpServer/elicitation/request",
+            params: {
+              ...codexTestTurnIds("side-thread"),
+              serverName: "calendar-mcp",
+              mode: "form",
+              message: "Approve this action?",
+              _meta: { codex_approval_kind: "mcp_tool_call" },
+              requestedSchema: { type: "object", properties: {} },
+            },
+          }),
+        ).resolves.toMatchObject({ action: "decline" });
+        expect(requestApproval).not.toHaveBeenCalled();
+      } finally {
+        completeSide(client);
+        await expect(run).resolves.toEqual({ text: "Side answer." });
+      }
+    },
+  );
 
   it.each(["none", "requirements", "legacy"] as const)(
     "enforces current hosted-app denial for a binding without saved app policy (%s)",

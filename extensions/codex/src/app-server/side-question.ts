@@ -403,12 +403,12 @@ export async function runCodexAppServerSideQuestion(
       params.opts?.abortSignal?.addEventListener("abort", abortFromUpstream, { once: true });
     }
     let childThreadId: string | undefined;
-    const nativePluginPolicy =
-      resolveCodexPluginThreadConfigStartupPolicy({
-        pluginConfig,
-        nativeToolSurfaceEnabled,
-        hostedAppsSupported: !isCodexResponsesOAuth(startupPreparedAuth),
-      }).resolvedPluginPolicy ?? resolveCodexPluginsPolicy();
+    const startupPluginPolicy = resolveCodexPluginThreadConfigStartupPolicy({
+      pluginConfig,
+      nativeToolSurfaceEnabled,
+      hostedAppsSupported: !isCodexResponsesOAuth(startupPreparedAuth),
+    }).resolvedPluginPolicy;
+    const nativePluginPolicy = startupPluginPolicy ?? resolveCodexPluginsPolicy();
     let pluginAppPolicyContext = binding.pluginAppPolicyContext;
     let computerUse: CodexComputerUseStatus | undefined;
     let childClient: CodexAppServerClient | undefined;
@@ -835,7 +835,7 @@ export async function runCodexAppServerSideQuestion(
                   request: pluginRequest,
                 }).finally(assertCurrentBinding);
               }
-              if (!denyToolCalls && !pluginAppPolicyContext && nativePluginPolicy.configured) {
+              if (!denyToolCalls && !pluginAppPolicyContext && startupPluginPolicy) {
                 pluginAppPolicyContext = buildPluginAppPolicyContext({}, {});
               }
               if (!denyToolCalls && pluginAppPolicyContext) {

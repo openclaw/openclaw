@@ -1470,6 +1470,7 @@ describe("Codex plugin thread config", () => {
     expect(config.enabled).toBe(false);
     expect(config.configPatch).toEqual(disabledAppsConfig);
     expect(config.policyContext.apps).toStrictEqual({});
+    expect(config.policyContext.nativeMcp).toStrictEqual({ plugins: [] });
     expect(config.diagnostics).toStrictEqual([]);
   });
 
