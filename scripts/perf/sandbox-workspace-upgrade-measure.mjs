@@ -650,7 +650,9 @@ async function fixture(arm, sampleIndex) {
     data,
     proof,
     path.join(proof, "bin"),
-    ...["home", "state", "sandboxes", "workspace-main"].map((entry) => path.join(data, entry)),
+    ...["home", "state", "state/sandboxes", "workspace-main"].map((entry) =>
+      path.join(data, entry),
+    ),
   ]) {
     await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   }
@@ -675,7 +677,6 @@ async function fixture(arm, sampleIndex) {
           backend: "docker",
           scope: "agent",
           workspaceAccess: "none",
-          workspaceRoot: "/data/sandboxes",
           prune: { idleHours: 0, maxAgeDays: 0 },
           browser: { enabled: false },
           docker: {
@@ -755,7 +756,7 @@ async function fixture(arm, sampleIndex) {
   owned.add(old.Id);
   assert.equal(
     old.Mounts.find((mount) => mount.Destination === "/workspace").Source,
-    path.join(data, "sandboxes"),
+    path.join(data, "state", "sandboxes"),
   );
   assert.equal(
     docker([
@@ -766,7 +767,7 @@ async function fixture(arm, sampleIndex) {
     ]).trim(),
     "private-data",
   );
-  const source = path.join(data, "sandboxes", "large.dat");
+  const source = path.join(data, "state", "sandboxes", "large.dat");
   const large = await fs.open(source, "wx");
   try {
     await large.write(Buffer.from("large-begin"), 0, 11, 0);
@@ -775,8 +776,8 @@ async function fixture(arm, sampleIndex) {
   } finally {
     await large.close();
   }
-  await fs.writeFile(path.join(data, "sandboxes", "notes.md"), "shared-notes");
-  const tree = path.join(data, "sandboxes", "project");
+  await fs.writeFile(path.join(data, "state", "sandboxes", "notes.md"), "shared-notes");
+  const tree = path.join(data, "state", "sandboxes", "project");
   await fs.mkdir(tree);
   for (let index = 0; index < files; index++) {
     await fs.writeFile(path.join(tree, `file-${index}`), `value-${index}`);
@@ -856,7 +857,7 @@ function assertPrivateRuntimes(privateRuntimes, stage, lastUsedSince) {
 async function runSample(arm, sampleIndex, interrupt = false) {
   const legacyBaseline = arm === "before";
   const workspaceLeaf = legacyBaseline ? "" : "shared-a4d26868";
-  const expectedFilesRoot = path.posix.join("/data/sandboxes", workspaceLeaf);
+  const expectedFilesRoot = path.posix.join("/data/state/sandboxes", workspaceLeaf);
   const beforeLoad = os.loadavg();
   const fixtureState = await fixture(arm, sampleIndex);
   const { old, privateRuntimes, privatePath, source, sourceIdentity } = fixtureState;
@@ -943,7 +944,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
       request.startedAtMs < firstFilesFinishedAtMs &&
       request.finishedAtMs > firstFilesStartedAtMs,
   );
-  const workspacePath = path.join(data, "sandboxes", workspaceLeaf);
+  const workspacePath = path.join(data, "state", "sandboxes", workspaceLeaf);
   const gatewayVerification = [];
   const assertWorkspace = async (stage) => {
     const verificationStart = servingRecords().length;
@@ -981,7 +982,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
         "node",
         "-e",
         "const fs=require('node:fs');const file=fs.openSync(process.argv[1],'r');try{const begin=Buffer.alloc(11);const end=Buffer.alloc(9);fs.readSync(file,begin,0,begin.length,0);fs.readSync(file,end,0,end.length,Number(process.argv[2])-end.length);process.stdout.write(JSON.stringify({begin:begin.toString(),end:end.toString()}));}finally{fs.closeSync(file)}",
-        path.posix.join("/data/sandboxes", workspaceLeaf, "large.dat"),
+        path.posix.join("/data/state/sandboxes", workspaceLeaf, "large.dat"),
         String(largeBytes),
       ]),
     );

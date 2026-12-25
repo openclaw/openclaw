@@ -700,7 +700,7 @@ const stats = (xs) => {
 const failures = [];
 try {
   await fs.mkdir(path.join(data, "state"), { recursive: true });
-  await fs.mkdir(path.join(data, "sandboxes"), { recursive: true });
+  await fs.mkdir(path.join(data, "state", "sandboxes"), { recursive: true });
   const config = {
     gateway: {
       mode: "local",
@@ -723,7 +723,6 @@ try {
           backend,
           scope: "session",
           workspaceAccess: "none",
-          workspaceRoot: path.join(data, "sandboxes"),
           prune: { idleHours: 0, maxAgeDays: 0 },
           browser: { enabled: false },
           docker: {
@@ -867,9 +866,12 @@ try {
     return matches[0];
   };
   for (let i = 0; i < entries; i++) {
-    await fs.mkdir(path.join(data, "sandboxes", `agent-fixture-${String(i).padStart(8, "0")}`), {
-      recursive: true,
-    });
+    await fs.mkdir(
+      path.join(data, "state", "sandboxes", `agent-fixture-${String(i).padStart(8, "0")}`),
+      {
+        recursive: true,
+      },
+    );
   }
   await stop(gateway, true);
   for (const x of saved) {
@@ -890,7 +892,7 @@ try {
     layout: values.layout,
     runtimeCount: saved.length,
     managedCount: managed,
-    managedEntries: (await fs.readdir(path.join(data, "sandboxes"))).length,
+    managedEntries: (await fs.readdir(path.join(data, "state", "sandboxes"))).length,
     running: saved.filter((x) => x.running).length,
   });
   if (!values["overlap-only"]) {
