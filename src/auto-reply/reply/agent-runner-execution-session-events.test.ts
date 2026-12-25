@@ -75,13 +75,16 @@ function handoff(handoffLane: SessionEventExecution["handoffLane"]) {
   };
 }
 
-function useCliFallback(followupRun: ReturnType<typeof createFollowupRun>) {
-  followupRun.run.provider = "claude-cli";
+function useCliFallback(
+  followupRun: ReturnType<typeof createFollowupRun>,
+  provider = "claude-cli",
+) {
+  followupRun.run.provider = provider;
   followupRun.run.model = "claude-opus-4-6";
   state.isCliProviderMock.mockReturnValue(true);
   state.runWithModelFallbackMock.mockImplementationOnce(async (params: FallbackRunnerParams) => ({
-    result: await runInitialFallbackAttempt(params, "claude-cli", "claude-opus-4-6"),
-    provider: "claude-cli",
+    result: await runInitialFallbackAttempt(params, provider, "claude-opus-4-6"),
+    provider,
     model: "claude-opus-4-6",
     attempts: [],
   }));
@@ -747,6 +750,39 @@ describe("ordinary session event execution", () => {
       expect(
         state.runEmbeddedAgentEntryMock.mock.calls[0]?.[0].selection.fallbacksOverride,
       ).toEqual(expected);
+    },
+  );
+
+  it.each([false, true])(
+    "records scheduled SDK prompt exposure before a slot refusal (reader: %s)",
+    async (reader) => {
+      const followupRun = createFollowupRun();
+      const event = createEventExecution();
+      event.onCliLaunch = vi.fn();
+      followupRun.run.internalEventExecution = event;
+      followupRun.run.scheduledAutomation = createScheduledAutomation();
+      useCliFallback(followupRun, "fixture-sdk");
+      const read = vi.fn();
+      state.runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
+        await params.onExecutionStarted?.();
+        if (reader) {
+          await params.beforePrompt?.();
+          read();
+        }
+        throw Object.assign(new Error("No CLI slot opened"), { code: "cli_live_session_limit" });
+      });
+      const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+      expect(state.runCliAgentMock).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: "fixture-sdk" }),
+      );
+      expect(event.onTerminal).toHaveBeenCalledWith(result.runId, "failed", expect.anything());
+      expect(event.onCliLaunch).not.toHaveBeenCalled();
+      if (reader) {
+        expect(event.onStarted).toHaveBeenCalledExactlyOnceWith(result.runId);
+        expect(event.onStarted).toHaveBeenCalledBefore(read);
+      } else {
+        expect(event.onStarted).not.toHaveBeenCalled();
+      }
     },
   );
 

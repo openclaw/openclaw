@@ -461,8 +461,7 @@ export async function runCliFallbackCandidate(
               : undefined,
             beforePrompt:
               scheduledNoticePrompt(params.runId) ??
-              (turn.followupRun.run.scheduledAutomation &&
-              params.cliExecutionProvider === "claude-cli"
+              (turn.followupRun.run.scheduledAutomation
                 ? async () => {
                     params.runAbortSignal?.throwIfAborted();
                     assertSettlementCurrent();
