@@ -25,6 +25,7 @@ import {
   getOpenClawAgentDatabaseIfOpen,
   openOpenClawAgentDatabase,
   type OpenClawAgentDatabase,
+  type OpenClawAgentDatabaseOptions,
 } from "../../state/openclaw-agent-db.js";
 import type { AgentDatabaseExecutionFileIdentity } from "../../state/openclaw-agent-execution-contract.js";
 import {
@@ -81,6 +82,8 @@ import {
   toDatabaseOptions,
   type ResolvedSqliteScope,
 } from "./session-accessor.sqlite-scope.js";
+import { finishDeletedSessionState } from "./session-deleted-state.js";
+import { exceedsInlineSessionStateDeletion } from "./session-deleted-state.kernel.js";
 import { deleteSessionEntryInWorker } from "./session-entry-deletion.js";
 import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
 import { kickSessionHistoryDiskBudgetMaintenance } from "./session-history-eviction.js";
@@ -260,6 +263,24 @@ async function resetSessionEntryLifecycleForMaintenance(
   );
 }
 
+async function withDetachedSessionStateCleanup<T>(
+  databaseOptions: OpenClawAgentDatabaseOptions,
+  run: (detachedSessionIds: Set<string>) => Promise<T>,
+): Promise<T> {
+  const detachedSessionIds = new Set<string>();
+  try {
+    return await run(detachedSessionIds);
+  } finally {
+    for (const sessionId of detachedSessionIds) {
+      await finishDeletedSessionState(databaseOptions, { sessionId }).catch((error: unknown) =>
+        createSubsystemLogger("session-sqlite").warn(
+          `deleted session cleanup stopped early; it finishes after the next restart: ${String(error)}`,
+        ),
+      );
+    }
+  }
+}
+
 async function deleteSqliteSessionEntryLifecycleInternal(
   params: DeleteSessionEntryLifecycleParams,
   allowLockedEntryRemoval: boolean,
@@ -271,22 +292,24 @@ async function deleteSqliteSessionEntryLifecycleInternal(
     const resolved = captureLifecycleDatabaseScope(prepared);
     return withCommittedHistoryMaintenance(
       { ...params, env: resolved.env },
-      (recordCommit, markCommitted) => {
-        const remove = () =>
-          deleteSqliteSessionEntryLifecycleLocked(
-            resolved,
-            params,
-            allowLockedEntryRemoval,
-            expectedPluginOwnerId,
-            recordCommit,
-            markCommitted,
-          );
-        if (!params.archiveTranscript) {
-          return remove();
-        }
-        const source = getSqliteDatabaseAdmissionSourceForPath(resolved.path);
-        return trajectoryLogQueue.enqueue(source?.canonicalPath ?? resolved.path, remove);
-      },
+      (recordCommit, markCommitted) =>
+        withDetachedSessionStateCleanup(toDatabaseOptions(resolved), (detachedSessionIds) => {
+          const remove = () =>
+            deleteSqliteSessionEntryLifecycleLocked(
+              resolved,
+              params,
+              allowLockedEntryRemoval,
+              expectedPluginOwnerId,
+              recordCommit,
+              markCommitted,
+              detachedSessionIds,
+            );
+          if (!params.archiveTranscript) {
+            return remove();
+          }
+          const source = getSqliteDatabaseAdmissionSourceForPath(resolved.path);
+          return trajectoryLogQueue.enqueue(source?.canonicalPath ?? resolved.path, remove);
+        }),
     );
   });
 }
@@ -300,6 +323,7 @@ async function deleteSqliteSessionEntryLifecycleLocked(
   expectedPluginOwnerId: string | undefined,
   recordCommit: (database: OpenClawAgentDatabase) => void,
   markCommitted: () => void,
+  detachedSessionIds: Set<string>,
 ): Promise<DeleteSessionEntryLifecycleResult> {
   // Lookup, reference checks and removal must agree on the exact key. Qualify
   // a lone request only after choosing the store. Explicit aliases stay distinct.
@@ -506,6 +530,9 @@ async function deleteSqliteSessionEntryLifecycleLocked(
             }
             if (archivedGeneration.deleted) {
               markCommitted();
+              if (exceedsInlineSessionStateDeletion(plan.snapshot)) {
+                detachedSessionIds.add(sessionId);
+              }
             }
             const publishedGeneration = await publishSessionStateArchives(
               resolved,
@@ -563,6 +590,11 @@ async function deleteSqliteSessionEntryLifecycleLocked(
           });
           if (result.deleted) {
             markCommitted();
+            for (const plan of prepared.entryPlans) {
+              if (exceedsInlineSessionStateDeletion(plan.snapshot)) {
+                detachedSessionIds.add(plan.sessionId);
+              }
+            }
             if (committedDatabaseIdentity === undefined) {
               throw new Error("Committed session deletion omitted its database identity");
             }
@@ -658,14 +690,17 @@ export async function deleteDiskBudgetSessionEntryLifecycle(
     params,
     await withCommittedHistoryMaintenance(
       { ...params, env: targetScope.env },
-      async (recordCommit, markCommitted) =>
-        await deleteSqliteSessionEntryLifecycleLocked(
-          targetScope,
-          params,
-          false,
-          undefined,
-          recordCommit,
-          markCommitted,
+      (recordCommit, markCommitted) =>
+        withDetachedSessionStateCleanup(toDatabaseOptions(targetScope), (detachedSessionIds) =>
+          deleteSqliteSessionEntryLifecycleLocked(
+            targetScope,
+            params,
+            false,
+            undefined,
+            recordCommit,
+            markCommitted,
+            detachedSessionIds,
+          ),
         ),
       { scheduleNext: false },
     ),

@@ -16,11 +16,14 @@ import {
   loadSessionEntry,
   loadTranscriptEvents,
   replaceSessionEntrySync,
+  upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import * as sessionArchiveStore from "../config/sessions/session-accessor.sqlite-archive-store.js";
 import * as sessionArchive from "../config/sessions/session-accessor.sqlite-archive.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import * as deletedSessionState from "../config/sessions/session-deleted-state.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
+import { waitForSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
 import * as operationAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import {
@@ -33,6 +36,7 @@ import * as stateDb from "../state/openclaw-state-db.js";
 import * as repositoryWorkspaces from "../state/session-repository-workspaces.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { disposeSessionReadContexts } from "./server-methods/sessions-read-cache.test-support.js";
+import { runGatewaySessionStartupMaintenance } from "./server-startup-session-migration.js";
 import { loadGatewayWorkerEnvironmentStartupState } from "./server-worker-environment-startup.js";
 import {
   companionRuntimeConfig,
@@ -201,6 +205,110 @@ test("permanent purge removes indexed history without deleting a same-key succes
     error: { details: { reason: "session-changed" } },
   });
   expect(loadSessionEntry({ sessionKey, storePath })?.sessionId).toBe(successor.sessionId);
+});
+
+async function createLongStoredSession() {
+  const { sessionKey, sessionId, storePath } = await createStoredSession();
+  const query = "LongPurgeNeedle";
+  await replaceTranscriptEvents({ sessionKey, sessionId, storePath }, [
+    { type: "session", id: sessionId },
+    ...Array.from({ length: 1_500 }, (_, index) => ({
+      type: "message" as const,
+      id: `event-${index}`,
+      parentId: index === 0 ? null : `event-${index - 1}`,
+      message: { role: "user", content: `${query} ${index}`, timestamp: index + 1 },
+    })),
+  ]);
+  const databasePath = resolveSqliteTargetFromSessionStorePath(storePath, { agentId: "main" }).path;
+  if (!databasePath) {
+    throw new Error("Long purge fixture has no physical agent database");
+  }
+  await waitForSessionTranscriptIndexReconcile({ agentId: "main", path: databasePath });
+  const database = new DatabaseSync(databasePath, { readOnly: true });
+  cleanups.push(() => database.close());
+  const tables = database
+    .prepare(
+      `SELECT m.name AS name FROM sqlite_schema m JOIN pragma_table_info(m.name) c
+       WHERE m.type = 'table' AND c.name = 'session_id' AND m.sql NOT LIKE 'CREATE VIRTUAL%'`,
+    )
+    .all()
+    .map(({ name }) => String(name));
+  const remaining = () =>
+    Object.fromEntries(
+      tables.flatMap((name) => {
+        const count = Number(
+          database
+            .prepare(`SELECT count(*) AS count FROM "${name}" WHERE session_id = ?`)
+            .get(sessionId)?.count,
+        );
+        return count > 0 ? [[name, count]] : [];
+      }),
+    );
+  const hiddenNodes = () =>
+    database
+      .prepare("SELECT session_key FROM session_nodes WHERE session_key LIKE ?")
+      .all("%:deleted-state:%");
+  expect(remaining()).toMatchObject({
+    session_transcript_fts_rows: 1_500,
+    session_transcript_active_events: 1_500,
+    transcript_events: 1_501,
+  });
+  const purge = () =>
+    directSessionReq("sessions.delete", {
+      key: sessionKey,
+      purge: true,
+      expectedSessionId: sessionId,
+    });
+  const search = () => directSessionReq("sessions.search", { query });
+  return { databasePath, hiddenNodes, purge, remaining, search, storePath };
+}
+
+test("permanent purge of a long chat saves other chats before every row is gone", async () => {
+  const { hiddenNodes, purge, remaining, storePath } = await createLongStoredSession();
+  const remainingRows = () => Object.values(remaining()).reduce((sum, count) => sum + count, 0);
+  const initialRows = remainingRows();
+  const purging = purge();
+  const observed: number[] = [];
+  let settled: boolean;
+  do {
+    const saving = upsertSessionEntryCore(
+      { sessionKey: "agent:main:neighbor", storePath },
+      { sessionId: "neighbor", updatedAt: observed.length + 1 },
+    );
+    settled = await Promise.race([purging.then(() => true), saving.then(() => false)]);
+    await saving;
+    observed.push(remainingRows());
+  } while (!settled);
+  expect(await purging).toMatchObject({ ok: true, payload: { purgeStatus: "purged" } });
+  expect(observed.some((count) => count > 0 && count < initialRows)).toBe(true);
+  expect(remaining()).toEqual({});
+  expect(hiddenNodes()).toEqual([]);
+});
+
+test("Gateway startup finishes an interrupted purge of a long chat", async () => {
+  const { databasePath, hiddenNodes, purge, remaining, search } = await createLongStoredSession();
+  const interrupted = vi
+    .spyOn(deletedSessionState, "finishDeletedSessionState")
+    .mockRejectedValueOnce(new Error("interrupted"));
+  expect(await purge()).toMatchObject({ ok: true, payload: { purgeStatus: "purged" } });
+  expect(interrupted).toHaveBeenCalledOnce();
+  expect(remaining().transcript_events).toBe(1_501);
+  expect(await search()).toMatchObject({ ok: true, payload: { results: [] } });
+
+  const log = { info: vi.fn(), warn: vi.fn() };
+  await runGatewaySessionStartupMaintenance({
+    databases: [
+      {
+        database: { agentId: "main", path: databasePath },
+        assertCurrent: () => {},
+        backfillSource: { assertCurrent: () => {}, readCustody: [] },
+      },
+    ],
+    log,
+  });
+  expect(log.info).not.toHaveBeenCalled();
+  expect(remaining()).toEqual({});
+  expect(hiddenNodes()).toEqual([]);
 });
 
 test("repository ownership survives reset and archive, then permanent deletion releases it", async () => {

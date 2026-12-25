@@ -47,6 +47,7 @@ import { commitPreparedSessionEntryLifecycleMutationInDatabase } from "./session
 import { readSessionGenerationIdsForKeys } from "./session-accessor.sqlite-references.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { publishDetachedSessionManifest } from "./session-cold-storage-detach.worker.js";
+import { DELETED_SESSION_STATE_KEY_PATTERN } from "./session-deleted-state-key.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 
 const reclamationQueue = resolveGlobalSingleton(
@@ -277,6 +278,7 @@ function reclaimSqliteRowsInTransaction(
                 );
               }
             : undefined,
+          true,
         );
         const transcriptInventoryUnchanged = deleteLifecycleTargetRows(
           transactionDb,
@@ -363,6 +365,8 @@ function reclaimSqliteRowsInTransaction(
         protectedSessionIds,
         excludedSessionKeys,
         diskBudget,
+        undefined,
+        plan.kind === "historical-generation",
       );
       const db = getSessionKysely(transactionDb.db);
       const deleted =
@@ -371,7 +375,8 @@ function reclaimSqliteRowsInTransaction(
           db
             .selectFrom("session_windows")
             .select("session_id")
-            .where("session_id", "=", plan.sessionId),
+            .where("session_id", "=", plan.sessionId)
+            .where("session_key", "not like", DELETED_SESSION_STATE_KEY_PATTERN),
         ).rows.length === 0;
       if (deleted) {
         callbacks.onCommit?.(transactionDb);
