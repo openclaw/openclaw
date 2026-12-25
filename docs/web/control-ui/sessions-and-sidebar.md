@@ -464,10 +464,10 @@ checkouts discovered from visible sessions and managed worktrees.
 | `gateway.projects.defaultRepository.ref` | Optional ref for that repository.                                                            |
 | `cloudWorkers.projectProfiles`           | Maps a repository to a worker profile.                                                       |
 
-Registration permits anonymous public clones; opted-in sessions
-may need credentials. Native Enterprise tokens (`GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`)
+Registration permits anonymous public clones; opted-in session clones require
+credentials. Native Enterprise tokens (`GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`)
 require matching `GH_HOST`; initial clone lookup ignores them. Remote sync receives any Gateway-resolved `tools.github`
-token; prepared repos skip resolution. SecretRefs don't hide tokens from same-user
+token; prepared repos skip lookup. SecretRefs don't hide tokens from same-user
 processes.
 
 ```json5
