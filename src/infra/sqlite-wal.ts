@@ -5,6 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { hasErrnoCode } from "./errno.js";
 import { GatewayScheduler, type GatewayScheduledJob } from "./gateway-scheduler.js";
 import { readProcessMemoryLimitBytes } from "./host-memory.js";
 import { registerNodeSqliteDisposeGuard } from "./kysely-sync-cache-state.js";
@@ -401,7 +402,7 @@ export function guardSqliteWalWriteback(
     },
     inspect: async (scan: SqliteWalScan) => {
       if (!scheduledScanEnabled || !databasePath || invalidated || !db.isOpen) {
-        return;
+        return false;
       }
       // Both full scans protect native close. A worker may still flush under
       // its write lease after a fresh check. Short ticks never block retirement.
@@ -415,11 +416,16 @@ export function guardSqliteWalWriteback(
         try {
           event = await detectSqliteWalSplitBrain(databasePath);
         } catch (error) {
-          handleScanFailure(error, "scheduled");
+          if (!hasErrnoCode(error, "ENOENT")) {
+            handleScanFailure(error, "scheduled");
+          }
+          return false;
         }
-        if (db.isOpen) {
-          contain(event);
+        if (!db.isOpen) {
+          return false;
         }
+        contain(event);
+        return true;
       } finally {
         release?.();
         if (scan !== "short") {

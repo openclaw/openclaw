@@ -767,7 +767,7 @@ describe("idle WAL checkpoint ticks", () => {
   it("skips suspended short scans and rechecks eligibility without losing full inspection", async () => {
     let suspended = true;
     const checkpoint = vi.fn(() => ({ reclaimedPages: 0 }));
-    const inspect = vi.fn(() => Promise.resolve());
+    const inspect = vi.fn(() => Promise.resolve(true));
     const { maintain: run } = createSqliteWalMaintenanceScheduler(
       resources.open(),
       checkpoint,
@@ -796,10 +796,10 @@ describe("idle WAL checkpoint ticks", () => {
   });
 
   it("inspects again before a full pass joining a short scan", async () => {
-    const inspected = createDeferredCore();
+    const inspected = createDeferredCore<boolean>();
     const fullStarted = createDeferredCore();
-    const fullDone = createDeferredCore();
-    const budgets: number[] = [];
+    const fullDone = createDeferredCore<boolean>();
+    const budgets: [number, boolean][] = [];
     const scan = vi.fn((mode: string) => {
       if (mode === "short") {
         return inspected.promise;
@@ -809,8 +809,8 @@ describe("idle WAL checkpoint ticks", () => {
     });
     const { maintain: run } = createSqliteWalMaintenanceScheduler(
       resources.open(),
-      (request) => {
-        budgets.push(request.maxPages);
+      (request, checked) => {
+        budgets.push([request.maxPages, checked]);
         return { reclaimedPages: 0 };
       },
       (maxPages) => ({ maxPages, scheduled: true, checkpointMode: "PASSIVE" }),
@@ -825,16 +825,40 @@ describe("idle WAL checkpoint ticks", () => {
     expect(scan).toHaveBeenCalledOnce();
     const periodic = run(512);
     expect(budgets).toEqual([]);
-    inspected.resolve();
+    inspected.resolve(true);
     await Promise.race([fullStarted.promise, periodic]);
     try {
       expect(scan.mock.calls).toEqual([["short"], ["full"]]);
       expect(budgets).toEqual([]);
     } finally {
-      fullDone.resolve();
+      fullDone.resolve(false);
       await Promise.all([short, periodic]);
     }
-    expect(budgets).toEqual([512]);
+    expect(budgets).toEqual([[512, false]]);
+  });
+
+  it("uses each continuation's inspection result only for its own batch", async () => {
+    const observations: boolean[] = [];
+    const scan = vi
+      .fn(() => Promise.resolve(true))
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+    const { maintain: run } = createSqliteWalMaintenanceScheduler(
+      resources.open(),
+      (_, inspected) => {
+        observations.push(inspected);
+        return { reclaimedPages: 1 };
+      },
+      (maxPages) => ({ maxPages, checkpointMode: "PASSIVE" }),
+      () => {},
+      (error) => {
+        throw error;
+      },
+      scan,
+      () => {},
+    );
+    await run(3);
+    expect(observations).toEqual([true, false, true]);
   });
 
   it("defers a full pass to the next lease after a queued short tick", async () => {
@@ -842,7 +866,7 @@ describe("idle WAL checkpoint ticks", () => {
     const flush = registerDeferredSqliteWalWriteAdmission(db);
     const queued = createDeferredCore();
     const budgets: number[] = [];
-    const scan = vi.fn(() => Promise.resolve());
+    const scan = vi.fn(() => Promise.resolve(true));
     const { maintain: run } = createSqliteWalMaintenanceScheduler(
       db,
       ({ maxPages }, inspected) => {

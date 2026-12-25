@@ -154,10 +154,10 @@ export function detectSqliteWalSplitBrainSync(
 export async function detectSqliteWalSplitBrain(
   databasePath: string,
 ): Promise<SqliteWalSplitBrainEvent | undefined> {
-  const descriptors = await readUnlessMissing(() => fs.promises.readdir(PROC_SELF_FD_PATH));
+  const descriptors = await fs.promises.readdir(PROC_SELF_FD_PATH);
   const sidecarPaths = walSidecars(databasePath);
   let failure: { error: unknown } | undefined;
-  for (const descriptorName of descriptors ?? []) {
+  for (const descriptorName of descriptors) {
     try {
       const descriptorPath = path.join(PROC_SELF_FD_PATH, descriptorName);
       const linkedPath = await readUnlessMissing(() => fs.promises.readlink(descriptorPath));

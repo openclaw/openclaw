@@ -52,6 +52,29 @@ function configure(
   return configureSqliteWalMaintenance(db, { checkpointIntervalMs: 0, ...options });
 }
 
+function observeScheduledCheckpoint(writer: DatabaseSync) {
+  const read = vi.spyOn(fs, "readdirSync");
+  const prepare = vi.spyOn(writer, "prepare");
+  return {
+    read,
+    expectPass(sync: boolean) {
+      const probes = read.mock.calls.flatMap(([name], index) =>
+        name === "/proc/self/fd" ? [read.mock.invocationCallOrder[index]] : [],
+      );
+      const checkpoints = prepare.mock.calls.flatMap(([sql], index) =>
+        sql === "PRAGMA wal_checkpoint(PASSIVE);" ? [prepare.mock.invocationCallOrder[index]] : [],
+      );
+      expect(checkpoints).toHaveLength(1);
+      expect(probes).toHaveLength(sync ? 1 : 0);
+      if (sync) {
+        expect(probes[0]).toBeLessThan(expectDefined(checkpoints[0], "scheduled checkpoint"));
+      }
+      read.mockClear();
+      prepare.mockClear();
+    },
+  };
+}
+
 function createMockDb(checkpointResult = { busy: 0, log: 0, checkpointed: 0 }): DatabaseSync {
   return {
     close: vi.fn(),
@@ -621,6 +644,7 @@ describe("sqlite WAL maintenance", () => {
             if (await detectSqliteWalSplitBrain(databasePath)) {
               throw new Error("sidecar removed");
             }
+            return true;
           },
           () => {},
         );
@@ -1170,6 +1194,7 @@ describe("sqlite WAL maintenance", () => {
         checkpointIntervalMs: operation === "readlink" ? 15_000 : initialMs,
       });
       writer.exec("CREATE TABLE events (value TEXT NOT NULL);");
+      const scheduled = observeScheduledCheckpoint(writer);
       const scans = vi.spyOn(directoryFs, "readdir");
       const deny = async (pathname: fs.PathLike): Promise<never> => {
         throw Object.assign(new Error("access denied"), { code, path: pathname });
@@ -1181,21 +1206,23 @@ describe("sqlite WAL maintenance", () => {
 
       await clock.advanceBy(initialMs);
       expect(probe).toHaveBeenCalled();
+      scheduled.expectPass(true);
       scans.mockClear();
+      writer.exec("INSERT INTO events VALUES ('next')");
       await clock.advanceBy(nextMs);
       expect(scans).toHaveBeenCalledWith("/proc/self/fd");
-      const close = vi.spyOn(fs, "readdirSync");
+      scheduled.expectPass(false);
       expect(maintenance.close()).toBe(true);
-      expect(close).toHaveBeenCalledWith("/proc/self/fd");
+      expect(scheduled.read).toHaveBeenCalledWith("/proc/self/fd");
     },
   );
 
-  it.runIf(process.platform === "linux").each(["EACCES", "EPERM"])(
-    "limits a procfs %s to scheduled scans and still checks before writeback",
+  it.runIf(process.platform === "linux").each(["EACCES", "EPERM", "ENOENT"])(
+    "rechecks synchronously before scheduled writeback after procfs %s",
     async (code) => {
       const clock = sqliteSchedulerClock();
       const { writer, maintenance } = resources.wal({ checkpointIntervalMs: 100 });
-      const prepare = vi.spyOn(writer, "prepare");
+      const scheduled = observeScheduledCheckpoint(writer);
       const readdir = vi.spyOn(fs.promises, "readdir").mockImplementationOnce(async () => {
         throw Object.assign(new Error("restricted procfs"), {
           code,
@@ -1206,17 +1233,16 @@ describe("sqlite WAL maintenance", () => {
 
       await clock.advanceBy(100);
       expect(readdir).toHaveBeenCalledTimes(1);
+      scheduled.expectPass(true);
       expect(() => writer.prepare("INSERT INTO events VALUES (?)").run("still-open")).not.toThrow();
 
       await clock.advanceBy(100);
 
-      expect(readdir).toHaveBeenCalledTimes(1);
-      expect(
-        prepare.mock.calls.filter(([sql]) => sql === "PRAGMA wal_checkpoint(PASSIVE);"),
-      ).toHaveLength(2);
+      expect(readdir).toHaveBeenCalledTimes(code === "ENOENT" ? 2 : 1);
+      scheduled.expectPass(code !== "ENOENT");
       expect(writer.isOpen).toBe(true);
 
-      const synchronous = vi.spyOn(fs, "readdirSync");
+      const synchronous = scheduled.read;
       expect(maintenance.checkpoint()).toBe(true);
       expect(synchronous).toHaveBeenCalledWith("/proc/self/fd");
       synchronous.mockClear();

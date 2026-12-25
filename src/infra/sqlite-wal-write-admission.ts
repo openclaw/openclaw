@@ -79,7 +79,7 @@ export function createSqliteWalMaintenanceScheduler(
   prepare: (maxPages: number) => SqliteWalPeriodicRequest | undefined,
   observe: (snapshot: SqliteWalCheckpointSnapshot) => void,
   onError: (error: unknown) => void,
-  inspect: ((scan: SqliteWalScan) => Promise<void>) | undefined,
+  inspect: ((scan: SqliteWalScan) => Promise<boolean>) | undefined,
   stopCheckpointTick: () => void,
 ) {
   const existingAdmission = admissions.get(database);
@@ -90,6 +90,7 @@ export function createSqliteWalMaintenanceScheduler(
     // A deferred worker must queue before yielding. It checks synchronously
     // when the next write lease flushes the operation.
     const scan = admissions.get(database)?.admit ? undefined : inspect;
+    let inspected = false;
     if (scan) {
       const full = requestedPages > 0;
       // A short tick only protects an eligible checkpoint. Full inspection
@@ -97,7 +98,7 @@ export function createSqliteWalMaintenanceScheduler(
       if (!full && (isSqliteWalWorkerMaintained(database) || !prepare(0))) {
         return;
       }
-      await scan(full ? "full" : "short");
+      inspected = await scan(full ? "full" : "short");
       // Give a full pass that joined mid-scan its own inspection. The loop
       // below rechecks eligibility after each asynchronous scan.
       if (!full && requestedPages > 0) {
@@ -117,7 +118,7 @@ export function createSqliteWalMaintenanceScheduler(
       let result: SqliteWalPeriodicResult | undefined;
       const admitted: DeferredMaintenance = () => {
         if (prepare(remaining)) {
-          const attempt = operation(request, Boolean(scan && !admission?.admit));
+          const attempt = operation(request, inspected && !admission?.admit);
           if (attempt === "wait") {
             return "wait";
           }
@@ -146,7 +147,7 @@ export function createSqliteWalMaintenanceScheduler(
         if (!prepare(remaining)) {
           return;
         }
-        await scan("full");
+        inspected = await scan("full");
       }
     }
   };
@@ -173,7 +174,7 @@ export function createSqliteWalMaintenanceScheduler(
     // Keep the periodic clock running while a worker waits for its next lease.
     // Observe on every interval, but only flush can admit the queued write.
     if (maxPages > 0 && inspect && admissions.get(database)?.admit) {
-      return inspect("deferred");
+      return inspect("deferred").then(() => undefined);
     }
     return pending;
   };
