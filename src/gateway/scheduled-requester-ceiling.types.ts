@@ -2,7 +2,7 @@ import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-contex
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 
 export type ScheduledRequesterAccess = Readonly<
-  Pick<AdmittedRunOperatorAuthority, "profileId" | "scopes" | "gatewayAccessGrant">
+  Pick<AdmittedRunOperatorAuthority, "profileId" | "scopes" | "gatewayAccessGrant" | "rolePolicy">
 >;
 
 export type ScheduledRequesterCeiling = Readonly<{

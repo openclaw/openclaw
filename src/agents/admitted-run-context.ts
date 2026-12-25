@@ -18,6 +18,7 @@ import {
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readScheduledRequesterAccess } from "../cron/execution-context-registry.js";
 import { snapshotTunnelPrincipal } from "../gateway/openclaw-id/tunnel-principal.js";
 import { normalizeGatewayOperatorRecoverySnapshot } from "../gateway/operator-run-recovery-source.codec.js";
 import {
@@ -41,7 +42,10 @@ import {
   createOperationalRunInstanceRef,
   type OperationalRunInstanceRef,
 } from "./operational-run-instance.js";
-import { isOperatorAccessProgramAllowed } from "./operator-access-program.js";
+import {
+  isOperatorAccessProgramAllowed,
+  type OperatorAccessProgramPolicy,
+} from "./operator-access-program.js";
 import { resolveSenderPermissionCeiling } from "./session-permission-mode.js";
 
 type OperatorModelSelection = ModelRef & {
@@ -245,6 +249,21 @@ export function createOperatorModelSelectionAssertion(
   });
 }
 
+function assertAccessProgramPolicy(
+  authority: OperatorAccessProgramPolicy,
+  program: CyberAccessProgram | undefined,
+  context?: "model-change",
+): void {
+  if (program && !isOperatorAccessProgramAllowed(authority, program)) {
+    const level = accessProgramLabels[program];
+    throw new Error(
+      context === "model-change"
+        ? `Changing the model would keep this session’s ${level} access, which your role doesn’t allow. The model picker can switch the session to Standard when you choose a compatible model. If none is available, ask an admin to grant you ${level}.`
+        : `Your role doesn’t allow ${level}. Choose Standard, or ask an admin to grant you ${level}.`,
+    );
+  }
+}
+
 export function assertOperatorAccessProgramAllowed(
   authority: AdmittedRunOperatorAuthority | undefined,
   program: CyberAccessProgram | undefined,
@@ -254,14 +273,7 @@ export function assertOperatorAccessProgramAllowed(
     return;
   }
   assertAdmittedRunOperatorAuthority(authority);
-  if (program && !isOperatorAccessProgramAllowed(authority, program)) {
-    const level = accessProgramLabels[program];
-    throw new Error(
-      context === "model-change"
-        ? `Changing the model would keep this session’s ${level} access, which your role doesn’t allow. The model picker can switch the session to Standard when you choose a compatible model. If none is available, ask an admin to grant you ${level}.`
-        : `Your role doesn’t allow ${level}. Choose Standard, or ask an admin to grant you ${level}.`,
-    );
-  }
+  assertAccessProgramPolicy(authority, program, context);
 }
 
 export function bindOperatorModelExecution(
@@ -314,6 +326,32 @@ export function readRunOperatorAuthority(params: {
     readAdmittedRunOperatorAuthority(params.admittedRunContext) ??
     readPreparedRunOperatorAuthority(params.preparedRunAdmission)
   );
+}
+
+type RunAdmissionReference = Parameters<typeof readRunOperatorAuthority>[0];
+
+export function readRunAccessProgramPolicy(
+  params: RunAdmissionReference,
+): OperatorAccessProgramPolicy | undefined {
+  return (
+    readRunOperatorAuthority(params) ??
+    readScheduledRequesterAccess(params.admittedRunContext ?? params.preparedRunAdmission)
+  );
+}
+
+export function assertRunAccessProgramAllowed(
+  params: RunAdmissionReference,
+  program: CyberAccessProgram | undefined,
+): void {
+  const authority = readRunOperatorAuthority(params);
+  if (authority) {
+    assertOperatorAccessProgramAllowed(authority, program);
+    return;
+  }
+  const policy = readRunAccessProgramPolicy(params);
+  if (policy) {
+    assertAccessProgramPolicy(policy, program);
+  }
 }
 
 export type PreparedAgentRunAdmission = Readonly<{

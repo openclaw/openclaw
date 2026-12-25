@@ -17,6 +17,7 @@ import { mergeAcceptedSessionSpawnsForRun } from "../accepted-session-spawn.js";
 import {
   assertOperatorModelAllowed,
   readPreparedRunOperatorAuthority,
+  readRunAccessProgramPolicy,
 } from "../admitted-run-context.js";
 import { createAssistantErrorTranscript } from "../assistant-error-transcript.js";
 import { resolveCliBackendConfig } from "../cli-backends.js";
@@ -790,7 +791,10 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       target &&
       params.selection.cyberAccessProgram === undefined &&
       (!operatorAuthority?.modelPolicy || operatorAuthority.modelPolicy.allows(target)) &&
-      isOperatorAccessProgramAllowed(operatorAuthority, "daybreak_blue") &&
+      isOperatorAccessProgramAllowed(
+        readRunAccessProgramPolicy({ preparedRunAdmission: params.preparedRunAdmission }),
+        "daybreak_blue",
+      ) &&
       !isFallbackCandidateSkipped({
         sessionId: params.identity.sessionId,
         provider: target.provider,

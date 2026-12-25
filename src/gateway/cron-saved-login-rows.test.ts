@@ -1,5 +1,6 @@
 import path from "node:path";
 import { expect, it } from "vitest";
+import { getActiveCronJobCount } from "../cron/active-jobs.js";
 import { CronService } from "../cron/service.js";
 import type { CronJobCreate, CronStoredJob } from "../cron/types.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
@@ -86,6 +87,7 @@ it.each(
         ...kinds[kind]!,
       });
       before.stop();
+      await before.waitForIdle();
       const { ownerProfileId: _owner, ...current } = readRow(id);
       const snapshot = { profileId, scopes, deviceId: "removed-device" };
       const source = { version: 1, kind: "gateway", agentId: "main", sourceRunId: "old", snapshot };
@@ -121,7 +123,9 @@ it.each(
         );
       } finally {
         after.stop();
+        await after.waitForIdle();
       }
+      expect(getActiveCronJobCount()).toBe(0);
       const saved = readRow(id);
       expect(saved).toMatchObject({ name: "Renamed report", ownerProfileId: profileId });
       expect(saved.limitedRights).toBe(owner ? undefined : true);

@@ -283,6 +283,7 @@ export async function admitScheduledOccurrence(
             profileId,
             scopes: requesterCeiling?.scopes ?? ["operator.admin"],
             gatewayAccessGrant: requesterAdmission.gatewayAccessGrant,
+            rolePolicy: requesterAdmission.rolePolicy,
           };
         }
         result = buildScheduledExecutionContext(

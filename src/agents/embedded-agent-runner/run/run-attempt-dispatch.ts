@@ -140,7 +140,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     requestedAccessProgram === undefined
       ? undefined
       : resolveOperatorCompatibleCyberAccessProgram(
-          runAdmission.readRunOperatorAuthority(params),
+          runAdmission.readRunAccessProgramPolicy(params),
           cyberAccessPrograms,
           requestedAccessProgram,
         );
@@ -186,7 +186,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     extraParamsOverride: { ...params.streamParams, fastMode: attemptFastMode },
     cyberAccessPrograms,
     permittedCyberAccessPrograms: resolvePermittedOperatorCyberAccessPrograms(
-      runAdmission.readRunOperatorAuthority(params),
+      runAdmission.readRunAccessProgramPolicy(params),
     ),
   });
   if (!params.admittedRunContext) {
