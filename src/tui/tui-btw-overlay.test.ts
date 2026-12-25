@@ -51,6 +51,7 @@ describe("side question presentation", () => {
     ["TERM", "screen-256color", false],
     ["TERM", "tmux-256color", false],
     ["TERM", "dvtm-256color", false],
+    ["DVTM_WINDOW_ID", "2", false],
     ["TERM_PROGRAM", "tmux", false],
   ] as const)("offers host copy only in a direct terminal (%s=%s)", async (key, value, local) => {
     for (const name of [
@@ -60,6 +61,7 @@ describe("side question presentation", () => {
       "TMUX",
       "TMUX_PANE",
       "STY",
+      "DVTM_WINDOW_ID",
       "ZELLIJ",
       "ZELLIJ_SESSION_NAME",
       "TERM_PROGRAM",

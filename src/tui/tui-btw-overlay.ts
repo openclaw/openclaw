@@ -16,6 +16,7 @@ function needsTerminalSelection(env: NodeJS.ProcessEnv) {
     env.TMUX !== undefined ||
     env.TMUX_PANE !== undefined ||
     env.STY !== undefined ||
+    env.DVTM_WINDOW_ID !== undefined ||
     env.ZELLIJ !== undefined ||
     env.ZELLIJ_SESSION_NAME !== undefined ||
     term.startsWith("dvtm") ||
