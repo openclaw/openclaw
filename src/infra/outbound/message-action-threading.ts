@@ -6,7 +6,7 @@ import type {
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { normalizeTargetForProvider } from "./target-normalization.js";
+import { matchesCurrentTarget } from "./outbound-policy.js";
 
 type ResolveAutoThreadId = NonNullable<ChannelThreadingAdapter["resolveAutoThreadId"]>;
 type ResolveReplyTransport = NonNullable<ChannelThreadingAdapter["resolveReplyTransport"]>;
@@ -86,12 +86,8 @@ function targetsCurrentChat(
     readToolStringParam(actionParams, "to") ??
     readToolStringParam(actionParams, "channelId");
   const target = explicitTarget?.trim();
-  if (!target || (toolContext && matchesToolContextTarget?.({ target, toolContext }))) {
-    return true;
-  }
-  const normalize = (raw: string) => normalizeTargetForProvider(channel, raw) ?? raw;
-  return [currentMessagingTarget, currentChannelId].some(
-    (current) => current && normalize(current) === normalize(target),
+  return (
+    !target || matchesCurrentTarget({ channel, target, toolContext, matchesToolContextTarget })
   );
 }
 
