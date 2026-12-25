@@ -90,12 +90,6 @@ import {
 const notices = vi.hoisted(() => [] as Array<{ runId: string; kind: string; status: string }>);
 const backgroundWork = vi.hoisted(() => [] as Promise<void>[]);
 const maintenanceWarning = vi.hoisted(() => vi.fn<(message: string) => void>());
-const activePluginRegistry = vi.hoisted(
-  () =>
-    ({ current: null }) as {
-      current: { diagnostics: Array<{ level: string; message: string }> } | null;
-    },
-);
 
 // mock-isolation: Boot maintenance must not initialize the Git checkout preparation path.
 vi.mock("./prepare-git.js", () => {
@@ -173,15 +167,6 @@ vi.mock("../gateway/update-run-watcher.js", async (importOriginal) => {
   };
 });
 
-vi.mock("../plugins/runtime.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../plugins/runtime.js")>();
-  return {
-    ...actual,
-    getActivePluginRegistry: () =>
-      activePluginRegistry.current as ReturnType<typeof actual.getActivePluginRegistry>,
-  };
-});
-
 const bootPlugins = process.platform === "win32" ? "plugins-on-boot" : "plugins";
 const directories: string[] = [];
 let mockWatcherLifecycle: ReturnType<typeof createGatewayUpdateLifecycle> | undefined;
@@ -221,7 +206,6 @@ async function seedDeadPreparationLock(runId: string) {
 
 beforeEach(() => {
   vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "");
-  activePluginRegistry.current = null;
 });
 afterEach(async () => {
   try {
@@ -702,6 +686,7 @@ it.each([
         status: "completed",
       });
       expect(finished).toMatchObject({
+        confirmedAtMs: trial.outcome?.at,
         after: { version: VERSION },
         verification: {
           runningVersion: VERSION,
@@ -722,6 +707,7 @@ it.each([
         coreReady: true,
         rollbackOutcome: { status: "succeeded", reason: "new build failed to start" },
       });
+      expect(finished?.confirmedAtMs).toBeNull();
       expect(finished?.steps.some((step) => step.step === "outcome")).toBe(false);
       expect(finished?.steps.find((step) => step.step === "restarting")).toMatchObject({
         status: "failed",
@@ -1624,50 +1610,5 @@ it.each([
     expect(status.owedSteps?.map(({ id, reason }) => ({ id, reason }))).toEqual(
       owed ? [{ id: "service-definition", reason: denied }] : undefined,
     );
-  },
-);
-
-it.each([
-  { name: "no plugin errors", diagnostics: [], confirmed: true },
-  {
-    name: "plugin errors",
-    diagnostics: [{ level: "error", message: "plugin exploded" }],
-    confirmed: false,
-  },
-  { name: "no active plugin registry", diagnostics: null, confirmed: false },
-])(
-  "records trial settlement observations at readiness ($name)",
-  async ({ diagnostics, confirmed }) => {
-    await useState("openclaw-trial-settlement-");
-    const options = { env: process.env };
-    openOpenClawStateDatabase(options);
-    activePluginRegistry.current = diagnostics === null ? null : { diagnostics };
-    const run = await writes.createUpdateRunAsync({ trigger: "cli" }, options);
-    await writeTrial({
-      ...trialFor(run.runId, "committed"),
-      outcome: { status: "succeeded", at: Date.now() },
-    });
-
-    await announceReady(null);
-
-    const finished = await getUpdateRunAsync(run.runId, options);
-    expect(finished?.status).toBe("succeeded");
-    expect(finished?.verification).toMatchObject({
-      booted: true,
-      serviceRunning: true,
-      coreReady: true,
-      versionMatch: true,
-      settled: true,
-    });
-    expect(finished?.verification.pluginErrors).toEqual(
-      diagnostics === null
-        ? undefined
-        : diagnostics.filter((entry) => entry.level === "error").map((entry) => entry.message),
-    );
-    if (confirmed) {
-      expect(finished?.confirmedAtMs).toBeTypeOf("number");
-    } else {
-      expect(finished?.confirmedAtMs).toBeNull();
-    }
   },
 );

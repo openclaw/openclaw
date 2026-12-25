@@ -399,11 +399,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     const line =
       step === run.phase || step.startsWith("notice:") ? run.phase : `${run.phase}: ${label}`;
     if (line !== lastLine) {
-      if (opts.json) {
-        defaultRuntime.error(line);
-      } else {
-        defaultRuntime.log(line);
-      }
+      defaultRuntime[opts.json ? "error" : "log"](line);
       lastLine = line;
     }
   };

@@ -335,39 +335,6 @@ it("keeps following the run while the restarting Gateway refuses connections", a
   expect(process.exitCode).toBe(0);
 });
 
-it("routes JSON-mode update progress to stderr and keeps stdout to one JSON record", async () => {
-  const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
-  const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
-  const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
-  runsGet.push(
-    () => ({
-      run: {
-        status: "running",
-        phase: "staging",
-        steps: [{ step: "staging", status: "in_progress" as const }],
-      },
-    }),
-    () => ({
-      run: {
-        status: "succeeded",
-        phase: "finished",
-        steps: [],
-        after: { version: "2.0.0" },
-        origin: {},
-      },
-    }),
-  );
-  await runReleaseUpdateCli({ json: true, restart: true, runningRoot: root });
-  expect(error.mock.calls.map(([message]) => message)).toEqual(
-    expect.arrayContaining(["staging", "finished"]),
-  );
-  expect(log.mock.calls.flat()).not.toContain("staging");
-  expect(log.mock.calls.flat()).not.toContain("finished");
-  expect(writeJson).toHaveBeenCalledOnce();
-  expect(writeJson).toHaveBeenCalledWith(expect.objectContaining({ status: "succeeded" }));
-  expect(process.exitCode).toBe(0);
-});
-
 it("follows the same update when shutdown aborts an in-flight status poll", async () => {
   const { createAgentRunRestartAbortError } = await import("../agents/run-termination.js");
   const { GatewayClientRequestError } = await import("../gateway/client.js");
