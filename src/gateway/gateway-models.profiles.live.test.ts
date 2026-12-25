@@ -29,6 +29,7 @@ import {
   saveAuthProfileStore,
 } from "../agents/auth-profiles/store-runtime.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
+import { resolveModelAsync } from "../agents/embedded-agent-runner/model.js";
 import {
   getActiveNativeAttempt,
   ACTIVE_EMBEDDED_RUNS_BY_RUN_ID,
@@ -56,6 +57,7 @@ import {
 } from "../agents/live-test-provider-drift.test-support.js";
 import { modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import { getApiKeyForModelCore, type ResolvedProviderAuth } from "../agents/model-auth.js";
+import { normalizeStaticProviderModelId } from "../agents/model-selection-normalize.js";
 import { normalizeProviderId } from "../agents/model-selection.js";
 import { resolveBuiltInModelSuppressionFromManifest } from "../agents/model-suppression.js";
 import { ensureOpenClawModelsJson } from "../agents/models-config.js";
@@ -133,6 +135,11 @@ import {
 } from "../logging/diagnostic-run-activity.js";
 import { redactSecrets } from "../logging/redact.js";
 import { normalizeGooglePreviewModelId } from "../plugin-sdk/provider-model-shared.js";
+import {
+  prepareProviderStaticCatalog,
+  resolvePreparedProviderStaticConfigs,
+  resolveRuntimePluginDiscoveryProviders,
+} from "../plugins/provider-discovery.js";
 import { resolveEffectiveThinkingProfile } from "../plugins/provider-thinking.js";
 import { LEGACY_IMPLICIT_AGENT_ID as DEFAULT_AGENT_ID } from "../routing/session-key.js";
 import { levenshteinDistance } from "../shared/levenshtein-distance.js";
@@ -6427,21 +6434,60 @@ describeLive("gateway live (dev agent, profile keys)", () => {
       };
       const preflight = await withEnvAsync(createConfigRuntimeEnv(cfg), async () => {
         const agentDir = resolveDefaultAgentDir({});
+        const providers = await resolveRuntimePluginDiscoveryProviders({
+          config: cfg,
+          onlyPluginIds: providerIds,
+        });
+        const staticCatalog = {
+          ...(await prepareProviderStaticCatalog({ providers, providerIds })),
+          providers,
+        };
         await ensureOpenClawModelsJson(cfg, agentDir, {
           providerDiscoveryProviderIds: providerIds,
           providerDiscoveryEntriesOnly: true,
+          preparedStaticProviderCatalog: staticCatalog,
         });
         const hostStore = ensureAuthProfileStore(agentDir, {
           allowKeychainPrompt: false,
         });
         const { authStorage } = await discoverAuthStorageFacts(agentDir);
-        const modelRegistry = await discoverModelsAsync(authStorage, agentDir, { config: cfg });
-        const anthropic = modelRegistry.find("anthropic", "claude-opus-4-6") as Model | null;
-        const zai = modelRegistry.find("zai", "glm-5.1") as Model | null;
+        const modelRegistry = await discoverModelsAsync(authStorage, agentDir, {
+          config: cfg,
+          staticProviderConfigs: resolvePreparedProviderStaticConfigs(staticCatalog),
+        });
+        const metadataOwners = modelRegistry.getProviderMetadataOwners();
+        const anthropicModelId =
+          modelRegistry.find("anthropic", "claude-opus-4-6")?.id ??
+          normalizeStaticProviderModelId(
+            "anthropic",
+            "opus",
+            metadataOwners ? { manifestPlugins: { owners: metadataOwners } } : {},
+          );
+        const modelOptions = {
+          authStorage,
+          modelRegistry,
+          agentId: GATEWAY_LIVE_AGENT_ID,
+          agentRuntimeId: "openclaw",
+          skipAgentDiscovery: true,
+        };
+        const { model: anthropic } = await resolveModelAsync(
+          "anthropic",
+          anthropicModelId,
+          agentDir,
+          cfg,
+          modelOptions,
+        );
+        const { model: zai } = await resolveModelAsync(
+          "zai",
+          "glm-5.1",
+          agentDir,
+          cfg,
+          modelOptions,
+        );
 
         if (!anthropic || !zai) {
           throw new Error(
-            "z.ai fallback requires anthropic/claude-opus-4-6 and zai/glm-5.1 in the live model registry",
+            "z.ai fallback requires an Anthropic Opus model and zai/glm-5.1 in the live model registry",
           );
         }
         const anthropicAuth = await getApiKeyForModelCore({
@@ -6471,6 +6517,8 @@ describeLive("gateway live (dev agent, profile keys)", () => {
         }
         return { hostStore, anthropic, zai, anthropicAuth, zaiAuth };
       });
+      const anthropicModelKey = `${preflight.anthropic.provider}/${preflight.anthropic.id}`;
+      const zaiModelKey = `${preflight.zai.provider}/${preflight.zai.id}`;
 
       const agentId = GATEWAY_LIVE_AGENT_ID;
       tempStateDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-live-zai-state-"));
@@ -6559,7 +6607,7 @@ describeLive("gateway live (dev agent, profile keys)", () => {
         credentialAttempt: 0,
         label: "live-zai-fallback",
         modelIndex: 0,
-        modelKey: "anthropic/claude-opus-4-6",
+        modelKey: anthropicModelKey,
       });
       const sessionKey = initialSession.key;
 
@@ -6573,32 +6621,35 @@ describeLive("gateway live (dev agent, profile keys)", () => {
         sessionKey,
         channel: "webchat",
         idempotencyKey: `idem-${randomUUID()}-tool`,
-        modelKey: "anthropic/claude-opus-4-6",
+        modelKey: anthropicModelKey,
         message:
           `Read ${JSON.stringify(toolProbePath)} with the advertised file-reading tool. ` +
           "If using Code Mode, await the read and return its result from the code cell so it appears in the tool response. " +
           `Once the tool returns the contents, reply in chat with exactly ${SILENT_REPLY_TOKEN}, not the file contents.`,
-        thinkingLevel: THINKING_LEVEL,
+        thinkingLevel: resolveGatewayLiveModelThinkingLevel({
+          model: preflight.anthropic,
+          requestedLevel: THINKING_LEVEL,
+        }),
         context: "zai-fallback: tool-probe",
         toolOnlyReadMarkers: [nonceA, nonceB],
       });
       assertNoReasoningTags({
         text: toolText,
-        model: "anthropic/claude-opus-4-6",
+        model: anthropicModelKey,
         phase: "zai-fallback-tool",
         label: "zai-fallback",
       });
       await assertGatewayLiveTranscriptModelIdentity({
         sessionKey,
         expectedProvider: "anthropic",
-        expectedModelId: "claude-opus-4-6",
+        expectedModelId: preflight.anthropic.id,
       });
       await fs.rm(toolProbePath);
 
       await withGatewayLiveSessionControlTimeout(
         client.request("sessions.patch", {
           key: sessionKey,
-          model: "zai/glm-5.1",
+          model: zaiModelKey,
         }),
         "zai-fallback: sessions-patch-zai",
       );
@@ -6613,14 +6664,17 @@ describeLive("gateway live (dev agent, profile keys)", () => {
         sessionKey,
         channel: "webchat",
         idempotencyKey: `idem-${randomUUID()}-followup`,
-        modelKey: "zai/glm-5.1",
+        modelKey: zaiModelKey,
         message: followupMessage,
-        thinkingLevel: THINKING_LEVEL,
+        thinkingLevel: resolveGatewayLiveModelThinkingLevel({
+          model: preflight.zai,
+          requestedLevel: THINKING_LEVEL,
+        }),
         context: "zai-fallback: followup",
       });
       assertNoReasoningTags({
         text: followupText,
-        model: "zai/glm-5.1",
+        model: zaiModelKey,
         phase: "zai-fallback-followup",
         label: "zai-fallback",
       });
