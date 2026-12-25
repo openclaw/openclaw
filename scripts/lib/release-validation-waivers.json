@@ -1,4 +1,96 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.21",
+      "targetSha": "ccdcfe15378c275a9d8b201dde3647a1ee5c619a",
+      "childRole": "normalCi",
+      "jobName": "checks-ui-e2e (10/13)",
+      "reason": "Owner-approved release waiver: UI drawer flake."
+    },
+    {
+      "targetVersion": "2026.12.21",
+      "targetSha": "ccdcfe15378c275a9d8b201dde3647a1ee5c619a",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "Owner-approved release waiver: aggregate of waived UI flake."
+    },
+    {
+      "targetVersion": "2026.12.21",
+      "targetSha": "ccdcfe15378c275a9d8b201dde3647a1ee5c619a",
+      "childRole": "productPerformance",
+      "jobName": "QA Lab mock provider performance",
+      "reason": "Owner-approved performance waiver: raw threshold misses only."
+    },
+    {
+      "targetVersion": "2026.12.21",
+      "targetSha": "ccdcfe15378c275a9d8b201dde3647a1ee5c619a",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run QA Lab live Telegram lane",
+      "reason": "Owner-approved release waiver: Telegram QA pool observer infrastructure."
+    },
+    {
+      "targetVersion": "2026.12.21",
+      "targetSha": "ccdcfe15378c275a9d8b201dde3647a1ee5c619a",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "reason": "Owner-approved release waiver: native PNG Decision follow-up."
+    },
+    {
+      "targetVersion": "2026.12.21",
+      "targetSha": "ccdcfe15378c275a9d8b201dde3647a1ee5c619a",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live infra)",
+      "reason": "Owner-approved release waiver: model marker copy flake."
+    },
+    {
+      "targetVersion": "2026.12.21",
+      "targetSha": "ccdcfe15378c275a9d8b201dde3647a1ee5c619a",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 2/4)",
+      "reason": "Owner-approved release waiver: LINE doctor deadline flake."
+    },
+    {
+      "targetVersion": "2026.12.21",
+      "targetSha": "ccdcfe15378c275a9d8b201dde3647a1ee5c619a",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "reason": "Owner-approved release waiver: aggregate of waived release checks."
+    },
+    {
+      "targetVersion": "2026.12.21",
+      "targetSha": "ccdcfe15378c275a9d8b201dde3647a1ee5c619a",
+      "childRole": "stableClientCompatibility",
+      "jobName": "android / qualify",
+      "reason": "Owner-approved release waiver: Adoptium JDK HTTP 403 outage."
+    },
+    {
+      "targetVersion": "2026.12.21",
+      "targetSha": "ccdcfe15378c275a9d8b201dde3647a1ee5c619a",
+      "childRole": "stableClientCompatibility",
+      "jobName": "Verify stable client compatibility",
+      "reason": "Owner-approved release waiver: aggregate of waived Android outage."
+    },
+    {
+      "targetVersion": "2026.12.21",
+      "targetSha": "ccdcfe15378c275a9d8b201dde3647a1ee5c619a",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Telegram package acceptance / Run package Telegram E2E",
+      "reason": "Owner-approved release waiver: Telegram QA pool observer infrastructure."
+    },
+    {
+      "targetVersion": "2026.12.21",
+      "targetSha": "ccdcfe15378c275a9d8b201dde3647a1ee5c619a",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Verify package acceptance",
+      "reason": "Owner-approved release waiver: aggregate of waived package Telegram."
+    },
+    {
+      "targetVersion": "2026.12.21",
+      "targetSha": "ccdcfe15378c275a9d8b201dde3647a1ee5c619a",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Verify release checks",
+      "reason": "Owner-approved release waiver: aggregate of waived release checks."
+    }
+  ]
 }
