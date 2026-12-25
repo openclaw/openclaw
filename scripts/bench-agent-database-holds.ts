@@ -1,4 +1,3 @@
-// Synthetic before/after proof; run outside per-PR tests with scripts/tsx.mjs.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -37,7 +36,6 @@ async function measure(name: string, run: () => Promise<unknown>) {
       maxLoopGapMs = Math.max(maxLoopGapMs, performance.now() - start);
     }
   })();
-  // Retain typed native descriptors so the wrappers preserve receivers and restore every flag.
   const databaseMethods = Object.getOwnPropertyDescriptors(DatabaseSync.prototype);
   const statementMethods = Object.getOwnPropertyDescriptors(StatementSync.prototype);
   const originalExec = databaseMethods.exec.value;
@@ -56,8 +54,6 @@ async function measure(name: string, run: () => Promise<unknown>) {
     }
     return result;
   };
-  // The native query methods are overloaded (named or anonymous parameters); forward the
-  // caller's argument list untouched instead of narrowing it to one overload.
   StatementSync.prototype.get = function (...args) {
     queries++;
     return Reflect.apply(originalGet, this, args);
@@ -148,7 +144,6 @@ await withOpenClawTestState({ label: "agent-database-holds" }, async (state) => 
       node: process.version,
     }),
   );
-  // Admit readers before comparing steady-state scans.
   await readLatestSessionUsageFromTranscriptAsync(scope);
   for (let sample = 0; sample < 3; sample++) {
     await measure(`usage-${sample}`, () => readLatestSessionUsageFromTranscriptAsync(scope));

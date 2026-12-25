@@ -6,7 +6,9 @@ import { sanitizeForPromptLiteral } from "./sanitize-for-prompt.js";
 
 export type AgentGeneratedAttachment = Omit<ReplyMediaAttachment, "trustedLocalMedia">;
 
-function generatedAttachmentReference(attachment: AgentGeneratedAttachment): string | undefined {
+export function generatedAttachmentReference(
+  attachment: AgentGeneratedAttachment,
+): string | undefined {
   return normalizeOptionalString(
     attachment.path ?? attachment.url ?? attachment.mediaUrl ?? attachment.filePath,
   );
@@ -28,7 +30,6 @@ function nameFromGeneratedAttachment(attachment: AgentGeneratedAttachment): stri
 }
 
 function neutralizeEscapedGeneratedMediaDirective(value: string): string {
-  // Rehydrated provider lines must not forge media or fence away the actual generated attachment.
   return value
     .replace(/((?:\\r\\n|\\n|\\r)[^\S\r\n]*)(media):/giu, "$1$2：")
     .replace(/((?:\\r\\n|\\n|\\r) {0,3})(`{3,}|~{3,})/gu, "$1>$2");
@@ -45,7 +46,6 @@ const GENERATED_MEDIA_ESCAPE_PATTERN = new RegExp(
   "g",
 );
 
-/** Escape provider-controlled summary text without changing its structured result. */
 export function sanitizeGeneratedMediaDisplayText(value: string): string {
   const sanitized = value.replace(
     GENERATED_MEDIA_ESCAPE_PATTERN,
@@ -58,13 +58,11 @@ export function sanitizeGeneratedMediaDisplayText(value: string): string {
 }
 
 function quoteGeneratedAttachmentDisplay(value: string): string {
-  // Only encode the prompt copy: signed URLs and structured delivery metadata must remain exact.
   return neutralizeEscapedGeneratedMediaDirective(
     JSON.stringify(sanitizeForPromptLiteral(value)),
   ).replaceAll("[", "\\u005b");
 }
 
-/** Format generated attachment metadata as prompt-safe text lines. */
 export function formatGeneratedAttachmentLines(
   attachments: readonly AgentGeneratedAttachment[] | undefined,
 ): string[] {

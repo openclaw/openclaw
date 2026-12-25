@@ -11,6 +11,7 @@ import {
   postgresIndexOrderingMigration,
   withLegacyPostgresIndexOrdering,
 } from "../infra/database-engine/postgres-index-ordering.js";
+import { getAdmittedPostgresSchema } from "../infra/database-engine/postgres-schema.js";
 import { isPostgresSqlConnection, type PostgresSqlConnection } from "../infra/sql-connection.js";
 import {
   invalidateLocalSqliteSchemaAdmissions,
@@ -49,10 +50,16 @@ import { withLegacyRepositoryDiskAuthority } from "./openclaw-state-db-schema-v3
 import { withLegacyWorkerRetention } from "./openclaw-state-db-schema-v39-worker-retention.js";
 import { withLegacyWorkspaceBootstrapDeferred } from "./openclaw-state-db-schema-v40-lazy-additions.js";
 import { withLegacyWorkerProvisionSource } from "./openclaw-state-db-schema-v40-worker-provision-source.js";
+import { withLegacyApprovalProfile } from "./openclaw-state-db-schema-v41-approval-profile.js";
+import { withLegacyWorkerLossRecovery } from "./openclaw-state-db-schema-v42-worker-loss-recovery.js";
+import {
+  stateIndexRetirementMigration,
+  withLegacyStateIndexesV42,
+} from "./openclaw-state-db-schema-v43-indexes.js";
 import {
   admitStateSchemaFacts,
-  parseStateSchemaContentVersion,
   PostgresSchemaAdmissionUnavailableError,
+  parseStateSchemaContentVersion,
 } from "./openclaw-state-db-schema-version.js";
 import { withPostgresSchemaAdmissionRetry } from "./openclaw-state-postgres-admission.js";
 import { writeStateSchemaContentVersion } from "./openclaw-state-schema-publication.js";
@@ -72,7 +79,6 @@ export function assertStateFileSnapshotAllowed(): void {
 }
 
 export function inspectStateSqlite(db: Parameters<typeof openEngineStore>[0]["anchor"]) {
-  // Dynamic authorizers cannot reuse admitted facts; capture through their current policy.
   const facts = getAdmittedSqliteSchemaFacts(db) ?? captureSqliteSchemaFacts(db);
   return {
     hasEngineAnchor: facts.tables.has("openclaw_engine_anchor"),
@@ -103,13 +109,13 @@ export function admitStatePostgres(db: PostgresSqlConnection, fresh: boolean): v
       fragment.tables.some((table) => tables.has(table)) ? [] : fragment.tables,
     ),
   );
-  // Older inspection schemas are checked against their migration's exact source DDL.
   if (facts.version === OPENCLAW_STATE_SCHEMA_VERSION) {
     assertPostgresCatalog(
       facts.catalog.filter(
         (fact) => !fact.kind.endsWith("Definition") && fact.table !== "openclaw_schema_meta",
       ),
       runtime.expectedCatalog.filter((fact) => !absent.has(fact.table)),
+      { allowAdditive: true },
     );
   }
   if (fresh) {
@@ -140,7 +146,6 @@ export function admitStatePostgres(db: PostgresSqlConnection, fresh: boolean): v
   } catch {
     throw new Error(`PostgreSQL state metadata mismatch. ${recovery}`);
   }
-  // SQLite may publish the current header without a redundant content-version row.
   if (
     meta?.schema_version !== facts.version ||
     meta.role !== "global" ||
@@ -152,6 +157,7 @@ export function admitStatePostgres(db: PostgresSqlConnection, fresh: boolean): v
   publishStateSchemaVersionAdmission(db, {
     userVersion: facts.version,
     contentVersion: facts.version,
+    minReader: facts.minReader,
   });
   publishStateRuntimeSchemaAdmission(db, true);
 }
@@ -174,12 +180,23 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
     postgres: stateEngineSchema.postgres,
     postgresFragments: stateEngineSchema.postgresFragments,
   };
-  const v39Postgres = withLegacyWorkerProvisionSource(statePostgresSchema.postgres);
+  const statePostgresSchemaV42 = {
+    ...statePostgresSchema,
+    postgres: withLegacyStateIndexesV42(statePostgresSchema.postgres),
+  };
+  const statePostgresSchemaV41 = {
+    ...statePostgresSchemaV42,
+    postgres: withLegacyWorkerLossRecovery(statePostgresSchemaV42.postgres),
+  };
+  const statePostgresSchemaV40 = {
+    ...statePostgresSchemaV41,
+    postgres: withLegacyApprovalProfile(statePostgresSchemaV41.postgres),
+  };
+  const v39Postgres = withLegacyWorkerProvisionSource(statePostgresSchemaV40.postgres);
   const v39WithoutBootstrapDeferred = withLegacyWorkspaceBootstrapDeferred(v39Postgres);
   const statePostgresSchemaV39 = {
     ...statePostgresSchema,
     postgres: v39Postgres,
-    // Main builds used both shapes while the numeric state version was 39.
     postgresWithoutOptionalColumn: {
       table: "workspace_setup_state",
       column: "bootstrap_deferred",
@@ -244,7 +261,6 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
       sql: withLegacyLocalWorkspaceManifests(fragment.sql),
     })),
   };
-  // v28 owns the current publication columns and pre-cutover credential tables.
   const statePostgresSchemaV28 = {
     ...statePostgresSchemaV30,
     postgres: `${statePostgresSchemaV30.postgres}\n${runtime.clientCredentialSource.sql}`,
@@ -256,7 +272,6 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
       sql: withLegacyPublicationDraft(fragment.sql),
     })),
   };
-  // v24-v26 share a PostgreSQL catalog; preserve their exact index definitions for admission.
   const statePostgresSchemaV26 = {
     ...statePostgresSchemaV27,
     postgres:
@@ -277,7 +292,6 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
     },
     {
       version: 26,
-      // WITHOUT ROWID only changes SQLite storage; PostgreSQL keeps the same catalog.
       fromSchema: statePostgresSchemaV26,
       schema: statePostgresSchemaV26,
       sql: statePostgresVersionSql(26),
@@ -366,7 +380,6 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
       version: 34,
       fromSchema: statePostgresSchemaV33,
       schema: statePostgresSchemaV33,
-      // The state owner's beforeMigrate hook binds identity before this atomic version advance.
       sql: statePostgresVersionSql(34),
     },
     {
@@ -406,7 +419,7 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
     {
       version: 40,
       fromSchema: statePostgresSchemaV39,
-      schema: statePostgresSchema,
+      schema: statePostgresSchemaV40,
       sql: `ALTER TABLE workspace_setup_state ADD COLUMN IF NOT EXISTS bootstrap_deferred bigint;
         ALTER TABLE worker_environments ADD COLUMN provision_source_json text COLLATE "C";
         UPDATE worker_environments
@@ -415,6 +428,26 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
           OR state = 'bootstrapping' AND owner_epoch = 0)
           AND provision_source_json IS NULL;
         ${statePostgresVersionSql(40)}`,
+    },
+    {
+      version: 41,
+      fromSchema: statePostgresSchemaV40,
+      schema: statePostgresSchemaV41,
+      sql: `ALTER TABLE operator_approvals ADD COLUMN requested_by_profile_id text COLLATE "C";
+        ${statePostgresVersionSql(41)}`,
+    },
+    {
+      version: 42,
+      fromSchema: statePostgresSchemaV41,
+      schema: statePostgresSchemaV42,
+      sql: `ALTER TABLE worker_session_placements ADD COLUMN confirmed_loss_recovery_json text COLLATE "C";
+        ${statePostgresVersionSql(42)}`,
+    },
+    {
+      version: 43,
+      fromSchema: statePostgresSchemaV42,
+      schema: statePostgresSchema,
+      sql: `${stateIndexRetirementMigration.postgres} ${statePostgresVersionSql(43)}`,
     },
   ];
 }
@@ -459,7 +492,6 @@ export const stateEngineSchema: StoreSchema & {
     return value;
   },
   get postgresMigrations() {
-    // SQLite workers never need historical PostgreSQL schemas. Materialize once on first use.
     const value = createStatePostgresMigrations();
     Object.defineProperty(this, "postgresMigrations", {
       value,
@@ -515,13 +547,36 @@ export function ensureStatePostgresFragment(db: PostgresSqlConnection, table: st
   ) {
     throw new Error("PostgreSQL state fragments require the owner's transaction");
   }
+  const present = db // sqlite-allow-raw: Schema presence primitive under the owner's writer lock.
+    .prepare(`SELECT 1 AS present FROM pg_catalog.pg_class
+    WHERE relnamespace = ?::regnamespace AND relname IN (${fragmentTables.map(() => "?").join(", ")})
+    LIMIT 1`)
+    .get(facts.namespace, ...fragmentTables);
+  const schema = getAdmittedPostgresSchema(db);
+  if (!schema) {
+    throw new PostgresSchemaAdmissionUnavailableError(
+      `Missing PostgreSQL state admission. ${recovery}`,
+    );
+  }
   invalidateLocalSqliteSchemaAdmissions(db);
+  if (present) {
+    admitPostgresPhysicalFacts({
+      db,
+      namespace: facts.namespace,
+      storeId: facts.storeId,
+      store: facts.store,
+      version: facts.version,
+      schema,
+      preserveSchemaSeal: true,
+    });
+    admitStatePostgres(db, false);
+    return;
+  }
   const repositorySql =
     facts.version < 38 ? withLegacyRepositoryDiskAuthority(fragment.sql) : fragment.sql;
   const templateSql =
     facts.version < 36 ? withLegacyTemplateStateSchema(repositorySql) : repositorySql;
   const fragmentSql = facts.version < 35 ? withLegacyLocalWorkspaceCas(templateSql) : templateSql;
-  // Lazy fragments can be created before Doctor upgrades a predecessor's index ordering.
   // sqlite-allow-raw: The schema owner installs a verified fragment under its transaction.
   db.exec(
     facts.version < 33
@@ -551,7 +606,6 @@ export function openExistingStatePostgresConnection(pathname: string, expectedId
   return openExistingStatePostgresConnectionFromAnchor(anchor, pathname);
 }
 
-/** Consumes an anchor whose caller owns path admission, including updater read-only custody. */
 export function openExistingStatePostgresConnectionFromAnchor(
   anchor: DatabaseSync,
   pathname: string,

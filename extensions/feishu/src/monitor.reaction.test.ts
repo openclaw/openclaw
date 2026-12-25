@@ -9,10 +9,11 @@ import { createNonExitingRuntimeEnv } from "openclaw/plugin-sdk/plugin-test-runt
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClawdbotConfig, PluginRuntime } from "../runtime-api.js";
-import { parseFeishuMessageEvent, type FeishuMessageEvent } from "./bot.js";
 import { createFeishuTestEvent, withFeishuRuntimeDefaults } from "./bot.test-support.js";
 import { FeishuConfigSchema } from "./config-schema.js";
 import * as dedup from "./dedup.js";
+import type { FeishuMessageEvent } from "./event-types.js";
+import { parseFeishuMessageEvent } from "./message-content.js";
 import {
   monitorSingleAccount,
   resolveReactionSyntheticEvent,
@@ -166,7 +167,6 @@ async function setupDebounceMonitor() {
   const monitor = monitorSingleAccount({
     ...monitorParams(),
     fireAndForget: false,
-    // A partial injected runtime must fall back to the installed channel runtime.
     channelRuntime: { runtimeContexts: {} } as unknown as PluginRuntime["channel"],
   });
   stopDebounceMonitor = async () => {
@@ -408,18 +408,18 @@ describe("Feishu inbound debounce regressions", () => {
     ]);
   });
 
-  it("dispatches a bare abort trigger without flushing pending text", async () => {
+  it("dispatches /stop without flushing pending text", async () => {
     setDedupPassThroughMocks();
     const dispatcher = await setupDebounceMonitor();
     await enqueueText(dispatcher, { messageId: "om_1", text: "first" });
     expect(handleFeishuMessageMock).not.toHaveBeenCalled();
-    await enqueueText(dispatcher, { messageId: "om_stop", text: "stop" });
+    await enqueueText(dispatcher, { messageId: "om_stop", text: "/stop" });
     await Promise.resolve();
     await Promise.resolve();
     await vi.advanceTimersByTimeAsync(0);
     expect(handleFeishuMessageMock).toHaveBeenCalledTimes(1);
     expect(dispatchedMessage().event.message.message_id).toBe("om_stop");
-    expect(JSON.parse(dispatchedMessage().event.message.content)).toEqual({ text: "stop" });
+    expect(JSON.parse(dispatchedMessage().event.message.content)).toEqual({ text: "/stop" });
     await vi.advanceTimersByTimeAsync(25);
     expect(handleFeishuMessageMock).toHaveBeenCalledTimes(2);
     expect(dispatchedMessage(1).event.message.message_id).toBe("om_1");

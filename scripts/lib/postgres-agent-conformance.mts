@@ -6,7 +6,6 @@ import type { Client } from "pg";
 import { OpenClawPostgresDialect } from "../../src/infra/sql-query-compiler.js";
 import type { DB as AgentSchema } from "../../src/state/openclaw-agent-db.generated.js";
 
-/** Exercise generated DDL, including its triggers, against the canonical SQLite owner. */
 export async function checkAgentPostgresBehavior(client: Client): Promise<void> {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec("PRAGMA foreign_keys = ON");
@@ -190,7 +189,6 @@ export async function checkAgentPostgresBehavior(client: Client): Promise<void> 
       next.sql,
       next.parameters,
     );
-    // PostgreSQL runtime DDL leaves bootstrap rows to the runtime owner.
     await client.query("INSERT INTO memory_index_state (id, revision) VALUES (1, 0)");
     for (const key of ["snap-a", "snap-b", "route"]) {
       await insert("session_nodes", {
@@ -279,7 +277,6 @@ export async function checkAgentPostgresBehavior(client: Client): Promise<void> 
       ]);
     await execute("UPDATE session_conversations SET first_seen_at = 2");
     await envelope("old-envelope");
-    // SQLite UPDATE OF tests column presence, so even a watched no-op invalidates.
     await execute("UPDATE session_conversations SET last_seen_at = last_seen_at");
     await envelope(null);
     await execute("UPDATE session_conversations SET role = role");
@@ -423,7 +420,6 @@ export async function checkAgentPostgresBehavior(client: Client): Promise<void> 
     ]) {
       await execute(navigationSql, [++seq, value]);
     }
-    // PostgreSQL 18 can reject malformed JSON before evaluating the CHECK.
     await reject(
       "malformed navigation JSON",
       navigationSql,
@@ -492,7 +488,6 @@ export async function checkAgentPostgresBehavior(client: Client): Promise<void> 
         updated_at: 1,
       });
     }
-    // Invalid/scalar JSON can exist in other cache scopes; index evaluation must remain safe.
     for (const [key, value] of [
       ["invalid", "{"],
       ["scalar", "true"],
@@ -540,10 +535,10 @@ export async function checkAgentPostgresBehavior(client: Client): Promise<void> 
     );
     await rows(
       "voice indexed keys",
-      `SELECT key, ${sqliteExpressions.map((expression, i) => `${expression} AS key${i}`).join(", ")} FROM cache_entries WHERE key IN ('client', 'closed', 'other', 'relay') ORDER BY key`,
+      `SELECT key, ${sqliteExpressions.map((expression, i) => `CASE WHEN json_extract(value_json, '$.status') = 'open' THEN ${expression} END AS key${i}`).join(", ")} FROM cache_entries WHERE key IN ('client', 'closed', 'other', 'relay') ORDER BY key`,
       [
         { key: "client", key0: "agent", key1: "session", key2: "client" },
-        { key: "closed", key0: "agent", key1: "session", key2: "client" },
+        { key: "closed", key0: null, key1: null, key2: null },
         { key: "other", key0: "other", key1: "session", key2: "client" },
         { key: "relay", key0: "agent", key1: "session", key2: "relay" },
       ],
@@ -570,7 +565,7 @@ export async function checkAgentPostgresBehavior(client: Client): Promise<void> 
       "voice consuming string predicates",
       `SELECT key FROM cache_entries WHERE scope = 'talk-client-voice-sessions' AND ${sqliteExpressions.map((expression, i) => `${expression} = '${keyValues[i]}'`).join(" AND ")} AND CASE WHEN json_valid(value_json) THEN json_extract(value_json, '$.status') END = 'open' ORDER BY key`,
       [{ key: "client" }],
-      `SELECT key FROM cache_entries WHERE scope = 'talk-client-voice-sessions' AND ${expressions.map((expression, i) => `${expression} = '${keyValues[i]}'`).join(" AND ")} AND CASE WHEN value_json IS JSON THEN value_json::json ->> 'status' END = 'open' ORDER BY key`,
+      `SELECT key FROM cache_entries WHERE scope = 'talk-client-voice-sessions' AND ${expressions.map((expression, i) => `${expression} = '${keyValues[i]}'`).join(" AND ")} AND open_voice_updated_at IS NOT NULL ORDER BY key`,
     );
     await insert("trajectory_runtime_events", {
       session_id: "route-window",

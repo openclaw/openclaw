@@ -26,7 +26,6 @@ type AuthoredMemorySearch = NonNullable<AuthoredMemory["search"]>;
 type RawLegacyMemorySearch = Omit<AuthoredMemorySearch, "store"> & {
   store?: NonNullable<AuthoredMemorySearch["store"]> & { path?: string };
 };
-/** Pre-Doctor memory-core config: retired roster rows, default markers, and legacy memory-search keys. */
 export type RawLegacyDoctorConfig = Omit<OpenClawConfig, "agents" | "memory"> & {
   agents?: Omit<AuthoredAgents, "entries"> & {
     entries?: Record<string, AuthoredEntry & { default?: boolean }>;
@@ -60,7 +59,7 @@ export async function resetDoctorPluginState() {
   resetPluginStateStoreForTests();
 }
 
-export function useDoctorWorkspace(prefix: string, resetDreaming?: () => void) {
+export function useDoctorWorkspace(prefix: string, resetMemoryState?: () => void) {
   const fixture = { rootDir: "", workspaceDir: "", stateDir: "", env: process.env };
   const context = () => createDoctorContext(fixture.env);
   const params = (
@@ -84,7 +83,7 @@ export function useDoctorWorkspace(prefix: string, resetDreaming?: () => void) {
   });
   afterEach(async () => {
     await resetDoctorPluginState();
-    resetDreaming?.();
+    resetMemoryState?.();
     await fs.rm(fixture.rootDir, { recursive: true, force: true });
   });
   return { fixture, context, params };

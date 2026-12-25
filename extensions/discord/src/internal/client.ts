@@ -48,6 +48,14 @@ type SerializedCommand = ReturnType<BaseCommand["serialize"]>;
 const DISCORD_APPLICATION_COMMAND_LIMIT_REACHED = 30032;
 const DISCORD_UNKNOWN_APPLICATION_COMMAND = 10063;
 
+function isUnknownApplicationCommand(error: unknown): boolean {
+  return (
+    error instanceof DiscordError &&
+    error.status === 404 &&
+    error.discordCode === DISCORD_UNKNOWN_APPLICATION_COMMAND
+  );
+}
+
 function stableCommandKey(command: { name: string; type?: ApplicationCommandType }) {
   return `${command.type ?? ApplicationCommandType.ChatInput}:${command.name}`;
 }
@@ -139,10 +147,6 @@ function stableComparableObject(value: unknown, pathValue: string[] = []): unkno
   );
 }
 
-/**
- * Normalize descriptions to match Discord's server-side storage semantics.
- * Discord collapses whitespace and removes whitespace between CJK characters.
- */
 function normalizeDescriptionForComparison(description: string): string {
   const collapsed = description.replace(/\s+/g, " ");
   const cjkBoundaryWhitespace =
@@ -375,12 +379,9 @@ export class Client {
     this.commandDeployHash = hash;
     try {
       await this.options.commandDeployHashStore?.register(this.commandDeployCacheKey, hash);
-    } catch {
-      // Cache persistence must not turn a successful Discord deploy into a startup failure.
-    }
+    } catch {}
   }
 
-  // Shared stores must not let one application's hash suppress another's deploy (#77359).
   private get commandDeployCacheKey(): string {
     return `app:${this.options.clientId}:global:reconcile`;
   }
@@ -399,11 +400,18 @@ export class Client {
     for (const { command, key } of desiredCommands) {
       const current = existingByKey.get(key);
       if (current && !commandsEqual(current, command)) {
-        await this.requestCommandDeploy(
-          "patch",
-          Routes.applicationCommand(this.options.clientId, current.id),
-          command,
-        );
+        try {
+          await this.requestCommandDeploy(
+            "patch",
+            Routes.applicationCommand(this.options.clientId, current.id),
+            command,
+          );
+        } catch (error) {
+          if (!isUnknownApplicationCommand(error)) {
+            throw error;
+          }
+          existingByKey.delete(key);
+        }
       }
     }
     for (const { command, key } of desiredCommands) {
@@ -427,8 +435,6 @@ export class Client {
         ) {
           throw error;
         }
-        // Reconcile cannot create before deleting at Discord's hard cap. Bulk
-        // overwrite replaces the complete set without an unsafe delete gap.
         await this.requestCommandDeploy(
           "put",
           Routes.applicationCommands(this.options.clientId),
@@ -445,14 +451,7 @@ export class Client {
             Routes.applicationCommand(this.options.clientId, command.id),
           );
         } catch (error) {
-          // Another deploy may have already removed this obsolete command.
-          if (
-            !(
-              error instanceof DiscordError &&
-              error.status === 404 &&
-              error.discordCode === DISCORD_UNKNOWN_APPLICATION_COMMAND
-            )
-          ) {
+          if (!isUnknownApplicationCommand(error)) {
             throw error;
           }
         }
@@ -469,9 +468,7 @@ export class Client {
       this.commandDeployHash = await this.options.commandDeployHashStore?.lookup(
         this.commandDeployCacheKey,
       );
-    } catch {
-      // Cache lookup failure is a miss. Reconcile repairs the canonical row after success.
-    }
+    } catch {}
   }
 
   private async requestCommandDeploy(
@@ -487,7 +484,6 @@ export class Client {
         ? await rest[method](path)
         : await rest[method](path, { body });
     } catch (error) {
-      // Annotate only this owner's requests; concurrent startup REST traffic is unrelated.
       if (error && typeof error === "object") {
         if (
           body !== undefined &&

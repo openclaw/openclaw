@@ -11,6 +11,7 @@ import {
   validateConfigObjectRawWithPlugins,
 } from "../config/validation.js";
 import { CronStoreSelectionRequiredError } from "../cron/store/selection-error.js";
+import { recordUpdateDoctorConfigMigration } from "../infra/update-doctor-config-capture.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
   projectRetiredHeartbeatConfig,
@@ -31,9 +32,11 @@ import {
 
 export type AutomaticHeartbeatRepairAdmission = {
   snapshot: ConfigFileSnapshot;
+  pendingJobs: boolean;
 };
 
-const changes = ["Retired heartbeat configuration after ordinary automation data was verified."];
+const heartbeatChange =
+  "Moved legacy heartbeat settings to Automations after verifying the converted automation data.";
 
 function assertHeartbeatRepairSourceCurrent(before: ConfigFileSnapshot, after: ConfigFileSnapshot) {
   const unreadable = [before, after].find(isConfigReadFailure);
@@ -55,14 +58,19 @@ export function normalizeHeartbeatRepairSource(snapshot: ConfigFileSnapshot) {
     context: { authoredRaw: snapshot.parsed, resolvedRaw: snapshot.sourceConfig },
     pluginContracts: false,
   });
+  const sourceConfig = migrated.next ?? snapshot.sourceConfig;
+  const projected = tryProjectRetiredHeartbeatConfig(sourceConfig);
   return {
-    sourceConfig: migrated.next ?? snapshot.sourceConfig,
-    changes: [...migrated.changes, ...(migrated.warnings ?? []), ...changes],
+    sourceConfig,
+    changes: [
+      ...migrated.changes,
+      ...(projected && !isDeepStrictEqual(projected, sourceConfig) ? [heartbeatChange] : []),
+    ],
+    warnings: migrated.warnings ?? [],
   };
 }
 
-/** Admission may inspect Doctor's result, but cannot receive its writable repair plan. */
-export async function projectHeartbeatConfigForUpdateAdmission(
+export async function projectLegacyConfigForUpdateAdmission(
   snapshot: ConfigFileSnapshot,
   env: NodeJS.ProcessEnv,
   pluginContracts: boolean,
@@ -78,7 +86,7 @@ export async function projectHeartbeatConfigForUpdateAdmission(
   }
   if (
     resolveIsConfigReadOnly(env) ||
-    !canPlanAutomaticConfigRepair(snapshot, true) ||
+    !canPlanAutomaticConfigRepair(snapshot) ||
     resolveFutureConfigActionBlock({ action: "normalize legacy config", snapshot, env })
   ) {
     return undefined;
@@ -90,12 +98,11 @@ export async function projectHeartbeatConfigForUpdateAdmission(
   }
   return projectAutomaticConfigRepair(
     snapshot,
-    { config, changes: migrated.changes, pendingStateMigration: true },
+    { config, changes: [...migrated.changes, ...migrated.warnings], pendingStateMigration: true },
     { pluginContracts },
   );
 }
 
-/** Published updater fallback invocations omit --fix but advertise config-write support. */
 export async function prepareAutomaticHeartbeatRepair(
   options: DoctorOptions,
   env: NodeJS.ProcessEnv = process.env,
@@ -113,7 +120,7 @@ export async function prepareAutomaticHeartbeatRepair(
   }
   const snapshot = await createConfigIO({ env, observe: false }).readConfigFileSnapshot();
   if (
-    !canPlanAutomaticConfigRepair(snapshot, true) ||
+    !canPlanAutomaticConfigRepair(snapshot) ||
     resolveFutureConfigActionBlock({ action: "normalize legacy config", snapshot, env })
   ) {
     return undefined;
@@ -123,37 +130,42 @@ export async function prepareAutomaticHeartbeatRepair(
   if (!config) {
     return undefined;
   }
-  if (isDeepStrictEqual(config, snapshot.sourceConfig)) {
+  let pendingJobs = false;
+  if (!migrated.changes.includes(heartbeatChange)) {
     const { hasPendingHeartbeatCadenceMigration } =
       await import("./doctor-heartbeat-cadence-migration.js");
     try {
-      if (!(await hasPendingHeartbeatCadenceMigration(snapshot.sourceConfig, env))) {
-        return undefined;
-      }
+      pendingJobs = await hasPendingHeartbeatCadenceMigration(migrated.sourceConfig, env);
     } catch (error) {
       if (!(error instanceof CronStoreSelectionRequiredError)) {
         throw error;
       }
-      // Maintenance may establish the binding; preflight owns any remaining selection prompt.
+      pendingJobs = true;
     }
   }
+  if (!pendingJobs && isDeepStrictEqual(config, snapshot.sourceConfig)) {
+    return undefined;
+  }
   if (
-    !(await planAutomaticConfigRepair(snapshot, {
-      config,
-      changes: migrated.changes,
-      pendingStateMigration: true,
-    }))
+    !(await planAutomaticConfigRepair(
+      snapshot,
+      {
+        config,
+        changes: [...migrated.changes, ...(pendingJobs ? [heartbeatChange] : [])],
+        pendingStateMigration: true,
+      },
+      env,
+    ))
   ) {
     return undefined;
   }
-  return { snapshot };
+  return { snapshot, pendingJobs };
 }
 
-/** Run only after maintenance and verified database backups, within the normal config writer. */
 export async function commitAutomaticHeartbeatRepair(
   admission: AutomaticHeartbeatRepairAdmission,
   snapshot: ConfigFileSnapshot,
-): Promise<string[]> {
+): Promise<{ changes: string[]; warnings: string[] }> {
   const maintenance = getOpenClawDatabaseMaintenanceScope();
   if (!maintenance?.ownsSchemaMaintenance) {
     throw new Error("Automatic heartbeat migration requires Doctor maintenance ownership.");
@@ -166,7 +178,7 @@ export async function commitAutomaticHeartbeatRepair(
   const projected = projectRetiredHeartbeatConfig(migrated.sourceConfig);
   const plan = await planAutomaticConfigRepair(snapshot, {
     config: projected,
-    changes: migrated.changes,
+    changes: [...migrated.changes, ...(admission.pendingJobs ? [heartbeatChange] : [])],
     pendingStateMigration: true,
   });
   if (!plan) {
@@ -184,5 +196,8 @@ export async function commitAutomaticHeartbeatRepair(
       throw new Error("Heartbeat migration changed after validation; config was retained.");
     }
   });
-  return plan.changes;
+  for (const change of plan.changes) {
+    recordUpdateDoctorConfigMigration(change);
+  }
+  return { changes: plan.changes, warnings: migrated.warnings };
 }

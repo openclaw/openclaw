@@ -11,6 +11,7 @@ import {
 } from "../../../packages/gateway-protocol/src/schema/cron.js";
 import { CronStreamApprovalEndedSchema } from "../../cron/stream-approval-outcome.js";
 import { defineToolOutputSchema } from "../schema/tool-output-schema.js";
+import { CronCreationSlotsSchema } from "./cron-tool-schema.js";
 
 function closedObject<T extends TProperties>(properties: T) {
   return Type.Object(properties, { additionalProperties: false });
@@ -20,14 +21,11 @@ const nullableNumber = Type.Union([Type.Number(), Type.Null()]);
 const nullableString = Type.Union([Type.String(), Type.Null()]);
 const job = CronJobSchema.properties;
 
-// The Gateway's compact projection omits payloads and event commands. Older
-// protocol-v4 Gateways return full jobs after the tool's compact fallback.
 const CompactCronJobSchema = closedObject({
   id: job.id,
   name: job.name,
   agentId: job.agentId,
   cyberAccessProgram: job.cyberAccessProgram,
-  // Protocol-v4 compact replies from older Gateways omit the update timestamp.
   updatedAtMs: Type.Optional(job.updatedAtMs),
   declarationKey: job.declarationKey,
   displayName: job.displayName,
@@ -59,11 +57,13 @@ const CompactCronJobSchema = closedObject({
   lastRunStatus: Type.Union([...job.lastRunStatus.anyOf, Type.Null()]),
   lastRunError: nullableString,
   runningAtMs: job.state.properties.runningAtMs,
+  oneShotEnded: job.state.properties.oneShotEnded,
   lastDurationMs: job.state.properties.lastDurationMs,
   lastTriggerEvalAtMs: job.state.properties.lastTriggerEvalAtMs,
   lastMeaningfulResult: job.state.properties.lastMeaningfulResult,
   autoDisabled: job.state.properties.autoDisabled,
   admissionDeferred: job.state.properties.admissionDeferred,
+  review: job.state.properties.review,
   lastDelivered: job.lastDelivered,
   lastDeliveryStatus: job.lastDeliveryStatus,
   lastDeliveryError: job.lastDeliveryError,
@@ -91,7 +91,6 @@ const CronListOutputSchema = closedObject({
   ...page,
   includeDisabled: Type.Boolean(),
   inventoryHint: Type.String(),
-  // Self-scoped inventories intentionally remove the global snapshot token.
   snapshotRevision: Type.Optional(Type.String()),
   scope: Type.Optional(Type.Union([Type.Literal("caller"), Type.Literal("gateway")])),
   scopeHint: Type.Optional(Type.String()),
@@ -102,8 +101,6 @@ const CronListOutputSchema = closedObject({
 
 const CronStatusOutputSchema = closedObject({
   enabled: Type.Boolean(),
-  // Restricted automation runs receive only enabled; ordinary status includes
-  // these scheduler-owned fields (older Gateways may omit newer fields).
   triggersEnabled: Type.Optional(Type.Boolean()),
   storePath: Type.Optional(Type.String()),
   storage: Type.Optional(Type.Literal("sqlite")),
@@ -123,8 +120,6 @@ const CronRunOutputSchema = Type.Union([
     enqueued: Type.Literal(true),
     runId: Type.String(),
     processInstanceId,
-    // The full history entry stays in the result; declare only the outcome fields so the
-    // generated action declarations stay within their shared size allowance.
     run: Type.Optional(
       Type.Object(
         {
@@ -155,6 +150,7 @@ const CronRunOutputSchema = Type.Union([
       Type.Literal("ownerless"),
     ]),
     processInstanceId,
+    note: Type.Optional(Type.String()),
   }),
 ]);
 
@@ -177,11 +173,28 @@ const streamExecutionApproval = Type.Optional(
   ),
 );
 
+const automationCreation = Type.Optional(
+  Type.Union([
+    closedObject({
+      type: Type.Literal("automation_creation_result"),
+      planId: Type.String(),
+      slotId: Type.String(),
+      status: Type.Literal("created"),
+      jobId: Type.String(),
+    }),
+    closedObject({
+      type: Type.Literal("automation_creation_result"),
+      planId: Type.String(),
+      slotId: Type.String(),
+      status: Type.Literal("failed"),
+    }),
+  ]),
+);
 const CronAddToolOutputSchema = Type.Union([
   ...CronAddResultSchema.anyOf.map((schema) =>
-    Type.Object({ ...schema.properties, streamExecutionApproval }, { additionalProperties: false }),
+    closedObject({ ...schema.properties, streamExecutionApproval, automationCreation }),
   ),
-  CronStreamApprovalEndedSchema,
+  closedObject({ ...CronStreamApprovalEndedSchema.properties, automationCreation }),
 ]);
 const CronUpdateToolOutputSchema = Type.Union([
   Type.Object(
@@ -191,14 +204,17 @@ const CronUpdateToolOutputSchema = Type.Union([
   CronStreamApprovalEndedSchema,
 ]);
 
-/** Every non-throwing automations result, reusing the canonical job/history contracts. */
 export const CronToolOutputSchema = defineToolOutputSchema({
   inputProperty: "action",
   variants: {
     status: CronStatusOutputSchema,
     list: CronListOutputSchema,
     get: CronJobSchema,
-    // Add can return a direct job or the declarative convergence envelope.
+    plan: closedObject({
+      type: Type.Literal("automation_creation_plan"),
+      planId: Type.String(),
+      slots: CronCreationSlotsSchema,
+    }),
     add: CronAddToolOutputSchema,
     update: CronUpdateToolOutputSchema,
     remove: Type.Union([
@@ -216,7 +232,20 @@ export const CronToolOutputSchema = defineToolOutputSchema({
       ok: Type.Literal(true),
       delayMs: Type.Number({ exclusiveMinimum: 0 }),
     }),
-    scratch_get: CronScratchGetResultSchema,
+    scratch_get: closedObject({
+      ...CronScratchGetResultSchema.properties,
+      offset: Type.Optional(Type.Integer({ minimum: 0 })),
+      nextOffset: Type.Optional(Type.Union([Type.Integer({ minimum: 1 }), Type.Null()])),
+      totalChars: Type.Optional(Type.Integer({ minimum: 0 })),
+      nextRead: Type.Optional(
+        closedObject({
+          action: Type.Literal("scratch_get"),
+          offset: Type.Integer({ minimum: 1 }),
+          expectedRevision: CronScratchGetResultSchema.properties.currentRevision,
+          maxChars: Type.Optional(Type.Integer({ minimum: 1 })),
+        }),
+      ),
+    }),
     scratch_set: CronScratchSetResultSchema,
     record_result: Type.Union(
       AutomationResultSchema.anyOf.map((schema) =>

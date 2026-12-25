@@ -34,6 +34,7 @@ import { retireSqliteDatabaseAdmissionForPath as retireAdmission } from "../infr
 import { migrateHistoricalTranscriptDirectives } from "../infra/state-migrations.transcript-directives.js";
 import { readUpdateDatabaseGenerationsIsolated } from "../infra/update-candidate-state.js";
 import { createNonExitingRuntime } from "../runtime.js";
+import { readOpenVoiceSessions } from "../talk/client-voice-session-lookup.worker.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION as schemaVersion } from "./openclaw-agent-db-contract.js";
 import { agentEngineSchema } from "./openclaw-agent-db-engine.js";
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
@@ -163,6 +164,89 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
     await client.query("CREATE EXTENSION IF NOT EXISTS unaccent WITH SCHEMA public");
   });
   beforeEach(() => vi.stubEnv("OPENCLAW_STATE_DIR", root));
+
+  it("uses the partial indexes for PostgreSQL voice-session lookups", () => {
+    const options = { agentId: "voice-plans" };
+    const sessionKey = "agent:voice-plans:target";
+    const scope = "talk-client-voice-sessions";
+    using database = openDatabase(options);
+    const db = database.db;
+    assert(isPostgresSqlConnection(db));
+    database.write(
+      `INSERT INTO cache_entries (scope, key, value_json, updated_at)
+       SELECT ?, n::text, json_build_object(
+         'version', 1, 'agentId', 'voice-plans', 'voiceSessionId', n::text,
+         'sessionKey', CASE WHEN n = 1 THEN ? ELSE 'agent:voice-plans:other-' || n END,
+         'origin', 'client', 'status', CASE WHEN n BETWEEN 3 AND 2700 THEN 'closed' ELSE 'open' END,
+         'createdAt', n, 'updatedAt', n
+       )::text, n
+       FROM generate_series(1, 3000) AS n`,
+      scope,
+      sessionKey,
+    );
+    database.write(
+      "INSERT INTO cache_entries (scope, key, value_json, updated_at) VALUES (?, ?, ?, ?)",
+      scope,
+      "malformed",
+      "{broken",
+      1,
+    );
+    admit(() => db.exec("ANALYZE cache_entries"));
+
+    const plans = [];
+    using query = vi.spyOn(db, "query");
+    for (const input of [
+      { kind: "legacy", ...options, sessionKey },
+      { kind: "stale", ...options, updatedBefore: 1000, excludeVoiceSessionId: "2" },
+    ] as const) {
+      query.mockClear();
+      expect(admit(() => readOpenVoiceSessions(options, input)).matches).toEqual([
+        { voiceSessionId: "1", sessionKey },
+      ]);
+      const lookup = query.mock.calls.find(([sql]) => sql.includes('from "cache_entries"'));
+      assert(lookup, `expected ${input.kind} lookup on the admitted store`);
+      const [statement, parameters] = lookup;
+      const explained = admit(() => db.query(`EXPLAIN ${statement}`, parameters));
+      plans.push(explained.rows.map((row) => row["QUERY PLAN"]).join("\n"));
+    }
+    expect(plans).toEqual([
+      expect.stringContaining("idx_agent_voice_session_open_scope"),
+      expect.stringContaining("idx_agent_voice_session_open_updated"),
+    ]);
+
+    // Even an explicit derived-column write must not override the record.
+    const projection = () =>
+      database.get(
+        "SELECT open_voice_agent_id, open_voice_session_key, open_voice_origin, open_voice_updated_at FROM cache_entries WHERE key = '1'",
+      );
+    const empty = {
+      open_voice_agent_id: null,
+      open_voice_session_key: null,
+      open_voice_origin: null,
+      open_voice_updated_at: null,
+    };
+    database.write(
+      "UPDATE cache_entries SET scope = 'other', open_voice_updated_at = 99 WHERE key = '1'",
+    );
+    expect(projection()).toEqual(empty);
+    database.write("UPDATE cache_entries SET scope = ?, updated_at = 7 WHERE key = '1'", scope);
+    expect(projection()).toEqual({
+      open_voice_agent_id: "voice-plans",
+      open_voice_session_key: sessionKey,
+      open_voice_origin: "client",
+      open_voice_updated_at: 7,
+    });
+    database.write(
+      "UPDATE cache_entries SET value_json = ? WHERE key = '1'",
+      '{"status":"closed"}',
+    );
+    expect(projection()).toEqual(empty);
+    database.write(
+      "UPDATE cache_entries SET value_json = ? WHERE key = '1'",
+      '{"status":"open","agentId":3,"sessionKey":false,"origin":{}}',
+    );
+    expect(projection()).toEqual({ ...empty, open_voice_updated_at: 7 });
+  });
 
   it("inspects clean PostgreSQL transcripts and preserves history requiring a file repair backup", async () => {
     const target = await createSession("doctor-transcript", "doctor-transcripts", "main");
@@ -315,7 +399,6 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
         });
       });
       await client.query("BEGIN; SET LOCAL lock_timeout = '1s'");
-      // Acquiring evicted backends' session locks waits for their asynchronous socket closes.
       for (const backend of [...new Set(pids)].slice(0, -2)) {
         await client.query("SELECT pg_advisory_xact_lock($1)", [lockBase + pids.indexOf(backend)]);
       }
@@ -343,7 +426,6 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
             expect(result.value).not.toBe(pids[index]);
           });
         });
-        // Only the requested reads run; retained logical readers do no schema/admission SQL.
         expect(statements).toHaveLength(agents.length);
       } finally {
         observations.unsubscribe(observer);
@@ -404,6 +486,9 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
             (chunk_rowid, id, path, start_line, end_line, hash, model, text, embedding, updated_at)
             VALUES (1, 'migration-memory', 'memory/migration.md', 1, 1, 'migration-hash',
               'text-only', 'café optional memory', decode('', 'hex'), 1);`);
+          db.exec(`INSERT INTO cache_entries (scope, key, value_json, updated_at) VALUES
+            ('talk-client-voice-sessions', 'before-upgrade', '{"status":"open","agentId":"main"}', 7),
+            ('usage', 'unrelated', '{"status":"open"}', 8);`);
           const insert = createTranscriptEventInserter(db, target.sessionId);
           for (const [seq, [id, parentId, role, content]] of (
             [
@@ -477,6 +562,16 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
       expect(postgresFacts(upgraded.db)?.version).toBe(schemaVersion);
       admit(() => {
         assertMemorySearch(upgraded.db);
+        expect(
+          upgraded.db
+            .prepare(
+              "SELECT key, open_voice_agent_id, open_voice_updated_at FROM cache_entries ORDER BY key",
+            )
+            .all(),
+        ).toEqual([
+          { key: "before-upgrade", open_voice_agent_id: "main", open_voice_updated_at: 7 },
+          { key: "unrelated", open_voice_agent_id: null, open_voice_updated_at: null },
+        ]);
         expect(
           upgraded.db.prepare("SELECT * FROM session_transcript_active_event_facts").all(),
         ).toEqual([]);
@@ -654,8 +749,6 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
     expect(queued.map((row) => Number(row.enqueue_sequence))).toEqual([1, 2, 3]);
     closeDatabase(database.path);
     await owners.cleanupSessionStateForTest({ stateDir: root });
-    // Reverse timestamps under exclusive fixture custody: a timestamp sorter
-    // would now deliver third first, while durable enqueue order must survive.
     await client.query(
       `UPDATE "${facts.namespace}".context_engine_turn_outbox SET created_at = 4 - enqueue_sequence`,
     );
@@ -694,8 +787,6 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
     assert(isPostgresSqlConnection(postgres));
     const facts = postgresFacts(postgres);
     assert(facts);
-    // Cold restoration preserves these nullable/repeated stored IDs; normal
-    // transcript append filters absent IDs and deduplicates event identities.
     const entries = Array.from({ length: count }, (_, index) => ({
       messageId: index % 4 < 2 ? null : "repeated",
       text: `ftskeytoken${index}`,
@@ -740,10 +831,8 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
       expect(ids[index]).toBeGreaterThan(ids[index - 1]!);
     }
     expect(admit(() => exportFts(database, sessionId))).toEqual(expected);
-    // Each observed PostgreSQL statement makes one bridge/server request.
     expect(statements).toBe(2);
     admit(() => {
-      // Keep the first bridge open so the pooled writer uses another backend.
       const next = owners.openAgentEngineStore(
         postgres.anchor,
         options.agentId,

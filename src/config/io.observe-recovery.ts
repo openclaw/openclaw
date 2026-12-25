@@ -72,7 +72,6 @@ type ConfigReadRecoveryParams = {
   assertCurrent?: () => void;
   allowBackupRecovery?: () => Promise<boolean>;
   measure?: ConfigSnapshotReadMeasure;
-  /** Explicit Doctor repair may revisit reported loss and use the promoted fallback. */
   intent?: "doctor-repair";
 };
 
@@ -91,6 +90,7 @@ function createRecoveryCommitEffect(params: {
   const options = {
     filePath: publicationPath,
     content: params.raw,
+    allowDrvfsRenameRecovery: true,
     dirMode:
       stateRootDirectoryMode(
         path.dirname(publicationPath),
@@ -113,7 +113,6 @@ function createRecoveryCommitEffect(params: {
         write: (assertCurrent) =>
           replaceFileAtomic({
             ...options,
-            // Every rename attempt must revalidate; copy fallback has no final guard.
             copyFallbackOnPermissionError: false,
             fileSystem: {
               promises: {
@@ -172,7 +171,6 @@ async function runConfigRecoveryAsync<T>(
       try {
         health.assertCurrent();
       } catch {
-        // An expired owner must not enter the recoverable file-I/O fallback.
         throw error;
       }
       step = recovery.throw(error);
@@ -199,14 +197,15 @@ export function maybeRecoverSuspiciousConfigReadSync(
 type ConfigRecoveryOperation<T> = Generator<ConfigRecoveryEffect<unknown>, T, unknown>;
 type SuspiciousConfigRecoveryPlan = {
   candidate: ConfigReadRecoveryResult;
+  assertBackupUnchanged: () => void;
   apply: (
     beforeCommit?: () => void,
   ) => ConfigRecoveryOperation<{ restored: boolean; error: unknown }>;
 };
 
-/** Prepare the existing recovery without observing or writing the selected config. */
 export async function prepareSuspiciousConfigRead(params: ConfigReadRecoveryParams): Promise<{
   candidate: ConfigReadRecoveryResult;
+  assertBackupUnchanged: () => void;
   apply: (beforeCommit?: () => void) => Promise<void>;
 } | null> {
   const health = captureConfigHealthStateStore(
@@ -223,6 +222,7 @@ export async function prepareSuspiciousConfigRead(params: ConfigReadRecoveryPara
   return (
     plan && {
       candidate: plan.candidate,
+      assertBackupUnchanged: plan.assertBackupUnchanged,
       apply: async (beforeCommit) => {
         const result = await runConfigRecoveryAsync(plan.apply(beforeCommit), health, appendAudit);
         if (!result.restored) {
@@ -259,18 +259,15 @@ function* planSuspiciousConfigRead(
   requireIdentity = false,
 ): ConfigRecoveryOperation<SuspiciousConfigRecoveryPlan | null> {
   const { deps, configPath, raw, parsed } = params;
-  // External owners also own recovery; do not substitute backup bytes or create sidecars.
-  if (resolveIsConfigReadOnly(deps.env)) {
+  if (resolveIsConfigReadOnly(deps.env) || resolveGatewayMode(parsed)) {
     return null;
   }
   const rotatingBackupPath = `${configPath}.bak`;
   const doctorRepair = params.intent === "doctor-repair";
-  // Passive recovery without a backup need not open the health worker. Doctor may use a promotion.
   const backupMissing = yield createConfigBackupMissingEffect(deps, rotatingBackupPath);
   if (backupMissing && !doctorRepair) {
     return null;
   }
-  // Explicit preparation requires identity; ordinary recovery keeps stat best-effort.
   const stat = (yield createConfigRecoveryStatEffect(
     deps,
     configPath,
@@ -325,7 +322,6 @@ function* planSuspiciousConfigRead(
   let selected:
     | { path: string; original: ConfigRecoveryCandidate; prepared: ConfigRecoveryCandidate }
     | undefined;
-  // Prefer the rotating backup: it may contain healthy settings newer than the promotion.
   for (const candidatePath of candidates) {
     const candidateRaw =
       (candidatePath === rotatingBackupPath ? baselineRaw : null) ??
@@ -349,10 +345,6 @@ function* planSuspiciousConfigRead(
       !resolveGatewayMode(candidateParse.parsed) ||
       (doctorRepair && entry.lastKnownGood && !knownHealthy)
     ) {
-      // Metadata can hide a predecessor's loss, and observation can replace its marker.
-      // A retained healthy baseline requires known healthy bytes, not size/marker guesses.
-      // Without one, the existing cold .bak-based recovery remains available.
-      // Unverified rotating bytes remain available for manual recovery.
       continue;
     }
     const original = { raw: candidateRaw, parsed: candidateParse.parsed };
@@ -396,8 +388,14 @@ function* planSuspiciousConfigRead(
     ],
     requireIdentity,
   );
+  const assertBackupUnchanged = createConfigRecoverySourceGuard(
+    deps,
+    [[backupPath, backupRaw, backupStat]],
+    requireIdentity,
+  );
   return {
     candidate: preparedCandidate,
+    assertBackupUnchanged,
     *apply(beforeCommit) {
       const snapshotParams = {
         deps,
@@ -498,12 +496,13 @@ function* planSuspiciousConfigRead(
   };
 }
 
-/** True lets recovery callers reread the changed file even if newer health facts win. */
 export async function recoverConfigFromLastKnownGoodCore(params: {
   deps: ObserveRecoveryDeps;
   snapshot: ConfigFileSnapshot;
   reason: string;
-  prepareCandidate: PrepareConfigRecoveryCandidate;
+  prepareCandidate:
+    | PrepareConfigRecoveryCandidate
+    | NonNullable<ConfigReadRecoveryParams["prepareBackupAsync"]>;
 }): Promise<boolean> {
   const { deps, snapshot } = params;
   if (resolveIsConfigReadOnly(deps.env)) {
@@ -538,10 +537,8 @@ export async function recoverConfigFromLastKnownGoodCore(params: {
   if (!backupParse) {
     return false;
   }
-  // Historical bytes become live config only after their owner has migrated and validated them.
-  // This prevents Doctor recovery from exposing a schema-invalid intermediate file.
   const originalCandidate = { raw: backupRaw, parsed: backupParse.parsed };
-  const prepared = params.prepareCandidate(originalCandidate);
+  const prepared = await params.prepareCandidate(originalCandidate);
   if (!prepared.ok) {
     deps.logger.warn(
       `Config last-known-good recovery skipped: ${prepared.reason} (${params.reason})`,

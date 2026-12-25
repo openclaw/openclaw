@@ -10,11 +10,15 @@ const enProfile = {
       description:
         "Connect your Discord identity to this profile. Your existing permissions and channel access rules still apply.",
       unavailable: "Discord account linking isn’t configured. Ask an admin to enable it.",
+      noGatewayAccount:
+        "An admin needs to set up a Discord account on this Gateway before you can link yours.",
       gatewayAccount: "Discord account",
       connect: "Connect Discord",
       connectShort: "Connect",
       disconnect: "Disconnect",
       verified: "Verified",
+      roleAllowsDms: "DMs allowed by role",
+      noRoleDms: "Role doesn’t grant DMs",
       notConnected: "Not connected",
       waiting: "Waiting for Discord…",
       continue: "Continue in Discord",
@@ -22,9 +26,27 @@ const enProfile = {
       startFailed: "Couldn’t start Discord sign-in. Try again.",
       incomplete: "Couldn’t complete Discord sign-in. Try again.",
     },
+    channelAccounts: {
+      title: "Channel accounts",
+      description:
+        "Link a chat account you use with this Gateway's bot. Messages from a linked account act with your permissions; if your role includes admin access, the account gets channel-owner authority.",
+      none: "No channel accounts are set up",
+      linked: "Linked",
+      notConnected: "Not connected",
+      connect: "Connect",
+      connectLabel: "Connect {channel}",
+      remove: "Remove",
+      removeLabel: "Remove {channel} link",
+      sendCode:
+        "Send this to the bot in a direct message before {expires}. Don’t share it; anyone who sends it links their account to your profile.",
+      codeFailed: "Couldn’t create a link code. Try again.",
+      reconnect: "Reconnect to manage your channel accounts.",
+    },
     openclawId: {
       title: "OpenClaw ID",
       notLinked: "Not linked",
+      notLinkedHelp:
+        "Link connects your OpenClaw ID when it uses the same verified email as this sign-in. Otherwise an owner invites it to your profile.",
       unavailable: "Link over a personal sign-in, such as Tailscale",
       loadFailed: "Couldn’t load your OpenClaw ID link.",
       link: "Link OpenClaw ID",
@@ -33,8 +55,10 @@ const enProfile = {
       ownerOf: "{email} · Owner of {claw}",
       linkedElsewhere:
         "This OpenClaw ID is already linked to another profile. Unlink it from that profile first. If both profiles belong to you, an admin can merge them instead.",
+      approvalRequired:
+        "You can link this OpenClaw ID yourself only if its verified email matches the email you signed in with. Otherwise, ask a Claw owner to invite it to your profile and approve your request in People.",
       profileLinked:
-        "This profile is already linked to an OpenClaw ID. Unlink it first to link another.",
+        "This profile already has an OpenClaw ID. To link another, use Unlink in Settings → Profile to remove this profile’s existing OpenClaw ID links.",
       failed: "Couldn’t update the OpenClaw ID link. Try again.",
     },
     access: {
@@ -80,12 +104,14 @@ const enProfile = {
       linkedEmails: identity.linkedEmails,
       linkedEmailsDescription:
         "Used for sign-in and profile linking. Commit credit can use a different address.",
+      ssoEmail: "SSO email",
       attribution: identity.attribution,
       githubAccount: "GitHub sign-in",
       githubAccountDescription:
         "Verified sign-in identity, not permission to publish. Manage publishing access separately.",
       githubVerified: "Verified",
       githubUnavailable: "Unavailable",
+      githubSetup: "Sign in with GitHub through Cloudflare Access or Tailscale Serve to verify it.",
       githubUnavailableDescription:
         "No single verified GitHub sign-in account is available to display.",
       ownerGithubDescription:
@@ -112,7 +138,7 @@ const enProfile = {
       avatarErrors: {
         invalid: "Couldn’t process that image. Try another image.",
         sourceTooLarge: "Choose an image that is 10 MB or smaller.",
-        tooLarge: "The processed avatar is larger than 512 KB.",
+        tooLarge: "The image is over 512 KB after processing. Choose another image.",
       },
     },
   },
@@ -120,9 +146,9 @@ const enProfile = {
 
 export const registerProfileEnglish = Object.assign(
   () => {
-    // Shared menu/search labels stay eager; editor copy loads with its consumers.
     Object.assign(en.profilePage, {
       discord: enProfile.profilePage.discord,
+      channelAccounts: enProfile.profilePage.channelAccounts,
       openclawId: enProfile.profilePage.openclawId,
     });
     en.profilePage.access = enProfile.profilePage.access;

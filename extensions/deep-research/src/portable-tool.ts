@@ -3,7 +3,7 @@ import { Type } from "typebox";
 import type { ResearchRequest } from "./contract.js";
 import type { ResearchExecution } from "./execution.js";
 import type { ResearchMemo } from "./jobs.js";
-import { runPortableResearch, type ResearchIO } from "./portable.js";
+import { runPortableResearch, SearchRefused, type ResearchIO } from "./portable.js";
 import { parseValue } from "./validation.js";
 
 const fetchSchema = Type.Object(
@@ -32,6 +32,7 @@ const searchSchema = Type.Union([
 const toolEnvelopeSchema = Type.Object(
   {
     ok: Type.Boolean(),
+    error: Type.Optional(Type.Object({ code: Type.String() }, { additionalProperties: true })),
     retrievedAt: Type.Optional(Type.String()),
     output: Type.Optional(Type.Object({ details: Type.Unknown() }, { additionalProperties: true })),
   },
@@ -69,13 +70,25 @@ export async function executePortableResearch(
             { signal: workSignal },
           ),
         );
-        // Record retrieval with the actual effect, not each replay of its receipt.
         return name === "web_fetch"
           ? { ...receipt, retrievedAt: new Date().toISOString() }
           : receipt;
       }),
     );
     assertCurrent();
+    if (
+      !response.ok &&
+      name === "web_search" &&
+      (response.error?.code === "forbidden" ||
+        response.error?.code === "not_found" ||
+        response.error?.code === "requires_approval")
+    ) {
+      throw new SearchRefused(
+        response.error.code === "requires_approval"
+          ? "Web search needs approval. Provide source links to continue without searching."
+          : "Web search isn’t available in this conversation. Check your search settings or provide source links.",
+      );
+    }
     if (!response.ok || !response.output) {
       throw new Error(`${name} unavailable under current tool policy`);
     }
@@ -92,11 +105,14 @@ export async function executePortableResearch(
         const result = await memo(`model:${prompt}`, () =>
           api.runtime.llm.complete({
             model: request.model,
-            // The explicit OAuth-only contract is direct-only in the host API.
-            // Never drop that funding constraint to select a native runtime.
             ...(request.requiredAuthMode
               ? { requiredAuthMode: request.requiredAuthMode }
-              : { execution: { mode: "isolated-agent-runtime" as const } }),
+              : {
+                  execution: {
+                    mode: "isolated-agent-runtime" as const,
+                    timeoutMs: request.budget?.durationMs,
+                  },
+                }),
             messages: [{ role: "user", content: prompt }] satisfies [
               { role: "user"; content: string },
             ],
@@ -131,8 +147,6 @@ export async function executePortableResearch(
           searchSchema,
           (await invoke("web_search", { query, count: 5 }, workSignal)).details,
         );
-        // Answer-style search is discovery only. Fetch cited URLs separately;
-        // synthesized answer prose is never promoted to source evidence.
         const hits = "results" in result ? result.results : (result.citations ?? []);
         return hits.map((hit) => ({ url: hit.url, title: hit.title ?? hit.url }));
       },
@@ -153,7 +167,6 @@ export async function executePortableResearch(
     },
     signal,
   );
-  // Cancellation stops effects, but current authority may still publish retained evidence.
   context.assertInvocationCurrent();
   if (report.status !== "cancelled") {
     signal?.throwIfAborted();

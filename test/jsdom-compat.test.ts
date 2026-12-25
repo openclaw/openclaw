@@ -3,9 +3,8 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { resolveTsxImport } from "../scripts/lib/tsx-cli-shim.mjs";
+import { resolveTsxImport } from "../scripts/lib/local-check-runtime.mts";
 
-// Exercise the environment installed by the native preload, including in VM tests.
 const require = process.getBuiltinModule("module").createRequire(import.meta.url);
 const { builtinEnvironments }: typeof import("vitest/runtime") = require("vitest/runtime");
 
@@ -64,6 +63,12 @@ describe("jsdom native API boundary", () => {
     expect(result.stdout).toBe("00017f80ff");
   });
 
+  it("encodes high bytes and offset views as hex", () => {
+    const bytes = new Uint8Array([0, 0x7f, 0x80, 0xab, 0xff, 1, 2, 3, 4, 0x90]);
+    expect(bytes.toHex()).toBe("007f80abff0102030490");
+    expect(bytes.subarray(2).toHex()).toBe("80abff0102030490");
+  });
+
   it("keeps event identity in nested iframe windows", () => {
     const frame = document.createElement("iframe");
     document.body.append(frame);
@@ -94,7 +99,6 @@ describe("jsdom native API boundary", () => {
     form.append("label", "synthetic");
     form.append("file", file);
     const multipart = new Request("https://example.test/", { method: "POST", body: form });
-    // Node's native multipart decoder reads the jsdom File global.
     const boundary = multipart.headers.get("content-type")?.match(/boundary=(.+)$/u)?.[1];
     expect(boundary).toBeTruthy();
     expect(await multipart.text()).toBe(

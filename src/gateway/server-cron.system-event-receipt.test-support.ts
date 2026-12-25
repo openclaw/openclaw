@@ -13,7 +13,6 @@ export function createCronSystemEventMocks(
       if (result === false || result === null) {
         return null;
       }
-      // Wiring fixtures complete accepted events immediately; queue custody has real-owner proof.
       receipt?.onSettled?.(true);
       return remove;
     },

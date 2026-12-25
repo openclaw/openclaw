@@ -4,7 +4,6 @@ import { page } from "vitest/browser";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
-  ChatComposerNoticesContent,
   ChatPlacementStartupNotice,
   ChatTopbarNoticesContent,
 } from "./chat-view-notices-content.tsx";
@@ -80,77 +79,6 @@ it("keeps redacted diagnostics readable, stable across refreshes, and reset for 
   expect(details.open).toBe(true);
   setDetail("A different restore failure");
   await waitForSolid(() => expect(view.container.querySelector("details")?.open).toBe(false));
-});
-
-it("keeps the recovery action beside the title with a visible dismiss", async () => {
-  const dismiss = vi.fn();
-  const view = mountSolid(() => (
-    <ChatComposerNoticesContent
-      sessionKey="agent:main:main"
-      connected
-      messages={[]}
-      runError={{
-        runId: "run-1",
-        summary: "Error: Restore failed.\nprovider reported lease destroyed",
-      }}
-      onRefresh={() => {}}
-      onDismissRunError={dismiss}
-    />
-  ));
-  await waitForSolid(() =>
-    expect(view.container.querySelector(".chat-error__refresh")).not.toBeNull(),
-  );
-  const offset = () =>
-    box(view.container, ".chat-error__refresh").top -
-    box(view.container, ".app-toast__message").top;
-  const closed = offset();
-  expect(Math.abs(closed)).toBeLessThan(8);
-  view.container.querySelector("details")!.open = true;
-  await waitForSolid(() => expect(offset()).toBe(closed));
-  const close = view.container.querySelector<HTMLButtonElement>(".app-toast__dismiss")!;
-  expect(getComputedStyle(close).opacity).toBe("1");
-  close.click();
-  expect(dismiss).toHaveBeenCalledOnce();
-});
-
-it.each([300, 500])("keeps recovery and reporting clickable at %ipx", async (width) => {
-  const previous = { width: window.innerWidth, height: window.innerHeight };
-  await page.viewport(width, previous.height);
-  try {
-    const view = mountSolid(() => (
-      <ChatComposerNoticesContent
-        sessionKey="agent:main:main"
-        connected
-        messages={[]}
-        runError={{
-          runId: "synthetic-run",
-          summary: "Error: Restore failed.\nprovider reported lease destroyed",
-        }}
-        onRefresh={() => {}}
-      />
-    ));
-    await waitForSolid(() => {
-      const recovery = view.container.querySelector<HTMLElement>(".chat-error__refresh")!;
-      const report = view.container.querySelector<HTMLAnchorElement>("a.report-issue-link")!;
-      const a = recovery.getBoundingClientRect(),
-        b = report.getBoundingClientRect();
-      expect(a.width).toBeGreaterThan(0);
-      expect(b.width).toBeGreaterThan(0);
-      expect(a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top).toBe(
-        false,
-      );
-      for (const target of [recovery, report]) {
-        const bounds = target.getBoundingClientRect();
-        expect(
-          target.contains(
-            document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2),
-          ),
-        ).toBe(true);
-      }
-    });
-  } finally {
-    await page.viewport(previous.width, previous.height);
-  }
 });
 
 it("keeps discard recovery below the full warning on mobile", async () => {

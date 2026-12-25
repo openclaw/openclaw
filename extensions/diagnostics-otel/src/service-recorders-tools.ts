@@ -10,15 +10,20 @@ import type {
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { asPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
-import { assignOptionalNumberAttrs } from "./service-attributes.js";
+import { assignOptionalNumberAttrs, isOtelIdentityDetailKey } from "./service-attributes.js";
 import type { DiagnosticHandlers } from "./service-events.js";
 import {
   assignOtelToolContentAttributes,
   assignOtelToolIdentityAttributes,
 } from "./service-genai-content.js";
 import type { DiagnosticsRecorderRuntime } from "./service-recorder-runtime.js";
+import { recordDatabaseRequest } from "./service-recorders-operations.js";
+import type { RpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 
-export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime) {
+export function createToolAndSystemRecorders(
+  runtime: DiagnosticsRecorderRuntime,
+  dispatchSpans: RpcDispatchSpans,
+) {
   const toolExecutionBaseAttrs = (
     evt: Extract<
       DiagnosticEventPayload,
@@ -101,7 +106,6 @@ export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime
       if (!metadata.trusted && !isInternalDiagnosticEventMetadata(metadata)) {
         return;
       }
-      // Process-wide windows must not inherit the reader's trace through an external SDK.
       runtime.gatewayEventLoopDelayMaxHistogram.record(evt.delayMaxMs, undefined, ROOT_CONTEXT);
       runtime.gatewayEventLoopObservedCounter.add(evt.intervalMs, undefined, ROOT_CONTEXT);
     },
@@ -145,8 +149,6 @@ export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime
         ...toolExecutionBaseAttrs(evt),
         ...runtime.paramsSummaryAttrs(evt.paramsSummary),
       };
-      // Stamp identity at span start: a shutdown or reload before the terminal
-      // event would otherwise export this span outside the conversation grouping.
       runtime.addRunAttrs(spanAttrs, evt);
       assignOtelToolIdentityAttributes(spanAttrs, evt);
       runtime.trackInternalOrTrustedSpan(
@@ -225,11 +227,6 @@ export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime
         spanAttrs["openclaw.exec.timed_out"] = evt.timedOut;
       }
 
-      // Exec events carry the innermost ambient scope rather than a child context, so
-      // the parent is looked up by the event's own span id first. For the openclaw
-      // harness that scope is the harness run (no run scope is opened -
-      // shouldEmitAgentRunDiagnostics is false there), so the parent is
-      // openclaw.harness.run; other harnesses open a run scope and parent to openclaw.run.
       const span = runtime.spanWithDuration("openclaw.exec", spanAttrs, evt.durationMs, {
         parentContext: runtime.exportedInternalOrTrustedContext(evt, metadata),
         endTimeMs: evt.ts,
@@ -290,8 +287,11 @@ export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime
       });
       span.end(evt.ts);
     },
-    "diagnostic.phase.completed"(evt, metadata) {
-      if (!runtime.tracesEnabled) {
+    "diagnostic.phase.completed"(evt, metadata, { postgres, retainPostgres }) {
+      if (
+        !runtime.tracesEnabled ||
+        (typeof evt.details?.intervals === "number" && evt.details.intervalsTruncated !== true)
+      ) {
         return;
       }
       const spanAttrs: Record<string, string | number> = {
@@ -303,21 +303,79 @@ export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime
         cpu_total_ms: evt.cpuTotalMs,
         cpu_core_ratio: evt.cpuCoreRatio,
       });
-      for (const [key, value] of Object.entries(evt.details ?? {})) {
+      const { root, linkTraceId, linkSpanId, ...details } = evt.details ?? {};
+      for (const [key, value] of Object.entries(details)) {
+        if (!runtime.captureContent && isOtelIdentityDetailKey(key)) {
+          continue;
+        }
         spanAttrs[`openclaw.phase.detail.${key}`] =
           typeof value === "boolean" ? String(value) : value;
       }
       const endTimeMs = evt.endedAt ?? evt.ts;
+      const traceContext = metadata.trusted
+        ? runtime.internalOrTrustedTraceContext(evt, metadata)
+        : undefined;
+      if (
+        metadata.trusted &&
+        postgres &&
+        (evt.name === "session.history.read" || evt.name === "state.read") &&
+        evt.durationMs !== undefined
+      ) {
+        const { durationMs } = evt;
+        dispatchSpans.recordPostgres(traceContext, postgres, retainPostgres, (batch) =>
+          recordDatabaseRequest(
+            runtime,
+            {
+              "openclaw.sqlite.kind": "read",
+              "openclaw.sqlite.request_class":
+                evt.name === "state.read" ? "state-read" : "history-page",
+            },
+            durationMs,
+            endTimeMs,
+            batch,
+          ),
+        );
+      }
+      if (traceContext && root === true) {
+        const span = runtime.spanWithDuration(
+          "openclaw.diagnostic.phase",
+          spanAttrs,
+          evt.durationMs,
+          { endTimeMs, parentContext: ROOT_CONTEXT },
+        );
+        runtime.completeTrackedLifecycleSpan(traceContext, span, endTimeMs);
+        return;
+      }
+      const linkedContext =
+        metadata.trusted && typeof linkTraceId === "string" && typeof linkSpanId === "string"
+          ? runtime.exportedSpanContextForDiagnosticTraceContext({
+              traceId: linkTraceId,
+              spanId: linkSpanId,
+            })
+          : undefined;
+      // Phases measured after acknowledgement belong to the run, never the request's dispatch.
+      // Known gap: a steer settlement with no run context of its own exports as a root span
+      // (or under a supplied upstream parent).
+      const stage = evt.details?.stage;
+      const postAck = stage === "startup" || stage === "steer" || stage === "queued";
       const span = runtime.spanWithDuration(
         "openclaw.diagnostic.phase",
         spanAttrs,
         evt.durationMs,
         {
           endTimeMs,
+          ...(linkedContext ? { links: [{ context: linkedContext }] } : {}),
           ...(metadata.trusted
             ? {
                 parentContext:
-                  runtime.internalOrTrustedExplicitParentContext(evt, metadata) ?? ROOT_CONTEXT,
+                  (postAck
+                    ? undefined
+                    : dispatchSpans.parentContext(
+                        runtime.internalOrTrustedTraceContext(evt, metadata),
+                      )) ??
+                  runtime.exportedInternalOrTrustedContext(evt, metadata) ??
+                  runtime.internalOrTrustedExplicitParentContext(evt, metadata) ??
+                  ROOT_CONTEXT,
               }
             : {}),
         },

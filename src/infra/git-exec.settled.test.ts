@@ -7,12 +7,10 @@ import { WORKTREE_CHECKOUT_TIMEOUT_MS } from "../agents/worktrees/git.js";
 import { removeManagedCheckout } from "../agents/worktrees/removal-git.js";
 import * as commandExec from "../process/exec.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 it("joins admitted recovery despite caller cancellation and the checkout removal deadline", async () => {
   const directory = dirs.make("openclaw-settled-git-");

@@ -5,7 +5,7 @@ import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveConfigWidePluginMetadataSnapshot } from "../config/io.plugin-metadata.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { autoMigrateLegacyPluginDoctorState } from "../infra/state-migrations.plugin-doctor.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { clearPluginDoctorContractRegistryCache } from "./doctor-contract-registry.test-fixtures.js";
 import { writePersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
 import { readPersistedInstalledPluginIndexSync } from "./installed-plugin-index-store.js";
@@ -22,10 +22,10 @@ const tempDirs = createTempDirTracker();
 
 beforeEach(clearPluginMetadataLifecycleCaches);
 
-afterEach(() => {
+afterEach(async () => {
   clearPluginDoctorContractRegistryCache();
   clearPluginMetadataLifecycleCaches();
-  closeOpenClawStateDatabaseForTest();
+  await closeStateDatabaseForTest();
   tempDirs.cleanup();
 });
 
@@ -71,7 +71,6 @@ describe("persisted plugin registry Doctor contract freshness", () => {
         },
       },
       plugins: {
-        // A configured load path forces comparison with fresh workspace discovery.
         load: { paths: [configuredPluginDir] },
         entries: { "shared-plugin": { enabled: true }, "secondary-plugin": { enabled: true } },
       },
@@ -161,7 +160,6 @@ module.exports = {
 `,
       "utf8",
     );
-    // Package changes are visible to an explicit owner refresh, not to retained generations.
     expect(loadSnapshot()).toBe(persisted);
     clearPluginMetadataLifecycleCaches();
     await withPluginCache(createPluginCache(), async () => {

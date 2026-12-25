@@ -67,7 +67,6 @@ export type ClawHubInstallParams = ClawHubSkillRef & {
   logger?: Logger;
   config?: OpenClawConfig;
   onInstallPolicyWarning?: InstallSafetyOverrides["onInstallPolicyWarning"];
-  /** True when a Template lifecycle caller already owns package coordination. */
   templateManaged?: boolean;
   beforePersistentApply?: () => void;
   beforePersistentEffect?: () => void | Promise<void>;
@@ -165,8 +164,6 @@ export function readVerifiedClawHubSkillSourceUrl(raw: unknown): string | undefi
     raw && typeof raw === "object" && !Array.isArray(raw)
       ? (raw as Record<string, unknown>)
       : undefined;
-  // Only this ClawHub variant is server-resolved; other provenance metadata
-  // must not become a trusted source link.
   if (provenance?.source !== "server-resolved-github-import") {
     return undefined;
   }
@@ -374,7 +371,6 @@ export async function performClawHubSkillInstall(
     }
 
     if (resolution?.installKind === "github") {
-      // GitHub-backed skills are commit resolutions; their resolver owns scan/force policy.
       params.logger?.info?.(`Downloading ${params.slug}@${version} from GitHub…`);
       archive = await downloadClawHubGitHubSkillArchive({
         repo: resolution.github.repo,
@@ -421,7 +417,6 @@ export async function performClawHubSkillInstall(
         archivePath: archive.archivePath,
         tempDirPrefix: github ? "openclaw-skill-clawhub-github-" : "openclaw-skill-clawhub-",
         timeoutMs: 120_000,
-        // GitHub paths are relative to the repository root; select before checking skill markers.
         ...(github ? {} : { rootMarkers: CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS }),
         onExtracted: async (rootDir) => {
           const result = await installExtractedSkillRoot({

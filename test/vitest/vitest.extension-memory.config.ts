@@ -1,5 +1,4 @@
 import { createExtensionVitestConfig } from "./vitest.extension-config.ts";
-// Vitest extension memory config wires the extension memory test shard.
 import { memoryExtensionTestRoots } from "./vitest.extension-memory-paths.mjs";
 
 export function createExtensionMemoryVitestConfig(

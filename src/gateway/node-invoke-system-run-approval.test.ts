@@ -1,6 +1,3 @@
-/**
- * Node invoke system-run approval tests.
- */
 import { describe, expect, test, vi } from "vitest";
 import {
   buildSystemRunApprovalBinding,

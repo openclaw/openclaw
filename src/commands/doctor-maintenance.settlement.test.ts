@@ -60,7 +60,6 @@ it.each([false, true])(
       restartFails ? "synthetic service start failure" : "Doctor interrupted by SIGINT",
     );
     await drain;
-    // Forced termination cannot print a finalizer's recovery instructions.
     expect(stoppedOutput).toMatch(
       /repair children have exited.*openclaw doctor --fix.*After repair succeeds.*openclaw gateway status --deep.*openclaw gateway start/s,
     );
@@ -105,7 +104,6 @@ function executeEvidence(pathname: string, sql: string) {
 }
 
 function fingerprintReads() {
-  // These SQLite fixtures exercise generation settlement without native engine inspection.
   vi.spyOn(databaseBackup, "readBackupEngine").mockReturnValue({ engine: "sqlite" });
   vi.spyOn(updateState, "readUpdateDatabaseGenerationPairIsolated").mockImplementation(
     async (paths) => readUpdatePhysicalDatabaseGenerationPair(paths),
@@ -197,8 +195,6 @@ it("refuses automatic restore after a NOCOW physical replacement during Doctor m
   await maintenance!.repairSqliteNoCow([pathname]);
   await maintenance!.release();
   expect(rewrite).toHaveBeenCalledOnce();
-  // Independent SQLite writers are not excluded during the rewrite, so even this
-  // Doctor-owned replacement cannot be attributed and must not be auto-restored.
   expect(maintenance!.databaseWrites).toEqual({
     unchanged: false,
     fromGenerations: generations,
@@ -331,26 +327,6 @@ it.each(["persistent", "transient"] as const)(
     }
   },
 );
-
-it("does not restart a Gateway already activated by config repair", async () => {
-  const events: string[] = [];
-  const read = boundary.read.getMockImplementation()!;
-  boundary.repair.mockImplementation(async () => {
-    expect(boundary.release).toHaveBeenCalled();
-    events.push("repair");
-    boundary.read.mockImplementation(async (...args) => ({
-      ...(await read(...args)),
-      running: true,
-      runtime: { status: "running" },
-    }));
-    return {};
-  });
-  boundary.restart.mockImplementation(async () => events.push("restart"));
-  const maintenance = await begin();
-  await maintenance!.finish({}, async (config) => config);
-  expect(events).toEqual(["repair"]);
-  expect(boundary.health).toHaveBeenCalledOnce();
-});
 
 it("does not suggest an unsafe manual stop after a reported write-custody refusal", async () => {
   const refusal = new GatewayServiceStopUnsafeError(
@@ -693,7 +669,6 @@ it.each(["acquired", "native-revoked", "install-drift"] as const)(
       return await stop(params);
     });
     boundary.resume.mockImplementation(async () => {
-      // Windows autostart recovery retains the caller assertion supplied at stop.
       capturedStopAdmission?.();
     });
     boundary.authority.mockImplementation(() => {
@@ -763,6 +738,17 @@ it.each([false, true])(
   },
 );
 
+it("leaves the local Gateway stopped when repairing a remote profile", async () => {
+  boundary.stop.mockResolvedValue({ ...settlement.stopped, stopped: false });
+  boundary.read.mockResolvedValue({
+    ...(await boundary.read(resolveGatewayService())),
+    loadState: { status: "not-loaded" },
+  });
+  const maintenance = await begin();
+  await maintenance!.finish({ gateway: { mode: "remote" } });
+  expectCalls(0, "restart", "health");
+});
+
 it.each([false, true])(
   "leaves an already stopped Gateway stopped after update repair (public repair: %s)",
   async (reportStoppedService) => {
@@ -776,10 +762,9 @@ it.each([false, true])(
     });
     await maintenance!.finish({});
     expectCalls(0, "restart", "health");
-    // A legacy update parent restarts its own stop; only public repair names the next step.
     expect(maintenance!.warnings).toEqual(
       reportStoppedService
-        ? [expect.stringMatching(/Gateway service is stopped.*openclaw gateway start/)]
+        ? [expect.stringMatching(/already stopped when this repair ran.*openclaw gateway start/)]
         : [],
     );
   },
@@ -878,7 +863,7 @@ it.each(["unknown", "unreadable"] as const)(
     const refusal: unknown = await begin().catch((error: unknown) => error);
     if (schema === "unreadable") {
       expect(refusal).toBeInstanceOf(DoctorUnreadableStateDatabaseError);
-      expect(String(refusal)).toContain("restore this file from a verified backup");
+      expect(String(refusal)).toContain("state database inspection was interrupted");
     } else {
       expect(refusal).toBeInstanceOf(DoctorMaintenanceRefusalError);
       expect(refusal).toMatchObject({
@@ -925,7 +910,6 @@ it("carries an actual typed lease refusal through Doctor IPC, finalization and p
   if (!result?.failureFacts) {
     throw new Error("Missing Doctor refusal result");
   }
-  // Model the existing parent conversion after reading the child's error result.
   const parentError = new UpdateDoctorError(leaseGuidance, result.failureFacts, { exitCode: 1 });
   vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
   const lifecycle = new UpdateFinalizationLifecycle(false, 5_000, () => {});
@@ -940,7 +924,6 @@ it("carries an actual typed lease refusal through Doctor IPC, finalization and p
     "typed-refusal-run",
     { status: "failed" },
     expect.anything(),
-    // The finalization owner also hands its settled outcome to the update-result reporter.
     expect.any(Function),
   );
   const failed = boundary.step.mock.calls

@@ -8,6 +8,12 @@ authoring dates (2026), not package publication dates.
 
 ## Unreleased
 
+- Add `node.update` `{ nodeId }` (scope `operator.pairing`), which asks a connected node to update itself now. Nodes that support it advertise the private command `node.update.v1` and report progress with the `node.update.status` node event. `node.list`, `node.describe`, and environment summaries may carry optional `updateSupported` (the node supports the request and is older than the Gateway or must update) and `updateStatus`. Additive; protocol stays v4.
+
+- `models.authSetApiKey` results may carry optional `billingRouteWarnings`: one line per configured model that storing the key moved to another billing route, such as from a subscription to a metered API key. Moves from the save's own config change, such as binding a provider connection to the key, are logged by the config write as before. `warning` keeps meaning the provider settings may not be applied yet. Additive; protocol stays v4.
+
+- Clients advertising `session-search-match-lines` may receive optional `matchLines` on scoped `sessions.search` hits: zero-based locations in the indexed message text. For the same clients, saved commentary segments in `chat.history` and `chat.startup` can carry the corresponding half-open `startLine`/`endLine` range on `openclawStreamFallback`. Clients that do not opt in retain the previous search and history response shapes. The message remains a valid navigation target without line locations.
+
 - `agents.create` accepts an optional `locale` for its saved introduction and onboarding conversation. Additive; protocol stays v4.
 
 - Add optional `source` to the `talk.catalog` `transcription` group: `streaming`, `streaming-auto`, `voice-model`, or `media-understanding`, naming the path Talk transcription uses, and optional `mediaProviders` with the `tools.media` audio providers' readiness when Talk uses another path. Additive; protocol stays v4.

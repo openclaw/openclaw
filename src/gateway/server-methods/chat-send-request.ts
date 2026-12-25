@@ -5,6 +5,7 @@ import type { Static } from "typebox";
 import type { ChatAppContextAttachment } from "../../../packages/gateway-protocol/src/chat-app-context.js";
 import {
   GATEWAY_CLIENT_CAPS,
+  isControlUiClient,
   isNativeAppUiClient,
   hasGatewayClientCap,
   type GatewayClientInfo,
@@ -18,6 +19,8 @@ import type {
   ChatSendParamsSchema,
   QueueMode,
 } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import type { SessionGoal } from "../../../packages/gateway-protocol/src/schema/sessions-goal.js";
+import { isKnowledgeScribeScope } from "../../agents/knowledge-scribe-scope.js";
 import { isAbortRequestText } from "../../auto-reply/reply/abort-primitives.js";
 import { isBtwRequestText } from "../../auto-reply/reply/btw-command.js";
 import {
@@ -25,7 +28,8 @@ import {
   formatChatWorkContext,
   type AttachedChatWorkContext,
 } from "../../chat/work-context.js";
-import type { SessionGoalOperation } from "../../config/sessions/goals-operations.js";
+import { captureSessionWorkTarget } from "../../config/sessions/session-work-start.js";
+import type { OpenClawConfig } from "../../config/types.js";
 import { loadChatRequestIdentityKeyAsync } from "../../infra/device-identity-async.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import {
@@ -44,9 +48,13 @@ import {
 } from "../../utils/message-channel.js";
 import type { ChatAttachment } from "../chat-attachments.js";
 import { sanitizeChatSendMessageInput } from "../chat-input-sanitize.js";
-import { hasGatewayAdminScope } from "../operator-scopes.js";
+import { gatewayInputOriginScopeError } from "../operator-refusal.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
-import { normalizeRpcAttachmentsToChatAttachments } from "./attachment-normalize.js";
+import {
+  hasIncompleteRecording,
+  INCOMPLETE_RECORDING_MESSAGE,
+  normalizeRpcAttachmentsToChatAttachments,
+} from "./attachment-normalize.js";
 import { normalizeChatHumanMentions } from "./chat-human-mentions.js";
 import {
   normalizeExplicitChatSendOrigin,
@@ -54,10 +62,9 @@ import {
   type ChatSendExplicitOrigin,
 } from "./chat-origin-routing.js";
 import { resolveControlUiReconnectResumeParams } from "./chat-server-timing.js";
-import { fingerprintSessionGoalRequest } from "./session-goal-request.js";
+import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-// TypeBox validates these string enums narrowly but infers them as string.
 type ChatSendRequestParams = Omit<
   Static<typeof ChatSendParamsSchema>,
   "queueMode" | "systemInputProvenance"
@@ -66,35 +73,52 @@ type ChatSendRequestParams = Omit<
   systemInputProvenance?: InputProvenance;
 };
 
+export function isChatSendTextCommand(
+  request: Pick<
+    NormalizedChatSendRequest,
+    "inboundMessage" | "suppressCommandInterpretation" | "participating"
+  >,
+) {
+  return (
+    !request.suppressCommandInterpretation &&
+    !request.participating &&
+    request.inboundMessage.trim().startsWith("/")
+  );
+}
+
 export type NormalizedChatSendRequest = {
+  activeSteer?: { runId: string; profileId: string };
+  participating?: true;
   normalizeThinkingLevelOverride?: boolean;
   providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
-  goalOperation?: SessionGoalOperation & { action: "start" | "resume" };
+  goalStart?: Pick<SessionGoal, "objective"> & {
+    expectedCompletedGoal?: Pick<SessionGoal, "id" | "updatedAt">;
+  };
+  goalContinuation?: true;
   chatSendReceivedAtMs: number;
   clientInfo?: GatewayClientInfo;
   supportsTaskSuggestions: boolean;
   p: ChatSendRequestParams;
+  targetPrecondition?: ReturnType<typeof captureSessionWorkTarget>;
   explicitOrigin?: ChatSendExplicitOrigin;
   inboundMessage: string;
   systemInputProvenance?: InputProvenance;
   systemProvenanceReceipt?: string;
   suppressCommandInterpretation: boolean;
+  widgetPrompt?: true;
   toolBindings?: Readonly<Record<string, unknown>>;
   stopCommand: boolean;
   turnKind: "btw" | "main";
   normalizedAttachments: ChatAttachment[];
   rawMessage: string;
-  /** Submitted annotation identity is immutable even when profile aliases later merge. */
   requestIdentity?: string;
   mentions?: HumanMention[];
-  /** Selected people are the recipients; the agent records the message without a turn. */
   humanAddressed?: true;
   appContext?: ChatAppContextAttachment[];
   workContext?: AttachedChatWorkContext;
   reconnectResumeRequested: boolean;
 };
 
-/** Talk settings are machine preferences, not user commands for a particular model. */
 function shouldNormalizeTalkThinking(
   request: Pick<NormalizedChatSendRequest, "p" | "systemInputProvenance">,
 ): boolean {
@@ -109,12 +133,49 @@ type NormalizeChatSendRequestResult =
   | { ok: true; value: NormalizedChatSendRequest }
   | { ok: false; error: string; reason?: string };
 
-/** Validate and normalize the wire request before session or lifecycle work begins. */
+export function applyChatSendParticipation(
+  request: NormalizedChatSendRequest,
+): NormalizeChatSendRequestResult {
+  const { p } = request;
+  if (
+    request.goalContinuation ||
+    p.intent ||
+    request.providerReviewAcknowledgment ||
+    p.deliver === true ||
+    request.explicitOrigin ||
+    p.originatingChannel !== undefined ||
+    p.originatingTo !== undefined ||
+    p.originatingAccountId !== undefined ||
+    p.originatingThreadId !== undefined ||
+    request.toolBindings ||
+    p.toolBindings ||
+    p.thinking !== undefined ||
+    p.fastMode !== undefined ||
+    p.fastAutoOnSeconds !== undefined
+  ) {
+    return {
+      ok: false,
+      error:
+        "Participating inputs cannot change goals, delivery routes, tool bindings, or runtime settings.",
+    };
+  }
+  request.participating = true;
+  request.suppressCommandInterpretation = true;
+  request.stopCommand = false;
+  request.turnKind = "main";
+  return { ok: true, value: request };
+}
+
 export function normalizeChatSendRequest(params: {
   params: Record<string, unknown>;
   client: GatewayRequestHandlerOptions["client"];
   trustedSystemInput?: boolean;
-  goalResume?: SessionGoalOperation & { action: "resume" };
+  talkSettings?: Pick<
+    NonNullable<OpenClawConfig["talk"]>,
+    "consultThinkingLevel" | "consultFastMode"
+  >;
+  activeSteer?: { runId: string; profileId: string };
+  goalContinuation?: true;
   providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
 }): NormalizeChatSendRequestResult | Promise<NormalizeChatSendRequestResult> {
   const chatSendReceivedAtMs = performance.now();
@@ -154,6 +215,7 @@ export function normalizeChatSendRequest(params: {
       p.systemInputProvenance ||
       p.systemProvenanceReceipt ||
       p.suppressCommandInterpretation !== undefined ||
+      p.useTalkSettings ||
       p.thinking !== undefined ||
       p.fastMode !== undefined ||
       p.timeoutMs !== undefined)
@@ -161,6 +223,7 @@ export function normalizeChatSendRequest(params: {
     return reject("Provider continuation no longer matches the reviewed input.");
   }
   const suppressCommandInterpretation = p.suppressCommandInterpretation === true;
+  const widgetPromptSuppression = p.widgetPrompt === true;
   const explicitOriginResult = normalizeExplicitChatSendOrigin({
     originatingChannel: p.originatingChannel,
     originatingTo: p.originatingTo,
@@ -170,19 +233,30 @@ export function normalizeChatSendRequest(params: {
   if (!explicitOriginResult.ok) {
     return explicitOriginResult;
   }
-  if (
-    (p.systemInputProvenance ||
-      p.systemProvenanceReceipt ||
-      suppressCommandInterpretation ||
-      explicitOriginResult.value) &&
-    !params.trustedSystemInput &&
-    !hasGatewayAdminScope(params.client)
-  ) {
-    return reject(
-      p.systemInputProvenance || p.systemProvenanceReceipt || suppressCommandInterpretation
-        ? "system provenance fields require admin scope"
-        : "originating route fields require admin scope",
+  if (p.systemInputProvenance || p.systemProvenanceReceipt || explicitOriginResult.value) {
+    const error = gatewayInputOriginScopeError(
+      params.client,
+      params.trustedSystemInput,
+      p.systemInputProvenance || p.systemProvenanceReceipt
+        ? "system provenance"
+        : "originating route",
     );
+    if (error) {
+      return reject(error);
+    }
+  }
+  if (
+    suppressCommandInterpretation &&
+    recoveredInput?.target.message["__openclaw"]?.suppressCommandInterpretation !== true
+  ) {
+    const error = gatewayInputOriginScopeError(
+      params.client,
+      params.trustedSystemInput,
+      "system provenance",
+    );
+    if (error) {
+      return reject(error);
+    }
   }
 
   const sanitizedMessageResult = sanitizeChatSendMessageInput(p.message);
@@ -198,6 +272,7 @@ export function normalizeChatSendRequest(params: {
       p.systemInputProvenance !== undefined ||
       p.systemProvenanceReceipt !== undefined ||
       p.suppressCommandInterpretation !== undefined ||
+      p.widgetPrompt !== undefined ||
       sanitizedMessageResult.message !== p.message.normalize("NFC"))
   ) {
     return reject(
@@ -212,10 +287,9 @@ export function normalizeChatSendRequest(params: {
       p.thinking !== undefined ||
       p.fastMode !== undefined ||
       p.fastAutoOnSeconds !== undefined ||
-      p.timeoutMs !== undefined ||
-      controlUiReconnectResume.resumeRequested)
+      p.useTalkSettings ||
+      p.timeoutMs !== undefined)
   ) {
-    // Recovery reads the persisted input and session settings, not transient run overrides.
     return reject(
       "Goal start uses the session settings and local delivery; per-request runtime or routing overrides are not supported.",
     );
@@ -225,12 +299,15 @@ export function normalizeChatSendRequest(params: {
     return systemReceiptResult;
   }
 
-  const hasGoalOperation = params.goalResume !== undefined || p.intent !== undefined;
+  const hasGoalOperation = params.goalContinuation === true || p.intent !== undefined;
   const commandInterpretationSuppressed =
-    suppressCommandInterpretation || hasGoalOperation || providerReview !== undefined;
-  // This text comes from the current provider review, not a browser-supplied command.
+    suppressCommandInterpretation ||
+    widgetPromptSuppression ||
+    hasGoalOperation ||
+    providerReview !== undefined ||
+    params.activeSteer !== undefined;
   const inboundMessage = p.intent || providerReview ? p.message : sanitizedMessageResult.message;
-  const systemInputProvenance = params.goalResume
+  const systemInputProvenance = params.goalContinuation
     ? { kind: "internal_system" as const, sourceTool: "session_goal_resume" }
     : normalizeInputProvenance(p.systemInputProvenance);
   if (!params.trustedSystemInput && isProgressCardRefreshInputProvenance(systemInputProvenance)) {
@@ -238,7 +315,19 @@ export function normalizeChatSendRequest(params: {
   }
   const systemProvenanceReceipt = systemReceiptResult.receipt;
   const stopCommand = !commandInterpretationSuppressed && isAbortRequestText(inboundMessage);
-  if (p.toolBindings) {
+  if (p.toolBindings && Object.hasOwn(p.toolBindings, "knowledge_scribe")) {
+    const scribe = p.toolBindings.knowledge_scribe;
+    if (
+      !client ||
+      client.connect.role !== "operator" ||
+      !isControlUiClient(clientInfo) ||
+      isSyntheticGatewayCaller(client) ||
+      Object.keys(p.toolBindings).length !== 1 ||
+      !isKnowledgeScribeScope(scribe)
+    ) {
+      return reject("Start this Knowledge Scribe from the Scribes page.");
+    }
+  } else if (p.toolBindings) {
     if (
       !client ||
       !isBrowserCopilotClient(clientInfo) ||
@@ -257,11 +346,12 @@ export function normalizeChatSendRequest(params: {
   ) {
     return reject("browser copilot runs require an explicit browser tool binding");
   }
-  // The browser plugin owns the binding schema and validates it while tools are
-  // constructed, before model execution. Gateway owns only paired-client admission.
   const turnKind =
     !commandInterpretationSuppressed && isBtwRequestText(inboundMessage) ? "btw" : "main";
   const normalizedAttachments = normalizeRpcAttachmentsToChatAttachments(p.attachments);
+  if (hasIncompleteRecording(normalizedAttachments)) {
+    return reject(INCOMPLETE_RECORDING_MESSAGE);
+  }
   const rawMessage = hasGoalOperation || providerReview ? inboundMessage : inboundMessage.trim();
   if (!rawMessage && normalizedAttachments.length === 0) {
     return reject("message or attachment required");
@@ -280,6 +370,22 @@ export function normalizeChatSendRequest(params: {
     turnKind === "main" &&
     !rawMessage.startsWith("/") &&
     !rawMessage.startsWith("!");
+  if (p.retryAbortedAttempt && !p.requireIdle) {
+    return reject("Retrying a stopped attempt requires idle admission.");
+  }
+  const targetPrecondition = captureSessionWorkTarget(p);
+  if (
+    p.requireIdle &&
+    (!ordinaryChat ||
+      params.activeSteer ||
+      providerReview ||
+      p.queueMode ||
+      !p.sessionId?.trim() ||
+      !targetPrecondition?.matches({ sessionId: p.sessionId }) ||
+      !p.expectedLeafEntryId?.trim())
+  ) {
+    return reject("Idle admission requires an anchored ordinary message.");
+  }
   if (
     mentions.value &&
     (!(isBrowserOperatorUiClient(clientInfo) || isNativeAppUiClient(clientInfo)) ||
@@ -296,6 +402,9 @@ export function normalizeChatSendRequest(params: {
       "Human mentions require a signed-in chat in the OpenClaw app. Remove the selected mentions to use this mode.",
     );
   }
+  const talkSettings = ordinaryChat && p.useTalkSettings ? params.talkSettings : undefined;
+  const thinking = p.thinking ?? talkSettings?.consultThinkingLevel;
+  const fastMode = p.fastMode ?? talkSettings?.consultFastMode;
   if (p.appContext && !ordinaryChat) {
     return reject("App context is only supported for ordinary chat messages.");
   }
@@ -311,31 +420,66 @@ export function normalizeChatSendRequest(params: {
   const modelMessage = workContext
     ? [rawMessage, formatChatWorkContext(workContext.snapshot)].filter(Boolean).join("\n\n")
     : rawMessage;
-  const requestInput = JSON.stringify([
-    p.message,
-    p.mentions?.map(({ profileId, start, end }) => [profileId, start, end]) ?? [],
-    ...(workContext ? [workContext.snapshot] : []),
-    ...(p.appContext ? [{ appContext: stableStringify(p.appContext) }] : []),
-    ...(providerReview ? [providerReview.review.id, providerReview.target.sessionId] : []),
-  ]);
+  const requestInput = p.requireIdle
+    ? stableStringify({
+        ...p,
+        attachments: normalizedAttachments,
+        thinking,
+        fastMode,
+        retryAbortedAttempt: undefined,
+      })
+    : JSON.stringify([
+        p.message,
+        ...(params.activeSteer
+          ? [{ operation: "active-steer", sessionId: p.sessionId, ...params.activeSteer }]
+          : []),
+        p.mentions?.map(({ profileId, start, end }) => [profileId, start, end]) ?? [],
+        ...(p.toolBindings?.knowledge_scribe
+          ? [{ knowledgeScribe: p.toolBindings.knowledge_scribe }]
+          : []),
+        ...(workContext ? [workContext.snapshot] : []),
+        ...(p.useTalkSettings ? [{ useTalkSettings: true }] : []),
+        ...(p.appContext ? [{ appContext: stableStringify(p.appContext) }] : []),
+        ...(providerReview ? [providerReview.review.id, providerReview.target.sessionId] : []),
+        ...(targetPrecondition ? [targetPrecondition.requestIdentity] : []),
+      ]);
 
   const value: NormalizedChatSendRequest = {
+    ...(params.activeSteer ? { activeSteer: params.activeSteer } : {}),
     chatSendReceivedAtMs,
     clientInfo,
     supportsTaskSuggestions,
-    p,
+    p: {
+      ...p,
+      ...(thinking !== undefined ? { thinking } : {}),
+      ...(fastMode !== undefined ? { fastMode } : {}),
+    },
+    targetPrecondition,
     ...(params.providerReviewAcknowledgment
       ? { providerReviewAcknowledgment: params.providerReviewAcknowledgment }
       : {}),
-    ...(params.goalResume ? { goalOperation: params.goalResume } : {}),
+    ...(params.goalContinuation ? { goalContinuation: true } : {}),
+    ...(p.intent && !params.goalContinuation
+      ? {
+          goalStart: {
+            objective: p.message,
+            ...(p.intent.expectedCompletedGoal
+              ? { expectedCompletedGoal: p.intent.expectedCompletedGoal }
+              : {}),
+          },
+        }
+      : {}),
     explicitOrigin: explicitOriginResult.value,
     inboundMessage: modelMessage,
     ...(workContext ? { workContext } : {}),
     ...(p.appContext ? { appContext: p.appContext } : {}),
     systemInputProvenance,
-    normalizeThinkingLevelOverride: shouldNormalizeTalkThinking({ p, systemInputProvenance }),
+    normalizeThinkingLevelOverride:
+      (p.thinking === undefined && talkSettings?.consultThinkingLevel !== undefined) ||
+      shouldNormalizeTalkThinking({ p, systemInputProvenance }),
     systemProvenanceReceipt,
     suppressCommandInterpretation: commandInterpretationSuppressed,
+    ...(widgetPromptSuppression ? { widgetPrompt: true } : {}),
     toolBindings: p.toolBindings,
     stopCommand,
     turnKind,
@@ -344,11 +488,16 @@ export function normalizeChatSendRequest(params: {
     ...(mentions.value ? { mentions: mentions.value } : {}),
     reconnectResumeRequested: controlUiReconnectResume.resumeRequested,
   };
-  if (stopCommand) {
+  if (recoveredInput?.operatorAuthority?.participationCeiling) {
+    const attached = applyChatSendParticipation(value);
+    if (!attached.ok) {
+      return attached;
+    }
+  }
+  if (value.stopCommand) {
     return { ok: true, value };
   }
   if (recoveredInput) {
-    // Approved text may differ from the submitted bytes; retries keep their original identity.
     const requestIdentity = recoveredInput.target.message["__openclaw"]?.chatRequestIdentity;
     return {
       ok: true,
@@ -356,24 +505,9 @@ export function normalizeChatSendRequest(params: {
     };
   }
   return loadChatRequestIdentityKeyAsync().then((key) => {
-    // A keyed verifier survives redaction without storing an offline prompt digest.
     const request: NormalizedChatSendRequest = key
       ? { ...value, requestIdentity: createHmac("sha256", key).update(requestInput).digest("hex") }
       : value;
-    if (p.intent && !params.goalResume) {
-      const goalStart = {
-        action: "start" as const,
-        operationId: p.idempotencyKey,
-        issuedAtMs: p.intent.issuedAtMs,
-        objective: p.message,
-      };
-      return fingerprintSessionGoalRequest([p, hasGatewayAdminScope(client)]).then(
-        (requestFingerprint) => ({
-          ok: true,
-          value: { ...request, goalOperation: { ...goalStart, requestFingerprint } },
-        }),
-      );
-    }
     return { ok: true as const, value: request };
   });
 }

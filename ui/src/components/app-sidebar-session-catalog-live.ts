@@ -1,6 +1,8 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   SessionCatalog,
+  SessionCatalogHost,
+  SessionCatalogProfileRelation,
   SessionsCatalogHostEvent,
   SessionsCatalogListResult,
 } from "../../../packages/gateway-protocol/src/index.ts";
@@ -24,7 +26,6 @@ import {
 } from "./app-sidebar-session-catalog-state.ts";
 import { sessionCatalogHostKey } from "./app-sidebar-session-types.ts";
 
-// External native clients can change their catalogs without a Gateway event.
 const SESSION_CATALOG_REFRESH_MS = 2 * 60_000;
 const SESSION_CATALOG_MAX_RETRIES = 3;
 
@@ -65,7 +66,6 @@ function isSessionsCatalogHostEvent(value: unknown): value is SessionsCatalogHos
   );
 }
 
-/** Tracks one sidebar's progressive list streams and event refresh lifecycle. */
 export class SessionCatalogLiveState {
   refreshScope = {};
   timer: ReturnType<typeof globalThis.setTimeout> | null = null;
@@ -163,8 +163,6 @@ export class SessionCatalogLiveState {
         if (!discovery || host.pending || host.error || catalog.error) {
           return host;
         }
-        // Recheck the head on each refresh. A changed anchor or newly visible row
-        // starts fresh; empty prefixes only belong to the current finite sweep.
         if (host.sessions.length > 0 || host.nextCursor !== discovery.headCursor) {
           this.discoveryPages.delete(key);
           return host;
@@ -288,8 +286,6 @@ export class SessionCatalogLiveState {
       ) {
         this.discoveryPages.delete(hostKey);
       }
-      // An exhausted successful snapshot owns the entire host window, even if
-      // the prior view was expanded. Pending and failed reads still retain it.
       const completeHost =
         !freshHost.pending && !sessionCatalogPageFailed(freshHost) && !freshHost.nextCursor;
       const mergedHost = event.catalog.requiresFreshList
@@ -386,11 +382,11 @@ export class SessionCatalogLiveState {
   }
 }
 
-/** Runs one progressive list/reconciliation cycle without binding it to a Lit element. */
 export async function refreshSessionCatalogsLive(params: {
   live: SessionCatalogLiveState;
   client: GatewayBrowserClient;
   agentId: string;
+  profileRelation?: SessionCatalogProfileRelation;
   generation: number;
   currentGeneration: () => number;
   currentClient: () => GatewayBrowserClient | null;
@@ -399,7 +395,6 @@ export async function refreshSessionCatalogsLive(params: {
   connected: () => boolean;
   withdrawPrevious: () => void;
   applyFinal: (catalogs: SessionCatalog[]) => void;
-  /** Finish the finite cursor sweep without repeating the root catalog request. */
   continueRefresh: () => Promise<void>;
   applyError: (error: unknown) => void;
   refresh: () => Promise<void>;
@@ -408,7 +403,6 @@ export async function refreshSessionCatalogsLive(params: {
   if (live.requestGeneration === generation) {
     return;
   }
-  // Events and returning tabs share the same cooldown as the scheduled retry.
   if (live.retryDelayMs > 0) {
     live.schedule(live.retryDelayMs, params.connected(), () => void params.refresh());
     return;
@@ -423,8 +417,12 @@ export async function refreshSessionCatalogsLive(params: {
     scope === live.refreshScope &&
     live.isCurrentRequest(progressId);
   try {
+    const sendRelation =
+      params.profileRelation &&
+      params.catalogs().some((catalog) => catalog.capabilities.profileRelation);
     const result = await client.request<SessionsCatalogListResult>("sessions.catalog.list", {
       agentId: params.agentId,
+      ...(sendRelation ? { profileRelation: params.profileRelation } : {}),
       limitPerHost: 40,
       progressId,
       allowPartialResults: true,
@@ -441,6 +439,7 @@ export async function refreshSessionCatalogsLive(params: {
         previousCatalogs: observed,
         client,
         agentId: params.agentId,
+        profileRelation: params.profileRelation,
         pageDepths,
         isCurrent: requestIsCurrent,
         canRequestPage: () => requestIsCurrent() && document.visibilityState !== "hidden",
@@ -449,19 +448,25 @@ export async function refreshSessionCatalogsLive(params: {
         return;
       }
       const changedDepths = new Map<string, number>();
-      // A slower sibling's replay must not overwrite a host published during
-      // that await. Replay only those new hosts, retaining already completed pages.
       catalogs = catalogs.map((catalog) => {
         const latest = params.catalogs().find((entry) => entry.id === catalog.id);
         if (!catalog.requiresFreshList || !latest) {
           return catalog;
         }
         const previous = observed.find((entry) => entry.id === catalog.id);
+        const previousHosts = new Map<string, SessionCatalogHost>();
+        // Identity comparisons must use the first observed host for a duplicate ID.
+        for (const host of previous?.hosts ?? []) {
+          const id = host.hostId;
+          if (!previousHosts.has(id)) {
+            previousHosts.set(id, host);
+          }
+        }
         const hosts = new Map(catalog.hosts.map((host) => [host.hostId, host]));
         let changed = false;
         for (const host of latest.hosts) {
           if (
-            host === previous?.hosts.find((entry) => entry.hostId === host.hostId) ||
+            host === previousHosts.get(host.hostId) ||
             (!hosts.has(host.hostId) && !catalog.pending)
           ) {
             continue;
@@ -483,7 +488,6 @@ export async function refreshSessionCatalogsLive(params: {
     live.requestGeneration = null;
     await params.continueRefresh();
   } catch (error) {
-    // A transient refresh failure must not collapse already visible or expanded pages.
     if (requestIsCurrent()) {
       retryDelayMs = live.retryRequest(error);
       if (live.startupPending) {

@@ -1,9 +1,5 @@
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import type { ChannelOutboundContext } from "../../channels/plugins/outbound.types.js";
 import type { ChannelPollContext } from "../../channels/plugins/types.core.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
@@ -24,6 +20,7 @@ import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/g
 import * as channelFixtures from "../../test-utils/channel-plugins.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { resolveConversationCapabilityProfile } from "../conversation-capability-profile.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
 import { createEmbeddedMessageInvocationPolicy } from "../scheduled-message-invocation.js";
 import * as gatewayCallerContext from "./gateway-caller-context.js";
 import { createMessageTool, createMessageToolAsync } from "./message-tool-execution.js";
@@ -84,13 +81,11 @@ it.for([
         ? undefined
         : revokeAt === "action"
           ? "Message send aborted"
-          : viaGateway
-            ? "agent tool caller authority is no longer active"
-            : revokedError;
+          : revokedError;
     const registry = pluginRuntime.captureActivePluginRegistrySnapshot();
     const state = await createOpenClawTestState();
     const source = new AbortController();
-    const boundaryEntered = createDeferred();
+    const boundaryEntered = createTestCheckpoint();
     const releaseBoundary = createDeferred();
     const pauseAtBoundary = async (when: boolean) => {
       if (when) {
@@ -104,9 +99,7 @@ it.for([
     const scheduledToolPolicy = { version: 1, mode: "trusted" } as const;
     const identity = { agentId: "main", runId, sessionId: runId };
     const runOptions = { ...identity, sessionKey, scheduledToolPolicy };
-    const marker = activeJobs.markCronJobActive(jobId, {
-      isMessageActionAuthorityCurrent: () => true,
-    });
+    const marker = activeJobs.markCronJobActive(jobId);
     const releaseCancellation = registerActiveCronTaskRun({
       runId,
       controller: source,
@@ -256,7 +249,10 @@ it.for([
       const prepareAdmission = () =>
         prepareCronRunAdmission({
           scheduledExecution: TEST_SCHEDULED_EXECUTION,
-          deliveryAttemptFence: { beforeAttempt: async () => {}, assertCurrent: () => {} },
+          deliveryAttemptFence: {
+            beforeAttempt: async () => {},
+            assertCurrent: () => source.signal.throwIfAborted(),
+          },
           cfg: config,
           ...runOptions,
           jobId,
@@ -327,12 +323,6 @@ it.for([
       const execute = (callId: string, gatewayConnection = defaultConnection) =>
         invoke(() => tool.execute(callId, { ...args, ...gatewayConnection }, source.signal));
 
-      if (existingGatewayJob) {
-        await expect(execute("existing-job-message", sameHostConnection)).rejects.toThrow(
-          "Scheduled message actions require the active bound Gateway. Remove per-call gatewayUrl and gatewayToken fields and retry.",
-        );
-        expect(gatewayDispatch).not.toHaveBeenCalled();
-      }
       if (revokeAt === "unbound") {
         await expect(execute("configured-remote")).rejects.toThrow(
           "Scheduled message actions require an active bound Gateway",
@@ -341,14 +331,13 @@ it.for([
         return;
       }
 
-      pending = execute(existingGatewayJob ? "existing-job-message" : "accepted-before-revocation");
+      pending = existingGatewayJob
+        ? execute("existing-job-message", sameHostConnection)
+        : execute("accepted-before-revocation");
       void pending.catch(() => undefined);
-      await withinTest(
-        awaitGateBeforeSettlement(
-          boundaryEntered.promise,
-          pending,
-          "Scheduled message action completed before its provider boundary",
-        ),
+      await boundaryEntered.waitBefore(
+        pending,
+        "Scheduled message action completed before its provider boundary",
         signal,
       );
       if (revokeAt === "config") {
@@ -376,7 +365,7 @@ it.for([
       } else {
         await expect(pending).rejects.toThrow(
           viaGateway && revokeAt !== "unconfirmed-action"
-            ? "message action authority is no longer active"
+            ? "The message turn has ended. Start a new turn to retry."
             : revokedError,
         );
       }

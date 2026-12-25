@@ -16,41 +16,60 @@ import {
   userMessage,
 } from "./run-attempt-test-harness.js";
 import {
+  createStartedThreadHarness as createInputRecordingHarness,
+  getRequestInputText,
+} from "./run-attempt.context-engine.test-support.js";
+import {
   appendSqliteHistoryMessage,
   attachSqliteSessionTarget,
 } from "./sqlite-session.test-helpers.js";
 
 setupRunAttemptTestHooks();
 
-it("freezes only the hook-enriched current user projection before native dispatch", async () => {
+async function createProjectionFixture(
+  sessionId: string,
+  context: { prependContext: string; appendContext?: string },
+  olderHistory?: string,
+) {
   setRuntimeConfigSnapshot({});
   initializeGlobalHookRunner(
     createMockPluginRegistry([
       {
         hookName: "before_prompt_build",
-        handler: () => ({ prependContext: "hook prefix", appendContext: "hook suffix" }),
+        handler: () => ({ ...context }),
       },
     ]),
   );
-  const params = createParams(path.join(tempDir, "projection.jsonl"), tempDir);
+  const params = createParams(path.join(tempDir, `${sessionId}.jsonl`), tempDir);
   const target = {
     agentId: "main",
-    sessionId: "projection",
-    sessionKey: "agent:main:projection",
-    storePath: path.join(tempDir, "projection.sqlite"),
+    sessionId,
+    sessionKey: `agent:main:${sessionId}`,
+    storePath: path.join(tempDir, `${sessionId}.sqlite`),
   };
   await attachSqliteSessionTarget(params, target.storePath, target.sessionId);
-  await appendSqliteHistoryMessage(params, userMessage("older history must stay separate", 1));
+  if (olderHistory !== undefined) {
+    await appendSqliteHistoryMessage(params, userMessage(olderHistory, 1));
+  }
   const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
   const recorder = createRecorder({
     input: {
       text: params.prompt,
-      idempotencyKey: "projection:user",
+      idempotencyKey: `${sessionId}:user`,
       provenance: { kind: "internal_system", sourceTool: "test" },
     },
     target: { ...target, sessionEntry: undefined },
   });
   await recorder.persistApproved();
+  return { params, recorder };
+}
+
+it("freezes only the hook-enriched current user projection before native dispatch", async () => {
+  const { params, recorder } = await createProjectionFixture(
+    "projection",
+    { prependContext: "hook prefix", appendContext: "hook suffix" },
+    "older history must stay separate",
+  );
   params.userTurnTranscriptRecorder = recorder;
   await bindProductionHarnessHostCapabilitiesForTest(params);
   const expected = "hook prefix\n\nhello\n\nhook suffix";
@@ -66,9 +85,47 @@ it("freezes only the hook-enriched current user projection before native dispatc
   await run;
   expect(dispatchProjection).toEqual({ version: 1, text: expected });
   expect(recorder.getPersistedMessage?.()?.["__openclaw"]?.mirrorIdentity).toBe("turn-1:prompt");
-  // The same admitted turn can cross into the embedded fallback after native dispatch.
   await expect(recorder.captureModelPromptProjection!(expected, () => {})).resolves.toMatchObject({
     content: "hello",
     __openclaw: { modelPromptProjection: { version: 1, text: expected } },
   });
+});
+
+it("keeps a projection an earlier embedded fallback attempt froze", async () => {
+  const { params, recorder } = await createProjectionFixture("frozen", {
+    prependContext: "codex attempt context",
+  });
+  const frozen = "embedded attempt context\n\nhello";
+  await recorder.captureModelPromptProjection!(frozen, () => {});
+  params.userTurnTranscriptRecorder = recorder;
+  params.prompt = `[Retry after the previous model attempt failed or timed out]\n\n${params.prompt}`;
+  await bindProductionHarnessHostCapabilitiesForTest(params);
+  const harness = createInputRecordingHarness();
+  const run = runCodexAppServerAttempt(params);
+  await run.waitForTurnAccepted();
+  await harness.completeTurn();
+  await run;
+  const sentText = getRequestInputText(harness);
+  expect(sentText.endsWith(`codex attempt context\n\n${frozen}`)).toBe(true);
+  expect(sentText).not.toContain("Retry after");
+  expect(recorder.getPersistedMessage?.()?.["__openclaw"]?.modelPromptProjection).toEqual({
+    version: 1,
+    text: frozen,
+  });
+});
+
+it("runs after an earlier candidate dispatched the turn without a projection", async () => {
+  const { params, recorder } = await createProjectionFixture("dispatched", {
+    prependContext: "codex attempt context",
+  });
+  recorder.markSentToProvider?.();
+  params.userTurnTranscriptRecorder = recorder;
+  await bindProductionHarnessHostCapabilitiesForTest(params);
+  const harness = createInputRecordingHarness();
+  const run = runCodexAppServerAttempt(params);
+  await run.waitForTurnAccepted();
+  await harness.completeTurn();
+  await run;
+  expect(getRequestInputText(harness)).toContain(params.prompt);
+  expect(recorder.getPersistedMessage?.()?.["__openclaw"]?.modelPromptProjection).toBeUndefined();
 });

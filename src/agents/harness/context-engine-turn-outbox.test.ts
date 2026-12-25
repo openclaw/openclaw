@@ -19,6 +19,11 @@ import type { TranscriptTurnAdmission } from "../../config/sessions/transcript-e
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import type { ContextEngine, ContextEngineSessionTarget } from "../../context-engine/types.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
+import {
+  readSqliteDatabaseScopedWriteToken,
+  readSqliteDatabaseWriteRevision,
+  sqliteSessionIdWriteScope,
+} from "../../infra/sqlite-database-admission.js";
 import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -198,7 +203,6 @@ describe("context-engine turn outbox", () => {
         });
         await waitForSessionTranscriptProjection(target);
       } else if (change === "reset") {
-        // Append-only resets keep closed historical turns; later messages must not replace the receipt.
         await manager.appendResetBoundaryAsync("reset");
         await manager.appendMessageAsync({ role: "user", content: "next turn", timestamp: 2 });
         await manager.appendMessageAsync(
@@ -377,7 +381,6 @@ describe("context-engine turn outbox", () => {
         ).toHaveLength(0);
         expect(commitTurn.mock.calls[0]?.[0]).not.toHaveProperty("prePromptMessageCount");
         recorder.markRuntimePersisted(currentMessage, currentAdmission);
-        // The dispatch wait settles admission in the agent database worker.
         expect(recorder.hasRuntimePersistencePending()).toBe(true);
         await recorder.waitForRuntimePersistence();
       } else {
@@ -445,7 +448,6 @@ describe("context-engine turn outbox", () => {
       warn: runWarn,
     });
 
-    // The terminal marker was reported when it was blocked; later runs stay quiet.
     expect(runWarn).not.toHaveBeenCalled();
     expect(commitTurn).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ advancementKey: "session-a:later-ready" }),
@@ -577,6 +579,40 @@ describe("context-engine turn outbox", () => {
     );
   });
 
+  it("stores turn anchors without display stamps, so a retry with unstamped anchors is not a collision", () => {
+    const database = createDatabase();
+    const boundary = createTurnBoundary(database.path, "stamped-retry");
+    const stamped = {
+      admission: { ...boundary.admission, displaySeq: 1, recordTimestampMs: 1_000 },
+      terminal: {
+        ...boundary.terminal,
+        displaySeq: 2,
+        recordTimestampMs: 2_000,
+        activityAfterRawSeq: null,
+      },
+    };
+    enqueueContextEngineTurnCommit({
+      database,
+      engineId: "test",
+      payload: { boundary: stamped, messages: [] },
+    });
+    expect(() =>
+      enqueueContextEngineTurnCommit({
+        database,
+        engineId: "test",
+        payload: { boundary, messages: [] },
+      }),
+    ).not.toThrow();
+    const row = database.db
+      .prepare("SELECT payload_json FROM context_engine_turn_outbox WHERE advancement_key = ?")
+      .get("stamped-retry");
+    expect(JSON.parse(String(row?.payload_json))).toEqual({
+      boundary,
+      messages: [],
+      state: "ready",
+    });
+  });
+
   it("preserves an unbound incognito namespace under a symlinked state directory", () => {
     const stateDir = tempDirs.make();
     const alias = path.join(tempDirs.make(), "state");
@@ -617,7 +653,6 @@ describe("context-engine turn outbox", () => {
     const { stateDir, target, admission, database } = await createTranscript("lane-turn");
     const { currentMessage, recorder, lease } = await prepareRuntimeAdmission(target);
 
-    // An unrelated store may have queued work when runtime persistence is reported.
     const otherDatabase = openOpenClawAgentDatabase({
       agentId: "other",
       env: { OPENCLAW_STATE_DIR: stateDir },
@@ -675,7 +710,16 @@ describe("context-engine turn outbox", () => {
       type: "prepareRun" as const,
       input: { engineId: "test", sessionId: "snapshot-session" },
     };
+    const transcriptToken = () =>
+      readSqliteDatabaseScopedWriteToken(database.db, [
+        sqliteSessionIdWriteScope(command.input.sessionId),
+      ]);
+    const before = transcriptToken();
+    expect(before).toBeDefined();
+    const revision = readSqliteDatabaseWriteRevision(database.db);
     enqueueContextEngineTurnCommit({ database, engineId: "test", payload });
+    expect(readSqliteDatabaseWriteRevision(database.db)).not.toBe(revision);
+    expect(transcriptToken()).toBe(before);
     const statements = trackSqliteStatementExecutions(
       requireNativeSqliteDatabase(database.db),
       ["outbox"],
@@ -689,7 +733,10 @@ describe("context-engine turn outbox", () => {
     try {
       expect(backend.execute(command)).toEqual({ warnings: [], pending: true, admitted: false });
       expect(statements.counts.outbox).toBe(1);
+      const enqueued = readSqliteDatabaseWriteRevision(database.db);
       backend.execute({ type: "complete", input: { advancementKey: "snapshot-turn" } });
+      expect(readSqliteDatabaseWriteRevision(database.db)).not.toBe(enqueued);
+      expect(transcriptToken()).toBe(before);
       expect(backend.execute(command)).toEqual({ warnings: [], pending: false, admitted: false });
       expect(statements.counts.outbox).toBe(2);
       expect(backend.execute({ type: "hasPending", input: command.input })).toBe(false);
@@ -697,6 +744,68 @@ describe("context-engine turn outbox", () => {
     } finally {
       statements.restore();
     }
+  });
+
+  it("skips ready payload bodies during recovery and falls back for NULL or unknown state", () => {
+    const { database, enqueue } = outboxFixture(createCommitTurn());
+    const ready = enqueue("session-a:ready-large");
+    const legacyNull = enqueue("session-a:legacy-null");
+    const legacyUnknown = enqueue("session-a:legacy-unknown");
+    const readyKey = ready.boundary.admission.logicalTurnId;
+    const nullKey = legacyNull.boundary.admission.logicalTurnId;
+    const unknownKey = legacyUnknown.boundary.admission.logicalTurnId;
+    const readyBody = JSON.stringify({
+      ...(readPayload(database, readyKey) as Record<string, unknown>),
+      padding: "x".repeat(64 * 1024),
+    });
+    database.db
+      .prepare("UPDATE context_engine_turn_outbox SET payload_json = ? WHERE advancement_key = ?")
+      .run(readyBody, readyKey);
+    database.db
+      .prepare(
+        "UPDATE context_engine_turn_outbox SET payload_state = NULL WHERE advancement_key = ?",
+      )
+      .run(nullKey);
+    database.db
+      .prepare(
+        "UPDATE context_engine_turn_outbox SET payload_state = 'legacy' WHERE advancement_key = ?",
+      )
+      .run(unknownKey);
+    const nullBody = (readRow(database, nullKey, "payload_json") as { payload_json: string })
+      .payload_json;
+    const unknownBody = (readRow(database, unknownKey, "payload_json") as { payload_json: string })
+      .payload_json;
+
+    const observation = observeSqliteReadSql(StatementSync.prototype);
+    const parse = vi.spyOn(JSON, "parse");
+    let pending = false;
+    let parsedPayloads: unknown[] = [];
+    let recoveryQueries: string[] = [];
+    try {
+      pending = recoverContextEngineTurnOutbox({
+        database,
+        engineId: "test",
+        sessionId: "session-a",
+        warn: vi.fn(),
+      });
+      parsedPayloads = parse.mock.calls.map(([payload]) => payload);
+      recoveryQueries = observation.queries.filter((query) =>
+        query.includes("context_engine_turn_outbox"),
+      );
+    } finally {
+      parse.mockRestore();
+      observation.restore();
+    }
+
+    expect(pending).toBe(true);
+    expect(parsedPayloads).not.toContain(readyBody);
+    expect(parsedPayloads).toContain(nullBody);
+    expect(parsedPayloads).toContain(unknownBody);
+    expect(
+      parsedPayloads.filter((payload) => payload === nullBody || payload === unknownBody),
+    ).toEqual([nullBody, unknownBody]);
+    expect(recoveryQueries).toHaveLength(1);
+    expect(recoveryQueries[0]?.toLowerCase()).toMatch(/order by .*enqueue_sequence.*asc/u);
   });
 
   it("reuses admitted outbox schema across worker commands without DDL or catalog reads", async () => {
@@ -718,7 +827,6 @@ describe("context-engine turn outbox", () => {
       };
       if (firstUse) {
         expect(backend.execute(command)).toBe(false);
-        // Consume the schema revision invalidated by the committed first-use DDL.
         expect(backend.execute(command)).toBe(false);
       }
       const exec = vi.spyOn(connection, "exec");

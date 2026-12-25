@@ -11,7 +11,10 @@ function traceFlagsToOtel(traceFlags: string | undefined): TraceFlags {
   return (parsed & TraceFlags.SAMPLED) !== 0 ? TraceFlags.SAMPLED : TraceFlags.NONE;
 }
 
-export function contextForTraceContext(traceContext: DiagnosticTraceContext | undefined) {
+export function contextForTraceContext(
+  traceContext: DiagnosticTraceContext | undefined,
+  origin: "local" | "remote" = "remote",
+) {
   if (!traceContext?.spanId) {
     return undefined;
   }
@@ -19,7 +22,7 @@ export function contextForTraceContext(traceContext: DiagnosticTraceContext | un
     traceId: traceContext.traceId,
     spanId: traceContext.spanId,
     traceFlags: traceFlagsToOtel(traceContext.traceFlags),
-    isRemote: true,
+    isRemote: origin === "remote",
   });
 }
 

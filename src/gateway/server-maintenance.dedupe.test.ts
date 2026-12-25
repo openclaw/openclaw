@@ -170,6 +170,22 @@ describe("gateway dedupe maintenance", () => {
     },
   );
 
+  it("retains an active observation past TTL but evicts it under capacity pressure", async () => {
+    await using scenario = createTimedMaintenanceScenario();
+    const { deps, now, tick } = scenario;
+    const key = "templates.add:active";
+    deps.dedupe.set(key, { ts: now - DEDUPE_TTL_MS - 1, ok: true, retainUntilSettled: true });
+    await tick();
+    expect(deps.dedupe.has(key)).toBe(true);
+
+    for (let index = 0; index < DEDUPE_MAX; index += 1) {
+      deps.dedupe.set(`stable-${index}`, { ts: now, ok: true });
+    }
+    await tick();
+    expect(deps.dedupe.has(key)).toBe(false);
+    expect(deps.dedupe.size).toBe(DEDUPE_MAX);
+  });
+
   it("evicts multiple dedupe overflows by oldest timestamp with interleaved reinsertions", async () => {
     await using scenario = createTimedMaintenanceScenario();
     const { deps, now, tick } = scenario;

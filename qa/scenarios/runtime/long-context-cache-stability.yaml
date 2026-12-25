@@ -16,7 +16,7 @@ scenario:
     - Mock-provider evidence shows the capped large tool result remained in the assembled prompt.
   docsRefs:
     - docs/concepts/qa-e2e-automation.md
-    - docs/reference/test.md
+    - contributing/reference/test.md
   codeRefs:
     - src/agents/embedded-agent-runner/run/attempt.ts
     - src/agents/embedded-agent-runner/tool-result-truncation.ts

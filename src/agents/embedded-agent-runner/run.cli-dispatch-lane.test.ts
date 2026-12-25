@@ -1,7 +1,3 @@
-// Proves opted-in CLI-backend dispatch executes inside embedded lane
-// admission: the dispatch decision and the CLI run must happen within the
-// enqueued global-lane task, not before it, so dispatched runs obey the same
-// lifecycle, placement, and concurrency gates as native embedded runs.
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -67,8 +63,6 @@ describe("runEmbeddedAgent CLI dispatch lane admission", () => {
       order.push("dispatch-run");
       return dispatchResult;
     });
-    // The custom enqueue hook stands in for the global capacity lane. Session
-    // ownership is admitted by the controller without a second command queue.
     const enqueue: CommandQueueEnqueueFn = async (task) => {
       order.push("global-lane-enter");
       const result = await task();

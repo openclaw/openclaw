@@ -1,4 +1,3 @@
-// Covers gateway restart handoff persistence and diagnostics.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -243,30 +242,57 @@ describe("gateway restart handoff", () => {
     expect(Buffer.from(handoff?.intentId ?? "").toString()).toBe(handoff?.intentId);
   });
 
-  it("canonicalizes fractional timing for slow valid drains before persistence", async () => {
-    const handoff = await expectWrittenHandoff({
-      restartKind: "update-process",
-      supervisorMode: "systemd",
-      restartTrace: {
-        startedAt: 10_000.9,
-        lastAt: 310_000.4,
-      },
-    });
+  it.each(
+    [10_000, 1_800_000_000_000].flatMap((base) =>
+      (
+        [
+          [1, 0.25, 0],
+          [1, 0, 0.75],
+          [1, 0.25, 0.75],
+          [1, 0.75, 0.25],
+          [0, 0.25, 0.75],
+          [300_000, 0.9, 0.4],
+          [600_000, 0.5, 0.5],
+          [300_000, 0, 0],
+        ] as const
+      ).map(([delta, startFraction, lastFraction]) => ({
+        base,
+        delta,
+        startFraction,
+        lastFraction,
+      })),
+    ),
+  )(
+    "persists integer trace timing for %j",
+    async ({ base, delta, startFraction, lastFraction }) => {
+      const expected = { startedAt: base, lastAt: base + delta };
+      const createdAt = base + delta + 1;
+      const handoff = await expectWrittenHandoff({
+        restartKind: "update-process",
+        supervisorMode: "systemd",
+        createdAt,
+        restartTrace: {
+          startedAt: base + startFraction,
+          lastAt: base + delta + lastFraction,
+        },
+      });
 
-    expect(handoff.restartTrace).toStrictEqual({ startedAt: 10_000, lastAt: 310_000 });
-    expect(readGatewayRestartHandoffSync(env, 1_500)?.restartTrace).toStrictEqual(
-      handoff.restartTrace,
-    );
-    const { db } = openOpenClawStateDatabase({ env });
-    expect(
-      db
-        .prepare(
-          `SELECT typeof(restart_trace_started_at) AS start, typeof(restart_trace_last_at) AS last
+      expect(handoff.restartTrace).toStrictEqual(expected);
+      expect(readGatewayRestartHandoffSync(env, createdAt + 1)?.restartTrace).toStrictEqual(
+        expected,
+      );
+      const { db } = openOpenClawStateDatabase({ env });
+      expect(
+        db
+          .prepare(
+            `SELECT restart_trace_started_at AS startedAt, restart_trace_last_at AS lastAt,
+                  typeof(restart_trace_started_at) AS start, typeof(restart_trace_last_at) AS last
            FROM gateway_restart_handoff WHERE handoff_key = 'current'`,
-        )
-        .get(),
-    ).toEqual({ start: "integer", last: "integer" });
-  });
+          )
+          .get(),
+      ).toEqual({ ...expected, start: "integer", last: "integer" });
+    },
+  );
 
   it("retains a PID-mismatched handoff for the matching consumer", async () => {
     await expectWrittenHandoff();
@@ -312,8 +338,6 @@ describe("gateway restart handoff", () => {
       spawnHandoffConsumer({ env, expectedPid: 12_345, now: 1_500, signal }),
     );
 
-    // Source bootstrap belongs to the test budget, not the consume deadline.
-    // Release both readers only once their real owner module is loaded.
     await Promise.all(
       consumers.map(async ({ output, stderr }) => {
         const ready = await output.next();

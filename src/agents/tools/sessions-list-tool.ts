@@ -1,3 +1,4 @@
+import { parseBoolean } from "@openclaw/normalization-core/boolean-coercion";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import pMap from "p-map";
 import { Type } from "typebox";
@@ -7,9 +8,18 @@ import { SessionRunStatusSchema } from "../../../packages/gateway-protocol/src/s
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { deriveSessionTitle, prepareSessionTitleRead } from "../../gateway/session-utils-core.js";
+import {
+  createSessionVisibilityDecisionChecker,
+  renderCreatorReadAudienceRefusal,
+} from "../../plugin-sdk/session-visibility-internal.js";
 import { classifySessionKeyShape, isIncognitoSessionKey } from "../../routing/session-key.js";
 import { getSessionStateVersions } from "../../sessions/session-state-events.js";
 import { largestFittingValue } from "../../shared/largest-fitting-value.js";
+import {
+  type SessionToolInventoryPage,
+  sessionToolInventoryPages,
+  sessionToolListPages,
+} from "../../shared/session-tool-list-page.js";
 import { resolveSessionAgentIds } from "../agent-scope.js";
 import { requesterProfileSchema, stringEnum } from "../schema/typebox.js";
 import {
@@ -22,14 +32,13 @@ import {
 import { stripToolMessages } from "./chat-history-text.js";
 import type { AnyAgentTool } from "./common.js";
 import {
-  jsonResult,
   readNonNegativeIntegerParam,
   readPositiveIntegerParam,
   readStringArrayParam,
   readToolStringParam,
+  textResult,
 } from "./common.js";
 import {
-  captureGatewayToolCallerAssertion,
   resolveGatewayToolOperatorSelection,
   wrapGatewayPersonalToolExecution,
 } from "./gateway-caller-context.js";
@@ -41,14 +50,14 @@ import {
 } from "./in-process-gateway.js";
 import { resolveSessionToolTargetAgentId } from "./scoped-session-access.js";
 import {
-  createSessionVisibilityRowChecker,
   classifySessionListKind,
   deriveChannel,
   resolveDisplaySessionKey,
   resolveInternalSessionKey,
-  resolveSessionToolContext,
+  resolveSessionReadToolContext,
   SESSION_LIST_KINDS,
   SessionListRowSchema,
+  sessionToolActivity,
   type GatewaySessionListRow,
   type SessionListRow,
 } from "./sessions-helpers.js";
@@ -85,6 +94,7 @@ const SessionsListToolSchema = Type.Object({
 
 const SessionsListOutputSchema = Type.Object(
   {
+    batchInventory: Type.Optional(Type.Literal(true)),
     count: Type.Number(),
     sessions: Type.Array(SessionListRowSchema),
     hasMore: Type.Boolean(),
@@ -122,31 +132,37 @@ function projectInventoryActor(actor: NonNullable<SessionListRow["createdActor"]
 }
 
 export function createSessionsListTool(opts?: {
+  compact?: (page: unknown) => boolean;
+  inventoryScan?: (offset: number, fullInventory: boolean, archived: boolean | "all") => unknown;
   agentSessionKey?: string;
+  sessionReadAgentOnly?: boolean;
+  excludeSessionKey?: string;
   requesterAgentIdOverride?: string;
   sandboxed?: boolean;
   config?: OpenClawConfig;
   callGateway?: GatewayCaller;
   sessionLinkBase?: string;
   requesterProfileId?: string;
-  supportsActiveOnly?: boolean;
+  gatewayBacked?: boolean;
   requireSessionReadOwner?: boolean;
 }): AnyAgentTool {
   return {
     label: "Sessions",
     name: "sessions_list",
     displaySummary: SESSIONS_LIST_TOOL_DISPLAY_SUMMARY,
-    description: describeSessionsListTool({ sessionLinkBase: opts?.sessionLinkBase }),
+    description: describeSessionsListTool({
+      sessionLinkBase: opts?.sessionLinkBase,
+      gatewayBacked: opts?.gatewayBacked,
+    }),
     parameters:
-      opts?.supportsActiveOnly === false
-        ? Type.Omit(SessionsListToolSchema, ["activeOnly"])
+      opts?.gatewayBacked === false
+        ? Type.Omit(SessionsListToolSchema, ["activeOnly", "pinned"])
         : SessionsListToolSchema,
     outputSchema: SessionsListOutputSchema,
     execute: wrapGatewayPersonalToolExecution(async (_toolCallId, args, signal) => {
       const params = args as Record<string, unknown>;
-      const assertCallerCurrent = captureGatewayToolCallerAssertion();
       const gatewayContext = getInProcessGatewayToolContext();
-      if (params.activeOnly === true && opts?.supportsActiveOnly === false) {
+      if (params.activeOnly === true && opts?.gatewayBacked === false) {
         throw new Error("activeOnly requires a Gateway-backed inventory with live run state");
       }
       const {
@@ -158,7 +174,11 @@ export function createSessionsListTool(opts?: {
         restrictToSpawned,
         sessionVisibility: visibility,
         a2aPolicy,
-      } = resolveSessionToolContext(opts);
+        creatorReads,
+      } = await resolveSessionReadToolContext(
+        opts,
+        opts?.callGateway ?? callAgentToolGatewayRequest,
+      );
       const requesterAgentId = resolveSessionAgentIds({
         config: cfg,
         sessionKey: effectiveRequesterKey,
@@ -177,11 +197,14 @@ export function createSessionsListTool(opts?: {
       const activeMinutes = readPositiveIntegerParam(params, "activeMinutes");
       const messageLimit = Math.min(readNonNegativeIntegerParam(params, "messageLimit") ?? 0, 20);
       const label = readToolStringParam(params, "label");
-      const agentId = readToolStringParam(params, "agentId");
+      const agentId = opts?.sessionReadAgentOnly
+        ? requesterAgentId
+        : readToolStringParam(params, "agentId");
       const search = readToolStringParam(params, "search");
-      const archived = params.archived === "all" ? "all" : params.archived === true;
-      const relationship = readToolStringParam(params, "relationship", {
-        required: params.relationship !== undefined,
+      const archived = params.archived === "all" ? "all" : parseBoolean(params.archived) === true;
+      const profileParams = opts?.sessionReadAgentOnly ? {} : params;
+      const relationship = readToolStringParam(profileParams, "relationship", {
+        required: profileParams.relationship !== undefined,
       });
       if (relationship && !["owned", "created", "involving"].includes(relationship)) {
         throw new Error("relationship must be owned, created, or involving");
@@ -194,11 +217,11 @@ export function createSessionsListTool(opts?: {
           "relationship requires an authenticated requesting user; use an explicit ownerId or creatorId instead",
         );
       }
-      const ownerId = readToolStringParam(params, "ownerId", {
-        required: params.ownerId !== undefined,
+      const ownerId = readToolStringParam(profileParams, "ownerId", {
+        required: profileParams.ownerId !== undefined,
       });
-      const creatorId = readToolStringParam(params, "creatorId", {
-        required: params.creatorId !== undefined,
+      const creatorId = readToolStringParam(profileParams, "creatorId", {
+        required: profileParams.creatorId !== undefined,
       });
       const projectId = readToolStringParam(params, "projectId", {
         required: params.projectId !== undefined,
@@ -214,14 +237,17 @@ export function createSessionsListTool(opts?: {
         Boolean(gatewayContext) ||
         hasGatewayToolRoutingContext();
       const hydrateTranscriptFieldsAfterFiltering = includeDerivedTitles || includeLastMessage;
-      const visibilityGuard = createSessionVisibilityRowChecker({
+      const visibilityGuard = createSessionVisibilityDecisionChecker({
         action: "list",
         defaultAgentId: requesterAgentId,
         requesterSessionKey: effectiveRequesterKey,
         mainSessionKey,
+        sessionReadAgentOnly: opts?.sessionReadAgentOnly,
         visibility,
         a2aPolicy,
+        creatorReads,
       });
+      let creatorReadRefused = false;
       const visibleReference = (key: string, parentSessionKey?: string) => {
         if (isIncognitoSessionKey(key)) {
           return undefined;
@@ -242,12 +268,77 @@ export function createSessionsListTool(opts?: {
           return undefined;
         }
       };
-      const sessions: Array<{ entry: GatewaySessionListRow; agentId: string; offset: number }> = [];
+      const sessions: Array<{
+        entry: GatewaySessionListRow;
+        agentId: string;
+        offset: number;
+        kind: ReturnType<typeof classifySessionListKind>;
+      }> = [];
       const seenSessions = new Set<string>();
+      const fullInventory =
+        agentId === requesterAgentId &&
+        params.excludeSubagents === true &&
+        !allowedKinds &&
+        !activeMinutes &&
+        params.activeOnly !== true &&
+        !search &&
+        !label &&
+        !relationship &&
+        !ownerId &&
+        !creatorId &&
+        !projectId &&
+        !workspaceDir &&
+        typeof params.group !== "string" &&
+        typeof params.pinned !== "boolean" &&
+        typeof params.hasBoard !== "boolean";
+      const scan = opts?.inventoryScan?.(initialOffset, fullInventory, archived);
+      const inventory: SessionToolInventoryPage | undefined =
+        scan && typeof scan === "object" ? { scan, pending: [] } : undefined;
+      let unstable = false;
       const outputLimit = Math.min(limit ?? 100, 200);
+      const splitFirstPage = requireSessionReadOwner && Boolean(search) && outputLimit < 200;
       let offset = initialOffset;
       let nextOffset: number | undefined;
       for (let pageIndex = 0; sessions.length < outputLimit; pageIndex += 1) {
+        const pageSize = inventory
+          ? outputLimit
+          : splitFirstPage && pageIndex < 2
+            ? pageIndex === 0
+              ? outputLimit
+              : 200 - outputLimit
+            : 200;
+        const pageParams = {
+          limit: pageSize,
+          offset,
+          activeMinutes,
+          label,
+          agentId,
+          search,
+          archived,
+          activeOnly: params.activeOnly === true,
+          excludeSubagents: params.excludeSubagents === true,
+          ownerId,
+          creatorId,
+          profileRelation: relationship && profileId ? { profileId, relationship } : undefined,
+          projectId,
+          workspaceDir,
+          group: typeof params.group === "string" ? params.group : undefined,
+          pinned: typeof params.pinned === "boolean" ? params.pinned : undefined,
+          hasBoard: typeof params.hasBoard === "boolean" ? params.hasBoard : undefined,
+          includeDerivedTitles: false,
+          includeLastMessage: false,
+          includeGlobal: !restrictToSpawned,
+          includeUnknown: !restrictToSpawned,
+          spawnedBy: restrictToSpawned ? effectiveRequesterKey : undefined,
+        };
+        if (search) {
+          sessionToolListPages.add(pageParams);
+        }
+        if (inventory) {
+          inventory.verify = undefined;
+          inventory.accept = undefined;
+          sessionToolInventoryPages.set(pageParams, inventory);
+        }
         const page = await gatewayCall<{
           sessions?: GatewaySessionListRow[];
           hasMore?: boolean;
@@ -255,34 +346,14 @@ export function createSessionsListTool(opts?: {
         }>({
           method: "sessions.list",
           ...(signal ? { signal } : {}),
-          params: {
-            limit: 200,
-            offset,
-            activeMinutes,
-            label,
-            agentId,
-            search,
-            archived,
-            activeOnly: params.activeOnly === true,
-            excludeSubagents: params.excludeSubagents === true,
-            ownerId,
-            creatorId,
-            profileRelation: relationship && profileId ? { profileId, relationship } : undefined,
-            projectId,
-            workspaceDir,
-            group: typeof params.group === "string" ? params.group : undefined,
-            pinned: typeof params.pinned === "boolean" ? params.pinned : undefined,
-            hasBoard: typeof params.hasBoard === "boolean" ? params.hasBoard : undefined,
-            includeDerivedTitles: false,
-            includeLastMessage: false,
-            includeGlobal: !restrictToSpawned,
-            includeUnknown: !restrictToSpawned,
-            spawnedBy: restrictToSpawned ? effectiveRequesterKey : undefined,
-          },
+          params: pageParams,
         });
+        if (inventory && !inventory.accept) {
+          unstable = true;
+        }
         const pageSessions = Array.isArray(page?.sessions) ? page.sessions : [];
-        if (pageSessions.length > 200) {
-          throw new Error("sessions.list returned more than the requested 200-row page");
+        if (pageSessions.length > pageSize) {
+          throw new Error(`sessions.list returned more than the requested ${pageSize}-row page`);
         }
         const pageNextOffset = page?.hasMore === true ? offset + pageSessions.length : undefined;
         if (
@@ -299,17 +370,13 @@ export function createSessionsListTool(opts?: {
           const entry = pageSessions[index]!;
           const key =
             entry && typeof entry === "object" && typeof entry.key === "string" ? entry.key : "";
-          if (!key) {
+          if (!key || key === opts?.excludeSessionKey) {
             continue;
           }
-          // Cross-session tool output is copied into durable transcripts, so exposing
-          // incognito rows here would defeat their process-only lifetime.
           if (isIncognitoSessionKey(key)) {
             continue;
           }
           if (classifySessionKeyShape(key) === "malformed_agent") {
-            // A malformed scoped key is not an unscoped fixed-store row. Treating
-            // it as bare would let the compatibility owner adopt invalid input.
             continue;
           }
           let resolvedAgentId: string;
@@ -322,12 +389,11 @@ export function createSessionsListTool(opts?: {
               requesterAgentId,
             });
           } catch {
-            // An unowned fixed-store row is unavailable rather than adopted by the requester.
             continue;
           }
-          // Sentinel keys repeat across agent stores; incarnation IDs distinguish replacements.
           const identity = JSON.stringify([resolvedAgentId, key, readStringValue(entry.sessionId)]);
           if (seenSessions.has(identity)) {
+            unstable = true;
             continue;
           }
           seenSessions.add(identity);
@@ -341,7 +407,11 @@ export function createSessionsListTool(opts?: {
             spawnedBy: readStringValue(entry.spawnedBy),
             parentSessionKey: readStringValue(entry.parentSessionKey),
             childOwnerSessionKeys: entry.childOwnerSessionKeys,
+            requesterCreated: entry.sharingRole === "owner",
+            chatType: entry.chatType,
           });
+          creatorReadRefused ||=
+            !access.allowed && access.reasonCode === "creator_read_shared_audience";
           const kind = classifySessionListKind(entry);
           if (
             access.allowed &&
@@ -349,7 +419,7 @@ export function createSessionsListTool(opts?: {
             (key !== "global" || alias === "global") &&
             (!allowedKinds || allowedKinds.has(kind))
           ) {
-            sessions.push({ entry, agentId: resolvedAgentId, offset: offset + index });
+            sessions.push({ entry, agentId: resolvedAgentId, offset: offset + index, kind });
             if (sessions.length === outputLimit) {
               nextOffset =
                 index + 1 < pageSessions.length || page?.hasMore === true
@@ -367,8 +437,7 @@ export function createSessionsListTool(opts?: {
           break;
         }
         nextOffset = pageNextOffset;
-        // Continue in a later tool call instead of throwing away a sparse partial page.
-        if (pageIndex + 1 >= SESSIONS_LIST_MAX_SCAN_PAGES) {
+        if (pageIndex + 1 >= SESSIONS_LIST_MAX_SCAN_PAGES + Number(splitFirstPage)) {
           break;
         }
         offset = pageNextOffset;
@@ -389,9 +458,8 @@ export function createSessionsListTool(opts?: {
         sessionKey: string;
       }> = [];
 
-      for (const { entry, agentId: resolvedAgentId } of sessions) {
+      for (const { entry, agentId: resolvedAgentId, kind } of sessions) {
         const key = entry.key;
-        const kind = classifySessionListKind(entry);
         const displayKey = resolveDisplaySessionKey({
           key,
           alias,
@@ -410,10 +478,8 @@ export function createSessionsListTool(opts?: {
         });
 
         const sessionId = readStringValue(entry.sessionId);
-        // Sentinel keys alone carry no agent identity; use the prepared store owner.
         const stateVersion = stateVersions[resolvedAgentId]?.[key];
         const rowLabel = readStringValue(entry.label);
-        // Gateway rows carry groups under the legacy wire field `category`.
         const group = readStringValue(entry.category);
         const displayName = readStringValue(entry.displayName);
         const derivedTitle = readStringValue(entry.derivedTitle);
@@ -425,8 +491,6 @@ export function createSessionsListTool(opts?: {
           : undefined;
         const updatedAt = typeof entry.updatedAt === "number" ? entry.updatedAt : undefined;
         const model = readStringValue(entry.model);
-        // sessions.list owns runtime/context provenance; this tool only filters and
-        // narrows its GatewaySessionListRow without reinterpreting raw session state.
         const contextTokens =
           typeof entry.contextTokens === "number" ? entry.contextTokens : undefined;
         const totalTokens = typeof entry.totalTokens === "number" ? entry.totalTokens : undefined;
@@ -446,7 +510,7 @@ export function createSessionsListTool(opts?: {
           kind,
           channel: derivedChannel,
           archived: entry.archived === true,
-          pinned: entry.pinned === true,
+          ...(typeof entry.pinned === "boolean" ? { pinned: entry.pinned } : {}),
           sidebarRoot: entry.sidebarRoot === true,
           ...(typeof entry.hasBoard === "boolean" ? { hasBoard: entry.hasBoard } : {}),
           ...(rowLabel ? { label: rowLabel } : {}),
@@ -491,6 +555,10 @@ export function createSessionsListTool(opts?: {
           ...(contextTokens !== undefined ? { contextTokens } : {}),
           ...(totalTokens !== undefined ? { totalTokens } : {}),
           ...(status ? { status } : {}),
+          ...(entry.subagentRunState === "paused"
+            ? { subagentRunState: entry.subagentRunState }
+            : {}),
+          ...sessionToolActivity(entry),
           ...(abortedLastRun !== undefined ? { abortedLastRun } : {}),
           ...(childSessions ? { childSessions } : {}),
         };
@@ -523,7 +591,6 @@ export function createSessionsListTool(opts?: {
       await pMap(
         titleTargets,
         async (target) => {
-          // Named titles still consume the first-100 budget without rereading a transcript.
           const titleRead = prepareSessionTitleRead(target.titleEntry, undefined, {
             includeDerivedTitles: includeDerivedTitles && !target.row.derivedTitle,
             includeLastMessage,
@@ -594,25 +661,36 @@ export function createSessionsListTool(opts?: {
         );
       }
 
-      const visibilityMetadata =
-        visibility === "all"
+      const visibilityMetadata = opts?.sessionReadAgentOnly
+        ? {
+            mode: visibility === "all" ? ("agent" as const) : visibility,
+            restricted: true,
+            warning:
+              "This run can list only its own agent's sessions. Other configured limits still apply.",
+          }
+        : visibility === "all"
           ? undefined
           : {
               mode: visibility,
               restricted: true,
-              warning: `Session visibility is restricted (effective tools.sessions.visibility=${visibility}: ${describeSessionVisibilityScope(visibility, { spawnRestricted: restrictToSpawned })}). Sessions outside that scope are omitted from results and count.`,
+              warning: `Session visibility is restricted (effective tools.sessions.visibility=${visibility}: ${describeSessionVisibilityScope(visibility, { spawnRestricted: restrictToSpawned })}). Sessions outside that scope are omitted from results and count.${creatorReadRefused ? ` ${renderCreatorReadAudienceRefusal("list")}` : ""}`,
             };
 
       const finalize = (visible: readonly boolean[]) => {
         signal?.throwIfAborted();
-        assertCallerCurrent?.("sessions.list");
         if (gatewayContext && getInProcessGatewayToolContext() !== gatewayContext) {
           throw new Error("Gateway instance unavailable for sessions.list");
         }
         const retained = rows.flatMap((row, index) =>
           unavailableRows.has(row) || !visible[index]
             ? []
-            : [{ row, offset: sessions[index]!.offset }],
+            : [
+                {
+                  row,
+                  offset: sessions[index]!.offset,
+                  createdAt: sessions[index]!.entry.createdAt,
+                },
+              ],
         );
         const retainedRows = retained.map(({ row }) => row);
         let enrichmentOmitted = false;
@@ -637,11 +715,41 @@ export function createSessionsListTool(opts?: {
             : {}),
           ...(visibilityMetadata ? { visibility: visibilityMetadata } : {}),
         });
-        const fits = (count: number) =>
-          Buffer.byteLength(JSON.stringify(resultFor(count)), "utf8") <=
-          SESSIONS_LIST_MAX_RESULT_BYTES;
-        // A large optional preview must not make an otherwise usable inventory fail.
-        // Keep identity/metadata intact and report the enrichment downgrade explicitly.
+        const fitsText = (text: string) =>
+          Buffer.byteLength(text, "utf8") <= SESSIONS_LIST_MAX_RESULT_BYTES;
+        const fits = (count: number) => fitsText(JSON.stringify(resultFor(count)));
+        let count = retainedRows.length;
+        let result = resultFor(count);
+        if (
+          opts?.compact?.({
+            ...result,
+            sessions: retained.map(({ row, createdAt }) => ({
+              key: row.key,
+              label: row.label,
+              displayName: row.displayName,
+              archived: row.archived,
+              updatedAt: row.updatedAt,
+              createdAt,
+            })),
+            listOffset: initialOffset,
+            unstable:
+              unstable ||
+              retainedRows.length !== rows.length ||
+              (inventory !== undefined && nextOffset === undefined && !inventory.verify?.()),
+            archived,
+            fullInventory,
+          })
+        ) {
+          if (nextOffset !== undefined) {
+            inventory?.accept?.(nextOffset);
+          }
+          const page = { ...result, sessions: [], batchInventory: true as const };
+          return textResult(JSON.stringify(page), page);
+        }
+        let text = JSON.stringify(result);
+        if (fitsText(text)) {
+          return textResult(text, result);
+        }
         if (retainedRows.length > 0 && !fits(1)) {
           for (const row of retainedRows) {
             enrichmentOmitted ||=
@@ -652,17 +760,20 @@ export function createSessionsListTool(opts?: {
             delete row.derivedTitle;
             delete row.lastMessagePreview;
           }
+          result = resultFor(count);
+          text = JSON.stringify(result);
         }
-        let count = retainedRows.length;
-        if (!fits(count)) {
+        if (!fitsText(text)) {
           count = largestFittingValue(0, count, fits);
           if (count === 0) {
             throw new Error(
               "Session metadata exceeds the 64 KiB result budget even without previews; use a narrower inventory query",
             );
           }
+          result = resultFor(count);
+          text = JSON.stringify(result);
         }
-        return jsonResult(resultFor(count));
+        return textResult(text, result);
       };
       if (
         !requireSessionReadOwner &&

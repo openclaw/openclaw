@@ -21,7 +21,7 @@ import {
   captureSessionTarget,
 } from "../../sessions/session-controller.lifecycle.js";
 import { retireSessionControllerInput } from "../../sessions/session-controller.mailbox.js";
-import type { PersistedUserTurnMessage } from "../../sessions/user-turn-transcript.types.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import type { StoreWriterTiming } from "../../shared/store-writer-queue.js";
 import { invalidateOpenClawAgentDatabaseValidation } from "../../state/openclaw-agent-db-validation-cache.js";
 import {
@@ -295,7 +295,6 @@ describe("accepted input worker custody", () => {
             }),
           ).rejects.toThrow("was not found");
           expect(effects).toBe(1);
-          // Revoked execution does not let another turn take still-held input.
           expect(await readForeign()).toEqual(
             new Map([[admitted.inputId, input.message.idempotencyKey]]),
           );
@@ -532,7 +531,7 @@ it("refuses a stale shared reader without orphaning its source settlement captur
         prepared(
           facts,
           () => {
-            invalidateOpenClawAgentDatabaseValidation(database);
+            invalidateOpenClawAgentDatabaseValidation(database, "a maintenance write");
             return consume();
           },
           assertCurrent,
@@ -553,7 +552,6 @@ it("refuses a stale shared reader without orphaning its source settlement captur
         },
       },
     );
-    // Startup recovery may capture a live source without retaining a waiter.
     void captureSessionControllerSettlement({ target: source.target! });
     const unhandled: unknown[] = [];
     const listener = (reason: unknown) => unhandled.push(reason);

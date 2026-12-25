@@ -1,5 +1,5 @@
-import { dynamic } from "@solidjs/web";
-import { createMemo, For, Match, Show, Switch } from "solid-js";
+import { dynamic, type JSX } from "@solidjs/web";
+import { createMemo, For, Loading, Match, Show, Switch } from "solid-js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
@@ -14,8 +14,11 @@ import {
 } from "../../../lib/chat/tool-cards.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { resolveToolDisplay } from "../../../lib/chat/tool-display.ts";
+import { canCallGatewayMethod } from "../../../lib/gateway-methods.ts";
 import { pathDisplayName } from "../../../lib/path-display.ts";
+import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
+import { projectOwner } from "../../../lib/reactive/projection.ts";
 import {
   addressedSession,
   resolveSessionLaunchPresentation,
@@ -25,25 +28,25 @@ import {
 } from "../chat-spawned-subagent.ts";
 import { HighlightedCommand, shellCommandPreview } from "./chat-command-highlight.solid.tsx";
 import { DiffStatChips } from "./chat-diff-stat.solid.tsx";
+import { OmittedMedia } from "./chat-message-attachment-status-solid.tsx";
 import type { GroupedMessageOptions } from "./chat-message-bubble-options.ts";
 import type { GroupedMessagePresentation } from "./chat-message-bubble-presentation.ts";
 import { ExpandedToolCardContent } from "./chat-message-deferred.tsx";
+import { MessageImages } from "./chat-message-images-solid.tsx";
+import { SubagentName } from "./chat-subagent-badge.tsx";
 import { ChatToolIcon, ToolIcon, syncToolDisclosureOverflow } from "./chat-tool-card-chrome.tsx";
+import { toolCardRowIcon } from "./chat-tool-card-row-icon.ts";
 import type { ToolCardProps } from "./chat-tool-card-types.ts";
+import { catalogToolOperation, resolveToolOperationLabel } from "./chat-tool-operation-copy.ts";
 import { ToolOutcomeSummary } from "./chat-tool-outcome-summary.solid.tsx";
 import { toolWorkspacePath, type ToolRenderOptions } from "./chat-tool-render-model.ts";
-import { resolveToolOperationLabel, resolveToolRowVerb } from "./chat-tool-row-presentation.ts";
+import {
+  formatSessionLaunchLimit,
+  resolveToolRowVerb,
+  SESSION_LAUNCH_LIMIT_STYLE,
+} from "./chat-tool-row-presentation.ts";
 
 registerEnglishCatalog(registerChatToolLabelsEnglish);
-
-const TOOL_ROW_ICONS: Partial<Record<ToolCallView["kind"], string>> = {
-  command: "squareTerminal",
-  read: "fileText",
-  edit: "pencil",
-  write: "fileCode",
-  search: "search",
-  fetch: "globe",
-};
 
 function resolveCollapsedToolDetail(card: ToolCard, displayDetail: string | undefined) {
   if (displayDetail?.trim()) {
@@ -54,26 +57,9 @@ function resolveCollapsedToolDetail(card: ToolCard, displayDetail: string | unde
     : undefined;
 }
 
-function resolveToolRowText(
-  card: ToolCard,
-  view: ToolCallView,
-  outcome: ToolCardOutcome,
-  addressed?: { name?: string; names?: string[] },
-): string {
-  const verb = resolveToolRowVerb(view, outcome);
-  return verb && view.target
-    ? `${verb} ${view.target}`
-    : resolveToolOperationLabel(
-        card,
-        outcome,
-        addressed,
-        resolveToolDisplay({ name: card.name, args: card.args, detailMode: "raw" }).detail,
-      );
-}
-
 function ToolRowLink(props: {
   kind: "file" | "subagent";
-  label: string;
+  label: JSX.Element;
   onOpen: () => void;
   openLabel?: string;
 }) {
@@ -95,11 +81,63 @@ function ToolRowLink(props: {
   );
 }
 
+function ReviewStatus(props: { id: string }) {
+  const app = useOptionalApplication();
+  if (!app) {
+    return <>{t("chat.toolCards.reviewUnavailable")}</>;
+  }
+  const client = projectOwner(
+    app.gateway,
+    (gateway) =>
+      canCallGatewayMethod(gateway.snapshot, "reef.reviews.get", "operator.admin")
+        ? gateway.snapshot.client
+        : null,
+    Object.is,
+  );
+  const reviews = projectOwner(app.sidebarAttention, (inbox) => inbox.reefReviews, Object.is);
+  const status = createMemo<{
+    client: ReturnType<typeof client.read>;
+    value?: string;
+  }>(async (previous) => {
+    const current = client.read();
+    if (previous?.client === current && previous?.value && previous.value !== "pending") {
+      return previous;
+    }
+    if (current && reviews.read()?.some((review) => review.id === props.id)) {
+      return { client: current, value: "pending" };
+    }
+    const result = await current
+      ?.request<{ status: string }>("reef.reviews.get", { id: props.id })
+      .catch(() => null);
+    return { client: current, value: result?.status };
+  });
+  const label = () => {
+    switch (status().value) {
+      case "approved":
+        return t("chat.toolCards.reviewApproved");
+      case "rejected":
+        return t("chat.toolCards.reviewRejected");
+      case "unconfirmed":
+        return t("chat.toolCards.reviewUnconfirmed");
+      case "denied":
+        return t("chat.toolCards.reviewDenied");
+      case "none":
+        return t("chat.toolCards.reviewHeld");
+      case "pending":
+        return t("chat.toolCards.waitingForReview");
+      default:
+        return t("chat.toolCards.reviewUnavailable");
+    }
+  };
+  return <Loading fallback={t("common.loading")}>{label()}</Loading>;
+}
+
 function ToolRowContent(props: {
   card: ToolCard;
   view: ToolCallView;
   outcome: ToolCardOutcome;
   running: boolean;
+  label: JSX.Element;
   addressed?: { name?: string; names?: string[] };
   workspaceFilePath: string | null;
   onOpenWorkspaceFile?: ToolRenderOptions["onOpenWorkspaceFile"];
@@ -119,7 +157,7 @@ function ToolRowContent(props: {
     <Switch
       fallback={
         <span class={["chat-tool-row__title", { "text-shimmer": props.running }]}>
-          {resolveToolRowText(props.card, props.view, props.outcome, props.addressed)}
+          {props.label}
         </span>
       }
     >
@@ -132,6 +170,13 @@ function ToolRowContent(props: {
         </span>
       </Match>
       <Match when={props.view.kind === "command" && props.view.command}>
+        <Show when={props.view.target}>
+          {(machine) => (
+            <strong class="chat-tool-row__target" title={machine()}>
+              {machine()}
+            </strong>
+          )}
+        </Show>
         <span class="chat-tool-row__prompt">
           {t(
             props.outcome === "running"
@@ -179,23 +224,32 @@ function SessionLaunchRowContent(props: {
   subagent: SpawnedSubagent | null;
   onOpen?: () => void;
 }) {
+  const name = () => (
+    <SubagentName
+      name={props.launch.label ?? ""}
+      sessionKey={props.launch.kind === "subagent" ? props.launch.childKey : undefined}
+    />
+  );
   return (
     <>
-      <span class="chat-tool-row__verb">
-        {t(`chat.toolCards.launch.${props.launch.kind}.${props.launch.phase}`)}
-      </span>
-      <Show when={props.launch.label}>
+      <Show
+        when={formatSessionLaunchLimit(props.launch)}
+        fallback={
+          <span class="chat-tool-row__verb">
+            {t(`chat.toolCards.launch.${props.launch.kind}.${props.launch.phase}`)}
+          </span>
+        }
+      >
+        {(message) => <span style={SESSION_LAUNCH_LIMIT_STYLE}>{message()}</span>}
+      </Show>
+      <Show when={props.launch.label && !props.launch.capacity}>
         <Show
           when={props.onOpen}
-          fallback={
-            <span class="chat-tool-row__title chat-tool-row__subagent-name">
-              {props.launch.label}
-            </span>
-          }
+          fallback={<span class="chat-tool-row__title chat-tool-row__subagent-name">{name()}</span>}
         >
           <ToolRowLink
             kind="subagent"
-            label={props.launch.label!}
+            label={name()}
             openLabel={t(
               props.launch.kind === "chat"
                 ? "chat.toolCards.openChildChat"
@@ -235,10 +289,67 @@ export function ToolCardRow(props: ToolCardProps) {
   const launch = createMemo(() =>
     resolveSessionLaunchPresentation(card(), outcome(), props.options.subagents?.subagentSessions),
   );
+  const addressed = createMemo(
+    () =>
+      addressedSession(
+        card(),
+        props.options.subagents?.subagentSessions,
+        props.options.subagents?.recordedStopNames,
+      ),
+    { lazy: true },
+  );
+  const operation = createMemo(() => catalogToolOperation(card(), outcome(), addressed()), {
+    lazy: true,
+  });
+  const rowLabel = () => {
+    const verb = resolveToolRowVerb(view(), outcome());
+    return verb && view().target
+      ? `${verb} ${view().target}`
+      : (operation()?.label ??
+          resolveToolOperationLabel(
+            card(),
+            outcome(),
+            addressed(),
+            resolveToolDisplay({ name: card().name, args: card().args, detailMode: "raw" }).detail,
+          ));
+  };
+  const blockedImage = () =>
+    outcome() === "blocked" && unwrapToolCallForDisplay(card()).name === "view_image";
+  const statusKey = () => {
+    const state = outcome();
+    if (inline() && state === "succeeded") {
+      return "completed";
+    }
+    if (inline() && state === "running") {
+      return view().command ? undefined : "running";
+    }
+    if (blockedImage()) {
+      return "blocked";
+    }
+    if (state === "unrecorded" && props.options.interrupted) {
+      return "interrupted";
+    }
+    if (
+      props.options.expanded ||
+      (state !== "blocked" && state !== "unknown" && state !== "unrecorded")
+    ) {
+      return undefined;
+    }
+    if (!inline() && (view().kind !== "generic" || launch() || !operation()?.showOutcome)) {
+      return undefined;
+    }
+    return state === "unknown"
+      ? "outcomeUnknown"
+      : state === "unrecorded"
+        ? "noResultRecorded"
+        : "blocked";
+  };
   const onOpenSubagent = () =>
     (subagent()?.session?.listed && props.options.subagents?.onOpenSubagent) ||
     props.options.subagents?.onOpenSession;
   const canOpenSubagent = () => Boolean(launch()?.childKey && onOpenSubagent());
+  const hasSubagentAvatar = () =>
+    launch()?.kind === "subagent" && Boolean(launch()?.label && launch()?.childKey);
   const handleOpenSubagent = () => {
     const childKey = launch()?.childKey;
     if (childKey) {
@@ -250,21 +361,23 @@ export function ToolCardRow(props: ToolCardProps) {
   const toggle = () => props.options.onToggleExpanded(card().id);
   const rowContent = () => (
     <>
-      <span
-        class="chat-tool-msg-summary__icon"
-        role="img"
-        aria-label={display().name}
-        title={display().name}
-      >
-        <ToolIcon
-          name={
-            readSubagentCancellation(card())
-              ? "bot"
-              : (TOOL_ROW_ICONS[view().kind] ?? display().icon)
-          }
-          tool={{ toolName: display().name, pluginToolIcons: props.options.pluginToolIcons }}
-        />
-      </span>
+      <Show when={!hasSubagentAvatar()}>
+        <span
+          class="chat-tool-msg-summary__icon"
+          role="img"
+          aria-label={display().name}
+          title={display().name}
+        >
+          <ToolIcon
+            name={
+              readSubagentCancellation(card())
+                ? "bot"
+                : (toolCardRowIcon(view().kind, display().name) ?? display().icon)
+            }
+            tool={{ toolName: display().name, pluginToolIcons: props.options.pluginToolIcons }}
+          />
+        </span>
+      </Show>
       <span ref={(element) => (disclosureContent = element)} class="chat-tool-disclosure__content">
         <Show
           when={launch()}
@@ -274,11 +387,12 @@ export function ToolCardRow(props: ToolCardProps) {
               view={view()}
               outcome={outcome()}
               running={running()}
-              addressed={addressedSession(
-                card(),
-                props.options.subagents?.subagentSessions,
-                props.options.subagents?.recordedStopNames,
-              )}
+              label={
+                <Show when={operation()?.reviewId} keyed fallback={rowLabel()}>
+                  {(id) => <ReviewStatus id={id} />}
+                </Show>
+              }
+              addressed={addressed()}
               workspaceFilePath={workspaceFilePath()}
               onOpenWorkspaceFile={props.options.onOpenWorkspaceFile}
             />
@@ -293,30 +407,21 @@ export function ToolCardRow(props: ToolCardProps) {
           )}
         </Show>
       </span>
-      <Show
-        when={
-          inline() &&
-          outcome() !== "failed" &&
-          outcome() !== "skipped" &&
-          !(view().command && outcome() === "running")
-        }
-      >
-        <span class="chat-command-trail__status" role="status">
-          {t(
-            outcome() === "running"
-              ? "chat.toolCards.running"
-              : outcome() === "succeeded"
-                ? "chat.toolCards.completed"
-                : outcome() === "blocked"
-                  ? "chat.toolCards.blocked"
-                  : "chat.toolCards.outcomeUnknown",
-          )}
-        </span>
+      <Show when={statusKey()}>
+        {(key) => (
+          <span
+            class={
+              inline() || blockedImage()
+                ? "chat-command-trail__status"
+                : "chat-activity-group__outcome"
+            }
+            role={inline() || blockedImage() ? "status" : undefined}
+          >
+            {t(`chat.toolCards.${key()}`)}
+          </span>
+        )}
       </Show>
-      <Show when={props.options.interrupted && outcome() === "unrecorded"}>
-        <span class="muted">{t("chat.toolCards.interrupted")}</span>
-      </Show>
-      <Show when={!props.options.expanded}>
+      <Show when={!props.options.expanded && !launch()?.capacity}>
         <ToolOutcomeSummary card={card()} />
       </Show>
       <span class="chat-tool-row__chevron" aria-hidden="true">
@@ -346,7 +451,7 @@ export function ToolCardRow(props: ToolCardProps) {
           class="chat-tool-row__toggle"
           type="button"
           aria-expanded={props.options.expanded ? "true" : "false"}
-          aria-label={resolveToolRowText(card(), view(), outcome())}
+          aria-label={rowLabel()}
           onClick={toggle}
         />
       </Show>
@@ -355,7 +460,7 @@ export function ToolCardRow(props: ToolCardProps) {
   );
 }
 
-export function ToolMessageSummary(props: {
+function ToolMessageSummary(props: {
   state: GroupedMessagePresentation;
   options: GroupedMessageOptions;
 }) {
@@ -373,12 +478,13 @@ export function ToolMessageSummary(props: {
         })
       : null;
     if (singleToolCard && unwrapToolCallForDisplay(singleToolCard).name === "view_image") {
+      const outcome = resolveToolCardOutcome(singleToolCard, props.options.runActive);
       return {
         singleToolDisplay,
-        toolMessageLabel: resolveToolOperationLabel(
-          singleToolCard,
-          resolveToolCardOutcome(singleToolCard, props.options.runActive),
-        ),
+        toolMessageLabel:
+          outcome === "succeeded" && images.length > 1
+            ? t("chat.toolCards.viewedImages", { count: String(images.length) })
+            : resolveToolOperationLabel(singleToolCard, outcome),
         toolSummaryLabel: undefined,
         toolPreview: "",
       };
@@ -453,7 +559,59 @@ export function ToolMessageSummary(props: {
   );
 }
 
-/** The existing row import also supplies its ordinary card body. */
+export function StandaloneToolRow(props: {
+  state: GroupedMessagePresentation;
+  options: GroupedMessageOptions;
+}) {
+  return (
+    <>
+      <ToolMessageSummary state={props.state} options={props.options} />
+      <Show when={props.state.inspectedImage}>
+        {(card) => (
+          <>
+            <div class="row chat-inspection">
+              <MessageImages
+                images={props.state.images}
+                options={props.state.imageRenderOptions}
+                previewBounds={{ width: 200, height: 140 }}
+              />
+              <Show when={props.state.toolRenderOptions.onOpenSidebar}>
+                <span class="chat-tool-card__actions">
+                  <button
+                    class="chat-tool-card__action-btn"
+                    type="button"
+                    title={t("chat.toolCards.openDetailsTooltip")}
+                    aria-label={t("chat.toolCards.openDetails")}
+                    onClick={() =>
+                      props.state.toolRenderOptions.onOpenSidebar?.({
+                        kind: "tool-output",
+                        card: card(),
+                        sessionKey: props.options.sessionKey,
+                        agentId: props.options.agentId,
+                      })
+                    }
+                  >
+                    <span class="chat-tool-card__action-icon">
+                      <Icon name="panelRightOpen" />
+                    </span>
+                  </button>
+                </span>
+              </Show>
+            </div>
+            <Show when={!props.state.toolRenderOptions.onOpenSidebar}>
+              <details class="chat-tool-wrapper-details">
+                <summary>{t("chat.toolCards.openDetailsTooltip")}</summary>
+                <ExpandedToolCardContent card={card()} options={props.state.toolRenderOptions} />
+              </details>
+            </Show>
+            <OmittedMedia items={props.state.omittedMedia} />
+          </>
+        )}
+      </Show>
+    </>
+  );
+}
+
 export function ToolCardBody(
   props: ToolCardProps & { displayCard: ToolCard; output?: ToolCardOutput },
 ) {

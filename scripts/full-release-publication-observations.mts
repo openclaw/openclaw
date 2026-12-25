@@ -22,8 +22,6 @@ import { collectPublishablePluginPackagesFromCandidates } from "./lib/plugin-pub
 
 const MAX_NPM_NAMES = 1024;
 const MAX_RESPONSE_BYTES = 128 * 1024 * 1024;
-// Keep registry pressure bounded while allowing the all-publishable roster to
-// absorb transient ClawHub retries without exhausting the admission window.
 const MAX_COLLECTION_MS = 600_000;
 const OBSERVATION_CONCURRENCY = 8;
 const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/u;
@@ -138,8 +136,6 @@ async function collectObservations(params: {
     permitted.add(`${base}/versions/${encodeURIComponent(entry.version)}`);
     permitted.add(`${base}/versions/${encodeURIComponent(entry.version)}/publication`);
   }
-  // The two required registries share one task pool. Each task's retries/body
-  // finish before its slot is released; advisory-only tasks start afterward.
   const fetchPublic: typeof fetch = async (input, init = {}) => {
     assertActive();
     const phaseSignal = readSignal();
@@ -183,7 +179,6 @@ async function collectObservations(params: {
       output.error(requestSignal.reason);
     };
     const dispose = () => requestSignal.removeEventListener("abort", onAbort);
-    // Count decoded bytes across successful, malformed and retried bodies.
     const body = new ReadableStream<Uint8Array>({
       start(stream) {
         output = stream;
@@ -206,8 +201,6 @@ async function collectObservations(params: {
           bytesConsumed += next.value.byteLength;
           if (bytesConsumed > MAX_RESPONSE_BYTES) {
             const error = new Error("Publication aggregate response byte limit exceeded.");
-            // Required observations have already completed before this optional
-            // phase. Exhaustion cancels its remaining reads, not validation.
             (advisoryController ?? controller).abort(error);
             throw error;
           }
@@ -438,9 +431,7 @@ let invokedAsMain = false;
 if (process.argv[1]) {
   try {
     invokedAsMain = import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
-  } catch {
-    // Pure imports need no filesystem entrypoint.
-  }
+  } catch {}
 }
 if (invokedAsMain) {
   try {

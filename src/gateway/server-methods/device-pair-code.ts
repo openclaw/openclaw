@@ -12,7 +12,6 @@ import {
   normalizeBrowserPairCode,
 } from "../../shared/browser-pair.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
-import { isNamedOperatorRoleEnforcementEnabled } from "../operator-role-enforcement.js";
 import { broadcastRejectedDevicePairing } from "../pairing-events.js";
 import { resolveDeviceSessionAuthz } from "./device-management-authz.js";
 import { respondUnavailableOnThrow } from "./response.js";
@@ -31,6 +30,14 @@ function formatReducedRefusal(deviceId: string): string {
     "This browser is already paired with revoked or narrower access, and a code does not lift that limit. " +
     "To restore administrator access, run `openclaw dashboard` on the Gateway host and open its link in that browser, " +
     `or run \`openclaw devices remove ${deviceId}\` and pair again.`
+  );
+}
+
+function formatProxyBoundRefusal(deviceId: string): string {
+  return (
+    "Couldn't pair this browser. Its saved sign-in requires your proxy. " +
+    "If you know the proxy address, try opening OpenClaw there. " +
+    `To give this browser administrator access instead, run \`openclaw devices remove ${deviceId}\`, then pair again.`
   );
 }
 
@@ -62,14 +69,9 @@ export const devicePairCodeHandlers: GatewayRequestHandlers = {
           respond(true, inspected, undefined);
           return;
         }
-        // A code verifies a device key, not a human profile. Recheck at worker admission
-        // too, so enabling roles while approval is queued cannot mint an unusable grant.
         const assertPairingSupported = () => {
           authority.assertCurrent();
-          if (
-            decision === "approve" &&
-            isNamedOperatorRoleEnforcementEnabled(context.getRuntimeConfig())
-          ) {
+          if (decision === "approve" && context.getRuntimeConfig().gateway?.roles?.default) {
             throw new Error(BROWSER_PAIR_IDENTITY_REQUIRED_MESSAGE);
           }
         };
@@ -79,7 +81,6 @@ export const devicePairCodeHandlers: GatewayRequestHandlers = {
           requestId,
           decision,
           callerScopes: resolveDeviceSessionAuthz(client).callerScopes,
-          // Browser tokens follow shared-secret rotation like those issued at connect.
           readSharedGatewaySessionGeneration: () =>
             context.sharedGatewaySessionGenerationState?.requiredGeneration,
           ...authority,
@@ -89,11 +90,14 @@ export const devicePairCodeHandlers: GatewayRequestHandlers = {
           refuse(formatReducedRefusal(decided.deviceId));
           return;
         }
+        if (decided.status === "proxy-bound") {
+          refuse(formatProxyBoundRefusal(decided.deviceId));
+          return;
+        }
         if (!("requestId" in decided)) {
           refuse(REFUSALS[decided.status]);
           return;
         }
-        // The result schema is closed; superseded handshakes are announced, not returned.
         const { superseded, ...request } = decided;
         if (request.status === "approved") {
           const resolvedAt = Date.now();

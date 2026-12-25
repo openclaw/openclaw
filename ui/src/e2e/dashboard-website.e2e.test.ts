@@ -80,7 +80,6 @@ suite.define(() => {
         const content = page.frameLocator(".board-website__frame");
         await content.getByText("All systems operational", { exact: true }).waitFor();
         const sidebar = page.locator("openclaw-app-sidebar");
-        // A personal pin moves the dashboard's Sessions row into the Pinned section.
         const row = sidebar.locator(`.sidebar-recent-session[data-session-key="${sessionKey}"]`);
         await row.hover();
         await row.getByRole("button", { name: "Pin session", exact: true }).click();
@@ -139,7 +138,6 @@ suite.define(() => {
             "*",
           );
         });
-        // Leave the dashboard for Usage, one of the rail's default pins, and come back.
         await sidebar
           .locator('.sidebar-rail__pin[data-sidebar-entry="route:usage"] a')
           .first()

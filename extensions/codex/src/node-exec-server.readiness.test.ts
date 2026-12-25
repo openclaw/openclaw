@@ -11,8 +11,8 @@ import type { CodexStdioChild } from "./app-server/stdio-worker.js";
 import * as transport from "./app-server/transport-stdio.js";
 import * as transportLifecycle from "./app-server/transport.js";
 import { createCodexNodeExecServerCommand } from "./node-exec-server.js";
+import { createCodexNodeResourceReadiness } from "./node-resource-readiness.js";
 
-// Pinned Codex 0.154.0 transport.rs emits this line before entering its stdio loop.
 const READY = " INFO codex_exec_server::server::transport: codex-exec-server listening on stdio\n";
 const fixture = `
 const readline = require('node:readline');
@@ -30,11 +30,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function startFixture(readyBeforeRegistrationReturns = false) {
+async function startFixture(readyBeforeRegistrationReturns = false, repositoryPending = false) {
   const controller = new AbortController();
   const receiver = vi.fn((_receive: (message: Uint8Array) => void | Promise<void>) => () => {});
   const send = vi.fn(async (_message: Uint8Array) => {});
   const assertExecAuthorized = vi.fn();
+  const { readiness: repositoryReadiness } = createCodexNodeResourceReadiness({
+    required: repositoryPending,
+    signal: controller.signal,
+    assertCurrent: assertExecAuthorized,
+  });
   const released = Promise.withResolvers<void>();
   const release = vi.fn(() => released.resolve());
   const command = createCodexNodeExecServerCommand();
@@ -85,7 +90,11 @@ async function startFixture(readyBeforeRegistrationReturns = false) {
     {
       sessionKey: placement.sessionKey,
       sendNodeEvent: async () => {},
-      acquireManagedWorkspaceAsync: async () => ({ workspaceDir: placement.cwd, release }),
+      acquireManagedWorkspaceAsync: async () => ({
+        workspaceDir: placement.cwd,
+        release,
+        repositoryReadiness,
+      }),
       prepareExecAuthorization: () => assertExecAuthorized,
     },
   );
@@ -126,6 +135,26 @@ async function startFixture(readyBeforeRegistrationReturns = false) {
 }
 
 describe("Codex node native readiness", () => {
+  it("rejects batched startup metadata without waiting for pending resources", async () => {
+    const harness = await startFixture(true, true);
+    try {
+      await vi.waitFor(() => expect(harness.receiver).toHaveBeenCalledOnce());
+      const receive = harness.receiver.mock.calls[0]![0];
+      const delivered = Promise.resolve(
+        receive(Buffer.from(JSON.stringify({ id: 1, method: "fs/getMetadataBatch" }))),
+      );
+      void delivered.catch(() => {});
+      await vi.waitFor(() => expect(harness.send).toHaveBeenCalledOnce());
+      await delivered;
+      expect(JSON.parse(Buffer.from(harness.send.mock.calls[0]![0]).toString())).toMatchObject({
+        id: 1,
+        error: { code: -32001 },
+      });
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
   it("retains workspace resources until the in-flight shutdown receipt settles", async () => {
     const createWorkspace = tempPaths.tempWorkspace;
     const cleanupStarted = vi.fn();
@@ -202,7 +231,6 @@ describe("Codex node native readiness", () => {
       failedClose.mockRestore();
       failedTreeKill.mockRestore();
       await close(harness.child);
-      // The process owner releases the workspace after output and HOME cleanup settle.
       await withinTest(harness.released, signal);
       expect(harness.release).toHaveBeenCalledOnce();
       await expect(access(harness.privateHome)).rejects.toThrow();
@@ -277,10 +305,6 @@ describe("Codex node native readiness", () => {
   it("decodes the exec-server exit diagnostic without a U+FFFD when the retained byte tail splits a multi-byte sequence", async () => {
     const harness = await startFixture();
     try {
-      // 150 lines of 20 three-byte CJK chars + newline = 9150 bytes. The retained
-      // 4 KiB tail starts at byte 5054 (0x11e), a continuation byte inside a
-      // 3-byte char, so decoding the raw tail produced a leading U+FFFD.
-      // Each line is 61 bytes < 4 KiB, so it passes the per-line diagnostic check.
       await harness.stderr(("汉".repeat(20) + "\n").repeat(150));
       expect(harness.receiver).not.toHaveBeenCalled();
       harness.child.stdin.end(JSON.stringify({ exit: 1 }) + "\n");

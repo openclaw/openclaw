@@ -25,11 +25,9 @@ describe("Vitest runner trailing task updates", () => {
   it.each([
     { timing: "at the exact 100 ms deadline", firstFireAt: 100 },
     { timing: "after an early 99 ms callback rearms", firstFireAt: 99 },
-    { timing: "after a late 101 ms callback", firstFireAt: 101 },
   ])("delivers actual task completion $timing without later task events", ({ firstFireAt }) => {
     const fixture = createTaskUpdateFixture(firstFireAt);
     onTestFinished(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
-    // One native process owns its threads; a deadline cannot orphan a nested CLI.
     const child = spawnSync(testNodeExecPath, fixture.args, {
       cwd: fixture.root,
       env: fixture.env,

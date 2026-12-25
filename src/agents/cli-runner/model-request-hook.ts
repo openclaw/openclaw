@@ -1,19 +1,21 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { ImageContent } from "../../llm/types.js";
 import type { CliBackendPromptContext } from "../../plugins/cli-backend.types.js";
 import type { PluginHookModelRequestKind } from "../../plugins/hook-model.types.js";
 import type { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { PluginHookAgentContext } from "../../plugins/hook-types.js";
 import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.js";
+import { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
 import { buildAgentHookConversationMessages } from "../harness/hook-history.js";
 import type { RunCliAgentParams } from "./types.js";
 
-/** Text a CLI backend receives for one turn or one steered input. */
 export type CliModelRequestPayload = {
   prompt: string;
   prependContext?: string;
   appendContext?: string;
+  images?: Array<ImageContent & { displayName?: string }>;
 };
 
-/** Final gate before OpenClaw hands text to a CLI backend. Throws to stop the dispatch. */
 export type CliModelRequestGate = (
   payload: CliModelRequestPayload,
   currentMessage?: unknown,
@@ -45,21 +47,23 @@ export function readCliPromptContext(
     : undefined;
 }
 
-/** Plugins may rewrite text only; any other shape stops the dispatch. */
-function readCliModelRequestPayload(value: unknown): CliModelRequestPayload {
+function readCliModelRequestPayload(value: unknown, allowImages: boolean): CliModelRequestPayload {
   const invalid = () =>
     new Error(
-      "before_model_request must keep the CLI payload as { prompt, prependContext?, appendContext? } strings",
+      allowImages
+        ? "before_model_request must keep text fields as strings and images as inline image blocks"
+        : "before_model_request must keep the CLI payload as { prompt, prependContext?, appendContext? } strings",
     );
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!isRecord(value)) {
     throw invalid();
   }
-  // SAFETY: the guard above proved value is a non-null, non-array object; every field is read as unknown and validated below.
-  const record = value as Record<string, unknown>;
-  if (Object.keys(record).some((key) => !PAYLOAD_KEYS.has(key))) {
+  const record = value;
+  if (
+    Object.keys(record).some((key) => !PAYLOAD_KEYS.has(key) && !(allowImages && key === "images"))
+  ) {
     throw invalid();
   }
-  const { prompt, prependContext, appendContext } = record;
+  const { prompt, prependContext, appendContext, images } = record;
   if (
     typeof prompt !== "string" ||
     (prependContext !== undefined && typeof prependContext !== "string") ||
@@ -67,58 +71,100 @@ function readCliModelRequestPayload(value: unknown): CliModelRequestPayload {
   ) {
     throw invalid();
   }
+  const requestImages: CliModelRequestPayload["images"] = [];
+  if (images !== undefined) {
+    if (!allowImages || !Array.isArray(images)) {
+      throw invalid();
+    }
+    const values: unknown[] = images;
+    for (const image of values) {
+      if (!isRecord(image)) {
+        throw invalid();
+      }
+      const imageRecord = image;
+      const { type, data, mimeType, displayName } = imageRecord;
+      if (
+        type !== "image" ||
+        typeof data !== "string" ||
+        typeof mimeType !== "string" ||
+        (displayName !== undefined && typeof displayName !== "string") ||
+        Object.keys(imageRecord).some(
+          (key) => !["type", "data", "mimeType", "displayName"].includes(key),
+        )
+      ) {
+        throw invalid();
+      }
+      requestImages.push({
+        type,
+        data,
+        mimeType,
+        ...(displayName !== undefined ? { displayName } : {}),
+      });
+    }
+  }
   return {
     prompt,
     ...(prependContext ? { prependContext } : {}),
     ...(appendContext ? { appendContext } : {}),
+    ...(images !== undefined ? { images: requestImages } : {}),
   };
 }
 
-/**
- * CLI runtimes have no provider payload: the backend owns its wire request. The hook sees and
- * may rewrite the text OpenClaw hands to the CLI, with the same opt-in, timeout, and
- * fail-closed policy as embedded provider requests.
- */
-export function createCliModelRequestGate(params: {
+function createCliModelRequestGate(params: {
   hookRunner: HookRunner;
   hookContext: PluginHookAgentContext;
   provider: string;
   model: string;
   requestKind?: PluginHookModelRequestKind;
-  /** Model-facing history for this turn, current user turn last. */
   messages: () => Promise<readonly unknown[]>;
+  beforePrompt?: RunCliAgentParams["beforePrompt"];
 }): CliModelRequestGate {
   return async (payload, currentMessage) => {
     if (!params.hookRunner.hasHooks("before_model_request")) {
       return payload;
     }
-    // Handlers may edit the event payload in place, as on embedded runs.
     const requestPayload: CliModelRequestPayload = { ...payload };
-    const result = await params.hookRunner.runBeforeModelRequest(
-      {
-        runtime: "cli",
-        requestKind: params.requestKind ?? "turn",
-        payload: requestPayload,
-        provider: params.provider,
-        model: params.model,
-        messages: structuredClone([
-          ...(await params.messages()),
-          ...(currentMessage === undefined ? [] : [currentMessage]),
-        ]),
-      },
-      params.hookContext,
-    );
-    return readCliModelRequestPayload(result ? result.payload : requestPayload);
+    const messages = structuredClone([
+      ...(await params.messages()),
+      ...(currentMessage === undefined ? [] : [currentMessage]),
+    ]);
+    if (params.beforePrompt) {
+      await params.beforePrompt();
+    }
+    try {
+      const result = await params.hookRunner.runBeforeModelRequest(
+        {
+          runtime: "cli",
+          requestKind: params.requestKind ?? "turn",
+          payload: requestPayload,
+          provider: params.provider,
+          model: params.model,
+          messages,
+        },
+        params.hookContext,
+      );
+      return readCliModelRequestPayload(
+        result ? result.payload : requestPayload,
+        payload.images !== undefined,
+      );
+    } catch (cause) {
+      throw new AgentHarnessModelRequestPolicyError({ cause });
+    }
   };
 }
 
-/** Gate for one CLI run; its prepared user row carries provenance and sender metadata. */
 export function createCliRunModelRequestGate(params: {
   hookRunner: ReturnType<typeof getGlobalHookRunner> | undefined;
   hookContext: PluginHookAgentContext;
   run: Pick<
     RunCliAgentParams,
-    "provider" | "inputProvenance" | "senderIsOwner" | "userTurnTranscriptRecorder"
+    | "provider"
+    | "inputProvenance"
+    | "senderIsOwner"
+    | "userTurnTranscriptRecorder"
+    | "controlOperation"
+    | "cliForkHistorySource"
+    | "beforePrompt"
   >;
   model: string;
   prompt: string;
@@ -134,6 +180,9 @@ export function createCliRunModelRequestGate(params: {
     hookContext: { ...params.hookContext, modelProviderId: run.provider, modelId: params.model },
     provider: run.provider,
     model: params.model,
+    beforePrompt: run.beforePrompt,
+    requestKind:
+      run.cliForkHistorySource || run.controlOperation === "fork" ? "side_question" : "turn",
     messages: async () => {
       currentTurn ??= Promise.resolve(run.userTurnTranscriptRecorder?.resolveMessage()).then(
         (message) =>

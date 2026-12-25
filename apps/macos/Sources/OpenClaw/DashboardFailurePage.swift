@@ -53,15 +53,57 @@ enum DashboardFailurePage {
             primaryButton: button)
     }
 
+    /// Starts a new OpenClaw ID sign-in for this Mac's claw; the native handler reconnects after it.
+    static var openClawIDSignInAgainButton: String {
+        """
+        <button type="button" class="primary" id="openclaw-id-sign-in-again"
+          onclick="window.webkit.messageHandlers.openclawGateways
+            .postMessage({type:'openclaw-id-sign-in-again'})">\(self.htmlEscape(String(localized: "Sign In…")))</button>
+        """
+    }
+
+    /// The issue's own actions, or nil when trying again (the page's Reload) is the way forward.
+    static func buttons(for issue: MacOpenClawIDConnectionIssue) -> String? {
+        switch issue.action {
+        case .tryAgain: return nil
+        case .signInAgain: return self.openClawIDSignInAgainButton
+        default: break
+        }
+        return [(issue.action, "primary"), (issue.secondaryAction, "")].compactMap { action, style in
+            guard let action else { return nil }
+            return """
+            <button type="button" class="\(style)" id="openclaw-id-\(action.rawValue)"
+              onclick="window.webkit.messageHandlers.openclawGateways
+                .postMessage({type:'openclaw-id-action',action:'\(action.rawValue)'})">\(
+                    self.htmlEscape(issue.label(action)))</button>
+            """
+        }.joined(separator: "\n")
+    }
+
     static func html(
-        title: String, message: String, detail: String?, url: URL?, primaryButton: String? = nil) -> String
+        title: String,
+        message: String,
+        detail: String?,
+        url: URL?,
+        primaryButton: String? = nil,
+        reloadLabel: String? = nil,
+        offersSettings: Bool = true,
+        isNextStep: Bool = false) -> String
     {
         let primaryButton = primaryButton ?? """
-        <button type="button" class="primary"
-          onclick="window.webkit.messageHandlers.openclawGateways
-            .postMessage({type:'reload'})">\(self.htmlEscape(String(localized: "Reload")))</button>
+        <button type="button" class="primary" id="dashboard-reload"
+          onclick="if (this.getAttribute('aria-disabled') !== 'true') {
+            window.webkit.messageHandlers.openclawGateways.postMessage({type:'reload'});
+          }"><span>\(self.htmlEscape(reloadLabel ?? String(localized: "Reload")))</span></button>
+        <span id="dashboard-reload-status" role="status"
+          data-label="\(self.htmlEscape(String(localized: "Connecting…")))"></span>
         """
         let connectionTitle = self.htmlEscape(String(localized: "Connection Settings…"))
+        let settingsButton = !offersSettings ? "" : """
+        <button type="button" class="\(primaryButton.isEmpty ? "" : "settings")"
+          onclick="window.webkit.messageHandlers.openclawDeviceSettings
+            .postMessage({type:'open',panel:'connection'})">\(connectionTitle)</button>
+        """
         let detailHTML = detail.map { "<p class=\"detail\">\(self.htmlEscape($0))</p>" } ?? ""
         let urlHTML = url
             .map { "<code>\(self.htmlEscape(GatewayEndpointStore.diagnosticURLString(for: $0)))</code>" } ?? ""
@@ -79,20 +121,33 @@ enum DashboardFailurePage {
           window.webkit.messageHandlers.openclawWindowDrag.postMessage({type:'window-drag'});
         }">
           <main>
-            <div class="badge">!</div>
+            \(isNextStep ? self.shieldBadge : "<div class=\"badge\">!</div>")
             <h1>\(self.htmlEscape(title))</h1>
             <p>\(self.htmlEscape(message))</p>
             \(detailHTML)
             \(urlHTML)
             <div class="actions">
               \(primaryButton)
-              <button type="button" class="\(primaryButton.isEmpty ? "" : "settings")"
-                onclick="window.webkit.messageHandlers.openclawDeviceSettings
-                  .postMessage({type:'open',panel:'connection'})">\(connectionTitle)</button>
+              \(settingsButton)
             </div>
           </main>
         </body>
         </html>
+        """
+    }
+
+    static func reloadProgressScript(isReloading: Bool) -> String {
+        """
+        (() => {
+          if (location.href !== 'about:blank') return;
+          const button = document.getElementById('dashboard-reload');
+          if (!button) return;
+          const busy = \(isReloading);
+          button.setAttribute('aria-busy', busy);
+          button.setAttribute('aria-disabled', busy);
+          const status = document.getElementById('dashboard-reload-status');
+          status.textContent = busy ? status.dataset.label : '';
+        })()
         """
     }
 
@@ -125,6 +180,13 @@ enum DashboardFailurePage {
         </div></main></body></html>
         """
     }
+
+    private static let shieldBadge = """
+    <div class="badge next-step"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor"
+      stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M12 2.8l7.5 2.7v5.8c0 4.7-3.1 8-7.5 9.9-4.4-1.9-7.5-5.2-7.5-9.9V5.5z"/>
+      <path d="M8.8 12l2.3 2.3 4.2-4.6"/></svg></div>
+    """
 
     private static let styles = """
     :root {
@@ -168,6 +230,7 @@ enum DashboardFailurePage {
       color: #ff746b;
       font-size: 24px;
     }
+    .badge.next-step { color: #0a84ff; }
     h1 {
       margin: 0 0 12px;
       font-size: 24px;
@@ -223,6 +286,35 @@ enum DashboardFailurePage {
     button.primary { background: var(--primary); border-color: transparent; color: #fff; }
     button.primary:hover { background: var(--primary-hover); }
     button.primary:active { background: var(--primary-active); }
+    #dashboard-reload[aria-busy="true"] {
+      position: relative;
+      background: var(--primary);
+      cursor: progress;
+    }
+    #dashboard-reload[aria-busy="true"] span { opacity: 0; }
+    #dashboard-reload[aria-busy="true"]::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      margin: auto;
+      width: 16px;
+      height: 16px;
+      border: 2px solid rgba(255,255,255,.36);
+      border-top-color: currentColor;
+      border-radius: 50%;
+      animation: dashboard-reload-spin .75s linear infinite;
+    }
+    @keyframes dashboard-reload-spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) {
+      #dashboard-reload[aria-busy="true"]::after { animation: none; }
+    }
+    #dashboard-reload-status {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
     button.settings { background: transparent; border-color: transparent; }
     button.settings:hover { background: var(--button-background); }
     button.settings:active { background: var(--button-active); }

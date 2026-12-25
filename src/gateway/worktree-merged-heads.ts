@@ -10,7 +10,6 @@ import { readKnownSessionBranchMergedHeads } from "./control-ui-session-prs.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 
-/** Optional cap-ordering evidence; never starts a GitHub request or supplies removal authority. */
 export async function readKnownWorktreeMergedHeads(
   record: ManagedWorktreeRecord,
   config: OpenClawConfig,
@@ -72,7 +71,6 @@ export async function readKnownWorktreeMergedHeads(
       },
     );
   } catch {
-    // A missing or revoked fact affects ranking only; Git still classifies the candidate.
     return [];
   }
 }

@@ -1,21 +1,3 @@
-/**
- * Session-summary owner microbenchmark: 10,000 synthetic resident entries, followed
- * by mutations and reads of every physical store. No Gateway/SQLite costs.
- * --delete-burst 1 exercises exact tombstones; --stores 2 --colliding-keys
- * keeps equal logical keys in different physical stores to verify deletion scope.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-store-summary-measure.ts \
- *   --iterations 3000 --stores 1 --create-burst 8
- * Save baseline session-stores.ts before editing and pass --owner /absolute/base.ts.
- * Alternate base/candidate order; repeat with --allocations in separate processes.
- * Omit --create-burst for row replacements; --warm covers idle reads. Creation
- * warmup only reads, so 3,000 eight-row bursts grow exactly 10,000 to 34,000 rows.
- * --cold measures only the first fleet read (one iteration, no warmup/mutation);
- * use with --allocations for separate cold preparation allocation measurements.
- * Post-GC heap deltas include both retained owner state and synthetic fixture growth;
- * compare the same workload across arms. Forced GC and oracles stay outside timing.
- * The loader exposes the private owner function only in this measurement process.
- * Compare identical output checksums and counts, lower CPU/allocation, and host load.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -26,7 +8,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { SessionEntry } from "../../src/config/sessions/types.js";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -222,12 +204,7 @@ try {
   selectionCalls = 0;
   selectedRows = 0;
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const hostLoadBefore = loadavg();
   const memoryBefore = process.memoryUsage();

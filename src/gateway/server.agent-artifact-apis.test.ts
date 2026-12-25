@@ -1,11 +1,10 @@
-// Gateway agent and artifact API tests cover composed RPC behavior through a real server.
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   appendTranscriptMessage,
@@ -41,7 +40,7 @@ const injectedWorkerService = vi.hoisted(() => {
   let createCount = 0;
 
   const service = {
-    list: () => [...records.values()],
+    listForDisplay: () => ({ environments: [...records.values()], unreadable: [] }),
     get: (environmentId: string) => records.get(environmentId),
     readPreparedPoolSummary: () => ({ maxTotal: 4, reservedEnvironmentIds: [] }),
     readReadyWorkerTarget: () => 1,
@@ -113,7 +112,6 @@ vi.mock("./server-request-context.js", async () => {
       params: Parameters<typeof actual.createGatewayRequestContext>[0],
     ) => {
       const context = actual.createGatewayRequestContext(params);
-      // The context contract is the runtime owner of environment RPC dependencies.
       context.workerEnvironmentService = injectedWorkerService.service as never;
       return context;
     },
@@ -153,7 +151,6 @@ describe("Gateway agent and artifact APIs", () => {
     }
     clearSessionStoreCacheForTest();
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
   });
 
   it("composes agent, environment, and artifact RPCs over one real Gateway", async () => {
@@ -202,11 +199,9 @@ describe("Gateway agent and artifact APIs", () => {
     setTestEnvValue("OPENCLAW_SKIP_PROVIDERS", "1");
     setTestEnvValue("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     clearSessionStoreCacheForTest();
 
     const claim = await acquireGatewayE2ePortBlock();
-    // Restarts reuse the port, so the claim outlives each server.
     let server: Awaited<ReturnType<typeof startGatewayServer>> | undefined;
     let releaseClaim: (() => Promise<void>) | undefined = claim.release;
     cleanup.push(async () => {
@@ -223,7 +218,6 @@ describe("Gateway agent and artifact APIs", () => {
         controlUiEnabled: false,
         hotReloadRecovery: recoveryRestart,
       }).catch((error: unknown) => {
-        // Incomplete startup rollback can leave the listener bound; keep the port claimed.
         if (
           collectNestedErrorCandidates(error).some(
             (cause) => cause instanceof GatewayStartupCleanupError,
@@ -249,7 +243,6 @@ describe("Gateway agent and artifact APIs", () => {
       await server?.close();
       server = undefined;
       clearRuntimeConfigSnapshot();
-      clearConfigCache();
       server = await startServer();
       client = await connectGatewayClient({
         url: `ws://127.0.0.1:${claim.port}`,
@@ -411,7 +404,6 @@ describe("Gateway agent and artifact APIs", () => {
       stateDir,
     });
     expect(managedBlocks).toHaveLength(2);
-    // Startup maintenance may run after preparation but before transcript commit.
     await cleanupManagedOutgoingMediaRecords({ stateDir });
     expect(await listManagedImageRecordEntries({ stateDir, sessionKey })).toHaveLength(2);
     await appendTranscriptMessage(scope, {
@@ -500,6 +492,72 @@ describe("Gateway agent and artifact APIs", () => {
       expect(range.status).toBe(206);
       expect(Buffer.from(await range.arrayBuffer())).toEqual(fixture.body.subarray(0, 4));
     }
+
+    const appendAt = Date.now();
+    await appendTranscriptMessage(scope, {
+      eventId: "gateway-agent-artifact-chatter",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "Plain progress without attachments." }],
+        timestamp: appendAt,
+      } as never,
+    });
+    await appendTranscriptMessage(scope, {
+      eventId: "gateway-agent-artifact-upload",
+      message: {
+        role: "user",
+        content: "Please review this screenshot.",
+        timestamp: appendAt + 1,
+        __openclaw: {
+          media: [
+            {
+              url: "media://inbound/upload---0b6f3d7e.png",
+              contentType: "image/png",
+              kind: "image",
+              fileName: "upload.png",
+              sizeBytes: 2048,
+            },
+          ],
+        },
+      } as never,
+    });
+    await appendTranscriptMessage(scope, {
+      eventId: "gateway-agent-artifact-directive",
+      message: {
+        role: "assistant",
+        content: [
+          {
+            type: "text",
+            text: `Here is the summary.\n\nMEDIA:${path.join(mainWorkspace, "report.pdf")}`,
+          },
+        ],
+        timestamp: appendAt + 2,
+      } as never,
+    });
+    const { attachments } = await client.request<{
+      attachments: {
+        messages: Array<{
+          role: string;
+          content: unknown;
+          __openclaw?: { id?: string; seq?: number };
+        }>;
+        sessionId: string;
+        truncated?: boolean;
+      };
+    }>("artifacts.list", { sessionKey });
+    expect(attachments.truncated).toBeUndefined();
+    expect(attachments.sessionId).toBe(sessionId);
+    expect(attachments.messages.map((message) => message["__openclaw"]?.seq)).toEqual([1, 3, 4]);
+    const [managed, upload, directive] = attachments.messages;
+    expect(managed?.content).toHaveLength(2);
+    expect(upload).toMatchObject({
+      role: "user",
+      content: [],
+      __openclaw: { media: [expect.objectContaining({ fileName: "upload.png" })] },
+    });
+    expect(directive?.content).toEqual([
+      { type: "text", text: `MEDIA:${path.join(mainWorkspace, "report.pdf")}` },
+    ]);
 
     const artifact = artifactList.artifacts[0]!;
 

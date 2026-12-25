@@ -1,6 +1,7 @@
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { describe, expect, it, vi } from "vitest";
 import { createModelProviderConfig } from "../../test-support/model-provider-config.test-support.js";
+import { normalizeConfig } from "../provider-policy-api.js";
 import {
   isLocalOllamaBaseUrl,
   resolveOllamaDiscoveryResult,
@@ -276,9 +277,6 @@ describe("resolveOllamaDiscoveryResult — hosted Ollama Cloud guard", () => {
     },
   );
 
-  // Success cases must prove discovered models and a ready outcome, not just a
-  // non-null result. Check credential forwarding apart from the persisted local
-  // auth marker.
   it.each([undefined, "http://localhost:11434", "https://ollama.mycompany.com", "not a url"])(
     "still auto-discovers for non-hosted base URL %s",
     async (baseUrl) => {
@@ -455,5 +453,68 @@ describe("shouldUseSyntheticOllamaAuth", () => {
         models: [discoveredModel],
       }),
     ).toBe(synthetic);
+  });
+
+  it.each([
+    { apiKey: "ollama-local", synthetic: true },
+    { apiKey: "OLLAMA_API_KEY", synthetic: false },
+  ])("resolves $apiKey at the normalized default endpoint", ({ apiKey, synthetic }) => {
+    const providerConfig = normalizeConfig({ provider: "ollama", providerConfig: { apiKey } });
+    expect(shouldUseSyntheticOllamaAuth(providerConfig)).toBe(synthetic);
+  });
+});
+
+describe("configured Ollama context metadata", () => {
+  it.each([
+    { name: "only keep_alive", overrides: {}, contextWindow: 131_072, contextTokens: 32_768 },
+    {
+      name: "explicit native window",
+      overrides: { contextWindow: 16_384 },
+      contextWindow: 16_384,
+      contextTokens: 16_384,
+    },
+    {
+      name: "explicit active-input cap",
+      overrides: { contextTokens: 8_192 },
+      contextWindow: 131_072,
+      contextTokens: 8_192,
+    },
+  ])("preserves explicit settings and fills missing limits with $name", async (testCase) => {
+    const result = await discover(
+      {
+        baseUrl: "http://localhost:11434",
+        models: [
+          {
+            ...discoveredModel,
+            contextWindow: undefined,
+            contextTokens: undefined,
+            params: { keep_alive: "15m" },
+            ...testCase.overrides,
+          },
+        ],
+      },
+      {
+        buildProvider: async () => ({
+          baseUrl: "http://localhost:11434",
+          api: "ollama",
+          models: [{ ...discoveredModel, contextWindow: 131_072, contextTokens: 32_768 }],
+        }),
+      },
+    );
+    expect(result).toMatchObject({
+      provider: {
+        models: [
+          {
+            id: "discovered-model",
+            contextWindow: testCase.contextWindow,
+            contextTokens: testCase.contextTokens,
+            params: { keep_alive: "15m" },
+          },
+        ],
+      },
+    });
+    expect(result).not.toMatchObject({
+      provider: { models: [{ params: { num_ctx: expect.anything() } }] },
+    });
   });
 });

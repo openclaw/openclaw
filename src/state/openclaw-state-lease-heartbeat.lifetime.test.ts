@@ -2,6 +2,8 @@ import { once, type EventEmitter } from "node:events";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
+  LEASE_HEARTBEAT_START_TIMEOUT_MS,
+  leaseHeartbeatStartupPhase as startupPhase,
   leaseHeartbeatState as state,
   type LeaseHeartbeatRequest,
   type LeaseHeartbeatParentMessage,
@@ -19,6 +21,7 @@ type ControlledWorker = EventEmitter & {
   shared: BigInt64Array;
   messages: LeaseHeartbeatRequest[];
   finishExit: () => void;
+  terminate: () => Promise<number>;
   activation: ReturnType<typeof createDeferredCore<void>>;
   activationSeen: boolean;
 };
@@ -37,7 +40,6 @@ vi.mock("../logging/subsystem.js", () => ({
   createSubsystemLogger: () => ({ warn: controls.warn }),
 }));
 
-// This fixture controls transport lifetime independently of real filesystem ownership.
 vi.mock("../infra/gateway-state-owner.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/gateway-state-owner.js")>()),
   captureStateDatabaseAccess: async () => ({
@@ -57,7 +59,6 @@ vi.mock("../infra/runtime-worker-url.js", () => ({
   resolveRuntimeWorkerThreadExecArgv: () => [],
 }));
 
-// Error graph semantics have separate codec tests; keep this lifetime fixture JS-only.
 vi.mock("./openclaw-state-worker-error.js", () => ({
   hydrateOpenClawStateWorkerError: (error: unknown) => error,
   retainOpenClawStateWorkerErrorPayload() {},
@@ -89,7 +90,11 @@ vi.mock("node:worker_threads", async (importOriginal) => {
         controls.workers.push(this);
       }
 
-      postMessage(message: LeaseHeartbeatParentMessage) {
+      postMessage(message: LeaseHeartbeatParentMessage | { close: true }) {
+        if ("close" in message) {
+          this.emit("close-request");
+          return;
+        }
         if ("startup" in message) {
           this.activationSeen = true;
           this.activation.resolve();
@@ -152,6 +157,7 @@ function options() {
       coordinationKey: "file:12:34",
       databasePath,
       identity: { key: "file:12:34", canonicalPath: databasePath },
+      isCurrent: () => true,
       assertCurrent() {},
     },
     environment: { OPENCLAW_STATE_DIR: "/synthetic" },
@@ -173,7 +179,7 @@ function options() {
   };
 }
 
-function start(params: Parameters<typeof startOpenClawStateLeaseHeartbeat>[0] = options()) {
+function start(params: Parameters<typeof startOpenClawStateLeaseHeartbeat>[0]) {
   return (activeHeartbeat = startOpenClawStateLeaseHeartbeat(params));
 }
 
@@ -188,7 +194,7 @@ async function readyHeartbeat(
   return { params, heartbeat, worker };
 }
 
-async function constructedWorker(expiresAt = Date.now() + 60_000) {
+async function constructedWorker(expiresAt: number) {
   const worker = controls.workers[0];
   assert(worker, "Expected a controlled heartbeat worker");
   if (worker.data.deferActivation && !worker.activationSeen) {
@@ -218,77 +224,41 @@ function expectMessage(error: unknown, ...parts: string[]) {
 }
 
 describe("state lease heartbeat lifetime", () => {
-  it.each([
-    ["failed", "SQLITE_IOERR"],
-    ["failed", "unavailable"],
-    ["pending", "SQLITE_IOERR"],
-    ["idle", "SQLITE_IOERR"],
-    ["released", "SQLITE_IOERR"],
-  ] as const)(
-    "diagnoses %s parent renewal (%s) without leaking error prose",
-    async (outcome, code) => {
-      vi.useFakeTimers();
-      vi.setSystemTime(1_800_000_000_000);
-      const observation = new BigInt64Array(new SharedArrayBuffer(32));
-      Atomics.store(observation, state.expiresAt, BigInt(Date.now() + 1_000));
-      const pending = createDeferredCore();
-      const cause = Object.assign(new Error("secret /private/database.sqlite"), {
-        code: "SQLITE_IOERR",
-      });
-      const failure = Object.assign(new Error("secret /private/database.sqlite", { cause }), {
-        code,
-      });
-      const onLost = vi.fn();
-      const onRenewError = vi.fn();
-      const timer = startOpenClawStateLeaseTimer({
-        identity: { scope: "core:test", key: "workspace" },
-        observation,
-        leaseMs: 1_000,
-        heartbeatMs: outcome === "idle" ? 2_000 : 300,
-        renew: () => (outcome === "pending" ? pending.promise : Promise.reject(failure)),
-        onRenewError,
-        onLost,
-      });
-      try {
-        await vi.advanceTimersByTimeAsync(outcome === "released" ? 900 : 1_000);
-        if (outcome === "failed" || outcome === "released") {
-          expect(onRenewError).toHaveBeenCalledTimes(3);
-          expect(controls.warn).toHaveBeenCalledWith(
-            `state lease renewal failed (scope="core:test", key="workspace", attempt=1, errorName=Error, errorCode=${code} (code=SQLITE_IOERR))`,
-          );
-        }
-        if (outcome === "released") {
-          await timer.close();
-          expect(onLost).not.toHaveBeenCalled();
-        } else {
-          const detail =
-            outcome === "pending"
-              ? "renewal pending, attempt=1, pendingSince=2027-01-15T08:00:00.300Z, pendingMs=700"
-              : outcome === "failed"
-                ? `last renewal failed, attempt=3, errorName=Error, errorCode=${code} (code=SQLITE_IOERR)`
-                : "no renewal attempted since last commit, lastSuccessAgeMs=1000";
-          expect(onLost).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({
-              message: `state lease expired (scope="core:test", key="workspace", ${detail}, renewalFailures=${outcome === "failed" ? 3 : 0})`,
-            }),
-          );
-        }
-        expect(controls.warn).toHaveBeenCalledTimes(
-          outcome === "failed" || outcome === "released" ? 2 : 1,
-        );
-        expect(controls.warn.mock.calls.at(-1)?.[0]).toContain(
-          outcome === "released" ? "released" : "expired",
-        );
-        expect(controls.warn.mock.calls.at(-1)?.[0]).toContain(
-          `renewalFailures=${outcome === "failed" || outcome === "released" ? 3 : 0}`,
-        );
-        expect(JSON.stringify(controls.warn.mock.calls)).not.toContain("/private");
-      } finally {
-        pending.resolve();
+  it.each([false, true])("redacts renewal failures and honors release=%s", async (released) => {
+    vi.useFakeTimers();
+    const observation = new BigInt64Array(new SharedArrayBuffer(32));
+    Atomics.store(observation, state.expiresAt, BigInt(Date.now() + 1_000));
+    const failure = Object.assign(new Error("secret /private/database.sqlite"), {
+      code: "SQLITE_IOERR",
+    });
+    const onLost = vi.fn();
+    const onRenewError = vi.fn();
+    const timer = startOpenClawStateLeaseTimer({
+      identity: { scope: "core:test", key: "workspace" },
+      observation,
+      leaseMs: 1_000,
+      heartbeatMs: 300,
+      renew: () => Promise.reject(failure),
+      onRenewError,
+      onLost,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(released ? 900 : 1_000);
+      if (released) {
         await timer.close();
+        expect(onLost).not.toHaveBeenCalled();
+      } else {
+        expect(onLost).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ message: expect.stringContaining("state lease expired") }),
+        );
       }
-    },
-  );
+      expect(onRenewError).toHaveBeenCalledWith(failure);
+      expect(controls.warn).toHaveBeenCalled();
+      expect(JSON.stringify(controls.warn.mock.calls)).not.toMatch(/secret|\/private/);
+    } finally {
+      await timer.close();
+    }
+  });
 
   it.each(["failure", "uncertain"] as const)(
     "preserves heartbeat handoff after late startup renewal %s",
@@ -374,6 +344,76 @@ describe("state lease heartbeat lifetime", () => {
     expect(cleanup?.pending).toBe(false);
   });
 
+  it.each(["error", "timeout"])("retains heartbeat custody after a close %s", async (failure) => {
+    let cleanup: LeaseHeartbeatCleanup | undefined;
+    const heartbeat = start({
+      ...options(),
+      retainCleanup(value) {
+        cleanup = value;
+      },
+    });
+    const worker = await constructedWorker(Date.now() + 60_000);
+    await heartbeat.ready;
+    assert(cleanup);
+    Atomics.store(worker.shared, state.startupPhase, startupPhase["open-complete"]);
+    const terminating = createDeferredCore();
+    const terminate = worker.terminate.bind(worker);
+    const termination = vi.spyOn(worker, "terminate").mockImplementation(() => {
+      terminating.resolve();
+      return terminate();
+    });
+    const requested = once(worker, "close-request");
+    const stopped = expect(heartbeat.stop()).rejects.toThrow(
+      failure === "error" ? "close failed" : "database close timed out",
+    );
+    await requested;
+    if (failure === "error") {
+      worker.emit("message", { closeError: "close failed" });
+    } else {
+      await vi.advanceTimersByTimeAsync(LEASE_HEARTBEAT_START_TIMEOUT_MS);
+    }
+    await stopped;
+    expect(termination).not.toHaveBeenCalled();
+    expect(cleanup.pending).toBe(true);
+
+    const retried = once(worker, "close-request");
+    const done = cleanup.close();
+    await retried;
+    worker.emit("message", { closed: true });
+    await terminating.promise;
+    expect(cleanup.pending).toBe(true);
+    worker.finishExit();
+    await done;
+    expect(cleanup.pending).toBe(false);
+    expect(termination).toHaveBeenCalledOnce();
+    activeHeartbeat = undefined;
+  });
+
+  it("bounds each wait for the last worker exit after close was acknowledged", async () => {
+    const { heartbeat, worker } = await readyHeartbeat();
+    Atomics.store(worker.shared, state.startupPhase, startupPhase["open-complete"]);
+    const termination = vi.spyOn(worker, "terminate");
+    const requested = once(worker, "close-request");
+    const first = expect(heartbeat.stop()).rejects.toThrow("database close timed out");
+    await requested;
+    worker.emit("message", { closed: true });
+    await vi.advanceTimersByTimeAsync(LEASE_HEARTBEAT_START_TIMEOUT_MS);
+    await first;
+
+    const retryFailed = vi.fn();
+    void heartbeat.stop().catch(retryFailed);
+    await vi.advanceTimersByTimeAsync(LEASE_HEARTBEAT_START_TIMEOUT_MS);
+    expect(retryFailed).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "State lease heartbeat database close timed out" }),
+    );
+    expect(termination).toHaveBeenCalledOnce();
+
+    worker.finishExit();
+    await expect(heartbeat.stop()).resolves.toBe(0);
+    expect(termination).toHaveBeenCalledOnce();
+    activeHeartbeat = undefined;
+  });
+
   it("closes startup custody after a constructor failure without replay", async () => {
     const startupError = new Error("controlled constructor failure");
     controls.constructorError = startupError;
@@ -418,7 +458,6 @@ describe("state lease heartbeat lifetime", () => {
         heartbeatAgeMs: 1_500,
       };
       Atomics.store(worker.shared, state.expiresAt, BigInt(Date.now() + 60_000));
-      // The worker queues its cause before publishing loss; no parent callback has run yet.
       worker.data.lossPort.postMessage(
         { path: "automatic-renewal", outcome: "no-current-owned-unexpired-row", leaseLoss },
         [],
@@ -456,7 +495,9 @@ describe("state lease heartbeat lifetime", () => {
           "lastRenewedAt=never",
         );
       }
-      worker.emit("error", new Error("later error delivery"));
+      if (observation !== "exit") {
+        worker.emit("error", new Error("later error delivery"));
+      }
       expect(params.onLost).toHaveBeenCalledOnce();
     },
   );

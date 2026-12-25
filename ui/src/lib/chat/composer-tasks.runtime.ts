@@ -3,18 +3,16 @@ import { focusComposerInput, readComposerEditor } from "../composer-input.ts";
 import { t } from "../reactive/i18n.ts";
 import { listen } from "../reactive/listener.ts";
 
-export type ComposerProposalOutcome = "accepted" | "dismissed";
-export type ComposerTaskStep = { label: string; state: "running" | "done" | "failed" };
+type ComposerProposalOutcome = "accepted" | "dismissed";
+type ComposerTaskStep = { label: string; state: "running" | "done" | "failed" };
 
-/** What the pane's task card shows; at most one per pane. */
-export type ComposerTaskCard =
+type ComposerTaskCard =
   | {
       kind: "working";
       title: string;
       startedAt: number;
       steps: readonly ComposerTaskStep[];
       summary: string | null;
-      /** The composer action running it, shown pressed; a click cancels. */
       actionKey: string | null;
     }
   | { kind: "proposal"; title: string; text: string }
@@ -22,36 +20,26 @@ export type ComposerTaskCard =
 
 type Current = {
   id: number;
-  /** Synchronous phase; the reactive card is presentation and commits later. */
   phase: ComposerTaskCard["kind"];
   cancel: AbortController;
   resolve: ((outcome: ComposerProposalOutcome) => void) | null;
 };
 
-/**
- * The pane's composer task: work a plugin action runs for the draft, shown in one card that
- * changes in place from working to a proposal or a failure. A proposal is presentation until
- * the user accepts it; accepting replaces the draft as one editor history step, so undo
- * restores the previous draft with its mentions.
- */
 export function createComposerTasks(pane: {
-  /** Mounted built-in composers; a replacement composer mounts none and so cannot run tasks. */
   readonly taskPresenters: number;
   readonly composerComposing: boolean;
   readonly composerTextarea: HTMLTextAreaElement | null;
+  readonly sendDraft: (() => boolean) | null;
 }) {
   const presented = () => pane.taskPresenters > 0;
   const [state, setState] = createStore<{
     card: ComposerTaskCard | null;
-    /** The one-row receipt after Use; it lasts until the draft changes, a send, or dismissal. */
     accepted: { title: string } | null;
   }>({ card: null, accepted: null });
   let current: Current | null = null;
   let nextId = 0;
-  // The text Use wrote: the receipt retires on the first draft that differs from it.
   let written = "";
 
-  /** Ends the current task: a proposal resolves `outcome`; unfinished work is aborted. */
   function settle(outcome: ComposerProposalOutcome = "dismissed") {
     const ending = current;
     current = null;
@@ -66,6 +54,7 @@ export function createComposerTasks(pane: {
 
   function start(options: {
     title: string;
+    startedAt?: number;
     signal: AbortSignal;
     actionKey?: string;
     retry?: () => void;
@@ -80,13 +69,12 @@ export function createComposerTasks(pane: {
     current = { id, phase: "working", cancel, resolve: null };
     const live = () => current?.id === id;
     const signal = AbortSignal.any([options.signal, cancel.signal]);
-    // The action retiring (chat switch, pane change, plugin reload) or Cancel ends the card.
     listen(signal, "abort", () => live() && settle(), { once: true });
     setState((draft) => {
       draft.card = {
         kind: "working",
         title: options.title,
-        startedAt: Date.now(),
+        startedAt: options.startedAt ?? Date.now(),
         steps: [],
         summary: null,
         actionKey: options.actionKey ?? null,
@@ -115,7 +103,7 @@ export function createComposerTasks(pane: {
       },
       propose(
         text: string,
-        proposal: { title: string; insert?: boolean },
+        proposal: { title: string; insert?: boolean; send?: boolean },
       ): Promise<ComposerProposalOutcome> {
         if (!live()) {
           return Promise.resolve("dismissed");
@@ -123,11 +111,15 @@ export function createComposerTasks(pane: {
         const { promise, resolve } = Promise.withResolvers<ComposerProposalOutcome>();
         current!.resolve = resolve;
         current!.phase = "proposal";
-        // Mid-composition the proposal waits for Use, like a locked editor.
-        const target = proposal.insert && !pane.composerComposing ? pane.composerTextarea : null;
-        // A locked or composing editor keeps the proposal, so Use writes it once writable.
+        const target =
+          (proposal.insert || proposal.send) && !pane.composerComposing
+            ? pane.composerTextarea
+            : null;
         if (target && writable(target)) {
           apply(target, text, proposal.title);
+          if (proposal.send) {
+            pane.sendDraft?.();
+          }
         } else {
           setState((draft) => {
             draft.card = { kind: "proposal", title: proposal.title, text };
@@ -154,7 +146,6 @@ export function createComposerTasks(pane: {
   }
 
   function writable(target: HTMLTextAreaElement) {
-    // Dictation and pending goals lock the editor; the proposal waits until it is writable.
     return !target.readOnly && !target.disabled;
   }
 
@@ -162,7 +153,6 @@ export function createComposerTasks(pane: {
     settle("accepted");
     replaceDraft(target, text);
     written = text;
-    // After the replacement's own input event, which retires an older receipt.
     setState((draft) => {
       draft.accepted = { title };
     });
@@ -178,7 +168,6 @@ export function createComposerTasks(pane: {
   }
 
   function undo(target: HTMLTextAreaElement | null) {
-    // Like accept, a locked editor keeps the receipt until it is writable again.
     if (!target || target.readOnly || target.disabled || !state.accepted) {
       return;
     }
@@ -201,7 +190,6 @@ export function createComposerTasks(pane: {
   }
 
   return {
-    /** For the composer's live region, beside the prediction announcement. */
     get announcement() {
       const card = state.card;
       if (card?.kind === "working") {
@@ -219,20 +207,20 @@ export function createComposerTasks(pane: {
       return state.accepted;
     },
     start,
-    /** A proposal without a working phase. */
-    offer(text: string, proposal: { title: string; insert?: boolean }, signal: AbortSignal) {
+    offer(
+      text: string,
+      proposal: { title: string; insert?: boolean; send?: boolean },
+      signal: AbortSignal,
+    ) {
       return start({ title: proposal.title, signal }).propose(text, proposal);
     },
     accept,
-    /** Dismiss a proposal or failure, or cancel working, and retire the receipt. */
     dismiss: () => {
       settle();
       clearAccepted();
     },
     cancel: () => settle(),
-    /** Show a failure that has no task of its own, such as a toolbar action that threw. */
     report(title: string, message: string): boolean {
-      // Never take over a live card (another task) or an Undo receipt (a draft already replaced).
       if (!presented() || current || state.accepted) {
         return false;
       }
@@ -251,11 +239,6 @@ export function createComposerTasks(pane: {
     },
     undo,
     clearAccepted,
-    /**
-     * Every draft change reaches here, including writes that bypass the textarea (an attachment
-     * restoring its text, another action's setDraft). The first one that is not the accepted
-     * text retires the receipt for good, so Undo never steps over newer text.
-     */
     syncDraft(draft: string) {
       if (state.accepted && draft !== written) {
         clearAccepted();
@@ -264,7 +247,6 @@ export function createComposerTasks(pane: {
   };
 }
 
-/** One isolated edit over the whole draft, so a single undo step reverts it. */
 function replaceDraft(target: HTMLTextAreaElement, text: string) {
   focusComposerInput(target, { preventScroll: true });
   const editor = readComposerEditor(target);

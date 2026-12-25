@@ -6,16 +6,17 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { hasErrnoCode } from "../infra/errno.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { writeConsoleDiagnosticWarning } from "../logging/json-console-line.js";
-import { resolveInstalledPluginIndexInstallOwner } from "../plugins/installed-plugin-index-install-owner.js";
 import { isOptionalPluginManifestFile } from "../plugins/installed-plugin-index-manifest.js";
 import { readPersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store.js";
+import { createInstalledPluginOwnershipResolver } from "../plugins/installed-plugin-package-ownership.js";
 import { resolvePackageExtensionEntries, type PackageManifest } from "../plugins/manifest.js";
+import { formatOfflinePluginUpdateHint } from "../plugins/offline-plugin-update-hint.js";
 import { validatePackageExtensionEntriesForInstall } from "../plugins/package-entry-resolution.js";
 import {
   detectPluginVersionDrift,
   resolvePluginVersionDriftRegistryLag,
   resolvePluginVersionDriftTargets,
-  resolvePluginVersionDriftUpdateCommand,
+  resolvePluginVersionDriftUpdateTarget,
 } from "../plugins/plugin-version-drift.js";
 import { VERSION } from "../version.js";
 
@@ -70,17 +71,18 @@ export async function runPostUpgradeProbes(updateChannel?: UpdateChannel) {
   }
 
   const enabledPlugins = installs.plugins.filter((record) => record.enabled);
+  const ownership = createInstalledPluginOwnershipResolver(installs);
   const installRecords = Object.fromEntries(
-    Object.entries(installs.installRecords).filter(([id]) =>
-      enabledPlugins.some(
-        (record) =>
-          record.pluginId === id || resolveInstalledPluginIndexInstallOwner(record) === id,
-      ),
-    ),
+    enabledPlugins.flatMap((plugin) => {
+      if (plugin.origin === "bundled") {
+        return [];
+      }
+      const update = ownership.resolveUpdate(plugin.pluginId);
+      return update.ok && update.value.kind === "package"
+        ? [[update.value.installOwner, update.value.installRecord] as const]
+        : [];
+    }),
   );
-  // Post-upgrade validates the newly installed CLI even while the old Gateway
-  // is still running; the persisted index owns the selected plugins' enablement.
-  // Carry only update intent so current config cannot re-filter that selection.
   const drift = await resolvePluginVersionDriftTargets(
     detectPluginVersionDrift({
       gatewayVersion: VERSION,
@@ -90,11 +92,11 @@ export async function runPostUpgradeProbes(updateChannel?: UpdateChannel) {
   );
   for (const entry of drift.drifts) {
     const registryLag = resolvePluginVersionDriftRegistryLag(entry);
-    const updateCommand = resolvePluginVersionDriftUpdateCommand(entry);
+    const updateTarget = resolvePluginVersionDriftUpdateTarget(entry);
     const repair = registryLag
       ? `The registry already serves ${registryLag.registryVersion}; no release reaches ${registryLag.expectedVersion} yet, so no update applies.`
-      : updateCommand
-        ? `Run \`${updateCommand}\`, then restart the Gateway.`
+      : updateTarget
+        ? formatOfflinePluginUpdateHint([updateTarget])
         : "No confirmed repair target is available; check registry availability and rerun this command.";
     findings.push({
       level: "warn",
@@ -133,8 +135,6 @@ export async function runPostUpgradeProbes(updateChannel?: UpdateChannel) {
         const reason = err instanceof Error ? err.message : String(err);
         const message = `[doctor-post-upgrade] could not read package.json for ${record.pluginId} at ${record.rootDir}: ${reason}`;
         writeConsoleDiagnosticWarning(message);
-        // A declared package is required to validate its runtime entry; logging
-        // alone otherwise makes a broken enabled plugin exit as healthy.
         addError(
           "plugin.entry_unresolved",
           `could not read package.json (${pkgRelPath}): ${reason}. Reinstall the plugin or run \`openclaw plugins registry --refresh\`.`,
@@ -151,9 +151,6 @@ export async function runPostUpgradeProbes(updateChannel?: UpdateChannel) {
         );
       } else if (resolvedEntries.status === "ok") {
         const entries = resolvedEntries.entries;
-        // Delegate to the install-time resolver so the probe enforces the same
-        // contract as plugin install/discovery: runtimeExtensions shape, plugin-root
-        // boundary, and inferred-built-output / TypeScript-source-only handling.
         const validation = await validatePackageExtensionEntriesForInstall({
           packageDir: record.rootDir,
           extensions: [...entries],
@@ -176,7 +173,6 @@ export async function runPostUpgradeProbes(updateChannel?: UpdateChannel) {
         const raw = await fs.readFile(record.manifestPath);
         currentHash = crypto.createHash("sha256").update(raw).digest("hex");
       } catch (err) {
-        // Doctor checks current disk state; cached existence can predate a file transition.
         if (hasErrnoCode(err, "ENOENT") && isOptionalPluginManifestFile(record)) {
           continue;
         }
