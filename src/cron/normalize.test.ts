@@ -367,6 +367,7 @@ it.each<[UnknownRecord, RegExp]>([
   [{ kind: "command", argv: ["printf", "new", ""] }, /argv/],
   [{ kind: "command", argv: "echo hi" }, /argv/],
   [{ kind: "command", argv: null }, /argv/],
+  [{ kind: "command", argv: [123] }, /argv/],
   [{ kind: "command", cwd: "   " }, /cwd/],
   [{ kind: "command", input: 7 }, /input/],
   [{ ...AGENT_TURN, model: " " }, /model/],
@@ -389,6 +390,40 @@ it.each<[UnknownRecord, RegExp]>([
   expect(() => normalizeCronJobPatch(job)).toThrow(match);
   expect(() => normalizeCronJobCreate(job)).toThrow(match);
 });
+
+it.each([[null], ["bad"], [[]], [{ FOO: 123 }], [{ " ": "x" }]])(
+  "rejects invalid command env %j on create and update",
+  (env) => {
+    const payload = { kind: "command", argv: ["true"], env };
+    const message = "command env must be an object with non-blank keys and string values";
+    expect(() => normalizeCronJobCreate({ payload })).toThrow(message);
+    expect(() => normalizeCronJobPatch({ payload })).toThrow(message);
+  },
+);
+
+it("preserves an empty command env and omits an undefined env on create and update", () => {
+  const command = { kind: "command", argv: ["true"] };
+  for (const normalize of [normalizeCronJobCreate, normalizeCronJobPatch]) {
+    const payload = { ...command, env: {} };
+    expect(normalize({ payload })?.payload).toStrictEqual(payload);
+    expect(normalize({ payload: { ...command, env: undefined } })?.payload).toStrictEqual(command);
+  }
+});
+
+it("strips stale command env when switching to an agent turn", () => {
+  const payload = { kind: "agentTurn", message: "hi" };
+  expect(normalizeCronJobPatch({ payload: { ...payload, env: null } })?.payload).toStrictEqual(
+    payload,
+  );
+});
+
+it.each([{ argv: [] }, { argv: [123] }, { env: null }, { env: { FOO: 123 } }])(
+  "drops invalid stored command fields %j",
+  (fields) => {
+    const payload = { kind: "command", ...fields };
+    expect(normalizeCronJobInput({ payload })?.payload).toStrictEqual({ kind: "command" });
+  },
+);
 
 it("allows partial command patches without argv and strips stale argv on non-command payloads", () => {
   const payload = { kind: "command", cwd: "/repo" };

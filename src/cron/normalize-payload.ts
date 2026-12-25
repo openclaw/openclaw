@@ -25,15 +25,15 @@ function normalizeTrimmedStringArray(value: unknown): string[] | null | undefine
   return value === null ? null : undefined;
 }
 
-function normalizeCommandEnv(value: unknown): Record<string, string> {
+function normalizeCommandEnv(value: unknown): Record<string, string> | undefined {
   if (!isRecord(value)) {
-    throw new Error("command env must be an object with non-blank keys and string values");
+    return undefined;
   }
   const entries: Array<[string, string]> = [];
   for (const [rawKey, rawValue] of Object.entries(value)) {
     const key = normalizeOptionalString(rawKey);
     if (!key || typeof rawValue !== "string") {
-      throw new Error("command env must be an object with non-blank keys and string values");
+      return undefined;
     }
     entries.push([key, rawValue]);
   }
@@ -147,7 +147,7 @@ export function normalizeCronPayload(payload: UnknownRecord, authored = false): 
     const argv = normalizeCronCommandArgv(next.argv);
     if (argv) {
       next.argv = argv;
-    } else if (next.kind === "command" && next.argv !== undefined) {
+    } else if (authoredKind === "command" && next.argv !== undefined) {
       throw new Error("command argv must be a non-empty array of non-empty strings");
     } else {
       delete next.argv;
@@ -164,7 +164,14 @@ export function normalizeCronPayload(payload: UnknownRecord, authored = false): 
     }
   }
   if ("env" in next) {
-    next.env = normalizeCommandEnv(next.env);
+    const env = normalizeCommandEnv(next.env);
+    if (env !== undefined) {
+      next.env = env;
+    } else if (authoredKind === "command" && next.env !== undefined) {
+      throw new Error("command env must be an object with non-blank keys and string values");
+    } else {
+      delete next.env;
+    }
   }
   if ("input" in next && typeof next.input !== "string") {
     if (authoredKind === "command" && next.input !== undefined) {

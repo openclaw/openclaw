@@ -146,7 +146,9 @@ describe("cron service store seam coverage", () => {
       id: "stored-command",
       payload: { kind: "command", argv: ["true"] },
     });
-    await writeJobStore(storePath, [agentTurn, command]);
+    const invalidCommand = { ...command, id: "invalid-argv" };
+    const healthy = createReloadCronJob({ id: "healthy" });
+    await writeJobStore(storePath, [agentTurn, command, invalidCommand, healthy]);
     const db = openOpenClawStateDatabase().db;
     const setPayload = db.prepare(
       "UPDATE cron_jobs SET job_json = json_set(job_json, '$.payload', json(?)) WHERE job_id = ?",
@@ -160,13 +162,15 @@ describe("cron service store seam coverage", () => {
         fallbacks: [7],
         toolsAllow: "read",
         allowUnsafeExternalContent: "yes",
+        env: "bad",
       }),
       agentTurn.id,
     );
     setPayload.run(
-      JSON.stringify({ kind: "command", argv: ["true"], cwd: "   ", input: 7 }),
+      JSON.stringify({ kind: "command", argv: ["true"], cwd: "   ", input: 7, env: null }),
       command.id,
     );
+    setPayload.run(JSON.stringify({ kind: "command", argv: [] }), invalidCommand.id);
     const state = createStoreTestState(storePath);
 
     await ensureLoaded(state);
@@ -174,6 +178,10 @@ describe("cron service store seam coverage", () => {
     expect(state.store?.jobs.map((job) => [job.id, job.payload])).toEqual([
       [agentTurn.id, { kind: "agentTurn", message: "check" }],
       [command.id, { kind: "command", argv: ["true"] }],
+      [healthy.id, healthy.payload],
+    ]);
+    expect(await cronStoreModule.loadCronQuarantinedJobs(storePath)).toMatchObject([
+      { reason: "invalid-payload", job: { id: invalidCommand.id, payload: { argv: [] } } },
     ]);
   });
 
