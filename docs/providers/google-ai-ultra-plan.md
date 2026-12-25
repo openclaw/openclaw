@@ -153,7 +153,8 @@ Google's [pilot guide](https://ai.dev/connect) currently lists Google Search gro
 
 You can keep a plan sign-in and a Gemini API key under the `google` provider at the same time.
 
-- **The plan comes first for model requests.** When both are configured, OpenClaw uses your plan.
+- **Automatic model selection prefers the plan.** If your sign-in expires, plan models can disappear from `/model` even with a working API key.
+- **To use API billing in one session**, send `/model google/gemini-4-neon@<key-profile> -s`. Replace `<key-profile>` with the saved profile ID from `openclaw models status`. Never paste the key into chat.
 - **Image, video, and music generation use a Gemini API key.** The plan does not cover these requests. A key in the environment or provider config can be used and billed even when your auth order lists only the plan profile. With an explicit auth order, list a saved API-key profile in the order or bind it directly with `models.providers.google.apiKey` to use it for generation.
 - **Memory embeddings and audio/video understanding also need a Gemini API key.** OpenClaw uses a compatible key instead of the plan sign-in. The same key-selection rules apply as for generation.
 - **Image understanding works on the plan.** Choose a plan model for image understanding.
