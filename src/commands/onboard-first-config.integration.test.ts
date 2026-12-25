@@ -312,7 +312,12 @@ it.each(["remote", "imported", "read-only"] as const)(
   },
 );
 
-it.each(["config", "legacy sessions", "in-place database"] as const)(
+it.each([
+  "config",
+  "legacy sessions",
+  "in-place database",
+  ...(process.platform === "win32" ? [] : (["database permission change"] as const)),
+] as const)(
   "does not publish stale first-setup evidence after a concurrent %s write",
   async (kind) => {
     await withOpenClawTestState({ label: "first-config-commit" }, async (state) => {
@@ -328,6 +333,8 @@ it.each(["config", "legacy sessions", "in-place database"] as const)(
                   beforeCommit: async () => {
                     if (kind === "config") {
                       await state.writeConfig({ gateway: { mode: "remote" } });
+                    } else if (kind === "database permission change") {
+                      await fs.chmod(state.statePath("state", "openclaw.sqlite"), 0o400);
                     } else if (kind === "in-place database") {
                       using concurrent = new DatabaseSync(
                         state.statePath("state", "openclaw.sqlite"),

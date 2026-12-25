@@ -4,6 +4,8 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as hostMemory from "./host-memory.js";
+import { openNodeSqliteDatabase } from "./node-sqlite.js";
+import { withCreatedSqliteFiles } from "./sqlite-database-admission-descriptor.js";
 import { applySqlitePerformancePragmas } from "./sqlite-wal.js";
 
 const GIB = 1024 ** 3;
@@ -120,6 +122,25 @@ describe("SQLite performance PRAGMA scaling", () => {
     } finally {
       db.close();
     }
+  });
+
+  it("keeps mapped reads off only for files created in the observed first-write scope", async () => {
+    const dir = tempDirs.make("openclaw-sqlite-first-write-");
+    const fresh = path.join(dir, "new.sqlite");
+    const capture = (db: DatabaseSync) =>
+      withHostEnvironment(
+        { platform: "darwin", totalMemoryBytes: 16 * GIB, constrainedMemoryBytes: 0 },
+        () => captureAppliedPragmas(db, { journalPolicy: "wal" }),
+      );
+    const ordinary = ["PRAGMA cache_size = -16384;", "PRAGMA mmap_size = 268435456;"];
+    using retained = openNodeSqliteDatabase(path.join(dir, "retained.sqlite"));
+    await withCreatedSqliteFiles(async () => {
+      using created = openNodeSqliteDatabase(fresh);
+      expect(capture(created)).toEqual(["PRAGMA cache_size = -16384;", "PRAGMA mmap_size = 0;"]);
+      expect(capture(retained)).toEqual(ordinary);
+    });
+    using later = openNodeSqliteDatabase(fresh);
+    expect(capture(later)).toEqual(ordinary);
   });
 
   it("keeps the connection usable when optional cache tuning is rejected", () => {
