@@ -166,9 +166,13 @@ describe("gateway agent handler", () => {
     { source: "agent:ops:peer", owned: true, joins: true },
     { source: "agent:ops:send-only", owned: true, mayReadTarget: false },
     { source: "agent:main:poster", owned: true, deliver: true },
+    { source: "agent:main:parent", owned: true, spawnedBy: "agent:main:parent" },
   ])("records who a sessions_send run from $source answers", async (row) => {
-    const { source, owned, joins, mayReadTarget = true, deliver } = row;
+    const { source, owned, joins, mayReadTarget = true, deliver, spawnedBy } = row;
     primeMainAgentRun({ cfg: mocks.loadConfigReturn });
+    if (spawnedBy) {
+      mockMainSessionEntry({ sessionId: "existing-session-id", spawnedBy }, mocks.loadConfigReturn);
+    }
     mocks.registerAgentRunContext.mockClear();
     const runId = `test-peer-delivery-${source}`;
     await withSessionSendDelivery(

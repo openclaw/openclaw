@@ -329,10 +329,13 @@ export async function prepareAgentRunDispatch(
         delivery !== undefined &&
         (delivery.source.sessionKey !== delivery.target.sessionKey ||
           delivery.source.agentId !== delivery.target.agentId);
+      const childMayReportBackLater =
+        delivery !== undefined && params.sessionEntry?.spawnedBy === delivery.source.sessionKey;
       const webChatMayJoinPeerRun =
         replyOwnedByPeerSession &&
         controlUiVisible &&
         !params.delivery.deliver &&
+        !childMayReportBackLater &&
         delivery.mayReadTarget;
       if (replyOwnedByPeerSession) {
         const { agentId, sessionKey } = delivery.source;
