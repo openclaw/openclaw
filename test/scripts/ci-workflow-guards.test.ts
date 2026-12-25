@@ -1089,7 +1089,7 @@ AFTER_CD
       packages: "write",
     });
     expect(releaseWorkflow.jobs.approve.environment).toBe("docker-release");
-    expect(releaseWorkflow.jobs.publish.environment).toBeUndefined();
+    expect(releaseWorkflow.jobs.publish.environment).toBe("docker-publish");
     expect(releaseWorkflow.jobs.publish.needs).toContain("approve");
   });
 
