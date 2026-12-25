@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -294,6 +295,11 @@ it("preserves released historical file links without reopening the shared parent
     const privateRoot = path.join(workspaceRoot, "agent-private-12345678");
     const sharedRoot = path.join(workspaceRoot, "shared-a4d26868");
     await fs.mkdir(privateRoot, { recursive: true });
+    const retainedNames = Array.from(
+      { length: 12 },
+      (_, index) => `agent-history-${index}-12345678`,
+    );
+    await Promise.all(retainedNames.map((name) => fs.mkdir(path.join(workspaceRoot, name))));
     await fs.mkdir(sharedRoot);
     const casefoldDestination = process.env.OPENCLAW_TEST_SANDBOX_CASEFOLD_DESTINATION === "1";
     if (casefoldDestination) {
@@ -302,6 +308,8 @@ it("preserves released historical file links without reopening the shared parent
     await fs.chmod(sharedRoot, (await fs.stat(workspaceRoot)).mode & 0o7777);
     await fs.mkdir(projectRoot);
     await fs.writeFile(path.join(workspaceRoot, "notes.txt"), "existing shared work");
+    const unicodeName = "résumé.txt";
+    await fs.writeFile(path.join(workspaceRoot, unicodeName), "shared résumé");
     const originalFile = await fs.stat(path.join(workspaceRoot, "notes.txt"));
     await fs.writeFile(path.join(privateRoot, "secret.txt"), "private work");
     await fs.writeFile(path.join(projectRoot, "notes.txt"), "current project work");
@@ -469,6 +477,24 @@ it("preserves released historical file links without reopening the shared parent
     await expect(
       fs.stat(path.join(workspaceRoot, "shared-a4d26868", "agent-private-12345678")),
     ).rejects.toMatchObject({ code: "ENOENT" });
+    const syncReads = vi.spyOn(fsSync, "lstatSync");
+    const asyncReads = vi.spyOn(fs, "lstat");
+    try {
+      expect(await read(unicodeName, earlier)).toMatchObject([
+        true,
+        { file: { content: "shared résumé" } },
+      ]);
+      const retained = new Set(retainedNames.map((name) => path.join(sharedRoot, name)));
+      expect(syncReads.mock.calls.filter(([value]) => retained.has(String(value)))).toHaveLength(0);
+      const originalReads = asyncReads.mock.calls.filter(
+        ([value]) => value === path.join(workspaceRoot, unicodeName),
+      );
+      expect(originalReads.length).toBeGreaterThan(0);
+      expect(originalReads.length).toBeLessThanOrEqual(2);
+    } finally {
+      syncReads.mockRestore();
+      asyncReads.mockRestore();
+    }
     await upsertSessionEntryCore(target, {
       ...moved,
       priorWorkspace: { ...priorWorkspace, fileRoot: privateRoot },
