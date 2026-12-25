@@ -83,6 +83,7 @@ export type ChatHistoryResponse =
 export type ChatHistoryObservation = {
   owner: ChatHistorySessions;
   reconcile: ReturnType<ChatHistorySessions["captureReconcile"]>;
+  pendingInputRevision?: number;
   run?: ChatHistoryRunObservation;
 };
 

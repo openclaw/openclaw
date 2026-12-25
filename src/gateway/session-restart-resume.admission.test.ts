@@ -6,13 +6,13 @@ import { resolveSenderToolPolicy } from "../agents/sender-tool-policy.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { prepareInternalGetReplyOptions } from "../auto-reply/reply/get-reply.types.js";
-import {
-  buildSessionEventContext,
-  prepareSessionEventInput,
-} from "../auto-reply/reply/session-event-context.js";
+import { buildSessionEventContext } from "../auto-reply/reply/session-event-context.js";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
-import { readSessionEventTargetPermissionCeiling } from "../auto-reply/reply/session-event-target.js";
+import {
+  readSessionEventTargetOperatorAuthority,
+  readSessionEventTargetPermissionCeiling,
+} from "../auto-reply/reply/session-event-target.js";
 import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
@@ -934,7 +934,9 @@ it.each([
       const enqueue = vi
         .spyOn(sessionEvents, "enqueueSessionEventForHost")
         .mockImplementation((text, options) => {
-          const input = prepareSessionEventInput(text, options);
+          const authority =
+            options.expectedTarget &&
+            readSessionEventTargetOperatorAuthority(options.expectedTarget);
           const ctx = buildSessionEventContext({
             cfg,
             agentId: target.agentId,
@@ -951,8 +953,8 @@ it.each([
             assertCurrent() {},
           });
           resumed.push({
-            profileId: input.operatorAuthority?.profileId,
-            scopes: input.operatorAuthority?.scopes,
+            profileId: authority?.profileId,
+            scopes: authority?.scopes,
             sender: ctx.SenderId,
           });
           return {

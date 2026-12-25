@@ -763,12 +763,14 @@ describe("message tool group thread replies", () => {
     ["telegram", undefined, undefined],
     ["slack", "all", true],
     ["slack", "off", false],
+    ["slack", "first", false],
     ["discord", undefined, undefined],
   ] as const)(
     "labels source replies and observes only successful final text in the originating %s thread (replies %s)",
     async (channel, replyToMode, sameChannelThreadRequired) => {
       const sourceThread = channel === "discord" ? "123" : "42";
-      const sentThread = replyToMode === "off" ? undefined : sourceThread;
+      const topLevel = replyToMode === "off" || replyToMode === "first";
+      const sentThread = topLevel ? undefined : sourceThread;
       registerMessageChannel({
         ...createChannelTestPluginBase({ id: channel }),
         threading: { threadAddressing: channel === "slack" ? "message" : "address" },
@@ -876,6 +878,7 @@ describe("message tool group thread replies", () => {
         currentMessagingTarget: "123",
         currentThreadTs: sourceThread,
         replyToMode,
+        ...(replyToMode === "first" ? { hasRepliedRef: { value: true } } : {}),
       });
       const participant = { agentId: "reviewer", name: "Reviewer" };
       await withGroupThreadTurn(
@@ -926,7 +929,7 @@ describe("message tool group thread replies", () => {
         `**Reviewer**\n${"a".repeat(3_986)}🥐 Pass-through hook`,
         "Other room",
         "Other thread",
-        replyToMode === "off" ? "**Reviewer**\nTop-level send" : "Top-level send",
+        topLevel ? "**Reviewer**\nTop-level send" : "Top-level send",
         "**Reviewer**\nSource-thread send",
         "**Reviewer**\nRedirected reply",
         "**Reviewer**\nNO_REPLY",
@@ -938,7 +941,7 @@ describe("message tool group thread replies", () => {
         [{ text: "Final reply" }],
         [{ text: "**Reviewer**\nRewritten visible final" }],
         [{ text: `**Reviewer**\n${"a".repeat(3_986)}` }],
-        ...(replyToMode === "off" ? [[{ text: "Top-level send" }]] : []),
+        ...(topLevel ? [[{ text: "Top-level send" }]] : []),
         [{ text: "Source-thread send" }],
         [{ text: "NO_REPLY" }],
         [{ mediaUrl: "https://example.com/group-thread.png" }],
