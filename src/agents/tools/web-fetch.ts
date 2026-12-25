@@ -21,6 +21,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Type, type Static } from "typebox";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
+import { pathExists } from "../../infra/fs-safe.js";
 import type { GuardedFetchResult } from "../../infra/net/fetch-guard.js";
 import {
   assertHostnameAllowedWithPolicy,
@@ -898,17 +899,18 @@ export function createWebFetchTool(options?: {
             const spill = cached.value.spill;
             const sandbox = fetchOutput.sandbox;
             const available =
-              !sandbox ||
               !isRecord(spill) ||
               typeof spill.path !== "string" ||
-              (
-                await sandbox.bridge?.stat({
-                  filePath: spill.path,
-                  cwd: sandbox.root,
-                  expectedPolicyPath: spill.path,
-                  signal,
-                })
-              )?.type === "file";
+              (sandbox
+                ? (
+                    await sandbox.bridge?.stat({
+                      filePath: spill.path,
+                      cwd: sandbox.root,
+                      expectedPolicyPath: spill.path,
+                      signal,
+                    })
+                  )?.type === "file"
+                : await pathExists(spill.path));
             throwIfFetchAborted(signal);
             if (available) {
               return { ...cached.value, cached: true };

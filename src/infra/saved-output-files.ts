@@ -53,23 +53,21 @@ function expireFolder(
     return "kept";
   }
   const expired: { file: string; size: number }[] = [];
-  let kept = false;
-  let complete = false;
+  let outcome: "kept" | "partial" | "removed" = "partial";
   const directory = opendirSync(entry);
   try {
     while (expired.length < limit) {
       const child = directory.readSync();
       if (!child) {
-        complete = true;
+        outcome = "removed";
         break;
       }
       const file = path.join(entry, child.name);
       const stat = lstatSync(file);
-      if (stat.isFile() && stat.mtimeMs < cutoff) {
-        expired.push({ file, size: stat.size });
-      } else {
-        kept = true;
+      if (!stat.isFile() || stat.mtimeMs >= cutoff) {
+        return "kept";
       }
+      expired.push({ file, size: stat.size });
     }
   } finally {
     directory.closeSync();
@@ -78,11 +76,10 @@ function expireFolder(
     for (const { file, size } of expired) {
       remove(file, size);
     }
-    if (!complete || kept) {
-      return complete ? "kept" : "partial";
+    if (outcome === "removed") {
+      rmdirSync(entry);
     }
-    rmdirSync(entry);
-    return "removed";
+    return outcome;
   } finally {
     if (existsSync(entry)) {
       utimesSync(entry, folder.atime, folder.mtime);

@@ -288,6 +288,18 @@ describe("web_fetch", () => {
     );
   });
 
+  it("fetches again when the cached result's saved output is gone", async () => {
+    failDirectFetch();
+    setProvider(async () => ({ text: "host spill content ".repeat(500) }));
+    const owner = { agentId: "main", sessionId: randomUUID() };
+    const tool = fallbackTool({ maxChars: 800 }, owner);
+    const first = await fetchDetails(tool, "https://example.com/expired-spill");
+    await rm(first.spill!.path);
+    const second = await fetchDetails(tool, "https://example.com/expired-spill");
+    expect(second.cached).toBeUndefined();
+    await expect(readFile(second.spill!.path, "utf8")).resolves.toContain("host spill content");
+  });
+
   it("preserves short source-truncated provider results through cache", async () => {
     failDirectFetch();
     const providerExecute = vi.fn(async () => ({

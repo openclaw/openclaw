@@ -123,6 +123,12 @@ describe("session-owned spill reads", () => {
     await expect(
       read.execute("missing", { path: path.join(path.dirname(file), "notes.log") }),
     ).rejects.not.toThrow(/expired/u);
+    if (only) {
+      const outside = path.join(tmpdir(), "elsewhere", path.basename(path.dirname(file)));
+      await expect(
+        read.execute("outside", { path: path.join(outside, path.basename(file)) }),
+      ).rejects.toThrow(/(root|workspace)/iu);
+    }
   });
 
   it("allows aliases of exactly the issued file, not its neighbour", async () => {

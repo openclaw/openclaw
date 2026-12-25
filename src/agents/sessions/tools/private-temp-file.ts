@@ -59,7 +59,7 @@ export async function readOwnSpillExpiry(
   owner: SpillOwner,
   filePath: string,
 ): Promise<string | undefined> {
-  if (basename(dirname(filePath)) !== basename(resolveSpillDir(owner))) {
+  if (dirname(filePath) !== resolveSpillDir(owner)) {
     return undefined;
   }
   return lstat(filePath).then(

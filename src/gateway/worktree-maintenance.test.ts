@@ -14,6 +14,7 @@ import {
   openPrivateTempFileStream,
   spillFolderName,
   spillRootName,
+  writePrivateTempFile,
 } from "../agents/sessions/tools/private-temp-file.js";
 import { WorktreeGcProgress } from "../agents/worktrees/gc-progress.js";
 import { formatWorktreeGcResult } from "../agents/worktrees/gc-result.js";
@@ -25,7 +26,9 @@ import {
   resetConfigRuntimeState,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -186,7 +189,11 @@ it.runIf(process.platform !== "win32")(
       };
       const record = (key: string, days: number, sessionId: string, earlier?: string[]) =>
         replaceSessionEntry(
-          { agentId: "main", sessionKey: `agent:main:${key}` },
+          {
+            agentId: "main",
+            sessionKey: `agent:main:${key}`,
+            storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+          },
           { sessionId, updatedAt: now - days * day, usageFamilySessionIds: earlier },
         );
       await record("idle", 8, "idle");
@@ -265,6 +272,34 @@ it.runIf(process.platform !== "win32")(
       closeOpenClawStateDatabaseForTest();
       await dirs.cleanup();
     }
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "keeps chat output when the sessions of one agent cannot be read",
+  async () => {
+    const stateDir = tempDirs.make("worktree-maintenance-state-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    const now = 1_800_000_000_000;
+    const owner = { agentId: "other", sessionId: "unknown" };
+    const file = await writePrivateTempFile("openclaw-exec", "proof", { owner });
+    for (const entry of [file, path.dirname(file)]) {
+      await fs.utimes(entry, 1, 1);
+    }
+    const database = resolveSqliteTargetFromSessionStorePath(
+      resolveSessionStorePathCore(undefined, { agentId: "other" }),
+      { agentId: "other" },
+    ).path;
+    await fs.mkdir(path.dirname(database), { recursive: true });
+    await fs.symlink(path.join(stateDir, "unreadable.sqlite"), database);
+    await using fixture = maintenanceFixture({ agents: { entries: { main: {}, other: {} } } });
+    fixture.clock.setTime(now);
+    fixture.start().request();
+    await fixture.run();
+    expect(fixture.onError).toHaveBeenCalledWith(
+      expect.stringContaining("sessions of other cannot be read"),
+    );
+    await expect(fs.readFile(file, "utf8")).resolves.toBe("proof");
   },
 );
 
