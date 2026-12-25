@@ -639,7 +639,7 @@ export async function restoreOwnCancelledInputs(
   sessionId: ChatState["currentSessionId"],
   agentId: string | undefined,
   commit?: CommitOwnInputs,
-  queued?: ChatPendingInputView["queuedInputs"],
+  candidates?: ReadonlyMap<string, string>,
 ): Promise<void> {
   const current = () =>
     ownsRequest() &&
@@ -648,12 +648,6 @@ export async function restoreOwnCancelledInputs(
     resolveUiSelectedSessionAgentId(state) === agentId;
   if (!current() || !state.client) {
     return;
-  }
-  const candidates = queued && new Map(getChatPendingInputs(state)?.ownCancellationRuns);
-  for (const input of queued ?? []) {
-    if (input.runId) {
-      candidates?.set(input.runId, input.id);
-    }
   }
   try {
     const result = await state.client.request<{

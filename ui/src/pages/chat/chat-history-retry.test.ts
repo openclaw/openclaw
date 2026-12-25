@@ -2093,6 +2093,9 @@ describe("shared chat history transient recovery", () => {
     ["first", "mixed activity"],
     ["first window", "same run mixed"],
     ["first server", "unkeyed final"],
+    ["retry cursor", "unkeyed final"],
+    ["retry server", "same run mixed"],
+    ["superseded", "unkeyed final"],
     ["late", "tool"],
     ["late", "same run tool"],
     ["late", "mixed activity"],
@@ -2127,8 +2130,10 @@ describe("shared chat history transient recovery", () => {
         __openclaw: { id: "friday-time", seq: 4, runId: "run" },
       };
       state.chatMessages = [prompt];
-      const first = path.startsWith("first");
-      const server = path === "first server";
+      const superseded = path === "superseded";
+      const first = path.startsWith("first") || superseded;
+      const discovers = path.startsWith("retry ");
+      const server = path.endsWith("server");
       const window = path.endsWith("window");
       if (window) {
         chatHistoryRequests(state).windowReset = { isCurrent: () => true };
@@ -2136,14 +2141,27 @@ describe("shared chat history transient recovery", () => {
         setChatHistoryCursor(state, "prior");
       }
       const reload = () => loadChatHistory(state, { deferBranches: true });
-      const attempt = reload();
-      if (!window && !server) {
-        socket.emitMessage(gatewaySuccessFrame(history()[0].id, { kind: "reset" }));
+      const rejectCursor = async () => {
+        const request = history().at(-1)!;
+        expect(request.params.cursor).toBe("prior");
+        socket.emitMessage(gatewaySuccessFrame(request.id, { kind: "reset" }));
         await vi.advanceTimersByTimeAsync(0);
+      };
+      const attempt = reload();
+      if (!window && !server && !discovers) {
+        await rejectCursor();
       }
       if (!first) {
         await vi.advanceTimersByTimeAsync(31_000);
-        reply(history()[window ? 0 : 1].id, []);
+        reply(history()[window || discovers ? 0 : 1].id, []);
+        if (discovers) {
+          await vi.advanceTimersByTimeAsync(29_000);
+          await attempt;
+          expect(getChatHistoryLoadState(state)).toMatchObject({
+            phase: "failed",
+            retryable: true,
+          });
+        }
       }
       handleChatGatewayEvent(state, {
         sessionKey: "main",
@@ -2155,7 +2173,7 @@ describe("shared chat history transient recovery", () => {
             ? { role: "assistant", content: "7:30", stopReason: "stop" }
             : live,
       });
-      await vi.advanceTimersByTimeAsync(first ? 15_000 : 29_000);
+      await vi.advanceTimersByTimeAsync(first || discovers ? 15_000 : 29_000);
       if (first) {
         expect(getChatHistoryLoadState(state).phase).toBe("in-flight");
         expect(history()).toHaveLength(window || server ? 1 : 2);
@@ -2166,7 +2184,16 @@ describe("shared chat history transient recovery", () => {
       }
       const before = state.chatMessages;
       const prior = state.chatHistoryCursor;
-      const manual = path === "manual" ? reload() : undefined;
+      const manual = path === "manual" || discovers ? reload() : undefined;
+      if (superseded) {
+        const priorRequest = history().at(-1)!;
+        void loadChatHistory(state, { deferBranches: true, supersedeInFlight: true });
+        reply(priorRequest.id, []);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      if (path === "retry cursor" || superseded) {
+        await rejectCursor();
+      }
       const pending = history().at(-1)!;
       const other = kind.startsWith("same run") ? "run" : "weekend";
       const partial = {
@@ -2176,7 +2203,7 @@ describe("shared chat history transient recovery", () => {
           lastRunId: other,
           status: "done",
           hasActiveRun: false,
-          ...(first || kind === "other leaf" || kind === "same run tool"
+          ...(first || discovers || kind === "other leaf" || kind === "same run tool"
             ? { activeLeafEntryId: "activity" }
             : {}),
         },
@@ -3515,6 +3542,86 @@ describe("shared chat history transient recovery", () => {
       expect(view.queuedCount).toBe(expected.length);
       expect(view.queueBefore).toBe(superseded ? 20 : 21);
       expect(view.ownCancellationRuns).toBeUndefined();
+    },
+  );
+
+  it.each(["Retry", "Latest", "consumed"] as const)(
+    "keeps a confirmed invitee revocation when a complete page omitted the chip (%s)",
+    async (kind) => {
+      const { client, socket, reads, reply } = await connectHistoryClient({ holdOwn: true });
+      const own = "chat.pendingInputs.own";
+      const state = makeChatHost({
+        client,
+        sessionKey: "main",
+        currentSessionId: "s",
+        hello: gatewayHelloForMethods(["chat.history", own], ["operator.read"]),
+      });
+      const history = () => reads().filter((frame) => frame.method === "chat.history");
+      const { first, later } = queuedPair();
+      const sessionInfo = {
+        key: "main",
+        sessionId: "s",
+        sharingRole: "member",
+        invitedAccess: "send",
+      };
+      const reload = () => loadChatHistory(state, { deferBranches: true });
+      const opening = reload();
+      socket.emitMessage(
+        gatewaySuccessFrame(history()[0].id, {
+          sessionInfo,
+          messages: [],
+          pendingInputs: { items: [first, later], total: 2, queuedCount: 2 },
+        }),
+      );
+      await opening;
+      const view = getChatPendingInputs(state)!;
+      const attempt = reload();
+      await vi.advanceTimersByTimeAsync(31_000);
+      reply(history()[1].id, []);
+      await vi.advanceTimersByTimeAsync(29_000);
+      await attempt;
+      await vi.dynamicImportSettled();
+      const lookup = reads().filter((frame) => frame.method === own);
+      expect(lookup).toHaveLength(1);
+      const fresh =
+        kind === "Latest" ? requestPendingInputPage(state, undefined, "refresh") : reload();
+      await vi.dynamicImportSettled();
+      const request = history().at(-1)!;
+      expect(request.params.inputRunIds).toEqual([first.runId, later.runId]);
+      socket.emitMessage(
+        gatewaySuccessFrame(request.id, {
+          sessionId: "s",
+          sessionInfo,
+          messages: [],
+          pendingInputs: { items: [later], total: 1, queuedCount: 1 },
+          inputReceipts: [
+            { runId: later.runId, state: "pending", queued: true },
+            ...(kind === "consumed"
+              ? [{ runId: first.runId, state: "consumed", consumedByEventId: "saved" }]
+              : []),
+          ],
+        }),
+      );
+      await fresh;
+      expect(view.page.items).toEqual([later]);
+      expect(view.queuedInputs.map((row) => row.id)).toEqual([later.id]);
+      const cancelled = { ...first, queued: undefined, state: "cancelled", endCause: "revoked" };
+      socket.emitMessage(
+        gatewaySuccessFrame(lookup[0].id, {
+          sessionId: "s",
+          pendingInputs: { items: [cancelled], total: 1, queuedCount: 0 },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getChatPendingInputs(state)).toBe(view);
+      expect(view.page.items).toEqual(kind === "consumed" ? [later] : [later, cancelled]);
+      expect(view.queuedInputs.map((row) => row.id)).toEqual([later.id]);
+      expect(view.queuedCount).toBe(1);
+      expect(view.ownCancellationRuns).toBeUndefined();
+      expect(reads().filter((frame) => frame.method === own)).toHaveLength(1);
+      expect(
+        reads().some((frame) => frame.method === "chat.send" || frame.method === "chat.abort"),
+      ).toBe(false);
     },
   );
 

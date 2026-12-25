@@ -463,6 +463,12 @@ export async function loadOwnCancelledInputs(
   const agentId = resolveUiSelectedSessionAgentId(state);
   const view = queued && getChatPendingInputs(state);
   const observed = view && (view.ownCancellationRuns ??= new Map());
+  for (const input of queued ?? []) {
+    if (input.runId) {
+      observed?.set(input.runId, input.id);
+    }
+  }
+  const candidates = observed && new Map(observed);
   try {
     const { restoreOwnCancelledInputs } = await loadPendingInputRuntime();
     await restoreOwnCancelledInputs(
@@ -472,7 +478,7 @@ export async function loadOwnCancelledInputs(
       currentSessionId,
       agentId,
       commit,
-      queued,
+      candidates,
     );
   } catch {
   } finally {

@@ -90,6 +90,7 @@ type ResetRead = {
   client: NonNullable<ChatState["client"]>;
   connectionEpoch: number;
   projection: ReturnType<typeof getChatSessionProjection>;
+  reset: boolean;
   runId?: string;
   failure?: Extract<ReturnType<typeof chatHistoryRequests>["historyLoad"], { phase: "failed" }>;
 };
@@ -353,8 +354,21 @@ export async function hydrateChatHistory(
   let retainedHistory: ChatHistoryRecovery | undefined;
   let resetOwner: ResetOwner;
   let beforeReset = recovered?.beforeReset;
-  let retriedRunId: string | undefined;
+  let resetRunId = turn?.runId;
   let beforeCursorRead = recovered?.beforeCursorRead;
+  const rememberRead = (failure?: ResetRead["failure"]) => {
+    const owner = resetOwner ?? failure;
+    if (owner) {
+      resetReads.set(owner, {
+        client,
+        connectionEpoch,
+        projection: beforeReset ?? beforeCursorRead ?? atRead,
+        runId: resetRunId,
+        reset: Boolean(beforeReset),
+        failure,
+      });
+    }
+  };
   let continuation: Promise<void> | undefined;
   let waiting: typeof requests.historyLoad;
   const release = () => {
@@ -489,24 +503,27 @@ export async function hydrateChatHistory(
     const localReset = requests.windowReset?.isCurrent() ? requests.windowReset : undefined;
     resetOwner = state.chatHistoryCursor ?? localReset;
     const receipt = resetOwner ?? retry;
-    const prior = receipt && resetReads.get(receipt);
-    if (
-      prior?.client === client &&
-      prior.connectionEpoch === connectionEpoch &&
-      prior.projection.scope.sessionId === atRead.scope.sessionId
-    ) {
-      if (retry && prior.failure === retry) {
+    const saved = receipt && resetReads.get(receipt);
+    const prior =
+      saved?.client === client &&
+      saved.connectionEpoch === connectionEpoch &&
+      saved.projection.scope.sessionId === atRead.scope.sessionId
+        ? saved
+        : undefined;
+    const retryRead = retry && prior?.failure === retry ? retry : undefined;
+    if (prior && (prior.reset || retryRead)) {
+      resetRunId ??= prior.runId;
+      beforeCursorRead ??= prior.projection;
+      if (prior.reset && retryRead) {
         beforeReset ??= prior.projection;
-        retriedRunId = prior.runId;
         cursor = undefined;
-      } else if (cursor !== undefined) {
-        beforeCursorRead ??= prior.projection;
       }
     }
     if (cursor !== undefined) {
       beforeCursorRead ??= getChatSessionProjection(state);
     } else if (localReset) {
-      beforeReset ??= atRead;
+      beforeReset ??= beforeCursorRead ?? atRead;
+      rememberRead();
     }
     const compactReceipt = matchesOpeningReceipt(true);
     const compactOpening = shouldRequestCompactOpening(state, compactReceipt);
@@ -543,9 +560,7 @@ export async function hydrateChatHistory(
     if (isHistoryCursor(response) && response.kind === "reset") {
       delete requests.sendTarget;
       beforeReset ??= beforeCursorRead ?? atRead;
-      if (resetOwner) {
-        resetReads.set(resetOwner, { client, connectionEpoch, projection: beforeReset });
-      }
+      rememberRead();
       if (!resumedLookup && !inputSnapshot.view?.ownOnly) {
         inputSnapshot = captureInputs(state);
       }
@@ -624,9 +639,8 @@ export async function hydrateChatHistory(
       }
     }
     const nextSessionId = historySessionId(response);
-    const resetRunId = retriedRunId ?? turn?.runId;
     if (!isHistoryCursor(response) && (response.windowReset || requests.windowReset?.isCurrent())) {
-      beforeReset ??= atRead;
+      beforeReset ??= beforeCursorRead ?? atRead;
     }
     const displayed = resetRunId && beforeReset && completedReply(state.chatMessages, resetRunId);
     const decision =
@@ -641,8 +655,9 @@ export async function hydrateChatHistory(
           )
         : undefined;
     if (decision === "incomplete") {
-      if (retry && retriedRunId) {
-        setChatHistoryLoad(state, retry);
+      if (retryRead) {
+        rememberRead(retryRead);
+        setChatHistoryLoad(state, retryRead);
         return undefined;
       }
       throw new GatewayRequestError({
@@ -966,14 +981,8 @@ export async function hydrateChatHistory(
       outcome,
     } as const;
     waiting = suppressed ? { phase: "idle" } : failure;
-    if (beforeReset) {
-      resetReads.set(resetOwner ?? failure, {
-        client,
-        connectionEpoch,
-        failure,
-        projection: beforeReset,
-        runId: retriedRunId ?? turn?.runId,
-      });
+    if (beforeReset || (resetRunId && !suppressed)) {
+      rememberRead(failure);
     }
     setChatHistoryLoad(state, waiting);
     if (!timedOut && !retainedFailure) {
