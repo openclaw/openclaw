@@ -80,8 +80,13 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           }
           return result;
         });
+    const signal =
+      this.cliSignal && opts?.signal
+        ? AbortSignal.any([this.cliSignal, opts.signal])
+        : (this.cliSignal ?? opts?.signal);
     const results = await this.searchCandidates(normalizedQuery, {
       ...opts,
+      signal,
       maxResults: candidateMaxResults,
       minScore,
       onPartialResults: opts?.onPartialResults
