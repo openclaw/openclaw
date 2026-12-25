@@ -378,12 +378,12 @@ describe("startAgentRunExecution Gateway ownership", () => {
       await replaceSessionEntry({ agentId, sessionKey, storePath: path }, entry);
       using rows = await createTestProjection({ cfg, modelCatalog: [] });
       const turn = await acquireIncognitoInput(agentId, sessionKey, path);
-      cleanup.defer(turn.release);
+      cleanup.defer(() => turn.release());
       const input = await acquireIncognitoInput(agentId, sessionKey, path);
-      cleanup.defer(input.release);
+      cleanup.defer(() => input.release());
       const recorder = expectDefined(params.prepared.userTurn.recorder, "pending input recorder");
       recorder.withPendingInput = (run) => runWithSessionActorStorage(input.binding, run);
-      recorder.waitForPendingInputSettlement = input.release;
+      recorder.waitForPendingInputSettlement = () => input.release();
       Object.assign(params, {
         requestedSessionKey: sessionKey,
         resolvedSessionKey: sessionKey,
