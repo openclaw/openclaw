@@ -168,6 +168,7 @@ export type SessionEventOptions = {
   replyExpectation?: "optional";
   assertCurrent?: () => void;
   recoverScriptWake?: { row: SessionPendingInputRow; origin: ScriptWakeOrigin };
+  recoverQueuedInput?: SessionPendingInputRow;
 };
 
 export type SessionEventSourcePolicy = Readonly<
