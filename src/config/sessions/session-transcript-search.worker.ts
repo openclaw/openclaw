@@ -767,6 +767,23 @@ export function readSearchExchanges(
       exchanges.set(session_id, parts);
     }
   }
+  const missing = sessions.filter(({ sessionId }) => !exchanges.has(sessionId));
+  const rebuilding = new Set(
+    missing.length
+      ? executeSqliteQuerySync(
+          db,
+          kysely
+            .selectFrom("session_transcript_index_state")
+            .select("session_id")
+            .where(
+              "session_id",
+              "in",
+              missing.map(({ sessionId }) => sessionId),
+            )
+            .where("needs_rebuild", "!=", 0),
+        ).rows.map((row) => row.session_id)
+      : [],
+  );
   const samples = sessions.map(({ sessionId }) => {
     const parts = exchanges.get(sessionId);
     return !parts || parts.length <= 3
@@ -774,16 +791,19 @@ export function readSearchExchanges(
       : [parts[0]!, parts[Math.floor(parts.length / 2)]!, parts.at(-1)!];
   });
   const ids = samples.flatMap((parts) => parts?.flat() ?? []);
-  if (!ids.length) {
-    return sessions.map(() => undefined);
-  }
-  const selected = executeSqliteQuerySync(
-    db,
-    kysely
-      .selectFrom("session_transcript_fts")
-      .where((eb) => eb(rowId, "in", ids))
-      .select([rowId.as("id"), "text"]),
-  ).rows;
+  const selected = !ids.length
+    ? []
+    : executeSqliteQuerySync(
+        db,
+        kysely
+          .selectFrom("session_transcript_fts")
+          .where((eb) => eb(rowId, "in", ids))
+          .select([rowId.as("id"), "text"]),
+      ).rows;
   const texts = new Map(selected.map(({ id, text }) => [id, text?.slice(0, 1024)]));
-  return samples.map((parts) => parts?.map((pair) => pair.map((id) => texts.get(id)).join("\n")));
+  return samples.map((parts, i) =>
+    rebuilding.has(sessions[i]!.sessionId)
+      ? null
+      : parts?.map((pair) => pair.map((id) => texts.get(id)).join("\n")),
+  );
 }

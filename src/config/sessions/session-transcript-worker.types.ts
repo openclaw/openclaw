@@ -550,7 +550,7 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
     "session-title-fields": { kind: "session-title-fields"; fields: SessionTitleFields };
     "session-search-titles": {
       kind: "session-search-titles";
-      titles: (string | string[] | undefined)[];
+      titles: (string | string[] | null | undefined)[];
     };
     "transcript-watermark": { kind: "transcript-watermark"; watermark: SessionTranscriptWatermark };
     "transcript-report": { kind: "transcript-report"; result: SessionTranscriptReportReadResult };

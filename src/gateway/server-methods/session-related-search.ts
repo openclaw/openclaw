@@ -42,7 +42,7 @@ async function documents(rows: SelectionRow[], signal: AbortSignal, failed?: Set
   });
   for (const [row, texts] of parts) {
     const title = sessionSearchTitle(row)?.slice(0, 256);
-    if (title) {
+    if (title && texts) {
       texts[0] = title + "\n" + texts[0];
     }
   }
@@ -58,6 +58,30 @@ export function createRelatedIndex(
   waitForPostReadyWork?: () => Promise<void>,
 ) {
   const cache = new Map<string, Indexed>();
+  const rebuilding = new Set<string>();
+  const watchers = new Map<
+    AbortSignal,
+    { ids: Set<string>; notify: (row: SelectionRow) => void }
+  >();
+  function unwatch(this: AbortSignal) {
+    watchers.delete(this);
+    this.removeEventListener("abort", unwatch);
+  }
+  function finishRebuild(id: string, row?: SelectionRow) {
+    if (!rebuilding.delete(id)) {
+      return;
+    }
+    for (const [connection, watcher] of watchers) {
+      if (watcher.ids.delete(id)) {
+        if (!watcher.ids.size) {
+          unwatch.call(connection);
+        }
+        if (row) {
+          watcher.notify(row);
+        }
+      }
+    }
+  }
   const pending = new Set<string>();
   const changed = new Set<string>();
   let unreadable = new Set<string>();
@@ -72,6 +96,9 @@ export function createRelatedIndex(
     active?.abort();
     active = undefined;
     cache.clear();
+    for (const id of rebuilding) {
+      finishRebuild(id);
+    }
     pending.clear();
     changed.clear();
     unreadable = new Set<string>();
@@ -101,6 +128,7 @@ export function createRelatedIndex(
         }
       }
       pending.delete(id);
+      finishRebuild(id);
       cache.delete(id);
     }
     return result;
@@ -120,13 +148,23 @@ export function createRelatedIndex(
       pending.delete(id);
     }
   }
-  async function indexRow(row: SelectionRow, parts: string[] | undefined, signal: AbortSignal) {
+  async function indexRow(
+    row: SelectionRow,
+    parts: string[] | null | undefined,
+    signal: AbortSignal,
+  ) {
     const id = rowId(row);
     const current = () => !changed.has(row.key) && rows.has(id);
     if (!current()) {
       return;
     }
+    if (parts === null) {
+      rebuilding.add(id);
+      cache.delete(id);
+      return;
+    }
     if (!parts?.length) {
+      finishRebuild(id);
       cache.delete(id);
       return;
     }
@@ -148,6 +186,7 @@ export function createRelatedIndex(
     }
     if (current()) {
       cache.set(id, { digest, vectors: batch.vectors });
+      finishRebuild(id, row);
     }
   }
   async function drain() {
@@ -164,6 +203,11 @@ export function createRelatedIndex(
       signal.throwIfAborted();
       if (full) {
         pending.clear();
+        for (const id of rebuilding) {
+          if (!rows.has(id)) {
+            finishRebuild(id);
+          }
+        }
         for (const id of cache.keys()) {
           if (!rows.has(id)) {
             cache.delete(id);
@@ -246,6 +290,7 @@ export function createRelatedIndex(
   function forget(key: string) {
     for (const id of byKey.get("key:" + key) ?? []) {
       pending.delete(id);
+      finishRebuild(id);
       cache.delete(id);
     }
   }
@@ -261,7 +306,29 @@ export function createRelatedIndex(
   });
   schedule(0);
   return {
+    watchRebuilds(
+      connection: AbortSignal,
+      candidates: SelectionRow[],
+      notify: (row: SelectionRow) => void,
+    ) {
+      if (!rebuilding.size || connection.aborted) {
+        return;
+      }
+      unwatch.call(connection);
+      const ids = new Set<string>();
+      for (const row of candidates) {
+        const id = rowId(row);
+        if (rebuilding.has(id) && eligible(row)) {
+          ids.add(id);
+        }
+      }
+      if (ids.size) {
+        watchers.set(connection, { ids, notify });
+        connection.addEventListener("abort", unwatch, { once: true });
+      }
+    },
     remove(id: string) {
+      finishRebuild(id);
       pending.delete(id);
       cache.delete(id);
       const row = rows.get(id);
@@ -287,6 +354,7 @@ export function createRelatedIndex(
       if (!enabled() || !localEmbeddingsEnabled() || !candidates.some(eligible)) {
         return { rows: [], indexing: false };
       }
+      const wasIndexing = indexing();
       const miss = () => {
         if (failure && unfinished()) {
           throw new RelatedSearchError(failure);
@@ -294,7 +362,7 @@ export function createRelatedIndex(
         if (candidates.some(({ key }) => unreadable.has(key))) {
           throw new RelatedSearchError("documents");
         }
-        return { rows: [], indexing: indexing() };
+        return { rows: [], indexing: wasIndexing || indexing() };
       };
       if (!candidates.some((row) => eligible(row) && cache.has(rowId(row)))) {
         if (full) {
@@ -329,7 +397,6 @@ export function createRelatedIndex(
         }
       }
       if (hit) {
-        const wasIndexing = indexing();
         const parts = (await documents([hit], signal)).get(hit);
         if (parts && cache.get(rowId(hit))?.digest === hash("sha256", JSON.stringify(parts))) {
           return { rows: [hit], indexing: wasIndexing || indexing() };

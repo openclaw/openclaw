@@ -304,6 +304,7 @@ export function createSessionRowProjectionFixture(params: {
   };
   const projection: SessionRowProjection = {
     relatedIndex: {
+      watchRebuilds() {},
       remove() {},
       dispose() {},
       search: async () => ({ rows: [], indexing: false }),

@@ -25,6 +25,8 @@ import {
   removeSessionMember,
 } from "../../config/sessions/session-sharing-store.js";
 import { readSessionTranscriptIndexStatus } from "../../config/sessions/session-transcript-projection-writer.js";
+import { markRebuild } from "../../config/sessions/session-transcript-reconcile.fixtures.test-support.js";
+import { reconcileSessionTranscriptIndexes } from "../../config/sessions/session-transcript-reconcile.js";
 import * as transcriptSearch from "../../config/sessions/session-transcript-search.js";
 import * as sessionTargets from "../../config/sessions/targets-runtime.js";
 import { timedMessageEvent } from "../../config/sessions/transcript-message.test-support.js";
@@ -777,6 +779,47 @@ test("only ranks accessible chats while the local embeddings lab is enabled", as
     );
     expect(await matches(request.query)).toEqual([]);
     expect(lookup).not.toHaveBeenCalled();
+  });
+});
+
+test("a settled related search refreshes when its transcript finishes rebuilding", async () => {
+  await withSearchState(async () => {
+    const owner = ensureProfileForEmail("rebuild-reader@example.test").id;
+    const context = requestContext({
+      agents: { entries: { main: {} }, defaults: { experimental: { localEmbeddings: true } } },
+    });
+    setRuntimeConfigSnapshot(context.getRuntimeConfig());
+    const key = await seed("main", "tap", owner, "A dripping tap");
+    const options = { agentId: "main" };
+    runOpenClawAgentWriteTransaction(({ db }) => markRebuild(db, "main-tap"), options);
+    const broadcast = vi.fn();
+    context.broadcastToConnIds = broadcast;
+    const client = identifiedClient(owner);
+    client.connId = "reader";
+    client.connectionSignal = new AbortController().signal;
+    vi.spyOn(embeddings, "encodeLocalTexts").mockResolvedValue({
+      model: "hs",
+      vectors: [Float32Array.of(1)],
+    });
+    const find = () =>
+      search(context, client, {
+        query: "leaky faucet",
+        scope: { agentId: "main", relatedChats: true },
+      });
+    await expect.poll(async () => (await find()).payload).toEqual({ results: [], sessions: [] });
+    expect(broadcast).not.toHaveBeenCalled();
+    await reconcileSessionTranscriptIndexes(options);
+    await expect
+      .poll(() => broadcast.mock.calls)
+      .toEqual([
+        [
+          "sessions.search.changed",
+          {},
+          new Set(["reader"]),
+          { sessionKeys: [key], agentId: "main" },
+        ],
+      ]);
+    expect((await find()).payload?.sessions?.map((row) => row.key)).toEqual([key]);
   });
 });
 

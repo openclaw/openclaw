@@ -169,6 +169,7 @@ export class CommandPaletteState {
   private sessionSearchRead: { promise: Promise<void> } | undefined;
   private sessionSearchStatus: SessionSearchStatus = null;
   private sessionSearchPartial = false;
+  private refreshRelated?: () => void;
   private sessionSearchIndexing = false;
   private sessionSearchTruncation: "more" | "none-recent" | null = null;
 
@@ -254,6 +255,10 @@ export class CommandPaletteState {
   readonly handleGatewayEvent: Parameters<ApplicationContext["gateway"]["subscribeEvents"]>[0] = (
     event,
   ) => {
+    if (event.event === "sessions.search.changed") {
+      this.refreshRelated?.();
+      return;
+    }
     const invalidation = modelCatalogEventInvalidation(event);
     const cron = this.context && isCronInventoryInvalidation(event);
     if (invalidation === "clear") {
@@ -439,6 +444,7 @@ export class CommandPaletteState {
   };
 
   private invalidateSessionSearch() {
+    this.refreshRelated = undefined;
     if (this.sessionSearchTimer !== null) {
       globalThis.clearTimeout(this.sessionSearchTimer);
       this.sessionSearchTimer = null;
@@ -676,6 +682,23 @@ export class CommandPaletteState {
         }
       }
     };
+    const reportFailure = (error: unknown) => {
+      if (isCurrent()) {
+        this.sessionItems = [];
+        this.refreshRelated = undefined;
+        const reason = asNullableRecord(asNullableRecord(error)?.details)?.relatedChats;
+        this.sessionSearchStatus =
+          reason === "plugin" ||
+          reason === "model" ||
+          reason === "platform" ||
+          reason === "storage" ||
+          reason === "busy" ||
+          reason === "documents"
+            ? reason
+            : "related";
+        this.changed();
+      }
+    };
     let transcriptPending = true;
     const messages = (query: string) =>
       searchVisibleSessionTranscripts({
@@ -788,37 +811,43 @@ export class CommandPaletteState {
                 relatedChats: true,
               }),
             );
-          let related = await readRelated();
-          let delay = 500;
-          while (related?.indexing && isCurrent()) {
-            this.sessionItems = relatedChatItems(related.sessions);
-            this.changed();
-            await new Promise<void>((resolve) => {
-              globalThis.setTimeout(resolve, delay);
-            });
-            delay = Math.min(5000, delay * 2);
-            related = await readRelated();
-          }
-          if (related && isCurrent()) {
-            this.sessionSearchStatus = null;
-            this.sessionItems = relatedChatItems(related.sessions);
-          }
+          const refresh = async () => {
+            let changed: boolean;
+            this.refreshRelated = () => {
+              changed = true;
+            };
+            let delay = 500;
+            while (isCurrent()) {
+              changed = false;
+              const related = await readRelated();
+              if (!related || !isCurrent()) {
+                return;
+              }
+              if (changed && !related.indexing) {
+                continue;
+              }
+              this.sessionItems = relatedChatItems(related.sessions);
+              this.sessionSearchStatus = related.indexing ? "finding" : null;
+              this.changed();
+              if (!related.indexing) {
+                this.refreshRelated = () => {
+                  void refresh().catch(reportFailure);
+                };
+                return;
+              }
+              await new Promise<void>((resolve) => {
+                globalThis.setTimeout(resolve, delay);
+              });
+              delay = Math.min(5000, delay * 2);
+            }
+          };
+          await refresh();
         }
       }
     } catch (error) {
       if (isCurrent()) {
         if (this.sessionSearchStatus === "finding") {
-          this.sessionItems = [];
-          const reason = asNullableRecord(asNullableRecord(error)?.details)?.relatedChats;
-          this.sessionSearchStatus =
-            reason === "plugin" ||
-            reason === "model" ||
-            reason === "platform" ||
-            reason === "storage" ||
-            reason === "busy" ||
-            reason === "documents"
-              ? reason
-              : "related";
+          reportFailure(error);
         } else {
           this.sessionSearchStatus = "words";
         }

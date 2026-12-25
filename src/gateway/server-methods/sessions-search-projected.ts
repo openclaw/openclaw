@@ -156,11 +156,21 @@ export async function searchProjectedSessionTranscripts(params: {
       }
       prior = selected;
       params.onPhase?.("titles");
-      related = await projection.relatedIndex.search(
-        params.query,
-        Array.from(selected.stores.values()).flatMap((store) => Array.from(store.rows.values())),
-        signal,
+      const candidates = Array.from(selected.stores.values()).flatMap((store) =>
+        Array.from(store.rows.values()),
       );
+      const { connId, connectionSignal } = params.client ?? {};
+      signal.throwIfAborted();
+      if (connId && connectionSignal) {
+        const { broadcastToConnIds } = params.context;
+        projection.relatedIndex.watchRebuilds(connectionSignal, candidates, (row) =>
+          broadcastToConnIds("sessions.search.changed", {}, new Set([connId]), {
+            sessionKeys: [row.key],
+            agentId: row.agentId,
+          }),
+        );
+      }
+      related = await projection.relatedIndex.search(params.query, candidates, signal);
       signal.throwIfAborted();
     }
     const published = await projection.withSelectionPreparation(async (deviceFilter) => {
@@ -312,7 +322,7 @@ export async function readSearchTexts(
   signal = getAsyncWorkSignal(),
   failed?: Set<string>,
 ) {
-  const titles = new Map<SelectionRow, string[]>();
+  const titles = new Map<SelectionRow, string[] | null>();
   const byStore = new Map<SessionStoreTarget, SelectionRow[]>();
   for (const row of requested) {
     const store = stores.get(row.storeTarget.storePath)!.target;
@@ -359,7 +369,7 @@ export async function readSearchTexts(
       });
       signal?.throwIfAborted();
       for (const [index, title] of read.entries()) {
-        if (title) {
+        if (title !== undefined) {
           titles.set(rows[index]!, typeof title === "string" ? [title] : title);
         }
       }
