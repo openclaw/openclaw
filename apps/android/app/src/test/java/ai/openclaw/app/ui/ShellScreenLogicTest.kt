@@ -383,10 +383,11 @@ class ShellScreenLogicTest {
     val sessions =
       (1..51).map { index ->
         ChatSessionEntry(key = "session-$index", updatedAtMs = index.toLong())
-      }
+      } + ChatSessionEntry(key = "agent:main:dashboard:chat:active-memory:0123456789ab", updatedAtMs = 100)
+    val recent = overviewRecentSessions(sessions)
 
-    assertEquals(50, overviewRecentSessions(sessions).size)
-    assertEquals((51 downTo 2).map { "session-$it" }, overviewRecentSessions(sessions).map { it.key })
+    assertEquals(50, recent.size)
+    assertEquals((51 downTo 2).map { "session-$it" }, recent.map { it.key })
   }
 
   @Test
@@ -396,9 +397,17 @@ class ShellScreenLogicTest {
         ChatSessionEntry(key = "cron", updatedAtMs = 2),
         ChatSessionEntry(key = "main", updatedAtMs = 3),
         ChatSessionEntry(key = "telegram", updatedAtMs = 1),
+        ChatSessionEntry(key = "agent:main:cron:job", updatedAtMs = 4),
+        ChatSessionEntry(key = "system", updatedAtMs = 5, createdActorType = "system"),
+        ChatSessionEntry(key = "archived", updatedAtMs = 6, archived = true),
+        ChatSessionEntry(key = "snoozed", updatedAtMs = 7, snoozedUntil = Long.MAX_VALUE),
+        ChatSessionEntry(key = "agent:main:active-memory:notes", updatedAtMs = 8),
       )
 
-    assertEquals(listOf("main", "cron", "telegram"), overviewRecentSessions(sessions).map { session -> session.key })
+    assertEquals(
+      listOf("agent:main:active-memory:notes", "snoozed", "archived", "system", "agent:main:cron:job", "main", "cron", "telegram"),
+      overviewRecentSessions(sessions).map { session -> session.key },
+    )
   }
 
   @Test
@@ -430,6 +439,7 @@ class ShellScreenLogicTest {
 
   @Test
   fun overviewRecentSessionsLeaveChildSessionsUnderTheirParent() {
+    val recallKey = "agent:main:dashboard:parent:active-memory:0123456789ab"
     val sessions =
       listOf(
         ChatSessionEntry(key = "agent:main:dashboard:parent", updatedAtMs = 1),
@@ -437,10 +447,20 @@ class ShellScreenLogicTest {
         ChatSessionEntry(key = "agent:main:subagent:orphan", updatedAtMs = 2, parentSessionKey = "agent:main:dashboard:unloaded"),
         ChatSessionEntry(key = "agent:main:main", updatedAtMs = 0),
         ChatSessionEntry(key = "agent:main:dashboard:home-child", updatedAtMs = 4, parentSessionKey = "agent:main:main"),
+        ChatSessionEntry(key = recallKey, updatedAtMs = 100),
+        ChatSessionEntry(
+          key = "agent:main:dashboard:fork",
+          updatedAtMs = 1,
+          parentSessionKey = recallKey,
+          createdVia = "operator",
+          spawnDepth = 0,
+          forkedFromParent = true,
+        ),
+        ChatSessionEntry(key = "agent:main:subagent:fork-child", updatedAtMs = 6, parentSessionKey = "agent:main:dashboard:fork"),
       )
 
     assertEquals(
-      listOf("agent:main:dashboard:home-child", "agent:main:dashboard:parent", "agent:main:subagent:orphan", "agent:main:main"),
+      listOf("agent:main:dashboard:fork", "agent:main:dashboard:home-child", "agent:main:dashboard:parent", "agent:main:subagent:orphan", "agent:main:main"),
       overviewRecentSessions(sessions).map { session -> session.key },
     )
   }
@@ -598,6 +618,15 @@ class ShellScreenLogicTest {
     assertEquals("Scout", overviewAgentName(agents = agents, defaultAgentId = "scout"))
     assertEquals("Main", overviewAgentName(agents = agents, defaultAgentId = null))
     assertEquals("OpenClaw", overviewAgentName(agents = emptyList(), defaultAgentId = null))
+  }
+
+  @Test
+  fun overviewActiveAgentIdPrefersSelectionOverGatewayDefault() {
+    assertEquals("scout", overviewActiveAgentId(selectedAgentId = "scout", defaultAgentId = "main"))
+    assertEquals("main", overviewActiveAgentId(selectedAgentId = null, defaultAgentId = "main"))
+    assertEquals("main", overviewActiveAgentId(selectedAgentId = "", defaultAgentId = "main"))
+    assertEquals("main", overviewActiveAgentId(selectedAgentId = "   ", defaultAgentId = "main"))
+    assertNull(overviewActiveAgentId(selectedAgentId = null, defaultAgentId = null))
   }
 
   @Test

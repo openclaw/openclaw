@@ -1,4 +1,3 @@
-// Resolves outbound channel adapters and executes their send lifecycle.
 import type {
   ChannelMessageAdapterShape,
   ChannelMessageSendAttemptContext,
@@ -65,8 +64,6 @@ async function loadBootstrappedChannelPlugin(params: {
   const scopedRegistry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
   const plugin = await loadChannelPluginFromRegistry(params.channel);
   if (plugin?.outbound || plugin?.message?.send?.text) {
-    // Both adapter surfaces belong to this registration, including an omitted
-    // surface. A second lookup could attach another plugin's send lifecycle.
     return { plugin, pluginRegistry: scopedRegistry };
   }
   const { bootstrapOutboundChannelPluginAsync } = await loadChannelBootstrapRuntime();
@@ -133,10 +130,6 @@ export async function resolveOutboundDurableFinalDeliverySupport(params: {
 
   if (params.requirements?.reconcileUnknownSend === true) {
     const supportedKinds = messageDurableFinal?.reconcileUnknownSendKinds;
-    // Exact durable sends reject source batches before preparation. The sole
-    // logical payload chooses one transport branch; captioned media is a media attempt.
-    // Keep this resolver correct for independent batch callers: heterogeneous
-    // batches require every concrete branch plus whole-batch reconciliation.
     const requiredKinds = params.requirements.batch
       ? unknownSendReconciliationKinds.filter((kind) => params.requirements?.[kind] === true)
       : unknownSendReconciliationKinds
@@ -219,8 +212,6 @@ function createPluginHandler(
   };
   const sendText = outbound?.sendText;
   const sendMedia = outbound?.sendMedia;
-  // Adapters may ignore the context callback; the core handoff must still fence
-  // closed turn authority before transport code can run.
   const dispatchToAdapter = async <T>(
     route: PlatformSendRoute,
     send: () => Promise<T>,
@@ -232,12 +223,8 @@ function createPluginHandler(
     } catch (error) {
       preparationFailure = { error };
     }
-    // Keep the final authority check and adapter invocation in one synchronous
-    // call stack. An awaited callback leaves a microtask gap where custody can
-    // change after validation but before recipient-visible transport code runs.
     const initiate = () => {
       assertOutboundHandoffCurrent(params.assertDirectAdapterHandoff);
-      // Retirement is terminal even when preparation failed before reaching this handoff.
       if (preparationFailure) {
         throw preparationFailure.error;
       }
@@ -247,8 +234,6 @@ function createPluginHandler(
       ? await params.withDirectAdapterHandoff(initiate)
       : await initiate();
   };
-  // A prepared transport id identifies one atomic platform message. Splitting it
-  // would either reuse the id or leave later chunks outside reply correlation.
   const chunker = baseCtx.preparedMessageId ? null : (outbound?.chunker ?? null);
   const chunkerMode = outbound?.chunkerMode;
   const onMessageDeliveryResult = params.onDeliveryResult
@@ -356,12 +341,7 @@ function createPluginHandler(
         cfg: params.cfg,
         accountId: params.accountId,
       }) === true,
-    // sendFormattedMedia is a first-class media sender (deliver-core prefers it
-    // over sendMedia), so leaving it out here silently drops media for
-    // formatted-only adapters and records the fallback as a plain sent text.
     supportsMedia: Boolean(messageMedia ?? sendMedia ?? outbound?.sendFormattedMedia),
-    // Whole media payloads are optional; keep exact media-only reconciliation
-    // on its declared transport even when a fallback payload method exists.
     supportsMediaPayload:
       outbound?.sendPayloadGroupsMedia === true &&
       (durableFinal?.capabilities ?? outbound?.deliveryCapabilities?.durableFinal)?.payload ===
@@ -407,7 +387,6 @@ function createPluginHandler(
       : outbound?.presentationCapabilities,
     renderPresentation: outbound?.renderPresentation
       ? async (payload, sourcePresentation) => {
-          // The delivery owner already normalized/adapted this; cloning drops fallback fragments.
           const presentation = payload.presentation;
           if (!presentation) {
             return payload;

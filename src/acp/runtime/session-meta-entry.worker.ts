@@ -15,7 +15,6 @@ import type {
   AcpSessionEntryMutationResult,
 } from "./session-meta-entry.types.js";
 
-/** Finite ACP field changes use the canonical entry kernel and its commit publication. */
 export function mutateAcpSessionEntryInWorker(
   opened: OpenClawAgentDatabase,
   options: OpenClawAgentDatabaseOptions,

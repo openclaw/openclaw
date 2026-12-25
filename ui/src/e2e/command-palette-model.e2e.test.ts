@@ -173,11 +173,12 @@ suite.define(() => {
           const { palette, input } = await openFromForeground(page, suite.server.baseUrl);
           await palette.getByRole("tab", { name: "Compose", exact: true }).click();
           const model = palette.locator('[data-chat-model-select="true"]');
-          await expect.poll(() => model.textContent()).toContain("GPT-4.1");
+          const modelLabel = model.locator(".chat-controls__inline-select-label");
+          await expect.poll(() => modelLabel.textContent()).toBe("GPT-4.1");
           await gateway.deferNext("users.prefs.set");
           await model.click();
           await (await revealChatModelOption(palette, "openai/gpt-4.1-mini")).click();
-          await expect.poll(() => model.textContent()).toContain("GPT-4.1 mini");
+          await expect.poll(() => modelLabel.textContent()).toBe("4.1 mini");
           await input.press("Escape");
           await input.waitFor({ state: "hidden" });
           await page.keyboard.press("ControlOrMeta+K");
@@ -193,13 +194,13 @@ suite.define(() => {
           });
           expect(write.params).not.toHaveProperty(["entries", "new-session.palette.v1"]);
           await gateway.resolveDeferred("users.prefs.set");
-          const expectedModel = policy === "last-used" ? "GPT-4.1 mini" : "GPT-4.1";
-          await expect.poll(async () => (await model.textContent())?.trim()).toBe(expectedModel);
+          const expectedModel = policy === "last-used" ? "4.1 mini" : "GPT-4.1";
+          await expect.poll(() => modelLabel.textContent()).toBe(expectedModel);
           await page.reload();
           await page.locator(".agent-chat__composer-combobox textarea:visible").waitFor();
           await page.keyboard.press("ControlOrMeta+K");
           await input.waitFor({ state: "visible" });
-          await expect.poll(async () => (await model.textContent())?.trim()).toBe(expectedModel);
+          await expect.poll(() => modelLabel.textContent()).toBe(expectedModel);
           await input.fill("Check the saved model selection.");
           await expect
             .poll(() =>

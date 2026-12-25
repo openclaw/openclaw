@@ -83,7 +83,6 @@ suite.define(() => {
         runStarted: true,
         runId: "late-run",
       });
-      // The accepted session can appear as an active rail row without reviving its canceled view.
       const narration = await gateway.waitForRequest("sessions.messages.subscribe");
       expect(narration.params).toMatchObject({ key: params.key, mode: "narration" });
       expect(page.url()).toBe(targetUrl);

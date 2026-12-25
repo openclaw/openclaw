@@ -17,7 +17,6 @@ export type MeetingOutputLoopbackHealth = {
   lastOutputLoopbackCorrelation?: number;
   lastOutputLoopbackPeak?: number;
   lastOutputLoopbackRms?: number;
-  /** Non-silent sink audio observed again on the meeting microphone capture path. */
   outputLoopbackSignalBytes: number;
   outputGeneration: number;
   verifiedOutputGeneration?: number;
@@ -127,7 +126,6 @@ function fingerprintCorrelation(pcm: Buffer, startSample: number, fingerprint: O
   return Math.abs(covariance * (fingerprint.referenceVariance * inputVariance) ** -0.5);
 }
 
-/** Correlates sink audio with the same waveform returning on the microphone capture path. */
 export function createMeetingOutputLoopbackVerifier(options: {
   audioFormat: MeetingRealtimeAudioFormat;
 }) {
@@ -275,7 +273,6 @@ export function createMeetingOutputLoopbackVerifier(options: {
         outputObservationDeadlineMs,
         outputQueuedUntilMs + OUTPUT_LOOPBACK_OBSERVATION_WINDOW_MS,
       );
-      // Verified generations still extend their deadline, but no longer need correlation data.
       if (generationVerified) {
         return;
       }

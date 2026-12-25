@@ -1,12 +1,19 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { validateCronListParams } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveCronDeliveryPreviews } from "../../cron/delivery-preview.js";
 import { resolveCronJobSessionBindings } from "../../cron/job-session-bindings.js";
 import type { CronListPageResult } from "../../cron/service/list-page-types.js";
 import type { CronJob } from "../../cron/types.js";
-import { normalizeAgentId } from "../../routing/session-key.js";
+import { normalizeAgentIdStrict } from "../../routing/session-key.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
-import { cronJobMatchesCallerScope, readCronCallerScope } from "./cron-caller-scope.js";
-import { isHumanCronJobOwner } from "./cron-human-owner.js";
+import { SerializedJsonPayload } from "../serialized-json.js";
+import {
+  cronJobMatchesCallerScope,
+  cronPersonalJobMatches,
+  readCronCallerScope,
+} from "./cron-caller-scope.js";
+import { isDirectGatewayUserClient } from "./cron-creator-authority-admission.js";
+import { captureHumanCronAccess, cronViewerAccess } from "./cron-human-owner.js";
 import { assertCronReadCurrent, respondInvalidCronParams } from "./cron-job-access.js";
 import { startCronListDiagnostics } from "./cron-list-diagnostics.js";
 import { projectCronListJobs } from "./cron-list-projection.js";
@@ -28,8 +35,29 @@ export const cronListHandler = createPreparedReadHandler((options) => {
     const p = params;
     const admittedScope = readCronCallerScope(client);
     const callerScope = admittedScope?.manageAll ? undefined : admittedScope;
-    const requestedAgentId = p.agentId ? normalizeAgentId(p.agentId) : undefined;
-    if (callerScope && requestedAgentId && requestedAgentId !== callerScope.agentId) {
+    const requestedAgentId =
+      p.agentId === undefined ? undefined : normalizeAgentIdStrict(p.agentId);
+    if (requestedAgentId && !requestedAgentId.ok) {
+      respondInvalidCronParams(
+        respondToCaller,
+        "cron.list",
+        "Invalid agentId. Use an agent ID from agents.list.",
+      );
+      return undefined;
+    }
+    const sessionAgentId =
+      p.sessionKey && p.sessionAgentId && !parseAgentSessionKey(p.sessionKey)
+        ? normalizeAgentIdStrict(p.sessionAgentId)
+        : undefined;
+    if (sessionAgentId && !sessionAgentId.ok) {
+      respondInvalidCronParams(
+        respondToCaller,
+        "cron.list",
+        "Invalid sessionAgentId. Use an agent ID from agents.list.",
+      );
+      return undefined;
+    }
+    if (callerScope && requestedAgentId && requestedAgentId.value !== callerScope.agentId) {
       respondInvalidCronParams(respondToCaller, "cron.list", "agentId outside caller scope");
       return undefined;
     }
@@ -45,7 +73,44 @@ export const cronListHandler = createPreparedReadHandler((options) => {
     prepared = true;
     return {
       shareable,
-      respond: respondToCaller,
+      respond(...response) {
+        const [ok, payload] = response;
+        if (!ok || p.compact || !isDirectGatewayUserClient(client)) {
+          return respondToCaller(...response);
+        }
+        const page = asOptionalRecord(
+          payload instanceof SerializedJsonPayload ? payload.toJSON() : payload,
+        );
+        if (!Array.isArray(page?.jobs)) {
+          return respondToCaller(...response);
+        }
+        const visible = new Map<string, Record<string, unknown>>();
+        const jobs = page.jobs.map((row: unknown) => {
+          const view = asOptionalRecord(row);
+          if (typeof view?.id !== "string") {
+            return row;
+          }
+          const result = { ...view };
+          visible.set(view.id, result);
+          return result;
+        });
+        const human = captureHumanCronAccess(client);
+        for (const job of context.cron.getLoadedJobs() ?? []) {
+          const view = visible.get(job.id);
+          if (view) {
+            Object.assign(view, cronViewerAccess(human, view, job));
+            visible.delete(job.id);
+          }
+          if (!visible.size) {
+            break;
+          }
+        }
+        for (const view of visible.values()) {
+          Object.assign(view, cronViewerAccess(human, view));
+        }
+        response[1] = { ...page, jobs };
+        respondToCaller(...response);
+      },
       assertCurrent: () => assertCronReadCurrent(options),
       release,
       run: async (respond) => {
@@ -60,14 +125,15 @@ export const cronListHandler = createPreparedReadHandler((options) => {
           trigger: p.trigger,
           sortBy: p.sortBy,
           sortDir: p.sortDir,
-          // Owners retain visibility when execution is retargeted to another agent.
-          agentId: callerScope ? undefined : p.agentId,
+          agentId: callerScope ? undefined : requestedAgentId?.value,
         };
-        const matchesRequestScope = (job: CronJob) => {
+        const matchesCurrentJob = (job: CronJob) => {
           const scope = readCronCallerScope(client);
           const currentScope = scope?.manageAll ? undefined : scope;
           const currentDefault = context.cron.getDefaultAgentId();
+          const personal = cronPersonalJobMatches(job, currentScope);
           if (
+            !personal &&
             !cronJobMatchesCallerScope({
               job,
               callerScope: currentScope,
@@ -77,32 +143,35 @@ export const cronListHandler = createPreparedReadHandler((options) => {
           ) {
             return false;
           }
-          if (!p.sessionKey) {
+          if (p.sessionKey) {
+            const bindingAgentId = resolveCronJobSessionBindings(job, {
+              cfg: context.getRuntimeConfig(),
+              defaultAgentId: currentDefault,
+            }).get(p.sessionKey);
+            if (
+              bindingAgentId === undefined ||
+              (sessionAgentId && bindingAgentId !== sessionAgentId.value)
+            ) {
+              return false;
+            }
+          }
+          if (personal) {
             return true;
           }
-          const bindingAgentId = resolveCronJobSessionBindings(job, {
-            cfg: context.getRuntimeConfig(),
-            defaultAgentId: currentDefault,
-          }).get(p.sessionKey);
+          const human = captureHumanCronAccess(client);
           return (
-            bindingAgentId !== undefined &&
-            (parseAgentSessionKey(p.sessionKey) !== null ||
-              !p.sessionAgentId ||
-              bindingAgentId === normalizeAgentId(p.sessionAgentId))
+            human.owns(job) ||
+            Boolean(human.transferRecipient(job)) ||
+            cronJobIsVisible(job, visibilityRead.resolve(), currentDefault)
           );
         };
         await visibilityRead.prepare();
         const cronVisibility = visibilityRead.resolve();
         diagnostics?.mark("listing");
         const selectedJobIds = new Set<string>();
-        const matchesCurrentJob = (job: CronJob) =>
-          matchesRequestScope(job) &&
-          (isHumanCronJobOwner(client, job) ||
-            cronJobIsVisible(job, visibilityRead.resolve(), context.cron.getDefaultAgentId()));
         const assertPageCurrent = () => {
           assertCronReadCurrent(options);
           const currentScope = readCronCallerScope(client);
-          // The filtered total belongs to this scope, even when its visible page is empty.
           if (
             Boolean(currentScope && !currentScope.manageAll) !== Boolean(callerScope) ||
             Boolean(visibilityRead.resolve()) !== Boolean(cronVisibility)
@@ -118,7 +187,6 @@ export const cronListHandler = createPreparedReadHandler((options) => {
             }
             return;
           }
-          // This is the final publication check; consume this request's matched IDs.
           for (const current of context.cron.getLoadedJobs() ?? []) {
             if (!selectedJobIds.delete(current.id)) {
               continue;
@@ -154,9 +222,6 @@ export const cronListHandler = createPreparedReadHandler((options) => {
         diagnostics?.mark("projection");
         const jobs = projectCronListJobs(context.cron, page, p.compact === true);
         if (p.compact === true || p.includeDeliveryPreviews === false) {
-          // Full job rows are the default because editors need their payloads. Delivery
-          // previews are independently suppressible so list-only callers avoid per-job I/O
-          // without weakening the shipped full-response default.
           assertPageCurrent();
           respond(true, { ...page, jobs }, undefined);
           return;

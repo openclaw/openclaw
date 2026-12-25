@@ -1,3 +1,4 @@
+import { availableParallelism } from "node:os";
 import {
   captureSqliteWorkerClosePolicy,
   ensureSqliteLibrarySelected,
@@ -14,14 +15,13 @@ import {
   resolveSessionHistoryWorkerCount,
   resolveWorkerPoolSize,
 } from "../../infra/worker-pool-sizing.js";
-import { createOwnedWorkerTaskPool, WorkerTaskPool } from "../../infra/worker-task-pool.js";
+import { createOwnedWorkerTaskPool } from "../../infra/worker-task-pool.js";
 import type {
   SessionHistoryWorkerInput,
   SessionTranscriptWorkerReply,
 } from "./session-transcript-worker.types.js";
 
 const workerUrl = resolveRuntimeProcessEntrypointUrl("sessionTranscript");
-// V8's default young generation lets each idle reader keep ~60 MiB of nursery.
 export const SESSION_TRANSCRIPT_WORKER_LIMITS = {
   maxOldGenerationSizeMb: 512,
   maxYoungGenerationSizeMb: 16,
@@ -49,7 +49,6 @@ export function createSessionTranscriptHistoryPool(
         },
         prepareWorker: () => {
           ensureSqliteLibrarySelected();
-          // Early workers stay conservative if native-close qualification was still pending.
           canCloseNativeResources =
             captureSqliteWorkerClosePolicy() && (canCloseNativeResources ?? true);
           return {
@@ -63,12 +62,33 @@ export function createSessionTranscriptHistoryPool(
       },
       { databaseAccess: "read-only" },
     );
-  // Boot installs the database engine after import, so a resolver sizes the pool on first use.
   type Pool = ReturnType<typeof createPool>;
   let pool: Pool | undefined;
   const owned = () => (pool ??= createPool());
+  // Eviction may close one database in place only while no other retained read is in flight.
+  // Discovery and process-held history tasks settle their own handles, so they do not count.
+  let activeDatabaseReads = 0;
   return {
     run: (...args: Parameters<Pool["run"]>) => owned().run(...args),
+    async runDatabaseRead(
+      prepare: () => SessionHistoryWorkerInput,
+      options: Parameters<Pool["run"]>[1],
+    ) {
+      let dispatched = false;
+      try {
+        return await this.run(() => {
+          const input = prepare();
+          dispatched = true;
+          activeDatabaseReads++;
+          return input;
+        }, options);
+      } finally {
+        if (dispatched) {
+          activeDatabaseReads--;
+        }
+      }
+    },
+    hasActiveDatabaseReads: () => activeDatabaseReads > 0,
     rotate: () => owned().rotate(),
     runTask: (...args: Parameters<Pool["runTask"]>) => owned().runTask(...args),
     startTask: (...args: Parameters<Pool["startTask"]>) => owned().startTask(...args),
@@ -81,7 +101,6 @@ export function createSessionTranscriptHistoryPool(
   };
 }
 
-/** The foreground history lane sizes by the database engine that boot installs. */
 export function createSessionHistoryLanePool(onRotationComplete: () => void) {
   return createSessionTranscriptHistoryPool(
     () => resolveSessionHistoryWorkerCount(getDatabaseEngineSelection()),
@@ -94,25 +113,30 @@ export function createUsageCostPool(
   onRotationComplete: () => void,
   onDatabasesClosed: (databases: readonly UsageCostWorkerDatabase[]) => void,
 ) {
-  return new WorkerTaskPool<UsageCostWorkerInput, UsageCostWorkerReply>({
-    workerUrl,
-    workerOptions: { resourceLimits: SESSION_TRANSCRIPT_WORKER_LIMITS },
-    // Usage host writes and reader cleanup use one native worker per lane.
-    workerClass: kind === "refresh" ? "writer" : "singleton",
-    // Host writes can wait for a writer-held shared-compute reader; neither usage lane may hold its permit.
-    idleTimeoutMs: 0,
-    onRotationComplete,
-    prepareWorker: () => {
-      ensureSqliteLibrarySelected();
-      return { options: { workerData: { databaseEngineSelection: getDatabaseEngineSelection() } } };
+  return createOwnedWorkerTaskPool<UsageCostWorkerInput, UsageCostWorkerReply>(
+    {
+      workerUrl,
+      workerOptions: { resourceLimits: SESSION_TRANSCRIPT_WORKER_LIMITS },
+      ...(kind === "refresh"
+        ? { workerClass: "writer" as const }
+        : { maxWorkers: Math.min(4, Math.max(1, Math.floor(availableParallelism() / 4))) }),
+      idleTimeoutMs: 0,
+      onRotationComplete,
+      prepareWorker: () => {
+        ensureSqliteLibrarySelected();
+        return {
+          options: { workerData: { databaseEngineSelection: getDatabaseEngineSelection() } },
+        };
+      },
+      validateResult(reply) {
+        if (!reply.ok) {
+          throw new UsageCostWorkerReplyError(reply.error);
+        }
+        onDatabasesClosed(reply.closedDatabases);
+      },
     },
-    validateResult(reply) {
-      if (!reply.ok) {
-        throw new UsageCostWorkerReplyError(reply.error);
-      }
-      onDatabasesClosed(reply.closedDatabases);
-    },
-  });
+    { databaseAccess: "read-only", dedicated: true },
+  );
 }
 
 export type SessionDatabaseWorkerLane = {
@@ -127,7 +151,7 @@ export type SessionDatabaseWorkerLane = {
 };
 
 export type SessionCostWorkerLane = SessionDatabaseWorkerLane & {
-  pool: WorkerTaskPool<UsageCostWorkerInput, UsageCostWorkerReply>;
+  pool: ReturnType<typeof createUsageCostPool>;
 };
 
 export type SessionHistoryWorkerLane = SessionDatabaseWorkerLane & {

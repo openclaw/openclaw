@@ -2,6 +2,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import type {
   SystemAgentSetupAuthStartParams,
   WizardNextResult,
+  WizardStatusResult,
   WizardStep,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
@@ -95,7 +96,6 @@ export async function readGatewayLoginParams(
   return { sessionId, authChoice, agentId: opts.agent };
 }
 
-/** The CLI renderer for a typed sign-in failure: the only surface that prints a command. */
 export function formatProviderAuthFailureForCli(
   reason: ProviderAuthFailureReason,
   message: string,
@@ -119,7 +119,6 @@ async function answerLoginStep(
   prompter: WizardPrompter,
   signal: AbortSignal,
 ): Promise<unknown> {
-  // Gateway steps are multi-line (device code, expiry, warning); sanitize per line to keep the layout.
   const message = (step.message ?? step.title ?? "Continue")
     .split(/\r?\n/)
     .map(sanitizeTerminalText)
@@ -236,8 +235,6 @@ export async function runGatewayLoginWizard(
         if (step?.type !== "text" || !step.externalUrl) {
           throw error;
         }
-        // A browser callback can finish between the terminal answer and its RPC.
-        // Reconcile that session's terminal result, without replaying the answer.
         const current = await request<WizardNextResult>("wizard.next", { sessionId }, { signal });
         if (!current.done) {
           throw error;
@@ -260,7 +257,14 @@ export async function runGatewayLoginWizard(
     runtime.log("Provider sign-in saved and connection update confirmed by the Gateway.");
   } catch (error) {
     if (!done && !signal.aborted) {
-      await request("wizard.cancel", { sessionId, closeInput: true });
+      const closure = await request<WizardStatusResult>("wizard.cancel", {
+        sessionId,
+        closeInput: true,
+      });
+      if (closure.status === "done") {
+        runtime.log("Provider sign-in saved by the Gateway. The remaining input was skipped.");
+        return;
+      }
     }
     if (error instanceof WizardCancelledError) {
       runtime.log("Login session closed. Credentials already saved were not undone.");

@@ -78,6 +78,7 @@ it.each([
   ["active", 3, "Placement: active · 3 workspace conflicts"],
   ["active", 1, "Placement: active · 1 workspace conflict"],
   ["reclaimed", 2, "Placement: reclaimed · 2 workspace conflicts"],
+  [undefined, 1, "1 workspace conflict in a nested session"],
   [undefined, 2, "Cloud worker children: 2 workspace conflicts"],
 ] as const)(
   "keeps conflict attention for %s placement (count: %s)",

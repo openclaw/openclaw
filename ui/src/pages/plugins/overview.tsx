@@ -7,7 +7,6 @@ import {
 import { Icon } from "../../components/solid/icon.tsx";
 import { MiddleTruncated, splitTail } from "../../components/solid/middle-truncated.tsx";
 import { SettingsSection } from "../../components/solid/settings-ui.tsx";
-import { StrokeIcon } from "../../components/solid/stroke-icon.tsx";
 import "../../components/tooltip.ts";
 import { askBrandLabel } from "../../components/theme-brand-label.ts";
 import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-management.ts";
@@ -18,10 +17,13 @@ import type {
   PluginsInspectResult,
 } from "../../lib/plugins/index.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { PLUGIN_CAPABILITY_FAMILIES, PluginCapabilityIcon } from "./capability-families.tsx";
 import { formatCompactCount } from "./catalog-results.tsx";
 import { ExtensionIcon } from "./extension-icons.tsx";
+import type { PluginMcpPreview } from "./mcp-preview.tsx";
 import { renderPluginAuthor, renderPluginOfficialBadge } from "./plugin-card.tsx";
 import { renderPluginRowMessage } from "./plugin-row-message.tsx";
+import { PluginPreviewIcon } from "./preview-identity.tsx";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
 
@@ -48,8 +50,7 @@ function renderPluginSecurityAudit(status: string, auditUrl: string | null | und
         <h2 class="settings-section__heading oc-settings-section-title">
           {t("pluginsPage.detailSecurity")}
         </h2>
-        {/* Outside the audit link, whose page preview replaces any hint nested in it,
-            and outside the heading, whose uppercase type the hint would inherit. */}
+        {}
         <openclaw-tooltip
           prop:content={t("pluginsPage.detailSecurityInfo")}
           prop:describe={false}
@@ -315,7 +316,6 @@ function renderPackageRail(
   );
 }
 
-/** The detail rail shared by plugin and Template pages: audit, release facts, then categories. */
 export function renderPackageMetadata(options: {
   loading?: boolean;
   security?: { verdict?: string; auditUrl?: string };
@@ -325,7 +325,6 @@ export function renderPackageMetadata(options: {
   createdAt?: number;
   downloads?: number;
   categories?: readonly string[];
-  /** Plugin pages: every fact is a label above its value in one list, links included. */
   rail?: { links: JSX.Element };
 }): JSX.Element {
   const date = (value: number | undefined) =>
@@ -546,101 +545,34 @@ export function renderPluginCapabilitySection(
 
 function renderPluginMcpServers(
   names: readonly string[],
-  details: PluginDiscoveryDetailResult["detail"]["mcpServerDetails"] = [],
-  description?: string,
+  details: PluginDiscoveryDetailResult["detail"]["mcpServerDetails"],
+  plugin: PluginMcpPreview["app"],
+  onOpen: (server: PluginMcpPreview) => void,
 ): JSX.Element {
+  const app = names.length === 1 ? plugin : undefined;
   return renderPluginCapabilitySection(
-    t(names.length === 1 ? "pluginsPage.detailMcpServer" : "pluginsPage.detailMcpServers"),
-    names.map((name) => {
-      const server = details.find((entry) => entry.name === name);
-      const fields = [
-        [
-          t("pluginsPage.mcpDetails.endpoint"),
-          server?.endpointRedacted ? t("pluginsPage.mcpDetails.endpointRedacted") : server?.url,
-        ],
-        [t("pluginsPage.mcpDetails.transport"), server?.transport],
-        [
-          t("pluginsPage.mcpDetails.authentication"),
-          server?.auth ? t(`pluginsPage.mcpDetails.auth.${server.auth}`) : undefined,
-        ],
-        [t("pluginsPage.mcpDetails.scope"), server?.scope],
-        [t("pluginsPage.mcpDetails.description"), description],
-      ].filter(([, value]) => value);
-      return {
-        name,
-        details: (
-          <>
-            {fields.length ? (
-              <dl class="plugin-mcp-details">
-                <For each={fields}>
-                  {([label, value]) => (
-                    <>
-                      <dt>{label}</dt>
-                      <dd>{value}</dd>
-                    </>
-                  )}
-                </For>
-              </dl>
-            ) : undefined}
-            {!description && server?.setup ? <p>{server.setup}</p> : undefined}
-            {!fields.length && !server?.setup ? (
-              <p>{t("pluginsPage.mcpDetails.unavailable")}</p>
-            ) : undefined}
-          </>
-        ),
-      };
-    }),
-    () => <Icon name="plug" />,
+    t("pluginsPage.detailApps"),
+    names.map((name) => ({
+      name: app?.name.trim() || name,
+      description: app?.description?.trim(),
+      onOpen: () => onOpen({ ...details?.find((entry) => entry.name === name), name, app }),
+    })),
+    () => <PluginPreviewIcon icon="server" iconUrl={app?.iconUrl} />,
   );
 }
-
-// Ordered, route-local artwork describes user capabilities, not runtime plumbing.
-const pluginCapabilityPaths = {
-  speechProviders: "M3 5h8M7 5v10m-3 0h6m3-5h3l4-4v14l-4-4h-3Zm9 0v6",
-  realtimeTranscriptionProviders:
-    "M7 2za3 3 0 0 1 3 3v5a3 3 0 0 1-3 3 3 3 0 0 1-3-3V5a3 3 0 0 1 3-3m-6 8a6 6 0 0 0 12 0m-6 6v5m-3 0h6m6-15h6m-6 5h4m-4 5h6",
-  realtimeVoiceProviders:
-    "M2 10v4m4-7v10m4-7v4m4-7v10m4-7v4m4-7v10M4 3h13m-2-2 2 2-2 2m5 16H7m2-2-2 2 2 2",
-  mediaUnderstandingProviders:
-    "M8 3H4a1 1 0 0 0-1 1v4m13-5h4a1 1 0 0 1 1 1v4M3 16v4a1 1 0 0 0 1 1h4m13-5v4a1 1 0 0 1-1 1h-4M4 12s3-5 8-5 8 5 8 5-3 5-8 5-8-5-8-5m10 0a2 2 0 1 1-4 0 2 2 0 1 1 4 0",
-  imageGenerationProviders:
-    "M12 3H4a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1v-8M3 17l5-5 4 4 3-3 6 6M18 2l1 3 3 1-3 1-1 3-1-3-3-1 3-1ZM8.5 7.5a1 1 0 1 1-2 0 1 1 0 1 1 2 0",
-  videoGenerationProviders:
-    "M4 3h16a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M2 7h20M2 17h20M7 3v4m5-4v4m5-4v4M7 17v4m5-4v4m5-4v4m-7-11 5 2-5 2Z",
-  musicGenerationProviders:
-    "M9 18V5l12-3v13M9 9l12-3M3 2v4M1 4h4m4 14a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0m12-3a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0",
-  embeddingProviders:
-    "M7 5h10M6 7l5 9m7-9-5 9M8 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0m14 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0m-7 14a3 3 0 1 1-6 0 3 3 0 1 1 6 0m-6-8h6",
-  webSearchProviders:
-    "M14 8a6 6 0 1 1-12 0 6 6 0 1 1 12 0Z M8 2c-3 3-3 9 0 12 3-3 3-9 0-12Z M2 8h12 M21 17.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0Z M20 20l2.5 2.5",
-  webFetchProviders:
-    "M4 3h16a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M2 8h20M6 5.5h.01M12 11v7m-3-3 3 3 3-3",
-  webContentExtractors:
-    "M11 21H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v4M2 8h20M6 5.5h.01M6 12h6m-6 4h3m5 0h9m-3-3 3 3-3 3",
-  documentExtractors:
-    "M11 22H5a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9l5 5v4m-6-9v6h6M7 12h4m-4 4h3m4 1h9m-3-3 3 3-3 3",
-  transcriptSourceProviders:
-    "M7 2h12a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2M2 6v14a2 2 0 0 0 2 2h13M9 7h3m-3 4h8m-8 4h6",
-  migrationProviders:
-    "M4 9V4a1 1 0 0 1 1-1h13a1 1 0 0 1 1 1v5m-7-8v13m-4-4 4 4 4-4M3 12l-1 8a1 1 0 0 0 1 1h18a1 1 0 0 0 1-1l-1-8M2 16h5l2 3h6l2-3h5",
-} as const;
 
 function renderPluginDeclaredCapabilities(
   contracts: Readonly<Record<string, readonly string[]>> | undefined,
 ): JSX.Element {
   return renderPluginCapabilitySection(
     t("pluginsPage.detailCapabilities"),
-    Object.entries(pluginCapabilityPaths)
-      .filter(([family]) => contracts?.[family]?.length)
-      .map(([family, path]) => ({
-        icon: () => (
-          <StrokeIcon aria-hidden="true">
-            <path d={path} />
-          </StrokeIcon>
-        ),
+    PLUGIN_CAPABILITY_FAMILIES.filter(({ family }) => contracts?.[family]?.length).map(
+      ({ family, path }) => ({
+        icon: () => <PluginCapabilityIcon path={path} />,
         name: t(`pluginsPage.capabilityFamilies.${family}.name`),
         description: t(`pluginsPage.capabilityFamilies.${family}.description`),
-      })),
+      }),
+    ),
   );
 }
 
@@ -653,7 +585,8 @@ export function renderPluginContentCapabilities(params: {
   toolsDescription?: string;
   mcpServers: readonly string[];
   mcpServerDetails?: PluginDiscoveryDetailResult["detail"]["mcpServerDetails"];
-  mcpDescription?: string;
+  plugin?: PluginMcpPreview["app"];
+  onOpenMcpServer: (server: PluginMcpPreview) => void;
 }): JSX.Element {
   return (
     <>
@@ -680,7 +613,12 @@ export function renderPluginContentCapabilities(params: {
         ),
         params.toolsDescription,
       )}
-      {renderPluginMcpServers(params.mcpServers, params.mcpServerDetails, params.mcpDescription)}
+      {renderPluginMcpServers(
+        params.mcpServers,
+        params.mcpServerDetails,
+        params.plugin,
+        params.onOpenMcpServer,
+      )}
     </>
   );
 }

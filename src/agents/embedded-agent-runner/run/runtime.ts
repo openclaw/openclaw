@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { readSourceReplyDeliveryRuntime } from "../../../auto-reply/reply/source-reply-delivery-runtime.js";
+import type { ThinkLevel } from "../../../auto-reply/thinking.shared.js";
 import { resolveMergedModelProviderConfig } from "../../../config/model-provider-config.js";
 import type { ProviderRuntimeModel } from "../../../plugins/provider-runtime-model.types.js";
 import { providerOwnsDynamicModelPreparation } from "../../../plugins/provider-runtime.js";
@@ -30,7 +31,6 @@ import { log } from "../logger.js";
 import { prepareEmbeddedRunTransport } from "./runtime-preparation.js";
 import { resolveRequestStreamTransportOverrides } from "./runtime-resolution.js";
 
-/** Admission and request policy survive replacement of a failed configured transport. */
 export async function prepareEmbeddedRunRuntime(
   input: Parameters<typeof prepareEmbeddedRunTransport>[0],
 ) {
@@ -71,14 +71,29 @@ export async function prepareEmbeddedRunRuntime(
       sourceReplyDeliveryRuntime.applyPreparedMode(params, mode);
       params.forceMessageTool = mode === "message_tool_only";
     }
+    let attemptedEndpoint = initialSnapshot.effectiveModel.baseUrl;
+    let attemptedProfile = initialSnapshot.lastProfileId;
+    let attemptedThinking = new Set<ThinkLevel>();
     const snapshot = () => {
       const current = transport.snapshot();
       const admitted = transport === initial ? current : initial.snapshot();
+      const effectiveModel = transport === initial ? admitted.effectiveModel : transportModel;
+      // An in-flight response still belongs to its original account and endpoint.
+      // Leave that set intact. Token-only renewals keep using the same set.
+      if (
+        effectiveModel.baseUrl !== attemptedEndpoint ||
+        current.lastProfileId !== attemptedProfile
+      ) {
+        attemptedThinking = new Set();
+        attemptedEndpoint = effectiveModel.baseUrl;
+        attemptedProfile = current.lastProfileId;
+      }
       return {
         ...current,
-        effectiveModel: transport === initial ? admitted.effectiveModel : transportModel,
+        effectiveModel,
+        attemptedThinking,
         transportConfig,
-        thinkLevel: admitted.thinkLevel,
+        preparedModelProfile: admitted.preparedModelProfile,
         modelContextWindow: admitted.modelContextWindow,
         contextTokenBudget: admitted.contextTokenBudget,
         authoredContextTokenCap: admitted.authoredContextTokenCap,
@@ -102,6 +117,13 @@ export async function prepareEmbeddedRunRuntime(
     return {
       ...initial,
       admittedRunContext,
+      setThinkLevel: (level: ThinkLevel | undefined, attempt: ReturnType<typeof snapshot>) => {
+        // A refresh during a request can move to a route that also supports
+        // the suggestion. Only the rejecting route should adopt it.
+        if (level !== undefined && attempt.attemptedThinking === snapshot().attemptedThinking) {
+          transport.setThinkLevel(level);
+        }
+      },
       get authStorage() {
         return transport.authStorage;
       },
@@ -122,7 +144,7 @@ export async function prepareEmbeddedRunRuntime(
       resolveRunAttemptAuthProfileStore: () => transport.resolveRunAttemptAuthProfileStore(),
       snapshot,
       refreshTransportForConnectionError: async () => {
-        const current = transport.snapshot();
+        const current = snapshot();
         const source = current.activePreparedAuthPlan.credentialSource;
         const localNoAuth =
           source?.kind === "none" &&
@@ -133,7 +155,6 @@ export async function prepareEmbeddedRunRuntime(
           initialSnapshot.pluginHarnessOwnsTransport ||
           initial.nativeModelOwned ||
           params.preparedModelRuntimeMode === "isolated-read-only" ||
-          params.authProfileBinding ||
           params.authProfileId ||
           resolveRequestStreamTransportOverrides(params.streamParams) ||
           initial.profileCandidates.some((profileId) => profileId !== undefined) ||
@@ -148,6 +169,10 @@ export async function prepareEmbeddedRunRuntime(
           !hasStaticConfiguredTransport(transportConfig)
         ) {
           return;
+        }
+        const preparedModelProfile = initialSnapshot.preparedModelProfile;
+        if (!preparedModelProfile) {
+          throw new Error("Connection recovery requires the admitted transport model profile.");
         }
         const ownerInput = {
           config: publication.config,
@@ -196,6 +221,8 @@ export async function prepareEmbeddedRunRuntime(
                     modelId: initial.modelId,
                     api: initialSnapshot.effectiveModel.api,
                     harnessId: initialSnapshot.agentHarness.id,
+                    preparedModelProfile,
+                    thinkingDecision: initialSnapshot,
                   },
                   preparedModelRuntime: fresh,
                   runParams: {
@@ -232,6 +259,11 @@ export async function prepareEmbeddedRunRuntime(
             return;
           }
           const nextModel: ProviderRuntimeModel = next.effectiveModel;
+          // A transport-only refresh keeps the admitted model policy. Only
+          // a renewal on the same endpoint may keep its negotiated retry.
+          if (nextModel.baseUrl === current.effectiveModel.baseUrl) {
+            candidate.setThinkLevel(current.thinkLevel);
+          }
           transportModel = inheritModelProviderRequestRouteFacts(
             nextModel,
             attachModelProviderRequestTransport(
@@ -242,7 +274,6 @@ export async function prepareEmbeddedRunRuntime(
                 authHeader: nextModel.authHeader,
                 requestTimeoutMs: nextModel.requestTimeoutMs,
               },
-              // An empty current override clears any admitted transport symbol.
               getModelProviderRequestTransport(nextModel) ?? {},
             ),
           );
@@ -250,7 +281,6 @@ export async function prepareEmbeddedRunRuntime(
           transport = candidate;
           transportConfig = fresh.config;
           publication = fresh;
-          // A replaced auth callback may still be settling; the run retains its lease.
           leases.push(lease);
         } catch (error) {
           input.assertCurrent();

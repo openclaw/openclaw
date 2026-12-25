@@ -14,8 +14,9 @@ import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import { createBackgroundWorkInstance } from "./background-work.real-gateway.test-support.ts";
+import { startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
-import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
+import { createChatGatewayFixture } from "./chat-real-gateway.test-support.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
@@ -61,7 +62,6 @@ function longExecCall() {
   ];
 }
 
-/** Only the model is scripted: the first turn starts a real long exec, later turns reply. */
 async function startProvider() {
   const bodies: string[] = [];
   const reserved = await reserveTestPortListener({
@@ -100,7 +100,6 @@ async function startProvider() {
   };
 }
 
-/** Observe actual frames; never replace WebSocket or route responses. */
 function observe(page: Page) {
   const frames: GatewayFrame[] = [];
   const requestIds = new Set<string>();
@@ -139,11 +138,11 @@ function observe(page: Page) {
 
 let instance: OpenClawTestInstance;
 let provider: Awaited<ReturnType<typeof startProvider>>;
-let client: Awaited<ReturnType<typeof connectChatGateway>>;
+const { resources, getClient } = createChatGatewayFixture(() => instance);
 
 async function queuedInputCount(runId: unknown) {
   const history = record(
-    await client.request("chat.history", { sessionKey, inputRunIds: [runId] }),
+    await getClient().request("chat.history", { sessionKey, inputRunIds: [runId] }),
   );
   return record(history?.pendingInputs)?.queuedCount ?? 0;
 }
@@ -151,30 +150,15 @@ async function queuedInputCount(runId: unknown) {
 const suite = createControlUiE2eSuite({
   name: "Composer Stop reaches a run another source started through a real Gateway",
   startServerBeforeBrowser: true,
-  resources: {
-    async run(signal) {
-      client = await connectChatGateway(instance, signal);
-    },
-    async close() {
-      await client?.stopAndWait();
-    },
-  },
+  resources,
   async startServer() {
     provider = await startProvider();
-    const close = () =>
-      runQaGatewayFixture(
-        () => instance?.cleanup(),
-        () => provider.close(),
-      );
-    try {
-      instance = await createBackgroundWorkInstance(provider.port);
-      await instance.startGateway();
-      return { baseUrl: "http://127.0.0.1:" + instance.port + "/", close };
-    } catch (error) {
-      return runQaGatewayFixture(async (): Promise<never> => {
-        throw error;
-      }, close);
-    }
+    const server = await startChatGatewayServer(
+      () => createBackgroundWorkInstance(provider.port),
+      [() => provider.close()],
+    );
+    instance = server.instance;
+    return server;
   },
 });
 
@@ -187,9 +171,7 @@ suite.define(() => {
         run: () =>
           suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
             const wire = observe(page);
-            // A changed tool fingerprint makes the running turn reject steering, so the
-            // browser's message becomes a queued follow-up.
-            await client.request("sessions.create", {
+            await getClient().request("sessions.create", {
               key: sessionKey,
               agentId: "main",
               label: "Stop external run",
@@ -202,8 +184,7 @@ suite.define(() => {
             await composer.waitFor();
             await assertServedUi(page, suite.server.baseUrl);
 
-            // Another Gateway client starts the turn, as a completion announce does.
-            await client.request("agent", {
+            await getClient().request("agent", {
               agentId: "main",
               sessionKey,
               message: "A helper finished; summarize its result.",
@@ -212,7 +193,7 @@ suite.define(() => {
             await expect.poll(() => provider.bodies.length).toBe(1);
             await stop.waitFor();
 
-            await client.request("sessions.patch", {
+            await getClient().request("sessions.patch", {
               key: sessionKey,
               toolOverrides: { webSearch: false },
             });
@@ -223,8 +204,6 @@ suite.define(() => {
             const queuedRunId = sent.type === "req" ? record(sent.params)?.idempotencyKey : null;
             await expect.poll(() => wire.response(sent.id)).toMatchObject({ ok: true });
             await expect.poll(() => queuedInputCount(queuedRunId)).toBe(1);
-            // A fresh page adopts the session's in-flight run from history, as after the
-            // reconnect in the reported incident.
             await page.reload();
             await waitForControlUiGatewayReady(page);
             await stop.waitFor();
@@ -236,18 +215,15 @@ suite.define(() => {
             ];
             await expect.poll(() => aborts().length).toBe(1);
             const abort = aborts()[0]!;
-            expect(abort).toMatchObject({
-              method: "sessions.abort",
-              params: { key: sessionKey, runId: announceRunId },
-            });
+            expect(abort.method).toBe("sessions.abort");
+            expect(abort.params).toEqual({ key: sessionKey, userInitiated: true });
             await expect
               .poll(() => wire.response(abort.id))
               .toMatchObject({
                 ok: true,
-                payload: { abortedRunId: announceRunId, status: "aborted" },
+                payload: { status: "aborted", abortedRunId: announceRunId },
               });
 
-            // The announce run ends; the preserved follow-up then starts the next turn.
             await expect.poll(() => wire.chatStates(announceRunId)).toContain("aborted");
             await pane.getByRole("paragraph").filter({ hasText: queuedReply }).first().waitFor();
             expect(provider.bodies).toHaveLength(2);

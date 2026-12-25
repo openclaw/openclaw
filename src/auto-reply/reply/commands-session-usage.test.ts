@@ -1,5 +1,5 @@
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type {
@@ -7,10 +7,12 @@ import type {
   CostUsageTotals,
   SessionCostSummary,
 } from "../../infra/session-cost-usage.js";
-import { withTempDir } from "../../test-utils/temp-dir.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { buildSessionCommandTestParams } from "./commands-session-params.test-support.js";
 import { handleFastCommand, handleUsageCommand } from "./commands-session.js";
 import type { HandleCommandsParams } from "./commands-types.js";
+
+const tempDirs = useSessionStoreTempDirs(afterEach, "openclaw-fast-conflict-");
 
 const resolveSessionAgentIdMock = vi.hoisted(() => vi.fn(() => "main"));
 const loadSessionCostSummaryMock = vi.hoisted(() =>
@@ -35,7 +37,8 @@ vi.mock("../../agents/agent-scope.js", async () => {
   };
 });
 
-vi.mock("../../infra/session-cost-usage.js", () => ({
+vi.mock("../../infra/session-cost-usage.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/session-cost-usage.js")>()),
   loadSessionCostSummary: loadSessionCostSummaryMock,
   loadCostUsageSummary: loadCostUsageSummaryMock,
 }));
@@ -91,7 +94,7 @@ function setTarget(params: HandleCommandsParams, target: SessionEntry) {
   params.sessionStore = { [params.sessionKey]: target };
 }
 
-function buildCostTotals(overrides: Partial<CostUsageTotals> = {}): CostUsageTotals {
+function buildCostTotals(overrides: Partial<CostUsageTotals>): CostUsageTotals {
   return {
     input: 0,
     output: 0,
@@ -127,6 +130,21 @@ describe("handleUsageCommand", () => {
       daily: [],
       totals: buildCostTotals({ totalCost: 4.56 }),
     });
+  });
+
+  it("shows tokens for an unpriced session and a lower bound for mixed days", async () => {
+    loadSessionCostSummaryMock.mockResolvedValue(
+      buildCostTotals({ totalTokens: 120, missingCostEntries: 1 }),
+    );
+    loadCostUsageSummaryMock.mockResolvedValue({
+      updatedAt: 0,
+      days: 30,
+      daily: [],
+      totals: buildCostTotals({ totalCost: 1.23, missingCostEntries: 1 }),
+    });
+    const result = await handleUsageCommand(buildUsageParams(), true);
+    expect(result?.reply?.text).toContain("Session Unpriced · 120 tokens");
+    expect(result?.reply?.text).toContain("Last 30d ≥ $1.23 (partial)");
   });
 
   it("uses the canonical target session agent for /usage cost", async () => {
@@ -270,24 +288,23 @@ describe("handleFastCommand", () => {
   );
 
   it("reports a /fast default persistence conflict", async () => {
-    await withTempDir("openclaw-fast-conflict-", async (dir) => {
-      const target = entry({ sessionId: "missing-session", updatedAt: 1, fastMode: true });
-      const params = fastParams("/fast default", {
-        storePath: path.join(dir, "sessions.json"),
-        sessionEntry: target,
-        initialSessionEntry: { ...target },
-      });
-      setTarget(params, target);
-
-      expect(await handleFastCommand(params, true)).toEqual({
-        shouldContinue: false,
-        reply: {
-          text: "⚠️ Session changed before this setting could be saved. Retry the command.",
-        },
-      });
-      expect(
-        loadSessionEntry({ storePath: params.storePath, sessionKey: params.sessionKey }),
-      ).toBeUndefined();
+    const dir = tempDirs.make();
+    const target = entry({ sessionId: "missing-session", updatedAt: 1, fastMode: true });
+    const params = fastParams("/fast default", {
+      storePath: path.join(dir, "sessions.json"),
+      sessionEntry: target,
+      initialSessionEntry: { ...target },
     });
+    setTarget(params, target);
+
+    expect(await handleFastCommand(params, true)).toEqual({
+      shouldContinue: false,
+      reply: {
+        text: "⚠️ Session changed before this setting could be saved. Retry the command.",
+      },
+    });
+    expect(
+      loadSessionEntry({ storePath: params.storePath, sessionKey: params.sessionKey }),
+    ).toBeUndefined();
   });
 });

@@ -18,8 +18,8 @@ async function runUsageCase(
   usage: NormalizedUsage,
   lastCallUsage: NormalizedUsage,
   currentContextSnapshot?: { tokens: number | undefined },
+  cronSession = makeCronSession(),
 ) {
-  const cronSession = makeCronSession();
   resolveCronSessionMock.mockReturnValue(cronSession);
   mockRunCronFallbackPassthrough();
   deriveSessionTotalTokensMock.mockImplementation(deriveSessionTotalTokens);
@@ -54,6 +54,47 @@ async function runUsageCase(
 
 describe("runCronIsolatedAgentTurn usage accounting", () => {
   setupRunCronIsolatedAgentTurnSuite();
+
+  it("clears unavailable billing without losing the compacted context", async () => {
+    const session = makeCronSession({ isNewSession: false });
+    Object.assign(session.sessionEntry, {
+      inputTokens: 10,
+      cacheRead: 90,
+      cacheUnmeasuredInput: 10,
+      estimatedCostUsd: 3,
+    });
+    const usage = { usageReport: { state: "unavailable" as const } };
+    const { result } = await runUsageCase(usage, usage, { tokens: 321 }, session);
+    expect(session.sessionEntry.usageReport).toEqual({ state: "unavailable" });
+    expect(session.sessionEntry.totalTokens).toBe(321);
+    for (const key of ["cacheRead", "cacheUnmeasuredInput", "estimatedCostUsd"] as const) {
+      expect(session.sessionEntry[key]).toBeUndefined();
+    }
+    expect(result.usage).toBeUndefined();
+  });
+
+  it("preserves coverage across retries without reducing billed totals", async () => {
+    const { cronSession, result } = await runUsageCase(
+      {
+        input: 1100,
+        cacheRead: 900,
+        output: 10,
+        cacheTelemetry: { state: "unavailable" },
+        cacheUnmeasuredInput: 1000,
+      },
+      { input: 100, cacheRead: 900, output: 10 },
+    );
+    expect(cronSession.sessionEntry).toMatchObject({
+      inputTokens: 1100,
+      cacheRead: 900,
+      cacheUnmeasuredInput: 1000,
+    });
+    expect(result.usage).toMatchObject({
+      input_tokens: 1100,
+      total_tokens: 2010,
+      cache_read_tokens: 900,
+    });
+  });
 
   it.each([20_000, undefined])(
     "keeps terminal compaction context %s instead of older model usage",

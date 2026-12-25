@@ -2,13 +2,16 @@
 
 import { expectDefined } from "@openclaw/normalization-core";
 import { createSignal } from "solid-js";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type { WebPushNotificationPreferences } from "../../../../packages/gateway-protocol/src/schema/push.js";
 import { createDeferredCore } from "../../../../src/shared/deferred.ts";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
+import { createNativeNotificationsCapability } from "../../app/native-notifications.ts";
 import type { WebPushSnapshot } from "../../app/web-push.ts";
+import "../../lib/toast-host.tsx";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { NotificationAgentsRow } from "./notification-agents.tsx";
 import { NotificationsSection } from "./notifications-section.tsx";
 
 const userPreferences = {
@@ -100,14 +103,52 @@ it("keeps the send affordance pending until the command settles", async () => {
   });
 });
 
-it("announces a native test error without populating the success region", () => {
+it("does not replay a native failure from a status snapshot", () => {
   const message = "Open System Settings and try again.";
   const { container } = renderSection({
     nativeNotifications: { permission: "granted", test: { state: "error", message } },
   });
-  const announcement = expectDefined(container.querySelector('[role="alert"]'), "alert");
-  expect(announcement.textContent).toContain(message);
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(container.textContent).not.toContain(message);
   expect(container.querySelector('.sr-only[role="status"]')?.textContent).toBe("");
+});
+
+it("announces newly blocked notifications through the permission row instead of a retry toast", async () => {
+  const postMessage = vi.fn();
+  vi.stubGlobal("webkit", { messageHandlers: { openclawNotifications: { postMessage } } });
+  const bridge = expectDefined(createNativeNotificationsCapability(), "native bridge");
+  const [native, setNative] = createSignal(bridge.snapshot);
+  const stop = bridge.subscribe(setNative);
+  const host = document.body.appendChild(document.createElement("openclaw-toast-host"));
+  onTestFinished(() => {
+    stop();
+    bridge.dispose();
+    host.remove();
+    vi.unstubAllGlobals();
+  });
+  const publish = (detail: unknown) =>
+    window.dispatchEvent(new CustomEvent("openclaw:native-notifications-status", { detail }));
+  publish({ permission: "granted", test: null });
+  const view = renderSection({
+    get nativeNotifications() {
+      return native();
+    },
+    onNativeNotificationsSendTest: bridge.sendTest,
+  });
+  const button = view.getByRole("button", { name: "Send test" });
+  button.click();
+  publish({ permission: "granted", test: { state: "pending" } });
+  await waitForSolid(() => expect(button.hasAttribute("disabled")).toBe(true));
+  publish({ permission: "denied", test: { state: "error", message: "Synthetic native failure" } });
+  const hint = "Allow OpenClaw in macOS System Settings > Notifications.";
+  await waitForSolid(() => {
+    expect(view.queryByRole("button", { name: "Send test" })).toBeNull();
+    expect(view.getByRole("button", { name: "Open System Settings" })).toBeDefined();
+    expect(view.getByText("Denied")).toBeDefined();
+    expect(view.container.querySelector('.sr-only[role="status"]')?.textContent).toBe(hint);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+  });
+  expect(postMessage.mock.calls).toEqual([[{ type: "status" }], [{ type: "send-test" }]]);
 });
 
 it("establishes the polite live region before announcing a successful test", async () => {
@@ -139,52 +180,75 @@ it("establishes the polite live region before announcing a successful test", asy
   ).toBe(false);
 });
 
-it("retires a failed receipt during retry and preserves the send control", async () => {
-  const message = "Open System Settings and try again.";
-  const [native, setNative] = createSignal<NonNullable<NotificationProps["nativeNotifications"]>>({
-    permission: "granted",
-    test: { state: "error", message },
-  });
-  let completion = createDeferredCore<undefined>();
-  const onSend = vi.fn(() => {
-    setNative({ permission: "granted", test: { state: "pending" } });
-    return completion.promise;
-  });
-  const { container } = renderSection({
-    get nativeNotifications() {
-      return native();
-    },
-    onNativeNotificationsSendTest: onSend,
-  });
-  const button = expectDefined(container.querySelector<HTMLButtonElement>("button"), "send");
-  await waitForSolid(() => expect(container.textContent).toContain(message));
-  expect(container.textContent).toContain("Granted");
-  expect(container.querySelector(".settings-status--danger")).not.toBeNull();
+it.for([
+  {
+    fixture: "legacy permission advice",
+    message: "Notification could not be sent. Check System Settings → Notifications and try again.",
+  },
+  {
+    fixture: "arbitrary native error detail",
+    message:
+      "Synthetic private native error detail. Check System Settings → Notifications and try again.",
+  },
+])(
+  "announces a failed native send without forwarding its message: $fixture",
+  async ({ message }) => {
+    const [native, setNative] = createSignal<NonNullable<NotificationProps["nativeNotifications"]>>(
+      {
+        permission: "granted",
+        test: null,
+      },
+    );
+    const host = document.body.appendChild(document.createElement("openclaw-toast-host"));
+    onTestFinished(() => host.remove());
+    type Snapshot = NonNullable<NotificationProps["nativeNotifications"]>;
+    let completion = createDeferredCore<Snapshot>();
+    const onSend = vi.fn(() => {
+      setNative({ permission: "granted", test: { state: "pending" } });
+      return completion.promise;
+    });
+    const { container } = renderSection({
+      get nativeNotifications() {
+        return native();
+      },
+      onNativeNotificationsSendTest: onSend,
+    });
+    const button = expectDefined(container.querySelector<HTMLButtonElement>("button"), "send");
+    expect(container.textContent).toContain("Granted");
 
-  for (const result of [{ state: "error", message }, { state: "sent" }] as const) {
-    button.click();
-    await waitForSolid(() => {
-      expect(container.textContent).not.toContain(message);
-      expect(button.disabled).toBe(true);
-      expect(container.querySelector(".settings-status--accent")?.textContent).toContain(
-        "Sending test",
-      );
-    });
-    button.click();
-    expect(onSend).toHaveBeenCalledTimes(result.state === "error" ? 1 : 2);
-    setNative({ permission: "granted", test: result });
-    completion.resolve(undefined);
-    await waitForSolid(() => {
-      expect(button.disabled).toBe(false);
-      expect(container.textContent).toContain(
-        result.state === "error" ? message : "Test notification queued",
-      );
-    });
-    completion = createDeferredCore<undefined>();
-    expect(container.querySelector("button")).toBe(button);
-  }
-  expect(onSend).toHaveBeenCalledTimes(2);
-});
+    for (const result of [{ state: "error", message }, { state: "sent" }] as const) {
+      button.click();
+      await waitForSolid(() => {
+        expect(container.textContent).not.toContain(message);
+        expect(button.disabled).toBe(true);
+        expect(container.querySelector(".settings-status--accent")?.textContent).toContain(
+          "Sending test",
+        );
+      });
+      button.click();
+      expect(onSend).toHaveBeenCalledTimes(result.state === "error" ? 1 : 2);
+      setNative({ permission: "granted", test: result });
+      completion.resolve({ permission: "granted", test: result });
+      await waitForSolid(() => {
+        expect(button.disabled).toBe(false);
+        if (result.state === "error") {
+          expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1);
+          expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+            "Couldn’t send the test notification. Try again.",
+          );
+          expect(container.querySelector('.sr-only[role="status"]')?.textContent).toBe("");
+          expect(container.textContent).not.toContain("Not sent");
+        } else {
+          expect(container.textContent).toContain("Test notification queued");
+        }
+        expect(container.querySelector('[role="alert"]')).toBeNull();
+      });
+      completion = createDeferredCore<Snapshot>();
+      expect(container.querySelector("button")).toBe(button);
+    }
+    expect(onSend).toHaveBeenCalledTimes(2);
+  },
+);
 it("saves account mentions with pending gating and a per-browser override", async () => {
   const completion = createDeferred();
   const onUserPreferences = vi.fn(() => completion.promise);
@@ -261,15 +325,15 @@ it("retires a rejected read when a replacement finishes", async () => {
     },
   });
   expect(container.querySelector(".settings-stack")).toBeNull();
+  const emptyState = "Couldn’t load notification preferences. Reload this page to try again.";
   failed.reject(new Error("Example preferences unavailable"));
-  await waitForSolid(() =>
-    expect(container.textContent).toContain("Example preferences unavailable"),
-  );
+  await waitForSolid(() => expect(container.textContent).toContain(emptyState));
+  expect(container.querySelector('[role="alert"]')).toBeNull();
   setCurrent({ ...webPush(), read: replacement.promise });
   flush();
   replacement.resolve();
   await waitForSolid(() => expect(container.querySelector(".settings-stack")).not.toBeNull());
-  expect(container.textContent).not.toContain("Example preferences unavailable");
+  expect(container.textContent).not.toContain(emptyState);
 });
 it("keeps settings available after an admitted command rejects", async () => {
   const completion = createDeferred();
@@ -281,7 +345,7 @@ it("keeps settings available after an admitted command rejects", async () => {
     },
     onWebPushTest: () => {
       setCurrent({ ...initial, loading: true });
-      void completion.promise.catch(() => setCurrent({ ...initial, command: completion.promise }));
+      void completion.promise.catch(() => setCurrent(initial));
       return completion.promise;
     },
   });
@@ -292,32 +356,19 @@ it("keeps settings available after an admitted command rejects", async () => {
   send.click();
   await waitForSolid(() => expect(send.hasAttribute("disabled")).toBe(true));
   completion.reject(new Error("Example notification service is unavailable."));
-  await waitForSolid(() =>
-    expect(view.container.textContent).toContain("Example notification service is unavailable."),
-  );
-  expect(view.container.textContent).toContain(
-    "Couldn’t complete the notification request. Try again.",
-  );
+  await waitForSolid(() => expect(send.hasAttribute("disabled")).toBe(false));
   expect(view.getByRole("button", { name: "Unsubscribe" })).toBeTruthy();
-  expect(view.container.querySelectorAll(".cfg-field__error")).toHaveLength(1);
-  expect(view.getByRole("button", { name: "Test all browsers" }).hasAttribute("disabled")).toBe(
-    false,
-  );
   expect(view.container.querySelector(".settings-stack")?.hasAttribute("inert")).toBe(false);
-  expect(view.container.querySelector('.cfg-field__error[role="alert"]')?.textContent).toContain(
-    "Example notification service is unavailable.",
-  );
+  expect(view.queryByRole("alert")).toBeNull();
 });
 
 type DevicePreferencesListener = NonNullable<NotificationProps["onWebPushSetDevicePreferences"]>;
 
-function renderPreferences(
-  options: {
-    onDevice?: DevicePreferencesListener;
-    onUser?: NotificationProps["onWebPushSetUserPreferences"];
-    timeZone?: string;
-  } = {},
-) {
+function renderPreferences(options: {
+  onDevice?: DevicePreferencesListener;
+  onUser?: NotificationProps["onWebPushSetUserPreferences"];
+  timeZone?: string;
+}) {
   const [timeZone, setTimeZone] = createSignal(options.timeZone ?? "UTC");
   const device = { enabled: true, label: "phone", agentIds: ["main"] };
   const mounted = renderSection({
@@ -522,6 +573,58 @@ it("keeps inheritance, all agents, and a nonempty specific selection distinct", 
   ).toContain("Account default: Research");
 });
 
+it("reuses selection membership across searches and allows replacement at the raw ID limit", () => {
+  const retained = Array.from({ length: 127 }, () => "unlisted");
+  const ids = ["research", ...retained];
+  const readFirst = vi.fn(() => "research");
+  Object.defineProperty(ids, 0, { get: readFirst });
+  const [disabled, setDisabled] = createSignal(false);
+  const save = vi.fn();
+  const view = mountSolid(() => (
+    <NotificationAgentsRow
+      setting="notifications.account.agents"
+      agentCatalog={catalog}
+      agentIds={ids}
+      disabled={disabled()}
+      onChange={save}
+    />
+  ));
+  view.getByRole("button", { name: "Choose notification agents" }).click();
+  flush();
+  expect(readFirst).toHaveBeenCalled();
+  readFirst.mockClear();
+  const search = view.getByRole("searchbox") as HTMLInputElement;
+  const filter = (value: string) => {
+    search.value = value;
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    flush();
+  };
+  filter("support");
+  expect(view.queryByRole("checkbox", { name: /unlisted/ })).toBeNull();
+  filter("");
+  expect(view.getByRole("checkbox", { name: /unlisted/ })).toHaveProperty("checked", true);
+  expect(readFirst).not.toHaveBeenCalled();
+  const research = view.getByRole("checkbox", { name: "Research research" });
+  const support = view.getByRole("checkbox", { name: "Support support-eu" });
+  expect(research).toHaveProperty("checked", true);
+  expect(support).toHaveProperty("disabled", true);
+  setDisabled(true);
+  flush();
+  expect(research).toHaveProperty("disabled", true);
+  setDisabled(false);
+  flush();
+  expect(research).toHaveProperty("disabled", false);
+  research.click();
+  flush();
+  expect(support).toHaveProperty("disabled", false);
+  support.click();
+  flush();
+  expect(research).toHaveProperty("disabled", true);
+  expect(support).toHaveProperty("checked", true);
+  view.getByRole("button", { name: "Save" }).click();
+  expect(save).toHaveBeenCalledWith([...retained, "support-eu"]);
+});
+
 it("retains unresolved saved agents through catalog refresh and submission", async () => {
   const [available, setAvailable] = createSignal<
     NonNullable<NotificationProps["notificationAgents"]>
@@ -545,8 +648,30 @@ it("retains unresolved saved agents through catalog refresh and submission", asy
   flush();
   expect(view.getByRole("dialog").textContent).toContain("Couldn’t load available agents");
   expect(view.getByRole("checkbox", { name: /unlisted/ })).toHaveProperty("checked", true);
-  setAvailable(catalog);
+  const readId = vi.fn(() => "research");
+  setAvailable({
+    ...catalog,
+    agentsList: {
+      ...catalog.agentsList,
+      agents: [
+        {
+          get id() {
+            return readId();
+          },
+          name: "Research",
+        },
+      ],
+    },
+  });
   flush();
+  expect(readId).toHaveBeenCalled();
+  readId.mockClear();
+  const search = view.getByRole("searchbox") as HTMLInputElement;
+  search.value = "research";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  flush();
+  expect(view.queryByRole("checkbox", { name: /unlisted/ })).toBeNull();
+  expect(readId).not.toHaveBeenCalled();
   view.getByRole("checkbox", { name: "Research research" }).click();
   flush();
   view.getByRole("button", { name: "Save" }).click();

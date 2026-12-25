@@ -1,4 +1,3 @@
-// Loads the generated host environment security policy JSON for JS consumers.
 import HOST_ENV_SECURITY_POLICY_JSON from "./host-env-security-policy.json" with { type: "json" };
 
 function sortUniqueUppercase(values) {
@@ -29,20 +28,21 @@ function derivePolicyArrays(policy) {
     ]),
     blockedInheritedPrefixes: sortUniqueUppercase(blockedInheritedPrefixes),
     blockedKeys: sortUniqueUppercase(blockedEverywhereKeys),
-    blockedOverrideKeys: sortUniqueUppercase(blockedOverrideOnlyKeys),
+    blockedOverrideKeys: sortUniqueUppercase([
+      ...blockedOverrideOnlyKeys,
+      ...(policy.blockedRequestOnlyKeys ?? []),
+    ]),
     blockedPrefixes: sortUniqueUppercase(blockedPrefixes),
     blockedOverridePrefixes: sortUniqueUppercase(blockedOverridePrefixes),
   };
 }
 
-/**
- * Normalizes raw host environment policy JSON into immutable lookup arrays.
- */
 export function loadHostEnvSecurityPolicy(rawPolicy = HOST_ENV_SECURITY_POLICY_JSON) {
   const derived = derivePolicyArrays(rawPolicy);
   return Object.freeze({
     blockedEverywhereKeys: Object.freeze(rawPolicy.blockedEverywhereKeys ?? []),
     blockedOverrideOnlyKeys: Object.freeze(rawPolicy.blockedOverrideOnlyKeys ?? []),
+    blockedRequestOnlyKeys: sortUniqueUppercase(rawPolicy.blockedRequestOnlyKeys ?? []),
     allowedInheritedOverrideOnlyKeys: Object.freeze(
       rawPolicy.allowedInheritedOverrideOnlyKeys ?? [],
     ),
@@ -55,7 +55,4 @@ export function loadHostEnvSecurityPolicy(rawPolicy = HOST_ENV_SECURITY_POLICY_J
   });
 }
 
-/**
- * Process-wide host environment security policy derived from generated JSON.
- */
 export const HOST_ENV_SECURITY_POLICY = loadHostEnvSecurityPolicy();

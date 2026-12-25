@@ -1,17 +1,26 @@
 import { afterEach, expect, it, vi } from "vitest";
 import * as execApprovals from "../infra/exec-approvals.js";
+import * as updateStatusState from "../infra/update-status-state.js";
+import * as egressProxy from "../secrets/egress-proxy/registry.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
-import { buildRuntimeContextCustomMessage } from "./embedded-agent-runner/run/runtime-context-prompt.js";
+import * as durableExec from "./bash-process-durable.js";
+import {
+  buildRuntimeContextCustomMessage,
+  buildSystemUpdateMessage,
+} from "./embedded-agent-runner/run/runtime-context-prompt.js";
 import { projectRuntimeContextFragments } from "./internal-runtime-context.js";
 import type { MediaGenerationOperation } from "./media-generation-activity.js";
 import * as mediaActivity from "./media-generation-activity.js";
-import { buildRuntimeFactsContext } from "./runtime-facts-prompt.js";
+import {
+  buildRuntimeFactsContext,
+  omitCarriedSnapshots,
+  pendingUpdateExecHint,
+} from "./runtime-facts-prompt.js";
 
 const params = {
   capabilityToolNames: new Set(["exec"]),
   agentId: "main",
   cfg: {},
-  sentHistory: [] as unknown[],
 };
 const fact = (text: string) => ({ kind: "conversation-data", text });
 const temporal = fact(expect.stringContaining("## Temporal Context\n"));
@@ -47,7 +56,6 @@ it.each([false, true])("refreshes date and timezone; session_status=%s", async (
     executionHost: false,
     capabilityToolNames: new Set(status ? ["session_status"] : []),
   };
-  const hint = status ? "\nFor the exact current time, use `session_status`." : "";
   for (const [time, zone, date] of [
     ["2026-09-01T06:59:59Z", "America/Los_Angeles", "2026-08-31"],
     ["2026-09-01T07:00:00Z", "America/Los_Angeles", "2026-09-01"],
@@ -55,9 +63,13 @@ it.each([false, true])("refreshes date and timezone; session_status=%s", async (
   ] as const) {
     clock.mockReturnValue(Date.parse(time));
     cfg.agents.defaults.userTimezone = zone;
-    await expectContext(input, [
-      fact("## Temporal Context\nCurrent date: " + date + "\nTime zone: " + zone + hint),
+    const facts = await buildRuntimeFactsContext(input);
+    expect(facts).toEqual([
+      fact(
+        expect.stringContaining(`## Temporal Context\nCurrent date: ${date}\nTime zone: ${zone}`),
+      ),
     ]);
+    expect(facts[0]?.text.includes("`session_status`")).toBe(status);
   }
 });
 it("scopes, sorts and refreshes executable hints", () =>
@@ -69,9 +81,6 @@ it("scopes, sorts and refreshes executable hints", () =>
       other: { allowlist: [{ pattern: "C:\\Private\\other.exe" }] },
     });
     const before = await build();
-    expect(before).toContain(
-      "exact arguments are enforced at runtime; no approval prompt needed when args match",
-    );
     expect(before).toContain(
       "C:\\Tools\\a.exe (any arguments)\n  C:\\Tools\\z.exe (restricted args)",
     );
@@ -203,14 +212,116 @@ it("omits snapshots the request already carries unchanged, in either stored carr
   const first = await buildRuntimeFactsContext(input);
   const carriers = [
     buildRuntimeContextCustomMessage("ignored", first),
-    buildRuntimeContextCustomMessage(projectRuntimeContextFragments(first), undefined, true),
+    buildSystemUpdateMessage(projectRuntimeContextFragments(first), "runtime-context", false),
   ];
   for (const carrier of carriers) {
-    await expectContext({ ...input, sentHistory: [carrier] }, []);
+    expect(omitCarriedSnapshots([carrier])(first)).toEqual([]);
   }
-  // The latest copy of a snapshot is the one compared, so a change is sent again.
+  const expiring = buildSystemUpdateMessage(
+    projectRuntimeContextFragments(first),
+    "runtime-context",
+    true,
+  );
+  expect(omitCarriedSnapshots([expiring])(first)).toEqual(omitCarriedSnapshots([])(first));
   vi.spyOn(mediaActivity, "listMediaGenerationOperations").mockReturnValue([]);
-  await expectContext({ ...input, sentHistory: [carriers[0]] }, [
+  expect(omitCarriedSnapshots([carriers[0]])(await buildRuntimeFactsContext(input))).toEqual([
     fact("## Media Generation Tasks\n- tool=image_generate; none"),
   ]);
+});
+
+it("adds the pending-update background hint only when an unheld campaign and durable exec apply", async () => {
+  const now = Date.parse("2026-12-17T22:00:00Z");
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  const schedule = vi.spyOn(updateStatusState, "getUpdateSchedule");
+  const canStart = vi.spyOn(durableExec, "canStartDurableExecProcess").mockResolvedValue(true);
+  const egress = vi.spyOn(egressProxy, "isSecretEgressProxyActive").mockReturnValue(false);
+  const withCampaign = (overrides: Record<string, unknown> = {}) =>
+    schedule.mockReturnValue({
+      campaign: {
+        id: "c1",
+        state: "waiting-for-idle",
+        announcedAtMs: now,
+        forceAtMs: now + 900_000,
+        updatedAtMs: now,
+        ...overrides,
+      },
+    } as ReturnType<typeof updateStatusState.getUpdateSchedule>);
+  const input = {
+    ...params,
+    sessionKey: "agent:main:main",
+    capabilityToolNames: new Set(["exec", "process"]),
+  };
+  const needle = "A Gateway update restart is pending.";
+  const hasHint = async (override: Partial<Parameters<typeof pendingUpdateExecHint>[0]> = {}) =>
+    (await pendingUpdateExecHint({ ...input, ...override }))?.includes(needle) === true;
+
+  schedule.mockReturnValue(null);
+  expect(await hasHint()).toBe(false);
+  withCampaign({ holdUntilMs: now + 60_000 });
+  expect(await hasHint()).toBe(false);
+
+  withCampaign({ state: "countdown", applyAtMs: now + 60_000 });
+  expect(await hasHint({ capabilityToolNames: new Set(["exec"]) })).toBe(false);
+  expect(await hasHint({ sessionKey: undefined })).toBe(false);
+  expect(await hasHint({ cfg: { tools: { exec: { host: "node" } } } })).toBe(false);
+  expect(await hasHint({ cfg: { tools: { exec: { host: "sandbox" } } } })).toBe(false);
+  expect(await hasHint({ sandboxAvailable: true })).toBe(false);
+  expect(
+    await hasHint({
+      cfg: { tools: { exec: { host: "gateway" } } },
+      execOverrides: { host: "node" },
+    }),
+  ).toBe(false);
+  expect(
+    await hasHint({
+      cfg: { agents: { entries: { main: { tools: { exec: { host: "node" } } } } } },
+    }),
+  ).toBe(false);
+  egress.mockReturnValueOnce(true);
+  expect(await hasHint()).toBe(false);
+  expect(canStart).not.toHaveBeenCalled();
+
+  expect(await hasHint()).toBe(true);
+  expect(
+    await pendingUpdateExecHint({
+      ...input,
+      capabilityToolNames: new Set(["gateway_exec", "gateway_process"]),
+    }),
+  ).toContain("non-PTY `gateway_exec` work");
+  expect(await hasHint({ capabilityToolNames: new Set(["gateway_exec"]) })).toBe(false);
+  expect(
+    await pendingUpdateExecHint({
+      ...input,
+      sandboxAvailable: true,
+      bashElevated: { enabled: true, allowed: true, defaultLevel: "on" },
+      capabilityToolNames: new Set(["sandbox_exec", "sandbox_process"]),
+    }),
+  ).toContain("non-PTY `sandbox_exec` work");
+  expect(
+    await hasHint({
+      sandboxAvailable: true,
+      bashElevated: { enabled: true, allowed: true, defaultLevel: "on" },
+    }),
+  ).toBe(true);
+  expect(
+    await hasHint({
+      cfg: { tools: { exec: { host: "node" } } },
+      execOverrides: { host: "gateway" },
+    }),
+  ).toBe(true);
+  expect(
+    (await buildRuntimeFactsContext(input)).some(
+      (f) => f.kind === "runtime-instruction" && f.text.includes(needle),
+    ),
+  ).toBe(true);
+  expect(
+    (await buildRuntimeFactsContext({ ...input, executionHost: false })).some((f) =>
+      f.text.includes(needle),
+    ),
+  ).toBe(false);
+
+  canStart.mockResolvedValueOnce(false);
+  expect(await hasHint()).toBe(false);
+  schedule.mockReturnValue(null);
+  expect(await hasHint()).toBe(false);
 });

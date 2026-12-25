@@ -38,19 +38,19 @@ export function McpAppCatalogView(props: {
   host: () => HTMLElement;
   catalog: ReturnType<typeof createMcpAppCatalog>;
   visible: boolean;
+  expanded: boolean;
+  onExpandedChange: (expanded: boolean) => void;
   rows: { server: McpAppDiscoveredServer; entry: McpAppDiscoveredEntrypoint }[];
   entries: (server: McpAppDiscoveredServer) => McpAppDiscoveredEntrypoint[];
 }) {
   const surface = () => props.surface ?? "global";
   const context = useApplication();
-  const [expanded, setExpanded] = createSignal(false);
   const [operation, setOperation] = createSignal<{
     current: () => boolean;
     result: Promise<null>;
   }>();
   const [onboardingBusy, setOnboardingBusy] = createOptimistic(false);
   let active = true;
-  // Admission stays synchronous; the optimistic flag only drives presentation.
   let onboardingPending = false;
   onSettled(() => () => {
     active = false;
@@ -75,14 +75,12 @@ export function McpAppCatalogView(props: {
     };
   }
   const currentOperation = () => {
-    // The catalog's identity tracks connection and selection changes.
     props.catalog.snapshot();
     const admitted = operation();
     return admitted?.current() ? admitted : undefined;
   };
   function recordOutcome(current: () => boolean, result: Promise<unknown>) {
     const completion = result.then(() => null);
-    // The alert may be collapsed or retired before its admitted work settles.
     void completion.catch(() => {});
     setOperation({ current, result: completion });
   }
@@ -118,7 +116,7 @@ export function McpAppCatalogView(props: {
         ...(surface() === "file" ? { filePath: props.filePath ?? "" } : {}),
       })
     ) {
-      setExpanded(false);
+      props.onExpandedChange(false);
     } else {
       recordOutcome(
         captureOperation().current,
@@ -146,7 +144,6 @@ export function McpAppCatalogView(props: {
     recordOutcome(current, pending);
     try {
       await performOnboarding(pending);
-      // Read the current target after the action releases its held presentation.
       if (!current()) {
         return;
       }
@@ -158,7 +155,6 @@ export function McpAppCatalogView(props: {
       });
       context.navigate("chat", route.options);
     } catch {
-      // The scoped outcome boundary consumes the admitted rejection.
     } finally {
       onboardingPending = false;
     }
@@ -181,14 +177,19 @@ export function McpAppCatalogView(props: {
               <button
                 class="btn btn--sm"
                 type="button"
-                aria-expanded={expanded() ? "true" : "false"}
-                onClick={() => setExpanded(!expanded())}
+                aria-expanded={props.expanded ? "true" : "false"}
+                onClick={() => {
+                  if (!props.expanded) {
+                    props.catalog.refreshDeferred();
+                  }
+                  props.onExpandedChange(!props.expanded);
+                }}
               >
                 <Icon name="puzzle" />
                 {t(surface() === "file" ? "mcpApp.openWith" : "mcpApp.threadApps")}
               </button>
             </Show>
-            <Show when={!compact() || expanded()}>
+            <Show when={!compact() || props.expanded}>
               <div class="mcp-app-catalog__entries">
                 <Loading fallback={<p role="status">{t("mcpApp.loading")}</p>}>
                   <DiscoveryStatus

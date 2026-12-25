@@ -41,7 +41,6 @@ export async function fixture(fixtureOptions: { sqlite?: boolean } = {}) {
   const identity = {
     kind: "session" as const,
     agentId: "main",
-    // Session entry cleanup preserves history, so fixtures need distinct physical transcripts.
     sessionId: randomUUID(),
     sessionKey: "agent:main:inventory",
   };
@@ -72,7 +71,6 @@ export async function fixture(fixtureOptions: { sqlite?: boolean } = {}) {
   const store = createCodexAppServerBindingStore(state);
   await store.mutate(identity, { kind: "set", binding });
   const deliver = vi.fn(defaultNativeSubagentMonitorRuntime.deliverAgentHarnessCompletion);
-  // Isolate outbound user delivery only; capture/isCurrent/retain are the real host contract.
   deliver.mockImplementation(async ({ completionCustody }) => {
     assert(completionCustody?.isCurrent(), "Delivery must retain real, current host custody");
     return { delivered: true, path: "direct" };
@@ -166,10 +164,15 @@ export async function fixture(fixtureOptions: { sqlite?: boolean } = {}) {
       },
     ])[0];
     assert(tool);
-    await host.runWithGatewayScope(() => tool.execute("register", {}));
-    assert(registration.value);
+    const registerOnHost = async () => {
+      const previous = registration.value;
+      await host.runWithGatewayScope(() => tool.execute("register", {}));
+      assert(registration.value && registration.value !== previous);
+      return registration.value;
+    };
     return {
-      ...registration.value,
+      ...(await registerOnHost()),
+      registerAgain: registerOnHost,
       bindingAuthority: authority,
       closeGateway: host.closeGateway,
       closeCaller: () => {

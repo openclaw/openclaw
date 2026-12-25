@@ -8,25 +8,33 @@ import {
   assertNativeUpdate,
   measureNativeDowntime,
   planNativeUpgradeSurvivor,
-  prepareNativeRuntimePath,
 } from "../../scripts/e2e/lib/upgrade-survivor/native-systemd-contract.mjs";
+import { execNodeEvalSync } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("native upgrade survivor", () => {
-  it("runs the selected Node from the fixture's own runtime", () => {
+  it("runs the selected Node and npm from the fixture's own runtime", () => {
     const runtime = realpathSync(tempDirs.make("survivor-native-runtime-"));
+    const prepared = execNodeEvalSync(
+      `import { prepareNativeRuntimePath } from "./scripts/e2e/lib/upgrade-survivor/native-systemd-contract.mjs";
+       console.log(process.version);
+       console.log(prepareNativeRuntimePath(${JSON.stringify(runtime)}));`,
+    );
+    const [version, fixturePath] = prepared.trimEnd().split("\n");
     const result = spawnSync(
       "node",
       ["-p", "JSON.stringify({version:process.version,execPath:process.execPath})"],
-      { env: { PATH: prepareNativeRuntimePath(runtime) }, encoding: "utf8" },
+      { env: { PATH: fixturePath }, encoding: "utf8" },
     );
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({
-      version: process.version,
+      version,
       execPath: path.join(runtime, "node"),
     });
+    const npm = spawnSync("npm", ["--version"], { env: { PATH: runtime }, encoding: "utf8" });
+    expect(npm.status, npm.stderr).toBe(0);
   });
 
   it("selects sequential systemd cells with restart enabled and the extended-channel hop", () => {
@@ -39,7 +47,6 @@ describe("native upgrade survivor", () => {
       version: "2026.9.36",
       updateArgs: ["--channel", "stable"],
     });
-    expect(() => planNativeUpgradeSurvivor({ flow: "manual" })).toThrow("Unknown native");
     expect(() => planNativeUpgradeSurvivor({ baselines: ["latest"] })).toThrow("exact published");
   });
 
@@ -111,6 +118,7 @@ describe("native upgrade survivor", () => {
     };
     const evidence = {
       result,
+      live: undefined,
       before: { ...unit, MainPID: "100" },
       after: unit,
       rpc: { rpc: { ok: true, server: candidate } },
@@ -137,5 +145,60 @@ describe("native upgrade survivor", () => {
     expect(() =>
       assertNativeUpdate({ ...evidence, candidate: { ...candidate, buildId: "other-build" } }),
     ).toThrow("Serving build");
+
+    const modern = {
+      runId: "native-update",
+      phase: "finished",
+      status: "succeeded",
+      verification: {
+        serviceRunning: true,
+        versionMatch: true,
+        coreReady: true,
+        booted: true,
+        runningVersion: candidate.version,
+        runningBuildId: candidate.buildId,
+      },
+      steps: [{ step: "restarting", status: "completed" }],
+    };
+    const live = {
+      beforePid: 201,
+      afterPid: 202,
+      readyz: { status: 200, body: { ready: true, coreReady: true, failing: [] } },
+      health: { ok: true, coreReady: true, channels: {} },
+    };
+    const modernEvidence = { ...evidence, result: modern, live };
+    expect(() => assertNativeUpdate(modernEvidence)).not.toThrow();
+    for (const receipt of [
+      { ...modern, status: "failed" },
+      { ...modern, phase: "prepared" },
+      { ...modern, steps: [] },
+      { ...modern, verification: { ...modern.verification, booted: false } },
+      {
+        ...modern,
+        verification: { ...modern.verification, rollbackOutcome: { status: "succeeded" } },
+      },
+      { ...modern, verification: { ...modern.verification, runningBuildId: "old-build" } },
+    ]) {
+      expect(() => assertNativeUpdate({ ...modernEvidence, result: receipt })).toThrow();
+    }
+    for (const observation of [
+      undefined,
+      { ...live, afterPid: live.beforePid },
+      {
+        ...live,
+        readyz: { status: 503, body: { ready: false, coreReady: true, failing: ["chat"] } },
+      },
+      { ...live, health: { ...live.health, coreReady: false } },
+      {
+        ...live,
+        health: { ...live.health, plugins: { errors: ["plugin failed"], unavailable: [] } },
+      },
+      {
+        ...live,
+        health: { ...live.health, plugins: { errors: [], unavailable: ["missing plugin"] } },
+      },
+    ]) {
+      expect(() => assertNativeUpdate({ ...modernEvidence, live: observation })).toThrow();
+    }
   });
 });

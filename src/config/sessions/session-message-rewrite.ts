@@ -30,7 +30,10 @@ import type {
 } from "./session-transcript-mutation.types.js";
 import type { SessionLifecycleRevisionExpectation } from "./session-transcript-turn-lifecycle.types.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
-import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
+import {
+  sameExactTranscriptEntryAnchor,
+  type TranscriptEntryAnchor,
+} from "./transcript-entry-anchor.js";
 import {
   assertOwnedTranscriptWriteCommit,
   captureOwnedTranscriptWriteAssertion,
@@ -44,7 +47,6 @@ type MessageRewriteResult<T> = {
   unchanged?: true;
 };
 
-/** Closed projections run in the worker; arbitrary callbacks prepare on the host. */
 async function rewritePreparedTranscriptMessage<T>(
   params: {
     scope: SessionTranscriptWriteScope;
@@ -208,7 +210,7 @@ export async function rewritePreparedTranscriptMessageAtAnchor<T>(
         const active = readActiveTranscriptEntryAnchor(anchor);
         if (
           options.active === "exact"
-            ? !isDeepStrictEqual(active, anchor)
+            ? !sameExactTranscriptEntryAnchor(active, anchor)
             : active?.rawSeq !== anchor.rawSeq
         ) {
           throw new SessionTranscriptWriterClaimReboundError();
@@ -225,7 +227,6 @@ export async function rewritePreparedTranscriptMessageAtAnchor<T>(
   });
 }
 
-/** Bind the receipt only to the active delivery that owns this key and run. */
 export async function bindCliDeliveryMirrorCheckpoint(
   scope: SessionTranscriptWriteScope & { sessionId: string; sessionKey: string },
   key: string,

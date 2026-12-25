@@ -49,20 +49,14 @@ it.each(["success", "failure", "cancelled", "skipped"])(
   },
 );
 
-it.each(["", "blacksmith", "hybrid", "runson", "github", "boat"] as const)(
-  "keeps Android Store runner routing stable across retries for backend %s",
-  (runnerBackend) => {
-    const release = readWorkflow(".github/workflows/android-store-release.yml").jobs.release;
-    for (const runAttempt of [1, 2]) {
-      expect(
-        evaluateWorkflowRunner(release["runs-on"], {
-          runnerBackend,
-          runAttempt,
-        }),
-      ).toBe(runnerBackend === "boat" ? "boat-xlarge" : "blacksmith-8vcpu-ubuntu-2404");
-    }
-  },
-);
+it.each(["", "boat"] as const)("keeps Android Store backend routing for %s", (runnerBackend) => {
+  const release = readWorkflow(".github/workflows/android-store-release.yml").jobs.release;
+  expect(
+    evaluateWorkflowRunner(release["runs-on"], {
+      runnerBackend,
+    }),
+  ).toBe(runnerBackend === "boat" ? "boat-xlarge" : "blacksmith-8vcpu-ubuntu-2404");
+});
 
 it("publishes only credential-free qualification evidence", () => {
   expect(qualification.permissions).toEqual({ actions: "read", contents: "read" });

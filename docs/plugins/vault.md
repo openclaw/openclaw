@@ -10,28 +10,22 @@ title: "Vault SecretRefs"
 # Vault SecretRefs
 
 The bundled Vault plugin lets OpenClaw resolve `exec` SecretRefs from
-HashiCorp Vault at Gateway startup and reload time. OpenClaw stores Vault
-references in config, keeps resolved values in the in-memory secrets snapshot,
-and does not write the resolved API keys back to `openclaw.json`.
+HashiCorp Vault at Gateway startup and reload time. OpenClaw stores only Vault
+references in config. It never writes the resolved API keys to `openclaw.json`.
 
-Use this when you already run Vault or want model provider keys to live outside
-OpenClaw config files. For the SecretRef runtime model, see
-[Secrets management](/gateway/secrets).
+For how SecretRefs work, see [Secrets management](/gateway/secrets).
 
 ## Before you begin
 
 You need:
 
-- OpenClaw with the bundled `vault` plugin available
 - a reachable Vault server
 - Vault auth that can produce a client token with read access to the secret
   paths OpenClaw should resolve
-- the environment that starts the Gateway must include `VAULT_ADDR` and either
-  `VAULT_TOKEN`, `OPENCLAW_VAULT_AUTH_METHOD=token_file` with `VAULT_TOKEN_FILE`,
-  or a configured JWT/Kubernetes login
+- `VAULT_ADDR` and one [auth method](#make-vault-visible-to-the-gateway) in the
+  environment that starts the Gateway
 
-The resolver talks to Vault over HTTP from Node. The Gateway does not need the
-Vault CLI to resolve SecretRefs.
+The Gateway does not need the Vault CLI.
 
 Enable the bundled plugin before running the `openclaw vault` commands:
 
@@ -41,9 +35,8 @@ openclaw plugins enable vault
 
 ## Store a provider key in Vault
 
-OpenClaw defaults to KV v2 mounted at `secret`, matching Vault dev-server
-examples. For production Vault, set `OPENCLAW_VAULT_KV_MOUNT` to your actual KV
-mount path before creating SecretRef ids. With the OpenClaw defaults, this
+OpenClaw defaults to KV v2 mounted at `secret`. If your mount path differs, set
+`OPENCLAW_VAULT_KV_MOUNT` before creating SecretRef ids. With the defaults, this
 SecretRef id:
 
 ```text
@@ -74,9 +67,22 @@ path "secret/data/providers/*" {
 
 ## Make Vault visible to the Gateway
 
-For an uncontainerized local Gateway, export Vault settings in the same shell
-that starts OpenClaw. The default auth method reads a Vault client token from
-`VAULT_TOKEN`:
+Set these variables in the environment that starts OpenClaw:
+
+| Variable                     | Default                                | Use                                             |
+| ---------------------------- | -------------------------------------- | ----------------------------------------------- |
+| `VAULT_ADDR`                 | required                               | Vault server URL                                |
+| `OPENCLAW_VAULT_AUTH_METHOD` | `token`                                | `token`, `token_file`, `jwt`, or `kubernetes`   |
+| `VAULT_TOKEN`                | unset                                  | Client token for `token`                        |
+| `VAULT_TOKEN_FILE`           | unset                                  | Token file for `token_file`                     |
+| `OPENCLAW_VAULT_AUTH_MOUNT`  | method name                            | Vault auth mount for `jwt` or `kubernetes`      |
+| `OPENCLAW_VAULT_AUTH_ROLE`   | unset                                  | Vault role, required for `jwt` and `kubernetes` |
+| `OPENCLAW_VAULT_JWT_FILE`    | service account token for `kubernetes` | Workload JWT file, required for `jwt`           |
+| `VAULT_NAMESPACE`            | unset                                  | Vault namespace                                 |
+| `OPENCLAW_VAULT_KV_MOUNT`    | `secret`                               | KV mount path                                   |
+| `OPENCLAW_VAULT_KV_VERSION`  | `2`                                    | KV engine version: `1` or `2`                   |
+
+The default auth method reads a client token from `VAULT_TOKEN`:
 
 ```bash
 export VAULT_ADDR=https://vault.example.com
@@ -91,21 +97,8 @@ export OPENCLAW_VAULT_AUTH_METHOD=token_file
 export VAULT_TOKEN_FILE=/vault/secrets/token
 ```
 
-For a Vault server signed by a private CA, either install that CA in the host
-trust store and enable Node system trust:
-
-```bash
-export NODE_USE_SYSTEM_CA=1
-```
-
-Or provide a PEM bundle directly:
-
-```bash
-export NODE_EXTRA_CA_CERTS=/path/to/vault-ca.pem
-```
-
-These variables must be present when OpenClaw starts. The Vault plugin forwards
-them to its resolver process.
+For a Vault server signed by a private CA, install that CA in the host trust store and set
+`NODE_USE_SYSTEM_CA=1`, or point `NODE_EXTRA_CA_CERTS` at a PEM bundle.
 
 For non-interactive JWT auth, use a workload JWT file and a Vault role of type
 `jwt`:
@@ -118,14 +111,11 @@ export OPENCLAW_VAULT_AUTH_ROLE=openclaw
 export OPENCLAW_VAULT_JWT_FILE=/var/run/secrets/tokens/vault
 ```
 
-The JWT file should be a projected workload token, such as a Kubernetes service account
-token with an audience accepted by the Vault role.
-Interactive OIDC browser login is useful for humans, but Gateway runtime needs
-non-interactive JWT login or a token file.
+The JWT must have an audience that the Vault role accepts. Interactive OIDC browser
+login does not work for the Gateway.
 
-For Vault's Kubernetes auth method, use `kubernetes`. This is intended for
-Gateways running as Pods; the default mount is `kubernetes`, and the default JWT
-file is the standard service account token path:
+For a Gateway that runs as a Kubernetes Pod, use Vault's Kubernetes auth method. The
+default JWT file is the standard service account token path:
 
 ```bash
 export VAULT_ADDR=https://vault.example.com
@@ -133,39 +123,17 @@ export OPENCLAW_VAULT_AUTH_METHOD=kubernetes
 export OPENCLAW_VAULT_AUTH_ROLE=openclaw
 ```
 
-Set `OPENCLAW_VAULT_AUTH_MOUNT` only when Vault mounted Kubernetes auth somewhere
-other than `auth/kubernetes`. Set `OPENCLAW_VAULT_JWT_FILE` only when the service
-account token is projected at a custom path.
-
-Optional settings:
-
-```bash
-export VAULT_NAMESPACE=<namespace-name>
-export OPENCLAW_VAULT_KV_MOUNT=secret
-export OPENCLAW_VAULT_KV_VERSION=2
-```
-
-Check what the current shell can see:
+Check what the current shell can see. The command reports whether each credential is set, never its value:
 
 ```bash
 openclaw vault status
+openclaw vault status --provider-alias corp-vault  # when you have more than one Vault provider
 ```
-
-When more than one Vault-backed secret provider is configured, select one by
-alias:
-
-```bash
-openclaw vault status --provider-alias corp-vault
-```
-
-`openclaw vault status` never prints `VAULT_TOKEN`; it reports only whether the
-token, token file, and JWT file are set.
 
 <Warning>
 If the Gateway runs as a service, LaunchAgent, systemd unit, scheduled task, or
-container, that runtime environment must receive the same Vault variables.
-Setting variables in an interactive shell only proves that shell, not the
-already-running Gateway.
+container, that environment must receive the same Vault variables. `openclaw vault status`
+checks only your shell, not a Gateway that is already running.
 </Warning>
 
 ## Generate and apply a SecretRef plan
@@ -187,23 +155,14 @@ openclaw secrets audit --check --allow-exec
 openclaw secrets reload
 ```
 
-Use `--allow-exec` because the Vault plugin resolves through an OpenClaw-managed
-exec SecretRef provider.
+`--allow-exec` is required because the Vault plugin resolves through an exec SecretRef provider.
 
-If the Gateway is not running yet, start it normally after applying the plan
+If the Gateway is not running yet, start it after applying the plan
 instead of running `openclaw secrets reload`.
 
 ## Configure more provider keys
 
-Built-in shortcuts:
-
-```bash
-openclaw vault setup --openai-id providers/openai/apiKey
-openclaw vault setup --anthropic-id providers/anthropic/apiKey
-openclaw vault setup --openrouter-id providers/openrouter/apiKey
-```
-
-Multiple provider keys in one plan:
+`--openai-id`, `--anthropic-id`, and `--openrouter-id` are shortcuts. Combine them in one plan:
 
 ```bash
 openclaw vault setup \
@@ -213,8 +172,7 @@ openclaw vault setup \
   --openrouter-id providers/openrouter/apiKey
 ```
 
-Bundled providers without shortcuts, or already-configured OpenAI-compatible and
-custom model providers, use `--provider-key`:
+For other providers, including custom ones you have already configured, use `--provider-key`:
 
 ```bash
 openclaw vault setup \
@@ -237,10 +195,8 @@ openclaw vault setup \
 ```
 
 Bare target paths apply to `openclaw.json`. Use
-`auth-profiles:<agentId>:<path>` for existing SQLite auth-profile targets.
-The target path must be a registered OpenClaw SecretRef target. The setup
-command does not create arbitrary named secrets in OpenClaw; Vault remains the
-secret store, and OpenClaw stores SecretRefs only on supported config fields.
+`auth-profiles:<agentId>:<path>` for existing auth profiles.
+The path must be a [supported SecretRef target](/reference/secretref-credential-surface).
 
 ## SecretRef id format
 
@@ -292,38 +248,18 @@ Credential fields point at that provider:
 { "source": "exec", "provider": "vault", "id": "providers/openrouter/apiKey" }
 ```
 
-The resolved value lives only in the active runtime secrets snapshot.
-
 ## Containers and managed deployments
 
-Containerized Gateways still use the same plugin and SecretRef config. The
-container must receive:
+Pass the same [Vault variables](#make-vault-visible-to-the-gateway) to the container.
 
-- `VAULT_ADDR`
-- one auth source:
-  - `VAULT_TOKEN`
-  - `OPENCLAW_VAULT_AUTH_METHOD=token_file` plus `VAULT_TOKEN_FILE`
-  - `OPENCLAW_VAULT_AUTH_METHOD=jwt` plus `OPENCLAW_VAULT_AUTH_MOUNT`,
-    `OPENCLAW_VAULT_AUTH_ROLE`, and `OPENCLAW_VAULT_JWT_FILE`
-  - `OPENCLAW_VAULT_AUTH_METHOD=kubernetes` plus `OPENCLAW_VAULT_AUTH_ROLE`; optionally
-    override `OPENCLAW_VAULT_AUTH_MOUNT` or `OPENCLAW_VAULT_JWT_FILE`
-- optional `VAULT_NAMESPACE`, `OPENCLAW_VAULT_KV_MOUNT`, and
-  `OPENCLAW_VAULT_KV_VERSION`
+On Kubernetes, prefer `OPENCLAW_VAULT_AUTH_METHOD=kubernetes` when Vault has Kubernetes auth
+configured for the cluster. Use `jwt` only when Vault treats the cluster
+as a generic JWT/OIDC issuer. Either is better than a long-lived Vault
+token in a Kubernetes Secret. With a Vault Agent sidecar or injector, use `token_file`.
 
-When using Kubernetes, prefer `OPENCLAW_VAULT_AUTH_METHOD=kubernetes`
-when Vault has Kubernetes auth configured for the cluster. Use
-`OPENCLAW_VAULT_AUTH_METHOD=jwt` only when Vault is configured to treat the cluster
-as a generic JWT/OIDC issuer. Either option is better than a long-lived Vault
-token in a Kubernetes Secret. Vault Agent sidecar or injector deployments can
-use `token_file` instead.
-
-For multi-tenant Vault setups, keep tenant routing in Vault policy and
-deployment config. OpenClaw does not require a fixed mount, role, or path: each
-Gateway environment can set its own `OPENCLAW_VAULT_KV_MOUNT`,
-`OPENCLAW_VAULT_AUTH_ROLE`, and SecretRef ids. If one shared Gateway must resolve
-different Vault users at the same time, use manually configured exec providers
-that wrap distinct auth environments, or split tenants across Gateway
-environments with separate Vault env.
+Each Gateway uses one Vault auth environment. If one Gateway must resolve secrets as different
+Vault users, configure separate exec providers with their own auth environments, or
+run one Gateway per tenant.
 
 ## Related
 

@@ -53,6 +53,7 @@ import { buildFeishuMessageToolHints } from "./agent-prompt.js";
 import { feishuApprovalAuth } from "./approval-auth.js";
 import { FEISHU_CARD_INTERACTION_VERSION } from "./card-interaction.js";
 import { normalizeFeishuChatType, resolveFeishuChatType } from "./chat-type.js";
+import { parseFeishuCommentTarget } from "./comment-target.js";
 import { FeishuChannelConfigSchema } from "./config-schema.js";
 import {
   buildFeishuConversationId,
@@ -77,6 +78,7 @@ import { readNativeFeishuCardJson } from "./native-card.js";
 import type { FeishuOutboundSendMedia } from "./outbound-types.js";
 import {
   FEISHU_PROPAGATE_MEDIA_UPLOAD_FAILURE_MARKER,
+  normalizePossibleLocalImagePath,
   resolveFeishuReplyMode,
 } from "./outbound.js";
 import { resolveFeishuGroupToolPolicy } from "./policy.js";
@@ -98,6 +100,7 @@ import {
   readFeishuChatInfoWithAuthorization,
   resolveFeishuChatReadPreliminaryAuthorization,
 } from "./read-policy.js";
+import { activeFeishuReplySenders } from "./reply-dispatcher-state.js";
 import { collectRuntimeConfigAssignments, secretTargetRegistryEntries } from "./secret-contract.js";
 import { collectFeishuSecurityAuditFindings } from "./security-audit.js";
 import { withFeishuRequestContext, withFeishuSendContext } from "./send-context.js";
@@ -108,6 +111,7 @@ import { feishuSetupWizard, runFeishuLogin } from "./setup-surface.js";
 import { resolveFeishuStickerSet, searchFeishuStickerSet } from "./sticker-catalog.js";
 import { looksLikeFeishuId, normalizeFeishuTarget, resolveReceiveIdType } from "./targets.js";
 import { getFeishuThreadBindingManager } from "./thread-bindings.js";
+import { normalizeFeishuNativeMessageId } from "./threading-reply.js";
 import { feishuThreading } from "./threading.js";
 import { resolveFeishuTopicAutoThreadAnchor } from "./topic-anchors.js";
 import type { FeishuConfig, FeishuProbeResult, ResolvedFeishuAccount } from "./types.js";
@@ -318,8 +322,6 @@ const feishuMessageAdapter = createChannelMessageAdapterFromOutbound({
 feishuMessageAdapter.send = {
   ...feishuMessageAdapter.send,
   lifecycle: {
-    // Resolve process-stable runtime methods before core records platform-send start.
-    // Provider invocation stays below so a lost provider result remains ambiguous.
     beforeSendAttempt: async (ctx) => {
       if (ctx.kind !== "poll") {
         const method = { text: "sendText", media: "sendMedia", payload: "sendPayload" } as const;
@@ -347,7 +349,7 @@ const collectFeishuSecurityWarnings = createAllowlistProviderGroupPolicyWarningC
     }
     const account = resolveFeishuAccount({ cfg, accountId });
     return [
-      `- Feishu[${account.accountId}] groups: groupPolicy="open" allows any member to trigger (mention-gated). Set channels.feishu.groupPolicy="allowlist" + channels.feishu.groupAllowFrom to restrict senders.`,
+      `- Feishu[${account.accountId}] groups: groupPolicy="open" permits groups outside groupAllowFrom; mention and sender policies still apply. Set groupPolicy="allowlist" and groupAllowFrom for this Feishu account to restrict groups.`,
     ];
   },
 });
@@ -384,6 +386,7 @@ type FeishuSendActionContext = Pick<
 function buildFeishuSendReplyAnchor(
   ctx: FeishuSendActionContext,
   accountId: string,
+  target: string,
 ): FeishuActionReplyAnchor {
   if (ctx.action === "thread-reply") {
     return {
@@ -393,15 +396,20 @@ function buildFeishuSendReplyAnchor(
   }
   const threadId =
     readFirstString(ctx.params, ["threadId"]) ??
-    resolveFeishuTopicAutoThreadAnchor(ctx, accountId, resolveFeishuActionTarget(ctx));
-  // Core also writes implicit reply IDs into params; they must not override
-  // native topic delivery. Only an explicit reply can choose normal reply mode.
+    resolveFeishuTopicAutoThreadAnchor(ctx, accountId, target);
   const replyToId = ctx.reply
     ? ctx.reply.source === "implicit" && threadId
       ? undefined
       : ctx.reply.replyToId
     : readFirstString(ctx.params, ["replyTo", "reply_to"]);
-  return resolveFeishuReplyMode({ replyToId, threadId });
+  if (parseFeishuCommentTarget(target)) {
+    return resolveFeishuReplyMode({ replyToId, threadId });
+  }
+  const nativeReplyToId = normalizeFeishuNativeMessageId(replyToId);
+  if (replyToId?.trim() && !nativeReplyToId && !normalizeFeishuNativeMessageId(threadId)) {
+    throw new Error("Feishu replies require a native om_ message ID or topic root.");
+  }
+  return resolveFeishuReplyMode({ replyToId: nativeReplyToId, threadId });
 }
 
 function isSupportedFeishuDirectConversationId(conversationId: string): boolean {
@@ -575,8 +583,6 @@ async function authorizeFeishuMessageReadTarget(params: {
   if (preliminary.decision === "deny") {
     throw new ToolAuthorizationError("Feishu read target is not allowed.");
   }
-  // Static policy could not distinguish group from DM. Reuse the shared
-  // metadata gate so lookup failures cannot become a target-existence oracle.
   await getAuthorizedFeishuChatInfo({
     ctx: params.ctx,
     account: params.account,
@@ -620,11 +626,6 @@ async function getAuthorizedFeishuMessage(params: {
   runtime: Awaited<ReturnType<typeof loadFeishuChannelRuntime>>;
   messageId: string;
 }) {
-  // An opaque message id cannot authorize its own provider read. Gate an
-  // independent chat target first, then bind the provider response to it.
-  // Trusted direct operators may retain ID-only workflows because their
-  // provider read is not delegated; final account and disabled-scope policy
-  // still applies after the message resolves its chat.
   const target = resolveFeishuMessageReadTarget(params.ctx);
   if (!target && params.ctx.conversationReadOrigin !== "direct-operator") {
     throw new ToolAuthorizationError(
@@ -861,7 +862,7 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
                 "Feishu sticker requires fileId (or first stickerId): use the file_key of a sticker this bot previously received.",
               );
             }
-            const anchor = buildFeishuSendReplyAnchor(ctx, account.accountId);
+            const anchor = buildFeishuSendReplyAnchor(ctx, account.accountId, to);
             const runtime = await loadFeishuChannelRuntime();
             const result = await runtime.sendStickerFeishu({
               cfg: ctx.cfg,
@@ -885,18 +886,22 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
             const { replyToMessageId, replyInThread } = buildFeishuSendReplyAnchor(
               ctx,
               account.accountId,
+              to,
             );
             if (ctx.action === "thread-reply" && !replyToMessageId) {
               throw new Error("Feishu thread-reply requires messageId.");
             }
-            const text = readFirstString(ctx.params, ["text", "message"]);
+            const mediaUrl = resolveFeishuSendAttachmentMedia(ctx.params);
+            const text = readFirstString(
+              ctx.params,
+              ctx.action === "thread-reply" && mediaUrl
+                ? ["text", "message", "caption"]
+                : ["text", "message"],
+            );
             const textCard = readNativeFeishuCardJson(text, {
               responsePrefix: resolveFeishuMessageActionResponsePrefix(ctx),
             });
             const { interactive, presentation } = resolveFeishuRichReply(ctx.params);
-            // Thread replies share send's validated attachment boundary so aliases
-            // and unsupported payloads cannot silently become text-only delivery.
-            const mediaUrl = resolveFeishuSendAttachmentMedia(ctx.params);
             const audioAsVoice = readBooleanParam(ctx.params, ["asVoice", "audioAsVoice"]);
             if (textCard && !presentation) {
               assertFeishuCardWithinEnvelope(textCard);
@@ -928,12 +933,6 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
             if (mediaUrl && !maybeSendMedia) {
               throw new Error("Feishu media sending is not available.");
             }
-            // The Feishu sendMedia implementation accepts an optional
-            // `propagateMediaUploadFailure` flag the shared adapter contract
-            // does not; `feishuOutbound` keeps the shared `ChannelOutboundAdapter`
-            // shape (optional `sendMedia`), so the direct send action narrows it
-            // to `FeishuOutboundSendMedia` here to request a controlled
-            // upload-failure outcome without a type assert.
             const sendMedia: FeishuOutboundSendMedia | undefined = maybeSendMedia;
             const outboundContext = {
               ...sendContext,
@@ -953,8 +952,6 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
               if (!sendPayload) {
                 throw new Error("Feishu presentation fallback delivery is not available.");
               }
-              // Native card JSON is only an alternate representation of the
-              // structured presentation; never expose it in the text fallback.
               const fallbackText = textCard ? undefined : text;
               result = await sendPayload({
                 ...outboundContext,
@@ -964,13 +961,6 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
                   presentation,
                   ...(mediaUrl ? { mediaUrl } : {}),
                   ...(audioAsVoice === undefined ? {} : { audioAsVoice }),
-                  // The direct `send` action must keep an attachment failure
-                  // visible on this path too: `sendPayload`'s shared signature
-                  // cannot carry `propagateMediaUploadFailure`, so stamp the
-                  // marker here and let `sendFeishuFallbackPayload` re-throw the
-                  // upload failure instead of returning a fallback-text `ok:true`
-                  // receipt (issue #112244, ClawSweeper P1). Scoped to `send`
-                  // only — thread-reply keeps its existing fallback behavior.
                   ...(ctx.action === "send"
                     ? {
                         channelData: {
@@ -1002,15 +992,33 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
                 ...outboundContext,
                 mediaUrl,
                 ...(audioAsVoice === true ? { audioAsVoice: true } : {}),
-                // Direct sends surface upload failures; thread replies retain
-                // their existing attachment fallback behavior.
                 ...(ctx.action === "send" ? { propagateMediaUploadFailure: true } : {}),
               });
             } else {
-              const { target, ...delivery } = await (
-                await resolveFeishuMessageSender("sendText")
-              )(outboundContext);
-              result = { ...delivery, chatId: target?.id };
+              const activeReply =
+                ctx.action === "send" && ctx.params.final !== false && ctx.sessionKey
+                  ? activeFeishuReplySenders.get(
+                      JSON.stringify([account.accountId, ctx.sessionKey]),
+                    )
+                  : undefined;
+              result =
+                activeReply && !normalizePossibleLocalImagePath(text)
+                  ? await withFeishuSendContext(sendContext, () =>
+                      activeReply({
+                        to,
+                        text: text ?? "",
+                        replyToMessageId,
+                        replyToIdSource: ctx.reply?.source,
+                        replyInThread,
+                      }),
+                    )
+                  : undefined;
+              if (!result) {
+                const { target, ...delivery } = await (
+                  await resolveFeishuMessageSender("sendText")
+                )(outboundContext);
+                result = { ...delivery, chatId: target?.id };
+              }
             }
             return jsonActionResult({
               ok: true,
@@ -1451,8 +1459,6 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
           }
           return { to: `chat:${parsed?.chatId ?? conversationId.trim()}` };
         },
-        // Same function as the public session-key artifact so the pre-registry
-        // fast path cannot drift from plugin behavior (pinned by contract test).
         resolveSessionConversation: resolveFeishuSessionConversation,
         resolveOutboundSessionRoute: resolveFeishuOutboundSessionRoute,
         targetResolver: {
@@ -1515,4 +1521,3 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
     threading: feishuThreading,
     outbound: feishuOutboundAdapter,
   });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

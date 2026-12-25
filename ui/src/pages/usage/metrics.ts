@@ -8,6 +8,7 @@ import {
   formatUsd,
   formatTimeMs,
 } from "../../lib/format.ts";
+import { getLocale } from "../../lib/reactive/i18n.ts";
 import type { UsageTotals } from "./types.ts";
 
 registerUsageEnglish();
@@ -29,29 +30,52 @@ function formatUsageTokens(n: number): string {
   return formatCompactTokenCount(n, { thousandsSuffix: "K", trimTrailingZero: false });
 }
 
-// Usage charts choose fixed precision from the surrounding scale; the shared
-// adaptive cost formatter would change labels as values cross its thresholds.
-function formatUsageCost(n: number, decimals: 2 | 4 | 6 = 2): string {
-  return formatUsd(n, decimals);
+export function unpricedCostLabel(cost: number, missingCostEntries: number): string | undefined {
+  return cost === 0 && missingCostEntries > 0 ? t("usage.overview.unpriced") : undefined;
 }
 
-// Usage with no known price is unpriced, never free; a genuine zero stays $0.00.
 function formatHeadlineCost(totals: UsageTotals): string {
-  return totals.totalCost === 0 && totals.missingCostEntries > 0
-    ? t("usage.overview.unpriced")
-    : formatUsageCost(totals.totalCost);
+  return (
+    unpricedCostLabel(totals.totalCost, totals.missingCostEntries) ?? formatUsd(totals.totalCost)
+  );
+}
+
+/** Labels a cost whose total can leave out usage that has no price. */
+export function formatPartialCost(cost: number, partial: boolean): string {
+  if (!partial) {
+    return formatUsd(cost);
+  }
+  return cost > 0
+    ? `${formatAnalysisCost(cost)} (${t("usage.partialShort")})`
+    : t("usage.overview.unpriced");
+}
+
+/** Formats a recorded total, marking usage whose price is missing. */
+export function formatTotalCost(
+  totals: Pick<UsageTotals, "totalCost" | "missingCostEntries">,
+): string {
+  return totals.missingCostEntries > 0
+    ? formatPartialCost(totals.totalCost, true)
+    : formatAnalysisCost(totals.totalCost);
 }
 
 export function formatAnalysisCost(value: number): string {
   const magnitude = Math.abs(value);
   const decimals = magnitude === 0 || magnitude >= 0.01 ? 2 : magnitude >= 0.0001 ? 4 : 6;
-  return formatUsageCost(value, decimals);
+  return formatUsd(value, decimals);
 }
 
 function formatHourLabel(hour: number): string {
-  // The bucket hour is already zoned; a fixed UTC date avoids local DST normalization.
   const date = new Date(Date.UTC(1970, 0, 1, hour));
   return formatTimeMs(date.getTime(), { hour: "numeric", timeZone: "UTC" });
+}
+
+export function formatRate(ratio: number, digits: number) {
+  return ratio.toLocaleString(getLocale(), {
+    style: "percent",
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  });
 }
 
 function buildPeakErrorHours(hourMsgs: number[], hourErrors: number[]) {
@@ -67,9 +91,9 @@ function buildPeakErrorHours(hourMsgs: number[], hourErrors: number[]) {
     .slice(0, 5)
     .map((entry) => ({
       label: formatHourLabel(entry.hour),
-      value: `${(entry.rate * 100).toFixed(2)}%`,
+      value: formatRate(entry.rate, 2),
       weight: entry.rate,
-      sub: `${Math.round(entry.errors).toLocaleString()} ${normalizeLowercaseStringOrEmpty(t("usage.overview.errors"))} · ${Math.round(entry.msgs).toLocaleString()} ${t("usage.overview.messagesAbbrev")}`,
+      sub: `${Math.round(entry.errors).toLocaleString(getLocale())} ${normalizeLowercaseStringOrEmpty(t("usage.overview.errors"))} · ${Math.round(entry.msgs).toLocaleString(getLocale())} ${t("usage.overview.messagesAbbrev")}`,
     }));
 }
 
@@ -139,7 +163,6 @@ export type { UsageInsightStats };
 export {
   buildPeakErrorHours,
   charsToTokens,
-  formatUsageCost,
   formatDayLabel,
   formatFullDate,
   formatHeadlineCost,

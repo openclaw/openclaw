@@ -1,13 +1,14 @@
 import type { ApplicationContext } from "../../app/context.ts";
+import { t } from "../../i18n/index.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
-import { outboxStorageScope } from "../../lib/chat/outbox-payload-store.runtime.ts";
+import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
-import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
+import { normalizeAgentId, resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { showToast } from "../../lib/toast.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { admitStoredChatComposerQueueItemResult } from "../chat/composer-queue-persistence.ts";
 import { prepareInitialTurnHandoff } from "../chat/initial-turn-handoff.ts";
 
-/** Returns true when attachment payload ownership moved to the volatile handoff. */
 export function retainRejectedInitialTurn(options: {
   agentId: string;
   attachments: ChatAttachment[];
@@ -17,9 +18,11 @@ export function retainRejectedInitialTurn(options: {
   mentions?: readonly HumanMention[];
   sessionKey: string;
   sessionId?: string;
+  widgetPrompt?: true;
   retryAfter?: Promise<boolean>;
 }): boolean {
   const gateway = options.context.gateway.snapshot;
+  const widgetPrompt: true | undefined = options.widgetPrompt === true ? true : undefined;
   const rejectedItem = {
     id: generateUUID(),
     text: options.message,
@@ -33,10 +36,9 @@ export function retainRejectedInitialTurn(options: {
     sendState: "failed" as const,
     sessionKey: options.sessionKey,
     sessionId: options.sessionId,
+    ...(widgetPrompt ? { widgetPrompt } : {}),
     agentId: normalizeAgentId(options.agentId),
   };
-  // The rejected turn already has a server-created destination; never resolve
-  // it against the defaults of a later selected route.
   const host = {
     settings: options.context.gateway.connection,
     client: gateway.client,
@@ -45,16 +47,26 @@ export function retainRejectedInitialTurn(options: {
     agentsList: options.context.agents.state.agentsList,
     hello: gateway.hello,
   };
-  const ownedItem = { ...rejectedItem, storageScope: outboxStorageScope(host) };
+  const ownedItem = {
+    ...rejectedItem,
+    storageScope: outboxStorageScope(host),
+    routingSessionKey: resolveUiConversationIdentity(host, options.sessionKey, rejectedItem.agentId)
+      .sessionKey,
+  };
   const admission = {
     ...captureChatOutboxAdmission(host, rejectedItem.sessionKey, rejectedItem.agentId),
     scope: { sessionKey: rejectedItem.sessionKey, agentId: rejectedItem.agentId },
     awaitingDefaults: false,
   };
-  const persisted =
-    admitStoredChatComposerQueueItemResult(host, admission, ownedItem) === "admitted";
+  const result = admitStoredChatComposerQueueItemResult(host, admission, ownedItem);
+  if (result === "unverified") {
+    showToast({ severity: "error", message: t("chat.queue.admissionUnverified") });
+    // Storage owns serialized attachments. Let the creator release resident
+    // previews, without creating a second send identity or memory handoff.
+    return false;
+  }
+  const persisted = result === "admitted";
   if (!persisted || options.retryAfter) {
-    // The pane owns delivery, including volatile payloads that cannot fit in storage.
     prepareInitialTurnHandoff(
       options.sessionKey,
       { ...ownedItem, sendRunId: generateUUID() },

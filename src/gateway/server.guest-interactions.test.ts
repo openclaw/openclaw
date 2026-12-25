@@ -5,11 +5,8 @@ import type {
   SessionSuggestionsListResult,
   SessionTypingResult,
 } from "../../packages/gateway-protocol/src/schema/sessions-suggestions.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import * as sessions from "../config/sessions.js";
 import * as suggestionWrites from "../config/sessions/session-metadata-write.async.js";
 import * as reactionWrites from "../config/sessions/session-reaction-store.js";
@@ -135,29 +132,23 @@ it("rechecks invited reactions, suggestions, and queued typing over TLS", async 
       },
     ];
     for (const boundary of boundaries) {
-      const entered = createDeferred();
-      const released = createDeferred();
+      const gate = createEnteredGate();
       using _ = boundary.install(async () => {
-        entered.resolve();
-        await withinTest(released.promise, signal);
+        await withinTest(gate.hold(), signal);
       });
       const pending = boundary.request();
       void pending.catch(() => {});
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(entered.promise, pending, `${boundary.name} was not reached`),
-          signal,
-        );
+        await gate.waitForEntry(pending, `${boundary.name} was not reached`, signal);
         await membership("remove");
-        released.resolve();
+        gate.release();
         await expect(pending).rejects.toThrow();
       } finally {
-        released.resolve();
+        gate.release();
         await Promise.allSettled([pending]);
       }
       await membership("add");
     }
-    // Real readers prove rejected writes left no committed collaboration state.
     expect((await reactions()).reactions[messageId]).toMatchObject([{ emoji: "👍", count: 1 }]);
     expect((await reactions()).reactions[messageId]).toHaveLength(1);
     expect((await suggestions()).suggestions.map(({ text }) => text)).toEqual([
@@ -180,7 +171,6 @@ it("rechecks invited reactions, suggestions, and queued typing over TLS", async 
     let insideThrottle = false;
     let scheduled = 0;
     let releaseTimer: (() => void) | undefined;
-    // Hold only the throttle's native timer; other Gateway timers stay real.
     using cleanup = new DisposableStack();
     cleanup.use(
       vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, milliseconds, ...args) => {
@@ -200,7 +190,6 @@ it("rechecks invited reactions, suggestions, and queued typing over TLS", async 
         try {
           return throttle({
             ...params,
-            // The existing clock input guarantees the second RPC queues.
             now: clock++,
             emit: () => {
               const emitted = params.emit();
@@ -240,7 +229,6 @@ it("rechecks invited reactions, suggestions, and queued typing over TLS", async 
       releaseTimer();
       releaseTimer = undefined;
       expect(emissions).toEqual([true, false]);
-      // Same-socket responses fence preceding event writes.
       await sender.request("sessions.list", { agentId: "main" }, { signal });
       await gateway.client.request("sessions.list", { agentId: "main" }, { signal });
       expect(

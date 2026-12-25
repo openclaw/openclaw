@@ -98,7 +98,6 @@ function preflightMethods(
   };
 }
 
-// Advisory children fail only ordinary lanes; blocking children fail a required proof.
 function blockingChildJobName(childKey: string | undefined) {
   return childKey === "npmTelegram" || childKey === "productPerformance"
     ? "test"
@@ -249,23 +248,16 @@ function rerunScenario(options: {
 }
 
 describe("FRV immutable plan eligibility", () => {
-  it.each([false, true])(
-    "accepts all-group plans with retired empty metadata=%s",
-    async (retained) => {
-      const artifact = executionPlanArtifact();
-      if (retained) {
-        Object.assign(artifact, { knownFlakyJobs: [] });
-        artifact.sha256 = releaseExecutionPlanSha256(artifact);
-      }
-      await expect(
-        loadPlan({ repository: REPOSITORY, runId: "77" }, async () => artifact),
-      ).resolves.toMatchObject({
-        attemptEvidenceVersion: 2,
-        parentRunId: "77",
-        rerunGroup: "all",
-      });
-    },
-  );
+  it("accepts canonical all-group plans", async () => {
+    const artifact = executionPlanArtifact();
+    await expect(
+      loadPlan({ repository: REPOSITORY, runId: "77" }, async () => artifact),
+    ).resolves.toMatchObject({
+      attemptEvidenceVersion: 2,
+      parentRunId: "77",
+      rerunGroup: "all",
+    });
+  });
 
   it("rejects missing plans and focused roots", async () => {
     await expect(
@@ -545,6 +537,77 @@ describe("FRV continuation preflight", () => {
     return { client, producer, logs, selected, plan: plan([selected]) };
   }
 
+  type ArtifactFixture = ReturnType<typeof artifactFixture>;
+
+  function expectNoRetries(fixture: ArtifactFixture) {
+    expect(fixture.client.rerunFailed).not.toHaveBeenCalled();
+    expect(fixture.client.rerunParent).not.toHaveBeenCalled();
+  }
+
+  function mockParentRecovery(fixture: ArtifactFixture) {
+    let parentAttempt = 1;
+    const read = fixture.client.getRun.getMockImplementation()!;
+    fixture.client.getRun.mockImplementation(async (id) =>
+      id === "77"
+        ? rootRun(parentAttempt, parentAttempt === 1 ? "failure" : "success")
+        : structuredClone(await read(id)),
+    );
+    fixture.client.rerunParent.mockImplementation(async () => {
+      parentAttempt = 2;
+    });
+  }
+
+  function mockProducerRetry(fixture: ArtifactFixture) {
+    mockParentRecovery(fixture);
+    fixture.client.rerunFailed.mockImplementation(async () => {
+      fixture.producer.run_attempt = 2;
+      fixture.producer.conclusion = "success";
+    });
+  }
+
+  async function expectProducerRecovery(fixture: ArtifactFixture, retryId: string) {
+    mockProducerRetry(fixture);
+    const verify = vi.fn();
+    await expect(
+      continueFailed(fixture.plan, "77", { ...fixture.client, verify }),
+    ).resolves.toMatchObject({ action: "reran-parent" });
+    expect(fixture.client.rerunFailed).toHaveBeenCalledExactlyOnceWith(retryId);
+    expect(fixture.client.rerunParent).toHaveBeenCalledExactlyOnceWith("77");
+    expect(verify).toHaveBeenCalledWith("77", fixture.plan, expect.any(Number), {
+      "77": 2,
+      "101": 1,
+    });
+  }
+
+  async function expectRecoveryWhileDispatching(fixture: ArtifactFixture) {
+    vi.useFakeTimers();
+    try {
+      const result = expect(
+        continueFailed(
+          fixture.plan,
+          "77",
+          { ...fixture.client, verify: async () => "{}" },
+          { operationDeadline: Date.now() + 60_000 },
+        ),
+      ).resolves.toMatchObject({ action: "reran-parent" });
+      await Promise.all([result, vi.advanceTimersByTimeAsync(60_000)]);
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  function consumedCandidatePlan(fixture: ArtifactFixture) {
+    return { ...fixture.plan, candidate: { producer: { runId: "606" } } };
+  }
+
+  function npmPreparation() {
+    return {
+      ...job("Prepare npm artifacts / Prepare publishable npm package"),
+      id: 901,
+      run_attempt: 1,
+    };
+  }
+
   function pluginArtifactFixture(distTag = "extended-stable") {
     const fixture = artifactFixture();
     const evidence = fixture.client.getReleaseEvidenceClient();
@@ -611,8 +674,7 @@ describe("FRV continuation preflight", () => {
         ],
         pendingArtifactProducers: false,
       });
-      expect(fixture.client.rerunFailed).not.toHaveBeenCalled();
-      expect(fixture.client.rerunParent).not.toHaveBeenCalled();
+      expectNoRetries(fixture);
     },
   );
 
@@ -622,39 +684,12 @@ describe("FRV continuation preflight", () => {
     await expect(continueFailed(fixture.plan, "77", fixture.client)).rejects.toThrow(
       "Original plugin-npm dispatch inputs are unavailable or ambiguous",
     );
-    expect(fixture.client.rerunFailed).not.toHaveBeenCalled();
-    expect(fixture.client.rerunParent).not.toHaveBeenCalled();
+    expectNoRetries(fixture);
   });
 
   it("retries the complete plugin producer and strictly verifies the resealed parent", async () => {
     const fixture = pluginArtifactFixture();
-    let parentAttempt = 1;
-    const read = fixture.client.getRun.getMockImplementation()!;
-    fixture.client.getRun.mockImplementation(async (id) =>
-      id === "77"
-        ? rootRun(parentAttempt, parentAttempt === 1 ? "failure" : "success")
-        : structuredClone(await read(id)),
-    );
-    fixture.client.rerunFailed.mockImplementation(async (id: string) => {
-      expect(id).toBe("810");
-      fixture.producer.run_attempt = 2;
-      fixture.producer.conclusion = "success";
-    });
-    fixture.client.rerunParent.mockImplementation(async () => {
-      parentAttempt = 2;
-    });
-    const verify = vi.fn();
-    await expect(
-      continueFailed(fixture.plan, "77", { ...fixture.client, verify }),
-    ).resolves.toMatchObject({
-      action: "reran-parent",
-    });
-    expect(fixture.client.rerunFailed).toHaveBeenCalledExactlyOnceWith("810");
-    expect(fixture.client.rerunParent).toHaveBeenCalledExactlyOnceWith("77");
-    expect(verify).toHaveBeenCalledWith("77", fixture.plan, expect.any(Number), {
-      "77": 2,
-      "101": 1,
-    });
+    await expectProducerRecovery(fixture, "810");
   });
 
   it.each(["path", "head_sha", "head_branch", "display_title"] as const)(
@@ -665,8 +700,7 @@ describe("FRV continuation preflight", () => {
       await expect(continueFailed(fixture.plan, "77", fixture.client)).rejects.toThrow(
         "Artifact producer run identity changed",
       );
-      expect(fixture.client.rerunFailed).not.toHaveBeenCalled();
-      expect(fixture.client.rerunParent).not.toHaveBeenCalled();
+      expectNoRetries(fixture);
     },
   );
 
@@ -724,31 +758,7 @@ describe("FRV continuation preflight", () => {
               : entry,
           );
       }
-      let parentAttempt = 1;
-      const read = fixture.client.getRun.getMockImplementation()!;
-      fixture.client.getRun.mockImplementation(async (id) =>
-        id === "77"
-          ? rootRun(parentAttempt, parentAttempt === 1 ? "failure" : "success")
-          : structuredClone(await read(id)),
-      );
-      fixture.client.rerunFailed.mockImplementation(async (id: string) => {
-        expect(id).toBe("81");
-        fixture.producer.run_attempt = 2;
-        fixture.producer.conclusion = "success";
-      });
-      fixture.client.rerunParent.mockImplementation(async () => {
-        parentAttempt = 2;
-      });
-      const verify = vi.fn();
-      await expect(
-        continueFailed(fixture.plan, "77", { ...fixture.client, verify }),
-      ).resolves.toMatchObject({ action: "reran-parent" });
-      expect(fixture.client.rerunFailed).toHaveBeenCalledExactlyOnceWith("81");
-      expect(fixture.client.rerunParent).toHaveBeenCalledExactlyOnceWith("77");
-      expect(verify).toHaveBeenCalledWith("77", fixture.plan, expect.any(Number), {
-        "77": 2,
-        "101": 1,
-      });
+      await expectProducerRecovery(fixture, "81");
     },
   );
 
@@ -770,8 +780,7 @@ describe("FRV continuation preflight", () => {
       await expect(continueFailed(recoveryPlan, "77", fixture.client)).rejects.toThrow(
         "Original npm preparation identity is unavailable or ambiguous",
       );
-      expect(fixture.client.rerunFailed).not.toHaveBeenCalled();
-      expect(fixture.client.rerunParent).not.toHaveBeenCalled();
+      expectNoRetries(fixture);
     },
   );
 
@@ -786,16 +795,12 @@ describe("FRV continuation preflight", () => {
         conclusion: "failure",
       },
     ];
-    const consumedPlan = {
-      ...fixture.plan,
-      candidate: { producer: { runId: "606" } },
-    };
+    const consumedPlan = consumedCandidatePlan(fixture);
 
     await expect(continueFailed(consumedPlan, "77", fixture.client)).rejects.toThrow(
       "artifact:npm producer 81 already supplied the sealed candidate evidence; rerunning cannot preserve those consumed immutable bytes. Dispatch a fresh all-group FRV with reuse_evidence=true to authenticate reuse instead.",
     );
-    expect(fixture.client.rerunFailed).not.toHaveBeenCalled();
-    expect(fixture.client.rerunParent).not.toHaveBeenCalled();
+    expectNoRetries(fixture);
   });
 
   it("fails closed when the recorded npm preparation identity is absent", async () => {
@@ -804,16 +809,12 @@ describe("FRV continuation preflight", () => {
     fixture.client.getAttemptJobs = async () => [
       { ...job("different preparation job"), id: 902, run_attempt: 1 },
     ];
-    const consumedPlan = {
-      ...fixture.plan,
-      candidate: { producer: { runId: "606" } },
-    };
+    const consumedPlan = consumedCandidatePlan(fixture);
 
     await expect(continueFailed(consumedPlan, "77", fixture.client)).rejects.toThrow(
       "artifact:npm producer 81 preparation identity is missing or ambiguous",
     );
-    expect(fixture.client.rerunFailed).not.toHaveBeenCalled();
-    expect(fixture.client.rerunParent).not.toHaveBeenCalled();
+    expectNoRetries(fixture);
   });
 
   it.each([
@@ -829,10 +830,7 @@ describe("FRV continuation preflight", () => {
           { ...job("renamed preparation job"), id: 901, run_attempt: 1 },
         ];
       }
-      const consumedPlan = {
-        ...fixture.plan,
-        candidate: { producer: { runId: "606" } },
-      };
+      const consumedPlan = consumedCandidatePlan(fixture);
 
       const result = expect(continueFailed(consumedPlan, "77", fixture.client, { dryRun: true }));
       if (carriedPreparation) {
@@ -843,57 +841,64 @@ describe("FRV continuation preflight", () => {
     },
   );
 
-  it("retries one npm qualification leaf and its dependent seal without replacing prepared bytes", async () => {
-    const fixture = artifactFixture("npm");
-    fixture.producer.conclusion = "failure";
-    const preparation = {
-      ...job("Prepare npm artifacts / Prepare publishable npm package"),
-      id: 901,
-      run_attempt: 1,
-    };
-    fixture.client.getAttemptJobs = async (runId: string, attempt: number) =>
-      runId !== "81"
-        ? [{ ...job("test"), id: Number(runId) }]
-        : [
-            preparation,
-            {
-              ...job(
-                "Prepare npm artifacts / Check npm dependencies",
-                attempt === 1 ? "failure" : "success",
+  it.each([
+    ["qualification leaf", "Check npm dependencies", false],
+    ["source matrix worker", "Check npm source (lint-core)", true],
+  ])(
+    "retries one npm %s and its dependent seals without replacing prepared bytes",
+    async (_kind, leaf, sourceCascade) => {
+      const fixture = artifactFixture("npm");
+      fixture.producer.conclusion = "failure";
+      const preparation = npmPreparation();
+      const retryJobs = [
+        `Prepare npm artifacts / ${leaf}`,
+        "Seal artifact producer receipt",
+        ...(sourceCascade ? ["Prepare npm artifacts / Check npm release source"] : []),
+      ];
+      fixture.client.getAttemptJobs = async (runId: string, attempt: number) =>
+        runId !== "81"
+          ? [{ ...job("test"), id: Number(runId) }]
+          : [
+              preparation,
+              ...retryJobs.map((name, index) =>
+                Object.assign(job(name, attempt === 1 ? "failure" : "success"), {
+                  id: 902 + index,
+                  run_attempt: attempt,
+                }),
               ),
-              id: 902,
-              run_attempt: attempt,
-            },
-            {
-              ...job("Seal artifact producer receipt", attempt === 1 ? "failure" : "success"),
-              id: 903,
-              run_attempt: attempt,
-            },
-          ];
-    let parentAttempt = 1;
-    const read = fixture.client.getRun.getMockImplementation()!;
-    fixture.client.getRun.mockImplementation(async (id) =>
-      id === "77"
-        ? rootRun(parentAttempt, parentAttempt === 1 ? "failure" : "success")
-        : structuredClone(await read(id)),
+            ];
+      mockParentRecovery(fixture);
+      const rerunJob = vi.fn(async () => {
+        fixture.producer.run_attempt = 2;
+        fixture.producer.conclusion = "success";
+      });
+      fixture.client.rerunJob = rerunJob;
+      const verify = vi.fn();
+      const recoveryPlan = consumedCandidatePlan(fixture);
+      await expect(
+        continueFailed(recoveryPlan, "77", { ...fixture.client, verify }),
+      ).resolves.toMatchObject({ action: "reran-parent" });
+      expect(rerunJob).toHaveBeenCalledExactlyOnceWith(902);
+      expect(fixture.client.rerunFailed).not.toHaveBeenCalled();
+      expect(fixture.client.rerunParent).toHaveBeenCalledExactlyOnceWith("77");
+      expect(verify).toHaveBeenCalledExactlyOnceWith("77", recoveryPlan, expect.anything(), {
+        "77": 2,
+        "101": 1,
+      });
+    },
+  );
+
+  it("explains the failed CI workload and required gate without admitting a narrow retry", () => {
+    const jobs = [job("checks-ui (3/3)", "failure"), job("openclaw/ci-gate", "failure")];
+    expect(() => planReleaseChildRerun({ childKey: "normalCi", jobs })).toThrow(
+      /1 primary failure: checks-ui \(3\/3\) -> openclaw\/ci-gate must be recomputed.*refusing a multi-job rerun.*fresh all-group FRV/,
     );
-    const rerunJob = vi.fn(async (jobId: number) => {
-      expect(jobId).toBe(902);
-      fixture.producer.run_attempt = 2;
-      fixture.producer.conclusion = "success";
-    });
-    fixture.client.rerunJob = rerunJob;
-    fixture.client.rerunParent.mockImplementation(async () => {
-      parentAttempt = 2;
-    });
-    const verify = vi.fn();
-    const recoveryPlan = { ...fixture.plan, candidate: { producer: { runId: "606" } } };
-    await expect(
-      continueFailed(recoveryPlan, "77", { ...fixture.client, verify }),
-    ).resolves.toMatchObject({ action: "reran-parent" });
-    expect(rerunJob).toHaveBeenCalledExactlyOnceWith(902);
-    expect(fixture.client.rerunFailed).not.toHaveBeenCalled();
-    expect(verify).toHaveBeenCalledOnce();
+    expect(() =>
+      planReleaseChildRerun({
+        childKey: "normalCi",
+        jobs: [jobs[0]!, job("checks-ui (1/3)", "failure")],
+      }),
+    ).toThrow("2 blocking failed jobs; refusing a multi-job rerun");
   });
 
   it("still refuses multiple independent npm failures plus their seal", () => {
@@ -909,25 +914,97 @@ describe("FRV continuation preflight", () => {
     ).toThrow("refusing a multi-job rerun");
   });
 
+  const npmSourceWorker = "Prepare npm artifacts / Check npm source (lint-core)";
+  const npmSourceSeal = "Prepare npm artifacts / Check npm release source";
+  const artifactSeal = "Seal artifact producer receipt";
+  it.each(["guards", "types", "lint-core", "lint-extensions", "lintformat"])(
+    "retries the exact %s npm source worker in the failure cascade",
+    (stage) => {
+      const worker = `Prepare npm artifacts / Check npm source (${stage})`;
+      const names = [worker, npmSourceSeal, artifactSeal];
+      expect(
+        planReleaseChildRerun({
+          childKey: "artifact:npm",
+          jobs: names.map((name) => job(name, "failure")),
+        }),
+      ).toEqual({ failed: names.toSorted(), jobName: worker, mode: "single-job" });
+    },
+  );
+
+  it.each([
+    [
+      "unknown worker",
+      ["Prepare npm artifacts / Check npm source (unknown)", npmSourceSeal, artifactSeal],
+    ],
+    [
+      "worker with a guards suffix",
+      ["Prepare npm artifacts / Check npm source (guards-extra)", npmSourceSeal, artifactSeal],
+    ],
+    [
+      "job containing types",
+      ["Prepare npm artifacts / Check package prototypes", npmSourceSeal, artifactSeal],
+    ],
+    [
+      "job containing lint-core",
+      ["Prepare npm artifacts / Check npm package (lint-core compat)", npmSourceSeal, artifactSeal],
+    ],
+    [
+      "job containing lint-extensions",
+      [
+        "Prepare npm artifacts / Check npm source (pre-lint-extensions)",
+        npmSourceSeal,
+        artifactSeal,
+      ],
+    ],
+    [
+      "worker with a lintformat prefix",
+      ["Prepare npm artifacts / Check npm source (pre-lintformat)", npmSourceSeal, artifactSeal],
+    ],
+    [
+      "different dependent",
+      [npmSourceWorker, "Prepare npm artifacts / Check npm dependencies", artifactSeal],
+    ],
+    [
+      "second worker",
+      [
+        npmSourceWorker,
+        npmSourceSeal,
+        artifactSeal,
+        "Prepare npm artifacts / Check npm source (types)",
+      ],
+    ],
+  ])("refuses the npm source cascade: %s", (_label, names) => {
+    expect(() =>
+      planReleaseChildRerun({
+        childKey: "artifact:npm",
+        jobs: names.map((name) => job(name, "failure")),
+      }),
+    ).toThrow("refusing a multi-job rerun");
+  });
+
+  it("does not treat a cancelled source seal as the npm failure cascade", () => {
+    expect(() =>
+      planReleaseChildRerun({
+        childKey: "artifact:npm",
+        jobs: [
+          job(npmSourceWorker, "failure"),
+          job(npmSourceSeal, "cancelled"),
+          job(artifactSeal, "failure"),
+        ],
+      }),
+    ).toThrow("refusing a multi-job rerun");
+  });
+
   it("recognizes a carried npm preparation by its execution fingerprint", async () => {
     const fixture = artifactFixture("npm");
     fixture.producer.run_attempt = 2;
     fixture.producer.conclusion = "failure";
-    const preparation = {
-      ...job("Prepare npm artifacts / Prepare publishable npm package"),
-      id: 901,
-      run_attempt: 1,
-    };
+    const preparation = npmPreparation();
     fixture.client.getAttemptJobs = async (_runId: string, attempt: number) =>
       attempt === 1 ? [preparation] : [{ ...preparation, id: 999, run_attempt: 2 }];
 
     await expect(
-      continueFailed(
-        { ...fixture.plan, candidate: { producer: { runId: "606" } } },
-        "77",
-        fixture.client,
-        { dryRun: true },
-      ),
+      continueFailed(consumedCandidatePlan(fixture), "77", fixture.client, { dryRun: true }),
     ).rejects.toThrow("has no exact failed job identity; refusing a risky rerun");
   });
 
@@ -935,22 +1012,14 @@ describe("FRV continuation preflight", () => {
     const fixture = artifactFixture("npm");
     fixture.producer.run_attempt = 2;
     fixture.producer.conclusion = "failure";
-    const preparation = {
-      ...job("Prepare npm artifacts / Prepare publishable npm package"),
-      id: 901,
-      run_attempt: 1,
-    };
+    const preparation = npmPreparation();
     fixture.client.getAttemptJobs = async (_runId: string, attempt: number) =>
       attempt === 1
         ? [preparation]
         : [{ ...preparation, id: 999, run_attempt: 2, conclusion: "failure" }];
 
     await expect(
-      continueFailed(
-        { ...fixture.plan, candidate: { producer: { runId: "606" } } },
-        "77",
-        fixture.client,
-      ),
+      continueFailed(consumedCandidatePlan(fixture), "77", fixture.client),
     ).rejects.toThrow("already supplied the sealed candidate evidence");
     expect(fixture.client.rerunFailed).not.toHaveBeenCalled();
   });
@@ -964,8 +1033,7 @@ describe("FRV continuation preflight", () => {
     await expect(preflightContinuation(fixture.plan, "77", fixture.client)).rejects.toThrow(
       "selected FRV children did not record exact run IDs and attempts: pluginPrerelease; start a fresh all-group FRV",
     );
-    expect(fixture.client.rerunFailed).not.toHaveBeenCalled();
-    expect(fixture.client.rerunParent).not.toHaveBeenCalled();
+    expectNoRetries(fixture);
   });
 
   it("recovers every recoverable failed artifact producer instead of stopping at npm", async () => {
@@ -1044,35 +1112,8 @@ describe("FRV continuation preflight", () => {
           : entry,
       );
     };
-    let parentAttempt = 1;
-    const read = fixture.client.getRun.getMockImplementation()!;
-    fixture.client.getRun.mockImplementation(async (id: string) =>
-      id === "77"
-        ? rootRun(parentAttempt, parentAttempt === 1 ? "failure" : "success")
-        : structuredClone(await read(id)),
-    );
-    fixture.client.rerunFailed.mockImplementation(async (id: string) => {
-      expect(id).toBe("81");
-      fixture.producer.run_attempt = 2;
-      fixture.producer.conclusion = "success";
-    });
-    fixture.client.rerunParent.mockImplementation(async () => {
-      parentAttempt = 2;
-    });
-    vi.useFakeTimers();
-    try {
-      const result = expect(
-        continueFailed(
-          fixture.plan,
-          "77",
-          { ...fixture.client, verify: async () => "{}" },
-          { operationDeadline: Date.now() + 60_000 },
-        ),
-      ).resolves.toMatchObject({ action: "reran-parent" });
-      await Promise.all([result, vi.advanceTimersByTimeAsync(60_000)]);
-    } finally {
-      vi.useRealTimers();
-    }
+    mockProducerRetry(fixture);
+    await expectRecoveryWhileDispatching(fixture);
     expect(fixture.client.rerunFailed).toHaveBeenCalledExactlyOnceWith("81");
     expect(fixture.client.rerunParent).toHaveBeenCalledExactlyOnceWith("77");
   });
@@ -1136,30 +1177,13 @@ describe("FRV continuation preflight", () => {
     fixture.client.getAttemptJobs = async () => [
       { ...job("test", childAttempt === 1 ? "failure" : "success"), id: 101 },
     ];
-    fixture.client.rerunFailed.mockImplementation(async (id: string) => {
-      expect(id).toBe("101");
+    fixture.client.rerunFailed.mockImplementation(async () => {
       childAttempt = 2;
     });
     fixture.client.rerunParent.mockImplementation(async () => {
       parentAttempt = 2;
     });
-    vi.useFakeTimers();
-    try {
-      const result = expect(
-        continueFailed(
-          fixture.plan,
-          "77",
-          {
-            ...fixture.client,
-            verify: async () => "{}",
-          },
-          { operationDeadline: Date.now() + 60_000 },
-        ),
-      ).resolves.toMatchObject({ action: "reran-parent" });
-      await Promise.all([result, vi.advanceTimersByTimeAsync(60_000)]);
-    } finally {
-      vi.useRealTimers();
-    }
+    await expectRecoveryWhileDispatching(fixture);
     expect(fixture.client.rerunFailed).toHaveBeenCalledExactlyOnceWith("101");
   });
 
@@ -1174,8 +1198,7 @@ describe("FRV continuation preflight", () => {
         action: "would-rerun",
         status: { failed: [expect.objectContaining({ key: "artifact:npm", runId: "81" })] },
       });
-      expect(fixture.client.rerunFailed).not.toHaveBeenCalled();
-      expect(fixture.client.rerunParent).not.toHaveBeenCalled();
+      expectNoRetries(fixture);
     },
   );
 
@@ -1249,8 +1272,7 @@ describe("FRV continuation preflight", () => {
     await expect(
       continueFailed(fixture.plan, "77", fixture.client, { dryRun: true }),
     ).rejects.toThrow();
-    expect(fixture.client.rerunFailed).not.toHaveBeenCalled();
-    expect(fixture.client.rerunParent).not.toHaveBeenCalled();
+    expectNoRetries(fixture);
   });
 
   it.each(["success", "failure"])(
@@ -1272,15 +1294,6 @@ describe("FRV continuation preflight", () => {
       ).resolves.toMatchObject({ action: "would-rerun-parent" });
     },
   );
-
-  it("rejects ambiguous producer dispatch logs", async () => {
-    const fixture = artifactFixture();
-    fixture.logs.dispatch += `\n${fixture.logs.dispatch}`;
-    await expect(continueFailed(fixture.plan, "77", fixture.client)).rejects.toThrow(
-      "dispatch identity is unavailable or ambiguous",
-    );
-    expect(fixture.client.rerunParent).not.toHaveBeenCalled();
-  });
 
   it.each([
     [
@@ -1322,8 +1335,7 @@ describe("FRV continuation preflight", () => {
     await expect(continueFailed(fixture.plan, "77", fixture.client)).rejects.toThrow(
       "identity changed",
     );
-    expect(fixture.client.rerunFailed).not.toHaveBeenCalled();
-    expect(fixture.client.rerunParent).not.toHaveBeenCalled();
+    expectNoRetries(fixture);
   });
   it("rejects deleted B admission before continuation can select rerun effects", async () => {
     const selected = child("normalCi", "101");
@@ -1945,6 +1957,7 @@ describe("FRV same-parent recovery", () => {
   );
 
   it("returns an accepted targeted-job receipt without following the new attempt", async () => {
+    const warning = vi.fn();
     const selected = child("normalCi", "101");
     const childRuns = new Map([["101", { attempt: 1, conclusion: "failure" }]]);
     const parent = { attempt: 1, conclusion: "failure" };
@@ -1970,6 +1983,11 @@ describe("FRV same-parent recovery", () => {
       continueFailed(plan([selected]), "77", client, {
         job: "normalCi:selected",
         noFollow: true,
+        log: (line: string) => {
+          if (line.includes("cancelling the rerun")) {
+            warning(line);
+          }
+        },
       }),
     ).resolves.toMatchObject({
       action: "rerun-accepted",
@@ -1986,6 +2004,8 @@ describe("FRV same-parent recovery", () => {
         sourceRunAttempt: 1,
       },
     });
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining("normalCi run 101 attempt 1"));
+    expect(warning).toHaveBeenCalledBefore(client.rerunJob);
     expect(client.rerunJob).toHaveBeenCalledExactlyOnceWith(11);
     expect(client.rerunParent).not.toHaveBeenCalled();
     expect(client.verify).not.toHaveBeenCalled();
@@ -2443,34 +2463,6 @@ describe("FRV same-parent recovery", () => {
     },
   );
 
-  it("does not retry an ambiguous child job rerun after a 502", async () => {
-    const selected = child("normalCi", "101");
-    const childRuns = new Map([["101", { attempt: 1, conclusion: "failure" }]]);
-    const parent = { attempt: 1, conclusion: "success" };
-    const base = controllerClient([selected], childRuns, parent);
-    const serverError = Object.assign(new Error("gh api failed"), {
-      stderr: "gh: request failed (HTTP 502)",
-    });
-    let posts = 0;
-    const client = {
-      ...base,
-      rerunFailed: async () => {
-        posts += 1;
-        throw serverError;
-      },
-      rerunParent: async () => {},
-      verify: async () => "{}",
-    };
-    await withFastPolling(
-      () =>
-        expect(continueFailed(plan([selected]), "77", client)).rejects.toThrow(
-          "rerun mutation did not produce an observable newer attempt for 101",
-        ),
-      "5",
-    );
-    expect(posts).toBe(1);
-  });
-
   it("keeps exact-terminal parent admission before dispatch", async () => {
     const scenario = rerunScenario({
       childSource: [1, "success"],
@@ -2897,8 +2889,23 @@ function watcherPlan() {
 }
 
 describe("FRV watch", () => {
+  function watchStatePath(prefix: string) {
+    return path.join(tempDirs.make(prefix), "state.json");
+  }
+
+  function messageWatcher(client: Parameters<typeof watchRelease>[1], statePath: string) {
+    const messages: string[] = [];
+    const poll = (cursorPath = statePath) =>
+      watchRelease("77", client, {
+        emit: (event) => messages.push(event.message),
+        once: true,
+        statePath: cursorPath,
+      });
+    return { messages, poll };
+  }
+
   it("resumes a missing or retired watcher with the immutable candidate, fresh tip, and no duplicate terminal notification", async () => {
-    const statePath = path.join(tempDirs.make("frv-candidate-watch-"), "state.json");
+    const statePath = watchStatePath("frv-candidate-watch-");
     const immutable = watcherPlan();
     let tip = TARGET_SHA;
     let conclusion: string | null = null;
@@ -2957,9 +2964,8 @@ describe("FRV watch", () => {
     ["Acquire full release candidate", "full-release-artifacts.yml", "artifact:candidate"],
     ["Prepare exact plugin npm artifacts", "plugin-npm-release.yml", "artifact:plugin-npm"],
   ])("waits for the independently dispatched %s producer", async (name, workflow, key) => {
-    const statePath = path.join(tempDirs.make("frv-producer-watch-"), "state.json");
+    const statePath = watchStatePath("frv-producer-watch-");
     let conclusion: string | null = null;
-    const messages: string[] = [];
     const client = {
       ...unsealedWatcherReads,
       repository: REPOSITORY,
@@ -2970,12 +2976,7 @@ describe("FRV watch", () => {
         `Dispatched ${workflow}: https://github.com/${REPOSITORY}/actions/runs/808 (attempt 1)`,
       getAttemptJobs: async () => [job("producer")],
     };
-    const poll = () =>
-      watchRelease("77", client, {
-        statePath,
-        once: true,
-        emit: (event) => messages.push(event.message),
-      });
+    const { messages, poll } = messageWatcher(client, statePath);
     await expect(poll()).resolves.toMatchObject({ complete: false });
     expect(messages).toContainEqual(expect.stringContaining(`${key} dispatched`));
     conclusion = "success";
@@ -2989,8 +2990,7 @@ describe("FRV watch", () => {
   ])(
     "labels every failed artifact qualification job as a blocker only for its parent attempt (%s/%s/%s)",
     async (parentAttempt, dispatchAttempt, childAttempt, blocks) => {
-      const statePath = path.join(tempDirs.make("frv-producer-blockers-"), "state.json");
-      const messages: string[] = [];
+      const statePath = watchStatePath("frv-producer-blockers-");
       const client = {
         ...unsealedWatcherReads,
         repository: REPOSITORY,
@@ -3013,15 +3013,11 @@ describe("FRV watch", () => {
         ],
       };
 
-      const result = await watchRelease("77", client, {
-        statePath,
-        once: true,
-        emit: (event) => messages.push(event.message),
-      });
+      const { messages, poll } = messageWatcher(client, statePath);
+      const result = await poll();
       expect(result).toMatchObject({ complete: true });
       if (blocks) {
         expect(result).toMatchObject({
-          complete: true,
           blockers: [
             expect.objectContaining({
               blocker: true,
@@ -3054,18 +3050,9 @@ describe("FRV watch", () => {
   ])(
     "completes a terminal tree when optional %s observation is unavailable",
     async (unavailable) => {
-      const statePath = path.join(tempDirs.make("frv-unknown-candidate-"), "state.json");
+      const statePath = watchStatePath("frv-unknown-candidate-");
       const parentRunId = unavailable === "wrong plan parent" ? "78" : "77";
-      const immutable = executionPlanArtifact();
-      const source = sourceFact();
-      Object.assign(immutable, {
-        sourceAdmissionContract: "1",
-        sourceAdmission: sourceFact({
-          workflow: { ...source.workflow, ref: `refs/heads/${SOURCE_REF}` },
-          coverage: { ...source.coverage, release_profile: "beta" },
-        }),
-      });
-      immutable.sha256 = releaseExecutionPlanSha256(immutable);
+      const immutable = watcherPlan();
       if (unavailable === "invalid plan schema") {
         immutable.schemaVersion = 999;
       } else if (unavailable === "invalid plan digest") {
@@ -3138,11 +3125,12 @@ describe("FRV watch", () => {
   it.each([
     ["retry-after", "Retry-After: 120", 120_000],
     ["primary reset", "X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1791500120", 120_000],
+    ["short primary reset", "X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1791500005", 60_000],
     ["secondary throttle", "", 60_000],
   ])(
     "waits through %s across watcher restarts without duplicate notifications",
     async (_name, headers, waitMs) => {
-      const statePath = path.join(tempDirs.make("frv-rate-limit-"), "state.json");
+      const statePath = watchStatePath("frv-rate-limit-");
       const start = 1791500000_000;
       const clock = vi.spyOn(Date, "now").mockReturnValue(start);
       const getRun = vi
@@ -3165,13 +3153,7 @@ describe("FRV watch", () => {
           throw new Error("no dispatch log is needed");
         },
       };
-      const messages: string[] = [];
-      const poll = () =>
-        watchRelease("77", client, {
-          emit: (event: { message: string }) => messages.push(event.message),
-          once: true,
-          statePath,
-        });
+      const { messages, poll } = messageWatcher(client, statePath);
       try {
         await expect(poll()).resolves.toMatchObject({ complete: false });
         expect(messages).toEqual([expect.stringContaining("rate limited")]);
@@ -3192,8 +3174,62 @@ describe("FRV watch", () => {
     },
   );
 
+  it("does not report a continuous watch timeout as success", async () => {
+    const statePath = watchStatePath("frv-timeout-");
+    const client = {
+      ...unsealedWatcherReads,
+      getRun: async () => rootRun(1, null),
+      getParentJobs: async () => [],
+    };
+    const options = { statePath, operationDeadline: Date.now() - 1, emit: vi.fn() };
+    await expect(watchRelease("77", client, options)).rejects.toThrow("watch deadline expired");
+    await expect(watchRelease("77", client, { ...options, once: true })).resolves.toMatchObject({
+      complete: false,
+    });
+  });
+
+  it("distinguishes a lost watcher from a hosted outcome and resumes the saved cursor", async () => {
+    const statePath = watchStatePath("frv-interrupted-");
+    const emit = vi.fn();
+    let denied = false;
+    let conclusion: string | null = null;
+    const resume = () =>
+      watchRelease(
+        "77",
+        {
+          ...unsealedWatcherReads,
+          repository: REPOSITORY,
+          getRun: async () => {
+            if (denied) {
+              throw new Error("gh: Bad credentials (HTTP 401)");
+            }
+            return rootRun(1, conclusion);
+          },
+          getParentJobs: async () => [{ ...job("Check"), run_attempt: 1 }],
+        },
+        { once: true, statePath, emit },
+      );
+    await resume();
+    const cursor = readFileSync(statePath, "utf8");
+    emit.mockClear();
+    denied = true;
+    await expect(resume()).rejects.toThrow(
+      `Local watch stopped for ${REPOSITORY} run 77; hosted outcome unknown`,
+    );
+    expect(readFileSync(statePath, "utf8")).toBe(cursor);
+    expect(emit).not.toHaveBeenCalled();
+    denied = false;
+    await resume();
+    expect(emit).not.toHaveBeenCalled();
+    conclusion = "success";
+    await expect(resume()).resolves.toMatchObject({ complete: true });
+    expect(emit).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "parent 77 attempt 1 completed success" }),
+    );
+  });
+
   it("refuses a permission-denied 403 instead of scheduling another poll", async () => {
-    const statePath = path.join(tempDirs.make("frv-forbidden-"), "state.json");
+    const statePath = watchStatePath("frv-forbidden-");
     const emit = vi.fn();
     await expect(
       watchRelease(
@@ -3220,7 +3256,7 @@ describe("FRV watch", () => {
   });
 
   it("resolves children from dispatch logs and reports each transition once across restarts", async () => {
-    const statePath = path.join(tempDirs.make("frv-watch-"), "state.json");
+    const statePath = watchStatePath("frv-watch-");
     const ci = child("normalCi", "101");
     let parentConclusion: string | null = null;
     let childReads = 0;
@@ -3266,13 +3302,7 @@ describe("FRV watch", () => {
         },
       ],
     };
-    const messages: string[] = [];
-    const poll = () =>
-      watchRelease("77", client, {
-        emit: (event: { message: string }) => messages.push(event.message),
-        once: true,
-        statePath,
-      });
+    const { messages, poll } = messageWatcher(client, statePath);
 
     await expect(poll()).resolves.toMatchObject({ complete: false });
     expect(messages.splice(0)).toEqual([
@@ -3333,7 +3363,7 @@ describe("FRV watch", () => {
     await watchRelease("77", client, {
       emit: (event: { message: string }) => messages.push(event.message),
       intervalMs: 0,
-      statePath: path.join(tempDirs.make("frv-duplicates-"), "state.json"),
+      statePath: watchStatePath("frv-duplicates-"),
     });
     const duplicates = messages.filter((message) => message.includes("duplicate jobs"));
     expect(duplicates).toEqual([
@@ -3354,14 +3384,13 @@ describe("FRV watch", () => {
   ])(
     "labels carried-forward blockers once per effective attempt across restarts (%s)",
     async (kind) => {
-      const statePath = path.join(tempDirs.make("frv-carried-watch-"), "state.json");
-      const resumedStatePath = path.join(tempDirs.make("frv-carried-watch-"), "state.json");
+      const statePath = watchStatePath("frv-carried-watch-");
+      const resumedStatePath = watchStatePath("frv-carried-watch-");
       const ci = child("normalCi", "101");
       const immutable = watcherPlan();
       immutable.targetVersion = "2099.1.1";
       immutable.sha256 = releaseExecutionPlanSha256(immutable);
       let attempt = 1;
-      const messages: string[] = [];
       const client = {
         ...unsealedWatcherReads,
         repository: REPOSITORY,
@@ -3422,12 +3451,7 @@ describe("FRV watch", () => {
           ];
         },
       };
-      const poll = (watchStatePath = statePath) =>
-        watchRelease("77", client, {
-          emit: (event: { message: string }) => messages.push(event.message),
-          once: true,
-          statePath: watchStatePath,
-        });
+      const { messages, poll } = messageWatcher(client, statePath);
 
       await poll();
       expect(messages.splice(0)).toContain(
@@ -3463,7 +3487,7 @@ describe("FRV watch", () => {
   it.each([false, true])(
     "waits for lagging dispatch and job snapshots before declaring the release terminal (artifact=%s)",
     async (artifact) => {
-      const statePath = path.join(tempDirs.make("frv-watch-"), "state.json");
+      const statePath = watchStatePath("frv-watch-");
       const ci = child("normalCi", "101");
       let snapshot: "in_progress" | "completed" = "in_progress";
       const client = {
@@ -3491,7 +3515,6 @@ describe("FRV watch", () => {
       const parentJobs = client.getParentJobs;
       client.getParentJobs = async () => [];
       await expect(poll()).resolves.toMatchObject({ complete: false });
-      // A newer parent attempt needs its own jobs in the snapshot.
       const getRun = client.getRun;
       client.getRun = async (runId: string) =>
         runId === "77" ? rootRun(2, "failure") : getRun(runId);

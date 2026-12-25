@@ -11,6 +11,7 @@ import * as gitExec from "../../infra/git-exec.js";
 import * as execRunner from "../../process/exec-runner.js";
 import * as processExec from "../../process/exec.js";
 import type { SpawnResult } from "../../process/exec.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { resolveWorktreeBase } from "./base-ref.js";
 import { withWorktreeGitConfig } from "./checkout-git-config.js";
@@ -34,10 +35,7 @@ const git = (cwd: string, ...args: string[]) => requireGit(cwd, args);
 const commit = (cwd: string, message: string) =>
   git(cwd, ...gitIdentity, "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-m", message);
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 describe("Git ref mutation ownership", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -397,8 +395,6 @@ describe("Git ref mutation ownership", () => {
         await held.started.promise;
         cancelled = run(root, ["branch", "-D", "kept"], { signal: controller.signal });
         pending.push(cancelled, git(root, "update-ref", "-d", queuedRef));
-        // Abort only after this candidate's real discovery settles; a separate read
-        // can finish first and accidentally cancel discovery instead of the writer.
         await expect(
           awaitGateBeforeSettlement(
             held.discovered.promise,
@@ -453,8 +449,6 @@ describe("Git ref mutation ownership", () => {
     try {
       await held.started.promise;
       pending.push(git(root, "update-ref", "-d", queuedRef));
-      // A newly introduced authority variable must not redirect a queued command
-      // after its repository identity and inherited environment were captured.
       vi.stubEnv("GIT_COMMON_DIR", path.join(other, ".git"));
     } finally {
       held.release.resolve();
@@ -585,7 +579,6 @@ describe("Git checkout discovery", () => {
       await requireGit(linked, ["symbolic-ref", "HEAD", "refs/heads/alias"]);
       await requireGit(repo, ["worktree", "lock", "--reason", "held by test", linked]);
 
-      // These fixtures exist; compare identity without imposing Git's separator spelling.
       const worktrees = await listGitWorktrees(repo);
       for (const entry of worktrees) {
         entry.path = await fs.realpath(entry.path);
@@ -609,14 +602,20 @@ describe("Git checkout discovery", () => {
         ).resolves.toBe("");
       });
       const run = processExec.runCommandWithTimeout;
-      vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
-        const result = await run(argv, options);
-        return { ...result, stdout: result.stdout.replace(/\r?\n$/u, "\r\n") };
-      });
+      const command = vi
+        .spyOn(processExec, "runCommandWithTimeout")
+        .mockImplementation(async (argv, options) => {
+          const result = await run(argv, options);
+          return { ...result, stdout: result.stdout.replace(/\r?\n$/u, "\r\n") };
+        });
       await expect(resolveGitRepositoryPaths(linked)).resolves.toEqual({
         canonicalRoot,
         commonDir: await fs.realpath(commonDir),
       });
+      expect(command.mock.calls.map(([argv]) => argv.slice(-2))).toEqual([
+        ["rev-parse", "--git-common-dir"],
+      ]);
+      command.mockRestore();
       const detachedPath = await fs.realpath(detached);
       await fs.rm(detached, { recursive: true });
       const paths = await readGitWorktreePathInventory(repo);

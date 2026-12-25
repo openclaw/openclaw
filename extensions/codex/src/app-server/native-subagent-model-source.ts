@@ -18,6 +18,7 @@ import type {
   ParentOwner,
   ParentState,
 } from "./native-subagent-monitor-types.js";
+import type { CodexNativeSubagentCompletion } from "./native-subagent-notification.js";
 
 export const MAX_PENDING_CHILD_ADMISSION_EVIDENCE = 32;
 
@@ -38,7 +39,6 @@ export function notifyNativeModelSourceChange(method: string, states: Iterable<P
   }
 }
 
-/** One issued source is shared only by its extant parent, accepted work, and dispatches. */
 export function createNativeModelSourceOwner(
   source: NativeModelSource | undefined,
   state: ParentState,
@@ -206,9 +206,37 @@ export function retainNativeModelExecution(
   };
 }
 
-export function releaseNativeModelExecution(child: ChildState): void {
-  const execution = child.modelExecution;
-  child.modelExecution = undefined;
+export function resolveNativeModelCompletion(
+  target: ChildState | KnownChild["pendingTurns"][number],
+  observed: CodexNativeSubagentCompletion,
+): CodexNativeSubagentCompletion {
+  const execution = "turnId" in target ? target.modelSource : target.modelExecution;
+  const turnId = "turnId" in target ? target.turnId : target.nativeTurnId;
+  if (
+    execution?.executionOwner.modelExecutionCancelled ||
+    (turnId && target.cancelledModelTurnId === turnId)
+  ) {
+    return {
+      childThreadId: observed.childThreadId,
+      status: "cancelled",
+      statusLabel: "model_authority_revoked",
+      result: "Native model execution authority was revoked.",
+    };
+  }
+  return observed;
+}
+
+export function releaseNativeModelExecution(
+  child: ChildState | KnownChild["pendingTurns"][number],
+): void {
+  let execution: NativeModelExecution | undefined;
+  if ("turnId" in child) {
+    execution = child.modelSource;
+    child.modelSource = undefined;
+  } else {
+    execution = child.modelExecution;
+    child.modelExecution = undefined;
+  }
   if (execution) {
     if (execution.executionOwner.modelExecutionCancelled) {
       child.cancelledModelTurnId = execution.executionOwner.turnId;
@@ -270,7 +298,6 @@ export function releasePendingNativeModelInputs(
   }
 }
 
-/** Transfers only a receipt's exact model turn; tool pairing has its own turn ID. */
 export function bindNativeChildModelAdmission(
   evidence: Extract<NativeChildAdmissionEvidence, { kind: "interaction" }>,
   known: KnownChild,
@@ -329,8 +356,7 @@ export function closeNativeModelChild(
     releaseNativeModelExecution(child);
   }
   for (const pending of known.pendingTurns) {
-    pending.modelSource?.release();
-    pending.modelSource = undefined;
+    releaseNativeModelExecution(pending);
   }
   prune(known.parent);
 }
@@ -345,11 +371,32 @@ export function releaseNativeParentModelSources(
   for (const known of children) {
     if (known.parent === state) {
       for (const pending of known.pendingTurns) {
-        pending.modelSource?.release();
-        pending.modelSource = undefined;
+        releaseNativeModelExecution(pending);
       }
     }
   }
+}
+
+export function findNativeChildInteraction(
+  known: KnownChild,
+  nativeTurnId: string,
+  admissions: ReadonlyMap<string, NativeChildAdmissionEvidence[]>,
+) {
+  const threadId = known.assignment.childThreadId;
+  for (const [parentTurnId, pending] of admissions) {
+    const interaction = pending.find(
+      (evidence) =>
+        evidence.kind === "interaction" &&
+        evidence.parentThreadId === known.parent.parentThreadId &&
+        evidence.childThreadId === threadId &&
+        (!evidence.modelSourceTurnId || evidence.modelSourceTurnId === nativeTurnId) &&
+        !evidence.nativeTurnId,
+    );
+    if (interaction?.kind === "interaction") {
+      return { parentTurnId, interaction };
+    }
+  }
+  return undefined;
 }
 
 export function associateNativeChildInteraction(
@@ -358,28 +405,19 @@ export function associateNativeChildInteraction(
   admissions: ReadonlyMap<string, NativeChildAdmissionEvidence[]>,
   drain: (owner: ParentOwner, turnId: string) => void,
 ): void {
-  const threadId = known.assignment.childThreadId;
-  for (const [parentTurnId, pending] of admissions) {
-    const interaction = pending.find(
-      (evidence) =>
-        evidence.kind === "interaction" &&
-        evidence.parentThreadId === known.parent.parentThreadId &&
-        evidence.childThreadId === threadId &&
-        !evidence.nativeTurnId,
-    );
-    if (interaction?.kind !== "interaction") {
-      continue;
-    }
-    interaction.nativeTurnId = nativeTurnId;
-    const observed = known.observedTurns.get(nativeTurnId);
-    if (observed) {
-      observed.awaitingInteraction = undefined;
-    }
-    const owner = interaction.owner ?? interaction.modelSource?.owner;
-    if (owner) {
-      drain(owner, parentTurnId);
-    }
+  const match = findNativeChildInteraction(known, nativeTurnId, admissions);
+  if (!match) {
     return;
+  }
+  const { interaction, parentTurnId } = match;
+  interaction.nativeTurnId = nativeTurnId;
+  const observed = known.observedTurns.get(nativeTurnId);
+  if (observed) {
+    observed.awaitingInteraction = undefined;
+  }
+  const owner = interaction.owner ?? interaction.modelSource?.owner;
+  if (owner) {
+    drain(owner, parentTurnId);
   }
 }
 
@@ -500,8 +538,6 @@ function executionOwner(
     }
     if (execution.executionOwner.turnId === request.turnId) {
       if (!child.nativeTurnId && !known.assignment.unanchored) {
-        // Direct spawn already retained this execution before turn/started.
-        // Pin the admitted inference locator on that same initial assignment.
         child.nativeTurnId = request.turnId;
         known.assignment.nativeTurnId = request.turnId;
       }
@@ -519,8 +555,6 @@ function executionOwner(
   ) {
     return pending.modelSource.executionOwner;
   }
-  // Native inference can arrive before its turn/started notification. Only an
-  // already accepted interaction with matching causal IDs can supply that turn.
   const owner = admittedOwner;
   if (!owner || (child?.nativeTurnId === request.turnId && child.modelExecution)) {
     return undefined;
@@ -545,8 +579,6 @@ function executionOwner(
     !child.settledWithoutCompletion &&
     !known.assignment.unanchored
   ) {
-    // An admitted inference carries the exact initial child turn even when its
-    // turn/started notification was lost. Never recover this locator by history subtraction.
     child.nativeTurnId = request.turnId;
     known.assignment.nativeTurnId = request.turnId;
     child.modelExecution = modelSource;

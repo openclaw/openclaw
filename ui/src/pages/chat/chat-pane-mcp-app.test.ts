@@ -6,14 +6,13 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createChatSubmissions } from "../../app/chat-submissions.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { MCP_APP_OPEN_EVENT, type McpAppOpenDetail } from "../../components/mcp-app-launch.ts";
-import { MCP_APP_RESOURCE_MENTION_EVENT } from "../../components/mcp-app-resource-mention.ts";
 import {
   MCP_APP_CONTEXT_EVENT,
   MCP_APP_FILE_OPEN_EVENT,
   MCP_APP_MESSAGE_EVENT,
   WIDGET_PROMPT_EVENT,
   type McpAppMessageEventDetail,
-} from "../../components/mcp-app-security.ts";
+} from "../../components/mcp-app-pane-events.ts";
 import { requestMcpAppDisplayMode } from "../../components/mcp-app-sidebar.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { readMcpAppContexts } from "../../lib/mcp-app-context.ts";
@@ -36,6 +35,7 @@ import {
   openSessionWorkspacePreview,
   selectSessionWorkspacePreview,
 } from "./components/chat-session-workspace-state.ts";
+import type { SessionWorkspaceHost } from "./components/chat-session-workspace-types.ts";
 import { handleAbortChat } from "./run-lifecycle.ts";
 
 const cleanups: Array<() => void> = [];
@@ -60,7 +60,8 @@ function fixture() {
   });
   const agentSelection = { intentRevision: 0 };
   const context = { gateway: gateway.gateway, agentSelection } as ApplicationContext;
-  const state: ChatPaneMcpAppOwner["state"] & { settings: undefined } = {
+  const state: ChatPaneMcpAppOwner["state"] & SessionWorkspaceHost = {
+    hello: null,
     settings: undefined,
     client,
     connected: true,
@@ -69,8 +70,6 @@ function fixture() {
     sessions: createTestSessionCapability(gateway.gateway),
     sessionKey: "agent:main:one",
     assistantAgentId: "main",
-    chatAttachments: [],
-    hello: null,
     handleSendChat: vi.fn(async () => {}),
     handleOpenSidebar: vi.fn(),
     handleCloseSidebar: vi.fn(),
@@ -80,9 +79,6 @@ function fixture() {
     state,
     presented: true,
     agentId: "fallback",
-    replaceAttachments: (attachments) => {
-      state.chatAttachments = attachments;
-    },
     openFile: vi.fn(),
   };
   let current: ChatPaneMcpAppOwner | null = owner;
@@ -96,7 +92,6 @@ function fixture() {
     return dispose;
   }
   const cleanup = mount();
-  cleanups.push(() => releaseChatAttachmentPayloads(state.chatAttachments));
   const launch: McpAppOpenDetail = {
     sessionKey: state.sessionKey,
     owner: client,
@@ -227,6 +222,15 @@ describe("MCP app pane actions", () => {
     expect(f.state.handleOpenSidebar).toHaveBeenCalledTimes(3);
   });
 
+  it("rejects active delivery if the session changes while loading the sender", async () => {
+    const f = fixture();
+    const sent = message(f.state.sessionKey);
+    expect(f.claim(MCP_APP_MESSAGE_EVENT, sent.detail)).toBe(true);
+    f.state.sessionKey = "agent:main:other";
+    expect(await sent.receipt.promise).toBe(false);
+    expect(f.state.handleSendChat).not.toHaveBeenCalled();
+  });
+
   it("acknowledges active message custody only after the captured outbox accepts it", async () => {
     const f = fixture();
     const pending = createDeferred();
@@ -238,6 +242,8 @@ describe("MCP app pane actions", () => {
       return pending.promise;
     });
     expect(f.claim(MCP_APP_MESSAGE_EVENT, sent.detail)).toBe(true);
+    expect(sent.respond).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(f.state.handleSendChat).toHaveBeenCalledOnce());
     expect(sent.respond).not.toHaveBeenCalled();
     expect(attachments).toEqual([expect.objectContaining({ fileName: "Part measurements" })]);
     expect(vi.mocked(f.state.handleSendChat).mock.calls[0]?.[0]).toBe("Compare parts");
@@ -402,23 +408,8 @@ describe("MCP app pane actions", () => {
     expect(create).toHaveBeenCalledOnce();
   });
 
-  it("retains resource attachment, file viewer, and hidden-pane context contracts", () => {
+  it("retains file viewer and hidden-pane context contracts", () => {
     const f = fixture();
-    const resource = {
-      type: "resource_link" as const,
-      uri: "cad://part/1",
-      name: "Bolt",
-      title: "Hex/bolt",
-    };
-    expect(
-      f.claim(MCP_APP_RESOURCE_MENTION_EVENT, {
-        sessionKey: f.state.sessionKey,
-        serverName: "parts",
-        agentId: "main",
-        resource,
-      }),
-    ).toBe(true);
-    expect(f.state.chatAttachments[0]).toMatchObject({ fileName: "Hex-bolt.txt", origin: "file" });
     const respond = vi.fn();
     expect(
       f.claim(MCP_APP_FILE_OPEN_EVENT, {

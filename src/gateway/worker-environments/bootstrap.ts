@@ -18,6 +18,7 @@ import {
   WORKER_BUNDLE_CHUNK_PATH_PATTERN,
   WORKER_BUNDLE_MANIFEST_VERSION,
 } from "../../shared/worker-bundle-hash.js";
+import { WORKER_BUNDLE_ZSTD_WINDOW_LOG } from "../../shared/worker-bundle-limits.js";
 import {
   commandFailure,
   isSuccess,
@@ -114,12 +115,19 @@ const WORKER_ARTIFACT_PATHS_JS = `const artifactPaths = ${JSON.stringify(WORKER_
 const chunkPathPattern = ${WORKER_BUNDLE_CHUNK_PATH_PATTERN.toString()};`;
 
 const SELECT_NPM_WORKER_FILES_JS = String.raw`const fs = require("node:fs");
-const expected = "package/dist/worker-artifacts/" + process.argv[2] + ".tar.gz";
-const selected = fs.readFileSync(process.argv[1], "utf8").split("\n").filter((entry) => entry === expected);
+const expected = "package/dist/worker-artifacts/" + process.argv[2] + ".tar.";
+const selected = fs.readFileSync(process.argv[1], "utf8").split("\n").filter((entry) => entry === expected + "gz" || entry === expected + "zst");
 if (selected.length !== 1) throw new Error("missing or duplicate packaged worker bundle archive");
 process.stdout.write(selected.join("\n") + "\n");`;
 
-// Recompute the gateway's canonical flat file manifest before a receipt can attest to it.
+const DECODE_NPM_WORKER_JS = String.raw`const fs = require("node:fs");
+const zlib = require("node:zlib");
+require("node:stream/promises").pipeline(
+  fs.createReadStream(process.argv[1]),
+  zlib.createZstdDecompress({ params: { [zlib.constants.ZSTD_d_windowLogMax]: ${WORKER_BUNDLE_ZSTD_WINDOW_LOG} } }),
+  fs.createWriteStream(process.argv[2], { flags: "wx" }),
+).catch((error) => { console.error(error.message); process.exitCode = 1; });`;
+
 const VERIFY_INSTALL_JS = String.raw`const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -418,9 +426,14 @@ case "$install" in
     tar -tzf "$package_archive" > "$staging/npm-members.txt"
     node -e '${SELECT_NPM_WORKER_FILES_JS}' "$staging/npm-members.txt" "$hash" > "$staging/npm-worker-files.txt"
     tar -xzf "$package_archive" -C "$staging" --strip-components=3 -T "$staging/npm-worker-files.txt"
-    worker_archive=$staging/$hash.tar.gz
-    tar -xzf "$worker_archive" -C "$staging"
-    rm -f "$worker_archive"
+    if [ -f "$staging/$hash.tar.zst" ]; then
+      node -e '${DECODE_NPM_WORKER_JS}' "$staging/$hash.tar.zst" "$staging/$hash.tar"
+      tar -xf "$staging/$hash.tar" -C "$staging"
+      rm -f "$staging/$hash.tar.zst" "$staging/$hash.tar"
+    else
+      tar -xzf "$staging/$hash.tar.gz" -C "$staging"
+      rm -f "$staging/$hash.tar.gz"
+    fi
     rm -f "$npm_pack_json" "$package_archive" "$staging/npm-members.txt" "$staging/npm-worker-files.txt"
     ;;
   *)
@@ -444,7 +457,6 @@ type WorkerBootstrapRequest = {
   ssh: WorkerSshEndpoint;
   artifact: WorkerInstallationArtifact;
   operationId: string;
-  /** Provider endpoint host key copied by the gateway bootstrap adapter. */
   pinnedHostKey?: string;
 };
 
@@ -611,7 +623,6 @@ function parsePreflight(
   return { action: "install", path: normalizedPath };
 }
 
-/** Installs one exact worker artifact over SSH and returns its admission receipt. */
 export async function bootstrapWorker(
   request: WorkerBootstrapRequest,
   dependencies: WorkerBootstrapDependencies,
@@ -666,7 +677,6 @@ export async function bootstrapWorker(
     assertCurrent();
     const preflight = parsePreflight(preflightResult, receipt, uploadFilename);
     if (preflight.action === "current") {
-      // A validated current response already removed this operation's upload in preflight.
       needsUploadCleanup = false;
       return preflight.receipt;
     }
@@ -729,7 +739,6 @@ export async function bootstrapWorker(
     return parseReceiptJson(output.payload, receipt);
   } finally {
     if (needsUploadCleanup) {
-      // One operation reuses this upload across candidate attempts; only terminal cleanup removes it.
       await cleanupRemoteUpload({
         prepared,
         bundleHash: receipt.bundleHash,

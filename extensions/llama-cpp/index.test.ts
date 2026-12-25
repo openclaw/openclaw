@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -5,16 +7,25 @@ import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream, type Model } from "openclaw/plugin-sdk/llm";
 import type {
   OpenClawPluginApi,
+  OpenClawPluginService,
   ProviderWrapStreamFnContext,
 } from "openclaw/plugin-sdk/plugin-entry";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createCapturedPluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
-import { buildOpenAICompletionsParams as buildParams } from "openclaw/plugin-sdk/provider-transport-runtime";
+import {
+  buildOpenAICompletionsParams as buildParams,
+  failTransportStream,
+} from "openclaw/plugin-sdk/provider-transport-runtime";
+import { useAutoCleanupTempDirTracker, withServer } from "openclaw/plugin-sdk/test-env";
+import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
+import { withMockedPlatform } from "openclaw/plugin-sdk/test-node-mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   discoverServer: vi.fn(),
   ensureModel: vi.fn(),
+  hashFile: vi.fn(),
   ensureRuntime: vi.fn(),
   ensureChat: vi.fn(),
   prepareServer: vi.fn(),
@@ -22,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   inspectRuntime: vi.fn(),
   genericCreate: vi.fn(),
   detectHardware: vi.fn(),
+  startDirectIoProbe: vi.fn(),
 }));
 
 vi.mock("./src/hardware.js", async (importOriginal) => ({
@@ -31,6 +43,7 @@ vi.mock("./src/hardware.js", async (importOriginal) => ({
 vi.mock("./src/llama-server-install.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./src/llama-server-install.js")>()),
   ensureLlamaServerInstalled: mocks.ensureRuntime,
+  sha256File: mocks.hashFile,
 }));
 vi.mock("openclaw/plugin-sdk/embedding-providers", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/embedding-providers")>()),
@@ -51,21 +64,31 @@ vi.mock("./src/external-server/discovery.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./src/external-server/discovery.js")>()),
   discoverLlamaServer: mocks.discoverServer,
 }));
+vi.mock("./src/direct-io-default.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./src/direct-io-default.js")>()),
+  startDirectIoProbe: mocks.startDirectIoProbe,
+}));
 
 import llamaCppPlugin from "./index.js";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE as CACHE_FILE,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL as DEFAULT_MODEL,
+  DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256 as DEFAULT_SHA256,
+  DEFAULT_LLAMA_CPP_MODEL_REVISION,
+  DEFAULT_LLAMA_CPP_MODEL_URI,
   LLAMA_CPP_PROVIDER_ID as PROVIDER_ID,
   resolveLegacyLlamaCppModelCacheDir,
 } from "./src/defaults.js";
 import { llamaCppEmbeddingProviderAdapter } from "./src/embedding-provider.js";
+import * as assets from "./src/llama-server-assets.js";
+import * as modelCatalog from "./src/model-catalog.js";
 
 const LOCAL_EMBEDDING_RUNTIME_FACTS = Symbol.for("openclaw.localEmbeddingRuntimeFacts");
 const runtimeFacts = {
   buildInfo: "b10357 (689e227db)",
   endpoints: { health: "ready", metrics: "ready" },
 };
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const { create: createEmbedding, resolveIndexIdentity } = llamaCppEmbeddingProviderAdapter;
 let fixture: ReturnType<typeof createFixture>;
 
@@ -74,6 +97,7 @@ beforeEach(() => {
   mocks.detectHardware.mockReset();
   mocks.discoverServer.mockReset();
   mocks.ensureModel.mockResolvedValue("/models/model.gguf");
+  mocks.hashFile.mockResolvedValue("a".repeat(64));
   mocks.ensureRuntime.mockResolvedValue({ command: "/runtime/llama-server" });
   mocks.ensureChat.mockResolvedValue(undefined);
   mocks.prepareServer.mockResolvedValue({});
@@ -88,6 +112,31 @@ function registerTextProvider() {
   llamaCppPlugin.register(api);
   return expectDefined(providers[0], "llama.cpp provider");
 }
+
+it.each([
+  "Model is not cached at /models/chat.gguf.",
+  "HTTP 500: Model is not cached at /models/chat.gguf. Run openclaw models auth login --provider llama-cpp --method local to download and verify the model.",
+  "Connection refused",
+])("leaves unrecognized errors to the host: %s", (errorMessage) => {
+  const provider = registerTextProvider();
+  expect(provider.classifyFailoverReason?.({ errorMessage })).toBeUndefined();
+  expect(provider.formatUserFacingError?.({ errorMessage })).toBeUndefined();
+});
+
+it("starts the load mode probe with the signal that ends with its Gateway service", async () => {
+  const services: OpenClawPluginService[] = [];
+  llamaCppPlugin.register(
+    createTestPluginApi({ registerService: (service) => services.push(service as never) }),
+  );
+  const probe = services.find(({ id }) => id === "llama-cpp-load-mode-probe");
+  const { signal } = new AbortController();
+  await withMockedPlatform("linux", () =>
+    probe?.start({ config: fixture.config, scheduler: { signal } } as never),
+  );
+  await vi.waitFor(() =>
+    expect(mocks.startDirectIoProbe).toHaveBeenCalledWith(fixture.providerConfig, signal),
+  );
+});
 
 function createFixture() {
   const definition = {
@@ -171,6 +220,67 @@ describe("llama.cpp provider plugin", () => {
     expect(mocks.discoverServer).not.toHaveBeenCalled();
   });
 
+  it("uses the managed recipe source for size before the first stream", () => {
+    const normalize = expectDefined(registerTextProvider().normalizeResolvedModel, "model hook");
+    const { config, model, providerConfig } = fixture;
+    const base = { provider: PROVIDER_ID, modelId: model.id, config };
+    const selected = {
+      ...model,
+      compat: undefined,
+      params: { modelPath: DEFAULT_LLAMA_CPP_MODEL_URI },
+    };
+    const configured = { ...base, model: selected, phase: "configured" as const };
+    const count = () => normalize(configured)?.parameterCount;
+
+    expect(count()).toBe(7_518_069_290);
+    expect(selected).not.toHaveProperty("parameterCount");
+    const pinnedDefault = `${DEFAULT_LLAMA_CPP_MODEL_URI}#${DEFAULT_LLAMA_CPP_MODEL_REVISION}`;
+    selected.params.modelPath = pinnedDefault;
+    expect(count()).toBe(7_518_069_290);
+    expect(selected.params.modelPath).toBe(pinnedDefault);
+    selected.params.modelPath = pinnedDefault.replace("hf:", "hf://");
+    expect(count()).toBe(7_518_069_290);
+    selected.params.modelPath = DEFAULT_LLAMA_CPP_MODEL_URI.replace("hf:", "hf://");
+    expect(count()).toBeUndefined();
+    expect(modelCatalog.resolveLlamaCppCatalogArtifact(pinnedDefault)).toBeUndefined();
+    selected.params.modelPath = `${DEFAULT_LLAMA_CPP_MODEL_URI}#main`;
+    expect(count()).toBeUndefined();
+    selected.params.modelPath = `${DEFAULT_LLAMA_CPP_MODEL_URI}#${"0".repeat(40)}`;
+    expect(count()).toBeUndefined();
+    selected.params.modelPath = "/models/chat.gguf";
+    expect(count()).toBeUndefined();
+    selected.params.modelPath =
+      "hf:unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-Q4_K_M.gguf#e87f176479d0855a907a41277aca2f8ee7a09523";
+    const pinned = selected.params.modelPath;
+    for (const prefix of ["hf:", "hf://", "huggingface:", "huggingface://"]) {
+      const uri = pinned.replace("hf:", prefix);
+      selected.params.modelPath = uri;
+      expect(count()).toBe(4_205_751_296);
+      expect(selected.params.modelPath).toBe(uri);
+    }
+    selected.params.modelPath = pinned.replace(/#.*$/u, "");
+    expect(count()).toBeUndefined();
+
+    selected.params.modelPath = DEFAULT_LLAMA_CPP_MODEL_URI;
+    expect(normalize({ ...base, model: selected })).toBeUndefined();
+    for (const override of [
+      { params: { parameterCount: 123 } },
+      { api: "openai-responses" as const },
+      { baseUrl: "http://127.0.0.1:9001/v1" },
+      { parameterCount: 123 },
+    ]) {
+      expect(normalize({ ...configured, model: { ...selected, ...override } })).toBeUndefined();
+    }
+    const service = expectDefined(providerConfig.localService, "local service");
+    service.args = [];
+    expect(count()).toBeUndefined();
+    delete providerConfig.localService;
+    expect(count()).toBeUndefined();
+    expect(mocks.ensureModel).not.toHaveBeenCalled();
+    expect(mocks.ensureChat).not.toHaveBeenCalled();
+    expect(mocks.discoverServer).not.toHaveBeenCalled();
+  });
+
   it("normalizes sequential requests through the external stream wrapper", async () => {
     const { model } = fixture;
     model.reasoning = true;
@@ -238,6 +348,18 @@ describe("llama.cpp provider plugin", () => {
     expect(mocks.ensureModel).not.toHaveBeenCalled();
     expect(mocks.prepareServer).not.toHaveBeenCalled();
   });
+  it("requires an explicit embedding model for direct-model services", async () => {
+    const service = expectDefined(fixture.providerConfig.localService, "local service");
+    const modelPath = "/models/previous-embedding.gguf";
+    service.args = ["--model", modelPath, "--embedding"];
+    await expect(createEmbedding(fixture.options)).rejects.toThrow("memory.search.local.modelPath");
+    expect(mocks.ensureModel).not.toHaveBeenCalled();
+    expect(mocks.genericCreate).not.toHaveBeenCalled();
+    const result = await createEmbedding({ ...fixture.options, local: { modelPath } });
+    expect(result.provider?.model).toBe(modelPath);
+    expectCall(mocks.ensureModel, { source: modelPath });
+    expectCall(mocks.prepareServer, { localService: service });
+  });
   it.each([undefined, "/models/custom-embedding.gguf"])(
     "routes managed embeddings and preserves media residency (%s)",
     async (modelPath) => {
@@ -254,6 +376,7 @@ describe("llama.cpp provider plugin", () => {
         mediaModels: [],
         localService: providerConfig.localService,
         embeddingModelPath: "/models/model.gguf",
+        embeddingSha256: "a".repeat(64),
       });
       expect(result.runtime?.cacheKeyData).toEqual({
         provider: "local",
@@ -299,6 +422,18 @@ describe("llama.cpp provider plugin", () => {
         message: expect.stringContaining("reduce or remove memory.search.outputDimensionality"),
       });
     }
+  });
+
+  it.each([
+    ["a mutable file", "hf:owner/repo/model.gguf", true],
+    ["a branch", "hf:owner/repo/model.gguf#v2", true],
+    ["a repository that picks its own file", `hf:owner/repo/#${"c".repeat(40)}`, true],
+    ["a file at a pinned commit", `hf:owner/repo/model.gguf#${"c".repeat(40)}`, false],
+    ["the built-in model", DEFAULT_MODEL, false],
+  ])("ties the index to the weights of %s", async (_name, modelPath, tied) => {
+    mocks.hashFile.mockResolvedValue(DEFAULT_SHA256);
+    const result = await createEmbedding({ ...fixture.options, local: { modelPath } });
+    expect(result.provider?.weightsSha256).toBe(tied ? DEFAULT_SHA256 : undefined);
   });
 
   it("reapplies embedding A to B to A and injects preset reconciliation", async () => {
@@ -348,6 +483,92 @@ describe("llama.cpp provider plugin", () => {
     }
     expect(order).toEqual(["prepare", "transport", "prepare", "transport"]);
   });
+
+  it.each(["target loads", "target also fails", "other model failed", "two requests at once"])(
+    "turns a managed draft off for good after it fails to load: %s",
+    async (scenario) => {
+      const loadFailed = scenario !== "other model failed";
+      const targetLoads = scenario === "target loads" || scenario === "two requests at once";
+      const { config, model, providerConfig } = fixture;
+      const root = tempDirs.make("llama-draft-load-");
+      const target = path.join(root, "target.gguf");
+      const preset = path.join(root, "models.ini");
+      const recipe = modelCatalog.LLAMA_CPP_MODEL_RECIPES.find((entry) => entry.draft)!;
+      const companion = path.join(root, recipe.draft!.artifact.fileName);
+      await fs.writeFile(target, "GGUF");
+      await fs.writeFile(companion, "GGUF");
+      await fs.writeFile(
+        preset,
+        `version = 1\n[${model.id}]\nmodel = ${target}\n; OpenClaw managed draft companion: ${companion}\nspec-type = draft-dflash2\nspec-draft-model = ${companion}\nn-gpu-layers = all\n`,
+      );
+      model.params = { modelPath: target, contextSize: 4096 };
+      providerConfig.params = { modelCacheDir: root };
+      providerConfig.localService!.args = ["--models-preset", preset];
+      using recipeLookup = vi.spyOn(modelCatalog, "findLlamaCppModelRecipe");
+      recipeLookup.mockReturnValue(recipe);
+      using assetLookup = vi.spyOn(assets, "findManagedLlamaServerAsset");
+      assetLookup.mockReturnValue({
+        ...assets.selectLlamaServerAsset("linux", "x64"),
+        backend: "cuda",
+      });
+      const managed =
+        await vi.importActual<typeof import("./src/managed-server.js")>("./src/managed-server.js");
+      mocks.ensureChat.mockImplementation(managed.ensureManagedLlamaServerForChat);
+      let loadedDraft = true;
+      const reloads: boolean[] = [];
+      const attempts: boolean[] = [];
+      const wrapped = wrapChat("wrapStreamFn", config, model, async () => {
+        await managed.reconcileManagedLlamaServer({ baseUrl: providerConfig.baseUrl! });
+        attempts.push(loadedDraft);
+        const stream = createAssistantMessageEventStream();
+        const reply = makeAgentAssistantMessage({
+          content: [{ type: "text", text: "target reply" }],
+        });
+        if (loadedDraft || !targetLoads) {
+          failTransportStream({
+            stream,
+            output: reply,
+            error: { status: 500, error: { code: 500, type: "server_error", message: "load" } },
+          });
+        } else {
+          stream.push({ type: "done", reason: "stop", message: reply });
+        }
+        return stream;
+      });
+      await withServer(
+        (req, res) => {
+          if (req.url === "/models?reload=1") {
+            loadedDraft = readFileSync(preset, "utf8").includes("spec-draft-model");
+            reloads.push(loadedDraft);
+          }
+          res.writeHead(req.url?.startsWith("/models") ? 200 : 404, {
+            "content-type": "application/json",
+          });
+          res.end(JSON.stringify({ data: [{ id: model.id, status: { failed: loadFailed } }] }));
+        },
+        async (origin) => {
+          providerConfig.baseUrl = `${origin}/v1`;
+          if (scenario === "two requests at once") {
+            const replies = await Promise.all(
+              [0, 1].map(async () => (await wrapped(model, { messages: [] }, {})).result()),
+            );
+            expect(replies.map((reply) => reply.stopReason)).toEqual(["stop", "stop"]);
+            return;
+          }
+          for (const expected of loadFailed ? [[true, false], [false]] : [[true]]) {
+            attempts.length = 0;
+            const reply = await (await wrapped(model, { messages: [] }, {})).result();
+            expect(attempts).toEqual(expected);
+            expect(reply.stopReason).toBe(targetLoads ? "stop" : "error");
+          }
+        },
+      );
+      expect(reloads).toEqual(loadFailed ? [true, false] : [true]);
+      expect((await fs.readFile(preset, "utf8")).match(/spec-|n-gpu-layers/gu)?.length ?? 0).toBe(
+        loadFailed ? 0 : 3,
+      );
+    },
+  );
 
   it("keeps registered text setup chat-capable when local memory is enabled", async () => {
     const method = expectDefined(registerTextProvider().auth[0], "llama.cpp setup method");
@@ -411,5 +632,26 @@ describe("llama.cpp provider plugin", () => {
       cacheKeyData: { provider: "local", model, ...(custom ? { outputDimensionality: 512 } : {}) },
       aliases: custom ? [] : expect.arrayContaining(aliases),
     });
+  });
+
+  it("keeps the previous embedding space separate when upgrading the default", () => {
+    const modelCacheDir = path.join(os.tmpdir(), "managed-llama-models");
+    fixture.providerConfig.params = { modelCacheDir };
+    const previousModel =
+      "hf:ggml-org/embeddinggemma-300m-qat-q8_0-GGUF/embeddinggemma-300m-qat-Q8_0.gguf";
+    const previousFile = "hf_ggml-org_embeddinggemma-300m-qat-Q8_0.gguf";
+    const current = resolveIndexIdentity?.(fixture.options);
+    expect(current?.model).toBe("hf:ggml-org/embeddinggemma-2-GGUF/embeddinggemma-2-Q8_0.gguf");
+    for (const modelPath of [
+      previousModel,
+      previousFile,
+      path.join(modelCacheDir, previousFile),
+      path.join(resolveLegacyLlamaCppModelCacheDir(), previousFile),
+    ]) {
+      const previous = resolveIndexIdentity?.({ ...fixture.options, local: { modelPath } });
+      expect(previous?.model).toBe(previousModel);
+      expect(previous?.cacheKeyData).toEqual({ provider: "local", model: previousModel });
+      expect(current?.aliases?.some((alias) => alias.model === modelPath)).toBe(false);
+    }
   });
 });

@@ -45,7 +45,6 @@ afterEach(async () => {
   const databasePath = resolveInstalledPluginIndexStorePath({ stateDir: root });
   clearPluginMetadataLifecycleCaches();
   await closeOpenClawStateDatabaseByPathAsync(databasePath);
-  // Physical admissions outlive handles; retire this fixture before deleting its files.
   retireSqliteDatabaseAdmissionForPath(databasePath);
   await fs.rm(root, { recursive: true, force: true });
   expect(captureSqliteDatabaseAdmissions().map(({ location }) => location)).not.toContain(
@@ -326,7 +325,9 @@ describe("runPostUpgradeProbes — plugin.version_drift", () => {
       code: "plugin.version_drift",
       level: "warn",
       plugin: id,
-      message: expect.stringContaining(`openclaw plugins update ${id}`),
+      message: expect.stringContaining(
+        `Stop the Gateway, run \`openclaw plugins update ${id}\`, then start the Gateway again`,
+      ),
     });
     expect(report.findings[0]?.message).toContain(version);
     expect(report.findings[0]?.message).toContain(VERSION);

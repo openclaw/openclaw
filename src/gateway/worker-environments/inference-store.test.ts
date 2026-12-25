@@ -46,7 +46,7 @@ const ENVIRONMENT_ID = "environment-inference-store";
 const REQUEST: WorkerInferenceStartParams = {
   runEpoch: 3,
   sessionId: "session-inference-store",
-  runId: "run-inference-store",
+  runId: "inference-store-run",
   turnId: "turn-inference-store",
   modelRef: { provider: "fixture-provider", model: "fixture-model" },
   context: {
@@ -499,7 +499,6 @@ describe("worker inference SQLite store", async () => {
               ) {
                 terminalReplies += 1;
                 if (terminalReplies === 1) {
-                  // The Worker reply reaches this receiver after COMMIT.
                   committedOutcome = value;
                   return originalReceive(slot, { ...reply, value: new Uint8Array([0]) }, owner);
                 }

@@ -1,7 +1,5 @@
-// Focused public test helpers for plugin runtime, registry, and setup fixtures.
-
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import type { AgentHarness } from "../agents/harness/types.js";
+import type { AgentHarnessImplementation } from "../agents/harness/types.js";
 import type {
   IsolatedCompletionBoundaryFixture,
   IsolatedCompletionBoundaryFixtureParams,
@@ -13,7 +11,6 @@ import type { ReplyOperation } from "../sessions/session-controller.contracts.js
 
 export { createAgentHarnessCompletionScope as createAgentHarnessCompletionScopeForTest } from "../agents/agent-harness-completion-scope.js";
 
-/** Builds a bundled-plugin Gateway runtime backed by the real session projection and handlers. */
 export async function createTestPluginGatewayRuntime(params: {
   pluginId: string;
   config: OpenClawConfig;
@@ -123,7 +120,6 @@ async function admitPluginHarnessRunForTest(params: {
   };
 }
 
-/** Builds the production admitted-run host boundary for plugin integration tests. */
 export async function createAgentHarnessHostCapabilitiesForTest(params: {
   attempt: AgentHarnessHostTestAttempt;
   pluginId: string;
@@ -152,11 +148,6 @@ export async function createAgentHarnessHostCapabilitiesForTest(params: {
   };
 }
 
-/**
- * Loads plugins for `config` through the real loader and runs callbacks inside one plugin's
- * instance scope, the way the host runs that plugin's tools, hooks, commands and services.
- * Call `dispose` before loading again.
- */
 export async function loadPluginInstanceForTest(params: {
   config: OpenClawConfig;
   pluginId: string;
@@ -190,11 +181,6 @@ export async function loadPluginInstanceForTest(params: {
   };
 }
 
-/**
- * Loads one plugin through the real loader and makes its registry the active one, so its
- * registered tools, prompt guidance and hooks serve the test. The returned restore reinstates
- * the previous registry and disposes the plugin; pass it to `onTestFinished`.
- */
 export async function activatePluginForTest(params: {
   config: OpenClawConfig;
   pluginId: string;
@@ -214,7 +200,6 @@ export async function activatePluginForTest(params: {
   };
 }
 
-/** Admits a native harness fixture through the production session mailbox. */
 export async function withAdmittedSessionTurnForTest<T>(
   params: {
     sessionKey: string;
@@ -243,17 +228,18 @@ type HarnessToolAuthorityTestAttempt = HarnessToolAuthorityBoundary[1] & {
   sessionPersistence?: HarnessToolAuthorityBoundary[0]["sessionPersistence"];
 };
 
-/** Uses the host boundary to derive tool authority and native liveness for a fixture. */
+type PreparedHarnessToolAuthorityTestAttempt<Attempt> = {
+  [Key in keyof Attempt as Key extends "replyOperation" ? never : Key]: Attempt[Key];
+} & { toolAuthorityFingerprint?: string };
+
 export async function runInHarnessToolAuthorityForTest<
   T,
   Attempt extends HarnessToolAuthorityTestAttempt,
 >(
   attempt: Attempt,
   pluginId: string,
-  run: (
-    attempt: Omit<Attempt, "replyOperation"> & { toolAuthorityFingerprint?: string },
-  ) => Promise<T>,
-  options?: { registeredHarness: AgentHarness },
+  run: (attempt: PreparedHarnessToolAuthorityTestAttempt<Attempt>) => Promise<T>,
+  options?: { registeredHarness: AgentHarnessImplementation },
 ): Promise<T> {
   if (attempt.toolAuthorityFingerprint) {
     throw new Error("The tool-authority boundary derives its own fingerprint");
@@ -273,12 +259,13 @@ export async function runInHarnessToolAuthorityForTest<
   const { harnessHostAdmissionsForTest } =
     await import("../agents/harness/host-capability.test-support.js");
   const agentId = attempt.agentId ?? resolveAgentIdFromSessionKey(attempt.sessionKey);
-  // A production host already owns this run's admission; replacing it retires the host.
   const hostAdmission =
     attempt.hostCapabilities && harnessHostAdmissionsForTest.get(attempt.hostCapabilities);
   const admission = hostAdmission ?? (await admitPluginHarnessRunForTest({ attempt, pluginId }));
   try {
-    const { replyOperation, ...pluginAttempt } = attempt;
+    const pluginAttempt = { ...attempt, agentId };
+    const replyOperation = pluginAttempt.replyOperation;
+    delete pluginAttempt.replyOperation;
     return await withPreparedEmbeddedRunToolAuthority(
       {
         admittedRunContext: admission.admittedRunContext,
@@ -287,7 +274,7 @@ export async function runInHarnessToolAuthorityForTest<
         sessionPersistence: attempt.sessionPersistence,
         queueInputAdapter,
       },
-      { ...pluginAttempt, agentId },
+      pluginAttempt,
       undefined,
       async (prepared) => {
         attempt.toolAuthorityFingerprint = prepared.toolAuthorityFingerprint;
@@ -404,12 +391,12 @@ export {
   runSetupWizardPrepare,
   type WizardPrompter,
 } from "../test-utils/plugin-setup-wizard.js";
+export { createExporterDiagnosticsForTest } from "../plugins/service-diagnostics.test-support.js";
 export { createMockPluginRegistry } from "../plugins/hooks.test-helpers.js";
 export { registerSkillsChangeListener } from "../skills/runtime/refresh-state.js";
 type AdmittedHostCapabilityTestFixtureFactory =
   typeof import("../agents/harness/host-capability.test-support.js").createAdmittedHostCapabilityTestFixture;
 
-// Keep unrelated consumers of this test barrel out of the host capability runtime.
 export async function createAdmittedHostCapabilityTestFixture(
   ...args: Parameters<AdmittedHostCapabilityTestFixtureFactory>
 ): ReturnType<AdmittedHostCapabilityTestFixtureFactory> {
@@ -417,7 +404,6 @@ export async function createAdmittedHostCapabilityTestFixture(
   return fixture.createAdmittedHostCapabilityTestFixture(...args);
 }
 
-// Load the core fixture only for adapter tests that need the real isolated entrypoint.
 export async function createIsolatedCompletionBoundaryFixture(
   params: IsolatedCompletionBoundaryFixtureParams,
 ): Promise<IsolatedCompletionBoundaryFixture> {

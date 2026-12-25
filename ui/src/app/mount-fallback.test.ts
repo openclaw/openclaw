@@ -206,7 +206,6 @@ describe("Control UI mount fallback", () => {
     rendered(win);
   });
   beforeEach(() => {
-    // JSDOM's iframe timers use the host timer functions.
     vi.useFakeTimers();
   });
 
@@ -216,10 +215,10 @@ describe("Control UI mount fallback", () => {
   });
 
   it("paints Dash light before the app stylesheet loads", async () => {
-    const win = createIsolatedWindow();
+    const win = createIsolatedWindow("http://localhost:3000/");
     win.localStorage.clear();
     win.localStorage.setItem(
-      "openclaw.control.settings.v1",
+      "openclaw.control.settings.v1:ws://" + win.location.host,
       JSON.stringify({ theme: "dash", themeMode: "light" }),
     );
     installShell(win, "var THEMES = {");

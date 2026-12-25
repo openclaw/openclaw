@@ -31,7 +31,6 @@ export async function resolveBuzzRecoverySince(params: {
   const configuredKeys = new Set(channelIds.map(roomCursorKey));
   const activations = new Map((await store.entries()).map(({ key, value }) => [key, value]));
 
-  // Reclaim removed rooms before reject-new capacity can strand their replacements.
   for (const key of activations.keys()) {
     if (key.startsWith("room:") && !configuredKeys.has(key)) {
       await store.delete(key);
@@ -52,7 +51,6 @@ export async function resolveBuzzRecoverySince(params: {
     if (typeof activation.seconds !== "number" || !Number.isFinite(activation.seconds)) {
       throw new Error(`Invalid Buzz recovery watermark for room ${channelId}`);
     }
-    // Keep the activation floor immutable: sender timestamps can arrive out of order.
     sinceByRoom.set(channelId, Math.min(Math.max(activation.seconds, retentionFloor), nowSeconds));
   }
   return sinceByRoom;

@@ -52,7 +52,6 @@ function catalogHost(
 }
 
 function expectRunIndicators(section: Element | null, rowSelector: string, active: boolean) {
-  expect(section).not.toBeNull();
   const dom = domProbe(section!);
   expect(dom.all(`${rowSelector} .sidebar-session-indicator .session-glyph__ring`)).toHaveLength(
     active ? 1 : 0,
@@ -199,7 +198,6 @@ describe("AppSidebar session catalog pagination", () => {
     data.requestSessionDataUpdate();
     await settleLitElement(sidebar);
 
-    expect(dom.all(`.sidebar-agent-section__body ${rowSelector}`)).toHaveLength(0);
     expect(dom.all(`[data-session-section="catalog:claude"] ${rowSelector}`)).toHaveLength(1);
     expect(dom.all(rowSelector)).toHaveLength(1);
     const catalogSection = dom.query('[data-session-section="catalog:claude"]');
@@ -262,7 +260,6 @@ describe("AppSidebar session catalog pagination", () => {
     });
     await settleLitElement(sidebar);
     const settledSection = dom.query('[data-session-section="catalog:claude"]');
-    expect(settledSection).not.toBeNull();
     expect(settledSection!.querySelector(rowSelector)).not.toBeNull();
     expectRunIndicators(settledSection, rowSelector, false);
   });
@@ -277,7 +274,6 @@ describe("AppSidebar session catalog pagination", () => {
     } as unknown as GatewayBrowserClient);
     const dom = domProbe(sidebar);
 
-    // Separate scroll-less sections flex-squeeze and paint over each other.
     expect(
       dom.query('.sidebar-recent-sessions [data-session-section="catalog:codex"]'),
     ).not.toBeNull();

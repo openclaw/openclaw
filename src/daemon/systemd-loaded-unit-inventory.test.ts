@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import * as processes from "../shared/pid-alive.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
+import { unstubEnvsAndRestoreMocks } from "../test-utils/mock-cleanup.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import type { ExecResult } from "./exec-file.js";
 
@@ -177,10 +178,7 @@ beforeEach(() => {
   addUnit();
   systemctl.mockResolvedValue(listEntry(unitName));
 });
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(unstubEnvsAndRestoreMocks);
 
 it("rejects partial loaded-unit properties", async () => {
   units.get(unitName)!.name = "unrelated.service";

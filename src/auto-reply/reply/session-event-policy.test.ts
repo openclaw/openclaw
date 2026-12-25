@@ -45,7 +45,6 @@ it.each([
       if (publishBeforeCapture) {
         setRuntimeConfigSnapshot(after);
       }
-      // Admission may still hold the previous publication when it captures policy.
       const policy = captureSessionEventConfigPolicy(before, "main", makeCronJob({}));
       policy.selectModel({ provider: "openai", model: "model" });
       if (!publishBeforeCapture) {
@@ -173,7 +172,6 @@ it.each([
       new Map([["plugins.entries.advisor.config.token", "ADVISOR_TOKEN"]]),
     ),
   );
-  // Scheduled and unscheduled session events share this relevance check.
   for (const job of [makeCronJob({}), undefined]) {
     const check = captureSessionEventConfigRelevance(
       captureRuntimeConfigWithSource(before, before),
@@ -181,7 +179,6 @@ it.each([
       job,
     );
     expect(check(captureRuntimeConfigWithSource(after, after), [])).toBe(true);
-    // Policy outside the plugin owner still revokes the occurrence.
     expect(
       check(captureRuntimeConfigWithSource({ ...after, tools: { deny: ["exec"] } }, after), []),
     ).toBe(false);

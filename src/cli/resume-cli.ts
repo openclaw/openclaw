@@ -1,4 +1,3 @@
-// Registers the recent-session resume verb while keeping its TUI runtime lazy.
 import type { Command } from "commander";
 import { formatErrorMessage } from "../infra/errors.js";
 import { defaultRuntime, ExitError } from "../runtime.js";

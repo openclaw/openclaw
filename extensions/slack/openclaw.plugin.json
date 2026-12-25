@@ -8,6 +8,9 @@
   },
   "name": "Slack",
   "description": "OpenClaw Slack channel plugin for channels, DMs, commands, and app events.",
+  "homepage": "https://slack.com/",
+  "privacyPolicyUrl": "https://slack.com/trust/privacy/privacy-policy",
+  "termsOfServiceUrl": "https://slack.com/terms-of-service/api",
   "skills": [
     "./skills"
   ],

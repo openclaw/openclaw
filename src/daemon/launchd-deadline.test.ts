@@ -33,7 +33,6 @@ it("rejects a hung bootout at the caller's shared deadline without starting reco
       return exec(command, args, options);
     }
     entered();
-    // Simulate the process runner's native timeout for a command that never exits.
     return new Promise((resolve) => {
       if (options?.timeout === undefined) {
         return;

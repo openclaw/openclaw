@@ -85,7 +85,6 @@ function dependencyIdentityFixture() {
       .filter(Boolean)
       .map((row) => row.replace(/ 0\t/, "\t").replace(" ", " blob "));
   const auditedRows = rows().filter((row) => !row.endsWith("\tsrc/page.ts"));
-  // The bootstrap runs in Node even when Vitest runs in Bun.
   const node = requireNodeTool("node");
   const childRuntime = spawnSync(
     node,
@@ -141,8 +140,6 @@ function fixture(initialize = true, creatorPid = process.pid) {
   return { home, cache, anchor, creatorPid };
 }
 
-// The real bootstrap and retirement owners inherit the creator directory FD.
-// Every operation here receives only temporary fixture cache/anchor paths.
 function child(f: ReturnType<typeof fixture>, body: string, anchor = f.anchor) {
   return runWithPrAnchor(
     anchor,
@@ -189,8 +186,8 @@ function privateTargetFixture() {
   return { ...f, installation, target };
 }
 
-function heldEntry(f: ReturnType<typeof fixture>) {
-  const installation = entry(f.cache, "a".repeat(64));
+function heldEntry(f: ReturnType<typeof fixture>, key = "a".repeat(64)) {
+  const installation = entry(f.cache, key);
   expect(hold(f, installation).status).toBe(0);
   return installation;
 }
@@ -224,8 +221,6 @@ function recoveryFixture(
   for (const path of installations) {
     writeFileSync(join(path, "keep"), "preserved installation");
   }
-  // Disappearance is deliberately not retirement: every historical hold stays
-  // unsettled, exactly as after a creator whose drain cannot be established.
   for (const path of historicalAnchors) {
     rmSync(path, { recursive: true });
   }
@@ -295,10 +290,7 @@ withDependencyCacheLock(process.argv[3], lock => {
   }
   const database = join(f.cache, "lifetime.sqlite");
   const db = new DatabaseSync(database);
-  // Simulate a device renumbering after the native producers published their
-  // identities. The preserved hold has no retirement proof and must stay held.
   if (!lifetimes) {
-    // The pre-lease v3 format has only these original three tables.
     db.exec(
       "DROP TABLE pending_lifetimes; DROP TABLE operation_lifetimes; DROP TABLE dependency_transitions;",
     );
@@ -391,7 +383,8 @@ function reviewHolds(f: ReturnType<typeof fixture>) {
 }
 function finishedHold() {
   const f = fixture(true, spawnSync(requireNodeTool("node"), ["-e", ""]).pid);
-  return { ...f, installation: heldEntry(f) };
+  const key = createHash("sha256").update(f.home).digest("hex");
+  return { ...f, key, installation: heldEntry(f, key) };
 }
 
 describePosix("operator dependency hold release", () => {
@@ -412,13 +405,13 @@ describePosix("operator dependency hold release", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({
       state: "released",
-      retained: ["a".repeat(64)],
+      retained: [f.key],
     });
     expect(readPrCacheState(f.installation)).toMatchObject({ settled: false, anchors: [missing] });
     const { args } = reviewHolds(f);
     const last = releaseCommand(f, args);
     expect(last.status, last.stderr).toBe(0);
-    expect(JSON.parse(last.stdout)).toMatchObject({ state: "released", settled: ["a".repeat(64)] });
+    expect(JSON.parse(last.stdout)).toMatchObject({ state: "released", settled: [f.key] });
     expect(readPrCacheState(f.installation)).toMatchObject({ settled: true, anchors: [] });
   });
 
@@ -460,7 +453,7 @@ describePosix("operator dependency hold release", () => {
       kind === "creator" ? "creator-live" : group ? "process-group-live" : "process-references";
     const worker = spawn(
       "/bin/sh",
-      ["-c", group ? "cat <&3 &" : "cat <&3", ...(kind === "argv" ? ["a".repeat(64)] : [])],
+      ["-c", group ? "cat <&3 &" : "cat <&3", ...(kind === "argv" ? [f.key] : [])],
       {
         cwd: kind === "cwd" ? f.anchor : f.home,
         detached: group,
@@ -480,7 +473,6 @@ describePosix("operator dependency hold release", () => {
         expect(hold(f, f.installation).status).toBe(0);
         const { plan } = reviewHolds(f);
         expect(plan.blocked).toMatchObject([{ path: f.anchor, blockers: [expected] }]);
-        // Promoting blocked records proves that sealed evidence never authorizes release.
         args = sealPrDependencyPlan(
           f.home,
           JSON.stringify({ ...plan, anchors: plan.blocked, blocked: [] }),
@@ -744,8 +736,6 @@ recoverDependencyCache(${JSON.stringify(f.path)}, ${JSON.stringify(seal)});
   });
 });
 
-// Observe real mkdir contention without changing its result. Gates release only
-// after the other process has actually attempted this fixture's metadata lock.
 function metadataWorker(
   f: ReturnType<typeof fixture>,
   body: string,
@@ -845,8 +835,6 @@ ${body}
   };
 }
 
-// Exercise the real owner in an isolated Node process, including its native
-// lease helper. Faults affect only this fixture cache; no shared cache is opened.
 function metadataAdmissionProbe(f: ReturnType<typeof fixture>, fault: string) {
   const result = spawnSync(
     requireNodeTool("node"),
@@ -947,6 +935,31 @@ process.stdout.write(JSON.stringify({ error, code, callbacks, attempts, inspecti
 }
 
 describePosix("frozen PR dependency identity", () => {
+  it("imports the shared input projection without entering either materializer CLI", () => {
+    const moduleUrl = pathToFileURL(resolve("scripts/pr-lib/materialize-dependencies.mjs")).href;
+    const result = spawnSync(
+      requireNodeTool("node"),
+      [
+        "--input-type=module",
+        "-e",
+        `process.argv = [process.execPath, 'projection-import', '--recover'];
+process.env.OPENCLAW_PR_DEFER_CACHE_COLLECTION = 'invalid-for-lifetime-import';
+const { projectDependencyInputs } = await import(${JSON.stringify(moduleUrl)});
+console.log(JSON.stringify(projectDependencyInputs([
+  '100644 blob fixture\\tpnpm-lock.yaml',
+  '100644 blob fixture\\tsrc/unrelated.ts',
+], { files: [], directories: [], presence: ['src'] })));`,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      inputs: ["100644 blob fixture\tpnpm-lock.yaml"],
+      presence: [true],
+      hasDist: false,
+    });
+  });
+
   it("reuses installs across source heads, invalidates inputs, and isolates unaudited hooks", () => {
     const { root, files, write, key } = dependencyIdentityFixture();
     const first = key();
@@ -1304,7 +1317,6 @@ retireAnchorDependencies(anchor, () => {
       await holder.ready("held", signal);
       retire.release();
       await retire.ready("contended", signal);
-      // The anchor is gone, but its hold must remain published through reentry.
       expect(readPrCacheState(installation).anchors).toHaveLength(1);
       expect(readPrCacheState(installation).settled).toBe(false);
       holder.release();

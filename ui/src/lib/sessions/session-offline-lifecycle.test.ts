@@ -3,7 +3,6 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { roleScopesAllow } from "../../../../src/shared/operator-scope-compat.js";
 import { resolveBaseSessionMutationRequiredScope } from "../../../../src/shared/session-method-scopes-base.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import {
   createGatewayStoreTestStore,
@@ -12,6 +11,7 @@ import {
 import { projectSidebarAgentVisibility } from "../../components/app-sidebar-session-archive-visibility.ts";
 import { createSessionDataHost } from "../../components/session-data-controller.test-support.ts";
 import { SessionDataOwner } from "../../components/session-data.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { readSessionMethodAccess } from "../session-method-access.ts";
 import { showToast } from "../toast.ts";
@@ -93,9 +93,7 @@ async function setup(archived = false, scopes = ["operator.admin"], metadata = f
         throw new Error(metadata ? "label already in use: Taken" : "Lifecycle denied");
       }
       if (!row) {
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "Session changed before patch. Retry.",
+        throw gatewayRequestError("INVALID_REQUEST", "Session changed before patch. Retry.", {
           details: { reason: "session-changed" },
         });
       }
@@ -113,9 +111,7 @@ async function setup(archived = false, scopes = ["operator.admin"], metadata = f
         throw new Error("Lifecycle denied");
       }
       if (!row && missingReject) {
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "Session changed before deletion. Retry.",
+        throw gatewayRequestError("INVALID_REQUEST", "Session changed before deletion. Retry.", {
           details: { reason: "session-changed" },
         });
       }
@@ -211,10 +207,52 @@ it("rejects a missing offline delete identity before a reconnect can publish its
     updatedAt: 2,
   });
   h.reconnect();
-  await expect(deletion).rejects.toThrow("without its session identity");
+  await expect(deletion).rejects.toThrow(
+    "OpenClaw couldn’t identify “agent:main:future”, so it didn’t queue the deletion. Refresh after reconnecting and try again.",
+  );
   await h.sessions.refresh({ agentId: "main", force: true });
   expect(h.row()?.sessionId).toBe("successor");
+  expect(h.gateway.snapshot.deferredIntentCount).toBe(0);
   expect(h.writes()).toHaveLength(0);
+});
+
+it("rejects a missing delete identity while already connected and draining earlier work", async () => {
+  const h = await setup();
+  const sent = createDeferred();
+  const release = createDeferred();
+  const request = h.current().request.getMockImplementation()!;
+  h.current().request.mockImplementation(async (method, params) => {
+    if (method === "sessions.patch") {
+      sent.resolve();
+      await release.promise;
+    }
+    return request(method, params);
+  });
+  try {
+    h.offline();
+    await expect(h.patch(true)).resolves.toEqual({ queued: true });
+    h.reconnect();
+    await sent.promise;
+    expect(h.gateway.snapshot).toMatchObject({ phase: "connected", deferredIntentDraining: true });
+    const before = h.gateway.snapshot.deferredIntentCount;
+    const target = { key: "agent:main:missing", agentId: "main" };
+    const outcome = await h.sessions.deleteMany([target]);
+    expect(outcome.queued).toBeUndefined();
+    expect(outcome.errors).toEqual([
+      {
+        target,
+        error: new Error(
+          "OpenClaw couldn’t identify “agent:main:missing”, so it didn’t queue the deletion. Refresh after reconnecting and try again.",
+        ),
+      },
+    ]);
+    expect(h.gateway.snapshot.deferredIntentCount).toBe(before);
+    expect(h.writes().map(([method]) => method)).toEqual(["sessions.patch"]);
+  } finally {
+    release.resolve();
+  }
+  await vi.waitFor(() => expect(h.gateway.snapshot.deferredIntentDraining).toBe(false));
+  expect(h.writes().map(([method]) => method)).toEqual(["sessions.patch"]);
 });
 
 it("coalesces the first offline delete and archive before the optional runtime loads", async () => {
@@ -438,7 +476,7 @@ it.each(["archive", "delete"])(
     expect(showToast).toHaveBeenCalledExactlyOnceWith({
       severity: undefined,
       placement: "top-right",
-      message: "Offline changes discarded: 1",
+      message: "OpenClaw discarded unsent changes (1).",
     });
     expect(h.writes()).toHaveLength(0);
   },
@@ -457,7 +495,7 @@ it("reports targets without an identity while queuing the rest of an offline del
   expect(h.gateway.snapshot.deferredIntentCount).toBe(2);
   const result = await operation;
   const message =
-    'Cannot queue deletion of "agent:main:missing" without its session identity. Refresh after reconnecting and try again.';
+    "OpenClaw couldn’t identify “agent:main:missing”, so it didn’t queue the deletion. Refresh after reconnecting and try again.";
   expect(result.errors).toEqual([{ target: missing, error: new Error(message) }]);
   expect(showToast).toHaveBeenCalledWith({ severity: "error", message });
   expect(h.sessions.state.error).toBe(message);
@@ -507,7 +545,6 @@ it("releases a dispatched archive when transport replacement rejects the old req
   await dispatched.promise;
   expect(h.row()?.archived).toBe(true);
   expect(h.gateway.snapshot.deferredIntentCount).toBe(1);
-  // GatewayProtocolClient.stop flushes every pending request before replacement.
   vi.spyOn(h.current(), "stop").mockImplementationOnce(() =>
     reply.reject(new Error("gateway client stopped")),
   );
@@ -572,7 +609,7 @@ it("reports a preserved worktree after deferred deletion without removing it", a
   await vi.waitFor(() => expect(h.gateway.snapshot.deferredIntentDraining).toBe(false));
   expect(showToast).toHaveBeenCalledExactlyOnceWith({
     severity: undefined,
-    message: "Managed worktrees:\nfeature/offline — live run or cleanup active",
+    message: "Managed worktrees:\nfeature/offline — workspace is busy",
   });
   expect(h.row()).toBeUndefined();
   expect(h.current().request.mock.calls.some(([method]) => method === "worktrees.remove")).toBe(
@@ -640,7 +677,6 @@ it.each([false, true])("retains offline metadata on replacement=%s", async (repl
   });
   expect(h.gateway.snapshot.deferredIntentCount).toBe(2);
   expect(h.patches()).toHaveLength(0);
-  // A consequential field cannot hitch a ride with an otherwise safe label.
   await expect(h.patchMetadata({ label: "Unsafe", pinned: true })).resolves.toBeNull();
   if (replace) {
     h.replace();
@@ -741,7 +777,6 @@ it("keeps the last icon choice when it overlaps an earlier appearance reset", as
   ]);
   await vi.waitFor(() => expect(h.row()?.icon).toBe("star"));
   expect(h.gateway.snapshot.deferredIntentCount).toBe(0);
-  // A leaked optimistic claim would mask this later authoritative value.
   h.setServerFields({ icon: "moon", color: "red", updatedAt: 50 });
   await h.sessions.refresh({ agentId: "main", force: true });
   expect(h.row()).toMatchObject({ icon: "moon", color: "red" });

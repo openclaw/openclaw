@@ -110,7 +110,6 @@ it.each(["root", "include"])("publishes managed %s writes with auth-store scope"
         });
     try {
       if (include) {
-        // Only the reread is controlled; include containment, hashing and writes are real.
         const io = {
           readConfigFileSnapshotForWrite: async () => ({
             snapshot: { ...snapshot, sourceConfig: next, runtimeConfig: runtime, config: runtime },

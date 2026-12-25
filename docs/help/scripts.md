@@ -16,25 +16,19 @@ title: "Scripts"
 
 ## Formatting and linting
 
-`pnpm format` writes formatting, `pnpm format:check` checks it, and `pnpm lint`
-runs the lint pipeline. The [local development tool selector](/reference/test/local#openclaw-bun-fork)
-reference explains the pinned OpenClaw Bun fork, installation cache, supported
-platforms, overrides, fallbacks, and CI parity. Use
-`OPENCLAW_FORMAT_TOOL=oxfmt pnpm format` to force oxfmt. The
-[formatter caller inventory](https://github.com/openclaw/openclaw/blob/main/scripts/README.md#formatting-and-lint-selection)
-lists dedicated formatters that retain oxfmt.
+`pnpm format` formats the code, `pnpm format:check` checks it, and `pnpm lint` runs the linters. To force oxfmt, use `OPENCLAW_FORMAT_TOOL=oxfmt pnpm format`. See the [tool selector](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/local.md#openclaw-bun-fork) and the [formatter list](https://github.com/openclaw/openclaw/blob/main/scripts/README.md#formatting-and-lint-selection) for details.
 
 ## Auth monitoring scripts
 
-General model auth is covered in [Authentication](/gateway/authentication). The scripts below are a separate, optional system. They monitor a **Claude Code CLI subscription token** on a remote/headless host. They also let you re-authenticate from a phone:
+These optional scripts watch a **Claude Code CLI subscription token** on a remote host and let you sign in again from a phone. For general model auth, see [Authentication](/gateway/authentication).
 
 - `scripts/setup-auth-system.sh` - one-time setup: checks current auth, helps generate a long-lived `claude setup-token`, and prints systemd/Termux install steps.
 - `scripts/claude-auth-status.sh [full|json|simple]` - checks Claude Code + OpenClaw auth status.
-- `scripts/auth-monitor.sh` - polls status and sends a notification (via `openclaw message send`, and/or ntfy.sh) when the token nears expiry, including its final hour while authentication remains usable. Env: `WARN_HOURS` (default `2`), `NOTIFY_PHONE`, `NOTIFY_NTFY`. Run on a schedule via the bundled `scripts/systemd/openclaw-auth-monitor.{service,timer}` (every 30 minutes).
+- `scripts/auth-monitor.sh` - sends a notification (via `openclaw message send`, ntfy.sh, or both) when the token is about to expire. Env: `WARN_HOURS` (default `2`), `NOTIFY_PHONE`, `NOTIFY_NTFY`. Schedule it with `scripts/systemd/openclaw-auth-monitor.{service,timer}` (every 30 minutes).
 - `scripts/mobile-reauth.sh` - re-runs `claude setup-token` and prints URLs to open on a phone, for use over SSH from Termux.
-- `scripts/termux-quick-auth.sh`, `scripts/termux-auth-widget.sh` - Termux:Widget scripts. They SSH to the host and show a status toast. They open the re-auth console/instructions when auth has expired.
+- `scripts/termux-quick-auth.sh`, `scripts/termux-auth-widget.sh` - Termux:Widget scripts that show the status over SSH and open the sign-in steps when auth has expired.
 
-To use a Claude CLI login with OpenClaw, follow [Claude CLI reuse](/gateway/authentication#anthropic-claude-cli-reuse). The Claude process owns its login credentials.
+To use a Claude CLI login with OpenClaw, follow [Claude CLI reuse](/gateway/authentication#anthropic-claude-cli-reuse).
 
 ## GitHub read helper
 
@@ -69,5 +63,5 @@ Examples:
 
 ## Related
 
-- [Testing](/help/testing)
-- [Testing live](/help/testing-live)
+- [Testing](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing.md)
+- [Testing live](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-live.md)

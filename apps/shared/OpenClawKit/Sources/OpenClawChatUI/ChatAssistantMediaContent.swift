@@ -3,6 +3,7 @@ import Foundation
 
 /// Positions belong to the transcript's content array, not to its filtered gallery.
 enum ChatAssistantMediaContent {
+    case plugin(id: String, name: String)
     case text(String)
     case attachments(Range<Int>)
 
@@ -16,7 +17,9 @@ enum ChatAssistantMediaContent {
             let start = index
             let block = content[start]
             index += 1
-            if block.isInlineAttachment {
+            if let plugin = block.pluginRecommendation {
+                parts.append(.plugin(id: plugin.id, name: plugin.name))
+            } else if block.isInlineAttachment {
                 if block.mediaKind == .image {
                     while index < content.endIndex, content[index].isInlineAttachment,
                           content[index].mediaKind == .image
@@ -26,7 +29,9 @@ enum ChatAssistantMediaContent {
                 }
                 parts.append(.attachments(start..<index))
             } else {
-                while index < content.endIndex, !content[index].isInlineAttachment {
+                while index < content.endIndex, !content[index].isInlineAttachment,
+                      content[index].pluginRecommendation == nil
+                {
                     index += 1
                 }
                 var fragment = message
@@ -54,8 +59,8 @@ enum ChatAssistantMediaContent {
             AssistantTextParser.visibleSegments(from: text).map(\.text).joined(separator: "\n")))
         {
             return (text.isEmpty ? [] : [.text(text)]) + parts.filter { part in
-                if case .attachments = part { return true }
-                return false
+                if case .text = part { return false }
+                return true
             }
         }
         return parts

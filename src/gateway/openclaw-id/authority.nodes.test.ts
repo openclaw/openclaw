@@ -1,5 +1,5 @@
 import http from "node:http";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import {
   bytesToHex,
   bytesToBase64url,
@@ -25,12 +25,10 @@ import { applyMailboxMessage } from "./mailbox-reader.js";
 import { linkedClaw, nowSeconds, serviceFor } from "./openclaw-id.test-support.js";
 import { createOpenClawIdService } from "./service.js";
 
-// Exercise the signed mailbox/authority boundary; transport and device pairing have separate owners.
 async function nodeInvite() {
   const claw = await linkedClaw();
   const stored = claw.authority.current()!;
   const { nodes: _nodes, node_invites: _invites, ...legacy } = stored.authority!;
-  // Exercise all node lifecycles after loading a persisted pre-node Labs claw.
   await claw.store.write({ ...stored, authority: legacy } as StoredClaw);
   claw.authority = createOpenClawIdAuthority(claw.store);
   claw.sign = async (target: MembershipTarget, signer?: StatementSigner) =>
@@ -88,7 +86,6 @@ describe("accountless node authority", () => {
     const { claw, cap, proofKey, redemption, approve, peerKey } = await nodeInvite();
     const { service } = serviceFor(claw.authority);
     const respond = vi.fn();
-    // The handler owns parameter decoding; the real service and authority verify the signature.
     await openclawIdHandlers["openclawId.authority"]!({
       params: { action: "register_node_invite", cap, proofKey: bytesToBase64url(proofKey) },
       client: { internal: { isLocalClient: true } },
@@ -141,7 +138,6 @@ describe("accountless node authority", () => {
           headers: { "x-test-peer": peer, "content-type": "application/json" },
           body: JSON.stringify({ cap: nextCap, proof_key: bytesToBase64url(proofKey) }),
         });
-      // Even an admitted node with a captured valid owner signature cannot register invitations.
       const denied = await post(peerKey);
       expect(denied.status).toBe(403);
       expect(await denied.json()).toMatchObject({ error: { code: "not_owner_device" } });
@@ -160,6 +156,9 @@ describe("accountless node authority", () => {
     expect(await claw.authority.registerNodeInvite({ cap, proofKey }, "tunnel")).toMatchObject({
       ok: true,
     });
+    const { service, effects } = serviceFor(claw.authority);
+    const impact = () => service.resetImpact("local_operator");
+    expect(await impact()).toMatchObject({ openInvites: 1, pendingApprovals: 0, nodes: 0 });
     const redeem = vi.fn();
     const results = await applyMailboxMessage(
       {
@@ -186,6 +185,7 @@ describe("accountless node authority", () => {
     );
     expect(results).toMatchObject([{ ok: true, status: "pending" }]);
     expect(redeem).not.toHaveBeenCalled();
+    expect(await impact()).toMatchObject({ openInvites: 0, pendingApprovals: 1, nodes: 0 });
     expect(await claw.authority.resolvePeer(peerKey)).toBeUndefined();
     expect((await claw.authority.admittedPeerKeys()).admitted).not.toContain(peerKey);
     const pending = await claw.authority.ownerView(claw.w1);
@@ -200,6 +200,7 @@ describe("accountless node authority", () => {
     const reloaded = createOpenClawIdAuthority(claw.store);
     expect((await reloaded.ownerView(claw.w1))?.node_invites).toEqual(pending?.node_invites);
     expect(await claw.authority.submit(await approve(), "tunnel")).toMatchObject({ ok: true });
+    expect(await impact()).toMatchObject({ openInvites: 0, pendingApprovals: 0, nodes: 1 });
     expect(await claw.authority.resolvePeer(peerKey)).toEqual({
       kind: "node",
       peerKey,
@@ -214,7 +215,6 @@ describe("accountless node authority", () => {
     expect((await claw.authority.ownerView(claw.w1))?.node_invites[0]?.status).toBe("approved");
     await claw.authority.bindToken("node-device", "node", peerKey);
     expect(await claw.authority.orphanedTokens()).toEqual([]);
-    const { service, effects } = serviceFor(claw.authority);
     expect(
       await service.submitStatement(
         "tunnel",
@@ -264,10 +264,12 @@ it("reconciles after late effect binding even with Labs off, without retiring cu
   await claw.authority.registerNodeInvite({ cap, proofKey }, "tunnel");
   await claw.authority.redeemNode(redemption);
   await claw.authority.submit(await approve(), "tunnel");
+  const principal = claw.authority.currentPeer(peerKey);
+  assert(principal?.kind === "node" && principal.authority);
   const source = {
     approvedVia: "openclaw-id-node" as const,
     peerKey,
-    authority: claw.authority.currentPeer(peerKey)!.authority!,
+    authority: principal.authority,
   };
   const service = createOpenClawIdService({
     getConfig: () => ({ enabled: false }),
@@ -276,7 +278,6 @@ it("reconciles after late effect binding even with Labs off, without retiring cu
     createAuthority: async () => claw.authority,
     log: { info: vi.fn(), warn: vi.fn() },
   });
-  // Mirrors runtime preparation: token hydration happens before removal effects are bound.
   await service.loadTokenBindings();
   const reconciled = new Promise<void>((resolve, reject) => {
     service.bindEffects(async () => ({

@@ -1,9 +1,8 @@
-// execCommand tests cover child-process output retention, limits, and timeout
-// termination semantics used by agent sessions.
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
+import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { execCommand, type ExecOptions } from "./exec.js";
 
@@ -74,14 +73,9 @@ describe("execCommand", () => {
     vi.useRealTimers();
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  afterEach(restoreTimersAndMocks);
 
   it("bounds retained stdout and stderr independently", async () => {
-    // stdout and stderr are separate buffers; a noisy stream must not evict the
-    // diagnostic tail from the other stream.
     const { child, wait, resultPromise } = await startCommand({ maxOutputChars: 256 });
     child.stdout.emit("data", Buffer.from(`${"a".repeat(300)}stdout-tail`));
     child.stderr.emit("data", Buffer.from(`${"b".repeat(300)}stderr-tail`));
@@ -228,8 +222,6 @@ describe("execCommand", () => {
   });
 
   it("terminates timed-out commands through the process-tree killer", async () => {
-    // Extension exec uses the same tree-kill boundary as the built-in shell so
-    // timed-out wrappers do not leave descendant processes running.
     vi.useFakeTimers();
     const { wait, resultPromise } = await startCommand({ timeout: 10 });
     await vi.advanceTimersByTimeAsync(10);
@@ -255,7 +247,6 @@ describe("execCommand", () => {
       const { wait, resultPromise } = await startCommand({ timeout: 10 });
       try {
         await vi.advanceTimersByTimeAsync(10);
-        // Root completion does not certify that its descendants have stopped.
         wait.resolve(null);
         if (cooperative) {
           cleanup.resolve();

@@ -1,4 +1,3 @@
-// QA Lab owns bounded profile partitioning and canonical shard evidence aggregation.
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -13,14 +12,14 @@ import {
   validateQaEvidenceSummaryJson,
   type QaEvidenceSummaryJson,
 } from "./evidence-summary.js";
-import { defaultQaModelForMode, normalizeQaProviderMode } from "./model-selection.js";
+import { defaultQaModelForMode } from "./model-selection.js";
 import { resolveQaChannelDriverSelection } from "./profile-channel-selection.runtime.js";
 import { qaProfileEvidencePlan } from "./profile-evidence-plan.js";
 import {
+  defaultQaProfileProviderMode,
   resolveQaRunProfileExecutionSelection,
   resolveQaRunProfileMembership,
 } from "./profile-planning.js";
-import { DEFAULT_QA_LIVE_PROVIDER_MODE } from "./providers/index.js";
 import { readQaScenarioPack, type QaSeedScenarioWithSource } from "./scenario-catalog.js";
 import type { QaScenarioExecutionCell } from "./scenario-lane.js";
 import { attachQaProfileScorecardEvidenceToFile } from "./scorecard-evidence.js";
@@ -46,9 +45,7 @@ function resolveQaProfileEvidenceSelection(profile: string) {
   if (membership.categories.length === 0) {
     throw new Error(`QA profile ${profile} does not select any taxonomy categories.`);
   }
-  const providerMode = normalizeQaProviderMode(
-    profile === "smoke-ci" ? "mock-openai" : DEFAULT_QA_LIVE_PROVIDER_MODE,
-  );
+  const providerMode = defaultQaProfileProviderMode(membership.profile.channelDriver);
   const primaryModel = defaultQaModelForMode(providerMode);
   const { liveAdapterFactories, defaultChannel, supportsChannel, resolveModuleFlowSupport } =
     resolveQaChannelDriverSelection(membership.profile.channelDriver);
@@ -228,6 +225,17 @@ function buildQaProfileEvidenceShardPlan(
 
 function shardSignature(scenarioIds: readonly string[]) {
   return scenarioIds.toSorted().join("\u0000");
+}
+
+export function matchesQaProfileEvidenceShard(
+  profile: string,
+  shardId: string,
+  scenarioIds: readonly string[],
+): boolean {
+  const shard = createQaProfileEvidenceShardPlan(profile).shards.find(
+    (item) => item.id === shardId,
+  );
+  return shard !== undefined && shardSignature(shard.scenarioIds) === shardSignature(scenarioIds);
 }
 
 async function resolveChildArtifactPath(params: {

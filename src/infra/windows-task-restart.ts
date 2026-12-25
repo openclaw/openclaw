@@ -1,4 +1,3 @@
-// Relaunches the gateway through the managed Windows scheduled task.
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -29,7 +28,6 @@ export function relaunchGatewayScheduledTask(env: NodeJS.ProcessEnv = process.en
     resolvePreferredOpenClawTmpDir(),
     `openclaw-schtasks-restart-${randomUUID()}.cmd`,
   );
-  const quotedScriptPath = quoteCmdScriptArg(scriptPath);
   const restartLog = renderCmdRestartLogSetup({ ...process.env, ...env });
   try {
     const port = parseTcpPortFromArgs(process.argv) ?? parseTcpPort(env.OPENCLAW_GATEWAY_PORT);
@@ -73,7 +71,6 @@ export function relaunchGatewayScheduledTask(env: NodeJS.ProcessEnv = process.en
       "setlocal",
       ...setupLines,
       `>> ${quotedLogPath} 2>&1 echo [%DATE% %TIME%] openclaw restart attempt source=windows-task-handoff target=${quotedTaskName} previousPid=${process.pid} port=${port}`,
-      // Running can still describe the outgoing task. Never accept it as recovery.
       `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ${quoteCmdScriptArg(waitForExitCommand)} >> ${quotedLogPath} 2>&1`,
       "if errorlevel 1 goto failed",
       `schtasks /Query /TN ${quotedTaskName} >> ${quotedLogPath} 2>&1`,
@@ -105,13 +102,10 @@ export function relaunchGatewayScheduledTask(env: NodeJS.ProcessEnv = process.en
       `>> ${quotedLogPath} 2>&1 echo [%DATE% %TIME%] openclaw restart finished source=windows-task-handoff`,
       "goto cleanup",
       ":failed",
-      // /End here could kill this observer inside the task's non-breakaway Job.
       `>> ${quotedLogPath} 2>&1 echo [%DATE% %TIME%] openclaw restart failed source=windows-task-handoff target=${quotedTaskName} previousPid=${process.pid} port=${port}. No replacement listener verified. Run from an external terminal: ${quoteCmdScriptArg(recoveryCommand)}`,
       ":cleanup",
       'del "%~f0" >nul 2>&1',
     );
-    // The script embeds host paths and the task name; cmd.exe decodes it with
-    // the console code page, so plain UTF-8 garbles CJK content (#107416).
     fs.writeFileSync(
       scriptPath,
       encodeWindowsLauncherScript({
@@ -120,10 +114,13 @@ export function relaunchGatewayScheduledTask(env: NodeJS.ProcessEnv = process.en
       }),
     );
     const cmdExePath = getWindowsCmdExePath();
-    const child = spawn(cmdExePath, ["/d", "/s", "/c", quotedScriptPath], {
+    const args = ["/d", "/s", "/v:off", "/c", '""%OPENCLAW_RESTART_SCRIPT%""'];
+    const child = spawn(cmdExePath, args, {
       detached: true,
+      env: { ...process.env, OPENCLAW_RESTART_SCRIPT: scriptPath },
       stdio: "ignore",
       windowsHide: true,
+      windowsVerbatimArguments: true,
     });
     child.unref();
     return {
@@ -133,9 +130,7 @@ export function relaunchGatewayScheduledTask(env: NodeJS.ProcessEnv = process.en
   } catch (err) {
     try {
       fs.unlinkSync(scriptPath);
-    } catch {
-      // Best-effort cleanup; keep the original restart failure.
-    }
+    } catch {}
     return {
       ok: false,
       method: "schtasks",

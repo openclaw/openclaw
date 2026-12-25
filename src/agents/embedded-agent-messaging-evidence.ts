@@ -33,7 +33,6 @@ export function applyProgressPostMutation(
   }
   const details = asOptionalRecord(result.details);
   const mutation = asOptionalRecord(result[appliedMutation]);
-  // Only the actual adapter stamps a completed write. Never infer a post from tool arguments.
   if (
     details?.ok !== true ||
     details.error ||
@@ -57,7 +56,6 @@ export function applyProgressPostMutation(
       post.teamId === mutation.teamId &&
       post.messageIds.includes(mutation.messageId)
     ) {
-      // The text of one edited part no longer establishes the contents of a split send.
       const replacement =
         action === "edit" && post.messageIds.length === 1 ? mutation.text : undefined;
       Object.assign(post, visibleMessageText(typeof replacement === "string" ? replacement : ""));
@@ -68,7 +66,6 @@ export function applyProgressPostMutation(
   }
 }
 
-/** Public snapshots retain only authored text that's still visible; rewrites stay on the post. */
 export function visibleMessagingToolEvidence(targets: MessagingToolSend[], texts: string[]) {
   let visible: MessagingToolSend[] | undefined;
   let remainingTexts: string[] | undefined;

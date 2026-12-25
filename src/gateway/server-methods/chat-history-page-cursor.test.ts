@@ -18,194 +18,8 @@ import {
   seedHistorySession,
   seedHistoryTranscript,
   withHistoryState,
-  withCliHistory,
 } from "./chat-history-fixture.test-support.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
-
-it("restores a loaded range from fresh merged positions without widening on hidden or lost IDs", () =>
-  withCliHistory(async ({ scope: target, native, append, write, timestamp }) => {
-    await upsertSessionEntryCore(target, { sessionStartedAt: timestamp - 1 });
-    await append("user", "Earlier", timestamp, {}, "earlier");
-    await append("user", "Worker update", timestamp + 1, {
-      __openclaw: { idempotencyKey: "worker-run:user" },
-      provenance: { kind: "inter_session", sourceTool: "sessions_send", sourceRole: "subagent" },
-    });
-    await append(
-      "assistant",
-      "Worker acknowledgement",
-      timestamp + 2,
-      {
-        __openclaw: { runId: "worker-run" },
-      },
-      "hidden",
-    );
-    await append(
-      "assistant",
-      "First loaded".repeat(40),
-      timestamp + 3,
-      {
-        __openclaw: { runId: "visible-run" },
-      },
-      "start",
-    );
-    await append("user", "Newest", timestamp + 9, {}, "end");
-    const imports = ["a", "b", "c"].map((id, i) =>
-      native(id, "user", id.repeat(300), timestamp + 4 + i),
-    );
-    await write([
-      native("native-prompt", "user", "Worker update", timestamp + 1),
-      native(
-        "native-hidden",
-        "assistant",
-        "Private native acknowledgement",
-        timestamp + 2,
-        "native-prompt",
-      ),
-      ...imports,
-    ]);
-    const rpc = historyRpc(await createHistoryReadContext(), target.sessionKey);
-    const read = async (params: Record<string, unknown>, acceptsSerializedJson = true) => {
-      const payload = historyPayload(await rpc("chat.history", params, { acceptsSerializedJson }));
-      return JSON.parse(serializeGatewayFrame({ type: "res", payload }).toString())
-        .payload as Record<string, unknown>;
-    };
-    expect(messageIds(await read({ limit: 20 }))).toEqual([
-      "earlier",
-      "start",
-      "a",
-      "b",
-      "c",
-      "end",
-    ]);
-    const { olderCursor: cursor } = await read({ limit: 1 });
-    const restore = (startMessageId: string, limit = 6, maxBytes?: number) => ({
-      cursor,
-      limit,
-      maxBytes,
-      restoreRange: { startMessageId, fallbackLimit: 2 },
-    });
-    const full = await read(restore("start"));
-    expect(messageIds(full)).toEqual(["start", "a", "b", "c"]);
-    expect(full).not.toHaveProperty("restoreRangeContinues");
-    expect(messageIds(await read({ cursor: full.olderCursor, limit: 4 }))).toEqual(["earlier"]);
-    const expectFallback = (page: Record<string, unknown>, ordinary: Record<string, unknown>) => {
-      expect(page).toMatchObject({
-        messages: ordinary.messages,
-        olderCursor: ordinary.olderCursor,
-        newerCursor: ordinary.newerCursor,
-      });
-      expect(page).not.toHaveProperty("restoreRangeContinues");
-    };
-    const fallback = await read({ cursor, limit: 2 });
-    expect(messageIds(fallback)).toEqual(["b", "c"]);
-    for (const params of [
-      restore("start", 3),
-      restore("hidden", 8),
-      restore("native-hidden", 8),
-      restore("a"),
-      restore("missing"),
-      restore("end"),
-    ]) {
-      expectFallback(await read(params), fallback);
-    }
-    const maxBytes = Math.max(
-      1024,
-      Buffer.byteLength(JSON.stringify((await read({ cursor, limit: 3 })).messages)),
-    );
-    const clipped = await read({ cursor, limit: 4, maxBytes });
-    expect(messageIds(clipped)).toEqual(["a", "b", "c"]);
-    for (const encoded of [true, false]) {
-      const partial = await read(restore("start", 6, maxBytes), encoded);
-      expect(partial).toMatchObject({
-        messages: clipped.messages,
-        olderCursor: clipped.olderCursor,
-        restoreRangeContinues: true,
-      });
-      const last = await read(
-        {
-          cursor: partial.olderCursor,
-          limit: 6,
-          maxBytes,
-          restoreRange: { startMessageId: "start", fallbackLimit: 1 },
-        },
-        encoded,
-      );
-      expect(messageIds(last)).toEqual(["start"]);
-      expect(last).not.toHaveProperty("restoreRangeContinues");
-    }
-    for (const id of ["hidden", "native-hidden", "missing"]) {
-      expectFallback(await read(restore(id, 8, maxBytes)), fallback);
-    }
-    const sameCount = await read({
-      cursor,
-      limit: 6,
-      maxBytes,
-      restoreRange: { startMessageId: "start", fallbackLimit: 3 },
-    });
-    expect(sameCount).toMatchObject({
-      messages: clipped.messages,
-      olderCursor: clipped.olderCursor,
-      restoreRangeContinues: true,
-    });
-    await write([
-      native("earlier", "assistant", "A colliding cutoff", timestamp + 4),
-      ...imports.slice(1),
-      native("hidden", "user", "Different visible row, same ID", timestamp + 7),
-    ]);
-    const stale = await read({ cursor, limit: 2 });
-    expect(stale.windowReset).toBe(true);
-    expect(await read(restore("start"))).toMatchObject({
-      messages: stale.messages,
-      windowReset: true,
-    });
-    const fresh = (await read({ limit: 1 })).olderCursor;
-    const next = await read({ cursor: fresh, limit: 2 });
-    expect(messageIds(next)).toEqual(["c", "hidden"]);
-    const four = await read({ cursor: fresh, limit: 4 });
-    expect(messageIds(four)).toEqual(["earlier", "b", "c", "hidden"]);
-    const ambiguousCut = await read({
-      ...restore("start", 6, Buffer.byteLength(JSON.stringify(four.messages))),
-      cursor: fresh,
-    });
-    expectFallback(ambiguousCut, next);
-    for (const id of ["start", "a", "hidden"]) {
-      expectFallback(await read({ ...restore(id), cursor: fresh }), next);
-    }
-  }));
-
-it("fills an older range with previews of large stored replies in one response", () =>
-  withCliHistory(async ({ scope, native, append, write, timestamp }) => {
-    await append("user", "Unread", timestamp, {}, "unread");
-    await append("user", "First loaded", timestamp + 1, {}, "start");
-    const ids = Array.from({ length: 9 }, (_, i) => `reply-${i}`);
-    const blocks = Array.from({ length: 160 }, () => ({ type: "text", text: "x".repeat(5_000) }));
-    await write(
-      ids.map((id, i) =>
-        native(
-          id,
-          "assistant",
-          i === ids.length - 1 ? blocks : id + "x".repeat(800_000),
-          timestamp + 2 + i,
-        ),
-      ),
-    );
-    await append("user", "Latest", timestamp + 20, {}, "end");
-    const request = historyRpc(await createHistoryReadContext(), scope.sessionKey);
-    const read = async (params: Record<string, unknown>) =>
-      historyPayload(await request("chat.history", params));
-    const { olderCursor: cursor } = await read({ limit: 1 });
-    const restored = await read({
-      cursor,
-      limit: 10,
-      restoreRange: { startMessageId: "start", fallbackLimit: 9 },
-    });
-    expect(messageIds(restored)).toEqual(["start", ...ids]);
-    expect(restored.messages).toHaveProperty(
-      [String(ids.length), "__openclaw", "reason"],
-      "oversized",
-    );
-    expect(messageIds(await read({ cursor: restored.olderCursor }))).toEqual(["unread"]);
-  }));
 
 const scope = {
   agentId: "main",
@@ -380,6 +194,47 @@ it.each(["anchor", "tail", "offset"] as const)(
   },
 );
 
+it("distinguishes silent and delivered activity across history pages", async () => {
+  await withHistoryState(async () => {
+    const run = { __openclaw: { runId: "background" } };
+    const other = { __openclaw: { runId: "other" } };
+    const replied = { __openclaw: { runId: "reply" } };
+    const intervening = [
+      ...Array.from({ length: 99 }, () =>
+        makeMessage("Checking another feed.", { ...other, stopReason: "toolUse" }),
+      ),
+      makeMessage("NO_REPLY", { ...other, stopReason: "stop" }),
+    ];
+    const { read } = await seedHistory([
+      makeMessage("Checking the reader.", { ...run, stopReason: "toolUse" }),
+      makeMessage("New reply", { ...replied, provider: "openclaw", model: "delivery-mirror" }),
+      makeMessage("Opening the feed.", { ...replied, stopReason: "toolUse" }),
+      makeMessage("Checking another feed.", { ...replied, stopReason: "toolUse" }),
+      makeMessage("NO_REPLY", { ...replied, stopReason: "stop" }),
+      ...intervening,
+      makeMessage("NO_REPLY", { ...run, stopReason: "stop" }),
+      makeMessage("New post", { ...other, provider: "openclaw", model: "delivery-mirror" }),
+    ]);
+    for (const selector of [{ offset: intervening.length + 5 }, { messageId: "message-0" }]) {
+      const page = await read({ ...selector, limit: 2 });
+      expect(page.messages).toMatchObject([
+        { __openclaw: { id: "message-0", silentTurnActivity: true } },
+        { content: "New reply" },
+      ]);
+    }
+    for (const params of [
+      { offset: 2, limit: 2 },
+      { messageId: "message-5", limit: 1 },
+      { offset: intervening.length + 3, limit: 1 },
+      { messageId: "message-3", limit: 1 },
+    ]) {
+      const page = await read(params);
+      expect(page.messages).toHaveProperty("0.content", "Checking another feed.");
+      expect(page.messages).not.toHaveProperty("0.__openclaw.silentTurnActivity");
+    }
+  });
+});
+
 it.each([undefined, 0])("pages across a dense silent gap from offset %s", async (offset) => {
   await withHistoryState(async () => {
     const { read } = await seedHistory([
@@ -514,10 +369,6 @@ it("stays in the retained reset interval after the live session advances", async
       makeMessage("Retained end", { role: "user" }),
     ]);
     const ordinary = await read({ limit: 1 });
-    const restoreRange = { startMessageId: "message-0", fallbackLimit: 1 };
-    expect(
-      messageIds(await read({ cursor: ordinary.olderCursor, limit: 3, restoreRange })),
-    ).toEqual(["message-1"]);
     await appendTranscriptEvent(scope, {
       type: "reset",
       id: "closed-reset",
@@ -530,23 +381,6 @@ it("stays in the retained reset interval after the live session advances", async
       message: { role: "user", content: "Outside the retained interval" },
     });
     const initial = await read({ messageId: "message-1", limit: 1 });
-    for (const params of [
-      { restoreRange, limit: 3 },
-      { restoreRange, limit: 3, cursor: initial.newerCursor },
-      { restoreRange, cursor: ordinary.olderCursor },
-      {
-        restoreRange: { ...restoreRange, fallbackLimit: 4 },
-        limit: 3,
-        cursor: ordinary.olderCursor,
-      },
-      {
-        restoreRange: { ...restoreRange, startMessageId: "" },
-        limit: 3,
-        cursor: ordinary.olderCursor,
-      },
-    ]) {
-      expectHistoryError(await send(params), { code: "INVALID_REQUEST" });
-    }
     await upsertSessionEntryCore(scope, { sessionId: "new-live-session", updatedAt: 2 });
     expect(messageIds(await read({ cursor: ordinary.olderCursor, limit: 1 }))).toEqual([
       "message-1",
@@ -595,5 +429,59 @@ it("keeps recovery context when an older cursor excludes the successful boundary
     expect(messageIds(await read({ cursor: recovered.olderCursor, limit: 1 }))).toEqual([
       "message-0",
     ]);
+  });
+});
+
+it("pages incognito history by cursor and session-bound message", async () => {
+  await withHistoryState(async () => {
+    await captureRuntimeConfigAsyncReader()();
+    const seedIncognito = async (name: string) => {
+      const incognito = {
+        agentId: "main",
+        sessionKey: `agent:main:dashboard:incognito-${name}`,
+        sessionId: `incognito-${name}`,
+      };
+      await upsertSessionEntryCore(incognito, {
+        sessionId: incognito.sessionId,
+        updatedAt: 1,
+        incognito: true,
+      });
+      for (let index = 0; index < 4; index += 1) {
+        await appendTranscriptMessage(incognito, {
+          eventId: `${name}-${index}`,
+          message: makeMessage(`Message ${index}`, {
+            role: index % 2 ? "assistant" : "user",
+          }),
+        });
+      }
+      return incognito;
+    };
+    const current = await seedIncognito("cursor");
+    const other = await seedIncognito("other");
+    const context = await createHistoryReadContext();
+    const request = historyRpc(context, current.sessionKey);
+
+    const tail = historyPayload(await request("chat.history", { limit: 2 }));
+    expect(messageIds(tail)).toEqual(["cursor-2", "cursor-3"]);
+    expect(tail.olderCursor).toEqual(expect.any(String));
+    const older = historyPayload(
+      await request("chat.history", { cursor: tail.olderCursor, limit: 2 }),
+    );
+    expect(messageIds(older)).toEqual(["cursor-0", "cursor-1"]);
+    const anchored = historyPayload(
+      await request("chat.history", {
+        sessionId: current.sessionId,
+        messageId: "cursor-1",
+        limit: 2,
+      }),
+    );
+    expect(messageIds(anchored)).toContain("cursor-1");
+
+    expectHistoryError(
+      await historyRpc(context, other.sessionKey)("chat.history", {
+        cursor: tail.olderCursor,
+      }),
+      { code: "INVALID_REQUEST", message: "sessionId does not belong to sessionKey" },
+    );
   });
 });

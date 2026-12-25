@@ -8,8 +8,6 @@ import { Type } from "typebox";
 
 const CanvasToolSchema = Type.Object({
   action: stringEnum(["present", "hide", "navigate"]),
-  gatewayUrl: Type.Optional(Type.String()),
-  gatewayToken: Type.Optional(Type.String()),
   timeoutMs: optionalPositiveIntegerSchema(),
   node: Type.Optional(Type.String()),
   target: Type.Optional(Type.String()),

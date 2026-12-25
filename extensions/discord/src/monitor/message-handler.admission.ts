@@ -72,7 +72,6 @@ export type PreparedDiscordMessageAccess = Pick<
   displayChannelName?: string;
 };
 
-/** One access decision for receipt and admission; native identity/structure facts never refetch. */
 async function resolveDiscordMessageAccess(
   facts: DiscordMessageAccessFacts,
   policy: DiscordMessageAccessPolicy,
@@ -139,11 +138,13 @@ async function resolveDiscordMessageAccess(
   const ingress = facts.isDirectMessage
     ? await resolveDiscordDmCommandAccess({
         ...common,
+        eventKind: "message",
         dmPolicy: policy.dmPolicy,
         configuredAllowFrom: policy.allowFrom ?? [],
       })
     : await resolveDiscordTextCommandAccess({
         ...common,
+        isGroupDm: facts.isGroupDm,
         ownerAllowFrom: policy.allowFrom,
         memberAccessConfigured: member.hasAccessRestrictions,
         memberAllowed: member.memberAllowed,
@@ -161,7 +162,6 @@ async function resolveDiscordMessageAccess(
   };
 }
 
-/** Preflight retains facts; the same decision consumes live policy once when its turn starts. */
 export async function prepareDiscordMessageAccess(
   preflight: DiscordMessagePreflightParams,
   facts: DiscordMessageAccessFacts,

@@ -67,6 +67,7 @@ describe("describeImageWithModelCore", () => {
   });
 
   it("normalizes deprecated google flash ids and keeps profile model/auth selection", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const findMock = vi.fn((provider: string, modelId: string) => {
       expect([provider, modelId]).toEqual(["google", "gemini-3-flash-preview"]);
       return {
@@ -165,7 +166,6 @@ describe("describeImageWithModelCore", () => {
   it("rematerializes image metadata for the profile auth selects when none was requested", async () => {
     const authStorage = preparedAuthStorage;
     const modelRegistry = {};
-    // Two Copilot-like accounts: the unscoped catalog describes the first, auth selects the second.
     const unscopedModel = {
       provider: "github-copilot",
       id: "gpt-5.6-sol",

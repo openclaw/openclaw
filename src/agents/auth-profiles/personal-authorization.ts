@@ -9,7 +9,6 @@ import {
 } from "./authorization-contract.js";
 import { assertPersonalAuthProfileRuntime } from "./runtime-scope.js";
 
-/** Capture the private account owner's lifetime without exposing or copying bearer material. */
 export async function capturePersonalAuthProfileAuthorization(params: {
   profileId: string;
   assertCurrent: () => void;
@@ -76,7 +75,6 @@ export async function capturePersonalAuthProfileAuthorization(params: {
       authority.assertAuthorizationCurrent(lifetime);
     };
     assertFacts();
-    // Ownership transfer retires a binding even though merge preserves the private record.
     const authorizationId = createHash("sha256")
       .update(
         JSON.stringify(["personal-auth-profile-v1", params.profileId, ownerProfileId, lifetime]),

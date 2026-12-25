@@ -3,10 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, vi } from "vitest";
 import { retainSessionListForegroundWork } from "../../gateway/session-projection-work.js";
-import {
-  clearStoredSessionRowTranscriptForTest,
-  observeSessionRowBackfill,
-} from "../../gateway/session-row-backfill.test-support.js";
+import { clearStoredSessionRowTranscriptForTest } from "../../gateway/session-row-backfill.test-support.js";
 import {
   createSessionRowProjection,
   type SessionRowProjection,
@@ -24,6 +21,7 @@ import {
 } from "../../state/agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "../../state/agent-database-startup.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
+import { persistAgentSchemaMetadata } from "../../state/openclaw-agent-db-metadata-write.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -217,6 +215,30 @@ it.runIf(process.platform !== "win32").for([
   },
 );
 
+it("lists main sessions without opening a nested native database as its directory owner", async ({
+  state,
+}) => {
+  const agentDir = state.statePath("agents", "archive", "agent");
+  const cfg = { agents: { entries: { main: { agentDir } } } };
+  const legacy = state.statePath("agents", "archive", "sessions", "sessions.json");
+  await fs.mkdir(path.dirname(legacy), { recursive: true });
+  await fs.writeFile(legacy, "{}");
+  seed({ agentId: "main", sessionKey: mainSession }, "retained-session");
+  const { path: pathname } = openOpenClawAgentDatabase({
+    agentId: "main",
+    path: path.join(agentDir, "openclaw-agent.sqlite"),
+  });
+  await closeOpenClawAgentDatabasesAsync(state.root);
+  revokeSqliteDatabaseAdmissionsForPath(pathname);
+  await withAgentDatabaseStartupAdmission(async () => {
+    await withResidentRows(cfg, async (_projection, list) => {
+      expect((await list()).sessions).toContainEqual(
+        expect.objectContaining({ key: mainSession, sessionId: "retained-session" }),
+      );
+    });
+  });
+});
+
 it("lists admitted sessions across cached targets while preserving a refused database", async ({
   state,
 }) => {
@@ -233,9 +255,8 @@ it("lists admitted sessions across cached targets while preserving a refused dat
   const { DatabaseSync } = requireNodeSqlite();
   const editMetadata = (version: number, agentId: string) => {
     const database = new DatabaseSync(copyPath);
-    database.exec(
-      `PRAGMA user_version = ${version}; UPDATE schema_meta SET agent_id = '${agentId}', schema_version = ${version};`,
-    );
+    database.exec(`PRAGMA user_version = ${version};`);
+    persistAgentSchemaMetadata(database, agentId, version);
     database.close();
   };
   const preflight = () =>
@@ -331,15 +352,11 @@ it("projects shared rows under their logical owner while retaining the physical 
     sessionId: "session-global",
   });
 
-  const releaseBackfill = retainSessionListForegroundWork();
   await withResidentRows(cfg, async (projection, list) => {
     const query = { key: "global", agentId: "ops", storePath };
-    expect(
-      projection.snapshot(query, { includeLastMessage: true }).row?.lastMessagePreview,
-    ).toBeUndefined();
-    const backfilled = observeSessionRowBackfill(["global"], projection);
-    releaseBackfill();
-    await backfilled;
+    expect(projection.snapshot(query, { includeLastMessage: true }).row?.lastMessagePreview).toBe(
+      preview,
+    );
     for (const configuredAgentsOnly of [false, true]) {
       const ownerPreserving = loadCombinedStore(cfg, {
         configuredAgentsOnly,
@@ -383,7 +400,7 @@ it("projects shared rows under their logical owner while retaining the physical 
       const combined = loadCombinedStore(cfg, { agentId });
       expect(Object.keys(combined.store).toSorted()).toEqual([...keys].toSorted());
     }
-  }).finally(releaseBackfill);
+  });
 });
 
 it.for([false, true])(
@@ -565,7 +582,6 @@ it.for([false, true])(
     write("main", mainSession, "retired-main");
     write("ops", "global", "ops-global", lineage(mainSession));
 
-    // Repeat the configured-only load to exercise the prepared target snapshot.
     for (const configuredAgentsOnly of [false, true, true]) {
       const combined = loadCombinedStore(cfg, { configuredAgentsOnly });
       if (configuredAgentsOnly) {

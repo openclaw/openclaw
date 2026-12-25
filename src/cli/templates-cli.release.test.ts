@@ -34,7 +34,6 @@ describe("templates release", () => {
     };
     await fs.writeFile(process.env.OPENCLAW_CONFIG_PATH!, JSON.stringify(config));
     await setAppliedRuntimeConfigSnapshot(config, config);
-    // Each check loads consent like a freshly started Gateway; release is offline-only.
     const resolveConsentAfterRestart = async () => {
       vi.resetModules();
       const snapshot = await import("../config/runtime-snapshot.js");
@@ -78,6 +77,24 @@ describe("templates release", () => {
     await fs.writeFile(workspaceFile, "Keep this note.");
     await setAppliedRuntimeConfigSnapshot(fixture.config, fixture.config);
 
+    const exit = vi.spyOn(defaultRuntime, "exit").mockImplementation(() => undefined as never);
+    const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+    try {
+      await runTemplatesReleaseCommand("lead", {});
+      expect(exit).toHaveBeenCalledWith(1);
+      expect(error).toHaveBeenCalledWith(expect.stringContaining("Release not confirmed"));
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining(
+          "Any remaining workspace, sessions, plugins, MCP servers, and automations stay.",
+        ),
+      );
+    } finally {
+      exit.mockRestore();
+      error.mockRestore();
+      log.mockRestore();
+    }
+
     await runTemplatesReleaseCommand("lead", { yes: true });
 
     const database = await openExistingOpenClawStateDatabaseReadOnly({ env: process.env });
@@ -106,7 +123,6 @@ describe("templates release", () => {
 
   it("keeps the Template consent when offline custody ends after confirmation", async () => {
     const { resolveConsentAfterRestart } = await editedManagedAgent();
-    // The operator confirms, then Ctrl-C reaches the CLI's signal path before the delete commits.
     prompt.promptYesNo.mockImplementationOnce(async () => {
       void waitForSignalExitBarriers("SIGINT");
       return true;

@@ -4,12 +4,12 @@ import type {
   ChannelDirectoryEntry,
   ChannelDirectoryEntryKind,
   ChannelId,
+  ChannelMessageActionName,
 } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { defaultRuntime, type RuntimeEnv } from "../../runtime.js";
 import { captureChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { buildDirectoryCacheKey, DirectoryCache } from "./directory-cache.js";
-// Message CLI actions use scoped registries without activating the process-root registry.
 import { getRuntimeVisibleChannelPlugin } from "./runtime-visible-channels.js";
 import {
   ambiguousTargetError,
@@ -176,7 +176,6 @@ async function getDirectoryEntries(params: {
     channel: params.channel,
     accountId: params.accountId,
     kind: params.kind,
-    // Plugin metadata is stable; in-place edits use the normal TTL or explicit reset.
     signature: pluginId?.toString(),
     query: cacheQuery,
   });
@@ -206,7 +205,6 @@ async function getDirectoryEntries(params: {
   };
   let entries = await listEntries(false);
   if (entries.length === 0 && params.preferLiveOnMiss) {
-    // Empty directory results get one live lookup before caching the final result.
     entries = await listEntries(true);
   }
   directoryCache.set(cacheKey, entries, params.cfg);
@@ -219,6 +217,7 @@ export async function resolveChannelTarget(params: {
   input: string;
   accountId?: string | null;
   preferredKind?: ChannelDirectoryEntryKind;
+  messageAction?: ChannelMessageActionName;
   runtime?: RuntimeEnv;
   unknownTargetMode?: "error" | "normalized";
   plugin?: ChannelPlugin;
@@ -309,7 +308,6 @@ export async function resolveChannelTarget(params: {
       candidates: matches,
     };
   }
-  // Directory misses are the fail-closed boundary for reserved literals.
   if (reservedLiteral) {
     return { ok: false, error: reservedTargetLiteralError(providerLabel, reservedLiteral, hint) };
   }
@@ -339,7 +337,6 @@ export async function lookupDirectoryDisplay(params: {
 }): Promise<string | undefined> {
   const normalized = normalizeTargetForProvider(params.channel, params.targetId) ?? params.targetId;
 
-  // Targets can resolve to either peers (DMs) or groups. Try both.
   const directories = await Promise.all(
     (["group", "user"] as const).map((kind) =>
       getDirectoryEntries({

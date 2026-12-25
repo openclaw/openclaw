@@ -11,11 +11,12 @@ import {
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import type { OpenClawPluginServiceContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
-  onTrustedInternalDiagnosticEvent,
+  createExporterDiagnosticsForTest,
   registerDiagnosticTracePropagationBridge,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { vi } from "vitest";
+import { onTestFinished, vi } from "vitest";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
+import type { OtelDiagnosticEventPrivateData } from "./service-events.js";
 import type { ExporterHealthUpdate } from "./service-exporter-health.js";
 import { createDiagnosticsOtelService } from "./service.js";
 
@@ -34,8 +35,35 @@ export const MODEL_CALL_FIXTURE = { ...RUN_FIXTURE, callId: "call-1" } as const;
 const emit = (event: Parameters<typeof emitTrustedDiagnosticEventWithPrivateData>[0]) =>
   emitTrustedDiagnosticEventWithPrivateData(event, {});
 
+export function auditHealthSample(accepted: number) {
+  return {
+    type: "audit.health" as const,
+    rows: {
+      accepted,
+      rejected_full: 2,
+      rejected_stopped: 0,
+      rejected_invalid: 1,
+      acknowledged: accepted - 2,
+      failed: 0,
+      unconfirmed: 1,
+      shutdown: 1,
+    },
+    retrySchedules: 3,
+    unknownOutcomes: 3,
+    maintenanceErrors: 1,
+    writers: 1,
+    pendingRequests: 1,
+    pendingRows: 2,
+    inFlightRows: 2,
+    retryingWriters: 0,
+    oldestPendingMs: 125,
+    bufferedRunStarts: 4,
+    pendingRunTerminals: 1,
+    oldestBufferedStartMs: 250,
+  };
+}
+
 export async function emitRealSdkSignals(generation = "1") {
-  // Private providers require the real diagnostic recorders, not global APIs.
   const traceContext = createDiagnosticTraceContext();
   const run = { ...RUN_FIXTURE, runId: `run-${generation}`, trace: traceContext };
   emit({ type: "run.started", ...run });
@@ -92,9 +120,11 @@ export function createOtelContext(
   flags: OtelContextFlags = {},
 ): OpenClawPluginServiceContext {
   const reports: ReportedExporterHealth[] = [];
+  const { diagnostics, lease } = createExporterDiagnosticsForTest("diagnostics-otel");
+  onTestFinished(() => lease.revoke());
   const internalDiagnostics = {
     emit: emitTrustedDiagnosticEventWithPrivateData,
-    onEvent: onTrustedInternalDiagnosticEvent,
+    onEvent: diagnostics.onEvent,
     registerTracePropagationBridge: registerDiagnosticTracePropagationBridge,
     reportExporterHealth: (update: ReportedExporterHealth) => reports.push(update),
   };
@@ -137,11 +167,16 @@ export async function startOtelService({
   return started;
 }
 
-export async function startOtelServiceWithHostUsage() {
-  const onEvent = vi.fn(onTrustedInternalDiagnosticEvent);
+export async function startOtelServiceWithHostUsage(
+  configure?: StartOtelServiceOptions["configure"],
+) {
+  const onEvent =
+    vi.fn<NonNullable<OpenClawPluginServiceContext["internalDiagnostics"]>["onEvent"]>();
   const started = await startOtelService({
     traces: true,
     configure: (ctx) => {
+      configure?.(ctx);
+      onEvent.mockImplementation(ctx.internalDiagnostics!.onEvent);
       ctx.internalDiagnostics!.onEvent = onEvent;
     },
   });
@@ -151,6 +186,17 @@ export async function startOtelServiceWithHostUsage() {
   }
   return {
     ...started,
+    emitHostPostgres(
+      this: void,
+      event: Extract<
+        Parameters<typeof emitTrustedDiagnosticEventWithPrivateData>[0],
+        { type: "worker.request" | "diagnostic.phase.completed" }
+      >,
+      data: OtelDiagnosticEventPrivateData &
+        Required<Pick<OtelDiagnosticEventPrivateData, "postgres">>,
+    ) {
+      listener({ ...event, seq: 1, ts: Date.now() }, { trusted: true }, data);
+    },
     emitHostPluginUsage(event: ModelUsageEventInput, hostPluginId: string) {
       listener({ ...event, seq: 1, ts: Date.now() }, { trusted: true, internal: true }, {
         hostPluginId,

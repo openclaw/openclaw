@@ -20,10 +20,14 @@ import { createHarness } from "./placement-dispatch-test-harness.js";
 import { makeClaimInput, WORKER_PROTOCOL_FEATURES } from "./placement-lifecycle.test-support.js";
 import { placementTurnOwner } from "./placement-record.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
+import { placementTransition } from "./placement-suite.test-support.js";
 import { createWorkerSessionPlacementGate } from "./placement-worker-gate.js";
 import * as support from "./service.test-support.js";
 import { createWorkerTunnelManager } from "./tunnel.js";
-import { stagePendingWorkerWorkspaceResult } from "./workspace-recovery.test-support.js";
+import { prepareLocalWorkspaceReconciliation } from "./workspace-local-reconciliation.js";
+import { sha256, workspaceManifest } from "./workspace-manifest-fixtures.test-support.js";
+import { serializeWorkerWorkspaceManifest } from "./workspace-manifest.js";
+import { gitInit, stagePendingWorkerWorkspaceResult } from "./workspace-recovery.test-support.js";
 import * as workspaceResults from "./workspace-result-staging.js";
 import {
   applyStagedWorkerWorkspaceResult,
@@ -60,12 +64,7 @@ describe("worker placement result recovery", () => {
       if (interruption === "failed capture") {
         await expect(original.service.reclaim(REQUEST)).rejects.toThrow("workspace conflict");
       } else {
-        await placementStore.startDrain({
-          sessionId: active.sessionId,
-          environmentId: active.environmentId,
-          ownerEpoch: active.activeOwnerEpoch,
-          expectedGeneration: active.generation,
-        });
+        await placementStore.startDrain(placementTransition(active));
       }
       expect(placementStore.get(active.sessionId)).toMatchObject({
         state: "draining",
@@ -102,6 +101,29 @@ describe("worker placement result recovery", () => {
     },
   );
 
+  function stageWorkerResult(
+    claim: Parameters<typeof stagePendingWorkerWorkspaceResult>[0]["claim"],
+    workspacePath: string,
+  ) {
+    return stagePendingWorkerWorkspaceResult({
+      store: placementStore,
+      claim,
+      workspacePath,
+      base: "base\n",
+      current: "worker\n",
+    });
+  }
+
+  function readWorkspaceResult(workspacePath: string) {
+    return fs.readFile(path.join(workspacePath, "result.txt"), "utf8");
+  }
+
+  function showWorkspaceRef(workspacePath: string, ref: string) {
+    return runCommandWithTimeout(["git", "-C", workspacePath, "show-ref", "--verify", ref], {
+      timeoutMs: 10_000,
+    });
+  }
+
   async function seedWorkerTurn(harness: Awaited<ReturnType<typeof createHarness>>) {
     const active = await harness.placements.seedActive(2);
     if (active.state !== "active") {
@@ -113,18 +135,89 @@ describe("worker placement result recovery", () => {
     return { active, claim };
   }
 
+  it("releases a queued follow-up after an interrupted turn's applied result fails its final fence", async () => {
+    const workspacePath = path.join(root, "applied-before-final-fence");
+    const payload = path.join(root, "worker-payload");
+    await fs.mkdir(workspacePath);
+    await fs.mkdir(payload);
+    await gitInit(workspacePath);
+    await fs.writeFile(path.join(workspacePath, "result.txt"), "base\n");
+    await fs.writeFile(path.join(payload, "result.txt"), "worker\n");
+    const baseRaw = serializeWorkerWorkspaceManifest(workspaceManifest({ "result.txt": "base\n" }));
+    const current = workspaceManifest({ "result.txt": "worker\n" });
+    const currentRaw = serializeWorkerWorkspaceManifest(current);
+    const currentManifestRef = `sha256:${sha256(currentRaw)}`;
+    const harness = await createHarness(database, placementStore, { workspacePath });
+    const { active, claim } = await seedWorkerTurn(harness);
+    harness.markEnvironmentOwnerEpoch(active.activeOwnerEpoch);
+    harness.markEnvironmentNodeDeviceId("interrupted-worker-node");
+    await placementStore.updateWorkspaceBaseManifest({
+      claim,
+      manifestRef: `sha256:${sha256(baseRaw)}`,
+    });
+    await placementStore.markWorkspaceResultPending(claim);
+    await placementStore.handoffWorkspaceResultRecovery(claim);
+    const tunnel = harness.tunnelHandle(active.activeOwnerEpoch);
+    vi.mocked(tunnel.reconcileWorkspace).mockImplementation(async ({ source, ...request }) => {
+      if (source.kind !== "local") {
+        throw new Error("expected a local workspace source");
+      }
+      const prepare = await prepareLocalWorkspaceReconciliation({
+        request: { ...source, localPath: source.path, ...request },
+        hashMemo: new Map(),
+      });
+      let verifications = 0;
+      return prepare({
+        stagingRoot: payload,
+        current,
+        baseRaw,
+        currentRaw,
+        currentManifestRef,
+        manifestRef: () => currentManifestRef,
+        publishAcceptedManifest: async () => {},
+        verifyStable: async () => {
+          if (++verifications === 3) {
+            throw new Error("Cloud workspace changed during final reconciliation");
+          }
+        },
+      });
+    });
+    vi.mocked(harness.environments.startTunnel).mockResolvedValue(tunnel);
+    const cleanup = new AbortController();
+    const followUp = placementStore.waitForTurnClaimRelease(active.sessionId, {
+      signal: cleanup.signal,
+    });
+    void followUp.catch(() => {});
+    try {
+      await harness.service.reconcileActive(active.environmentId);
+      expect(harness.reportWorkspaceResultRecoveryFailure).toHaveBeenCalledWith(
+        expect.objectContaining({ error: "Cloud workspace changed during final reconciliation" }),
+      );
+      await expect(readWorkspaceResult(workspacePath)).resolves.toBe("worker\n");
+      await harness.service.reconcileActive(active.environmentId);
+      expect(harness.placements.current()).toMatchObject({ state: "active", turnClaim: null });
+      expect(await placementStore.listPendingWorkspaceResultsAsync()).toEqual([]);
+      await followUp;
+      const recovered = harness.placements.current();
+      if (recovered?.state !== "active") {
+        throw new Error("expected the recovered worker placement");
+      }
+      const next = await placementStore.claimTurn(makeClaimInput(recovered, "follow-up"));
+      await placementStore.releaseTurn(next);
+      expect(harness.reportWorkspaceResultRecoveryFailure).toHaveBeenCalledOnce();
+      expect(harness.environments.destroy).not.toHaveBeenCalled();
+    } finally {
+      cleanup.abort();
+      await followUp.catch(() => {});
+    }
+  });
+
   it("retires an oversized unapplied result while preserving its staged ref", async () => {
     const workspacePath = path.join(root, "rejected-staged-result");
     const harness = await createHarness(database, placementStore, { workspacePath });
     const { active, claim } = await seedWorkerTurn(harness);
     harness.markEnvironmentOwnerEpoch(active.activeOwnerEpoch);
-    const staged = await stagePendingWorkerWorkspaceResult({
-      store: placementStore,
-      claim,
-      workspacePath,
-      base: "base\n",
-      current: "worker\n",
-    });
+    const staged = await stageWorkerResult(claim, workspacePath);
     await placementStore.handoffWorkspaceResultRecovery(claim);
     const refusal = Object.assign(
       new Error("Workspace result changes 65000 files (limit 50000)."),
@@ -149,9 +242,7 @@ describe("worker placement result recovery", () => {
     });
     expect(await placementStore.listPendingWorkspaceResultsAsync()).toEqual([]);
     await harness.service.reconcile();
-    await expect(fs.readFile(path.join(workspacePath, "result.txt"), "utf8")).resolves.toBe(
-      "base\n",
-    );
+    await expect(readWorkspaceResult(workspacePath)).resolves.toBe("base\n");
     expect(
       await workspaceResults.hasWorkerWorkspaceResultRef({
         root: workspacePath,
@@ -176,13 +267,7 @@ describe("worker placement result recovery", () => {
     });
     const { active, claim } = await seedWorkerTurn(harness);
     harness.markEnvironmentOwnerEpoch(2);
-    const staged = await stagePendingWorkerWorkspaceResult({
-      store: placementStore,
-      claim,
-      workspacePath,
-      base: "base\n",
-      current: "worker\n",
-    });
+    const staged = await stageWorkerResult(claim, workspacePath);
     expect(
       (
         await runCommandWithTimeout(
@@ -195,9 +280,7 @@ describe("worker placement result recovery", () => {
 
     await harness.service.reconcile();
 
-    await expect(fs.readFile(path.join(workspacePath, "result.txt"), "utf8")).resolves.toBe(
-      "worker\n",
-    );
+    await expect(readWorkspaceResult(workspacePath)).resolves.toBe("worker\n");
     expect(harness.placements.current()).toMatchObject({
       state: "reclaimed",
       turnClaim: null,
@@ -208,28 +291,14 @@ describe("worker placement result recovery", () => {
     expect(harness.environments.destroy).toHaveBeenCalledWith(active.environmentId);
     expect(prepareAcceptedWorkspacePublication).toHaveBeenCalledWith(claim);
     expect(publishAcceptedWorkspace).toHaveBeenCalledWith(claim);
-    expect(
-      (
-        await runCommandWithTimeout(
-          ["git", "-C", workspacePath, "show-ref", "--verify", staged.stagedResultRef],
-          { timeoutMs: 10_000 },
-        )
-      ).code,
-    ).not.toBe(0);
+    expect((await showWorkspaceRef(workspacePath, staged.stagedResultRef)).code).not.toBe(0);
     expect(harness.reportWorkspaceResultConflict).toHaveBeenCalledWith({
       sessionId: REQUEST.sessionId,
       sessionKey: REQUEST.sessionKey,
       agentId: REQUEST.agentId,
       cleared: true,
     });
-    expect(
-      (
-        await runCommandWithTimeout(
-          ["git", "-C", workspacePath, "show-ref", "--verify", priorConflictRef],
-          { timeoutMs: 10_000 },
-        )
-      ).code,
-    ).not.toBe(0);
+    expect((await showWorkspaceRef(workspacePath, priorConflictRef)).code).not.toBe(0);
   });
 
   it.each(["retained", "removed-before-restart"] as const)(
@@ -260,13 +329,7 @@ describe("worker placement result recovery", () => {
             placementGeneration: owned.turnClaim.generation,
             owner: placementTurnOwner(owned),
           };
-          const staged = await stagePendingWorkerWorkspaceResult({
-            store: placementStore,
-            claim,
-            workspacePath,
-            base: "base\n",
-            current: "worker\n",
-          });
+          const staged = await stageWorkerResult(claim, workspacePath);
           const applied = await applyStagedWorkerWorkspaceResult({
             root: workspacePath,
             stagedResultRef: staged.stagedResultRef,
@@ -368,7 +431,7 @@ describe("worker placement result recovery", () => {
 
       await expect(recovery.service.reclaim(REQUEST)).rejects.toThrow(
         refState === "retained"
-          ? "cannot stop cloud worker"
+          ? "Workspace recovery is still blocked"
           : "Active cloud worker does not match its session placement",
       );
       expect(await placementStore.listPendingWorkspaceResultsAsync()).toMatchObject([pending]);
@@ -381,9 +444,7 @@ describe("worker placement result recovery", () => {
       expect(environments.get(ready.environmentId)?.state).toBe("destroyed");
       expect(publishAcceptedWorkspace).toHaveBeenCalledWith(claim);
       expect(await placementStore.listPendingWorkspaceResultsAsync()).toEqual([]);
-      await expect(fs.readFile(path.join(workspacePath, "result.txt"), "utf8")).resolves.toBe(
-        "worker\n",
-      );
+      await expect(readWorkspaceResult(workspacePath)).resolves.toBe("worker\n");
     },
   );
 
@@ -392,13 +453,7 @@ describe("worker placement result recovery", () => {
     const harness = await createHarness(database, placementStore, { workspacePath });
     const { active, claim } = await seedWorkerTurn(harness);
     harness.markEnvironmentOwnerEpoch(active.activeOwnerEpoch);
-    await stagePendingWorkerWorkspaceResult({
-      store: placementStore,
-      claim,
-      workspacePath,
-      base: "base\n",
-      current: "worker\n",
-    });
+    await stageWorkerResult(claim, workspacePath);
     await placementStore.authorizeWorkerTurnTools(claim, ["sessions_send"]);
     const binding = claim;
     expect(
@@ -412,8 +467,6 @@ describe("worker placement result recovery", () => {
     await placementStore.handoffWorkspaceResultRecovery(claim);
     const { promise: toolAdmissionClosed, resolve: signalToolAdmissionClosed } = createDeferred();
     const closeWorkerTurnToolState = placementStore.closeWorkerTurnToolState.bind(placementStore);
-    // Reconciliation performs real Git I/O before reaching this boundary, so
-    // synchronize on admission closure instead of a wall-clock polling budget.
     vi.spyOn(placementStore, "closeWorkerTurnToolState").mockImplementation((closingClaim) => {
       const closing = closeWorkerTurnToolState(closingClaim);
       signalToolAdmissionClosed();
@@ -438,7 +491,6 @@ describe("worker placement result recovery", () => {
       });
       expect(await placementStore.listPendingWorkspaceResultsAsync()).toHaveLength(1);
     } finally {
-      // Join recovery even when a fence assertion fails, before database teardown.
       try {
         completed = await placementStore.completeWorkerSessionToolOperation({
           sourceSessionId: claim.sessionId,
@@ -469,13 +521,7 @@ describe("worker placement result recovery", () => {
       const workspacePath = path.join(root, "dead-worker-staged-result");
       const originalHarness = await createHarness(database, placementStore, { workspacePath });
       const { active, claim } = await seedWorkerTurn(originalHarness);
-      const staged = await stagePendingWorkerWorkspaceResult({
-        store: placementStore,
-        claim,
-        workspacePath,
-        base: "base\n",
-        current: "worker\n",
-      });
+      const staged = await stageWorkerResult(claim, workspacePath);
       const sameGatewayInstance = scenario === "same-instance node";
       const preserved = scenario === "surviving node" || sameGatewayInstance;
       const restartedStore = sameGatewayInstance
@@ -502,9 +548,7 @@ describe("worker placement result recovery", () => {
 
       await restartedHarness.service.reconcile();
 
-      await expect(fs.readFile(path.join(workspacePath, "result.txt"), "utf8")).resolves.toBe(
-        "worker\n",
-      );
+      await expect(readWorkspaceResult(workspacePath)).resolves.toBe("worker\n");
       expect(restartedHarness.placements.current()).toMatchObject({
         state: preserved ? "active" : "reclaimed",
         turnClaim: null,
@@ -549,14 +593,9 @@ describe("worker placement result recovery", () => {
         : `reclaim-remote-exec-restart-${placementState}`;
       const claimInput = makeClaimInput(active, claimId);
       const drain = async () => {
-        expect(
-          await placementStore.startDrain({
-            sessionId: active.sessionId,
-            environmentId: active.environmentId,
-            ownerEpoch: active.activeOwnerEpoch,
-            expectedGeneration: active.generation,
-          }),
-        ).toMatchObject({ state: "draining" });
+        expect(await placementStore.startDrain(placementTransition(active))).toMatchObject({
+          state: "draining",
+        });
       };
       if (placementState === "draining-reclaim" || placementState === "accepted-reclaim") {
         await drain();
@@ -648,9 +687,7 @@ describe("worker placement result recovery", () => {
 
       await restartedHarness.service.reconcile();
 
-      await expect(fs.readFile(path.join(workspacePath, "result.txt"), "utf8")).resolves.toBe(
-        "remote exec\n",
-      );
+      await expect(readWorkspaceResult(workspacePath)).resolves.toBe("remote exec\n");
       expect(await restartedStore.listPendingWorkspaceResultsAsync()).toEqual([]);
       expect(restartedHarness.placements.current()).toMatchObject({
         state: preservesNode ? "active" : "reclaimed",
@@ -673,16 +710,9 @@ describe("worker placement result recovery", () => {
       if (placementState === "accepted-reclaim") {
         expect(restartedHarness.environments.destroy).not.toHaveBeenCalled();
         expect(
-          await runCommandWithTimeout(
-            [
-              "git",
-              "-C",
-              workspacePath,
-              "show-ref",
-              "--verify",
-              cleanupWorkerWorkspaceResultRef(staged.stagedResultRef),
-            ],
-            { timeoutMs: 10_000 },
+          await showWorkspaceRef(
+            workspacePath,
+            cleanupWorkerWorkspaceResultRef(staged.stagedResultRef),
           ),
         ).not.toMatchObject({ code: 0 });
       }
@@ -707,9 +737,7 @@ describe("worker placement result recovery", () => {
 
     await restartedHarness.service.reconcile();
 
-    await expect(fs.readFile(path.join(workspacePath, "result.txt"), "utf8")).resolves.toBe(
-      "worker\n",
-    );
+    await expect(readWorkspaceResult(workspacePath)).resolves.toBe("worker\n");
     expect(restartedHarness.placements.current()).toMatchObject({
       state: "reclaimed",
       turnClaim: null,
@@ -722,13 +750,7 @@ describe("worker placement result recovery", () => {
     const workspacePath = path.join(root, "diverged-staged-result");
     const originalHarness = await createHarness(database, placementStore, { workspacePath });
     const { active, claim } = await seedWorkerTurn(originalHarness);
-    const staged = await stagePendingWorkerWorkspaceResult({
-      store: placementStore,
-      claim,
-      workspacePath,
-      base: "base\n",
-      current: "worker\n",
-    });
+    const staged = await stageWorkerResult(claim, workspacePath);
     await fs.writeFile(path.join(workspacePath, "result.txt"), "local divergence\n");
     const restartedStore = createWorkerSessionPlacementStore({ database, now: () => 2_000 });
     const restartedHarness = await createHarness(database, restartedStore, { workspacePath });
@@ -775,12 +797,9 @@ describe("worker placement result recovery", () => {
     expect(restartedHarness.reportWorkspaceResultRecoveryFailure).toHaveBeenCalledTimes(2);
     expect(await restartedStore.listPendingWorkspaceResultsAsync()).toHaveLength(1);
     expect(restartedHarness.environments.destroy).not.toHaveBeenCalled();
-    expect(
-      await runCommandWithTimeout(
-        ["git", "-C", workspacePath, "show-ref", "--verify", staged.stagedResultRef],
-        { timeoutMs: 10_000 },
-      ),
-    ).toMatchObject({ code: 0 });
+    expect(await showWorkspaceRef(workspacePath, staged.stagedResultRef)).toMatchObject({
+      code: 0,
+    });
     await fs.writeFile(path.join(workspacePath, "result.txt"), "later local edit\n");
     const finalStore = createWorkerSessionPlacementStore({ database, now: () => 3_000 });
     const finalHarness = await createHarness(database, finalStore, { workspacePath });
@@ -811,28 +830,17 @@ describe("worker placement result recovery", () => {
       stagedResultRef: staged.stagedResultRef,
       totalCount: 1,
     });
-    await expect(fs.readFile(path.join(workspacePath, "result.txt"), "utf8")).resolves.toBe(
-      "later local edit\n",
-    );
-    expect(
-      await runCommandWithTimeout(
-        ["git", "-C", workspacePath, "show-ref", "--verify", staged.stagedResultRef],
-        { timeoutMs: 10_000 },
-      ),
-    ).toMatchObject({ code: 0 });
+    await expect(readWorkspaceResult(workspacePath)).resolves.toBe("later local edit\n");
+    expect(await showWorkspaceRef(workspacePath, staged.stagedResultRef)).toMatchObject({
+      code: 0,
+    });
   });
 
   it("reports a post-accept revert to the original base as a conflict", async () => {
     const workspacePath = path.join(root, "accepted-clean-local-advance");
     const originalHarness = await createHarness(database, placementStore, { workspacePath });
     const { claim } = await seedWorkerTurn(originalHarness);
-    const staged = await stagePendingWorkerWorkspaceResult({
-      store: placementStore,
-      claim,
-      workspacePath,
-      base: "base\n",
-      current: "worker\n",
-    });
+    const staged = await stageWorkerResult(claim, workspacePath);
     const acceptingStore = createWorkerSessionPlacementStore({ database, now: () => 2_000 });
     const acceptingHarness = await createHarness(database, acceptingStore, { workspacePath });
     acceptingHarness.markEnvironmentDestroyed();
@@ -860,9 +868,7 @@ describe("worker placement result recovery", () => {
         stagedResultRef: staged.stagedResultRef,
       },
     });
-    await expect(fs.readFile(path.join(workspacePath, "result.txt"), "utf8")).resolves.toBe(
-      "base\n",
-    );
+    await expect(readWorkspaceResult(workspacePath)).resolves.toBe("base\n");
     expect(await finalStore.listPendingWorkspaceResultsAsync()).toEqual([]);
   });
 
