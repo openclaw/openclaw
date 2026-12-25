@@ -681,7 +681,7 @@ describe("configured channel owner's saved work after a restart", () => {
         });
       }
       rotateAgentEventLifecycleGeneration();
-      using _recovered = vi
+      using recovered = vi
         .spyOn(bootLifecycle, "completeGatewayAgentRestartRecovery")
         .mockResolvedValue();
       const checked = Promise.withResolvers<void>();
@@ -714,6 +714,8 @@ describe("configured channel owner's saved work after a restart", () => {
           signal,
           log: exec.context.logGateway,
         });
+        // Startup is done although every result still waits.
+        expect(recovered).toHaveBeenCalledTimes(1);
         await vi.waitFor(() => expect(checks).toHaveBeenCalledTimes(4), { timeout: 10_000 });
         // Every chat's settle time is over by now, so only the limit holds the fifth one back.
         await new Promise((resolve) => {
