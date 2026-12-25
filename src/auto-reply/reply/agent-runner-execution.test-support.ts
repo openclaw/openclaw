@@ -2,7 +2,6 @@
 import path from "node:path";
 import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
 import { createRequireRecord } from "../../../test/helpers/record.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import type { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
@@ -16,6 +15,7 @@ import {
 } from "../../agents/test-helpers/model-fallback-runner.test-support.js";
 import { clearRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { expectObjectFields } from "../../test-utils/mock-call-assertions.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import type { TemplateContext } from "../templating.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import { getRawExecuteAgentTurnForTest } from "./agent-runner-execution-admission.test-support.js";
@@ -503,7 +503,7 @@ export function expectBlockReplyCall(
 // Production derives an agent SQLite file from this directory; never share /tmp across suites.
 export function makeTestSessionStorePath(): string {
   return path.join(
-    useAutoCleanupTempDirTracker(onTestFinished).make("openclaw-agent-execution-store-"),
+    useSessionStoreTempDirs(onTestFinished, "openclaw-agent-execution-store-").make(),
     "sessions.json",
   );
 }

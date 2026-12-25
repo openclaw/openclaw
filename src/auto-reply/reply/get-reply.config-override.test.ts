@@ -1,7 +1,6 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import { resolveModelRefFromString } from "../../agents/model-selection-shared.js";
@@ -12,6 +11,7 @@ import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/ses
 import { createSessionDiffBaselineCaptureClaim } from "../../config/sessions/session-diff-baseline-capture.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { withFastReplyConfig } from "./get-reply-fast-path.test-support.js";
 import {
   buildGetReplyCtx as buildCtx,
@@ -52,7 +52,7 @@ const { resolveModelRefFromString: modelResolver } =
   await import("../../agents/model-selection.js");
 const resolveModel = vi.mocked(modelResolver);
 const defaultImplementation = defaultModel.getMockImplementation();
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useSessionStoreTempDirs(afterEach, "get-reply-session-");
 const defaultSessionKey = "agent:main:telegram:123";
 const primary = { provider: "openai", model: "gpt-5.5" };
 const fallback = { provider: "anthropic", model: "claude-fallback" };
@@ -95,7 +95,7 @@ async function seedSession(
     body,
   }: { sessionKey?: string; snapshot?: boolean; body?: string } = {},
 ) {
-  const storePath = path.join(tempDirs.make("get-reply-session-"), "sessions.json");
+  const storePath = path.join(tempDirs.make(), "sessions.json");
   await replaceSessionEntry({ sessionKey, storePath }, entry);
   const sessionEntryHandle = createReplySessionEntryHandle({ sessionEntry: entry, sessionKey });
   const fixture = sessionState({
