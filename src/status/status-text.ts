@@ -371,6 +371,7 @@ export async function buildStatusReplyParts(
     workspaceDir: statusWorkspaceDir,
     sessionEntry,
     owner,
+    isGroup,
   });
   const resolveStatusRuntimeProvider = (inputProvider: string): string => {
     const harness = normalizeOptionalLowercaseString(effectiveHarness);

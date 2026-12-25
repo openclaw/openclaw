@@ -1517,7 +1517,7 @@ describe("shared Codex app-server client", () => {
           authProfileId: undefined,
           agentDir: "/tmp/openclaw-agent",
           config,
-          enforceQuotaReserve: true,
+          enforceQuotaReserve: false,
         });
         expect(bridgeCall.authProfileId).toBe("openai:work");
         expect(bridgeCall.config).toBe(config);

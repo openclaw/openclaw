@@ -103,6 +103,7 @@ export function prepareTargetCodexAppServer(
   const ready = getLeasedSharedCodexAppServerClient({
     startOptions: appServer.start,
     timeoutMs: 60_000,
+    enforceQuotaReserve: false,
     agentDir: targets.agentDir,
     config: ctx.config,
   }).catch(() => undefined);

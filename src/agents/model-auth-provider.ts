@@ -572,7 +572,7 @@ async function resolveApiKeyForProviderCoreInner(input: {
   }
   const store = await getScopedStore();
   if (params.allowAuthProfileFallback !== false) {
-    await refreshAuthProfileQuotaReserves({ cfg, store, agentDir });
+    await refreshAuthProfileQuotaReserves({ cfg, store, agentDir, providers: [provider] });
     params.signal?.throwIfAborted();
   }
   const { profileIds: order, quotaReserveProfileIds = [] } =

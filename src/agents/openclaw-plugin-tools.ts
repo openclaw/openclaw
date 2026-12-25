@@ -45,6 +45,7 @@ import {
   bindAgentToolNodeInvocation,
 } from "./agent-tool-metadata.js";
 import { resolveApiKeyForProfile, resolveAuthProfileOrder } from "./auth-profiles.js";
+import { resolveAuthProfileOrderWithMetadata } from "./auth-profiles/order.js";
 import { refreshAuthProfileQuotaReserves } from "./auth-profiles/quota-reserve-refresh.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { isKnownCoreToolId } from "./core-tool-facts.js";
@@ -433,6 +434,7 @@ function preparePluginTools(params: PluginToolOptions) {
           cfg,
           store: authProfileStore,
           agentDir: params.options?.agentDir,
+          providers: [providerId],
         });
         if (query?.credentialType) {
           for (const profileId of listTypedToolProfileIds(
@@ -458,13 +460,14 @@ function preparePluginTools(params: PluginToolOptions) {
         ) {
           return undefined;
         }
-        for (const profileId of resolveAuthProfileOrder({
+        const order = resolveAuthProfileOrderWithMetadata({
           cfg,
           store: authProfileStore,
           provider: providerId,
           includePendingOAuthRefresh: true,
           enforceQuotaReserve: true,
-        })) {
+        });
+        for (const profileId of order.profileIds) {
           const resolved = await resolveApiKeyForProfile({
             cfg,
             store: authProfileStore,
@@ -498,8 +501,9 @@ function preparePluginTools(params: PluginToolOptions) {
             store: authProfileStore,
             agentDir: params.options?.agentDir,
             workspaceDir,
-            credentialPrecedence: "env-first",
-            allowAuthProfileFallback: false,
+            ...(order.quotaReserveProfileIds
+              ? {}
+              : { credentialPrecedence: "env-first" as const, allowAuthProfileFallback: false }),
           });
           return resolved.apiKey;
         } catch {

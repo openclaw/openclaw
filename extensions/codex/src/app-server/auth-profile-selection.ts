@@ -27,6 +27,10 @@ export function hasQuotaReserve(config: AuthProfileOrderConfig): boolean {
   return Object.values(config?.auth?.profiles ?? {}).some((profile) => profile.quotaReservePercent);
 }
 
+export function isQuotaReserveError(error: unknown): error is Error & { userMessage?: string } {
+  return error instanceof Error && "code" in error && error.code === "auth_profile_quota_reserve";
+}
+
 export function createCodexAuthProfileSelection({
   ensureAuthProfileStoreAsync,
   resolveAuthProfileOrder,
@@ -94,6 +98,22 @@ export function createCodexAuthProfileSelection({
       : selectOutsideQuotaReserve({ ...params, agentDir, store, preferredProfile });
   }
 
+  async function resolveCodexControlAuthProfile(
+    params: Omit<CodexAppServerAuthProfileLookup, "enforceQuotaReserve">,
+  ): Promise<{ authProfileId?: string; belowReserve: boolean }> {
+    try {
+      return { authProfileId: await resolveCodexBoundAuthProfileId(params), belowReserve: false };
+    } catch (error) {
+      if (!isQuotaReserveError(error)) {
+        throw error;
+      }
+      return {
+        authProfileId: await resolveCodexAppServerAuthProfileIdForAgent(params),
+        belowReserve: true,
+      };
+    }
+  }
+
   async function withCodexAppServerAuthProfileIdAtEffect<T>(
     params: CodexAppServerAuthProfileLookup,
     consume: (reader: { read(): Promise<string | undefined>; assertCurrent(): void }) => Promise<T>,
@@ -135,6 +155,7 @@ export function createCodexAuthProfileSelection({
     resolveCodexAppServerAuthProfileId,
     resolveCodexAppServerAuthProfileIdForAgent,
     resolveCodexBoundAuthProfileId,
+    resolveCodexControlAuthProfile,
     withCodexAppServerAuthProfileIdAtEffect,
     resolveCodexAppServerAuthProfileStore,
   };

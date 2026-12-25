@@ -38,6 +38,7 @@ type StatusModelContext = {
   workspaceDir: string;
   sessionEntry?: SessionEntry;
   owner?: PreparedModelRuntimeSnapshot;
+  isGroup?: boolean;
 };
 
 type StatusModelAuth = {
@@ -98,6 +99,7 @@ function describeSkippedQuotaReserves(params: {
   store: AuthProfileStore;
   provider: string;
   chosenProfileId?: string;
+  hideNames?: boolean;
 }): string[] {
   const { cfg, store } = params;
   return listQuotaReserveProfileIds(cfg, store).flatMap((profileId) => {
@@ -110,9 +112,11 @@ function describeSkippedQuotaReserves(params: {
       isStoredCredentialCompatibleWithAuthProvider({ cfg, provider: params.provider, credential })
       ? [
           `skipped ${
-            isUserModelAuthProfileId(profileId)
-              ? "personal account"
-              : resolveAuthProfileDisplayLabel({ cfg, store, profileId })
+            params.hideNames
+              ? "account"
+              : isUserModelAuthProfileId(profileId)
+                ? "personal account"
+                : resolveAuthProfileDisplayLabel({ cfg, store, profileId })
           } (${describeQuotaReserveState(state)})`,
         ]
       : [];
@@ -258,6 +262,7 @@ export function createStatusModelResolver(params: StatusModelContext) {
           cfg: params.cfg,
           store: authStore,
           provider: selection.provider,
+          hideNames: params.isGroup,
           chosenProfileId:
             resolveCollapsedSessionAuthPinSource(sessionEntry) === "user"
               ? sessionEntry?.authProfileOverride

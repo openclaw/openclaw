@@ -10,6 +10,7 @@ import type {
 } from "openclaw/plugin-sdk/plugin-entry";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
+import { isQuotaReserveError } from "./app-server/auth-profile-selection.js";
 import type { resolveCodexAppServerAuthProfileIdForAgent } from "./app-server/auth-profile.js";
 import { assertCodexBindingMayBeReplaced } from "./app-server/session-binding-record.js";
 import type { CodexAppServerBindingStore } from "./app-server/session-binding.js";
@@ -173,6 +174,9 @@ export async function handleCodexConversationInboundClaim(
     });
     return { handled: true, reply: result };
   } catch (error) {
+    if (isQuotaReserveError(error) && error.userMessage) {
+      return { handled: true, reply: { text: error.userMessage } };
+    }
     const runtime = data.kind === "codex-cli-node-session" ? "Codex CLI node" : "Codex app-server";
     return {
       handled: true,

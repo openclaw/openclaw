@@ -132,6 +132,7 @@ export async function resolveHarnessAuthProfileSelection(params: {
     cfg: params.config,
     store,
     agentDir: params.agentDir,
+    providers: [harnessAuthProvider],
   });
   const authProfileId = resolveAuthProfileOrder({
     cfg: params.config,

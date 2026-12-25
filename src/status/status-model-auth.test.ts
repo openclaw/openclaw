@@ -82,6 +82,7 @@ function statusAuth(options: {
   nativeDiscovery?: { accountType: string; authMode?: string };
   profiles?: AuthProfileStore["profiles"];
   model?: { provider: string; id: string };
+  isGroup?: boolean;
 }) {
   const config = options.config ?? cfg;
   const entry = {
@@ -116,6 +117,7 @@ function statusAuth(options: {
   };
   bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: options.profiles ?? {} } });
   return createStatusModelResolver({
+    isGroup: options.isGroup,
     cfg: config,
     agentId: options.agentId ?? "main",
     agentDir: owner.agentDir,
@@ -279,6 +281,10 @@ it("shows an account skipped for its quota reserve", async () => {
   const automatic = await statusAuth({ config, profiles });
   expect(automatic.authLabel).toMatch(
     /^oauth \(openai:next\) · skipped .*Work.* \(20% quota reserve, usage unknown\)$/u,
+  );
+  const group = await statusAuth({ config, profiles, isGroup: true });
+  expect(group.authLabel).toBe(
+    "oauth (openai:next) · skipped account (20% quota reserve, usage unknown)",
   );
   const chosen = await statusAuth({ config, profiles, sessionEntry: pinnedProfile(reserved) });
   expect(chosen.authLabel).toMatch(/^token \(.*Work.*\)$/u);

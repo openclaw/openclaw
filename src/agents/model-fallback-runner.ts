@@ -288,6 +288,7 @@ async function runWithModelFallbackInternal<T>(
           cfg: params.cfg,
           store: authStore,
           agentDir: params.agentDir,
+          providers: [candidate.provider],
         });
       }
       const { authSelection, profileIds, unavailableReason, pin } = plan.profilesFor(

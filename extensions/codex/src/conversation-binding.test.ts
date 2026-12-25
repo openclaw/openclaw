@@ -1636,6 +1636,29 @@ it.each([
   await expect(readBinding(sessionFile)).resolves.toMatchObject({ authProfileId: serves });
 });
 
+it("does not name the account when a bound turn stops at the quota reserve", async () => {
+  const reserved = "openai:private@example.test";
+  agentRuntimeMocks.ensureAuthProfileStoreAsync.mockResolvedValue({
+    version: 1,
+    profiles: { [reserved]: { type: "token", provider: "openai", token: "synthetic-reserved" } },
+  });
+  const sessionFile = await boundSession("reserve-held.jsonl", {
+    threadId: "thread-1",
+    authProfileId: reserved,
+  });
+  const result = await claimData(conversationData(legacyCodexConversationBindingId(sessionFile)), {
+    config: {
+      auth: {
+        profiles: {
+          [reserved]: { provider: "openai", mode: "token", quotaReservePercent: 20 },
+        },
+      },
+    },
+  });
+  await expectReplyContaining(result, "OpenClaw is keeping your quota reserve");
+  expect(JSON.stringify(result)).not.toContain("private@example.test");
+});
+
 it.each([
   ["untyped failure", new Error("thread not found: thread-1")],
   ["wrong method", rpcError("thread not found: thread-1", "turn/steer")],

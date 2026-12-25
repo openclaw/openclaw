@@ -55,7 +55,7 @@ When 20% or less is left in any usage window the account reports, including mode
 - If every account is held back, OpenClaw uses your [model fallbacks](/concepts/model-failover#model-fallback), or stops with a message that names the reserve. It doesn't switch to an API key from the environment.
 - A turn that is already running can go below the reserve.
 
-`/status` lists skipped accounts. The reserve is off by default, takes 0 to 99, and has no effect on API keys or other providers.
+`/status` lists skipped accounts, without their names in group chats. The reserve is off by default, takes 0 to 99, and has no effect on API keys or other providers.
 
 ### Environment isolation
 

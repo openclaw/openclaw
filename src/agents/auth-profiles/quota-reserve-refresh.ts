@@ -1,7 +1,10 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { resolveAuthProfileOrderWithMetadata } from "./order.js";
+import {
+  isStoredCredentialCompatibleWithAuthProvider,
+  resolveAuthProfileOrderWithMetadata,
+} from "./order.js";
 import {
   createQuotaReserveError,
   hasQuotaReserves,
@@ -60,14 +63,22 @@ async function refreshReading(
   });
 }
 
-export async function refreshAuthProfileQuotaReserves(params: RefreshParams): Promise<void> {
+export async function refreshAuthProfileQuotaReserves(
+  params: RefreshParams & { providers?: readonly string[] },
+): Promise<void> {
   if (!hasQuotaReserves(params.cfg)) {
     return;
   }
   await Promise.all(
     listQuotaReserveProfileIds(params.cfg, params.store).map(async (profileId) => {
       const credential = params.store.profiles[profileId];
-      if (!credential || !isQuotaReserveRefreshDue(profileId, credential, Date.now())) {
+      if (
+        !credential ||
+        !isQuotaReserveRefreshDue(profileId, credential, Date.now()) ||
+        params.providers?.some((provider) =>
+          isStoredCredentialCompatibleWithAuthProvider({ cfg: params.cfg, provider, credential }),
+        ) === false
+      ) {
         return;
       }
       const key = JSON.stringify([params.agentDir ?? null, profileId]);

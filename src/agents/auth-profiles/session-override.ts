@@ -350,8 +350,8 @@ async function resolveSessionAuthProfileOverride(
     allowKeychainPrompt: false,
     profileId: sessionEntry.authProfileOverride,
   });
-  await refreshAuthProfileQuotaReserves({ cfg, store, agentDir });
   const providers = uniqueProviders(provider, params.acceptedProviderIds);
+  await refreshAuthProfileQuotaReserves({ cfg, store, agentDir, providers });
   const orderResolutions = providers.map((candidateProvider) =>
     resolveAuthProfileOrderWithMetadata({
       cfg,

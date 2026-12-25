@@ -113,6 +113,10 @@ export async function loadRunAuthProfileStore(params: {
     cfg: params.config,
     store,
     agentDir: params.agentDir,
+    providers: [
+      params.provider,
+      ...(params.pluginHarnessOwnsTransport ? [OPENAI_PROVIDER_ID] : []),
+    ],
   });
 
   const preferredProfileId =

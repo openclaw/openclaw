@@ -256,16 +256,8 @@ export default definePluginEntry({
             return createCodexSupervisionTools({
               getPluginConfig: () => resolvePluginConfig(resolveToolRuntimeConfig),
               getRuntimeConfig: resolveToolRuntimeConfig,
-              resolveAuthProfileId: (lookup) =>
-                resolveCodexAppServerAuthProfileIdForAgent({
-                  ...lookup,
-                  enforceQuotaReserve: true,
-                }),
-              withAuthProfileIdAtEffect: (lookup, consume) =>
-                withCodexAppServerAuthProfileIdAtEffect(
-                  { ...lookup, enforceQuotaReserve: true },
-                  consume,
-                ),
+              resolveAuthProfileId: resolveCodexAppServerAuthProfileIdForAgent,
+              withAuthProfileIdAtEffect: withCodexAppServerAuthProfileIdAtEffect,
               resolveRuntimeOptions: resolveCodexSupervisionAppServerRuntimeOptions,
               get senderIsOwner() {
                 return context.senderIsOwner === true;

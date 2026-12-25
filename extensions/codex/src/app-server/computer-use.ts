@@ -261,6 +261,7 @@ async function inspectCodexComputerUse(
     pluginConfig: params.pluginConfig,
     config: params.config,
     agentDir: params.agentDir,
+    enforceQuotaReserve: false,
     abandonSignal: params.signal,
     assertCurrent: params.assertCurrent,
   };
