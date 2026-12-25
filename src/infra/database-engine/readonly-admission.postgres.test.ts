@@ -136,7 +136,10 @@ describe.skipIf(!connection)("read-only PostgreSQL admission", () => {
           expect(() => reader.exec("SET TRANSACTION READ WRITE")).toThrow(/transaction/i);
         });
         expect(queries.mock.calls.at(-1)).toEqual(["ROLLBACK"]);
-        reader.runTransaction(() => reader.exec("SELECT 1"));
+        reader.runTransaction(() => {
+          reader.exec("SET LOCAL statement_timeout = '3000ms'");
+          reader.exec("SELECT 1");
+        });
         expect(queries.mock.calls.at(-1)).toEqual(["COMMIT"]);
         reader.exec("SET default_transaction_read_only = off");
         expect(() => reader.exec("INSERT INTO items VALUES (3, 'override-denied')")).toThrow(
@@ -192,6 +195,14 @@ describe.skipIf(!connection)("read-only PostgreSQL admission", () => {
         const setting = "SHOW default_transaction_read_only";
         expect(reader.prepare(setting).get()?.default_transaction_read_only).toBe("on");
         reader.exec("SET default_transaction_read_only = off");
+        expect(reader.prepare(setting).get()?.default_transaction_read_only).toBe("on");
+        if (!(reader instanceof PostgresSyncConnection)) {
+          throw new Error("Expected PostgreSQL reader");
+        }
+        reader.runTransaction(() => {
+          reader.exec("SET default_transaction_read_only = off");
+          expect(reader.prepare(setting).get()?.default_transaction_read_only).toBe("off");
+        });
         expect(() => reader.exec("UPDATE items SET value = 'denied'")).toThrow(/read.only/i);
         reader.close();
         const nextWriter = open(false);

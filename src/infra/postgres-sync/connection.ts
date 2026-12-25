@@ -66,7 +66,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   private readonly bridgeParameters: Parameters<typeof createPostgresBridge>[0];
   private failure: Error | undefined;
   private outcomeUnknown = true;
-  private readOnlyTransaction?: "active" | "failed";
+  private readOnlyTransaction?: "active" | "rollback";
   private pendingWrite = false;
   private readonly mainThread = threadId === 0;
   private readonly reuseKey?: string;
@@ -283,7 +283,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
         this.readOnlyTransaction = undefined;
         this.finishWrite();
       } else if (this.readOnlyTransaction) {
-        this.readOnlyTransaction = "failed";
+        this.readOnlyTransaction = "rollback";
       }
       throw decodePostgresError(reply.error);
     }
@@ -318,10 +318,19 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     );
     const wasReadOnlyTransaction = this.readOnlyTransaction;
     this.isTransaction = result.inTransaction;
-    this.readOnlyTransaction =
-      this.isTransaction && (wasReadOnlyTransaction || /^\s*BEGIN\b[^;]*\bREAD\s+ONLY\b/i.test(sql))
-        ? "active"
-        : undefined;
+    if (!this.isTransaction) {
+      this.readOnlyTransaction = undefined;
+    } else if (wasReadOnlyTransaction) {
+      if (
+        result.command === "RESET" ||
+        (result.command === "SET" && !/^\s*SET\s+(?:LOCAL|TRANSACTION)\b/i.test(sql)) ||
+        /\bset_config\b/i.test(sql)
+      ) {
+        this.readOnlyTransaction = "rollback";
+      }
+    } else if (/^\s*BEGIN\b[^;]*\bREAD\s+ONLY\b/i.test(sql)) {
+      this.readOnlyTransaction = "active";
+    }
     if (/^\s*COMMIT\s*;?\s*$/i.test(sql) && result.command !== "COMMIT") {
       this.finishWrite();
       throw new Error("PostgreSQL transaction rolled back instead of committing");
@@ -353,7 +362,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   }
 
   exec(sql: string): void {
-    this.query(this.readOnlyTransaction === "failed" && sql === "COMMIT" ? "ROLLBACK" : sql);
+    this.query(this.readOnlyTransaction === "rollback" && sql === "COMMIT" ? "ROLLBACK" : sql);
   }
 
   prepare(sql: string): SqlStatement {
