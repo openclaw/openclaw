@@ -376,8 +376,19 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       !this.disposed && this.client === client && this.refreshGeneration === generation;
     try {
       const sameOrigin = hasSameOriginGatewayTransport(client.gatewayUrl);
-      const [catalog, bootstrap] = await Promise.all([
-        client.request<PluginsControlUiCatalog>("plugins.controlUi.list", {}),
+      const [{ catalog, installed }, bootstrap] = await Promise.all([
+        client.request<PluginsControlUiCatalog>("plugins.controlUi.list", {}).then((listed) => {
+          const modules = new Map<string, PluginControlUiModule>();
+          for (const descriptor of listed.plugins) {
+            if (!modules.has(descriptor.pluginId)) {
+              modules.set(descriptor.pluginId, descriptor);
+            }
+          }
+          if (current()) {
+            this.retireReplacedOwners(modules);
+          }
+          return { catalog: listed, installed: modules };
+        }),
         sameOrigin
           ? context.config.refresh({
               ifNeeded: reuseBootstrap,
@@ -397,24 +408,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       }
       this.diagnostics = catalog.diagnostics;
       this.catalogStatus = "complete";
-      const installed = new Map<string, PluginControlUiModule>();
-      for (const descriptor of catalog.plugins) {
-        const { pluginId } = descriptor;
-        if (!installed.has(pluginId)) {
-          installed.set(pluginId, descriptor);
-        }
-      }
       this.loadingCatalog = installed;
-      for (const [id, owner] of this.owners) {
-        const next = installed.get(id);
-        if (
-          !next ||
-          (owner.deliveryIdentity ?? "gateway") !== controlUiPluginDeliveryIdentity(next)
-        ) {
-          this.owners.delete(id);
-          this.disposeOwner(owner);
-        }
-      }
       this.publish();
       const reports: PluginControlUiActivation[] = [];
       this.ungranted = [];
@@ -500,6 +494,20 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         }
         this.loadingCatalog = null;
         this.reportError("host", error);
+        this.publish();
+      }
+    }
+  }
+
+  private retireReplacedOwners(installed: ReadonlyMap<string, PluginControlUiModule>): void {
+    for (const [id, owner] of this.owners) {
+      const next = installed.get(id);
+      if (
+        !next ||
+        (owner.deliveryIdentity ?? "gateway") !== controlUiPluginDeliveryIdentity(next)
+      ) {
+        this.owners.delete(id);
+        this.disposeOwner(owner);
         this.publish();
       }
     }

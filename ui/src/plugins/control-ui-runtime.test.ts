@@ -995,55 +995,61 @@ it("clears a plugin view when a Gateway module replaces its bundled owner", asyn
   expect(selected()?.key).toBe("review/standard");
 });
 
-it.each(["sign-in is refused", "the plugin is removed"])(
-  "keeps a plugin's page through a reconnect until %s",
-  async (ending) => {
-    let plugins = [pluginDescriptor()];
-    const request = vi.fn(async (method: string) =>
-      method === "plugins.controlUi.list" ? catalog(plugins) : { ok: true },
-    );
-    const context = connectedContext(clientFor(request));
-    let onConnection: Parameters<ApplicationContext["gateway"]["subscribe"]>[0] = () => {};
-    context.gateway.subscribe = (listener) => {
-      onConnection = listener;
-      return () => {};
-    };
-    let abort: AbortController | undefined;
-    initializeWith((host, owner) => {
-      abort = owner.abort;
-      host.ui.registerNavigation(navigation());
-    });
-    const runtime = runtimeFor(context);
-    runtime.start();
-    await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
-    const [page] = runtime.registrations("navigation");
-    const { snapshot } = context.gateway;
+it.each([
+  "sign-in is refused",
+  "the plugin is removed",
+  "the plugin is removed and the settings refresh fails",
+])("keeps a plugin's page through a reconnect until %s", async (ending) => {
+  let plugins = [pluginDescriptor()];
+  const request = vi.fn(async (method: string) =>
+    method === "plugins.controlUi.list" ? catalog(plugins) : { ok: true },
+  );
+  const context = connectedContext(clientFor(request));
+  let onConnection: Parameters<ApplicationContext["gateway"]["subscribe"]>[0] = () => {};
+  context.gateway.subscribe = (listener) => {
+    onConnection = listener;
+    return () => {};
+  };
+  let abort: AbortController | undefined;
+  initializeWith((host, owner) => {
+    abort = owner.abort;
+    host.ui.registerNavigation(navigation());
+  });
+  const runtime = runtimeFor(context);
+  runtime.start();
+  await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+  const [page] = runtime.registrations("navigation");
+  const { snapshot } = context.gateway;
+  Object.assign(snapshot, { phase: "reconnecting" });
+  onConnection(snapshot);
+  expect(runtime.registrations("navigation")).toEqual([page]);
+  request.mockClear();
+  Object.assign(snapshot, { phase: "connected" });
+  onConnection(snapshot);
+  await vi.waitFor(() =>
+    expect(request).toHaveBeenCalledWith("plugins.controlUi.list", expect.anything()),
+  );
+  expect(runtime.registrations("navigation")).toEqual([page]);
+  expect(abort?.signal.aborted).toBe(false);
+  if (ending === "sign-in is refused") {
+    Object.assign(snapshot, { phase: "reconnecting", hello: null });
+    onConnection(snapshot);
+  } else {
+    plugins = [];
+    const refresh = vi.spyOn(context.config, "refresh");
+    if (ending.endsWith("fails")) {
+      refresh.mockRejectedValue(new Error("settings unavailable"));
+    }
     Object.assign(snapshot, { phase: "reconnecting" });
     onConnection(snapshot);
-    expect(runtime.registrations("navigation")).toEqual([page]);
-    request.mockClear();
     Object.assign(snapshot, { phase: "connected" });
     onConnection(snapshot);
-    await vi.waitFor(() =>
-      expect(request).toHaveBeenCalledWith("plugins.controlUi.list", expect.anything()),
-    );
-    expect(runtime.registrations("navigation")).toEqual([page]);
-    expect(abort?.signal.aborted).toBe(false);
-    if (ending === "sign-in is refused") {
-      Object.assign(snapshot, { phase: "reconnecting", hello: null });
-      onConnection(snapshot);
-    } else {
-      plugins = [];
-      Object.assign(snapshot, { phase: "reconnecting" });
-      onConnection(snapshot);
-      Object.assign(snapshot, { phase: "connected" });
-      onConnection(snapshot);
-      await vi.waitFor(() => expect(abort?.signal.aborted).toBe(true));
-    }
-    expect(runtime.registrations("navigation")).toEqual([]);
-    expect(abort?.signal.aborted).toBe(true);
-  },
-);
+    await vi.waitFor(() => expect(abort?.signal.aborted).toBe(true));
+    expect(refresh).toHaveBeenCalled();
+  }
+  expect(runtime.registrations("navigation")).toEqual([]);
+  expect(abort?.signal.aborted).toBe(true);
+});
 
 it("keeps an explicit Built-in workspace until the client is replaced", async () => {
   let revision = "one";
