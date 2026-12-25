@@ -139,6 +139,43 @@ it("opens Manage, not Connect, for a connected provider in the Settings catalog"
   expect(onCatalogConnect).not.toHaveBeenCalled();
 });
 
+it("opens the matching saved member of a grouped provider from search", async () => {
+  await i18n.setLocale("en");
+  const members = ["opencode", "opencode-go"];
+  const onManageProvider = vi.fn();
+  const onCatalogConnect = vi.fn();
+  const container = mount(
+    props({
+      cards: members.map((id) => card({ id, displayName: id, credentialProviderIds: [id] })),
+      catalogProviders: [
+        {
+          id: "opencode",
+          label: "OpenCode",
+          choices: [],
+          authProviders: members,
+          apiKeyProviders: members,
+        },
+      ],
+      onManageProvider,
+      onCatalogConnect,
+      renderCatalog: (catalog) =>
+        createComponent(ProviderCatalog, { ...catalog, renderLocal: () => undefined }),
+    }),
+  );
+  const actionsForSearch = () => [
+    ...container.querySelectorAll<HTMLButtonElement>("[data-models-catalog-provider] button"),
+  ];
+  expect(actionsForSearch().map(text)).toEqual(["Manage", "Manage"]);
+  const input = container.querySelector<HTMLInputElement>("[data-models-catalog-search]")!;
+  input.value = "opencode-go";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  flush();
+  expect(actionsForSearch()).toHaveLength(1);
+  actionsForSearch()[0]!.click();
+  expect(onManageProvider).toHaveBeenCalledExactlyOnceWith("opencode-go");
+  expect(onCatalogConnect).not.toHaveBeenCalled();
+});
+
 it("names connected and unconnected provider actions with their displayed provider", () => {
   const container = mount(props({ cards: providerCards, canConnect: () => true }));
   container

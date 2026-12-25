@@ -18,6 +18,8 @@ import "../../styles/plugins.css";
 
 const POPULAR_FALLBACK_SIZE = 8;
 
+type CatalogProvider = LoginProvider & { connectGroup?: string };
+
 export type LocalCatalogProvider = {
   id: string;
   brandId: string;
@@ -185,18 +187,39 @@ export function ProviderCatalog(props: {
   const [showAll, setShowAll] = createSignal(false);
   const connectedId = (provider: LoginProvider) =>
     provider.authProviders.find((id) => props.connected.has(canonicalModelAuthProviderId(id)));
+  const providers = createMemo(() => {
+    const rows: CatalogProvider[] = [];
+    for (const group of props.providers) {
+      if (!props.renderLocal || group.authProviders.length < 2 || !connectedId(group)) {
+        rows.push(group);
+        continue;
+      }
+      for (const id of group.authProviders) {
+        rows.push({
+          id,
+          connectGroup: group.id,
+          label: providerDisplayLabel(id),
+          authProviders: [id],
+          apiKeyProviders: group.apiKeyProviders.filter((owner) => owner === id),
+          choices: group.choices.filter((choice) => choice.authProvider === id),
+          featured: group.featured,
+        });
+      }
+    }
+    return rows;
+  });
   const ranked = createMemo(() => {
-    const connected: LoginProvider[] = [];
-    const others: LoginProvider[] = [];
-    for (const provider of props.providers) {
+    const connected: CatalogProvider[] = [];
+    const others: CatalogProvider[] = [];
+    for (const provider of providers()) {
       (connectedId(provider) ? connected : others).push(provider);
     }
     return connected.concat(others);
   });
   const popular = createMemo(() => {
-    const featured = props.providers.filter((provider) => provider.featured);
+    const featured = providers().filter((provider) => provider.featured);
     const defaults = new Set(
-      featured.length ? featured : props.providers.slice(0, POPULAR_FALLBACK_SIZE),
+      featured.length ? featured : providers().slice(0, POPULAR_FALLBACK_SIZE),
     );
     return ranked().filter((provider) => connectedId(provider) || defaults.has(provider));
   });
@@ -294,8 +317,8 @@ export function ProviderCatalog(props: {
           visible={shown().length > 0}
           fallback={props.loading ? <SettingsLoadingSkeleton rows={2} /> : undefined}
           title={t("modelProviders.catalog.remote")}
-          count={needle() ? shown().length : props.providers.length}
-          connected={props.providers.filter(connectedId).length}
+          count={needle() ? shown().length : providers().length}
+          connected={providers().filter(connectedId).length}
           searching={Boolean(needle())}
         >
           <PluginCatalogGrid items={shown()}>
@@ -318,14 +341,14 @@ export function ProviderCatalog(props: {
                   if (id) {
                     props.onManage(id);
                   } else {
-                    props.onConnect(entry.id);
+                    props.onConnect(entry.connectGroup ?? entry.id);
                   }
                 }}
                 contentRef={contentRef}
               />
             )}
           </PluginCatalogGrid>
-          <Show when={!needle() && props.providers.length > popular().length}>
+          <Show when={!needle() && providers().length > popular().length}>
             <button
               type="button"
               class="btn btn--sm btn--ghost model-providers__catalog-more"
@@ -334,7 +357,7 @@ export function ProviderCatalog(props: {
             >
               {showAll()
                 ? t("modelProviders.catalog.showPopular")
-                : t("modelProviders.catalog.showAll", { count: String(props.providers.length) })}
+                : t("modelProviders.catalog.showAll", { count: String(providers().length) })}
             </button>
           </Show>
         </CatalogGroup>
