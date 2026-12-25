@@ -746,6 +746,34 @@ it.runIf(process.platform !== "win32")(
   },
 );
 
+it.skipIf(process.platform === "win32")(
+  "checks parent-relative commands and PATH entries from symlinked and literal-space stdio cwds",
+  async () => {
+    const app = path.join(workspaceDir, "release", "app");
+    const cwd = path.join(workspaceDir, "current");
+    const spacedCwd = path.join(workspaceDir, "spaced", "app ");
+    const bin = path.join("..", "bin");
+    await fs.mkdir(app, { recursive: true });
+    await fs.mkdir(spacedCwd, { recursive: true });
+    await fs.symlink(app, cwd);
+    await writeExecutable(path.join(app, bin, "docs-mcp"));
+    await writeExecutable(path.join(workspaceDir, "spaced", "bin", "docs-mcp"));
+    await writeMcpServers({
+      direct: { command: path.join(bin, "docs-mcp"), cwd },
+      lookup: { command: "docs-mcp", cwd, env: { PATH: bin } },
+      spaced: { command: path.join(bin, "docs-mcp"), cwd: spacedCwd },
+      spacedLookup: { command: "docs-mcp", cwd: spacedCwd, env: { PATH: bin } },
+    });
+
+    expect((await readJson("doctor")).servers).toEqual([
+      { name: "direct", ok: true, issues: [] },
+      { name: "lookup", ok: true, issues: [] },
+      { name: "spaced", ok: true, issues: [] },
+      { name: "spacedLookup", ok: true, issues: [] },
+    ]);
+  },
+);
+
 it("resolves relative configured PATH entries from the MCP stdio cwd", async () => {
   const appDir = path.join(workspaceDir, "app");
   const binDir = path.join(appDir, "node_modules", ".bin");

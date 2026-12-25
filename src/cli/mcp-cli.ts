@@ -181,8 +181,11 @@ function resolveConfiguredPath(filePath: string, cwd: unknown): string {
   if (path.isAbsolute(filePath)) {
     return filePath;
   }
-  const base = typeof cwd === "string" && cwd.trim() ? cwd.trim() : process.cwd();
-  return path.resolve(base, filePath);
+  const base = readNonBlankString(cwd) ?? process.cwd();
+  if (process.platform === "win32") {
+    return path.resolve(base, filePath);
+  }
+  return base.endsWith("/") ? `${base}${filePath}` : `${base}/${filePath}`;
 }
 
 function executableCandidates(command: string): string[] {
@@ -219,7 +222,7 @@ async function commandExists(
       ? pathEntry
       : resolveConfiguredPath(pathEntry, cwd);
     for (const candidate of executableCandidates(command)) {
-      if (await executableFileExists(path.join(resolvedPathEntry, candidate))) {
+      if (await executableFileExists(resolveConfiguredPath(candidate, resolvedPathEntry))) {
         return true;
       }
     }
