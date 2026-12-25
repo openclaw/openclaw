@@ -69,8 +69,10 @@ it("reads shared ancestors once while protecting private workspace exclusions", 
   const params = {
     rootDir,
     workspaceDir,
-    canonicalProtectedPaths: [privateDir, ...foreignPaths],
-    privateRoots: new Set([privateDir]),
+    readProtectedPaths: () => ({
+      canonicalProtectedPaths: [privateDir, ...foreignPaths],
+      privateRoots: new Set([privateDir]),
+    }),
     assertCurrent: owner.assertCurrent,
   };
   using stats = vi.spyOn(fs, "stat");
@@ -612,7 +614,7 @@ it.runIf(Boolean(process.env.OPENCLAW_TEST_SANDBOX_CASEFOLD_ROOT))(
       const protect = await prepareSharedWorkspaceFilesProtection({
         rootDir,
         workspaceDir,
-        canonicalProtectedPaths: [alias],
+        readProtectedPaths: () => ({ canonicalProtectedPaths: [alias] }),
         assertCurrent: owner.assertCurrent,
       });
       expect(protect).toBeDefined();

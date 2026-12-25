@@ -8,6 +8,7 @@ import { acquireFileLock } from "../../infra/file-lock.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { DOCKER_SANDBOX_ENGINE } from "./container-engine.js";
+import * as hostPaths from "./host-paths.js";
 import {
   readRegistry,
   readSharedWorkspaceMigrations,
@@ -174,6 +175,7 @@ it("prepares shared roots in bounded passes and skips completed work", async () 
   expect(await run()).toMatchObject({ pending: true, repaired: 1, warnings: [] });
   expect(await run()).toMatchObject({ pending: false, repaired: 1, warnings: [] });
   expect(await inspectSharedSandboxWorkspaceRepair(config)).toEqual([]);
+  using readPath = vi.spyOn(hostPaths, "resolveSandboxHostPathViaExistingAncestor");
   expect(await run()).toEqual({
     pending: false,
     repaired: 0,
@@ -202,6 +204,7 @@ it("prepares shared roots in bounded passes and skips completed work", async () 
   } finally {
     stat.mockRestore();
   }
+  expect(readPath.mock.calls.some(([value]) => value === privateDir)).toBe(false);
   expect(await fs.readFile(path.join(privateDir, "secret"), "utf8")).toBe("private");
 });
 

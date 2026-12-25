@@ -111,8 +111,10 @@ export async function sharedWorkspaceFilesRecoveryWarning(
 export async function prepareSharedWorkspaceFilesProtection(params: {
   rootDir: string;
   workspaceDir: string;
-  canonicalProtectedPaths: string[];
-  privateRoots?: ReadonlySet<string>;
+  readProtectedPaths: () => {
+    canonicalProtectedPaths: string[];
+    privateRoots?: ReadonlySet<string>;
+  };
   waitForLock?: boolean;
   guard?: WorkspaceStateGuard;
   assertCurrent?: () => void;
@@ -126,17 +128,18 @@ export async function prepareSharedWorkspaceFilesProtection(params: {
   if (prior && prior.phase !== "pending") {
     return undefined;
   }
+  const { canonicalProtectedPaths, privateRoots } = params.readProtectedPaths();
   const protectedPaths: string[] = [];
   const rootAliases: string[] = [];
   const readIdentity = createSandboxHostPathIdentityReader();
-  for (const value of params.canonicalProtectedPaths) {
+  for (const value of canonicalProtectedPaths) {
     if (await sameSandboxHostPath(value, rootDir, readIdentity)) {
       rootAliases.push(value);
     } else if (await isSandboxHostPathInside(rootDir, value, undefined, readIdentity)) {
       protectedPaths.push(value);
     }
   }
-  if (rootAliases.some((value) => params.privateRoots?.has(value))) {
+  if (rootAliases.some((value) => privateRoots?.has(value))) {
     protectedPaths.push(...rootAliases);
   }
   params.assertCurrent?.();
