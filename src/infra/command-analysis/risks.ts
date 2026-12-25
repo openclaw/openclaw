@@ -138,11 +138,16 @@ export function* inspectInlineEvalArgv(
         wrapper.kind === "unwrapped" ? wrapper.argv : resolveCarrierCommandArgv(words);
       if (!carried) {
         if (positional && words.length > 1) {
-          const alias = physicalShellAlias(words, yield words);
+          const real = yield words;
+          if (!real) {
+            return uncertain("<command>");
+          }
+          const alias = physicalShellAlias(words, real);
           if (alias) {
             words = alias;
             continue;
           }
+          return detectInterpreterInlineEvalArgv(words.with(0, real));
         }
         return null;
       }

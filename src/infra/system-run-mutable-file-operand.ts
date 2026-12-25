@@ -508,13 +508,26 @@ async function resolveMutableFileOperand(
     if (forwarded.length === 1) {
       return executableOperand;
     }
-    for (const [file] of plan.dispatchChain.slice(1)) {
-      if (!file || !path.isAbsolute(file) || (await pathLooksMutableForShellPayload(file))) {
+    let physical: string | undefined;
+    for (const [index, [token]] of plan.dispatchChain.entries()) {
+      const file = index === 0 ? operand.filePath : token;
+      if (
+        !file ||
+        (index > 0 && (!path.isAbsolute(file) || (await pathLooksMutableForShellPayload(file))))
+      ) {
+        return "unsupported-forwarding";
+      }
+      physical = await resolveExecutableRealPath(file);
+      const wrapper = plan.wrapperChain[index];
+      if (
+        wrapper &&
+        (!physical ||
+          path.basename(physical) !== wrapper ||
+          (index === 0 && mutable && (await pathLooksMutableForShellPayload(physical))))
+      ) {
         return "unsupported-forwarding";
       }
     }
-    const selected = plan.wrapperChain.length ? plan.argv[0] : operand.filePath;
-    const physical = await resolveExecutableRealPath(selected);
     const receiver = normalizeExecutableToken(physical ?? "");
     const family = scriptRunnerFamily(target);
     if (

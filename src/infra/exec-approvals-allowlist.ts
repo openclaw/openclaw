@@ -24,7 +24,6 @@ import {
   matchAllowlist,
   buildCwdBoundHashedArgPattern,
   resolveExecutableTrustPath,
-  resolveExecutionTargetCandidatePath,
   resolveExecutionTargetResolution,
   resolveExecutionTargetTrustPath,
   resolveCommandResolutionFromArgv,
@@ -55,6 +54,7 @@ import {
   isVerifiedShellApplet,
   resolveExecutableRealPath,
   resolveExternalLaunchers,
+  resolveLiteralExecutable,
 } from "./exec-command-resolution.js";
 import {
   DEFAULT_SAFE_BINS,
@@ -1489,8 +1489,9 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
   if (isWindowsPlatform(params.platform) && !canDelegateGitShellArgv(carriedArgv)) {
     return undefined;
   }
-  const carriedName = normalizeExecutableToken(carriedExecutable);
-  if (isDispatchWrapperExecutable(carriedName) || isShellWrapperExecutable(carriedName)) {
+  const isWrapper = (file: string) =>
+    isDispatchWrapperExecutable(file) || isShellWrapperExecutable(file);
+  if (isWrapper(carriedExecutable)) {
     return undefined;
   }
 
@@ -1498,27 +1499,31 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
     if (!path.posix.isAbsolute(carriedExecutable)) {
       return undefined;
     }
+    const trustPath =
+      (await resolveExecutableRealPath(carriedExecutable)) ??
+      path.posix.normalize(carriedExecutable);
+    if (isWrapper(trustPath)) {
+      return undefined;
+    }
     return {
       path: carriedExecutable,
-      trustPath:
-        (await resolveExecutableRealPath(carriedExecutable)) ??
-        path.posix.normalize(carriedExecutable),
+      trustPath,
       argv: carriedArgv,
       durable,
     };
   }
 
-  const resolution = await resolveCommandResolutionFromArgv(
-    [carriedExecutable],
-    params.cwd,
-    params.env,
-    (params.platform ?? undefined) as NodeJS.Platform | undefined,
-    { useCache: false, literalArgv: true },
-  );
-  const candidatePath = resolveExecutionTargetCandidatePath(resolution, params.cwd);
+  const { resolvedPath: candidatePath, resolvedRealPath: trustPath } =
+    await resolveLiteralExecutable(carriedExecutable, {
+      cwd: params.cwd,
+      env: params.env,
+      useCache: false,
+    });
   const bare = !isWindowsPlatform(params.platform) && !carriedExecutable.includes("/");
   if (
     !candidatePath ||
+    !trustPath ||
+    isWrapper(trustPath) ||
     (bare &&
       (!path.isAbsolute(candidatePath) ||
         resolveShellPositionalTarget(
@@ -1529,8 +1534,6 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
   ) {
     return undefined;
   }
-  const trustPath =
-    (await resolveExecutionTargetTrustPath(resolution, params.cwd)) ?? candidatePath;
   return {
     path: candidatePath,
     trustPath,

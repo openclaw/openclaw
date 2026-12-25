@@ -2564,16 +2564,20 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
   });
 
-  it.runIf(process.platform !== "win32")(
-    "checks the physical shell of positional argv in strict mode",
-    async () => {
+  it.runIf(process.platform !== "win32").each([
+    ["runner", "/bin/bash", "python3 -c pass"],
+    ["runner ", "/bin/bash", "python3 -c pass"],
+    ["runner", "/usr/bin/python3", "pass"],
+  ])(
+    "checks the physical receiver of positional argv in strict mode for %s linked to %s",
+    async (name, receiver, payload) => {
       setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
       approvalsStore.saveExecApprovals(policy("full", "off", "deny", {}));
       const cwd = fixtureDir("forwarded-shell-");
-      fs.symlinkSync("/bin/bash", path.join(cwd, "runner"));
+      fs.symlinkSync(receiver, path.join(cwd, name));
       const invoke = await runLocal({
         cwd,
-        command: ["/bin/sh", "-c", '"$0" "$@"', "./runner", "-c", "python3 -c pass"],
+        command: ["/bin/sh", "-c", '"$0" "$@"', "./" + name, "-c", payload],
       });
       expect(invoke.runCommand).not.toHaveBeenCalled();
       expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");

@@ -92,7 +92,7 @@ export async function isSystemLauncherTarget(invoked: string, target: string): P
   }
 }
 
-async function buildExecutableResolution(
+export async function resolveLiteralExecutable(
   token: string,
   params: {
     cwd?: string;
@@ -212,8 +212,7 @@ export async function resolveCommandResolutionFromArgv(
     literalArgv: options?.literalArgv,
     useCache: posixShell ? false : options?.useCache,
   };
-  const execution =
-    ambiguous ?? (await buildExecutableResolution(rawExecutable, resolutionOptions));
+  const execution = ambiguous ?? (await resolveLiteralExecutable(rawExecutable, resolutionOptions));
   let unverifiedWrapper: ExecutableResolution | undefined;
   if (
     platform !== "win32" &&
@@ -252,7 +251,7 @@ export async function resolveCommandResolutionFromArgv(
     execution,
     policy:
       policyRawExecutable && policyRawExecutable !== rawExecutable
-        ? await buildExecutableResolution(policyRawExecutable, resolutionOptions)
+        ? await resolveLiteralExecutable(policyRawExecutable, resolutionOptions)
         : execution,
     effectiveArgv,
     wrapperChain: plan.wrapperChain,
@@ -269,7 +268,7 @@ export async function resolveExternalLauncher(
   const rawExecutable = argv[0] ?? "";
   const execution =
     unresolvedLauncher(rawExecutable, params.shellCommand) ??
-    (await buildExecutableResolution(rawExecutable, {
+    (await resolveLiteralExecutable(rawExecutable, {
       ...params,
       useCache: false,
       literalArgv: true,

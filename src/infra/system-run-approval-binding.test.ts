@@ -1456,6 +1456,27 @@ describe("mutable file operand binding", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "checks the first forwarded dispatcher before binding its arguments",
+    async () => {
+      await withTempDir("forwarded-dispatch-", async (cwd) => {
+        await fsp.symlink("/bin/sh", path.join(cwd, "flock"));
+        await fsp.writeFile(path.join(cwd, "job.sh"), "first");
+        const shellCommand = '"$0" "$@"';
+        for (const program of ["flock", "./flock"]) {
+          const argv = ["/bin/sh", "-c", shellCommand, program, "./job.sh", "/bin/echo"];
+          await expect(
+            prepareSystemRunMutableFileBinding({
+              command: { kind: "argv", argv, shellCommand },
+              cwd,
+              env: { PATH: cwd },
+            }),
+          ).resolves.toMatchObject({ ok: false, reason: "unsupported-command-shape" });
+        }
+      });
+    },
+  );
+
   it.runIf(process.platform !== "win32").each([
     ["python3", "./job.py"],
     ["pypy3", "./job.py"],
@@ -1512,6 +1533,9 @@ describe("mutable file operand binding", () => {
           ok: false,
           message: "SYSTEM_RUN_DENIED: shell expansion can change which command or script runs",
         });
+        const literal = command("$0", flag, option);
+        literal.argv[literal.argv.length - 1] = "./" + expanded;
+        expect(scriptPaths(await bind(literal, cwd))).toEqual([path.join(cwd, expanded)]);
         for (const request of [
           command('"$0"', flag, option),
           command("$0"),
@@ -1580,6 +1604,8 @@ describe("mutable file operand binding", () => {
         ["--prof"],
         ["--prof", "--no-prof"],
         ["--noprof"],
+        ["--report-signal=SIGQUIT", "--report-directory", ".", "--report-filename=run.json"],
+        ["--report-signal", "SIGQUIT", "--report-dir=.", "--report-filename", "run.json"],
         ["--test", "--experimental-test-coverage", "--test-coverage-lines=80"],
         ["--test", "--experimental-test-coverage", "--test-coverage-include=src/app.mjs"],
         ["--test", "--test-coverage-exclude", "src/*.mjs", "--test-coverage-include", "*.mjs"],
@@ -1618,6 +1644,15 @@ describe("mutable file operand binding", () => {
         ["--trace-opt", "--import", "./other.mjs", "./one.test.mjs"],
         ["--prof", "--require", "./other.mjs", "./one.test.mjs"],
         ["--prof-fixture", "./one.test.mjs"],
+        [
+          "--report-on-signal",
+          "--report-signal=SIGQUIT",
+          "--require",
+          "./other.mjs",
+          "./one.test.mjs",
+        ],
+        ["--report-unknown=SIGQUIT", "./one.test.mjs"],
+        ["--report-directory", "./one.test.mjs"],
         ["--trace-opt", "./one.test.mjs", "./other.mjs"],
         ["--trace-unknown-fixture", "./one.test.mjs"],
         ["--no-trace-unknown-fixture", "./one.test.mjs"],

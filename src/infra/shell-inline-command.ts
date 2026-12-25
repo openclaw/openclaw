@@ -521,8 +521,7 @@ export function resolveShellPositionalTarget(
     (carrier.execTerminator &&
       !["bash", "zsh"].includes(normalizeExecutableToken(argv[0] ?? ""))) ||
     (execOptions && token.startsWith("-")) ||
-    (!slots[0]?.quoted &&
-      (inline.globSubst || /\s/u.test(token) || hasPositionalGlob(token, inline)))
+    (!slots[0]?.quoted && (/\s/u.test(token) || hasPositionalGlob(token, inline)))
   ) {
     return "unstable";
   }

@@ -150,6 +150,56 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(await inspect(`${forward} ./ordinary -c 'python3 -c pass'`)).toBeNull();
   });
 
+  it("inspects literal positional receiver names and interpreter options", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const python = makeExecutable(cwd, "python3.12");
+    fs.symlinkSync(python, path.join(cwd, "python-link"));
+    fs.symlinkSync("/bin/echo", path.join(cwd, "runner"));
+    fs.symlinkSync("/bin/bash", path.join(cwd, "runner "));
+    const inspect = async (name: string, payload: string) => {
+      const result = await evaluate(`sh -c '"$0" "$@"' '${name}' -c '${payload}'`, {
+        cwd,
+        env: shellEnv(cwd),
+      });
+      return detectInlineEvalInSegments(result.segments);
+    };
+    expect(await inspect("runner", "python3 -c pass")).toBeNull();
+    expect(await inspect("./runner ", "python3 -c pass")).toMatchObject({ flag: "-c" });
+    expect(await inspect("runner ", "python3 -c pass")).toMatchObject({ flag: "-c" });
+    expect(await inspect("./python-link", "pass")).toMatchObject({ flag: "-c" });
+    expect(await inspect("python-link", "pass")).toMatchObject({ flag: "-c" });
+    expect(await inspect("./missing ", "python3 -c pass")).toBeTruthy();
+  });
+
+  it.each(["/bin/bash", "/usr/bin/env"])(
+    "does not delegate or save a program rule for a link to %s",
+    async (target) => {
+      const cwd = fs.realpathSync(makeExecApprovalsTempDir());
+      fs.mkdirSync(path.join(cwd, "~"));
+      fs.symlinkSync(target, path.join(cwd, "~", "runner"));
+      const env = { ...shellEnv(), HOME: cwd };
+      const payload = '"$0" "$@"';
+      const argv = ["/bin/sh", "-c", payload, "~/runner", "-c", "echo blue"];
+      const command = `/bin/sh -c '${payload}' '~/runner' -c 'echo blue'`;
+      const result = await evaluate(command, {
+        cwd,
+        env,
+        allowlist: [{ pattern: fs.realpathSync(target) }],
+      });
+      expect(result.allowlistSatisfied).toBe(false);
+      expect(
+        await resolveAllowAlwaysPatternEntries({ cwd, env, segments: result.segments }),
+      ).toEqual([]);
+      const exact = {
+        pattern: fs.realpathSync("/bin/sh"),
+        argPattern: buildCwdBoundHashedArgPattern(argv, cwd, process.platform),
+      };
+      expect((await evaluate(command, { cwd, env, allowlist: [exact] })).allowlistSatisfied).toBe(
+        true,
+      );
+    },
+  );
+
   it("preserves argument restrictions on a shell alias", async () => {
     const cwd = fs.realpathSync(makeExecApprovalsTempDir());
     const shell = makeExecutable(cwd, "shell");
@@ -734,6 +784,18 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
       expect((await evaluate(command, options)).allowlistSatisfied, command).toBe(allowed);
     }
   });
+
+  it.runIf(fs.existsSync("/bin/zsh"))(
+    "delegates a literal Zsh program with glob substitution enabled",
+    async () => {
+      const cwd = makeExecApprovalsTempDir();
+      const pattern = makeExecutable(cwd, "report");
+      const options = { cwd, allowlist: [{ pattern }] };
+      const prefix = `/bin/zsh -f -o GLOB_SUBST -c '$0 "$@"' `;
+      expect((await evaluate(prefix + "./report blue", options)).allowlistSatisfied).toBe(true);
+      expect((await evaluate(prefix + "'./report blue'", options)).allowlistSatisfied).toBe(false);
+    },
+  );
 
   it("uses the decoded value of a quoted pattern joined to another word part", async () => {
     const cwd = makeExecApprovalsTempDir();

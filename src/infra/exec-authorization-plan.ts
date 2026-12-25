@@ -32,7 +32,7 @@ import {
 import {
   isInstalledCommand,
   isPosixScriptShell,
-  resolveExternalLauncher,
+  resolveLiteralExecutable,
 } from "./exec-command-resolution.js";
 import {
   extractBindableShellWrapperInlineCommand,
@@ -364,10 +364,10 @@ export async function detectResolvedInlineEval(
   const inspection = inspectInlineEvalArgv(argv, false, realPath);
   let step = inspection.next();
   while (!step.done) {
-    const receiver = await resolveExternalLauncher(step.value, {
+    const receiver = await resolveLiteralExecutable(step.value[0] ?? "", {
       cwd: context.cwd,
       env: context.env,
-      shellCommand: false,
+      useCache: false,
     });
     step = inspection.next(receiver.resolvedRealPath);
   }
