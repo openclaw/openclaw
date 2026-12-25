@@ -108,7 +108,9 @@ export function buildCliRespawnPlan(
       !childEnv.NODE_EXTRA_CA_CERTS
     ) {
       childEnv.NODE_EXTRA_CA_CERTS = autoNodeExtraCaCerts;
-      childEnv[OPENCLAW_NODE_EXTRA_CA_CERTS_READY] = "1";
+      if (env.NODE_EXTRA_CA_CERTS === undefined) {
+        childEnv[OPENCLAW_NODE_EXTRA_CA_CERTS_READY] = "1";
+      }
       needsRespawn = true;
     }
   }

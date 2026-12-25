@@ -491,11 +491,17 @@ describe("runNodeDaemonInstall", () => {
       ca: "/state/secret-egress-proxy/gateway-1/trust-bundle.pem",
       expected: "/opt/installed.pem",
     },
-  ])("on reinstall $name", async ({ ca, ready, expected }) => {
+    {
+      name: "keeps the installed CA in its environment file",
+      source: "file" as const,
+      expected: "/opt/installed.pem",
+    },
+  ])("on reinstall $name", async ({ ca, ready, source, expected }) => {
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue({
       programArguments: [NODE_RUNTIME_PATH, "node", "run"],
       environment: { NODE_EXTRA_CA_CERTS: "/opt/installed.pem" },
+      ...(source ? { environmentValueSources: { NODE_EXTRA_CA_CERTS: source } } : {}),
     });
 
     await withEnvAsync(
@@ -504,6 +510,7 @@ describe("runNodeDaemonInstall", () => {
     );
 
     expect(installedPlan().environment?.NODE_EXTRA_CA_CERTS).toBe(expected);
+    expect(installedPlan().environmentValueSources?.NODE_EXTRA_CA_CERTS).toBe(source);
   });
 
   it.each<{

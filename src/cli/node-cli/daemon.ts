@@ -364,6 +364,8 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       installed: existingManagedCommand,
     });
   }
+  const installedCaSource =
+    existingManagedCommand?.environmentValueSources?.NODE_EXTRA_CA_CERTS ?? "inline";
   const updateSelectors =
     process.platform === "win32" ? [] : formatNodeStateSelectors(environment, shellState);
   const updateCommand = formatCliCommand("openclaw node install --force", installEnv).replace(
@@ -415,6 +417,11 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
             workingDirectory,
             environment,
             environmentValueSources: {
+              ...(installedCaSource !== "inline" &&
+              environment.NODE_EXTRA_CA_CERTS ===
+                existingManagedCommand?.environment?.NODE_EXTRA_CA_CERTS
+                ? { NODE_EXTRA_CA_CERTS: installedCaSource }
+                : {}),
               OPENCLAW_GATEWAY_TOKEN: "file",
               OPENCLAW_GATEWAY_PASSWORD: "file", // pragma: allowlist secret
               CF_ACCESS_CLIENT_ID: "file",
