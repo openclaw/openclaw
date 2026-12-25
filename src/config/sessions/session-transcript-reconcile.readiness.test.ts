@@ -117,11 +117,8 @@ it("asks busy readers once per traversal and keeps a finished scan when a writer
     expect(await scansSeen([at("a-000"), lostTurn, done])).toEqual([undefined, true, true]);
     expect(scanReads()).toHaveLength(1);
     read.mockClear();
-    read.mockRejectedValue(
-      new WorkerTaskError("worker task capacity reached", "overloaded", {
-        capacityAvailable: createDeferred().promise,
-      }),
-    );
+    // Without a capacity signal each scan makes one attempt, so the count does not depend on timers.
+    read.mockRejectedValue(new WorkerTaskError("worker task capacity reached", "overloaded"));
     expect(await scansSeen([at("a-000"), at("a-050"), at("a-100"), done])).toEqual([
       undefined,
       undefined,
