@@ -498,7 +498,7 @@ it.skipIf(process.platform !== "win32")(
       await fs.mkdir(nodeDir, { recursive: true });
       await fs.mkdir(path.dirname(adjacentCli), { recursive: true });
       await fs.mkdir(path.dirname(prefixCli), { recursive: true });
-      await fs.link(process.execPath, node);
+      await fs.writeFile(node, "");
       await fs.writeFile(npmCmd, "");
       await fs.writeFile(
         prefixScript,
@@ -537,6 +537,55 @@ it.skipIf(process.platform !== "win32")(
         [node, prefixCli],
       ]);
       expect(viewCalls[0]?.slice(2)).toEqual(["view", "openclaw@latest"]);
+    });
+  },
+);
+
+it.skipIf(process.platform !== "win32")(
+  "uses the Node executable beside a selected Windows npm.cmd",
+  async () => {
+    await withTestDir({ prefix: "openclaw-update-check-npm-launcher-node-" }, async (root) => {
+      const gatewayNodeDir = path.join(root, "gateway-node");
+      const gatewayNode = path.join(gatewayNodeDir, "node.exe");
+      const npmDir = path.join(root, "stock npm");
+      const launcherNode = path.join(npmDir, "node.exe");
+      const npmCmd = path.join(npmDir, "npm.cmd");
+      const prefixScript = path.join(npmDir, "node_modules", "npm", "bin", "npm-prefix.js");
+      const prefix = path.join(root, "global prefix");
+      const prefixCli = path.join(prefix, "node_modules", "npm", "bin", "npm-cli.js");
+      await fs.mkdir(gatewayNodeDir, { recursive: true });
+      await fs.mkdir(path.dirname(prefixScript), { recursive: true });
+      await fs.mkdir(path.dirname(prefixCli), { recursive: true });
+      await fs.writeFile(gatewayNode, "");
+      await fs.writeFile(launcherNode, "");
+      await fs.writeFile(npmCmd, "");
+      await fs.writeFile(prefixScript, "");
+      await fs.writeFile(prefixCli, "");
+      const calls: string[][] = [];
+      vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) => {
+        calls.push(argv);
+        if (argv[1] === prefixScript) {
+          return {
+            stdout: `${prefix}
+`,
+            stderr: "",
+            code: 0,
+          } as never;
+        }
+        return { stdout: JSON.stringify({ version: "2026.12.21" }), stderr: "", code: 0 } as never;
+      });
+
+      const runner = createNpmMetadataCommandRunner({
+        node: gatewayNode,
+        env: { PATH: npmDir, PATHEXT: ".EXE;.CMD" },
+      });
+
+      assert(runner);
+      await runner(["npm", "view", "openclaw@latest"], { timeoutMs: 1000 });
+      expect(calls).toEqual([
+        [launcherNode, prefixScript],
+        [launcherNode, prefixCli, "view", "openclaw@latest"],
+      ]);
     });
   },
 );

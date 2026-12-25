@@ -104,6 +104,11 @@ async function resolveLauncherNpmCli(
   return fs.existsSync(cli) ? cli : undefined;
 }
 
+function resolveLauncherNode(node: string, npmCommand: string): string {
+  const sibling = path.join(path.dirname(npmCommand), "node.exe");
+  return fs.existsSync(sibling) ? sibling : node;
+}
+
 async function resolveDirectNpmCommand(
   node: string,
   npmCommand: string,
@@ -119,8 +124,9 @@ async function resolveDirectNpmCommand(
   if (basename !== "npm.cmd") {
     return undefined;
   }
-  const cli = await resolveLauncherNpmCli(node, npmCommand, options);
-  return cli ? [node, cli] : undefined;
+  const launcherNode = resolveLauncherNode(node, npmCommand);
+  const cli = await resolveLauncherNpmCli(launcherNode, npmCommand, options);
+  return cli ? [launcherNode, cli] : undefined;
 }
 
 export function createNpmMetadataCommandRunner(

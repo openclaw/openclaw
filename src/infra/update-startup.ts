@@ -258,7 +258,11 @@ function formatRegistryFailureForLog(failure: string): string {
   if (/^(?:selector_[a-z_]+|exact_package_mismatch|unsupported_git_channel)$/u.test(failure)) {
     return failure;
   }
-  if (/^HTTP \d{3}$/u.test(failure) || failure === "TypeError: fetch failed") {
+  if (
+    /^HTTP \d{3}$/u.test(failure) ||
+    failure === "TypeError: fetch failed" ||
+    failure === "TimeoutError: request timed out"
+  ) {
     return failure;
   }
   const code =

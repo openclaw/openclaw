@@ -264,6 +264,13 @@ describe("scheduled update discovery and application", () => {
     [
       "stable",
       {
+        error: "TimeoutError: request timed out",
+      },
+      "TimeoutError: request timed out",
+    ],
+    [
+      "stable",
+      {
         error: "Error: Command failed during launch or output capture (UNKNOWN)",
       },
       "npm launch failed (UNKNOWN)",
