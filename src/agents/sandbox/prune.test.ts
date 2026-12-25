@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
@@ -174,7 +174,9 @@ beforeEach(async () => {
 });
 
 describe("maybePruneSandboxes", () => {
-  it("continues ordinary cleanup during a release trial and starts workspace preparation on commit", async () => {
+  it("continues ordinary cleanup during a release trial and starts workspace preparation on commit", async ({
+    signal,
+  }) => {
     const stateRoot = roots.make("sandbox-prune-release-trial-");
     const workspaceRoot = path.join(stateRoot, "sandboxes");
     await fs.mkdir(workspaceRoot);
@@ -221,11 +223,14 @@ describe("maybePruneSandboxes", () => {
           expect(backendMocks.removeRuntime).toHaveBeenCalledExactlyOnceWith(
             expect.objectContaining({ entry: current }),
           );
+          const resumed = Promise.withResolvers<void>();
+          persistentExecMocks.recoverSandboxPersistentExecOrphans.mockImplementationOnce(async () =>
+            resumed.resolve(),
+          );
           trial.mockReturnValue(undefined);
           committed.resolve();
-          await expect
-            .poll(() => persistentExecMocks.recoverSandboxPersistentExecOrphans.mock.calls.length)
-            .toBe(2);
+          await withinTest(resumed.promise, signal);
+          expect(persistentExecMocks.recoverSandboxPersistentExecOrphans).toHaveBeenCalledTimes(2);
           expect(admission).toHaveBeenCalledOnce();
           expect(runtimeMocks.error).toHaveBeenCalledWith(
             expect.stringContaining("test workspace admission reached"),
