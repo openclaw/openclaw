@@ -254,6 +254,17 @@ it("keeps the context handoff record on the reply accepted after a revision", as
 it.each([
   {
     name: "a quiet parent settle wake keeps its silent end without a revision pass",
+    reply: "Work finished.\nNO_REPLY",
+    params: {
+      prompt: "Subagent results are in.",
+      inputProvenance: { kind: "inter_session" as const, sourceTool: "subagent_settle" },
+    },
+    prompts: 1,
+    visible: false,
+  },
+  {
+    name: "a quiet parent settle wake with a carriage return line break stays quiet",
+    reply: "Work finished.\rNO_REPLY",
     params: {
       prompt: "Subagent results are in.",
       inputProvenance: { kind: "inter_session" as const, sourceTool: "subagent_settle" },
@@ -263,6 +274,7 @@ it.each([
   },
   {
     name: "a user turn with the same reply still runs the revision pass",
+    reply: "Work finished.\nNO_REPLY",
     params: {},
     prompts: 2,
     visible: true,
@@ -270,7 +282,7 @@ it.each([
 ])(
   "$name",
   async (testCase) => {
-    await withFinalizeRun("Work finished.\nNO_REPLY", async (finalize) => {
+    await withFinalizeRun(testCase.reply, async (finalize) => {
       const result = await finalize.run(testCase.params);
 
       const [prompts] = await finalize.peerPrompts();

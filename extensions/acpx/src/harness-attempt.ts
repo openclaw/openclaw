@@ -2292,7 +2292,12 @@ export async function runAcpHarnessAttempt(params: {
         input.inputProvenance.sourceTool === "subagent_settle" &&
         !isSubagentSessionKey(sessionKey) &&
         input.terminalReplyExpectation === "optional" &&
-        isSilentReplyText(answer.trimEnd().split("\n").at(-1));
+        isSilentReplyText(
+          answer
+            .trimEnd()
+            .split(/[\r\n]/u)
+            .at(-1),
+        );
       if (finalizeOutcome.action !== "revise") {
         finalPresentation = finalizeOutcome.finalPresentation;
       } else if (
