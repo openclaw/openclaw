@@ -3,6 +3,7 @@ import { DEVICE_FOLDER_MANIFEST_REF } from "../../worker/device-folder.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
 import type { WorkerEnvironmentRecord } from "./environment-record.js";
 import type { WorkerSessionPlacementRecord } from "./placement-record.js";
+import type { WorkerSessionPlacementStore } from "./placement-store.js";
 import { isExactAttachedEnvironment, isWorkerEnvironmentAttachedTo } from "./placement-target.js";
 import type { WorkerWorkspacePendingResult } from "./placement-workspace-result.types.js";
 
@@ -67,6 +68,13 @@ export function holdsUnsavedDeviceWorkspace(
     isPairedDeviceEnvironment(environment) &&
     isExactAttachedEnvironment(environment, placement)
   );
+}
+
+export async function hasAppliedWorkspaceSave(
+  placements: Pick<WorkerSessionPlacementStore, "loadWorkspaceReconciliation">,
+  pending: WorkerWorkspacePendingResult,
+): Promise<boolean> {
+  return Boolean((await placements.loadWorkspaceReconciliation(pending))?.appliedManifestRef);
 }
 
 export function isKeptPlacementWorkspace(

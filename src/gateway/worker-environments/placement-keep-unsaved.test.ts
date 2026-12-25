@@ -78,12 +78,14 @@ async function pairedDevice(
       throw new WorkerTunnelOwnerDisconnectedError();
     }
   });
+  const warn = vi.fn();
   const service = support.createService(
     support.createProvider({
       id: "device",
       supportedExecutionModes: ["worker-turn", "remote-exec"],
     }),
     {
+      logger: { warn },
       placementStore: createWorkerSessionPlacementGate(placements),
       tunnelManager: {
         status: () => "stopped",
@@ -103,7 +105,7 @@ async function pairedDevice(
     }
     return harness.tunnelHandle(ownerEpoch);
   });
-  return { placements, harness, service, active, attached, stop, environmentId };
+  return { placements, harness, service, active, attached, stop, warn, environmentId };
 }
 
 function expectFilesKept({ service, attached, active, environmentId }: PairedDevice) {
@@ -121,7 +123,7 @@ it.each([{ offline: false }, { offline: true }])(
   "stops a chat whose device files cannot be saved and keeps them for a week (offline: $offline)",
   async ({ offline }) => {
     const device = await pairedDevice({ offline });
-    const { harness, placements, service, stop, environmentId, active } = device;
+    const { harness, placements, service, stop, warn, environmentId, active } = device;
     await placements.beginWorkspaceReconciliation(
       journalOwner(active),
       workspaceJournal(active.workspaceBaseManifestRef, `sha256:${"d".repeat(64)}`),
@@ -146,6 +148,7 @@ it.each([{ offline: false }, { offline: true }])(
     support.testState.nowMs += 6 * DAY_MS;
     await service.reconcileEnvironment(environmentId);
     expectFilesKept(device);
+    expect(warn).toHaveBeenCalledTimes(offline ? 1 : 0);
 
     support.testState.nowMs += DAY_MS;
     stop.mockResolvedValue(undefined);

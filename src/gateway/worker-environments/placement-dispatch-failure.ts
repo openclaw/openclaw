@@ -26,7 +26,10 @@ import type {
 import type { WorkerEnvironmentService } from "./service.js";
 import { isTerminalWorkerEnvironmentState } from "./state.js";
 import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
-import { holdsUnsavedDeviceWorkspace } from "./unsaved-workspace-retention.js";
+import {
+  hasAppliedWorkspaceSave,
+  holdsUnsavedDeviceWorkspace,
+} from "./unsaved-workspace-retention.js";
 import { boundedWorkerError as boundedError } from "./worker-error.js";
 
 export type WorkerDispatchPlacement = WorkerSessionPlacementRecord;
@@ -212,7 +215,8 @@ export async function reportPendingWorkspaceResultFailure(params: {
   const unsaved =
     !reject &&
     !facts.moves.has(pending.sessionId) &&
-    holdsUnsavedDeviceWorkspace(environments.get(placement.environmentId), placement, pending);
+    holdsUnsavedDeviceWorkspace(environments.get(placement.environmentId), placement, pending) &&
+    !(await hasAppliedWorkspaceSave(placements, pending));
   const release =
     unsaved &&
     placement.state === "active" &&

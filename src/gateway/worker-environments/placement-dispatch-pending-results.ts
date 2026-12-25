@@ -24,6 +24,7 @@ import {
   sessionWorkspaceRoot,
 } from "./session-workspace.js";
 import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
+import { hasAppliedWorkspaceSave } from "./unsaved-workspace-retention.js";
 import { boundedWorkerError } from "./worker-error.js";
 import {
   isRetryableWorkspaceFenceError,
@@ -47,6 +48,7 @@ import {
   hasWorkerWorkspaceResultRef,
   isWorkerWorkspaceResultCleanupRef,
   preparedWorkerWorkspaceResultRef,
+  publishAppliedWorkerWorkspaceResult,
   restoreStagedWorkerWorkspaceResultFromCleanup,
   workerWorkspaceResultRef,
 } from "./workspace-result-staging.js";
@@ -219,22 +221,30 @@ export async function recoverPendingWorkspaceResults(
             );
             const canonicalStagedResultRef = workerWorkspaceResultRef(turnClaim.claimId);
             let stagedResultRef = pending.stagedResultRef;
+            const appliedResultRef =
+              !stagedResultRef &&
+              workspace.kind === "local" &&
+              (await hasAppliedWorkspaceSave(placements, pending))
+                ? await publishAppliedWorkerWorkspaceResult({
+                    root,
+                    claimId: turnClaim.claimId,
+                    assertCurrent: recovery.assertCurrent,
+                  })
+                : undefined;
+            const publishedResultRef = appliedResultRef ?? canonicalStagedResultRef;
             if (
               !stagedResultRef &&
-              (await hasWorkerWorkspaceResultRef({
-                root,
-                stagedResultRef: canonicalStagedResultRef,
-              }))
+              (await hasWorkerWorkspaceResultRef({ root, stagedResultRef: publishedResultRef }))
             ) {
               recovery.assertCurrent();
               await placements.recordStagedWorkspaceResult(
                 turnClaim,
-                canonicalStagedResultRef,
+                publishedResultRef,
                 workspace.kind === "repository" ? workspace.repository.workspaceId : undefined,
                 recovery.assertCurrent,
               );
               recovery.assertCurrent();
-              stagedResultRef = canonicalStagedResultRef;
+              stagedResultRef = publishedResultRef;
               stagedResultOwners.add(pending.sessionId);
             }
             if (

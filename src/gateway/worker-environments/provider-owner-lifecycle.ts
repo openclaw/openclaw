@@ -578,18 +578,21 @@ export function createWorkerProviderOwnerLifecycle(
     });
   };
 
-  const stoppedUnsavedOwners = new Set<string>();
+  const stoppedUnsavedOwners = new Map<string, boolean>();
   const stopUnsavedOwner = async (record: WorkerEnvironmentRecord): Promise<void> => {
-    if (stoppedUnsavedOwners.has(record.environmentId)) {
+    if (stoppedUnsavedOwners.get(record.environmentId)) {
       return;
     }
     try {
       await stopOwner(record);
-      stoppedUnsavedOwners.add(record.environmentId);
+      stoppedUnsavedOwners.set(record.environmentId, true);
     } catch (error) {
-      options.warn(
-        `Stopped device worker cleanup will retry (${record.environmentId}): ${boundedWorkerError(error)}`,
-      );
+      if (!stoppedUnsavedOwners.has(record.environmentId)) {
+        options.warn(
+          `Stopped device worker cleanup will retry (${record.environmentId}): ${boundedWorkerError(error)}`,
+        );
+      }
+      stoppedUnsavedOwners.set(record.environmentId, false);
     }
   };
 

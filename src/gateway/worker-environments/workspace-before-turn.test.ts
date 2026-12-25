@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, assert, beforeEach, expect, it } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { requireGit } from "../../agents/worktrees/git.js";
 import { reportPendingWorkspaceResultFailure } from "./placement-dispatch-failure.js";
 import type { WorkerSessionTurnClaim } from "./placement-record.js";
@@ -257,14 +257,23 @@ it("retains recovery custody when input publication fails before execution", asy
   });
 });
 
-it("keeps a conflicting device edit recoverable when the check after the save fails", async () => {
+it.each([
+  { copy: "copy recorded", folder: "worker-results" },
+  { copy: "copy not recorded", folder: "worker-result-candidates" },
+])("keeps an applied conflicting save when its last step fails ($copy)", async ({ folder }) => {
   const f = await fixture(undefined, "remote-exec");
   await fs.writeFile(path.join(f.local, "prior.txt"), "Gateway edit\n");
   await fs.writeFile(path.join(f.remote, "prior.txt"), "device edit\n");
   const claim = await f.claim("late-failure");
-  f.interruptFinalCheck();
+  if (folder === "worker-results") {
+    f.interruptFinalCheck();
+  } else {
+    const locked = path.join(f.local, ".git/refs/openclaw/worker-results");
+    await fs.mkdir(locked, { recursive: true });
+    await fs.writeFile(path.join(locked, `${claim.claimId}.lock`), "");
+  }
   const error: unknown = await f.execute(claim, false).catch((caught: unknown) => caught);
-  expect(error).toMatchObject({ message: expect.stringContaining("fixture device check failed") });
+  expect(error).toBeInstanceOf(Error);
   expect(await fs.readFile(path.join(f.remote, "prior.txt"), "utf8")).toBe("Gateway edit\n");
   const placement = placements.get(SESSION_ID);
   assert(placement?.state === "active");
@@ -286,20 +295,22 @@ it("keeps a conflicting device edit recoverable when the check after the save fa
     ),
   ).rejects.toBe(error);
   const [pending] = await placements.listPendingWorkspaceResultsAsync();
-  assert(pending?.stagedResultRef);
+  assert(pending);
+  const reportFailure = vi.fn(async () => {});
   await reportPendingWorkspaceResultFailure({
     placements,
     environments,
     pending,
-    recovery: { reportFailure: async () => {}, assertCurrent: () => {} },
+    recovery: { reportFailure, assertCurrent: () => {} },
     error,
   });
 
+  expect(reportFailure).toHaveBeenCalledExactlyOnceWith(expect.any(String), undefined);
   expect(await placements.listPendingWorkspaceResultsAsync()).toMatchObject([
-    { stagedResultRef: pending.stagedResultRef, recoveryRequestedAtMs: expect.any(Number) },
+    { claimId: claim.claimId, recoveryRequestedAtMs: expect.any(Number) },
   ]);
   await withStagedWorkerWorkspaceResult(
-    { root: f.local, stagedResultRef: pending.stagedResultRef },
+    { root: f.local, stagedResultRef: `refs/openclaw/${folder}/${claim.claimId}` },
     async ({ stagingRoot }) => {
       expect(await fs.readFile(path.join(stagingRoot, "prior.txt"), "utf8")).toBe("device edit\n");
     },

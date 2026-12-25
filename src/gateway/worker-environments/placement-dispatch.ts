@@ -62,7 +62,10 @@ import {
   snapshotWorkerAllocationProfile,
 } from "./service-validation.js";
 import type { WorkerEnvironmentService } from "./service.js";
-import { holdsUnsavedDeviceWorkspace } from "./unsaved-workspace-retention.js";
+import {
+  hasAppliedWorkspaceSave,
+  holdsUnsavedDeviceWorkspace,
+} from "./unsaved-workspace-retention.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
 
 type WorkerLocalDispatchBarrier = (params: {
@@ -638,7 +641,8 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
           (initial?.state === "active" || initial?.state === "draining") &&
           blocked?.claimId === pending.claimId &&
           holdsUnsavedDeviceWorkspace(environments.get(initial.environmentId), initial, blocked) &&
-          (initial.state === "active" || !(await findUnfinishedSave(options, initial)))
+          (initial.state === "active" || !(await findUnfinishedSave(options, initial))) &&
+          !(await hasAppliedWorkspaceSave(placements, blocked))
         ) {
           const claim = projectPlacementTurnClaim(initial);
           if (!claim) {

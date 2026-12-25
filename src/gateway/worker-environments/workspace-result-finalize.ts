@@ -42,7 +42,10 @@ import {
   WorkerTunnelOwnerDisconnectedError,
   type WorkerTunnelHandle,
 } from "./tunnel-contract.js";
-import { holdsUnsavedDeviceWorkspace } from "./unsaved-workspace-retention.js";
+import {
+  hasAppliedWorkspaceSave,
+  holdsUnsavedDeviceWorkspace,
+} from "./unsaved-workspace-retention.js";
 import type { placeChildOnParentProfile } from "./worker-session-tool-executor.js";
 import { latestDurableWorkspaceConflict, waitForTurnOperation } from "./worker-turn-admission.js";
 import { prepareWorkerTurnAttachments } from "./worker-turn-attachments.js";
@@ -62,7 +65,10 @@ import {
   resumeWorkspaceAfterResultFailure,
   settleStagedWorkspaceResult,
 } from "./workspace-result-settlement.js";
-import { workerWorkspaceResultRef } from "./workspace-result-staging.js";
+import {
+  WORKER_INPUT_RESULT_SUFFIX,
+  workerWorkspaceResultRef,
+} from "./workspace-result-staging.js";
 
 type ActiveWorkerPlacement = Extract<WorkerSessionPlacementRecord, { state: "active" }>;
 type WorkspaceConflictReport = Required<WorkerWorkspaceResultConflict> & {
@@ -162,7 +168,8 @@ export async function recoverWorkspaceBeforeTurn(params: {
           params.environments.get(params.placement.environmentId),
           params.placement,
           pending,
-        )
+        ) &&
+        !(await hasAppliedWorkspaceSave(params.placements, pending))
       ) {
         await params.placements.abandonWorkspaceResult(pending, assertCurrent);
         return OUTDATED_WORKSPACE_NOTE;
@@ -278,7 +285,7 @@ export async function reconcileWorkspaceAfterTurn(params: {
       let resumeAttempted = false;
       try {
         const stagedResultRef = workerWorkspaceResultRef(
-          params.turnClaim.claimId + (params.beforeTurn ? "-inputs" : ""),
+          params.turnClaim.claimId + (params.beforeTurn ? WORKER_INPUT_RESULT_SUFFIX : ""),
         );
         const reconciliation = await params.tunnel.reconcileWorkspace(
           createWorkerWorkspaceReconcileRequest({
@@ -405,12 +412,14 @@ export async function reconcileWorkspaceAfterTurn(params: {
     if (params.beforeTurnSignal?.aborted && error === params.beforeTurnSignal.reason) {
       throw error;
     }
+    const pending = params.placements.preparedWorkspaceResult(params.turnClaim);
     const unsaved =
-      params.placements.preparedWorkspaceResult(params.turnClaim)?.workspaceAcceptedAtMs === null &&
+      pending?.workspaceAcceptedAtMs === null &&
       holdsUnsavedDeviceWorkspace(
         params.environments.get(currentPlacement.environmentId),
         currentPlacement,
-      );
+      ) &&
+      !(await hasAppliedWorkspaceSave(params.placements, pending).catch(() => true));
     await createWorkerWorkspaceConflictTranscriptHandlers(transcriptTarget, assertResultCurrent)
       .reportFailure(
         workspaceError(error),
