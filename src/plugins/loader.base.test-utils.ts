@@ -36,6 +36,7 @@ import {
 } from "./loader.test-fixtures.js";
 import {
   writeSimplePlugin,
+  allowedPluginConfig,
   loadAllowedPlugin,
   cachedBundledTelegramDir,
   channelPluginSource,
@@ -342,12 +343,7 @@ describe("loadOpenClawPlugins", () => {
   it("can load scoped plugins from a supplied manifest registry without rereading manifests", () => {
     useNoBundledPlugins();
     const plugin = writeSimplePlugin("supplied-manifest");
-    const config = {
-      plugins: {
-        load: { paths: [plugin.file] },
-        allow: [plugin.id],
-      },
-    };
+    const config = allowedPluginConfig(plugin);
     const manifestRegistry = loadPluginManifestRegistryCore({ config });
     fs.rmSync(path.join(plugin.dir, "openclaw.plugin.json"));
 
@@ -364,12 +360,7 @@ describe("loadOpenClawPlugins", () => {
   it("loads scoped plugins from the current metadata snapshot without rediscovering manifests", () => {
     useNoBundledPlugins();
     const plugin = writeSimplePlugin("snapshot-manifest");
-    const config = {
-      plugins: {
-        load: { paths: [plugin.file] },
-        allow: [plugin.id],
-      },
-    };
+    const config = allowedPluginConfig(plugin);
     const metadataSnapshot = loadPluginMetadataSnapshot({ config, env: process.env });
     setCurrentPluginMetadataSnapshot(metadataSnapshot, { config, env: process.env });
     fs.rmSync(path.join(plugin.dir, "openclaw.plugin.json"));
@@ -400,12 +391,7 @@ describe("loadOpenClawPlugins", () => {
       activate: false,
       cache: false,
       config,
-      activationSourceConfig: {
-        plugins: {
-          load: { paths: [sourcePlugin.file] },
-          allow: [sourcePlugin.id],
-        },
-      },
+      activationSourceConfig: allowedPluginConfig(sourcePlugin),
       onlyPluginIds: [sourcePlugin.id],
     });
 
@@ -1573,12 +1559,7 @@ describe("loadOpenClawPlugins", () => {
     const loadOptions = {
       cache: false,
       workspaceDir: plugin.dir,
-      config: {
-        plugins: {
-          load: { paths: [plugin.file] },
-          allow: ["reload-rollback"],
-        },
-      },
+      config: allowedPluginConfig(plugin),
       onlyPluginIds: ["reload-rollback"],
     };
 
@@ -1662,12 +1643,7 @@ describe("loadOpenClawPlugins", () => {
     const baseOptions = {
       cache: false,
       workspaceDir: goodPlugin.dir,
-      config: {
-        plugins: {
-          load: { paths: [goodPlugin.file] },
-          allow: ["context-engine-reload"],
-        },
-      },
+      config: allowedPluginConfig(goodPlugin),
       onlyPluginIds: ["context-engine-reload"],
     };
     const activeRegistry = loadOpenClawPlugins(baseOptions);
@@ -1683,12 +1659,7 @@ describe("loadOpenClawPlugins", () => {
       loadOpenClawPlugins({
         ...baseOptions,
         workspaceDir: failingPlugin.dir,
-        config: {
-          plugins: {
-            load: { paths: [failingPlugin.file] },
-            allow: ["context-engine-reload"],
-          },
-        },
+        config: allowedPluginConfig(failingPlugin),
         throwOnLoadError: true,
       }),
     ).toThrow("context engine reload failed");
