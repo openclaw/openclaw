@@ -109,6 +109,18 @@ export async function waitForGatewayHealthyListener(params: {
     if (!snapshot.healthy && attempt < attempts) {
       attempt += 1;
       await sleep(delayMs, params.signal);
+      if (previousLockIdentity) {
+        const currentLockIdentity = await readActiveGatewayLockIdentity({ env: params.env }).catch(
+          () => null,
+        );
+        if (
+          currentLockIdentity &&
+          !isSameGatewayLockIdentity(previousLockIdentity, currentLockIdentity)
+        ) {
+          port = currentLockIdentity.port;
+          expectedListenerPid = currentLockIdentity.pid;
+        }
+      }
       continue;
     }
     return snapshot;

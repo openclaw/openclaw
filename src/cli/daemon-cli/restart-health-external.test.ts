@@ -130,6 +130,29 @@ it.each([
   }
 });
 
+it.each([
+  { move: "on the same port", port: 18789 },
+  { move: "on a new port", port: 19773 },
+])("follows a second replacement $move after the first one dies", async ({ port }) => {
+  inspectPortUsage.mockImplementation(async (checkedPort: number) =>
+    checkedPort === port
+      ? portUsage([{ pid: 4400, commandLine: "openclaw-gateway" }], { port })
+      : portUsage([], { port: checkedPort }),
+  );
+  const previousLockIdentity = mockGatewayLockReplacement();
+  const first = { ...previousLockIdentity, ownerId: "first-replacement", pid: 4300, port };
+  readActiveGatewayLockIdentity
+    .mockResolvedValueOnce(first)
+    .mockResolvedValue({ ...first, ownerId: "second-replacement", pid: 4400 });
+
+  const snapshot = await waitForListener({ previousLockIdentity, attempts: 2 });
+
+  expect(snapshot.healthy).toBe(true);
+  expect(snapshot.portUsage.port).toBe(port);
+  expect(callGateway).toHaveBeenCalledTimes(1);
+  expect(sleep).toHaveBeenCalledTimes(2);
+});
+
 it("bounds replacement health after an indefinite previous-owner wait", async () => {
   inspectPortUsage.mockResolvedValue(portUsage());
   const previousLockIdentity = mockGatewayLockReplacement();
