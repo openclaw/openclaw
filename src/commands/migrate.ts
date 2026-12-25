@@ -92,7 +92,10 @@ async function createInteractiveMigrationPlanWithAuthPrompt(
   return plan;
 }
 
-function assertVerifyPluginAppsProvider(providerId: string, opts: MigrateCommonOptions): void {
+function assertMigrationOptions(providerId: string, opts: MigrateCommonOptions): void {
+  if (opts.source !== undefined && !opts.source.trim()) {
+    throw new Error("--from must not be blank");
+  }
   if (opts.verifyPluginApps && providerId !== "codex") {
     throw new Error("--verify-plugin-apps is only supported for Codex migrations.");
   }
@@ -275,7 +278,7 @@ export async function migratePlanCommand(
     );
   }
   const resolvedOpts = resolveDefaultIncludeSecrets(opts);
-  assertVerifyPluginAppsProvider(providerId, resolvedOpts);
+  assertMigrationOptions(providerId, resolvedOpts);
   if (!provider) {
     return await withMigrationProvider(
       providerId,
@@ -330,7 +333,7 @@ export async function migrateApplyCommand(
       `Migration provider is required. Run ${formatCliCommand("openclaw migrate list")} to choose one.`,
     );
   }
-  assertVerifyPluginAppsProvider(providerId, opts);
+  assertMigrationOptions(providerId, opts);
   if (opts.noBackup && !opts.force) {
     throw new Error("--no-backup requires --force because it skips the automatic rollback copy.");
   }
@@ -389,7 +392,7 @@ export async function migrateDefaultCommand(
       items: [],
     };
   }
-  assertVerifyPluginAppsProvider(providerId, opts);
+  assertMigrationOptions(providerId, opts);
   if (!provider) {
     return await withMigrationProvider(
       providerId,
