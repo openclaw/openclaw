@@ -10,13 +10,12 @@ import * as auditReaders from "../../infra/sqlite-audit-record-store.async.js";
 import { createSqliteAuditRecordStore } from "../../infra/sqlite-audit-record-store.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import * as stateReader from "../../state/openclaw-state-db-readonly.js";
-import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import {
   SYSTEM_AGENT_AUDIT_MAX_ENTRIES,
   SYSTEM_AGENT_AUDIT_SCOPE,
   type SystemAgentAuditEntry,
 } from "../../system-agent/audit.js";
-import { withTestDir } from "../../test-helpers/temp-dir.js";
+import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import {
   listSystemChanges,
@@ -75,13 +74,14 @@ function createAuditStores(env: NodeJS.ProcessEnv) {
   };
 }
 
+const tempDirs = useStateDatabaseTempDirs();
+
 function withAuditStores(
   run: (fixture: ReturnType<typeof createAuditStores> & { stateDir: string }) => Promise<void>,
 ) {
-  return withTestDir({ prefix: "openclaw-system-changes-" }, (stateDir) => {
-    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-    return run({ ...createAuditStores(process.env), stateDir });
-  });
+  const stateDir = tempDirs.make("openclaw-system-changes-");
+  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+  return run({ ...createAuditStores(process.env), stateDir });
 }
 
 function writeConfigs(
@@ -133,37 +133,32 @@ function seedOperation(
 }
 
 describe("openclaw.changes.list", () => {
-  afterEach(async () => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-    await closeOpenClawStateDatabaseAsync();
-  });
+  afterEach(() => vi.unstubAllEnvs());
 
   it("does not disclose a delayed rejected read", async () => {
-    await withTestDir({ prefix: "openclaw-system-changes-delayed-" }, async (stateDir) => {
-      vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-      const read =
-        createDeferredCore<
-          Awaited<ReturnType<typeof stateReader.executeExistingOpenClawStateRead>>
-        >();
-      vi.spyOn(stateReader, "executeExistingOpenClawStateRead")
-        .mockReturnValueOnce(read.promise)
-        .mockResolvedValue({
-          ok: true,
-          sourceAdmitted: true,
-          type: "diagnostic.latest",
-          entries: [],
-        });
-      const { respond, pending } = requestChanges();
-      expect(respond).not.toHaveBeenCalled();
-      read.reject(new Error("audit reader refused"));
-      await pending;
-      expect(respond).toHaveBeenCalledExactlyOnceWith(
-        false,
-        undefined,
-        expect.objectContaining({ message: "audit reader refused" }),
-      );
-    });
+    const stateDir = tempDirs.make("openclaw-system-changes-delayed-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    const read =
+      createDeferredCore<
+        Awaited<ReturnType<typeof stateReader.executeExistingOpenClawStateRead>>
+      >();
+    vi.spyOn(stateReader, "executeExistingOpenClawStateRead")
+      .mockReturnValueOnce(read.promise)
+      .mockResolvedValue({
+        ok: true,
+        sourceAdmitted: true,
+        type: "diagnostic.latest",
+        entries: [],
+      });
+    const { respond, pending } = requestChanges();
+    expect(respond).not.toHaveBeenCalled();
+    read.reject(new Error("audit reader refused"));
+    await pending;
+    expect(respond).toHaveBeenCalledExactlyOnceWith(
+      false,
+      undefined,
+      expect.objectContaining({ message: "audit reader refused" }),
+    );
   });
 
   it("merges journals, collapses matching writes, and skips non-history records", async () => {

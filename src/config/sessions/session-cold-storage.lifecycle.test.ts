@@ -15,15 +15,15 @@ import * as directoryDurability from "../../infra/directory-durability.js";
 import { createVerifiedSqliteSnapshot } from "../../infra/sqlite-snapshot.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
+import { closeAgentAndStateDatabasesForTest } from "../../state/openclaw-agent-db-lifecycle.test-support.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
-  closeOpenClawAgentDatabasesAsync,
-  closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
   resolveIncognitoOpenClawAgentSqlitePath,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { setCanonicalUserPreferences } from "../../state/user-preferences.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withEnvAsync } from "../../test-utils/env.js";
@@ -123,8 +123,7 @@ afterEach(async () => {
   for (const storePath of stores.splice(0)) {
     await waitForSessionTranscriptIndexReconcile({ agentId: "main", path: storePath });
   }
-  await closeOpenClawAgentDatabasesAsync();
-  closeOpenClawAgentDatabasesForTest();
+  await closeAgentAndStateDatabasesForTest();
   tempDirs.cleanup();
 });
 
@@ -776,7 +775,7 @@ describe("cold current transcript lifecycle", () => {
         await expectDetachmentSkipped(enabled);
         expect(loadSessionEntry(scope)?.sessionId).toBe(scope.sessionId);
       } finally {
-        await closeOpenClawStateDatabaseByPathAsync(path.join(stateDir, "openclaw.sqlite"));
+        await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath());
       }
     });
   });
