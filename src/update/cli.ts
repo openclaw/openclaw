@@ -566,7 +566,7 @@ async function requestLocalGatewayRestart(
     return null;
   }
   try {
-    const response = await callGatewayBeforeDeadline<{ ok: boolean }>(deadline, {
+    const response = await callGatewayBeforeDeadline<{ ok: boolean; message?: string }>(deadline, {
       ...connection,
       method: "gateway.restart.request",
       params: { reason: "update.run" },
@@ -574,7 +574,7 @@ async function requestLocalGatewayRestart(
       prepareDispatchCurrent: releaseOpenClawStateDatabaseCustody,
     });
     if (!response.ok) {
-      throw new Error("The Gateway refused to restart into the prepared release.");
+      throw new Error(response.message ?? "The Gateway refused the restart.");
     }
     return connection;
   } catch (error) {
