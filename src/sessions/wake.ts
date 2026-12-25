@@ -20,6 +20,7 @@ import type { SessionPendingInputEndCause } from "../config/sessions/session-pen
 import { sleepWithAbort } from "../infra/backoff.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
+  createExecRequestOwner,
   holdExecRequestOwners,
   readExecRequestOwners,
   withExecRequestOwners,
@@ -58,11 +59,8 @@ export type OwedWake = {
    */
   admit: () => Promise<Admission>;
   options?: Pick<SessionEventOptions, "deliveryContext">;
-  /**
-   * After a restart the run that started the command is gone. This lets Stop find its result.
-   * The turn only gets its stop signal: a turn without owners knows its result was recovered.
-   */
-  standInOwner?: ExecRequestOwner;
+  /** The session the result came from; Stop looks for it there. */
+  sessionId: string;
 };
 
 type OwedWakeReceipt = {
@@ -75,6 +73,11 @@ type OwedWakeReceipt = {
 /** One producer's claim on a waiting result. Folded results carry the claims of all their parts. */
 type Part = { withdrawn: boolean; settled: Deferred<boolean> };
 type Waiting = OwedWake & {
+  /**
+   * After a restart the run that started the command is gone. This lets Stop find its result.
+   * The turn only gets its stop signal: a turn without owners knows its result was recovered.
+   */
+  standIn?: ExecRequestOwner;
   parts: Part[];
   releaseRequest: () => void;
   /** The loop is working on it, so only the loop may end it: its row may already hold others. */
@@ -103,11 +106,24 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
   if (same) {
     same.parts.push(part);
   } else {
+    const { agentId, storePath, sessionKey } = wake.owed.to;
+    const runId = wake.owed.originFacts?.sourceRunId;
+    const owners = readExecRequestOwners(wake.options ?? {});
+    const standIn = owners?.length
+      ? undefined
+      : createExecRequestOwner({
+          agentId,
+          storePath,
+          sessionKey,
+          sessionId: wake.sessionId,
+          runId,
+        });
     waiting.push({
       ...wake,
+      standIn,
       parts: [part],
       // Stop saves its decision at once; the loop may be asleep and only tidies up afterwards.
-      releaseRequest: holdExecRequestOwners(stopOwners(wake), () =>
+      releaseRequest: holdExecRequestOwners(standIn ? [standIn] : (owners ?? []), () =>
         withhold(wake.owed, "user-stop"),
       ),
     });
@@ -181,6 +197,10 @@ async function wakeOnce(waiting: Waiting[], head: Waiting, gateway: AbortSignal)
     }
     if (outcome.status === "cancelled" && !outcome.admissionDeferred) {
       return await end(waiting, head, "user-stop");
+    }
+    if (outcome.retryable === false) {
+      // For example, the chat was archived.
+      return await end(waiting, head, "failed");
     }
     throw new Error(outcome.error ?? "the turn did not start");
   } catch (error) {
@@ -265,10 +285,6 @@ async function gather(waiting: Waiting[], head: Waiting, admissions: Admission[]
   return target;
 }
 
-/** The requests whose Stop also ends this result. */
-const stopOwners = ({ standInOwner, options }: OwedWake): readonly ExecRequestOwner[] =>
-  standInOwner ? [standInOwner] : (readExecRequestOwners(options ?? {}) ?? []);
-
 /** Results of one run, of one kind and for one destination. */
 const turnKey = ({ owed, options }: Waiting) =>
   JSON.stringify([
@@ -279,8 +295,8 @@ const turnKey = ({ owed, options }: Waiting) =>
   ]);
 
 function sharesTurn(first: Waiting, next: Waiting): boolean {
-  const owners = new Set(stopOwners(first));
-  const nextOwners = new Set(stopOwners(next));
+  const owners = new Set(readExecRequestOwners(first.options ?? {}));
+  const nextOwners = new Set(readExecRequestOwners(next.options ?? {}));
   return (
     turnKey(first) === turnKey(next) &&
     owners.size === nextOwners.size &&
@@ -307,7 +323,7 @@ async function runTurn(item: Waiting, target: SessionEventTarget): Promise<Sessi
             contextKey: owed.id,
             sourceTurnId: owed.id,
             expectedTarget: target,
-            abortSignal: item.standInOwner?.signal,
+            abortSignal: item.standIn?.signal,
           },
           readExecRequestOwners(item.options ?? {}),
         ),
@@ -343,7 +359,8 @@ function withdraw(waiting: Waiting[], part: Part): boolean {
 
 const isStopped = (item: Waiting) =>
   item.parts.every((part) => part.withdrawn) ||
-  stopOwners(item).some((owner) => owner.signal.aborted);
+  item.standIn?.signal.aborted === true ||
+  readExecRequestOwners(item.options ?? {})?.some((owner) => owner.signal.aborted) === true;
 
 async function end(
   waiting: Waiting[],

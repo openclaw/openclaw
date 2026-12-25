@@ -23,7 +23,6 @@ import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
-import { createExecRequestOwner } from "../infra/exec-request-context.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import { isRecordedAudioFact, readPersistedMediaFacts } from "../media/media-facts.js";
@@ -356,7 +355,7 @@ export async function continueSessionQueuedInputs(
   };
   // Results owed to this chat go to its wake owner after the scan, so they never hold up a person.
   const owedResults: OwedWake[] = [];
-  const owedRequests = new Map<string, Omit<OwedWake, "owed">>();
+  const admitOwed = new Map<string, OwedWake["admit"]>();
   let through = -1;
   const admit = async (row: SessionPendingInputRow) => {
     assertCurrent();
@@ -390,17 +389,13 @@ export async function continueSessionQueuedInputs(
     try {
       if (owedKind && typeof owedText === "string") {
         const requester = JSON.stringify(owedSource) ?? "";
-        const sourceRunId = normalizeOptionalString(originFacts?.sourceRunId);
-        const requestKey = JSON.stringify([requester, sourceRunId]);
-        const request = owedRequests.get(requestKey) ?? {
-          requester,
-          admit: () =>
+        const admitRequester =
+          admitOwed.get(requester) ??
+          (() =>
             run(() =>
               captureOwedRequesterTarget(chatRef(target), owedSource, context, assertCurrent),
-            ),
-          standInOwner: createExecRequestOwner({ ...target, runId: sourceRunId }),
-        };
-        owedRequests.set(requestKey, request);
+            ));
+        admitOwed.set(requester, admitRequester);
         owedResults.push({
           owed: {
             id: row.idempotency_key,
@@ -408,11 +403,13 @@ export async function continueSessionQueuedInputs(
             kind: owedKind,
             text: owedText,
             originFacts: {
-              sourceRunId,
+              sourceRunId: normalizeOptionalString(originFacts?.sourceRunId),
               mcpTask: originFacts?.mcpTask === true || undefined,
             },
           },
-          ...request,
+          sessionId: target.sessionId,
+          requester,
+          admit: admitRequester,
         });
         return undefined;
       }

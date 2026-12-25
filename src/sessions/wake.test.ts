@@ -109,7 +109,6 @@ function owed(
     admit?: () => Promise<{ target: SessionEventTarget }>;
     requester?: string;
     request?: ExecRequestOwner;
-    standInOwner?: ExecRequestOwner;
     sourceRunId?: string;
   } = {},
 ) {
@@ -125,7 +124,7 @@ function owed(
     requester: options.requester ?? "owner",
     options: options.request && withExecRequestOwners({}, [options.request]),
     admit: options.admit ?? (async () => ({ target })),
-    standInOwner: options.standInOwner,
+    sessionId: "long-task",
   });
 }
 
@@ -214,12 +213,16 @@ test("Stop reaches a turn that already read a recovered result", async () => {
     );
     return { ...turn({ status: "completed" }), settled: running.promise };
   });
-  const run = { runId: "before-restart", agentId: "main", sessionKey };
-  const result = owed("a", { standInOwner: createExecRequestOwner(run) });
+  const result = owed("a", { sourceRunId: "before-restart" });
   await vi.advanceTimersByTimeAsync(1_000);
   expect(turns()).toEqual(["a"]);
 
-  const stop = captureExecRequestCancellation(run);
+  const stop = captureExecRequestCancellation({
+    runId: "before-restart",
+    agentId: "main",
+    sessionKey,
+    sessionId: "long-task",
+  });
   expect(stop.cancel()).toBe(true);
   await stop.settle();
   await expect(result.settled).resolves.toBe(false);
@@ -306,6 +309,16 @@ test("results stay separate and owed when combining them fails", async () => {
   await vi.advanceTimersByTimeAsync(2_000);
   expect(rows.size).toBe(0);
   expect(withheld).toEqual([]);
+});
+
+test("a chat that refuses the turn for good ends the result", async () => {
+  mocks.enqueue.mockImplementationOnce(() =>
+    turn({ status: "failed", executionStarted: false, error: "archived", retryable: false }),
+  );
+  const refused = owed("a");
+  await vi.advanceTimersByTimeAsync(1_000);
+  await expect(refused.settled).resolves.toBe(false);
+  expect(withheld).toEqual([["a", "failed"]]);
 });
 
 test("one requester's results keep their order when a wake fails", async () => {

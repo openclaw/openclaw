@@ -14,6 +14,7 @@ import type {
   GatewayContextResolver,
   GatewayRequestContext,
 } from "../gateway/server-methods/types.js";
+import { sleepWithAbort } from "../infra/backoff.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
 import { readExecRequestOwners, withExecRequestOwners } from "../infra/exec-request-context.js";
@@ -406,9 +407,12 @@ export async function captureOwedRequesterTarget(
   return { target, release: authorized.release };
 }
 
+const QUEUE_FULL_RETRY_MS = 1_000;
+
 /**
  * One attempt, right now. For a result that could not be saved, and for a cron run: its chat ends
- * with the run, so there is no later turn to wait for.
+ * with the run, so there is no later turn to wait for. A saved cron result does wait while the
+ * chat's queue is full; the end of the run or a Stop ends that wait.
  */
 async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) {
   // Does nothing when the turn read the result or the result was never saved.
@@ -420,18 +424,30 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
   try {
     const admission = await admit();
     release = admission.release;
-    const receipt = enqueueSessionEvent(owed.text, {
-      ...options,
-      agentId: owed.to.agentId,
-      sessionKey: owed.to.sessionKey,
-      source: "exec",
-      sourceRunId: owed.originFacts?.sourceRunId,
-      mcpTask: owed.originFacts?.mcpTask,
-      execResultStored: stored,
-      contextKey: owed.id,
-      sourceTurnId: owed.id,
-      expectedTarget: admission.target,
-    });
+    const enqueue = () =>
+      enqueueSessionEvent(owed.text, {
+        ...options,
+        agentId: owed.to.agentId,
+        sessionKey: owed.to.sessionKey,
+        source: "exec",
+        sourceRunId: owed.originFacts?.sourceRunId,
+        mcpTask: owed.originFacts?.mcpTask,
+        execResultStored: stored,
+        contextKey: owed.id,
+        sourceTurnId: owed.id,
+        expectedTarget: admission.target,
+      });
+    let receipt: ReturnType<typeof enqueue> | undefined;
+    while (!receipt) {
+      try {
+        receipt = enqueue();
+      } catch (error) {
+        if (!stored || !(error instanceof SystemEventQueueFullError)) {
+          throw error;
+        }
+        await sleepWithAbort(QUEUE_FULL_RETRY_MS, undefined, { ref: false });
+      }
+    }
     const settled = receipt.settled
       .then(async (outcome) => {
         if (outcome.status === "failed") {
@@ -529,6 +545,7 @@ async function notifyOnExit(
           const context = savedSource && resolveGatewayContext();
           const wake: OwedWake = {
             owed,
+            sessionId: target.sessionId,
             requester: JSON.stringify(operatorSource),
             admit: savedSource
               ? () =>
