@@ -121,7 +121,7 @@ function owed(
     requester?: string;
     request?: ExecRequestOwner;
     sourceRunId?: string;
-    mcpTask?: boolean;
+    mcpTask?: true;
   } = {},
 ) {
   rows.set(id, id);
