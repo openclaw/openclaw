@@ -85,13 +85,10 @@ function decodeHostReadCsv(buffer: Buffer, filePath?: string): string | undefine
   }
   let text: string;
   try {
-    // WHATWG shift_jis includes the Windows-31J (CP932) Excel export mappings.
     text = new TextDecoder("shift_jis", { fatal: true }).decode(buffer);
   } catch {
     return undefined;
   }
-  // Decoding alone is insufficient: many binary byte pairs are valid Shift JIS.
-  // Require printable, rectangular CSV records before admitting this fallback.
   if (textPrintableRatio(text) !== 1 || hasHtmlDocumentShape(text)) {
     return undefined;
   }
