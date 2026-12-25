@@ -306,15 +306,20 @@ export class DiscordRealtimeSpeakerSession {
           this.turns.handlePartialUserTranscript(text);
           return;
         }
-        if (text.trim()) {
-          this.recordQuestionFinal(text.trim());
-        }
+        const questionInput = text.trim() ? this.recordQuestionFinal(text.trim()) : undefined;
         if (this.policy.handlesAgentConsult) {
           return;
         }
-        void this.trackOperation(() => this.turns.handleFinalUserTranscript(text)).catch(
-          (error: unknown) => this.logRealtimeError(formatErrorMessage(error)),
-        );
+        void this.trackOperation(() =>
+          this.turns.handleFinalUserTranscript(text, () => {
+            if (!questionInput) return;
+            const index = this.replyInputs.indexOf(questionInput);
+            if (index >= 0) {
+              this.replyInputs.splice(index, 1);
+              this.lastReplyInput = questionInput;
+            }
+          }),
+        ).catch((error: unknown) => this.logRealtimeError(formatErrorMessage(error)));
       },
       onToolCall: (event, session) => {
         if (this.isStopped()) {
@@ -613,12 +618,17 @@ export class DiscordRealtimeSpeakerSession {
     this.pendingQuestions.length = 0;
   }
 
-  private recordQuestionFinal(text: string): void {
+  private recordQuestionFinal(text: string): DiscordRealtimeRecordingInput | undefined {
     this.recording.transcript(text);
     const input = this.pendingQuestions.shift();
     if (input) {
       this.questionReady.get(input)?.resolve();
+      const current = this.replyInputs.indexOf(input);
+      if (current > 0) {
+        this.replyInputs.splice(0, current);
+      }
     }
+    return input;
   }
 
   private recordAssistantFinal(text: string): void {
@@ -653,7 +663,18 @@ export class DiscordRealtimeSpeakerSession {
       }
       const question = this.questionReady.get(input);
       if (input.unavailable && question) {
-        await Promise.race([question.promise, this.assistantClosed.promise]);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            question.promise,
+            this.assistantClosed.promise,
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, 500);
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
       }
       const idle = this.recording.whenIdle();
       if (idle) {

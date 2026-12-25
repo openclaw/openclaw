@@ -118,6 +118,61 @@ defineDiscordVoiceTests((harness) => {
     );
   });
 
+  it("saves audio-only provider replies without waiting for leave", async () => {
+    const f = await fixture("bidi");
+    transcribeAudioFileMock.mockResolvedValue(unavailable);
+    await startTranscripts(f.manager, f.sink);
+    await f.audio(OWNER, 1);
+    lastRealtimeBridgeParams().onTranscript?.("assistant", "No user final.", true);
+    await vi.waitFor(
+      () => expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(["No user final."]),
+      { timeout: 2000 },
+    );
+  });
+
+  it.each(["queued", "unanswered", "ignored"])(
+    "orders a reply with a %s previous input",
+    async (kind) => {
+      const f = await fixture(kind === "ignored" ? "agent-proxy" : "bidi");
+      const batch = createDeferred<void>();
+      if (kind === "queued") transcribeAudioFileMock.mockResolvedValue(unavailable);
+      await startTranscripts(f.manager, f.sink);
+      await f.audio(OWNER, 1);
+      const provider = lastRealtimeBridgeParams();
+      if (kind !== "queued") provider.onTranscript?.("user", "An unrelated remark.", true);
+      transcribeAudioFileMock.mockImplementationOnce(async () => {
+        await batch.promise;
+        return kind === "queued" ? unavailable : { text: "Second question?" };
+      });
+      const previous = f.streams.get(OWNER);
+      const receiving = f.begin(OWNER);
+      try {
+        await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
+        f.streams.get(OWNER)!.end(Buffer.alloc(96_000, 2));
+        await receiving;
+        await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(2));
+        if (kind !== "ignored")
+          provider.onTranscript?.(
+            "user",
+            kind === "queued" ? "First question?" : "OpenClaw, second question?",
+            true,
+          );
+        provider.onTranscript?.("assistant", "Answer.", true);
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        expect(f.sink.mock.calls.map(([u]) => u.text)).not.toContain("Answer.");
+      } finally {
+        batch.resolve();
+        await f.entry.processingQueue;
+      }
+      await vi.waitFor(() =>
+        expect(f.sink.mock.calls.map(([u]) => u.text).slice(-2)).toEqual([
+          kind === "queued" ? "First question?" : "Second question?",
+          "Answer.",
+        ]),
+      );
+    },
+  );
+
   it("orders a late realtime question before the answer", async () => {
     const f = await fixture("bidi");
     transcribeAudioFileMock.mockResolvedValue(unavailable);

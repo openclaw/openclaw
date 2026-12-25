@@ -167,6 +167,7 @@ export class DiscordRealtimeRecording {
       return;
     }
     this.bytes += bytes;
+    this.idleCompletion ??= createDeferred<void>();
     this.finals.push({
       text,
       bytes,
@@ -200,6 +201,8 @@ export class DiscordRealtimeRecording {
     this.bytes -= this.finals.reduce((total, final) => total + final.bytes, 0);
     this.finals = [];
     if (!this.publishing) {
+      this.idleCompletion?.resolve();
+      this.idleCompletion = undefined;
       this.finishCompletion?.resolve();
     }
   }
@@ -209,7 +212,7 @@ export class DiscordRealtimeRecording {
       return;
     }
     this.publishing = true;
-    this.idleCompletion = createDeferred<void>();
+    this.idleCompletion ??= createDeferred<void>();
     try {
       while (this.finals.length > 0 && !this.stopped && this.inputs.size === 0) {
         const capture = this.capture;
@@ -231,8 +234,10 @@ export class DiscordRealtimeRecording {
       }
     } finally {
       this.publishing = false;
-      this.idleCompletion?.resolve();
-      this.idleCompletion = undefined;
+      if (this.finals.length === 0) {
+        this.idleCompletion?.resolve();
+        this.idleCompletion = undefined;
+      }
       if (this.finishCompletion) {
         this.close();
       }
