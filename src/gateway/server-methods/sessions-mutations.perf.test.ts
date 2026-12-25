@@ -339,6 +339,55 @@ test.each([{ color: "purple" }, { label: "Renamed" }, { label: " Taken " }])(
   },
 );
 
+test("sessions.patch archives sibling workers in one additional transaction", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    await captureRuntimeConfigAsyncReader()();
+    const key = "agent:main:archive-parent";
+    await seedSession(key, "parent", { updatedAt: 1 });
+    const siblings = Array.from({ length: 8 }, (_, index) => "agent:main:subagent:child-" + index);
+    const pinned = "agent:main:subagent:pinned";
+    for (const child of [...siblings, pinned]) {
+      await seedSession(child, child, {
+        spawnedBy: key,
+        updatedAt: 2,
+        ...(child === pinned ? { pinnedAt: 1 } : {}),
+      });
+    }
+    const activity = new Map(
+      siblings.map((child) => [child, loadSessionEntry(sessionScope(child))!.updatedAt]),
+    );
+    let commits = 0;
+    using _ = probe.admission(admission, (request, grant, callback) => {
+      callback(request, () => {
+        const granted = grant();
+        if (granted && request.stage === "commit") {
+          commits++;
+        }
+        return granted;
+      });
+    });
+    const respond = vi.fn();
+    const method = "sessions.patch";
+    await sessionMutationHandlers[method]!({
+      req: { type: "req", id: "archive-parent", method },
+      params: { key, archived: true, expectedSessionId: "parent" },
+      isWebchatConnect: () => false,
+      respond,
+      context: createSessionMutationContext(),
+      client: humanClient(),
+    });
+    expect(respond.mock.calls[0]?.[0]).toBe(true);
+    for (const child of siblings) {
+      expect(loadSessionEntry(sessionScope(child))).toMatchObject({
+        archivedAt: expect.any(Number),
+        updatedAt: activity.get(child),
+      });
+    }
+    expect(loadSessionEntry(sessionScope(pinned))?.archivedAt).toBeUndefined();
+    expect(commits).toBe(2);
+  });
+});
+
 test("sessions.patchMany archives 30 human sessions without transcript hydration", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     await captureRuntimeConfigAsyncReader()();
