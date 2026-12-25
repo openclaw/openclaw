@@ -123,6 +123,7 @@ const BASH_LONG_OPTIONS = new Set([
 export function createShellOptionScanner(argv: readonly string[], posix = true) {
   const shell = normalizeExecutableToken(argv[0] ?? "");
   let shOptionLetters = false;
+  let zshEquals = shell === "zsh";
   let magicEqualSubst = false;
   let globSubst = false;
   let extendedGlob = false;
@@ -166,6 +167,8 @@ export function createShellOptionScanner(argv: readonly string[], posix = true) 
         enabledOption = enabled ? option : undefined;
         if (option === "shoptionletters") {
           shOptionLetters = enabled;
+        } else if (option === "equals") {
+          zshEquals = enabled;
         } else if (option === "magicequalsubst") {
           magicEqualSubst = enabled;
         } else if (option === "globsubst") {
@@ -183,6 +186,7 @@ export function createShellOptionScanner(argv: readonly string[], posix = true) 
       enabledOption,
       changesQuoting,
       globSubst,
+      zshEquals,
       zshExpansion: magicEqualSubst || extendedGlob ? { magicEqualSubst, extendedGlob } : undefined,
     };
   };
@@ -308,6 +312,7 @@ function scanInlineCommand(
   globSubst?: boolean;
   extglob?: boolean;
   zshExpansion?: { magicEqualSubst: boolean; extendedGlob: boolean };
+  zshEquals?: boolean;
   postCommandOptions?: boolean;
   keywordMode?: boolean;
 } {
@@ -385,6 +390,7 @@ function scanInlineCommand(
           globSubst: option.globSubst,
           extglob,
           zshExpansion: option.zshExpansion,
+          zshEquals: option.zshEquals,
           startup,
           unsafeStartup,
         };
@@ -425,6 +431,7 @@ function scanInlineCommand(
         globSubst: option.globSubst,
         extglob,
         zshExpansion: option.zshExpansion,
+        zshEquals: option.zshEquals,
         postCommandOptions: commandIndex !== firstValue,
         keywordMode,
       };
@@ -479,9 +486,10 @@ export function resolvePosixInlineCommand(argv: readonly string[], supportsPlusO
   });
 }
 
-export function parseShellPositionalCarrier(command: string) {
+export function parseShellPositionalCarrier(command: string, bindingShell?: string) {
   const words = trimShellBoundaryWhitespace(command).split(/[ \t]+/u);
-  const start = words[0] === "exec" ? (words[1] === "--" ? 2 : 1) : 0;
+  const externalCommand = bindingShell === "zsh" && words[0] === "command";
+  const start = words[0] === "exec" || externalCommand ? (words[1] === "--" ? 2 : 1) : 0;
   const slots: { position: string; quoted: boolean }[] = [];
   for (let i = start; i < words.length; i++) {
     const match = /^("?)\$(?:([0-9@*])|\{([0-9@*])\})\1$/u.exec(words[i] ?? "");
@@ -491,7 +499,9 @@ export function parseShellPositionalCarrier(command: string) {
     }
     slots.push({ position, quoted: Boolean(match?.[1]) });
   }
-  return slots.length ? { slots, execOptions: start === 1, execTerminator: start === 2 } : null;
+  return slots.length
+    ? { slots, execOptions: start === 1, execTerminator: start === 2, externalCommand }
+    : null;
 }
 
 export function hasPositionalGlob(

@@ -531,17 +531,58 @@ describe("hardenApprovedExecutionPaths", () => {
   );
 
   it.runIf(process.platform !== "win32")(
+    "checks the retained shell before binding a positional program",
+    async () => {
+      const cwd = fs.realpathSync(createFixtureDir("positional-shell-"));
+      const pattern = path.join(cwd, "bash");
+      const report = path.join(cwd, "report");
+      for (const file of [pattern, report]) {
+        fs.writeFileSync(file, "", { mode: 0o755 });
+      }
+      const tail = ["-c", '"$0"', "./report"];
+      const command = [pattern, ...tail];
+      const exact = [{ pattern, argPattern: buildCwdBoundHashedArgPattern(command, cwd) }];
+      for (const launcher of ["./bash", pattern]) {
+        expect(
+          await buildSystemRunApprovalPlan({ command: [launcher, ...tail], cwd }),
+        ).toMatchObject({
+          ok: false,
+          message: expect.stringMatching(/launcher/i),
+        });
+      }
+      const selected = { ok: true, plan: { mutableFileOperand: { path: report, argvIndex: 3 } } };
+      expect(await buildSystemRunApprovalPlan({ command, cwd }, true, exact)).toMatchObject(
+        selected,
+      );
+      expect(
+        await buildSystemRunApprovalPlan({ command: ["/bin/sh", ...tail], cwd }),
+      ).toMatchObject(selected);
+      expect((await buildSystemRunApprovalPlan({ command, cwd }, true, [{ pattern }])).ok).toBe(
+        false,
+      );
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "refuses a mutable dispatcher when the node snapshot is needed for a script",
     async () => {
       const cwd = createFixtureDir("mutable-dispatcher-");
       writeFiles(cwd, [["job.mjs", ""]]);
-      for (const name of ["genv", "nice"]) {
+      for (const name of ["genv", "nice", "gtimeout"]) {
         const launcher = path.join(cwd, name);
         fs.writeFileSync(launcher, "", { mode: 0o755 });
-        const command = [launcher, process.execPath, "./job.mjs"];
+        const command = [
+          launcher,
+          ...(name === "gtimeout" ? ["5"] : []),
+          process.execPath,
+          "./job.mjs",
+        ];
         expect(await buildSystemRunApprovalPlan({ command, cwd })).toMatchObject({ ok: false });
         expect((await buildSystemRunApprovalPlan({ command, cwd }, false)).ok).toBe(true);
       }
+      fs.symlinkSync("gtimeout", path.join(cwd, "nohup"));
+      const command = ["./nohup", "5", process.execPath, "./job.mjs"];
+      expect((await buildSystemRunApprovalPlan({ command, cwd })).ok).toBe(false);
       expect(
         (await buildSystemRunApprovalPlan({ command: [process.execPath, "./job.mjs"], cwd })).ok,
       ).toBe(true);

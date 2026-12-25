@@ -156,17 +156,20 @@ export function resolvePosixShellScriptPath(file: string, cwd?: string): string 
 
 export function resolvePositionalShellProgram(
   argv: string[],
+  executable: string,
   inline = resolvePosixInlineCommand(argv),
-  carrier = inline.command ? parseShellPositionalCarrier(inline.command) : null,
+  carrier = inline.command ? parseShellPositionalCarrier(inline.command, executable) : null,
 ) {
   const selection = resolveShellPositionalTarget(argv, inline, carrier);
+  if (!selection || selection === "unstable") {
+    return selection;
+  }
+  const program = argv[selection.argvIndex] ?? "";
   if (
-    selection &&
-    selection !== "unstable" &&
-    !carrier?.execOptions &&
-    !carrier?.execTerminator &&
-    (SOURCE_EXECUTABLES.has(argv[selection.argvIndex] ?? "") ||
-      SHELL_CODE_BUILTINS.has(argv[selection.argvIndex] ?? ""))
+    (executable === "zsh" && program === "emulate" && !carrier?.externalCommand) ||
+    (!carrier?.execOptions &&
+      !carrier?.execTerminator &&
+      (SOURCE_EXECUTABLES.has(program) || SHELL_CODE_BUILTINS.has(program)))
   ) {
     return "unstable";
   }
@@ -193,7 +196,7 @@ export async function resolvePosixShellFileBinding(
       ? { argvIndex: operand.index, filePath }
       : { argvIndex: operand.index };
   }
-  const selection = resolvePositionalShellProgram(argv);
+  const selection = resolvePositionalShellProgram(argv, executable);
   if (!selection || selection === "unstable") {
     return selection;
   }

@@ -108,16 +108,27 @@ function physicalShellAlias(argv: string[], real?: string) {
     : null;
 }
 
-const ENV_LAUNCHERS = new Set(["env", "genv"]);
+const GNU_DISPATCHERS = new Set(["gchroot", "genv", "gnice", "gnohup", "gstdbuf", "gtimeout"]);
 
-export function isDispatchLauncher(token: string) {
-  return isDispatchWrapperExecutable(token) || ENV_LAUNCHERS.has(normalizeExecutableToken(token));
+function gnuDispatcher(token: string) {
+  const name = normalizeExecutableToken(token);
+  return GNU_DISPATCHERS.has(name) ? name.slice(1) : undefined;
 }
 
-export function inspectEnvLauncher(argv: string[], name = normalizeExecutableToken(argv[0] ?? "")) {
-  return ENV_LAUNCHERS.has(name)
-    ? inspectEnvInvocation(name === "env" ? argv : argv.with(0, "env"))
-    : undefined;
+export function dispatchLauncherName(token: string) {
+  return (
+    gnuDispatcher(token) ??
+    (isDispatchWrapperExecutable(token) ? normalizeExecutableToken(token) : undefined)
+  );
+}
+
+export function isDispatchLauncher(token: string) {
+  return dispatchLauncherName(token) !== undefined;
+}
+
+export function dispatchArgvForInspection(argv: string[]) {
+  const launcher = gnuDispatcher(argv[0] ?? "");
+  return launcher ? argv.with(0, launcher) : argv;
 }
 
 export function* inspectInlineEvalArgv(
@@ -136,7 +147,8 @@ export function* inspectInlineEvalArgv(
   let remainingChars = MAX_COMMAND_EXPLANATION_SOURCE_CHARS;
   let remainingWords = MAX_COMMAND_EXPLANATION_NODES;
   let shellDepth = 0;
-  let launcher: "shell" | "external" | undefined;
+  let launcher: "shell" | "external" | undefined =
+    lookup && !realPath && isDispatchLauncher(argv[0] ?? "") ? "external" : undefined;
   let changedCwd = false;
   let changedPath = false;
   const uncertain = (flag: string): InterpreterInlineEvalHit => {
@@ -150,7 +162,7 @@ export function* inspectInlineEvalArgv(
   };
   while (words.length > 0) {
     const token = words[0] ?? "";
-    const builtin = launcher === "shell" && ["exec", "command", "builtin"].includes(token);
+    const builtin: boolean = launcher === "shell" && ["exec", "command", "builtin"].includes(token);
     if (lookup && launcher && !builtin && words.length > 1) {
       if ((changedCwd && !token.startsWith("/")) || (changedPath && !token.includes("/"))) {
         return uncertain("<command>");
@@ -161,6 +173,7 @@ export function* inspectInlineEvalArgv(
       }
       words = words.with(0, real);
     }
+    words = dispatchArgvForInspection(words);
     const hit = detectInterpreterInlineEvalArgv(words);
     if (hit) {
       return hit;
@@ -168,7 +181,7 @@ export function* inspectInlineEvalArgv(
     const normalizedExecutable = normalizeExecutableToken(words[0] ?? "");
     if (!POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizedExecutable)) {
       let carried: string[] | null;
-      const env = lookup && inspectEnvLauncher(words, normalizedExecutable);
+      const env = lookup && normalizedExecutable === "env" && inspectEnvInvocation(words);
       if (env) {
         const { prelude, uncertainCwd } = env;
         if (!prelude) {
@@ -219,33 +232,34 @@ export function* inspectInlineEvalArgv(
       if (inline.changesQuoting && inline.command.includes("''")) {
         return uncertain("-c");
       }
-      const assignments = inline.keywordMode ? new Set<number>() : undefined;
+      const assignments = new Set<number>();
       let expansion = false;
       const payload = splitShellArgs(inline.command, {
         rejectShellSyntax: true,
-        onAssignment: assignments ? (index) => assignments.add(index) : undefined,
-        onUnquotedZshExpansion: (_, char) => {
-          expansion ||=
-            (char === "="
-              ? inline.zshExpansion?.magicEqualSubst
-              : inline.zshExpansion?.extendedGlob) === true;
+        onAssignment: (index) => {
+          if (inline.keywordMode || index === assignments.size) {
+            assignments.add(index);
+          }
+        },
+        onUnquotedZshExpansion: (_, char, atWordStart) => {
+          if (char === "=") {
+            expansion ||=
+              (atWordStart ? inline.zshEquals : inline.zshExpansion?.magicEqualSubst) === true;
+          } else {
+            expansion ||= inline.zshExpansion?.extendedGlob === true;
+          }
         },
       });
       if (!payload || expansion || payload.length > remainingWords) {
         return uncertain("-c");
       }
       remainingWords -= payload.length;
-      words = assignments
-        ? payload.filter((_, index) => !assignments.has(index))
-        : stripLeadingEnvAssignments(payload);
+      words = assignments.size ? payload.filter((_, index) => !assignments.has(index)) : payload;
       if (launcher) {
         launcher = "shell";
       }
       if (words.length !== payload.length) {
-        changedPath ||= payload.some(
-          (word, i) =>
-            (assignments?.has(i) ?? i < payload.length - words.length) && /^PATH\+?=/u.test(word),
-        );
+        changedPath ||= payload.some((word, i) => assignments.has(i) && /^PATH\+?=/u.test(word));
         const literal = detectInterpreterInlineEvalArgv(payload);
         if (literal) {
           return literal;

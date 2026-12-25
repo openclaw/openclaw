@@ -10,11 +10,12 @@ import {
 } from "./command-analysis/inline-eval.js";
 import {
   detectInlineEvalArgv,
-  inspectEnvLauncher,
+  dispatchArgvForInspection,
+  dispatchLauncherName,
   isDispatchLauncher,
   PYTHON_EXECUTABLE,
 } from "./command-analysis/risks.js";
-import { isEnvAssignmentToken } from "./command-carriers.js";
+import { inspectEnvInvocation, isEnvAssignmentToken } from "./command-carriers.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
 import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
 import { hasBlockingRisk } from "./exec-authorization-risks.js";
@@ -22,6 +23,7 @@ import {
   isPosixScriptShell,
   resolveCommandResolutionFromArgv,
   resolveExecutableRealPath,
+  resolveLiteralExecutable,
 } from "./exec-command-resolution.js";
 import { isInterpreterLikeSafeBin } from "./exec-safe-bin-runtime-policy.js";
 import {
@@ -130,8 +132,9 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
   const launchers: string[] = [];
   for (let depth = 0; ; depth++) {
     let next: string[] | null;
-    const invocation = inspectEnvLauncher(current);
-    if (invocation) {
+    const inspection = dispatchArgvForInspection(current);
+    if (normalizeExecutableToken(inspection[0] ?? "") === "env") {
+      const invocation = inspectEnvInvocation(inspection);
       uncertainCwd ||= invocation.uncertainCwd;
       const { prelude } = invocation;
       if (!prelude) {
@@ -149,7 +152,7 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
           !isPosixScriptShell(next[0] ?? "") && !resolveExecWrapperTrustPlan(next).dispatchChain;
       }
     } else {
-      const dispatch = unwrapKnownDispatchWrapperInvocation(current);
+      const dispatch = unwrapKnownDispatchWrapperInvocation(inspection);
       if (dispatch.kind === "blocked" && dispatch.ambiguousUtility) {
         ambiguousUtility = true;
         break;
@@ -899,6 +902,18 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   | { ok: true; argvIndex: number | null; programFile?: string; filePath?: string }
   | SystemRunBindingFailure
 > {
+  const first = params.argv[0] ?? "";
+  const launcher = dispatchLauncherName(first);
+  if (launcher && process.platform !== "win32") {
+    const { resolvedRealPath } = await resolveLiteralExecutable(first, {
+      cwd: params.cwd,
+      env: params.env,
+      useCache: false,
+    });
+    if (resolvedRealPath && dispatchLauncherName(resolvedRealPath) !== launcher) {
+      return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+    }
+  }
   const unwrapped = unwrapArgvForMutableOperand(params.argv);
   if (unwrapped.uncertainCwd) {
     return { ok: false, message: APPROVAL_DISPATCH_CWD_MESSAGE };

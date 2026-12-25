@@ -246,6 +246,23 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(await inspect(zsh, "'./run#' -p 42")).toBeNull();
     expect(await inspect(zsh, "./run\\# -p 42")).toBeNull();
     expect(await inspect(zsh + " +o EXTENDED_GLOB", "./run# -p 42")).toBeNull();
+    fs.mkdirSync(path.join(cwd, "MODE=blue"));
+    fs.symlinkSync(process.execPath, path.join(cwd, "MODE=blue/run"));
+    fs.symlinkSync("/bin/echo", path.join(cwd, "MODE=blue/plain"));
+    expect(await inspect("/bin/bash", "'MODE=blue/run' '--eval=42'")).toMatchObject({
+      flag: "--eval",
+    });
+    expect(await inspect("/bin/bash", "A='one' MODE\\=blue/run -p 42")).toMatchObject({
+      flag: "-p",
+    });
+    expect(await inspect("/bin/bash", "'MODE=blue/plain' -p 42")).toBeNull();
+    fs.symlinkSync("/bin/echo", path.join(cwd, "=run"));
+    expect(await inspect("/bin/zsh -f", "=run -p 42")).toBeTruthy();
+    expect(await inspect("/bin/zsh -f -o EQUALS", "=run -p 42")).toBeTruthy();
+    expect(await inspect("/bin/zsh -f", "'=run' -p 42")).toBeNull();
+    expect(await inspect("/bin/zsh -f", "\\=run -p 42")).toBeNull();
+    expect(await inspect("/bin/zsh -f +o EQUALS", "=run -p 42")).toBeNull();
+    expect(await inspect("/bin/zsh -f -o MAGIC_EQUAL_SUBST -o NO_EQUALS", "=run -p 42")).toBeNull();
   });
 
   it("checks the physical child of transparent dispatchers", async () => {
@@ -261,6 +278,13 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(await inspect("./forward -n 1 ./linked -p 42")).toMatchObject({ flag: "-p" });
     expect(await inspect("/usr/bin/nice ./linked --version")).toBeNull();
     expect(await inspect("/usr/bin/nice /bin/echo -p 42")).toBeNull();
+    fs.symlinkSync("/bin/echo", path.join(cwd, "lock"));
+    fs.symlinkSync(makeExecutable(cwd, "flock"), path.join(cwd, "nice"));
+    expect(await inspect("./nice ./lock ./linked -p 42")).toMatchObject({ flag: "-p" });
+    expect(await inspect("./nice ./lock /bin/echo -p 42")).toBeNull();
+    makeExecutable(cwd, "gtimeout");
+    expect(await inspect("./gtimeout 5 ./linked -p 42")).toMatchObject({ flag: "-p" });
+    expect(await inspect("./gtimeout 5 /bin/echo -p 42")).toBeNull();
   });
 
   it("keeps strict review for uncertain env split strings", async () => {
@@ -274,23 +298,53 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(await inspect(prefix + "-S '/bin/echo \"two words\"'")).toBeNull();
   });
 
-  it("withholds a positional dispatcher grant for genv and its alias", async () => {
-    const cwd = fs.realpathSync(makeExecApprovalsTempDir());
-    const pattern = makeExecutable(cwd, "genv");
-    fs.symlinkSync(pattern, path.join(cwd, "forward"));
-    const env = shellEnv(cwd);
-    for (const name of ["genv", "forward"]) {
-      const result = await evaluate(`/bin/sh -c '"$0" "$@"' ./${name} node ./job.mjs`, {
-        cwd,
-        env,
-        allowlist: [{ pattern }],
-      });
-      expect(result.allowlistSatisfied).toBe(false);
-      expect(
-        await resolveAllowAlwaysPatternEntries({ cwd, env, segments: result.segments }),
-      ).toEqual([]);
-    }
-  });
+  it.each(["genv", "gtimeout"])(
+    "withholds a positional dispatcher grant for %s and its alias",
+    async (launcher) => {
+      const cwd = fs.realpathSync(makeExecApprovalsTempDir());
+      const pattern = makeExecutable(cwd, launcher);
+      fs.symlinkSync(pattern, path.join(cwd, "forward"));
+      const env = shellEnv(cwd);
+      const args = launcher === "genv" ? "node ./job.mjs" : "5 node ./job.mjs";
+      for (const name of [launcher, "forward"]) {
+        const result = await evaluate(`/bin/sh -c '"$0" "$@"' ./${name} ${args}`, {
+          cwd,
+          env,
+          allowlist: [{ pattern }],
+        });
+        expect(result.allowlistSatisfied).toBe(false);
+        expect(
+          await resolveAllowAlwaysPatternEntries({ cwd, env, segments: result.segments }),
+        ).toEqual([]);
+      }
+    },
+  );
+
+  it.runIf(fs.existsSync("/bin/zsh"))(
+    "distinguishes positional Zsh builtins from external executables",
+    async () => {
+      const cwd = fs.realpathSync(makeExecApprovalsTempDir());
+      const pattern = makeExecutable(cwd, "emulate");
+      const env = shellEnv(cwd);
+      const options = { cwd, env, allowlist: [{ pattern }] };
+      for (const prefix of ["", "exec ", "exec -- "]) {
+        const result = await evaluate(
+          `/bin/zsh -f -c '${prefix}"$0" "$@"' emulate sh -c '. ./job.sh'`,
+          options,
+        );
+        expect(result.allowlistSatisfied).toBe(false);
+        expect(
+          await resolveAllowAlwaysPatternEntries({ cwd, env, segments: result.segments }),
+        ).toEqual([]);
+      }
+      for (const command of [
+        `/bin/zsh -f -c '"$0" "$@"' ./emulate sh`,
+        `/bin/bash -c '"$0" "$@"' emulate sh`,
+      ]) {
+        expect((await evaluate(command, options)).allowlistSatisfied).toBe(true);
+      }
+    },
+  );
 
   it.each(["source", "eval", "trap", "enable"])(
     "keeps a positional %s builtin separate from a same-name program grant",

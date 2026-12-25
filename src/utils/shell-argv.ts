@@ -55,7 +55,7 @@ type ShellSyntaxOptions = {
   allowLiteralDollar?: boolean;
   onUnquotedGlob?: (argvIndex: number) => void;
   onUnquotedTilde?: (argvIndex: number) => void;
-  onUnquotedZshExpansion?: (argvIndex: number, char: string) => void;
+  onUnquotedZshExpansion?: (argvIndex: number, char: string, atWordStart: boolean) => void;
   onAssignment?: (argvIndex: number) => void;
 };
 
@@ -162,7 +162,7 @@ function splitQuotedArgs(
         (ch === "=" &&
           (!wordStarted || raw[i - 1] === "=" || (buf.endsWith(":") && buf.includes("=")))))
     ) {
-      options?.onUnquotedZshExpansion?.(tokens.length, ch);
+      options?.onUnquotedZshExpansion?.(tokens.length, ch, !wordStarted);
     }
     if (
       ch === "=" &&

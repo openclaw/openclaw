@@ -1467,7 +1467,7 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
   if (params.remote && inline.postCommandOptions) {
     return undefined;
   }
-  const selection = resolvePositionalShellProgram(argv, inline, params.carrier);
+  const selection = resolvePositionalShellProgram(argv, wrapper, inline, params.carrier);
   if (
     !selection ||
     selection === "unstable" ||

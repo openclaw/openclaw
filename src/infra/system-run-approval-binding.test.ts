@@ -1521,6 +1521,35 @@ describe("mutable file operand binding", () => {
   );
 
   it.runIf(process.platform !== "win32")(
+    "keeps positional Zsh emulate out of external file binding",
+    async () => {
+      await withTempDir("zsh-builtin-", async (cwd) => {
+        const file = path.join(cwd, "emulate");
+        await fsp.writeFile(file, "external", { mode: 0o755 });
+        for (const prefix of ["", "exec ", "exec -- ", "command "]) {
+          const shellCommand = prefix + '"$0" "$@"';
+          const prepare = (program: string) =>
+            prepareSystemRunMutableFileBinding({
+              command: {
+                kind: "argv",
+                argv: ["/bin/zsh", "-f", "-c", shellCommand, program, "sh", "-c", ". ./job.sh"],
+                shellCommand,
+              },
+              cwd,
+              env: { PATH: cwd },
+            });
+          if (prefix === "command ") {
+            expect(scriptPaths(expectOk(await prepare("emulate")).binding)).toEqual([file]);
+          } else {
+            expect((await prepare("emulate")).ok).toBe(false);
+          }
+          expect(scriptPaths(expectOk(await prepare("./emulate")).binding)).toEqual([file]);
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "checks the first forwarded dispatcher before binding its arguments",
     async () => {
       await withTempDir("forwarded-dispatch-", async (cwd) => {
@@ -1549,6 +1578,7 @@ describe("mutable file operand binding", () => {
     ["yash", "./job.sh"],
     ["env", "/usr/bin/python3", "./job.py"],
     ["genv", "/usr/bin/python3", "./job.py"],
+    ["gtimeout", "5", "/usr/bin/python3", "./job.py"],
     ["nice", "/usr/bin/python3", "./job.py"],
   ])("refuses a mutable forwarded alias for %s", async (receiver, ...args) => {
     await withTempDir("forwarded-alias-", async (cwd) => {
@@ -1662,6 +1692,8 @@ describe("mutable file operand binding", () => {
       for (const flags of [
         ["--stack-size=8192"],
         ["--stack_size=8192"],
+        ["--random-seed=42"],
+        ["--random_seed=0"],
         ["--initial-old-space-size=16"],
         ["--max-heap-size=1024"],
         ["--max_heap_size=1024"],
@@ -1754,6 +1786,10 @@ describe("mutable file operand binding", () => {
       for (const tail of [
         [],
         ["--stack-size", "8192", "./one.test.mjs"],
+        ["--random-seed", "42", "./one.test.mjs"],
+        ["--random_seed=./other.mjs", "./one.test.mjs"],
+        ["--random-seed=", "./one.test.mjs"],
+        ["--random-seed=42", "--import", "./other.mjs", "./one.test.mjs"],
         ["--initial-old-space-size", "16", "./one.test.mjs"],
         ["--max-heap-size", "1024", "./one.test.mjs"],
         ["--max-heap-size=./other.mjs", "./one.test.mjs"],

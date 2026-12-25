@@ -246,7 +246,7 @@ export async function buildSystemRunApprovalPlan(
   if (!mutableFileOperand.ok) {
     return mutableFileOperand;
   }
-  if (mutableFileOperand.snapshot && command.shellPayload === null) {
+  if (mutableFileOperand.snapshot) {
     const { argv, launchers } = unwrapArgvForMutableOperand(hardening.argv);
     const retained = isPosixScriptShell(argv[0] ?? "") ? [...launchers, argv[0] ?? ""] : launchers;
     for (const name of retained) {
