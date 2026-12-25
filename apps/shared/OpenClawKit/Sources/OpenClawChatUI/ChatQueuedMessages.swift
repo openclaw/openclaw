@@ -69,7 +69,8 @@ extension OpenClawChatViewModel {
             let context = self.outboxSendContextByMessageID[message.id]
             let dispatched = self.outboxCommandIDsByMessageID[message.id]
                 .map(self.outboxDispatchedCommandIDs.contains) ?? false
-            if state == .queued || state == .sending && !dispatched && context?.waitsForReply == true {
+            let hadToWait = context?.waitsForReply == true || !self.healthOK
+            if hadToWait, state == .queued || state == .sending && !dispatched {
                 unsent.insert(message.id)
                 waiting.insert(message.id)
                 continue
@@ -82,7 +83,7 @@ extension OpenClawChatViewModel {
                 releasedByGateway.insert(message.id)
                 continue
             }
-            if state == .queued || context?.waitsForReply == true || message.workRunID.map({
+            if context?.waitsForReply == true || message.workRunID.map({
                 self.sendWaitsForReply(runID: $0, queueMode: context?.mode)
             }) == true {
                 waiting.insert(message.id)
@@ -360,6 +361,7 @@ struct ChatQueuedMessagesList: View {
                                 messageID: message.id,
                                 onEdit: self.onEdit))
                             .accessibilityElement(children: .combine)
+                            .accessibilityLabel(Text(ChatQueuedMessagesStrip.spokenText(message)))
                             .transition(.opacity)
                     }
                 }

@@ -173,6 +173,24 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.messageQueue.held.isEmpty)
     }
 
+    @Test func `an immediate send passing through the outbox never shows in the queue`() {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
+        defer { model.detachTransport() }
+        let message = OpenClawChatMessage(
+            role: "user",
+            content: [.init(type: "text", text: "Here is the clip")],
+            timestamp: 1,
+            idempotencyKey: "v:user")
+        model.appendMessage(message)
+        model.healthOK = true
+        model.outboxCommandIDsByMessageID[message.id] = "v"
+        model.outboxSendContextByMessageID[message.id] = (mode: nil, waitsForReply: false)
+        for state: OpenClawChatOutboxMessageState in [.queued, .sending, .confirming] {
+            model.outboxStatesByMessageID = [message.id: state]
+            #expect(model.messageQueue.held.isEmpty)
+        }
+    }
+
     @Test func `a send saved offline keeps waiting through its upload after reconnect`() {
         let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         defer { model.detachTransport() }
