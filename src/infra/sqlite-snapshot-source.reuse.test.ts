@@ -1,9 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
+import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { useSqliteTempDirs } from "./sqlite-shard-lifecycle.test-support.js";
-import { withSqliteSnapshotReuse } from "./sqlite-snapshot-reuse.js";
+import { lendReusableSqliteSnapshot, withSqliteSnapshotReuse } from "./sqlite-snapshot-reuse.js";
 import {
+  getArtifactPreservingSqliteRead,
+  prepareArtifactPreservingSqliteRead,
   prepareSqliteReadOnlyLocationAwaited,
   prepareSqliteReadOnlyLocationSync,
 } from "./sqlite-snapshot-source.js";
@@ -32,6 +35,43 @@ vi.mock("./sqlite-readonly-worker.js", async (importOriginal) => ({
 }));
 
 const directories = useSqliteTempDirs();
+
+it.each(["canonical", "symlink"] as const)(
+  "shares the %s source image, rejects replacement and cleans up on failure",
+  async (layout) => {
+    const source = settledSource();
+    const linkedDir = path.join(directories.make("sqlite-source-alias-"), "linked");
+    if (layout === "symlink") {
+      fs.symlinkSync(
+        path.dirname(source),
+        linkedDir,
+        process.platform === "win32" ? "junction" : "dir",
+      );
+    }
+    const locator = layout === "symlink" ? path.join(linkedDir, path.basename(source)) : source;
+    let image: string | undefined;
+    await expect(
+      withArtifactPreservingStateReads(
+        async () => {
+          await prepareArtifactPreservingSqliteRead(locator);
+          image = getArtifactPreservingSqliteRead(source)!.canonicalPath;
+          await prepareArtifactPreservingSqliteRead(source);
+          expect(getArtifactPreservingSqliteRead(source)?.canonicalPath).toBe(image);
+          expect(getArtifactPreservingSqliteRead(locator)?.canonicalPath).toBe(image);
+          expect(fs.readFileSync(image, "utf8")).toBe("main");
+          expect(worker.copies).toBe(1);
+          fs.renameSync(source, `${source}.original`);
+          fs.writeFileSync(source, "replacement");
+          expect(() => getArtifactPreservingSqliteRead(locator)).toThrow(/identity changed/);
+          throw new Error("inspection failed");
+        },
+        { agentDatabases: true },
+      ),
+    ).rejects.toThrow("inspection failed");
+    expect(fs.existsSync(image!)).toBe(false);
+    expect(fs.readFileSync(source, "utf8")).toBe("replacement");
+  },
+);
 
 function settledSource() {
   const source = path.join(directories.make("sqlite-source-reuse-"), "source.sqlite");
@@ -113,3 +153,72 @@ it("keeps the retained child for awaited readers outside a scope", async () => {
   ).rejects.toThrow("must not retain a child");
   expect(worker.retainedChildren).toBe(1);
 });
+
+async function inFreshIsolate<T>(
+  body: (modules: {
+    reuse: typeof import("./sqlite-snapshot-reuse.js");
+    source: typeof import("./sqlite-snapshot-source.js");
+  }) => T,
+): Promise<Awaited<T>> {
+  const slots = [
+    "openclaw.sqliteReusableSnapshots",
+    "openclaw.sqliteReusableSnapshotScopes",
+    "openclaw.sqliteLentSnapshots",
+  ].map((name) => Symbol.for(name));
+  const store = globalThis as Record<PropertyKey, unknown>;
+  const saved = slots.map((slot) => [slot, store[slot]] as const);
+  for (const slot of slots) {
+    delete store[slot];
+  }
+  vi.resetModules();
+  try {
+    return await body({
+      reuse: await import("./sqlite-snapshot-reuse.js"),
+      source: await import("./sqlite-snapshot-source.js"),
+    });
+  } finally {
+    for (const [slot, value] of saved) {
+      store[slot] = value;
+    }
+    vi.resetModules();
+  }
+}
+
+it("lets another isolate read the run image it is lent instead of copying again", () =>
+  withSqliteSnapshotReuse(async () => {
+    const source = settledSource();
+    const owned = prepareSqliteReadOnlyLocationSync(source, undefined, { reuse: true });
+    owned.cleanup();
+    const lent = lendReusableSqliteSnapshot(source);
+    expect(lent?.image.location).toBe(owned.location);
+    const locations = await inFreshIsolate(({ reuse, source: fresh }) =>
+      [1, 2, 3].map(() =>
+        reuse.withLentSqliteSnapshot(lent?.image, () => {
+          const read = fresh.prepareSqliteReadOnlyLocationSync(source, undefined, { reuse: true });
+          read.cleanup();
+          return read.location;
+        }),
+      ),
+    );
+    expect(locations).toEqual([owned.location, owned.location, owned.location]);
+    expect(worker.copies).toBe(1);
+    lent?.release();
+  }));
+
+it("copies in the borrowing isolate once the lent source changes", () =>
+  withSqliteSnapshotReuse(async () => {
+    const source = settledSource();
+    prepareSqliteReadOnlyLocationSync(source, undefined, { reuse: true }).cleanup();
+    const lent = lendReusableSqliteSnapshot(source);
+    fs.writeFileSync(`${source}-wal`, "frame");
+    const location = await inFreshIsolate(({ reuse, source: fresh }) =>
+      reuse.withLentSqliteSnapshot(lent?.image, () => {
+        const read = fresh.prepareSqliteReadOnlyLocationSync(source, undefined, { reuse: true });
+        read.cleanup();
+        return read.location;
+      }),
+    );
+    expect(location).not.toBe(lent?.image.location);
+    expect(worker.copies).toBe(2);
+    lent?.release();
+  }));

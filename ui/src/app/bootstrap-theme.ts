@@ -1,13 +1,14 @@
 import {
-  BUILTIN_THEMES,
+  builtinThemeBrandingOverrides,
   resolveThemeBranding,
-} from "../../../packages/gateway-protocol/src/theme.ts";
+} from "../../../packages/gateway-protocol/src/theme-builtin-branding.ts";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 import { formatUiError } from "../lib/format-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import type { ApplicationGateway, ApplicationTheme, ApplicationThemePalette } from "./context.ts";
 import { applyControlUiAccent, syncControlUiSystemChrome } from "./control-ui-presentation.ts";
 import { syncCustomThemeStyleTag } from "./custom-theme.ts";
+import { nativeEmbedHost } from "./native-web-chrome.ts";
 import { backgroundPreferenceStorageKey } from "./settings-background.ts";
 import {
   bindUiPreferences,
@@ -21,17 +22,11 @@ import { syncThemeBackgroundArtwork } from "./theme-background-artwork.ts";
 import { currentThemeBranding, setCurrentThemeBranding } from "./theme-branding.ts";
 import type { CatalogTheme, createThemeCatalog, ThemeCatalogSnapshot } from "./theme-catalog.ts";
 import { resolveTheme, syncThemePaletteStylesheet, type ThemeMode } from "./theme.ts";
-import {
-  applyChatFontSmoothing,
-  applyTypefaceOverrides,
-  resolveTypefaces,
-  syncTypefaceStylesheets,
-} from "./typography.ts";
+import { applyTypefaceOverrides, resolveTypefaces, syncTypefaceStylesheets } from "./typography.ts";
 
-function themeBranding(settings: UiPreferences, catalogTheme?: CatalogTheme) {
+function themeBranding(settings: UiPreferences, catalogTheme?: CatalogTheme | null) {
   return (
-    catalogTheme?.branding ??
-    resolveThemeBranding(BUILTIN_THEMES.find((theme) => theme.id === settings.theme))
+    catalogTheme?.branding ?? resolveThemeBranding(builtinThemeBrandingOverrides(settings.theme))
   );
 }
 
@@ -39,16 +34,32 @@ function subscribeMediaQuery(query: string, onChange: () => void): () => void {
   return listen(globalThis.matchMedia(query), "change", onChange);
 }
 
-function applyThemePresentation(settings: UiPreferences, catalogTheme?: CatalogTheme): void {
-  if (typeof document === "undefined") {
-    return;
-  }
-  const root = document.documentElement;
+function applyThemePresentation(
+  settings: UiPreferences,
+  catalogTheme: CatalogTheme | null | undefined,
+  viewer: ApplicationGateway["snapshot"]["selfUser"],
+): "light" | "dark" {
+  const root = globalThis.document?.documentElement;
   const dynamic = settings.theme.includes("/");
-  const effectiveTheme = dynamic && !catalogTheme ? "claw" : settings.theme;
-  const mode = catalogTheme?.mode ?? settings.themeMode;
+  const boot =
+    dynamic && catalogTheme === undefined && root?.dataset.themeId === settings.theme
+      ? document.getElementById("openclaw-custom-theme")?.dataset
+      : undefined;
+  const pending =
+    boot &&
+    boot.bootScope === settingsKeyForGateway(settings.gatewayUrl) &&
+    (!boot.bootProfile || viewer === undefined || boot.bootProfile === viewer?.id);
+  const effectiveTheme = dynamic && !catalogTheme && !pending ? "claw" : settings.theme;
+  const fixedMode = pending && boot.fixedMode;
+  const mode =
+    fixedMode === "light" || fixedMode === "dark"
+      ? fixedMode
+      : (catalogTheme?.mode ?? settings.themeMode);
   const resolvedTheme = resolveTheme(effectiveTheme, mode);
   const resolvedMode = resolvedTheme.endsWith("light") ? "light" : "dark";
+  if (!root) {
+    return resolvedMode;
+  }
   root.dataset.themeId = effectiveTheme;
   root.dataset.theme = resolvedTheme;
   root.dataset.themeMode = resolvedMode;
@@ -60,24 +71,25 @@ function applyThemePresentation(settings: UiPreferences, catalogTheme?: CatalogT
   } else {
     delete root.dataset.themeAvatarHat;
   }
-  // Plugin semantic styles select on [data-theme-resolved]; keep it in lockstep
-  // with data-theme-mode before their lazy stylesheet loads.
   root.dataset.themeResolved = root.dataset.themeMode;
   root.style.colorScheme = root.dataset.themeMode;
   root.style.setProperty("--control-ui-text-scale", `${(settings.textScale ?? 100) / 100}`);
-  const typefaces = resolveTypefaces(effectiveTheme, settings.fontUi, settings.fontChat);
+  const typefaces = resolveTypefaces(
+    pending ? "claw" : effectiveTheme,
+    settings.fontUi,
+    settings.fontChat,
+  );
   syncTypefaceStylesheets(typefaces);
   applyTypefaceOverrides(settings.fontUi, settings.fontChat);
-  applyChatFontSmoothing(typefaces.chat);
-  syncCustomThemeStyleTag(catalogTheme?.palette ?? settings.customTheme);
+  if (!pending) {
+    syncCustomThemeStyleTag(catalogTheme?.palette ?? settings.customTheme);
+  }
   applyControlUiAccent(settings.accent);
-  // Custom palette CSS can change while the theme ID and inline styles stay the same.
   syncControlUiSystemChrome(true);
+  return resolvedMode;
 }
 
 function livePreferencesKey(settings: UiPreferences): string {
-  // Persisted navigation bindings are boot/resume state. Live selection is
-  // published by the Gateway and agent-selection owners, not theme subscribers.
   const {
     sessionKey: _sessionKey,
     lastActiveSessionKey: _lastActiveSessionKey,
@@ -89,6 +101,7 @@ function livePreferencesKey(settings: UiPreferences): string {
 
 function appearanceKey(settings: UiPreferences): string {
   return JSON.stringify([
+    settings.gatewayUrl,
     settings.theme,
     settings.themeMode,
     settings.accent,
@@ -106,6 +119,19 @@ export function createApplicationTheme(
 ): ApplicationTheme & { dispose: () => void } {
   const { token: _token, ...initialPreferences } = initialSettings;
   let settings: UiPreferences = initialPreferences;
+  const nativeIOS = typeof window !== "undefined" && nativeEmbedHost()?.platform === "ios";
+  const presentationPreferences = (): UiPreferences =>
+    nativeIOS
+      ? {
+          ...settings,
+          theme: "claw",
+          themeMode: "system",
+          accent: "theme",
+          fontUi: "system",
+          fontChat: "system",
+          customTheme: undefined,
+        }
+      : settings;
   let appliedPalette: ApplicationThemePalette | null = null;
   let systemThemeCleanup: (() => void) | undefined;
   const listeners = createChangeListeners();
@@ -120,22 +146,19 @@ export function createApplicationTheme(
     const generation = ++presentationGeneration;
     let preferencesPublished = false;
     const previousBranding = currentThemeBranding();
-    const branding = themeBranding(settings, catalog?.theme(settings.theme));
+    const presentation = presentationPreferences();
+    const catalogTheme = catalog?.select(presentation.theme);
+    const branding = themeBranding(presentation, catalogTheme);
     setCurrentThemeBranding(branding);
-    syncThemePaletteStylesheet(settings.theme, () => {
-      // A slower palette cannot overwrite a newer selection or a disposed app.
+    syncThemePaletteStylesheet(presentation.theme, () => {
       if (generation !== presentationGeneration) {
         return;
       }
-      applyThemePresentation(settings, catalog?.theme(settings.theme));
-      const mode = catalog?.theme(settings.theme)?.mode ?? settings.themeMode;
       appliedPalette = {
         revision: generation,
-        theme: settings.theme,
-        resolvedMode: resolveTheme(settings.theme, mode).endsWith("light") ? "light" : "dark",
+        theme: presentation.theme,
+        resolvedMode: applyThemePresentation(presentation, catalogTheme, gateway.snapshot.selfUser),
       };
-      // Computed-style consumers need the applied palette, not just the new
-      // preference. Synchronous application shares the publication below.
       if (preferencesPublished) {
         listeners.publish();
       }
@@ -145,8 +168,6 @@ export function createApplicationTheme(
       ) {
         void import("./control-ui-environment-presentation.runtime.ts").then(
           ({ invalidateControlUiFaviconPalette, syncControlUiFavicon }) => {
-            // Before the shell connects, the theme still owns palette readiness.
-            // Read the latest presentation when this lazy runtime becomes available.
             if (!disposed) {
               invalidateControlUiFaviconPalette();
               syncControlUiFavicon();
@@ -155,8 +176,6 @@ export function createApplicationTheme(
         );
       }
     });
-    // Live preferences cannot wait for a palette download. Presentation keeps
-    // its own generation fence; subscribers consume the new snapshot now.
     preferencesPublished = true;
     listeners.publish();
   };
@@ -167,7 +186,7 @@ export function createApplicationTheme(
       catalog ||
       catalogLoading ||
       gateway.snapshot.phase !== "connected" ||
-      (!catalogRequested && !settings.theme.includes("/"))
+      (!catalogRequested && !presentationPreferences().theme.includes("/"))
     ) {
       return;
     }
@@ -178,7 +197,6 @@ export function createApplicationTheme(
         catalog = createThemeCatalog(
           gateway,
           () => {
-            // Built-in and locally imported palettes do not depend on the server catalog.
             if (settings.theme.includes("/")) {
               publish();
             } else {
@@ -209,11 +227,11 @@ export function createApplicationTheme(
 
   const syncSystemThemeListener = () => {
     detachSystemThemeListener();
-    if (settings.themeMode !== "system") {
+    if (presentationPreferences().themeMode !== "system") {
       return;
     }
     systemThemeCleanup = subscribeMediaQuery("(prefers-color-scheme: light)", () => {
-      if (settings.themeMode === "system") {
+      if (presentationPreferences().themeMode === "system") {
         publish();
       }
     });
@@ -236,7 +254,6 @@ export function createApplicationTheme(
       publish();
       syncSystemThemeListener();
     } else if (changed || options?.notify) {
-      // Navigation and profile readiness do not reapply or retire the palette.
       listeners.publish();
     }
   };
@@ -257,7 +274,6 @@ export function createApplicationTheme(
     typeof globalThis.addEventListener === "function"
       ? listen(globalThis, "storage", onStorage)
       : undefined;
-  // Connection changes refresh scoped preferences and the document's theme owner.
   const stopGateway = gateway.subscribe(() => {
     void loadCatalog();
     if (settings.gatewayUrl !== gateway.connection.gatewayUrl) {
@@ -270,7 +286,8 @@ export function createApplicationTheme(
 
   return {
     get branding() {
-      return themeBranding(settings, catalog?.theme(settings.theme));
+      const presentation = presentationPreferences();
+      return themeBranding(presentation, catalog?.theme(presentation.theme));
     },
     get catalog() {
       if (!catalogRequested) {
@@ -286,8 +303,13 @@ export function createApplicationTheme(
       return settings.themeMode;
     },
     get resolvedMode() {
-      const mode = catalog?.theme(settings.theme)?.mode ?? settings.themeMode;
-      return resolveTheme(settings.theme, mode).endsWith("light") ? "light" : "dark";
+      const presentation = presentationPreferences();
+      if (appliedPalette?.theme === presentation.theme && presentation.theme.includes("/")) {
+        return appliedPalette.resolvedMode;
+      }
+      return resolveTheme(presentation.theme, presentation.themeMode).endsWith("light")
+        ? "light"
+        : "dark";
     },
     get appliedPalette() {
       return appliedPalette;

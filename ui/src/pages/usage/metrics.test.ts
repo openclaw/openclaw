@@ -1,50 +1,7 @@
-import { createSignal } from "solid-js";
-import { expect, it, vi } from "vitest";
-import { mountSolid } from "../../test-helpers/mount-solid.ts";
-import { flush } from "../../test-helpers/solid-settle.ts";
-import { UsageMosaic } from "./metrics-view.tsx";
-import { buildPeakErrorHours } from "./metrics.ts";
-import { createUsageOverview } from "./view.test-support.ts";
-
-it("renders server hours as named focusable toggles and preserves shift selection", () => {
-  const overview = createUsageOverview({
-    hourTokens: Array.from({ length: 24 }, (_, hour) => (hour === 10 ? 10000 : 0)),
-    hasTimelineData: true,
-  });
-  const [selectedHours, select] = createSignal([10]);
-  const onSelectHour = vi.fn((hour: number, _shift: boolean) =>
-    select((current) => (current.includes(hour) ? [] : [hour])),
-  );
-  const container = document.createElement("div");
-  document.body.append(container);
-  mountSolid(
-    () =>
-      UsageMosaic({
-        overview,
-        timeZone: "utc",
-        get selectedHours() {
-          return selectedHours();
-        },
-        onSelectHour,
-      }),
-    { container },
-  );
-  flush();
-  const cells = container.querySelectorAll<HTMLButtonElement>(".usage-hour-cell");
-  const selected = cells[10]!;
-  expect(selected.getAttribute("aria-label")).toBe("10:00 · 10.0K tokens");
-  expect(selected.getAttribute("aria-pressed")).toBe("true");
-  selected.focus();
-  selected.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
-  expect(onSelectHour).toHaveBeenCalledWith(10, true);
-  flush();
-  expect(cells[10]).toBe(selected);
-  expect(document.activeElement).toBe(selected);
-  expect(selected.getAttribute("aria-pressed")).toBe("false");
-  cells[11]!.click();
-  expect(onSelectHour).toHaveBeenCalledWith(11, false);
-  container.remove();
-});
+import { expect, it } from "vitest";
+import { i18n } from "../../i18n/index.ts";
+import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
+import { buildPeakErrorHours, usageThroughputStats } from "./metrics.ts";
 
 it("formats the five highest nonzero server error rates", () => {
   expect(
@@ -59,4 +16,34 @@ it("formats the five highest nonzero server error rates", () => {
     })),
   );
   expect(buildPeakErrorHours([10, 0], [0, 1])).toEqual([]);
+});
+
+it("keeps throughput empty when the selected day has no timing", () => {
+  const latency = {
+    count: 1,
+    avgMs: 60_000,
+    p95Ms: 60_000,
+    minMs: 60_000,
+    maxMs: 60_000,
+    timedMs: 60_000,
+    timedTokens: 1_000,
+    timedCost: 0.1,
+  };
+  expect(usageThroughputStats({ latency }, ["2026-05-14"])).toEqual({});
+});
+
+it("shows hourly rates and message counts in the display language", async () => {
+  const restore = captureI18nStateForTesting();
+  try {
+    await i18n.setLocale("de");
+    const [peak] = buildPeakErrorHours([10000], [1250]);
+    if (!peak) {
+      throw new Error("Expected a peak error hour");
+    }
+    expect(peak.value).toBe("12,50\u00a0%");
+    expect(peak.sub).toContain("1.250");
+    expect(peak.sub).toContain("10.000");
+  } finally {
+    await restore();
+  }
 });

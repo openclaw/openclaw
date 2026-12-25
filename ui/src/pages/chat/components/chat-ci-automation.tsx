@@ -1,9 +1,10 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { For, Show, type Element } from "solid-js";
 import type { CronJob } from "../../../api/types.ts";
 import { Checkbox } from "../../../components/solid/checkbox.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { MenuControls } from "../../../components/solid/menu.tsx";
-import { SettingsToggle } from "../../../components/solid/settings-ui.tsx";
+import { Switch } from "../../../components/solid/switch.tsx";
 import { registerChatCiEnglish } from "../../../i18n/locales/en-chat-ci.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import type {
@@ -20,6 +21,7 @@ export type ChatCiAutomationProps = {
   jobs?: CiAutomationJobs;
   schedulerEnabled?: boolean;
   loading: boolean;
+  reading?: boolean;
   saving: boolean;
   error: string | null;
   errorContent?: Element;
@@ -48,9 +50,15 @@ const MENU_OPTIONS = {
   },
 } as const;
 
-function JobError(props: { job?: CronJob }) {
+function JobError(props: { job?: CronJob; option: CiAutomationOption }) {
+  const blocker = () => {
+    const state = props.job?.state.triggerState;
+    return props.option === "autoFix" && isRecord(state) && typeof state.blocked === "string"
+      ? state.blocked
+      : undefined;
+  };
   return (
-    <Show when={props.job?.state.autoDisabled || props.job?.state.lastError}>
+    <Show when={props.job?.state.autoDisabled || props.job?.state.lastError || blocker()}>
       <div class="chat-ci__automation-job-error" role="status">
         <Show when={props.job?.state.autoDisabled}>
           {(disabled) => (
@@ -67,6 +75,7 @@ function JobError(props: { job?: CronJob }) {
         <Show when={props.job?.state.lastError}>
           {(error) => <div>{t("chat.pullRequests.automationLastError", { error: error() })}</div>}
         </Show>
+        <Show when={blocker()}>{(message) => <div>{message()}</div>}</Show>
       </div>
     </Show>
   );
@@ -78,6 +87,7 @@ export function ChatCiAutomationView(props: ChatCiAutomationProps) {
       <fieldset
         class="chat-ci__automation-options"
         aria-label={t("chat.pullRequests.automationLabel")}
+        aria-busy={props.reading ? "true" : undefined}
         disabled={props.disabled}
       >
         <For each={OPTIONS}>
@@ -98,13 +108,19 @@ export function ChatCiAutomationView(props: ChatCiAutomationProps) {
                             props.onChange(entry[0], event.currentTarget.checked)
                           }
                         />
-                        <span class="chat-ci__automation-label">{t(entry[1])}</span>
+                        <span
+                          class={["chat-ci__automation-label", { "text-shimmer": props.reading }]}
+                        >
+                          {t(entry[1])}
+                        </span>
                       </label>
                     }
                   >
                     <label class="chat-ci__automation-option chat-ci__automation-option--menu">
                       <Icon name={MENU_OPTIONS[entry[0]].icon} />
-                      <span class="chat-ci__automation-label">
+                      <span
+                        class={["chat-ci__automation-label", { "text-shimmer": props.reading }]}
+                      >
                         {t(
                           entry[0] === "autoArchive"
                             ? "chat.pullRequests.automationAutoArchiveSession"
@@ -114,7 +130,7 @@ export function ChatCiAutomationView(props: ChatCiAutomationProps) {
                           {t(MENU_OPTIONS[entry[0]].descriptionKey)}
                         </span>
                       </span>
-                      <SettingsToggle
+                      <Switch
                         inputRef={binding.ref}
                         ariaLabel={t(
                           entry[0] === "autoArchive"
@@ -128,7 +144,7 @@ export function ChatCiAutomationView(props: ChatCiAutomationProps) {
                       />
                     </label>
                   </Show>
-                  <JobError job={props.jobs?.[entry[0]]} />
+                  <JobError job={props.jobs?.[entry[0]]} option={entry[0]} />
                 </div>
               )}
             </Show>
@@ -139,6 +155,11 @@ export function ChatCiAutomationView(props: ChatCiAutomationProps) {
         <p class="chat-ci__automation-warning" role="status">
           {t("chat.pullRequests.automationSchedulerDisabled")}
         </p>
+      </Show>
+      <Show when={props.reading}>
+        <span class="sr-only" role="status">
+          {t("common.loading")}
+        </span>
       </Show>
       <Show when={props.disabledReason}>
         {(reason) => (

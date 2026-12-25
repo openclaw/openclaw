@@ -42,7 +42,6 @@ afterEach(async () => {
 });
 
 it("migrates inherited main OAuth and removes legacy JSON instead of failing verification", async () => {
-  // Main migrated first; the secondary's older copy is inherited, not lost.
   saveAuthProfileStore(oauthStore("main", "2027-01-01T00:00:00.000Z"), state.agentDir(), {
     syncExternalCli: false,
   });
@@ -66,7 +65,6 @@ it("migrates inherited main OAuth and removes legacy JSON instead of failing ver
   });
 
   expect(result.warnings).toStrictEqual([]);
-  // A leftover legacy file blocks startup.
   expect(fs.existsSync(secondaryAuthPath)).toBe(false);
   expect(loadPersistedAuthProfileStore(state.agentDir())?.profiles[profileId]).toMatchObject({
     type: "oauth",

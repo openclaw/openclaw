@@ -1,7 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 
-export type GestureInput =
+type GestureInput =
   | "pointermove"
   | "mousemove"
   | "wheel"
@@ -10,7 +10,7 @@ export type GestureInput =
   | "resize"
   | "orientationchange";
 
-export type GestureCounters = {
+type GestureCounters = {
   inputs: Record<GestureInput, number>;
   trustedInputs: number;
   coalescedPointerEvents: number;
@@ -19,16 +19,14 @@ export type GestureCounters = {
   geometryReadAttempts: number;
 };
 
-export type GestureFrame = GestureCounters & {
-  /** Native rAF timestamp; counters cover the preceding callback interval. */
+type GestureFrame = GestureCounters & {
   at: number;
-  /** The first callback is partial and has no complete frame interval. */
   intervalMs: number | null;
 };
 
-export type GestureGeometryRead = { at: number; api: string; stack: string };
+type GestureGeometryRead = { at: number; api: string; stack: string };
 
-export type GestureFrameSummary = {
+type GestureFrameSummary = {
   count: number;
   medianMs: number | null;
   p95Ms: number | null;
@@ -39,10 +37,8 @@ export type GestureFrameSummary = {
 };
 
 export type GestureProbeOptions = {
-  /** Diagnostic runs only: stack capture changes timing and must be reported separately. */
   geometryReadStacks?: boolean;
   maxGeometryReadSamples?: number;
-  /** Safety bound for a hung driver; a truncated recording is not acceptance evidence. */
   maxFrameSamples?: number;
   maxInputSamplesPerKind?: number;
 };
@@ -60,13 +56,11 @@ export type GestureProbeResult = {
   inputSamplesDropped: number;
   firstPhysicalInputAt: number | null;
   lastPhysicalInputAt: number | null;
-  /** Events after the last callback are retained, but are not a complete frame. */
   tail: GestureCounters;
   totals: GestureCounters;
   geometryReads: GestureGeometryRead[];
   geometryReadSamplesDropped: number;
   frameSummary: GestureFrameSummary;
-  /** Complete callback intervals intersecting the first-to-last physical input span. */
   activeFrameSummary: GestureFrameSummary;
 };
 
@@ -75,8 +69,7 @@ type GestureProbeApi = {
   stop(): GestureProbeResult;
 };
 
-/** Serialized into a fresh benchmark page before app code creates its observers. */
-export function installControlUiGestureProbe(options: GestureProbeOptions = {}) {
+function installControlUiGestureProbe(options: GestureProbeOptions = {}) {
   const key = "__openclawGestureProbe";
   if (Reflect.has(window, key)) {
     throw new Error("The continuous gesture probe is already installed");
@@ -156,8 +149,6 @@ export function installControlUiGestureProbe(options: GestureProbeOptions = {}) 
     target.addEventListener(kind, recordInput, { capture: true, passive: true });
   }
 
-  // Preserve the native observer and callback contract. No target reads, stacks,
-  // allocations, or extra scheduling occur in this timing-path wrapper.
   const NativeResizeObserver = window.ResizeObserver;
   window.ResizeObserver = class extends NativeResizeObserver {
     constructor(callback: ResizeObserverCallback) {
@@ -359,7 +350,6 @@ type GestureTraceSpan = {
   elementCount: number | null;
 };
 
-/** Summarize a gesture-bounded native trace, separately from untraced frame timing. */
 export function summarizeGestureTrace(
   timeline: readonly unknown[],
   engine: "chromium" | "webkit" | "firefox",
@@ -460,8 +450,6 @@ export function summarizeGestureTrace(
       } else if (record.ph === "E") {
         const begin = stacks.get(thread)?.pop();
         if (begin) {
-          // Blink can emit elementCount only on the E event. Preserve the
-          // initiating stack from B while adopting completion payload fields.
           span(
             {
               ...begin,

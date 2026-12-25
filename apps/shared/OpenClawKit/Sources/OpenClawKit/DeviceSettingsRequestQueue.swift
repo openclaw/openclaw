@@ -27,8 +27,6 @@ public final class DeviceSettingsRequestQueue {
         }, onCancel: onCancel)
     }
 
-    /// Serialize validation/admission; retain the returned reply completion without
-    /// blocking later admissions. The ordinary enqueue method still waits for all work.
     public func enqueueAdmission(
         _ admission: @escaping @MainActor () async -> Completion?,
         onCancel: (@MainActor () -> Void)? = nil)
@@ -44,8 +42,6 @@ public final class DeviceSettingsRequestQueue {
                 let completion = await operation.run()
                 guard self.generation == generation else { return }
                 if let completion {
-                    // Admission stays FIFO, but an already-admitted operation must not
-                    // prevent a later intent from reaching its mutation owner.
                     let id = UUID()
                     let task = Task { [weak self] in
                         guard !Task.isCancelled else { return }
@@ -70,7 +66,6 @@ public final class DeviceSettingsRequestQueue {
         self.completions.removeAll()
         self.pending.removeAll()
         self.active = nil
-        // Permission prompts may ignore cancellation; retire their replies immediately.
         active?.cancel?()
         for operation in retired {
             operation.cancel?()

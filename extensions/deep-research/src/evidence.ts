@@ -1,6 +1,6 @@
+import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { ResearchFinding, ResearchSource } from "./contract.js";
 
-/** Mechanical provenance is independent of the fallible model's support verdict. */
 export function evidenceProblem(
   finding: ResearchFinding,
   sources: ResearchSource[],
@@ -62,12 +62,14 @@ export function evidenceProblem(
   return undefined;
 }
 
-/** Bound untrusted labels before prompts; source passages remain byte-for-byte evidence. */
-export function researchPlainText(value: string, maxLength = 1_000): string {
-  return value.replace(/\s+/gu, " ").trim().slice(0, maxLength);
+export function researchFindingKey(value: string): string {
+  return value.replace(/\s+/gu, " ").trim();
 }
 
-/** Only the renderer may emit citation markers or Markdown structure. */
+export function researchPlainText(value: string, maxLength = 1_000): string {
+  return truncateUtf16Safe(researchFindingKey(value), maxLength);
+}
+
 function markdownText(value: string, maxLength = 1_000): string {
   return researchPlainText(value, maxLength)
     .replace(/&/gu, "&amp;")

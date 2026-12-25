@@ -25,8 +25,6 @@ const qaRuntimeModuleId = resolveRelativeBundledPluginPublicModuleId({
 
 afterEach(async () => {
   try {
-    // Vitest cancellation rejects its wrapper, not the original body/import.
-    // Join those continuations before resetting their mocks and environment.
     await fixture.cleanup();
   } finally {
     vi.doUnmock("vitest");
@@ -171,7 +169,6 @@ describe("QA gateway fixture error composition", () => {
         const operation = fixture.run(async () => {
           const { runWorkerInferenceGeneration } =
             await import("../e2e/qa-lab/runtime/worker-inference-generation-reload.js");
-          // An import cannot be cancelled. A late completion must not start a proof.
           signal.throwIfAborted();
           return await runWorkerInferenceGeneration({
             artifactBase: path.join(root, "evidence"),
@@ -180,7 +177,6 @@ describe("QA gateway fixture error composition", () => {
         });
         try {
           signal.throwIfAborted();
-          // Import/publication failure also ends readiness; neither guarantees a writer existed.
           await Promise.race([cleanupStarted.promise, operation]);
           signal.throwIfAborted();
           await removal;

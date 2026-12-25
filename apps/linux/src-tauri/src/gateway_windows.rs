@@ -732,7 +732,11 @@ impl Routing {
         let inherited = route.and_then(|route| route.pending.as_ref());
         let document = route.and_then(|route| route.document.as_ref());
         let source_url = inherited.map_or_else(
-            || document.map(|doc| doc.navigation_url.clone()),
+            || {
+                document
+                    .filter(|doc| doc.navigation_url.as_str() != "about:blank")
+                    .map(|doc| doc.navigation_url.clone())
+            },
             |pending| pending.intent.source_url.clone(),
         );
         let destination = inherited
@@ -1146,6 +1150,30 @@ impl DocumentRegistration {
             let app = registration.app.clone();
             let label = registration.label.clone();
             let lifetime = registration.lifetime.clone();
+            #[cfg(target_os = "linux")]
+            let microphone = {
+                let app = app.clone();
+                let label = label.clone();
+                let lifetime = lifetime.clone();
+                crate::native_browser_platform::install_dashboard_microphone(&view, move |url| {
+                    app.state::<GatewayWindows>()
+                        .routing
+                        .lock()
+                        .is_ok_and(|state| {
+                            !state.closing
+                                && state
+                                    .windows
+                                    .get(&label)
+                                    .and_then(|route| route.document.as_ref())
+                                    .is_some_and(|doc| {
+                                        doc.lifetime == lifetime
+                                            && doc.phase == NavigationPhase::Active
+                                            && matches_route(url, &doc.url)
+                                    })
+                        })
+                })
+                .await
+            };
             let observer_app = app.clone();
             let observer_label = label.clone();
             let observer_lifetime = lifetime.clone();
@@ -1185,6 +1213,8 @@ impl DocumentRegistration {
                     else {
                         return Ok(());
                     };
+                    #[cfg(target_os = "linux")]
+                    let observed = observed.and(microphone);
                     if observed.is_err() {
                         None
                     } else {
@@ -1445,13 +1475,12 @@ impl GatewayWindows {
                 }
                 let view = app
                     .get_webview("main")
-                    .ok_or("The dashboard is no longer available.")?;
+                    .ok_or("This window is no longer available.")?;
                 let current = view
                     .url()
-                    .map_err(|_| "Could not read the current dashboard address.")?;
-                view.navigate(current).map_err(|_| {
-                    "Could not reload the current dashboard. Open Connection Settings to retry."
-                })?;
+                    .map_err(|_| "Could not read the current address.")?;
+                view.navigate(current)
+                    .map_err(|_| "Could not reload OpenClaw. Open Connection Settings to retry.")?;
                 Ok(true)
             }
         }
@@ -1511,7 +1540,7 @@ impl GatewayWindows {
         url: &Url,
     ) -> Result<DocumentRegistration, String> {
         if !crate::external_browser_url_allowed(url) {
-            return Err("Invalid Gateway dashboard address.".into());
+            return Err("Invalid Gateway address.".into());
         }
         let origin = url.origin().ascii_serialization();
         let grant = {
@@ -1646,6 +1675,36 @@ impl GatewayWindows {
         if current {
             crate::window_chrome::loading(&webview);
         }
+    }
+
+    /// External package links reuse the selected document; they never connect or install.
+    /// Called on the main thread, like the existing dashboard navigation owner.
+    pub(crate) fn open_clawhub_review(
+        &self,
+        app: &AppHandle,
+        review: &crate::deep_links::ClawHubReview,
+    ) -> Result<(), String> {
+        const UNAVAILABLE: &str =
+            "Connect to a Gateway in the main window, then open the ClawHub link again.";
+        if !self.ready_document(app, "main") {
+            return Err(UNAVAILABLE.into());
+        }
+        let target = {
+            let state = self.routing.lock().map_err(|_| STALE)?;
+            if state.closing {
+                return Err(STALE.into());
+            }
+            let document = state
+                .windows
+                .get("main")
+                .and_then(|route| route.document.as_ref())
+                .filter(|document| document.phase == NavigationPhase::Active)
+                .ok_or(UNAVAILABLE)?;
+            review.dashboard_url(&document.url)
+        };
+        let view = app.get_webview("main").ok_or(UNAVAILABLE)?;
+        self.navigate_document(&view, target)?;
+        Ok(())
     }
 
     pub fn navigate_document(&self, view: &Webview, url: Url) -> Result<bool, String> {
@@ -2012,14 +2071,11 @@ fn source_current(app: &AppHandle, owner: &GatewayWindows, intent: &Intent) -> b
 fn schedule_selection(app: &AppHandle, intent: Intent) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let label = intent.label.clone();
-        if let Err(error) = select_intent(app.clone(), intent).await {
-            show_error(&app, &label, &error);
-        }
+        let _ = select_intent(app, intent, true).await;
     });
 }
 
-async fn select_intent(app: AppHandle, intent: Intent) -> Result<(), String> {
+async fn select_intent(app: AppHandle, intent: Intent, report_error: bool) -> Result<(), String> {
     let preparing_app = app.clone();
     let preparing_intent = intent.clone();
     let _work = WindowWork::begin(&app)?;
@@ -2031,7 +2087,7 @@ async fn select_intent(app: AppHandle, intent: Intent) -> Result<(), String> {
     let mut prepared = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
-            fail_selection(&app, &intent, &error).await;
+            fail_selection(&app, &intent, &error, report_error).await;
             return Err(error);
         }
     };
@@ -2047,44 +2103,53 @@ async fn select_intent(app: AppHandle, intent: Intent) -> Result<(), String> {
                     .primary_generation
                     .is_none_or(|generation| generation == state.primary_generation)
         };
-        if !current
-            || !source_current(app, &owner, &intent)
-            || !revision_current(&owner, &intent.target, prepared.profile_revision.as_deref())
-            || app.get_window(&intent.label).is_none()
-        {
+        if !current {
             return Err(STALE.into());
         }
-        if intent.target == PRIMARY {
-            let state = owner.routing.lock().map_err(|_| STALE)?;
-            prepared.route = state.primary_route(
-                app.try_state::<crate::gateway_ws::GatewayClient>()
-                    .as_deref(),
+        let feedback_label = report_error.then(|| intent.label.clone());
+        let result: Result<(), String> = (|| {
+            if !source_current(app, &owner, &intent)
+                || !revision_current(&owner, &intent.target, prepared.profile_revision.as_deref())
+                || app.get_window(&intent.label).is_none()
+            {
+                return Err(STALE.into());
+            }
+            if intent.target == PRIMARY {
+                let state = owner.routing.lock().map_err(|_| STALE)?;
+                prepared.route = state.primary_route(
+                    app.try_state::<crate::gateway_ws::GatewayClient>()
+                        .as_deref(),
+                )?;
+            }
+            if intent
+                .navigation_url
+                .as_ref()
+                .is_some_and(|url| !matches_route(url, &prepared.route.url))
+            {
+                return Err(STALE.into());
+            }
+            let view = replace_document(app, &intent.label, &intent.target, prepared.route)?;
+            if let Some(url) = intent.navigation_url {
+                owner.navigate_document(&view, url)?;
+            }
+            owner.commit_tunnel(
+                app,
+                &intent.label,
+                publishing.lock().map_err(|_| STALE)?.take(),
             )?;
+            owner.publish(app);
+            Ok(())
+        })();
+        if let (Some(label), Err(error)) = (feedback_label, &result) {
+            show_error(app, &label, error);
         }
-        if intent
-            .navigation_url
-            .as_ref()
-            .is_some_and(|url| !matches_route(url, &prepared.route.url))
-        {
-            return Err(STALE.into());
-        }
-        let view = replace_document(app, &intent.label, &intent.target, prepared.route)?;
-        if let Some(url) = intent.navigation_url {
-            owner.navigate_document(&view, url)?;
-        }
-        owner.commit_tunnel(
-            app,
-            &intent.label,
-            publishing.lock().map_err(|_| STALE)?.take(),
-        )?;
-        owner.publish(app);
-        Ok(())
+        result
     })
     .await;
     let leftover = pending.lock().map_err(|_| STALE)?.take();
     retire_tunnel(&app, leftover);
     if let Err(error) = &result {
-        fail_selection(&app, &cleanup, error).await;
+        fail_selection(&app, &cleanup, error, false).await;
     }
     result
 }
@@ -2218,23 +2283,28 @@ fn schedule_document_failure(app: &AppHandle, event: DocumentEvent) {
     });
 }
 
-async fn fail_selection(app: &AppHandle, intent: &Intent, error: &str) {
+async fn fail_selection(app: &AppHandle, intent: &Intent, error: &str, report_error: bool) {
     let failed = intent.clone();
     let error = error.to_string();
     let _ = on_main(app, move |app| {
         let owner = app.state::<GatewayWindows>();
-        {
+        let recovery = {
             let mut state = owner.routing.lock().map_err(|_| STALE)?;
             if !state.current(&failed) {
                 return Ok(());
             }
             let route = state.windows.get_mut(&failed.label).ok_or(STALE)?;
-            if route.recovery.is_none() {
-                return Ok(());
+            if route.recovery.is_some() {
+                route.notice = Some(error.clone());
             }
-            route.notice = Some(error);
+            route.recovery.is_some()
+        };
+        if recovery {
+            publish_recovery(app, &failed.label);
         }
-        publish_recovery(app, &failed.label);
+        if report_error {
+            show_error(app, &failed.label, &error);
+        }
         Ok(())
     })
     .await;
@@ -2274,7 +2344,7 @@ fn notify_profile_view(view: &Webview, detail: &Value) {
     let _=view.eval(format!("if(window===window.top && location.href==={expected}) window.dispatchEvent(new CustomEvent('openclaw:gateway-profiles-changed',{{detail:{detail}}}));"));
 }
 
-fn publish_profile_catalog(
+pub(crate) fn publish_profile_catalog(
     app: &AppHandle,
     source: &str,
     previous_id: Option<&str>,
@@ -2468,7 +2538,7 @@ fn replace_document(
     }
     let owner = app.state::<GatewayWindows>();
     let window = app.get_window(label).ok_or(STALE)?;
-    retire_document(app, label, "Could not replace the Gateway dashboard.")?;
+    retire_document(app, label, "Could not switch this window to the Gateway.")?;
     let size = window
         .inner_size()
         .map_err(|_| "Could not measure the Gateway window.")?;
@@ -2499,7 +2569,7 @@ fn replace_document(
         });
     let view = window
         .add_child(builder, LogicalPosition::new(0, 0), size)
-        .map_err(|_| "Could not open the Gateway dashboard.")?;
+        .map_err(|_| "Could not open OpenClaw for this Gateway.")?;
     #[cfg(target_os = "macos")]
     crate::window_chrome_macos::install_webview(&view)
         .map_err(|_| "Could not prepare Gateway window controls.")?;
@@ -2617,7 +2687,7 @@ async fn select_window(
     let Some(intent) = intent else {
         return Ok(());
     };
-    let result = select_intent(app.clone(), intent).await;
+    let result = select_intent(app.clone(), intent, false).await;
     if created && result.is_err() {
         let _ = on_main(&app, move |app| {
             let owner = app.state::<GatewayWindows>();
@@ -2669,7 +2739,7 @@ fn close_window(app: &AppHandle, label: &str) {
     }
 }
 
-pub(crate) fn show_primary(app: &AppHandle) -> Result<(), String> {
+pub(crate) fn show_primary(app: &AppHandle, focus: bool) -> Result<(), String> {
     let owner = app.state::<GatewayWindows>();
     let available = {
         let state = owner.routing.lock().map_err(|_| STALE)?;
@@ -2682,10 +2752,15 @@ pub(crate) fn show_primary(app: &AppHandle) -> Result<(), String> {
         crate::tray::open_dashboard(app);
         return Ok(());
     }
-    show_primary_route(app, None)
+    present_primary(app, None, focus)
 }
 
-pub(crate) fn show_primary_route(app: &AppHandle, mut target: Option<Url>) -> Result<(), String> {
+#[cfg(target_os = "linux")]
+pub(crate) fn show_primary_route(app: &AppHandle, target: Option<Url>) -> Result<(), String> {
+    present_primary(app, target, true)
+}
+
+fn present_primary(app: &AppHandle, mut target: Option<Url>, focus: bool) -> Result<(), String> {
     let owner = app.state::<GatewayWindows>();
     let (primary, generation, existing) = {
         let mut state = owner.routing.lock().map_err(|_| STALE)?;
@@ -2750,7 +2825,29 @@ pub(crate) fn show_primary_route(app: &AppHandle, mut target: Option<Url>) -> Re
                 owner.navigate_document(&view, target)?;
             }
         }
-        present_window(&view.window(), "Primary Gateway")?;
+        let window = view.window();
+        if focus || !cfg!(target_os = "linux") {
+            present_window(&window, "Primary Gateway")?;
+        } else {
+            #[cfg(target_os = "linux")]
+            {
+                use gtk::prelude::*;
+                let dashboard = window.gtk_window().map_err(|error| error.to_string())?;
+                if window.is_minimized().map_err(|error| error.to_string())? {
+                    dashboard.hide();
+                    dashboard.deiconify();
+                }
+                if !dashboard.is_visible() {
+                    let focus_on_map = dashboard.gets_focus_on_map();
+                    dashboard.set_focus_on_map(false);
+                    dashboard.show();
+                    dashboard.set_focus_on_map(focus_on_map);
+                }
+                if let Some(surface) = dashboard.window() {
+                    surface.raise();
+                }
+            }
+        }
         owner.publish(app);
         Ok(())
     })();
@@ -2783,7 +2880,7 @@ pub(crate) fn restore_selected_main(app: &AppHandle) -> Result<(), String> {
     };
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = select_intent(app.clone(), intent).await {
+        if let Err(error) = select_intent(app.clone(), intent, false).await {
             if error != STALE {
                 if let Some(view) = app.get_webview("main") {
                     let expected = json!(url.as_str());
@@ -3047,7 +3144,7 @@ pub(crate) async fn gateway_profile_request(
                 Ok(intent)
             })
             .await?;
-            select_intent(app, intent).await?;
+            select_intent(app, intent, false).await?;
         }
         return Ok(Value::Null);
     }
@@ -3057,9 +3154,22 @@ pub(crate) async fn gateway_profile_request(
             return Err(STALE.into());
         }
         let owner = app.state::<GatewayWindows>();
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        if action == "use-bundled-runtime" {
+            crate::tray::confirm_runtime_action(app);
+            return Ok((Value::Null, Vec::new()));
+        }
         if action == "list" {
-            let result =
-                json!({"profiles":owner.profiles.list()?,"selectedId":owner.profiles.selected()?});
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+            let bundled_runtime = {
+                let mut enabled = false;
+                app.state::<crate::DesktopState>()
+                    .with_tray(|tray| enabled = tray.runtime_action_enabled());
+                enabled
+            };
+            #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+            let bundled_runtime = false;
+            let result = json!({"profiles":owner.profiles.list()?,"selectedId":owner.profiles.selected()?,"bundledRuntime":bundled_runtime});
             owner.publish(app);
             return Ok((result, Vec::new()));
         }
@@ -3152,7 +3262,7 @@ fn notice_script(message: &str) -> String {
     format!("window.dispatchEvent(new CustomEvent('openclaw:gateway-notice',{{detail:{detail}}}));")
 }
 
-fn show_error(app: &AppHandle, label: &str, error: &str) {
+pub(crate) fn show_error(app: &AppHandle, label: &str, error: &str) {
     let owner = app.state::<GatewayWindows>();
     let mut local_notice = true;
     let document = owner.routing.lock().ok().and_then(|mut state| {
@@ -3348,7 +3458,10 @@ pub(crate) fn startup(app: &AppHandle) {
         })
         .await;
         let (completion, result) = match resolved {
-            Ok(Some(intent)) => (intent.clone(), select_intent(app.clone(), intent).await),
+            Ok(Some(intent)) => (
+                intent.clone(),
+                select_intent(app.clone(), intent, false).await,
+            ),
             Ok(None) => return,
             Err(error) => (completion, Err(error)),
         };
@@ -3773,6 +3886,46 @@ mod tests {
             Some("local-cli-owned-script"),
             "local CLI-owned bootstrap must not depend on the remote native signer"
         );
+    }
+
+    #[test]
+    fn native_auth_refresh_before_first_load_keeps_the_requested_destination() {
+        let mut state = Routing::default();
+        let url = document("primary").url;
+        state.publish_primary(&url, None, GatewayOwnership::Remote, false);
+        state.windows.insert(
+            "main".into(),
+            WindowRoute {
+                primary_generation: Some(state.primary_generation),
+                document: Some(Document {
+                    navigation_url: Url::parse("about:blank").unwrap(),
+                    navigation: 0,
+                    native_auth: true,
+                    ..loading_document("loading", SelectionCompletion::Automatic)
+                }),
+                ..Default::default()
+            },
+        );
+        state.publish_primary(
+            &url,
+            Some("accepted-token".into()),
+            GatewayOwnership::Remote,
+            true,
+        );
+        let destination = Url::parse("https://gateway.example/team/chat?session=kept").unwrap();
+        let (allowed, replacement) =
+            state.admit_document_navigation("main", "loading", &destination);
+        assert!(!allowed, "the retired initialization script must not run");
+        let replacement = replacement.expect("startup must load with the accepted authentication");
+        assert!(state.current(&replacement));
+        assert!(
+            replacement.source_url.is_none(),
+            "an uncommitted native URL cannot fence the startup replacement"
+        );
+        assert_eq!(replacement.navigation_url, Some(destination));
+        let settings = Url::parse("tauri://localhost/index.html?mode=connectionSettings").unwrap();
+        assert!(state.document_navigation("main", "loading", &settings));
+        assert!(!state.current(&replacement), "newer navigation still wins");
     }
 
     #[test]

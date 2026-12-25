@@ -9,6 +9,7 @@ import type {
   ChatSplitEdge,
   ChatSplitLayout,
   ChatSplitPane,
+  SplitPaneSource,
 } from "./split-layout-types.ts";
 
 export function singlePaneLayout(
@@ -109,6 +110,7 @@ export function closePane(
   layout: ChatSplitLayout,
   paneId: string,
   keepSinglePaneIds?: ReadonlySet<string>,
+  returnWidthTo?: Partial<SplitPaneSource>,
 ): ChatSplitLayout | undefined {
   const location = findPane(layout, paneId);
   if (!location) {
@@ -131,6 +133,20 @@ export function closePane(
       next.columns.flatMap((entry) => entry.panes).find((pane) => pane.id !== paneId)?.id ??
       "";
   }
+  if (returnWidthTo) {
+    const source = findPane(layout, returnWidthTo.paneId ?? "");
+    const solo = column.panes.length === 1;
+    const weights = solo ? next.columnWeights : column.paneWeights;
+    const index = solo ? location.columnIndex : location.paneIndex;
+    const sourceIndex = solo
+      ? (source?.columnIndex ??
+        layout.columns.findIndex((entry) => entry.id === returnWidthTo.columnId))
+      : source?.columnIndex === location.columnIndex
+        ? source.paneIndex
+        : -1;
+    const heir = sourceIndex >= 0 ? sourceIndex : index > 0 ? index - 1 : index + 1;
+    weights[heir] = (weights[heir] ?? 0) + (weights[index] ?? 0);
+  }
   column.panes.splice(location.paneIndex, 1);
   column.paneWeights.splice(location.paneIndex, 1);
   if (column.panes.length === 0) {
@@ -140,7 +156,6 @@ export function closePane(
     column.paneWeights = normalizeSplitLayoutWeights(column.paneWeights);
   }
   const remaining = panesOf(next);
-  // An ownerless saved alias cannot fall back to the page's last confirmed route.
   if (remaining.length <= 1 && !keepSinglePaneIds?.has(remaining[0]?.id ?? "")) {
     return undefined;
   }

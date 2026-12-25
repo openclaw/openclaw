@@ -5,3 +5,5 @@ export type GoalContinuation = Pick<SessionEntry, "sessionId" | "lifecycleRevisi
   workerGoal?: true;
   localCodexGoal?: true;
 };
+
+export type PlanFollowup = Pick<SessionEntry, "sessionId" | "lifecycleRevision">;

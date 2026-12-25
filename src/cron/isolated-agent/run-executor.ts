@@ -1,4 +1,4 @@
-/** Executes isolated cron prompts with model fallbacks. */
+import { openExecYieldResume } from "../../agents/bash-process-registry.js";
 import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,
@@ -16,7 +16,6 @@ import { createCronPromptExecutor } from "./run-prompt-executor.js";
 import { syncCronSessionLiveSelection } from "./run-session-state.js";
 import type { CronCompletedPromptRun, CronExecutionResult } from "./run.types.js";
 
-/** Executes an isolated cron prompt, including live model-switch retries. */
 export async function executeCronRun(params: CronRunExecutionParams): Promise<CronExecutionResult> {
   return await withSessionTurn(
     {
@@ -56,10 +55,24 @@ async function executeCronRunOwned(params: CronRunExecutionParams): Promise<Cron
   let modelSwitchRetries = 0;
   let promptMediaTaskIds: ReadonlySet<string> = new Set();
   let execution: CronCompletedPromptRun;
+  using execYield = openExecYieldResume({
+    agentId: params.agentId,
+    sessionKey: params.runSessionKey,
+  });
+  let prompt = params.commandBody;
+  let workspaceNotice = params.workspaceNotice;
   while (true) {
     try {
       promptMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(params.runSessionKey);
-      execution = await runPrompt(params.commandBody, runStartedAt);
+      execution = await runPrompt(prompt, runStartedAt, workspaceNotice);
+      const exitWake = execution.runResult.meta?.yielded
+        ? await execYield.next(params.abortSignal)
+        : undefined;
+      if (exitWake) {
+        prompt = exitWake;
+        workspaceNotice = undefined;
+        continue;
+      }
       break;
     } catch (err) {
       if (
@@ -87,8 +100,6 @@ async function executeCronRunOwned(params: CronRunExecutionParams): Promise<Cron
         liveSelection: params.liveSelection,
       });
       try {
-        // Persist the switched model before retrying so later delivery/session
-        // metadata agrees with the model that actually handled the run.
         await params.persistSessionEntry();
         await params.persistRunContinuationSession?.();
       } catch (persistErr) {

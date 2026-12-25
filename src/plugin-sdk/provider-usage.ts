@@ -261,7 +261,6 @@ export function buildProviderUsageHistorySnapshot(params: {
   };
 }
 
-/** Use the first current API-key candidate without selecting another auth policy. */
 export async function resolveProviderUsageApiKeyAuth(
   ctx: Pick<ProviderResolveUsageAuthContext, "resolveApiKeyCandidatesFromConfigAndStore">,
   envDirect: Array<string | undefined>,
@@ -278,13 +277,6 @@ export type {
   UsageWindow,
 } from "../infra/provider-usage.types.js";
 
-// Registration uses the pure auth/format helpers below. Provider request code loads
-// only on fetch; the shared HTTP owner still bounds requests and response bodies.
-export const fetchClaudeUsage: typeof import("../infra/provider-usage.fetch.claude.js").fetchClaudeUsage =
-  createLazyRuntimeMethod(
-    () => import("../infra/provider-usage.fetch.claude.js"),
-    (runtime) => runtime.fetchClaudeUsage,
-  );
 export const fetchCodexUsage: typeof import("../infra/provider-usage.fetch.codex.js").fetchCodexUsage =
   createLazyRuntimeMethod(
     () => import("../infra/provider-usage.fetch.codex.js"),
@@ -315,4 +307,6 @@ export {
   buildUsageErrorSnapshot,
   buildUsageHttpErrorSnapshot,
   fetchJson,
+  fetchUsageJson,
+  readUsageJson,
 } from "../infra/provider-usage.fetch.shared.js";

@@ -3,11 +3,11 @@ import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
+import { personalSignInChanges } from "./personal-store.js";
 import { assertPersonalAuthProfileRuntime } from "./runtime-scope.js";
 import type { AuthProfileStore } from "./types.js";
 import type { PersonalAuthProfileUsageReduction } from "./usage-reduction.js";
 
-/** Bind the physical owner before probing or yielding to its writer queue. */
 export function preparePersonalAuthProfileUsage(store: AuthProfileStore, profileId: string) {
   assertPersonalAuthProfileRuntime();
   const context = captureOpenClawStateWorkerContext();
@@ -26,9 +26,12 @@ export function preparePersonalAuthProfileUsage(store: AuthProfileStore, profile
             input: { profileId, reduction },
           });
           if (result && isDeepStrictEqual(store.profiles[profileId], reduction.expectedProfile)) {
-            store.usageStats = { ...store.usageStats, [profileId]: result };
+            store.usageStats = { ...store.usageStats, [profileId]: result.stats };
           }
-          return result;
+          if (result?.signInChanged) {
+            personalSignInChanges.publish();
+          }
+          return result?.stats;
         },
         {
           assertCurrent,

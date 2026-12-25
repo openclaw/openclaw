@@ -19,6 +19,7 @@ SPEC.loader.exec_module(driver)
 def observation_client(users=None):
     return SimpleNamespace(
         users=users or {},
+        set_startup_phase=Mock(),
         request=Mock(side_effect=AssertionError("unexpected TDLib request")),
     )
 
@@ -865,6 +866,82 @@ class PhotoContentTest(unittest.TestCase):
         self.assertIs(raised.exception, list_timeout)
         self.assertEqual(raised.exception.diagnostic_code, "")
 
+    def test_serve_cold_chat_timeout_has_bounded_private_startup_diagnostics(self):
+        client = driver.TdClient.__new__(driver.TdClient)
+        client.client, client.users, client.updates = 1, {}, []
+        now = 0
+        responses = [
+            {"@type": "error", "@extra": "1", "code": 400, "message": "Chat not found"},
+            {"@type": "updateConnectionState", "state": {"@type": "connectionStateConnecting"}},
+        ]
+        def receive(*_args):
+            nonlocal now
+            if responses:
+                return driver.json.dumps(responses.pop(0)).encode()
+            now = 30
+            return None
+        client.lib = SimpleNamespace(td_json_client_receive=receive)
+        client.send = Mock(side_effect=["1", "2"])
+        client.request = Mock(wraps=client.request)
+        instance = driver.UserDriver.__new__(driver.UserDriver)
+        instance.config, instance.bot_config, instance.client = {}, {}, client
+        instance.authorize = Mock()
+        events, stderr = Mock(), io.StringIO()
+        with patch.object(driver, "load_config", return_value=({"apiHash": "private-config"}, {})), \
+             patch.object(driver, "UserDriver", return_value=instance), \
+             patch.object(driver, "write_ndjson", events), \
+             patch.object(driver.time, "time", side_effect=lambda: now), \
+             patch.object(driver.time, "monotonic", side_effect=lambda: now), \
+             patch.object(driver.sys, "stderr", stderr):
+            with self.assertRaises(driver.DriverError) as raised:
+                driver.command_serve(SimpleNamespace(chat="-100987654321", timeout_ms=120000))
+        self.assertEqual(str(raised.exception), "Timed out waiting for loadChats")
+        self.assertEqual(raised.exception.tdlib_method, "loadChats")
+        self.assertTrue(raised.exception.tdlib_timed_out)
+        self.assertEqual(raised.exception.diagnostic_code, "")
+        events.assert_not_called()
+        self.assertEqual([call.kwargs["timeout"] for call in client.request.call_args_list], [10, 30])
+        diagnostics = [driver.json.loads(line) for line in stderr.getvalue().splitlines()]
+        self.assertEqual([entry["phase"] for entry in diagnostics[:2]], ["authorize", "selected-chat"])
+        self.assertEqual(diagnostics[-2]["outcome"], "chat-not-found")
+        self.assertEqual(diagnostics[-1], {
+            "type": "startup", "phase": "selected-chat", "method": "loadChats",
+            "outcome": "timeout", "elapsedMs": 30000,
+            "connectionState": "connectionStateConnecting",
+        })
+        self.assertNotIn("-100987654321", stderr.getvalue())
+        self.assertNotIn("private-config", stderr.getvalue())
+
+    def test_serve_requires_observer_access_after_main_list_exhaustion(self):
+        for archived in (True, False):
+            with self.subTest(archived=archived):
+                exhausted = self.lookup_error("loadChats", 404, "Not Found")
+                instance = self.lookup_driver(
+                    ("getChat", {"id": -1001}), ("getMe", {"id": 303}),
+                    ("getChat", self.lookup_error()), ("chatListMain", exhausted),
+                    ("chatListArchive", {"@type": "ok"} if archived else exhausted),
+                    *([("getChat", {"id": -2002})] if archived else []),
+                )
+                instance.authorize = Mock()
+                instance.client.set_startup_phase = Mock()
+                instance.check_group_write_access = Mock(return_value=True)
+                args = SimpleNamespace(chat="-1001", observe_chat=["-2002"], timeout_ms=120000 if archived else 5000)
+                with patch.object(driver.time, "monotonic", return_value=100), \
+                        patch.object(driver, "load_config", return_value=({}, {})), \
+                        patch.object(driver, "UserDriver", return_value=instance), \
+                        patch.object(driver, "write_ndjson", side_effect=StopIteration) as ready:
+                    if archived:
+                        with self.assertRaises(StopIteration):
+                            driver.command_serve(args)
+                        self.assertEqual(ready.call_args.args[0]["type"], "ready")
+                        self.assertEqual(instance.check_group_write_access.call_args.args, (-2002, 303))
+                    else:
+                        with self.assertRaisesRegex(driver.DriverError, "exhausting"):
+                            driver.command_serve(args)
+                        ready.assert_not_called()
+                pages = [timeout for payload, timeout in instance.client.requests if payload["@type"] == "loadChats"]
+                self.assertEqual(pages, [30, 30] if archived else [5, 5])
+
     def test_ordinary_numeric_chat_refreshes_the_main_chat_list(self):
         instance = self.lookup_driver(
             ("getChat", self.lookup_error(error_type=driver.DriverError)),
@@ -1263,7 +1340,7 @@ class ServeTargetTest(unittest.TestCase):
                 message["topic_id"] = {"@type": "messageTopicForum", "forum_topic_id": forum_topic_id}
             return message
         instance = SimpleNamespace(client=client, authorize=lambda *_: None,
-            resolve_chat=lambda value: int(value), check_group_write_access=Mock(return_value=True),
+            resolve_chat=lambda value, *, credential_deadline=None, page_timeout=10: int(value), check_group_write_access=Mock(return_value=True),
             send_text=Mock(side_effect=send))
         commands = [
             {"id": "1", "method": "send", "text": "dm", "chatId": "200"},
@@ -1357,6 +1434,7 @@ class GroupWriteAccessTest(unittest.TestCase):
         import io
         instance, requests = self.make_driver({"@type": "chatMemberStatusLeft"})
         instance.authorize = lambda args: None
+        instance.client.set_startup_phase = Mock()
         instance.resolve_chat = lambda chat: -1001
         emitted = []
         with patch.object(driver, "load_config", return_value=({}, {})), patch.object(driver, "UserDriver", return_value=instance), patch.object(driver, "write_ndjson", side_effect=emitted.append), patch.object(driver.sys, "stdin", io.StringIO("")), patch.object(driver.select, "select", return_value=([driver.sys.stdin], [], [])):
@@ -1364,6 +1442,28 @@ class GroupWriteAccessTest(unittest.TestCase):
                 driver.command_serve(argparse.Namespace(timeout_ms=1000, chat="-1001"))
         self.assertEqual(emitted, [])
         self.assertNotIn("sendMessage", [p["@type"] for p in requests])
+
+class TextQuoteTest(unittest.TestCase):
+    def test_rich_source_quotes_through_rich_texts_with_source_bold(self):
+        quote = driver.UserDriver.input_text_quote("Linen, 4890", 24, [(0, 5)], True)
+        self.assertEqual(quote["text"]["text"], "")
+        self.assertEqual(quote["position"], 24)
+        self.assertEqual(quote["rich_texts"], [{"@type": "richTexts", "texts": [
+            {"@type": "richTextBold", "text": {"@type": "richTextPlain", "text": "Linen"}},
+            {"@type": "richTextPlain", "text": ", 4890"},
+        ]}])
+
+    def test_plain_source_quotes_text_with_bold_entities(self):
+        quote = driver.UserDriver.input_text_quote("Linen, 4890", 3, [(0, 5)], False)
+        self.assertEqual(quote["text"]["text"], "Linen, 4890")
+        self.assertEqual(quote["text"]["entities"][0]["type"], {"@type": "textEntityTypeBold"})
+        self.assertNotIn("rich_texts", quote)
+
+    def test_plain_quote_bold_offsets_are_utf16_units(self):
+        quote = driver.UserDriver.input_text_quote("\U0001F600Linen", 0, [(1, 5)], False)
+        self.assertEqual(quote["text"]["entities"][0]["offset"], 2)
+        self.assertEqual(quote["text"]["entities"][0]["length"], 5)
+
 
 if __name__ == "__main__":
     unittest.main()

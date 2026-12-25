@@ -8,7 +8,6 @@ import { flush } from "../test-helpers/solid-settle.ts";
 import { showToast, type ToastOptions } from "./toast.ts";
 import "./toast-host.tsx";
 
-// Dismissed and timed-out toasts fade out before they report.
 const EXIT_MS = 200;
 
 async function settleHost(host: HTMLElementTagNameMap["openclaw-toast-host"]) {
@@ -46,33 +45,11 @@ it("requires an explicit severity, including neutral outcomes", () => {
   expectTypeOf<{ message: string; severity: undefined }>().toMatchTypeOf<ToastOptions>();
 });
 
+it("does not accept a diagnostic field for a transient toast", () => {
+  expectTypeOf<"detail">().not.toExtend<keyof ToastOptions>();
+});
+
 describe("shared toast", () => {
-  it("keeps redacted error details collapsed until opened", async () => {
-    const host = await mountHost();
-    showToast({
-      severity: undefined,
-      message: "Couldn’t save this setting. Try again.",
-      detail: "Request failed: token=sk-123456789012345678901234567890",
-      durationMs: 60_000,
-    });
-    await settleHost(host);
-    const details = host.querySelector("details")!;
-    expect(details).not.toBeNull();
-    expect(details.open).toBe(false);
-    expect(details.querySelector("summary")?.textContent).toBe("Show details");
-    expect(details.textContent).not.toContain("sk-123456789012345678901234567890");
-    details.querySelector("summary")!.click();
-    expect(details.open).toBe(true);
-    expect(host.querySelector('[role="status"]')).not.toBeNull();
-    showToast({
-      severity: undefined,
-      message: "Couldn’t save this setting. Try again.",
-      detail: "Request failed: token=sk-123456789012345678901234567890",
-      durationMs: 60_000,
-    });
-    await settleHost(host);
-    expect(host.querySelector("details")?.open).toBe(false);
-  });
   it("holds outcomes until a host can present them", async () => {
     expect(showToast({ severity: undefined, message: "Early" })).toBe(false);
     const host = await mountHost();
@@ -95,6 +72,27 @@ describe("shared toast", () => {
     await settleHost(host);
     expect(firstDismiss).toHaveBeenCalledExactlyOnceWith("replaced");
     expect(titles(host)).toEqual(["First", "Second"]);
+  });
+
+  it("retires a notice whose offer was resolved elsewhere", async () => {
+    vi.useFakeTimers();
+    const host = await mountHost();
+    const onDismiss = vi.fn();
+    const resolved = new AbortController();
+    showToast({ severity: undefined, message: "Held", signal: resolved.signal, onDismiss });
+    showToast({ severity: undefined, message: "Other" });
+    await settleHost(host);
+    expect(titles(host)).toEqual(["Other", "Held"]);
+
+    resolved.abort();
+    await vi.advanceTimersByTimeAsync(EXIT_MS);
+    await settleHost(host);
+    expect(titles(host)).toEqual(["Other"]);
+    expect(onDismiss).toHaveBeenCalledOnce();
+
+    showToast({ severity: undefined, message: "Late", signal: AbortSignal.abort() });
+    await settleHost(host);
+    expect(titles(host)).toEqual(["Other"]);
   });
 
   it("keeps equal copy distinct by key and replaces only the matching notice", async () => {
@@ -122,6 +120,30 @@ describe("shared toast", () => {
     await settleHost(host);
     expect(lane(host).textContent).toContain("Session archived");
     expect(lane(host, "top-right").textContent).toContain("Release check: Failed");
+  });
+
+  it("carries a live error into a newly opened modal without renewing its ten-second lifetime", async () => {
+    vi.useFakeTimers();
+    const host = await mountHost();
+    const signal = new AbortController().signal;
+    const release = vi.spyOn(signal, "removeEventListener");
+    const onDismiss = vi.fn();
+    showToast({ message: "Update failed", severity: "error", signal, onDismiss });
+    await settleHost(host);
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    const modal = document.createElement("openclaw-modal-dialog");
+    document.body.append(modal);
+    await modal.updateComplete;
+    await vi.advanceTimersByTimeAsync(1_000);
+    await settleHost(host);
+    expect(host.parentElement).toBe(modal.getOverlayContainer());
+    expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(3_999 + EXIT_MS);
+    expect(onDismiss).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onDismiss).toHaveBeenCalledExactlyOnceWith("timeout");
+    expect(release.mock.calls.map(([type]) => type)).toEqual(["abort"]);
   });
 
   it("routes successive notices through an active modal inside a shadow root", async () => {
@@ -349,7 +371,6 @@ describe("shared toast", () => {
     expect(oldest.hasAttribute("inert")).toBe(true);
     await vi.advanceTimersByTimeAsync(100);
     await settleHost(host);
-    // The three visible toasts leave; the waiting one moves to the front and starts.
     expect(oldest.dataset.depth).toBe("0");
     await vi.advanceTimersByTimeAsync(99);
     await settleHost(host);

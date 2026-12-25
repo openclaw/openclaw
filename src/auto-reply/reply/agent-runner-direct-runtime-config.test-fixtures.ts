@@ -14,7 +14,7 @@ const staleCfg = {
     },
   },
 };
-export const directSessionKey = "agent:main:telegram:default:direct:test";
+const directSessionKey = "agent:main:telegram:default:direct:test";
 
 function createTelegramSessionCtx(): TemplateContext {
   return {

@@ -1,12 +1,21 @@
-import { spawn } from "node:child_process";
+import childProcess, { spawn } from "node:child_process";
 import { once } from "node:events";
-import { describe, expect, it, vi } from "vitest";
-import {
-  findCommandReservationCandidates,
-  parseDarwinProcessBirths,
-} from "./command-reservation-census.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { findCommandReservationCandidates } from "./command-reservation-census.js";
 
-// Orphaned by its shell, like a command whose killed spawner never bound it.
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("node:child_process") & { default: typeof import("node:child_process") }
+  >();
+  const overrides = { spawnSync: vi.fn(actual.spawnSync) };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.mocked(childProcess.spawnSync).mockReset();
+});
+
 async function spawnOrphan(): Promise<number> {
   const shell = spawn(
     "/bin/sh",
@@ -22,7 +31,6 @@ describe.skipIf(process.platform === "win32")("command reservation census", () =
   it("names only same-account processes born at reservation time", async () => {
     const reservedAtMs = Date.now();
     const orphan = await spawnOrphan();
-    // This process's own workers are not candidates, even when born in the window.
     const worker = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
       stdio: "ignore",
     });
@@ -41,23 +49,19 @@ describe.skipIf(process.platform === "win32")("command reservation census", () =
     }
   });
 
-  it("reads Darwin rows for accounts printed as a negative uid", () => {
-    const uid = process.getuid?.();
-    expect(
-      parseDarwinProcessBirths(
-        `  600     1    -2 S    Sun Oct 25 19:58:03 2026    \n  700   600 ${uid} Z+   Sun Oct 25 19:58:03 2026\n`,
-      ),
-    ).toEqual([{ pid: 700, ppid: 600, bornAtMs: Date.UTC(2026, 9, 25, 19, 58, 3), zombie: true }]);
-
-    // Running as nobody itself: Node reports the unsigned uid.
-    const getuid = vi.spyOn(process, "getuid").mockReturnValue(4_294_967_294);
-    try {
-      expect(
-        parseDarwinProcessBirths("  600     1    -2 S    Sun Oct 25 19:58:03 2026\n"),
-      ).toMatchObject([{ pid: 600 }]);
-    } finally {
-      getuid.mockRestore();
-    }
+  it.each([1_000, 4_294_967_294])("reads signed Darwin account rows for uid %i", (uid) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    vi.spyOn(process, "getuid").mockReturnValue(uid);
+    vi.mocked(childProcess.spawnSync).mockReturnValue({
+      pid: 900,
+      output: [],
+      stdout: "600 1 -2 S Sun Oct 25 19:58:03 2026\n700 600 1000 S Sun Oct 25 19:58:03 2026\n",
+      stderr: "",
+      status: 0,
+      signal: null,
+    });
+    const reservedAtMs = Date.UTC(2026, 9, 25, 19, 58, 3);
+    expect(findCommandReservationCandidates(reservedAtMs)).toEqual([uid === 1_000 ? 700 : 600]);
   });
 
   it("keeps orphans a settling init adopted", async () => {

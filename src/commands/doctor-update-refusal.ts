@@ -96,7 +96,6 @@ async function readPreviousSwitchCommit(root: string): Promise<string | undefine
   if (entries[0]?.sha !== head) {
     return undefined;
   }
-  // A rebase adds its own checkout/pick/finish records; HEAD@{1} is not the old runtime.
   const sequence = entries.findIndex(
     (entry) =>
       !(entry.atMs > parentStartedAt) ||
@@ -124,7 +123,6 @@ async function readPreviousSwitchCommit(root: string): Promise<string | undefine
   ) {
     return undefined;
   }
-  // Expiry need not rewrite adjacent records. Only the checkout's own old OID is its source.
   const previous = checkout[0]?.previous;
   if (!previous || !/^[a-f0-9]{40}$/u.test(previous) || previous === head) {
     return undefined;
@@ -148,7 +146,6 @@ async function readPreviousSwitchCommit(root: string): Promise<string | undefine
   return previous;
 }
 
-/** Diagnostic guidance only: never changes the checkout, state, or service. */
 export async function resolveUpdateDoctorGitRecovery(
   params: {
     root?: string | null;
@@ -204,7 +201,6 @@ export async function resolveUpdateDoctorGitRecovery(
   };
 }
 
-/** Without a Doctor result channel, the deferral stays visible in the run's update history. */
 export async function recordDeferredUpdateDoctorWarning(
   message: string,
   runtime: Pick<RuntimeEnv, "error">,
@@ -228,7 +224,6 @@ export async function recordDeferredUpdateDoctorWarning(
 
 export function recordUpdateDoctorRefusal(message: string): void {
   const logger = getChildLogger({ subsystem: "update" });
-  // Separate lines preserve the commands through the support log reader's per-field bound.
   for (const line of message.split("\n")) {
     logger.warn(line);
   }

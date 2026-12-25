@@ -1,9 +1,9 @@
-import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
+import { resolveDiscordDirectoryUserId } from "./directory-cache.js";
 import {
+  formatMention,
   normalizeDiscordHandleKey,
   normalizeDiscordSnowflake,
-  resolveDiscordDirectoryUserId,
-} from "./directory-cache.js";
+} from "./target-parsing.js";
 import { findDiscordUrlRanges } from "./url-ranges.js";
 
 type DiscordMentionAliasesConfig = Record<string, string>;
@@ -12,21 +12,6 @@ const MENTION_CANDIDATE_PATTERN = /(^|[\s([{"'.,;:!?])@([a-z0-9_.-]{2,32}(?:#[0-
 const DISCORD_RESERVED_MENTIONS = new Set(["everyone", "here"]);
 const DISCORD_DISCRIMINATOR_SUFFIX = /#\d{4}$/;
 const DISCORD_BROADCAST_MENTION_PATTERN = /@(everyone|here)\b/;
-
-export function formatMention(params: {
-  userId?: string | number | bigint | null;
-  channelId?: string | number | bigint | null;
-}): string {
-  const userId = params.userId == null ? null : normalizeDiscordSnowflake(params.userId);
-  const channelId = params.channelId == null ? null : normalizeDiscordSnowflake(params.channelId);
-  const mentions = [userId ? `<@${userId}>` : null, channelId ? `<#${channelId}>` : null].filter(
-    (entry): entry is string => Boolean(entry),
-  );
-  if (mentions.length !== 1) {
-    throw new Error("formatMention requires exactly one of userId or channelId");
-  }
-  return expectDefined(mentions.at(0), "single Discord mention target");
-}
 
 function resolveConfiguredMentionAlias(
   handle: string,
@@ -99,10 +84,8 @@ function countBacktickRun(text: string, index: number): number {
 }
 
 function findInlineBacktickRun(text: string, startIndex: number, runLength: number): number | null {
-  // Inline spans can cross soft line breaks; fence-sized runs use the block scanner below.
   const newlineIndex = runLength >= 3 ? text.indexOf("\n", startIndex) : -1;
   const lineEnd = newlineIndex === -1 ? text.length : newlineIndex;
-  // A longer backtick run is literal code, not a matching inline delimiter.
   const close = new RegExp("(?<!`)`{" + runLength + "}(?!`)").exec(text.slice(startIndex, lineEnd));
   return close ? startIndex + close.index + runLength : null;
 }
@@ -168,7 +151,6 @@ export function rewriteDiscordKnownMentions(
   return rewritten;
 }
 
-/** Whether text carries an `@everyone`/`@here` broadcast mention. */
 export function discordTextHasBroadcastMention(text: string): boolean {
   return DISCORD_BROADCAST_MENTION_PATTERN.test(text);
 }

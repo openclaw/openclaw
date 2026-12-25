@@ -1,4 +1,5 @@
-import type { EngineConnection } from "../infra/sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
+import { sqliteExtendedResultCode } from "../infra/sqlite-error-diagnostics.js";
 import { requestSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import { assertOpenClawStateLeaseWorkerOwnedInTransaction } from "../state/openclaw-state-lease-worker.js";
@@ -7,7 +8,6 @@ import type {
   WorkerOperationContext,
   WorkerOperationHandlers,
 } from "../state/worker-operation-registry.js";
-import type { TranscriptSessionDescriptor } from "./provider-types.js";
 import { ensureMeetingTranscriptsSchema } from "./sqlite-schema.js";
 import { transcriptSessionExportKey } from "./store-artifacts.js";
 import { TranscriptSessionConflictError, TranscriptsSummaryChangedError } from "./store-errors.js";
@@ -19,6 +19,7 @@ import {
   writeMeetingTranscriptSummaryInDatabase,
 } from "./store-sqlite-write.js";
 import { appendMeetingTranscriptUtterance } from "./store-sqlite.js";
+import type { TranscriptSessionDescriptor } from "./types.js";
 
 type SessionIdentity = Pick<TranscriptSessionDescriptor, "sessionId" | "startedAt">;
 type ExportInput = {
@@ -27,50 +28,86 @@ type ExportInput = {
   readOnly?: boolean;
 };
 
+const SQLITE_BUSY = 5;
+const APPEND_RETRY_BUSY_TIMEOUT_MS = 250;
+
 function writeTranscript<T>(
   input: { readOnly?: boolean },
   { open, stateOptions }: WorkerOperationContext,
   operationLabel: string,
   write: (db: EngineConnection) => T,
-  exportInput?: ExportInput,
+  {
+    exportInput,
+    busyTimeoutMs,
+    onBusyBeforeWrite,
+  }: {
+    exportInput?: ExportInput;
+    busyTimeoutMs?: number;
+    onBusyBeforeWrite?: () => T;
+  } = {},
 ) {
   const options = { database: open(), ...stateOptions(), readOnly: input.readOnly };
   ensureMeetingTranscriptsSchema(options);
-  return runOpenClawStateWriteTransaction(
-    ({ db }) => {
-      const assertWrite = (stage: "transaction" | "commit") => {
-        if (exportInput?.lease) {
-          const { lease, session } = exportInput;
-          if (
-            lease.scope !== "meeting-transcript.export" ||
-            lease.key !== transcriptSessionExportKey(session)
-          ) {
-            throw new Error("Transcript export lease does not match its session");
+  let entered = false;
+  try {
+    return runOpenClawStateWriteTransaction(
+      ({ db }) => {
+        entered = true;
+        const assertWrite = (stage: "transaction" | "commit") => {
+          if (exportInput?.lease) {
+            const { lease, session } = exportInput;
+            if (
+              lease.scope !== "meeting-transcript.export" ||
+              lease.key !== transcriptSessionExportKey(session)
+            ) {
+              throw new Error("Transcript export lease does not match its session");
+            }
+            assertOpenClawStateLeaseWorkerOwnedInTransaction(db, lease);
+          } else {
+            requestSqliteWorkerOperationAdmission({ stage, facts: undefined });
           }
-          assertOpenClawStateLeaseWorkerOwnedInTransaction(db, lease);
-        } else {
-          requestSqliteWorkerOperationAdmission({ stage, facts: undefined });
-        }
-      };
-      assertWrite("transaction");
-      const result = write(db);
-      assertWrite("commit");
-      return result;
-    },
-    options,
-    { operationLabel },
-  );
+        };
+        assertWrite("transaction");
+        const result = write(db);
+        assertWrite("commit");
+        return result;
+      },
+      options,
+      { operationLabel, busyTimeoutMs },
+    );
+  } catch (error) {
+    // An utterance need not carry an ID. Never replay a write or a failed commit.
+    const db = options.database.db;
+    if (
+      onBusyBeforeWrite &&
+      !entered &&
+      sqliteExtendedResultCode(error) === SQLITE_BUSY &&
+      !isPostgresSqlConnection(db) &&
+      db.isOpen &&
+      !db.isTransaction
+    ) {
+      return onBusyBeforeWrite();
+    }
+    throw error;
+  }
 }
 
 export const transcriptWriteOperations = {
   "transcripts.append": (
     input: Omit<Parameters<typeof appendMeetingTranscriptUtterance>[0], "database"> & {
       readOnly?: boolean;
+      retry?: true;
     },
     context,
   ) =>
-    writeTranscript(input, context, "meeting-transcripts.utterance.append", (db) =>
-      appendMeetingTranscriptUtterance({ ...input, database: db }),
+    writeTranscript<"busy" | void>(
+      input,
+      context,
+      "meeting-transcripts.utterance.append",
+      (db) => appendMeetingTranscriptUtterance({ ...input, database: db }),
+      input.retry
+        ? { busyTimeoutMs: APPEND_RETRY_BUSY_TIMEOUT_MS }
+        : { onBusyBeforeWrite: () => "busy" },
     ),
   "transcripts.writeSummary": (
     input: {
@@ -134,7 +171,7 @@ export const transcriptWriteOperations = {
       context,
       "meeting-transcripts.export.pending",
       (db) => markMeetingTranscriptPendingExportsInDatabase(db, input.session, input.fileNames),
-      input,
+      { exportInput: input },
     ),
   "transcripts.recordExportManifest": (
     input: ExportInput & { exportedHashes: Record<string, string>; removedExports: string[] },
@@ -151,6 +188,6 @@ export const transcriptWriteOperations = {
           input.exportedHashes,
           new Set(input.removedExports),
         ),
-      input,
+      { exportInput: input },
     ),
 } satisfies WorkerOperationHandlers;

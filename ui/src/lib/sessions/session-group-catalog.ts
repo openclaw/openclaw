@@ -22,6 +22,7 @@ type SessionGroupCatalogHost = {
   readState: () => SessionState;
   publish: (state: SessionState, errorSource?: "session-observer" | "operation") => void;
   refreshRows: () => Promise<void>;
+  notify: () => void;
   retryDelayMs: (error: unknown) => number | null;
 };
 
@@ -36,7 +37,6 @@ function readLegacyStoredGroups(): string[] {
     );
     return normalizeUniqueTrimmedStringList(parsed);
   } catch {
-    // Malformed optional browser data must not block the canonical Gateway catalog.
     return [];
   }
 }
@@ -45,6 +45,13 @@ export function createSessionGroupCatalog(host: SessionGroupCatalogHost) {
   let loadedEpoch = -1;
   let defaultsStatus: SessionGroupDefaultsStatus = "idle";
   let pendingLoad: Promise<readonly SessionGroupSettings[] | null> | null = null;
+  let reorder:
+    | {
+        scope: SessionConnectionScope;
+        order: readonly string[];
+        write: Promise<SessionGroupMutationResult>;
+      }
+    | undefined;
   let retryTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
 
   const clearRetry = () => {
@@ -104,12 +111,11 @@ export function createSessionGroupCatalog(host: SessionGroupCatalogHost) {
   const loadAttempt = async (scope: SessionConnectionScope, isCurrentLoad: () => boolean) => {
     try {
       const listed = await scope.client.request<SessionsGroupsListResult>(GROUPS_LIST_METHOD, {});
-      if (!host.connection.isCurrent(scope)) {
+      if (!host.connection.isCurrent(scope) || !isCurrentLoad()) {
         return null;
       }
       let settings = listed.groups;
       let sectionOrder = listed.sectionOrder ?? [];
-      // Browser-local catalogs predate the gateway store and migrate exactly once.
       const legacy = readLegacyStoredGroups();
       if (
         legacy.length > 0 &&
@@ -119,10 +125,6 @@ export function createSessionGroupCatalog(host: SessionGroupCatalogHost) {
         }).allowed
       ) {
         if (settings.length === 0) {
-          // Import replaces persisted groups, so an invalidated read cannot authorize it.
-          if (!isCurrentLoad()) {
-            return null;
-          }
           const put = await scope.client.request<SessionsGroupsListResult>("sessions.groups.put", {
             names: legacy,
           });
@@ -134,8 +136,9 @@ export function createSessionGroupCatalog(host: SessionGroupCatalogHost) {
         }
         try {
           getSafeLocalStorage()?.removeItem(LEGACY_GROUPS_STORAGE_KEY);
-        } catch {
-          // The gateway catalog is canonical even when browser cleanup fails.
+        } catch {}
+        if (!isCurrentLoad()) {
+          return null;
         }
       }
       const defaultsAllowed = readSessionMethodAccess(host.snapshot(), {
@@ -146,14 +149,12 @@ export function createSessionGroupCatalog(host: SessionGroupCatalogHost) {
         publishCatalog(settings, sectionOrder, "ready");
         return settings;
       }
-      // The path-free catalog is independently useful to the sidebar. Defaults
-      // readiness only gates group-target routes and must not erase those names.
       publishCatalog(settings, sectionOrder, "loading");
       const defaults = await scope.client.request<SessionsGroupsDefaultsResult>(
         GROUPS_DEFAULTS_METHOD,
         {},
       );
-      if (!host.connection.isCurrent(scope)) {
+      if (!host.connection.isCurrent(scope) || !isCurrentLoad()) {
         return null;
       }
       settings = mergeSessionGroupDefaults(settings, defaults.defaults);
@@ -164,7 +165,6 @@ export function createSessionGroupCatalog(host: SessionGroupCatalogHost) {
     }
   };
 
-  /** Share catalog loads per connection. */
   const load = async (): Promise<readonly SessionGroupSettings[] | null> => {
     const scope = host.connection.capture();
     if (!scope) {
@@ -179,7 +179,6 @@ export function createSessionGroupCatalog(host: SessionGroupCatalogHost) {
       defaultsStatus = "loading";
       host.publish({ ...host.readState() });
     }
-    // Concurrent catalog edits settle best effort until the next refresh or reconnect.
     const promise: Promise<readonly SessionGroupSettings[] | null> = loadAttempt(
       scope,
       () => pendingLoad === promise,
@@ -196,8 +195,6 @@ export function createSessionGroupCatalog(host: SessionGroupCatalogHost) {
     groupSettings: readonly SessionGroupSettings[],
     sectionOrder: readonly string[],
   ) => {
-    // Catalog mutations do not carry authoritative defaults. Retire any older
-    // defaults read and keep group routes blocked until a fresh read completes.
     invalidate();
     publishCatalog(groupSettings, sectionOrder, "loading");
     void load();
@@ -237,13 +234,46 @@ export function createSessionGroupCatalog(host: SessionGroupCatalogHost) {
     );
   };
 
-  const put = (names: readonly string[], sectionOrder?: readonly string[]) =>
+  const put = async (
+    names: readonly string[],
+    sectionOrder?: readonly string[],
+  ): Promise<SessionGroupMutationResult> => {
+    const send = () =>
+      mutate(
+        (client) =>
+          client.request<SessionsGroupsListResult>("sessions.groups.put", {
+            names,
+            ...(sectionOrder === undefined ? {} : { sectionOrder }),
+          }),
+        applyCatalogMutation,
+      );
+    if (!sectionOrder) {
+      return send();
+    }
+    const scope = host.connection.capture();
+    if (!scope) {
+      return "stale";
+    }
+    const next = () => (host.connection.isCurrent(scope) ? send() : ("stale" as const));
+    const write =
+      reorder && host.connection.isCurrent(reorder.scope) ? reorder.write.then(next, next) : send();
+    reorder = { scope, order: sectionOrder, write };
+    host.notify();
+    try {
+      return await write;
+    } finally {
+      if (reorder?.write === write) {
+        reorder = undefined;
+        if (host.connection.isCurrent(scope)) {
+          host.notify();
+        }
+      }
+    }
+  };
+
+  const create = (name: string) =>
     mutate(
-      (client) =>
-        client.request<SessionsGroupsListResult>("sessions.groups.put", {
-          names,
-          ...(sectionOrder === undefined ? {} : { sectionOrder }),
-        }),
+      (client) => client.request<SessionsGroupsListResult>("sessions.groups.create", { name }),
       applyCatalogMutation,
     );
 
@@ -258,7 +288,6 @@ export function createSessionGroupCatalog(host: SessionGroupCatalogHost) {
           group.name === from ? (targetExists ? [] : [{ ...group, name: to }]) : [group],
         );
         applyCatalogMutation(result, renamedDefaults);
-        // Mutation response commits before a background member-row reconciliation.
         void host.refreshRows();
       },
     );
@@ -290,10 +319,14 @@ export function createSessionGroupCatalog(host: SessionGroupCatalogHost) {
     );
 
   return {
+    create,
     delete: remove,
     dispose,
     invalidate,
     load,
+    get pendingSectionOrder() {
+      return reorder && host.connection.isCurrent(reorder.scope) ? reorder.order : undefined;
+    },
     put,
     rename,
     status: () => defaultsStatus,

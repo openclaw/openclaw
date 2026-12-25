@@ -44,11 +44,6 @@ it.each([
   },
 );
 
-// Page definitions derive path/aliases from the route table via routePageSpec,
-// so router matching cannot disagree with routeIdFromPath/base-path inference
-// about a registered page. This guards the remaining seam: every table id must
-// be registered with the router exactly once, and no page may reintroduce
-// hand-written paths that shadow the table.
 describe("application router registration", () => {
   const router = createApplicationRouter();
 
@@ -134,9 +129,15 @@ it("prepares a cold page's selected language before returning its renderer", asy
 });
 
 it.each([
+  ["/ui/settings/memory/dreams?agent=main#anchor", "/ui/settings/memory?agent=main#anchor"],
   ["/ui/settings?keep=1#anchor", "/ui/chat?keep=1#anchor"],
   ["/ui/communications?section=%20channels%20&drop=1#anchor", "/ui/settings/channels#anchor"],
   ["/ui/automation?section=plugins&drop=1#anchor", "/ui/settings/plugins?tab=advanced#anchor"],
+  ["/ui/settings/plugins/discover?query=calendar#featured", "/ui/plugins?query=calendar#featured"],
+  [
+    "/ui/plugins/ch_QG9wZW5jbGF3L2xpbmVhcg?probe=1#catalog",
+    "/ui/plugins/openclaw/linear?probe=1#catalog",
+  ],
 ])("canonicalizes bookmark and history entry %s", async (requestedUrl, expectedUrl) => {
   const location = (url: string) => {
     const parsed = new URL(url, "https://control.test");

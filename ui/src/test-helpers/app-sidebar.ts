@@ -11,6 +11,8 @@ import { registerListener } from "../../../src/shared/listeners.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { AgentsListResult, GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { RouteId } from "../app-route-paths.ts";
+import { createApplicationRouter } from "../app-routes.ts";
+import { AssistantDock } from "../app/assistant-dock.ts";
 import { createApplicationNavigationPreferences } from "../app/bootstrap-navigation-preferences.ts";
 import { createChatSubmissions } from "../app/chat-submissions.ts";
 import { createApplicationConfigCapability } from "../app/config.ts";
@@ -23,6 +25,7 @@ import type { ExecApprovalRequest } from "../app/exec-approval.ts";
 import type { ApplicationOverlays } from "../app/overlays-types.ts";
 import type { AppSidebarElement, AppSidebarOwner } from "../components/app-sidebar.tsx";
 import type { AgentIdentityCapability } from "../lib/agents/identity.ts";
+import { createAgentCapability } from "../lib/agents/index.ts";
 import { createInitialConfigState } from "../lib/config/config-state-model.ts";
 import { isSessionRunStateActive } from "../lib/session-run-state.ts";
 import {
@@ -69,13 +72,11 @@ export function createGatewayHarness(client: GatewayBrowserClient) {
     typeof client.request === "function"
       ? (client.request.bind(client) as GatewayBrowserClient["request"])
       : undefined;
-  // Custom-element registrations survive non-isolated test files, so real
-  // attention health requests must not consume sidebar feature response mocks.
   client.request = <T = unknown>(
     ...args: Parameters<GatewayBrowserClient["request"]>
   ): Promise<T> => {
     const [method] = args;
-    if (method === "cron.list") {
+    if (method === "cron.list" || method === "cron.listSuspended") {
       return Promise.resolve({ jobs: [], total: 0 } as T);
     }
     if (method === "cron.status") {
@@ -167,6 +168,7 @@ function usesPrimarySessionList(scope: SessionListOptions = {}) {
   return (
     (!scope.archivedFilter || scope.archivedFilter === "active") &&
     !scope.spawnedBy &&
+    !scope.excludeSubagentKeys &&
     scope.source !== "dashboard" &&
     !scope.ownerId &&
     !scope.involvingMe
@@ -185,12 +187,15 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
     }
   };
   const pullRequestSummaries = new Map<string, SessionCatalogPullRequestSummary>();
+  const deletions = new Map<string, "pending" | "confirmed">();
+  let sidebarFacts = { key: "", revision: 0 };
   const archiveProvenance = createSessionRowProvenance();
   const archiveState = createSessionArchiveState(
     (key) => state.result?.sessions.find((row) => row.key === key),
     notify,
     archiveProvenance,
   );
+  const groupsCreate = vi.fn<SessionCapability["groupsCreate"]>(async () => "completed");
   const groupsPut = vi.fn(() => Promise.resolve<SessionGroupMutationResult>("completed"));
   const groupsRename = vi.fn(() => Promise.resolve<SessionGroupMutationResult>("completed"));
   const groupsDelete = vi.fn(() => Promise.resolve<SessionGroupMutationResult>("completed"));
@@ -228,8 +233,9 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
       })),
     }),
   );
-  const subscribeMessages = vi.fn((key: string, options?: { agentId?: string | null }) =>
-    Promise.resolve({ key, agentId: options?.agentId ?? null }),
+  const subscribeMessages = vi.fn(
+    (key: string, options?: Parameters<SessionCapability["subscribeMessages"]>[1]) =>
+      Promise.resolve({ key, agentId: options?.agentId ?? null }),
   );
   const unsubscribeMessages = vi.fn(
     (_subscription: Parameters<SessionCapability["unsubscribeMessages"]>[0]) => Promise.resolve(),
@@ -304,6 +310,7 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
     groupsLoad: () => Promise.resolve(),
     groupsStatus: () => "ready",
     groupsInvalidate: () => undefined,
+    groupsCreate,
     groupsPut,
     groupsRename,
     groupsDelete,
@@ -316,7 +323,23 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
     patchMany,
     acknowledgeHiddenRuns: (...args: Parameters<SessionCapability["acknowledgeHiddenRuns"]>) =>
       scopedSessions!.acknowledgeHiddenRuns(...args),
-    deletionState: () => undefined,
+    deletionState: (key: string) => deletions.get(key.trim()),
+    // Keyed by value like the session owner's revision.
+    get sidebarFactsRevision() {
+      const factsKey = [
+        ...[...pullRequestSummaries].map(
+          ([key, summary]) => `pr\0${key}\0${JSON.stringify(summary)}`,
+        ),
+        ...archiveState.facts(),
+        ...[...deletions].map(([key, deletion]) => `deletion\0${key}\0${deletion}`),
+      ]
+        .toSorted()
+        .join("\n");
+      if (factsKey !== sidebarFacts.key) {
+        sidebarFacts = { key: factsKey, revision: sidebarFacts.revision + 1 };
+      }
+      return sidebarFacts.revision;
+    },
     delete: deleteSession,
     deleteMany,
     list,
@@ -331,6 +354,8 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
       }
       return scopedSessions!.listSnapshot(scope);
     },
+    setNavigationRosterVisible: (visible: boolean) =>
+      scopedSessions!.setNavigationRosterVisible(visible),
     subscribeList: (...args: Parameters<SessionCapability["subscribeList"]>) =>
       scopedSessions!.subscribeList(...args),
     observeList: (...args: Parameters<SessionCapability["observeList"]>) =>
@@ -340,6 +365,13 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
         return refresh(options);
       }
       return scopedSessions!.refreshList(options);
+    },
+    wakeList(scope: Parameters<SessionCapability["wakeList"]>[0]) {
+      if (usesPrimarySessionList(scope)) {
+        void refresh({ ...scope, force: true });
+      } else {
+        scopedSessions!.wakeList(scope);
+      }
     },
     reconcile,
     captureReconcile: () => reconcile,
@@ -441,6 +473,7 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
       );
     },
     sessions,
+    groupsCreate,
     groupsPut,
     groupsRename,
     groupsDelete,
@@ -457,6 +490,15 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
     reconcileMutation,
     subscribeMessages,
     unsubscribeMessages,
+    /** Sets or clears a deletion the sidebar hides, as the session owner's deletions do. */
+    setDeletionState(key: string, deletion: "pending" | "confirmed" | undefined) {
+      if (deletion) {
+        deletions.set(key, deletion);
+      } else {
+        deletions.delete(key);
+      }
+      notify();
+    },
     publish,
     publishList(statePatch: Partial<SessionState>) {
       canonicalListRevision += 1;
@@ -491,26 +533,25 @@ export function createContext(
   },
 ): ApplicationContext {
   const selectedAgentId = sessions.state.agentId ?? "main";
-  const agents = {
-    state: {
-      client: gateway.snapshot.client,
-      connected: gateway.snapshot.phase === "connected",
-      agentsLoading: false,
-      agentsError: null,
-      agentsList,
-    },
-    ensureList: async (): Promise<AgentsListResult | null> => agents.state.agentsList,
-    subscribe: () => () => undefined,
-  };
+  const agents = createAgentCapability({ snapshot: gateway.snapshot, subscribe: () => () => {} });
+  agents.state.agentsList = agentsList;
+  agents.ensureList = async () => agents.state.agentsList;
+  onTestFinished(() => agents.dispose());
   const lifecycle = createSidebarContextLifecycle(gateway, agents, selectedAgentId);
   sidebarSessionGatewayBindings.get(sessions)?.(gateway, lifecycle.agentSelection);
+  const router = createApplicationRouter();
+  onTestFinished(() => router.stop());
   return {
+    basePath: "",
+    resourceBasePath: "",
     config: createApplicationConfigCapability({ resourceBasePath: "" }),
     gateway,
     ...lifecycle,
     chatSubmissions: createChatSubmissions(),
+    assistantDock: new AssistantDock(),
     navigation: createApplicationNavigationPreferences(lifecycle.theme),
     navigate: vi.fn(),
+    router,
     sessions,
     plugins: {
       registrations: () => [],
@@ -547,11 +588,9 @@ export async function mountSidebar(
   return mountSidebarContext(context, _variant);
 }
 
-/** Create the test facade; append its real hostElement to mount it. */
 export async function createSidebarElement(): Promise<SidebarLifecycleState> {
   const { getAppSidebarOwner } = await import("../components/app-sidebar.tsx");
   const element = document.createElement("openclaw-app-sidebar") as AppSidebarElement;
-  // Test access crosses the production host/owner boundary without copying either.
   return new Proxy(element, {
     get(target, key) {
       const owner = getAppSidebarOwner(target);

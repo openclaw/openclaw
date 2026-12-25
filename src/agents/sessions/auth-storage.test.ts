@@ -10,12 +10,12 @@ import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execu
 import * as providerRuntime from "../../plugins/provider-runtime.runtime.js";
 import * as sdkDeprecation from "../../plugins/sdk-deprecation.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import {
   createApiKeyCredential,
   createOAuthRefreshCredential as createCredential,
@@ -47,6 +47,7 @@ import * as authProfileStoreRuntime from "../auth-profiles/store-runtime.js";
 import * as authProfileStoreUpdate from "../auth-profiles/store-update.js";
 import type { AuthProfileStore, OAuthCredential } from "../auth-profiles/types.js";
 import { getAuthStorageOAuthProviderRegistry } from "./auth-storage-oauth-registry.js";
+import { AuthStorage as CoreAuthStorage } from "./auth-storage.core.js";
 import { AuthStorage, OAuthProviderConfiguredUnavailableError } from "./auth-storage.js";
 import {
   stored as readProfile,
@@ -57,6 +58,7 @@ import {
   observeAuthTransactions,
   createSqliteAuthRefreshFixture,
 } from "./auth-storage.test-support.js";
+import { ModelRegistry as CoreModelRegistry } from "./model-registry.core.js";
 
 const providerOAuthMocks = {
   login: vi.fn<typeof providerRuntime.loginProviderOAuthWithPlugin>(),
@@ -165,8 +167,6 @@ describe("AuthStorage OAuth refresh ownership", () => {
           "test-oauth",
           createCredential({ provider: "test-oauth" }),
         );
-        // A populated SQLite owner treats legacy files as leftover bytes. Once
-        // emptied, its matching legacy credential must block further credential use.
         const migrationStore = { version: 1, profiles: {} };
         writePersistedAuthProfileStoreRaw(migrationStore, agentDir);
         await state.writeJson(
@@ -616,16 +616,20 @@ describe("SQLite auth storage", () => {
     );
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.unstubAllEnvs();
-    closeOpenClawAgentDatabasesForTest();
+    await cleanupSessionStateForTest({ stateDir: tempDir });
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
   it("initializes detached in-memory credentials without a legacy reload warning", () => {
     const warn = vi.spyOn(sdkDeprecation, "warnPluginSdkDeprecation").mockImplementation(() => {});
     const credential = apiKey("synthetic-initial-key");
-    const storage = PublicAuthStorage.inMemory({ fixture: credential });
+    const storage = CoreAuthStorage.inMemory({ fixture: credential });
+    expect(CoreAuthStorage).toBe(PublicAuthStorage);
+    expect(storage).toBeInstanceOf(PublicAuthStorage);
+    expect(CoreModelRegistry).toBe(PublicModelRegistry);
+    expect(CoreModelRegistry.inMemory(storage).fork(storage)).toBeInstanceOf(PublicModelRegistry);
     credential.key = "synthetic-mutated-key";
 
     expect(storage.get("fixture")).toEqual(apiKey("synthetic-initial-key"));
@@ -730,9 +734,6 @@ describe("SQLite auth storage", () => {
       }),
     );
 
-    // The store already owns this profile, so a retired file appearing mid-call is
-    // leftover bytes: discarding a completed refresh over it would strand the agent
-    // on an expired token. Doctor never overwrites a usable stored credential.
     await expect(storage.getApiKey("test-oauth")).resolves.toBe("not-a-real");
     expect(stored()).not.toMatchObject({ expires: 1 });
   });
@@ -758,6 +759,42 @@ describe("SQLite auth storage", () => {
       ...metadata,
     });
     expect(storage.get("test-oauth")).toMatchObject(identity);
+  });
+
+  it("preserves public default directories and explicit undefined factory arguments", async () => {
+    vi.stubEnv("OPENCLAW_AGENT_DIR", agentDir);
+    writeProfiles({ "openai:default": createApiKeyCredential("openai", "synthetic-default-key") });
+    fs.writeFileSync(
+      path.join(agentDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          fixture: {
+            baseUrl: "https://fixture.invalid/v1",
+            api: "openai-completions",
+            models: [{ id: "selected" }],
+          },
+        },
+      }),
+    );
+    const sync = PublicAuthStorage.forAgent();
+    const async = await PublicAuthStorage.forAgentAsync(undefined);
+    for (const storage of [
+      sync,
+      async,
+      PublicAuthStorage.create(undefined),
+      PublicAuthStorage.create(""),
+    ]) {
+      expect(storage.get("openai")).toMatchObject({ key: "synthetic-default-key" });
+      expect(storage).toBeInstanceOf(CoreAuthStorage);
+    }
+    const options = { includePluginCatalogs: false };
+    for (const registry of [
+      PublicModelRegistry.create(sync, undefined, options),
+      await PublicModelRegistry.createAsync(async, undefined, options),
+    ]) {
+      expect(registry.find("fixture", "selected")).toBeDefined();
+      expect(registry).toBeInstanceOf(CoreModelRegistry);
+    }
   });
 
   it("keeps AuthStorage.create(path) as a named SQLite-backed deprecation", () => {

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import type { OpenAICompletionsOptions } from "../provider-options.js";
+import { PROVIDER_CONTEXT_HANDOFF, PROVIDER_MODEL_INPUT } from "../provider-types.js";
 import type { Context, Model, SimpleStreamOptions } from "../types.js";
 import type { FirstStreamEventInternalOptions } from "../utils/stream-first-event-timeout.js";
 import {
@@ -128,6 +129,9 @@ describe("openai completions transport", () => {
         if (testCase.terminal === "error") {
           expect(result.errorMessage).toContain("reasoning: true");
           expect(result.errorMessage).toContain("local/qwen3:4b");
+          expect(result.errorCode).toBe(
+            testCase.finish === "stop" ? "reasoning_disabled" : undefined,
+          );
         }
       }
     },
@@ -151,6 +155,50 @@ describe("openai completions transport", () => {
     );
     expect(body.reasoning?.effort).toBe(native ? "high" : undefined);
   });
+
+  it.each([true, false])(
+    "routes reasoning tools by retained audio, not audio capability (%s)",
+    async (retained) => {
+      const model = makeCompletionsModel({ provider: "openai", reasoning: true });
+      const tools = [{ name: "lookup", description: "Look up", parameters: {} }];
+      let handoffs = 0;
+      const options = {
+        toolChoice: { type: "function", function: { name: "lookup" } },
+        [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+        [PROVIDER_CONTEXT_HANDOFF]: async () => {
+          handoffs++;
+          return {
+            tools,
+            messages: [
+              {
+                role: "user",
+                timestamp: 0,
+                content: retained
+                  ? [{ type: "audio", mimeType: "audio/wav", data: "UklGRg==" }]
+                  : "prior",
+              },
+              { role: "user", timestamp: 1, content: "hello" },
+            ],
+          };
+        },
+      } satisfies OpenAICompletionsOptions;
+      const { request } = await captureTransportRequest(model, tools, options);
+      expect(handoffs).toBe(1);
+      expect(new URL(request.url).pathname).toBe(
+        retained ? "/v1/chat/completions" : "/v1/responses",
+      );
+      const body = await request.json();
+      if (retained) {
+        expect(body.messages[0].content).toEqual([
+          { type: "input_audio", input_audio: { data: "UklGRg==", format: "wav" } },
+        ]);
+      } else {
+        expect(body.tool_choice).toEqual({ type: "function", name: "lookup" });
+        expect(body.reasoning.effort).toBe("high");
+        expect(JSON.stringify(body.input)).toContain("prior");
+      }
+    },
+  );
 
   it("passes provider request timeouts to OpenAI SDK per-request options", () => {
     const signal = new AbortController().signal;

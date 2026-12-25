@@ -1,9 +1,11 @@
 {
   "id": "parallel",
   "categories": [
-    "web",
-    "models"
+    "web"
   ],
+  "homepage": "https://parallel.ai/",
+  "privacyPolicyUrl": "https://parallel.ai/privacy-policy",
+  "termsOfServiceUrl": "https://parallel.ai/customer-terms",
   "activation": {
     "onStartup": false
   },
@@ -72,6 +74,9 @@
   "providers": [
     "parallel"
   ],
+  "providerNames": {
+    "parallel": "Parallel"
+  },
   "providerEndpoints": [
     {
       "endpointClass": "parallel-native",

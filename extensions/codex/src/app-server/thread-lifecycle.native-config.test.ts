@@ -7,6 +7,7 @@ import {
 import { resetLogger, setLoggerOverride } from "openclaw/plugin-sdk/runtime-env";
 import { patchSessionEntry, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { buildCodexThreadModelReport } from "./attempt-context.js";
 import {
   ensureCodexAppServerClientRuntime,
   hasCodexAppServerLiveThread,
@@ -269,8 +270,6 @@ describe("Codex native configuration lifecycle", () => {
     }
   });
 
-  // An authored native base keeps its place on start and cold resume; OpenClaw's base
-  // then rides the developer carrier.
   it.each([
     [false, undefined],
     [true, "model_instructions_file"],
@@ -312,13 +311,14 @@ describe("Codex native configuration lifecycle", () => {
         .filter((frame) => frame.method === "thread/start" || frame.method === "thread/resume");
       expect(requests.map((frame) => frame.method)).toEqual(["thread/start", "thread/resume"]);
       for (const [index, request] of requests.entries()) {
-        // Reports read the base the lifecycle placed, whichever carrier holds it; warm reuse
-        // compares the resume request with the creation request.
         const placed = threads[index]?.preparedOpenClawBaseInstructions;
         expect(placed).toBe(threads[0]?.preparedOpenClawBaseInstructions);
         expect(placed).toContain("You are a personal assistant running inside OpenClaw.");
         const carrier = isJsonObject(request.params) ? request.params[carrierKey] : undefined;
-        expect(typeof carrier === "string" && carrier.startsWith(`${placed}`)).toBe(true);
+        expect(
+          typeof carrier === "string" &&
+            carrier.startsWith(nativeBaseKey ? `<thread_policy>\n${placed}` : `${placed}`),
+        ).toBe(true);
         expect(request.params).toMatchObject({
           config: {
             "features.tool_suggest": false,
@@ -336,8 +336,6 @@ describe("Codex native configuration lifecycle", () => {
     },
   );
 
-  // A replacement replaces the base too, as on the default engine. A live thread keeps its ID and
-  // history: it is unloaded, then cold-resumed with the explicit base, which beats its saved one.
   it.each([
     ["from creation", undefined],
     ["from creation beside a native base", "instructions"],
@@ -388,13 +386,16 @@ describe("Codex native configuration lifecycle", () => {
           ? undefined
           : "",
     );
-    expect(frames.at(-1)?.[1]).toMatchObject({ developerInstructions: "" });
+    const developerInstructions = frames.at(-1)?.[1].developerInstructions;
+    expect(developerInstructions).toMatch(/^<thread_policy>\n<collaboration_mode>\n/);
+    expect(developerInstructions).toMatch(/<\/collaboration_mode>\n<\/thread_policy>$/);
+    expect(developerInstructions).not.toContain("personal assistant running inside OpenClaw");
+    expect(developerInstructions).not.toContain("OpenClaw has dynamic tools");
     expect(frames.at(-1)?.[1].baseInstructions).toBe(key ? undefined : "");
     expect(resumed.preparedOpenClawBaseInstructions).toBeUndefined();
   });
 
-  // The native-owned incognito continuation sends nothing, so reports keep the creation base.
-  it("reports the creation base on a native-owned incognito continuation", async () => {
+  it("preserves the creation base and generation config on a native-owned incognito continuation", async () => {
     params.sessionKey = "agent:main:dashboard:incognito-native-owned";
     registerCodexTestSessionIdentity(sessionFile, "session-1", params.sessionKey);
     const fixture = await createAgentLifecycleHarness({
@@ -403,7 +404,8 @@ describe("Codex native configuration lifecycle", () => {
           ? threadStartResult("native-owned-thread", { cwd: workspaceDir })
           : readNativeConfig(method),
     });
-    const first = await startOrResumeThread(lifecycleParams(fixture.client));
+    const common = { ...lifecycleParams(fixture.client), config: { model_verbosity: "low" } };
+    const first = await startOrResumeThread(common);
     const creationBase = first.preparedOpenClawBaseInstructions;
     const stored = await readCodexAppServerBinding(sessionFile);
     if (stored?.threadId !== first.threadId) {
@@ -411,8 +413,9 @@ describe("Codex native configuration lifecycle", () => {
     }
     await writeCodexAppServerBinding(sessionFile, { ...stored, preserveNativeModel: true });
     await retainLiveThread(fixture.client, first);
-    params.promptMode = "minimal"; // a base this live thread never receives
-    const continued = await startOrResumeThread(lifecycleParams(fixture.client));
+    params.promptMode = "minimal";
+    common.config.model_verbosity = "high";
+    const continued = await startOrResumeThread(common);
 
     expect(continued).toMatchObject({ threadId: first.threadId, lifecycle: { action: "resumed" } });
     expect(continued.preparedOpenClawBaseInstructions).toBe(creationBase);
@@ -420,6 +423,7 @@ describe("Codex native configuration lifecycle", () => {
       /"thread\/(?:start|resume)"/u.test(line),
     );
     expect(threadRequests).toHaveLength(1);
+    expect(threadRequests[0]).toContain('"model_verbosity":"low"');
   });
 
   it("refuses warm incognito reuse when OpenClaw's base changes beside an authored native base", async () => {
@@ -441,7 +445,6 @@ describe("Codex native configuration lifecycle", () => {
     const unchanged = await startOrResumeThread(lifecycleParams(fixture.client));
     expect(unchanged.threadId).toBe(first.threadId);
     await retainLiveThread(fixture.client, unchanged);
-    // Only OpenClaw's base text changes; it rides the developer carrier for this thread.
     params.promptMode = "minimal";
     await expect(startOrResumeThread(lifecycleParams(fixture.client))).rejects.toBeInstanceOf(
       CodexIncognitoPolicyChangeError,
@@ -470,7 +473,6 @@ describe("Codex native configuration lifecycle", () => {
       const closeHost = await bindProductionHarnessHostCapabilitiesForTest(params, {
         profileId: "operator-parent",
         scopes: ["operator.write"],
-        assertCurrent: () => {},
       });
       try {
         const pending = startOrResumeThread({
@@ -504,6 +506,52 @@ describe("Codex native configuration lifecycle", () => {
       }
     },
   );
+
+  it("projects a run's cache key per agent into its thread URL", async () => {
+    let runs = 0;
+    const cacheRoute = async (agentId: string, promptCacheKey?: string) => {
+      const run = `run-${++runs}`;
+      const file = path.join(tempDir, `${run}.jsonl`);
+      registerCodexTestSessionIdentity(file, run, `agent:${agentId}:${run}`);
+      const fixture = await createAgentLifecycleHarness({
+        respond: async (method) => {
+          if (method === "account/read") {
+            return { account: { type: "apiKey" } };
+          }
+          return method === "thread/start" ? threadStartResult(run) : readNativeConfig(method);
+        },
+      });
+      ownCodexInferenceClient(fixture.client);
+      try {
+        const runParams = createParams(file, workspaceDir, {
+          runId: run,
+          sessionId: run,
+          sessionKey: `agent:${agentId}:${run}`,
+        });
+        runParams.agentId = agentId;
+        runParams.promptCacheKey = promptCacheKey;
+        const binding = await startOrResumeThread({
+          ...lifecycleParams(fixture.client),
+          params: runParams,
+        });
+        const handle = getCodexInferenceThread(fixture.client, binding.threadId)?.baseUrl ?? "-";
+        const start = fixture.request.mock.calls.find(([method]) => method === "thread/start")?.[1];
+        const url =
+          (start as { config?: { openai_base_url?: string } } | undefined)?.config
+            ?.openai_base_url ?? "";
+        const segment = /\/c-[0-9a-f]{32}/.exec(url)?.[0] ?? "";
+        expect(url.replace(segment, "")).toBe(handle);
+        return segment;
+      } finally {
+        fixture.client.close();
+      }
+    };
+    const cron = await cacheRoute("main", "cron-job");
+    expect(cron).toMatch(/^\/c-[0-9a-f]{32}$/);
+    expect(await cacheRoute("main", "cron-job")).toBe(cron);
+    expect(await cacheRoute("other", "cron-job")).not.toBe(cron);
+    expect(await cacheRoute("main")).toBe("");
+  });
 
   it.each(["rotation", "missing resume"] as const)(
     "routes the final native provider after %s without reusing the injected URL as upstream",
@@ -569,7 +617,7 @@ describe("Codex native configuration lifecycle", () => {
     },
   );
 
-  it.each(["missing issuer", "policy introduced during preparation"] as const)(
+  it.each(["missing issuer", "policy present at admission"] as const)(
     "refuses an unowned route before native dispatch when %s",
     async (restriction) => {
       const fixture = await createAgentLifecycleHarness({
@@ -580,17 +628,13 @@ describe("Codex native configuration lifecycle", () => {
           return readNativeConfig(method);
         },
       });
-      let modelPolicyRequired = false;
       const closeHost =
         restriction === "missing issuer"
           ? undefined
           : await bindProductionHarnessHostCapabilitiesForTest(params, {
               profileId: "restricted-caller",
               scopes: ["operator.write"],
-              assertCurrent: () => {},
-              get modelPolicy() {
-                return modelPolicyRequired ? { models: [], allows: () => false } : undefined;
-              },
+              modelPolicy: { models: [], allows: () => false },
             });
       if (restriction === "missing issuer") {
         params.hostCapabilities = createCodexTestHostCapabilities({
@@ -598,16 +642,9 @@ describe("Codex native configuration lifecycle", () => {
         });
       }
       try {
-        await expect(
-          startOrResumeThread({
-            ...lifecycleParams(fixture.client),
-            buildFinalConfigPatch: async () => {
-              await Promise.resolve();
-              modelPolicyRequired = true;
-              return {};
-            },
-          }),
-        ).rejects.toThrow("cannot enforce your operator role's model policy");
+        await expect(startOrResumeThread(lifecycleParams(fixture.client))).rejects.toThrow(
+          "cannot enforce your operator role's model policy",
+        );
         expect(
           fixture.request.mock.calls.some(([method]) =>
             ["thread/start", "thread/resume", "thread/fork", "turn/start"].includes(method),
@@ -697,8 +734,11 @@ describe("Codex native configuration lifecycle", () => {
       const { client, request } = fixture;
       params.disableTools = false;
       params.config = undefined;
+      const onDeveloperInstructions =
+        vi.fn<NonNullable<Parameters<typeof startOrResumeThread>[0]["onDeveloperInstructions"]>>();
       const common = {
         ...lifecycleParams(client),
+        onDeveloperInstructions,
         appServer: {
           ...createAppServerOptions(),
           connectionClass: "local-loopback" as const,
@@ -708,6 +748,14 @@ describe("Codex native configuration lifecycle", () => {
       const resumed = await startOrResumeThread(common);
 
       expect(resumed.clientId).toBe(client.getInstanceId());
+      expect(
+        buildCodexThreadModelReport(resumed, onDeveloperInstructions.mock.calls.at(-1)?.[1]),
+      ).toMatchObject({
+        provider: "openai",
+        model: threadStartResult().model,
+        modelProfile: { status: "resolved" },
+      });
+      onDeveloperInstructions.mockClear();
       await expect(readCodexAppServerBinding(sessionFile)).resolves.toMatchObject({
         threadId: "thread-reused",
         clientId: client.getInstanceId(),
@@ -728,6 +776,13 @@ describe("Codex native configuration lifecycle", () => {
       const warm = await startOrResumeThread(common);
       if (changeModel) {
         expect(warm.model).toBe("changed-native-model");
+        const candidate = onDeveloperInstructions.mock.calls.at(-1)?.[1];
+        expect(candidate?.resolved.context.canonicalModelId).toBe(threadStartResult().model);
+        expect(buildCodexThreadModelReport(warm, candidate)).toEqual({
+          provider: "openai",
+          model: "changed-native-model",
+          modelProfile: { status: "native-deferred" },
+        });
         await expect(readCodexAppServerBinding(sessionFile)).resolves.toMatchObject({
           model: "changed-native-model",
         });
@@ -787,8 +842,6 @@ describe("Codex native configuration lifecycle", () => {
           const response = await nativeRequest(...args);
           if (args[0] === "thread/read") {
             nativeReadCompleted = true;
-            // The wire read still completes normally. Change the durable lineage
-            // while warm admission awaits it, without changing the native binding.
             if (rotateLineage) {
               await patchSessionEntry({
                 agentId: "main",

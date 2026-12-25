@@ -1,6 +1,8 @@
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { expandExplicitSkillReferences } from "../skills/discovery/chat-command-invocation.js";
+import { closeSkillsWatchers } from "../skills/runtime/refresh.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { writeArtifacts } from "./public-surface.test-support.js";
@@ -28,24 +30,34 @@ vi.mock("./plugin-registry-contributions.js", async (importOriginal) => ({
   loadPluginManifestRegistryForPluginRegistry: () => ({ diagnostics: [], plugins: mocks.plugins }),
 }));
 
+const { prepareSkillCommandsForAgents } = await import("../skills/discovery/chat-commands.js");
 const { buildWorkspaceSkillCommandSpecs } = await import("../skills/discovery/command-specs.js");
 
 const tempDirs = createTempDirTracker();
+const plugins = { entries: { fixture: { enabled: true } } };
 
-afterEach(() => {
+afterEach(async () => {
+  await closeSkillsWatchers(true);
   mocks.plugins = [];
   mocks.warn.mockReset();
   tempDirs.cleanup();
 });
 
-function writeCommands(homeDir: string, commands: Record<string, string>) {
+function writeCommands(
+  homeDir: string,
+  commands: Record<string, string>,
+  bundleFormat: "claude" | "cursor" = "claude",
+) {
   const pluginRoot = path.join(homeDir, ".openclaw", "extensions", "fixture");
-  writeArtifacts(pluginRoot, { ".claude-plugin/plugin.json": { name: "fixture" }, ...commands });
+  writeArtifacts(pluginRoot, {
+    [`.${bundleFormat}-plugin/plugin.json`]: { name: "fixture" },
+    ...commands,
+  });
   mocks.plugins = [
     {
       id: "fixture",
       format: "bundle",
-      bundleFormat: "claude",
+      bundleFormat,
       bundleCapabilities: ["commands"],
       origin: "global",
       rootDir: pluginRoot,
@@ -58,15 +70,19 @@ function markdown(body: string, ...frontmatter: string[]) {
   return ["---", ...frontmatter, "---", body].join("\n");
 }
 
-function loadCommands() {
+function loadCommands(skills?: string[]) {
   const workspaceDir = tempDirs.make("openclaw-bundle-commands-workspace-");
   return buildWorkspaceSkillCommandSpecs(workspaceDir, {
     entries: [],
-    config: { plugins: { entries: { fixture: { enabled: true } } } },
+    agentId: "main",
+    config: {
+      agents: { entries: { main: { skills } } },
+      plugins,
+    },
   });
 }
 
-describe("Claude bundle command discovery", () => {
+describe("Bundle command discovery", () => {
   it("loads enabled Claude bundle markdown commands and honors invocation policy", async () => {
     const homeDir = tempDirs.make("openclaw-bundle-commands-home-");
     await withEnvAsync(
@@ -78,6 +94,7 @@ describe("Claude bundle command discovery", () => {
       },
       async () => {
         const pluginRoot = writeCommands(homeDir, {
+          "commands/alias.md": markdown("Review workflow.", "name: workflows-review"),
           "commands/office-hours.MD": markdown(
             "Give direct engineering advice.",
             "description: Help with scoping and architecture",
@@ -97,8 +114,40 @@ describe("Claude bundle command discovery", () => {
         });
 
         const commands = loadCommands();
+        expect(loadCommands([])).toEqual([]);
+        expect(loadCommands(["workflows:review"]).map((command) => command.name)).toEqual([
+          "workflows_review_2",
+        ]);
+        writeArtifacts(homeDir, {
+          "skills/office_hours/SKILL.md": markdown(
+            "Native skill.",
+            "name: office_hours",
+            "description: Office hours",
+          ),
+        });
+        const entries = {
+          first: { workspace: homeDir, skills: ["workflows-review", "office_hours"] },
+          second: {
+            workspace: homeDir,
+            skills: ["workflows:review", "office_hours", "office-hours"],
+          },
+        };
+        const shared = await prepareSkillCommandsForAgents({
+          cfg: {
+            agents: { ownership: "explicit", entries },
+            skills: { allowBundled: [], load: { watch: false } },
+            plugins,
+          },
+        });
+        expect(shared.map((command) => command.name).toSorted()).toEqual([
+          "office_hours",
+          "office_hours_2",
+          "workflows_review",
+          "workflows_review_2",
+        ]);
 
         const expected: Array<[string, string, string, string, string?]> = [
+          ["workflows_review", "workflows-review", "alias.md", "Review workflow."],
           ["model_hidden", "model-hidden", "model-hidden.md", "Manual only."],
           [
             "not_frontmatter",
@@ -116,7 +165,7 @@ describe("Claude bundle command discovery", () => {
           ],
           ["user_enabled", "user-enabled", "user-enabled.md", "User enabled."],
           [
-            "workflows_review",
+            "workflows_review_2",
             "workflows:review",
             "workflows/review.md",
             "Review the code. $ARGUMENTS",
@@ -130,12 +179,29 @@ describe("Claude bundle command discovery", () => {
             description,
             modelVisible: false,
             promptTemplate,
+            bundleFormat: "claude",
             sourceFilePath: path.join(pluginRoot, "commands", file),
           })),
         );
       },
     );
   });
+
+  it.each(["claude", "cursor"] as const)(
+    "renders prices and user input using the discovered %s bundle format",
+    (bundleFormat) => {
+      const homeDir = tempDirs.make("openclaw-bundle-command-prices-");
+      writeCommands(homeDir, { "commands/charge.md": "Charge $1.00" }, bundleFormat);
+      const skillCommands = loadCommands();
+      const expected =
+        bundleFormat === "claude"
+          ? "Charge new.md.00"
+          : "Charge $1.00\n\nUser input:\nold.md new.md";
+      for (const text of ["/charge old.md new.md", "/skill charge old.md new.md"]) {
+        expect(expandExplicitSkillReferences({ text, skillCommands }).body).toBe(expected);
+      }
+    },
+  );
 
   it("warns and skips oversized bundle commands without dropping siblings", async () => {
     const homeDir = tempDirs.make("openclaw-bundle-commands-oversized-");

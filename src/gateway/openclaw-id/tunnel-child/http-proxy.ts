@@ -1,6 +1,3 @@
-// kind=http streams: one tunnel stream carries one HTTP request to the Gateway
-// ingress socket. Bodies stream frame by frame with backpressure both ways;
-// compressed responses (gzip, br) pass through as bytes, never re-encoded.
 import { once } from "node:events";
 import http from "node:http";
 import {
@@ -15,13 +12,8 @@ import type { IrohSendStream } from "./addon.js";
 import { FrameReader, writeDataFrames, writeFrame } from "./frames.js";
 import { responseHeaders } from "./headers.js";
 
-/** Where the child reaches the Gateway. */
 export type GatewayIngressTarget = { socketPath: string };
 
-/**
- * Proxies one request. Resolves with the response status, or "reset" when the
- * stream was reset; never rejects.
- */
 export function proxyHttp(params: {
   head: HttpRequestHead;
   reader: FrameReader;
@@ -33,7 +25,6 @@ export function proxyHttp(params: {
   const { head, reader, send, headers, target } = params;
   return new Promise((resolve) => {
     let done = false;
-    // Ends the exchange with a stream reset; later calls are ignored.
     const fail = (code: number) => {
       if (done) {
         return;
@@ -47,7 +38,7 @@ export function proxyHttp(params: {
       socketPath: target.socketPath,
       method: head.method,
       path: head.path,
-      headers,
+      headers: { ...headers, "transfer-encoding": "chunked" },
     });
     req.setTimeout(params.idleMs ?? HTTP_STREAM_IDLE_TIMEOUT_MS, () =>
       fail(STREAM_RESET.gateway_unreachable),
@@ -72,6 +63,7 @@ export function proxyHttp(params: {
         }
       })();
     });
+    req.flushHeaders();
     pumpBody(reader, req).catch((error: unknown) =>
       fail(
         error instanceof TunnelProtocolError
@@ -82,7 +74,6 @@ export function proxyHttp(params: {
   });
 }
 
-// Copies DATA frames into the upstream request until the client finishes.
 async function pumpBody(reader: FrameReader, req: http.ClientRequest): Promise<void> {
   for (;;) {
     const frame = await reader.next(MAX_HTTP_DATA_FRAME_BYTES);

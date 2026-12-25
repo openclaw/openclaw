@@ -1,25 +1,22 @@
 import { stableStringify } from "@openclaw/normalization-core";
-import {
-  getAgentToolResultMiddlewareMatcherScope,
-  listAgentToolResultMiddlewares,
-} from "../../plugins/agent-tool-result-middleware.js";
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { listAgentToolResultMiddlewareRegistrations } from "../../plugins/agent-tool-result-middleware.js";
 import { getGlobalHookRunnerRegistry } from "../../plugins/hook-runner-global-state.js";
-import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
+import { getGlobalHookRunner, hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import { getToolHookMatcherScope } from "../../plugins/hooks.js";
 import { mergePluginToolMatcherScopes } from "../../plugins/tool-hook-matcher.js";
 import { getTrustedToolPolicyMatcherScope } from "../../plugins/trusted-tool-policy.js";
+import { nativeApprovalPreflight } from "../agent-tools.before-tool-call.approval.js";
 import {
   cancelDeferredPluginToolApproval,
   hasBeforeToolCallPolicy,
   runBeforeToolCallHook,
 } from "../agent-tools.before-tool-call.js";
-import { resolveToolLoopDetectionConfig } from "../tool-loop-detection-config.js";
 import { payloadTextResult } from "../tools/tool-results.js";
 import { runAgentHarnessAfterToolCallHook } from "./hook-helpers.js";
 import { runAgentHarnessBeforeAgentFinalizeHook } from "./lifecycle-hook-helpers.js";
 import {
   nativeHookRelayParamsWereRewritten,
-  normalizeNativeHookToolName,
   readCodexToolInput,
   readCodexToolResponse,
   readNativeHookRelayApprovalMode,
@@ -47,36 +44,10 @@ function getGlobalToolHookMatcherScope(hookName: "before_tool_call" | "after_too
   return registry ? getToolHookMatcherScope(registry, hookName) : undefined;
 }
 
-type NativeHookRelayPolicy = Pick<
-  ActiveNativeHookRelayRegistration,
-  "preToolUseLoopDetection" | "requirePreToolUse" | "sessionKey" | "config" | "agentId"
-> & {
+type NativeHookRelayPolicy = Pick<ActiveNativeHookRelayRegistration, "requirePreToolUse"> & {
   executionAdmissionToolNames?: readonly string[];
   postToolUseToolNames?: readonly string[];
 };
-
-/** Snapshot the same canonical native tool family for planning and receipt admission. */
-export function snapshotNativeHookRelayExecutionAdmission(
-  admission: NativeHookRelayExecutionAdmission | undefined,
-): NativeHookRelayExecutionAdmission | undefined {
-  return admission
-    ? {
-        toolNames: [...new Set(admission.toolNames.map(normalizeNativeHookToolName))],
-        admit: admission.admit,
-      }
-    : undefined;
-}
-
-function nativePreToolUseMayRunLoopDetection(registration: NativeHookRelayPolicy): boolean {
-  if (!registration.preToolUseLoopDetection || !registration.sessionKey) {
-    return false;
-  }
-  const loopDetection = resolveToolLoopDetectionConfig({
-    cfg: registration.config,
-    agentId: registration.agentId,
-  });
-  return loopDetection?.enabled === true;
-}
 
 export function nativeHookRelayEventHasLocalWork(
   registration: NativeHookRelayPolicy,
@@ -86,16 +57,11 @@ export function nativeHookRelayEventHasLocalWork(
     return (
       registration.requirePreToolUse === true ||
       Boolean(registration.executionAdmissionToolNames?.length) ||
-      hasBeforeToolCallPolicy() ||
-      nativePreToolUseMayRunLoopDetection(registration)
+      hasBeforeToolCallPolicy()
     );
   }
   if (event === "post_tool_use") {
-    return (
-      Boolean(registration.postToolUseToolNames?.length) ||
-      hasGlobalHooks("after_tool_call") ||
-      listAgentToolResultMiddlewares("codex").length > 0
-    );
+    return Boolean(registration.postToolUseToolNames?.length) || hasGlobalHooks("after_tool_call");
   }
   if (event === "before_agent_finalize") {
     return hasGlobalHooks("before_agent_finalize");
@@ -108,10 +74,9 @@ export function nativeHookRelayEventToolMatcher(
   event: NativeHookRelayEvent,
 ): readonly string[] | undefined {
   if (event === "pre_tool_use") {
-    if (registration.requirePreToolUse || nativePreToolUseMayRunLoopDetection(registration)) {
+    if (registration.requirePreToolUse) {
       return undefined;
     }
-    // Relay selection and policy execution must read the same scoped/root registry.
     const policyRegistry = getGlobalHookRunnerRegistry();
     const scope = mergePluginToolMatcherScopes([
       getGlobalToolHookMatcherScope("before_tool_call"),
@@ -125,7 +90,6 @@ export function nativeHookRelayEventToolMatcher(
   if (event === "post_tool_use") {
     const scope = mergePluginToolMatcherScopes([
       getGlobalToolHookMatcherScope("after_tool_call"),
-      getAgentToolResultMiddlewareMatcherScope("codex"),
       registration.postToolUseToolNames?.length
         ? { matchAll: false, toolNames: registration.postToolUseToolNames }
         : undefined,
@@ -145,20 +109,39 @@ const nativeHookRelayHandlers = {
 export async function processNativeHookRelayInvocation(params: {
   registration: NativeHookRelayRegistration;
   invocation: NativeHookRelayInvocation;
+  toolName: string;
   executionAdmission?: NativeHookRelayExecutionAdmission;
   assertExecutionAdmissionCurrent: () => void;
 }): Promise<NativeHookRelayProcessResponse> {
   return nativeHookRelayHandlers[params.invocation.event](params);
 }
 
+const UNSUPPORTED_CODEX_REWRITE =
+  "OpenClaw tool policy rewrote Codex native tool input that Codex cannot apply; refusing original request. Only `command` can change for Bash and apply_patch. MCP arguments must be a JSON object within plugin hook limits, and the rewrite must not contain a number that JavaScript parsing altered.";
+
 async function runNativeHookRelayPreToolUse(
   params: Parameters<typeof processNativeHookRelayInvocation>[0],
 ): Promise<NativeHookRelayProcessResponse> {
-  const toolName = normalizeNativeHookToolName(params.invocation.toolName);
-  const toolInput = readCodexToolInput(params.invocation.rawPayload);
+  const toolName = params.toolName;
+  const toolInput = readCodexToolInput(params.invocation.rawPayload, toolName);
   const originalToolInputFingerprint = stableStringify(toolInput);
   const approvalMode = readNativeHookRelayApprovalMode(params.invocation.rawPayload);
   const policyRequest = {
+    ...(approvalMode === "report"
+      ? {}
+      : {
+          [nativeApprovalPreflight]: (candidate: unknown) =>
+            !nativeHookRelayParamsWereRewritten(originalToolInputFingerprint, candidate) ||
+            Boolean(
+              resolveCodexUpdatedToolInput({
+                rawPayload: params.invocation.rawPayload,
+                originalToolInputFingerprint,
+                candidate,
+              }),
+            )
+              ? undefined
+              : UNSUPPORTED_CODEX_REWRITE,
+        }),
     toolName,
     params: toolInput,
     ...(params.invocation.toolUseId ? { toolCallId: params.invocation.toolUseId } : {}),
@@ -191,7 +174,6 @@ async function runNativeHookRelayPreToolUse(
     params.registration.signal?.throwIfAborted();
     params.registration.assertActive?.();
   } catch (error) {
-    // A disconnected request cannot leave an approval for a later tool to consume.
     if (!outcome.blocked && outcome.deferredApproval) {
       cancelDeferredPluginToolApproval(outcome.deferredApproval);
     }
@@ -210,9 +192,7 @@ async function runNativeHookRelayPreToolUse(
     !outcome.deferredApproval &&
     nativeHookRelayParamsWereRewritten(originalToolInputFingerprint, outcome.params)
   ) {
-    // Native execution must not retain custody of rewritten inputs it will not use.
     if (approvalMode === "report") {
-      // Codex already fixed this command; an approval reply cannot replace it.
       return codexNativeHookRelayResponseCodec.renderPreToolUseBlockResponse(
         "OpenClaw tool policy rewrote Codex app-server approval params; refusing original request.",
       );
@@ -224,14 +204,12 @@ async function runNativeHookRelayPreToolUse(
     });
     if (!updatedInput) {
       return codexNativeHookRelayResponseCodec.renderPreToolUseBlockResponse(
-        "OpenClaw tool policy rewrote Codex native tool input that Codex cannot apply; refusing original request. Only `command` can change for Bash and apply_patch. MCP arguments must be a JSON object within plugin hook limits, and the rewrite must not contain a number that JavaScript parsing altered.",
+        UNSUPPORTED_CODEX_REWRITE,
       );
     }
   }
   try {
     if (params.executionAdmission?.toolNames.includes(toolName)) {
-      // Accepted execution outlives the one-shot hook transport, while this
-      // request must still be current before returning or publishing approval.
       const assertAdmitted = await params.executionAdmission.admit(
         params.invocation,
         params.assertExecutionAdmissionCurrent,
@@ -282,15 +260,18 @@ async function runNativeHookRelayPreToolUse(
 async function runNativeHookRelayPostToolUse(
   params: Parameters<typeof processNativeHookRelayInvocation>[0],
 ): Promise<NativeHookRelayProcessResponse> {
-  const toolName = normalizeNativeHookToolName(params.invocation.toolName);
+  const toolName = params.toolName;
   const toolCallId =
     params.invocation.toolUseId ?? `${params.invocation.event}:${params.invocation.receivedAt}`;
-  const startArgs = readCodexToolInput(params.invocation.rawPayload);
+  const startArgs = readCodexToolInput(params.invocation.rawPayload, toolName);
   const rawResult = readCodexToolResponse(params.invocation.rawPayload);
-  // Native results are observe-only for middleware: codex-rs PostToolUse hooks
-  // cannot replace tool_response (PostToolUseOutcome has no result field), so a
-  // transformed result reaches only after_tool_call observers, never the model.
-  const hasToolResultMiddleware = listAgentToolResultMiddlewares("codex").length > 0;
+  const observers = getGlobalHookRunner()
+    ? getGlobalToolHookMatcherScope("after_tool_call")
+    : undefined;
+  const hasToolResultMiddleware =
+    (observers?.matchAll ||
+      observers?.toolNames.includes(normalizeLowercaseStringOrEmpty(toolName))) &&
+    listAgentToolResultMiddlewareRegistrations("codex").length > 0;
   const result = !hasToolResultMiddleware
     ? rawResult
     : await createAgentToolResultMiddlewareRunner({

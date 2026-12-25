@@ -9,11 +9,8 @@ vi.mock("../gateway/call.js", async (importOriginal) => {
   return { ...actual, callGateway: callGatewayMock };
 });
 
-import {
-  parseBareSessionInvocation,
-  parseSessionTargetInput,
-  SessionTargetParseError,
-} from "./session-ref.js";
+import { ExpectedCliError } from "./expected-cli-error.js";
+import { parseBareSessionInvocation, parseSessionTargetInput } from "./session-ref.js";
 import { resolveSessionTarget } from "./session-target.js";
 
 function errorText(run: () => unknown): string {
@@ -62,7 +59,12 @@ describe("session target parsing", () => {
     [
       "Gateway.Example/Ops/movies-A1166B81/",
       "",
-      { kind: "short", shortId: "a1166b81", slugHint: "movies" },
+      {
+        kind: "short",
+        shortId: "a1166b81",
+        slugHint: "movies",
+        literalSessionKey: "agent:ops:movies-A1166B81",
+      },
     ],
   ])("parses %s", (input, basePath, ref) => {
     expect(parseSessionTargetInput(input)).toEqual({
@@ -80,7 +82,7 @@ describe("session target parsing", () => {
     "https://gateway.example/DASHBOARD/main/deadbeef",
     "ftp://gateway.example/dashboard/main/deadbeef",
   ])("rejects %j with the typed accepted-forms error", (input) => {
-    expect(() => parseSessionTargetInput(input)).toThrow(SessionTargetParseError);
+    expect(() => parseSessionTargetInput(input)).toThrow(ExpectedCliError);
     expect(() => parseSessionTargetInput(input)).toThrow("Accepted session targets:");
   });
 
@@ -150,6 +152,20 @@ describe("bare-root session URL options", () => {
 });
 
 describe("session target resolution", () => {
+  it("opens an existing literal link only after a short ID misses", async () => {
+    const key = "agent:ops:release-deadbeef";
+    callGatewayMock.mockResolvedValueOnce({ ok: false }).mockResolvedValueOnce({ ok: true, key });
+    await expect(
+      resolveSessionTarget({ raw: "https://gateway.example/chat/ops/release-deadbeef" }),
+    ).resolves.toMatchObject({ sessionKey: key, agentId: "ops" });
+    expect(callGatewayMock).toHaveBeenCalledTimes(2);
+    expectGatewayCall({
+      url: "wss://gateway.example",
+      method: "sessions.resolve",
+      params: { reference: { key }, agentId: "ops", includeGlobal: true, allowMissing: true },
+    });
+  });
+
   it("resolves a stale-agent URL short reference without scoping UUID lookup", async () => {
     callGatewayMock.mockResolvedValue({ ok: true, key: "agent:research:thread:full-key" });
 
@@ -163,7 +179,7 @@ describe("session target resolution", () => {
       url: "wss://gateway.example/base",
       token: "explicit-token",
       method: "sessions.resolve",
-      params: { shortId: "a1166b81", slugHint: "movies" },
+      params: { shortId: "a1166b81", slugHint: "movies", allowMissing: true },
       useStoredDeviceAuth: true,
       requiredStoredDeviceAuthScopes: ["operator.read"],
     });
@@ -191,9 +207,10 @@ describe("session target resolution", () => {
   ])("rejects inconsistent resolved ownership %s/%s", async (key, agentId) => {
     callGatewayMock.mockResolvedValue({ ok: true, key, agentId });
 
-    await expect(resolveSessionTarget({ raw: "agent:ops:main" })).rejects.toThrow(
-      "Gateway returned a session without a consistent agent identity",
-    );
+    await expect(resolveSessionTarget({ raw: "agent:ops:main" })).rejects.toMatchObject({
+      name: "ExpectedCliError",
+      message: "Gateway returned a session without a consistent agent identity.",
+    });
   });
 
   it("retains a Gateway-resolved legacy main owner without reinterpreting the request", async () => {
@@ -211,23 +228,40 @@ describe("session target resolution", () => {
         raw: "https://gateway.example/dashboard/main/movies-a1166b81",
         gateway: { url: "wss://other.example" },
       }),
-    ).rejects.toThrow("pass one target");
+    ).rejects.toThrow(ExpectedCliError);
     expect(callGatewayMock).not.toHaveBeenCalled();
   });
 
-  it("prints bounded ambiguity candidates without listing or describing", async () => {
+  it("rejects ambiguous and missing sessions with the expected-error contract", async () => {
     callGatewayMock.mockResolvedValue({
       ok: false,
       candidates: [
         ["agent:main:thread:12345678-0aaa-4000-8000-000000000001", "Alpha"],
         ["agent:main:thread:12345678-0bbb-4000-8000-000000000002", "Beta"],
-      ].map(([key, displayName]) => ({ key, displayName })),
+        ["legacy-\u200earchive", "Gamma"],
+      ].map(([key, displayName]) => ({ key, agentId: "main", displayName })),
     });
 
-    await expect(resolveSessionTarget({ raw: "12345678" })).rejects.toThrow(
-      /Alpha\s+123456780aaa4000[\s\S]*Beta\s+123456780bbb4000/u,
-    );
+    await expect(resolveSessionTarget({ raw: "12345678" })).rejects.toMatchObject({
+      humanOutput: expect.stringMatching(
+        /Alpha\s+123456780aaa4000[\s\S]*Beta\s+123456780bbb4000[\s\S]*Gamma\s+legacy-archive/u,
+      ),
+    });
     expect(callGatewayMock).toHaveBeenCalledTimes(1);
+    callGatewayMock.mockResolvedValue({ ok: false });
+    await expect(resolveSessionTarget({ raw: "12345678" })).rejects.toThrow(ExpectedCliError);
+  });
+
+  it("provides full-key guidance when the Gateway cannot look up literal link references", async () => {
+    callGatewayMock
+      .mockResolvedValueOnce({ ok: false })
+      .mockRejectedValueOnce(
+        requestError("invalid sessions.resolve params: at root: unexpected property 'reference'"),
+      );
+    await expect(resolveRemote()).rejects.toThrow(
+      "full session key from that gateway's Control UI (https://gateway.example)",
+    );
+    expect(callGatewayMock).toHaveBeenCalledTimes(2);
   });
 
   it("sends remote not-found recovery to the target Control UI, not the local session store", async () => {

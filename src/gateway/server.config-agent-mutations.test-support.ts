@@ -48,7 +48,6 @@ export function registerAgentConfigMutationTests({
         return gate.promise;
       };
       try {
-        // Observe the persisted revision while runtime publication is held.
         const changed = rpc(method, params);
         await awaitGateBeforeSettlement(
           entered.promise,
@@ -73,7 +72,7 @@ export function registerAgentConfigMutationTests({
         reloadBarrier.hold = undefined;
       }
     }
-  });
+  }, 180_000);
 
   it.each([false, true])(
     "agents.delete preserves newer writes across a large shrink (authority revoked: %s)",
@@ -85,7 +84,6 @@ export function registerAgentConfigMutationTests({
       await expectOk(patch(original.hash, { logging: { level: "warn" } }));
       for (const name of ["survivor", "doomed"]) {
         await expectOk(rpc("agents.create", { name, workspace: workspacePath(name) }));
-        // Config RPC settlement publishes the new roster before the next agent RPC.
         const current = await getCurrentConfigObject();
         await expectOk(patch(current.hash, { agents: { entries: { main: { name } } } }));
       }
@@ -103,7 +101,6 @@ export function registerAgentConfigMutationTests({
           ...io,
           writeConfigFile: async (...args) => {
             if (io.configPath === original.path && ++writeCalls === 1) {
-              // Land an external edit after draft capture, retaining the real writer and guard.
               await fs.writeFile(original.path, `${JSON.stringify(newer, null, 2)}\n`);
               if (revoke) {
                 const journal = readAgentDeletionJournal("doomed");

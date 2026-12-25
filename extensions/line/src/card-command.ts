@@ -8,7 +8,7 @@ import {
   createListCard,
 } from "./flex-templates/basic-cards.js";
 import { createReceiptCard } from "./flex-templates/schedule-cards.js";
-import { createFlexMessage } from "./send.js";
+import { createFlexMessage } from "./template-messages.js";
 import type { LineChannelData, LineTemplateActionPayload } from "./types.js";
 
 const CARD_USAGE = `Usage: /card <type> "title" "body" [options]
@@ -48,12 +48,6 @@ function buildLineFlexReply(
   });
 }
 
-/**
- * Split a card option value on its unescaped separators.
- *
- * Each pass consumes escapes for its own separator and preserves every other
- * backslash. This lets nested comma, pipe, and colon passes stay independent.
- */
 function splitCardValue(value: string, separator: string): string[] {
   const parts: string[] = [];
   let current = "";
@@ -75,16 +69,11 @@ function splitCardValue(value: string, separator: string): string[] {
   return parts;
 }
 
-/** Split a "Label|data" pair, keeping escaped separators inside either side. */
 function splitCardPair(part: string): [string, string | undefined] {
   const [label = "", data] = splitCardValue(part, "|").map((piece) => piece.trim());
   return [label, data];
 }
 
-/**
- * Parse action string format: "Label|data,Label2|data2"
- * Data can be a URL (uri action) or plain text (message action) or key=value (postback)
- */
 function parseActions(actionsStr: string | undefined): LineTemplateActionPayload[] {
   if (!actionsStr) {
     return [];
@@ -118,7 +107,6 @@ export async function handleLineCardCommand(argsInput?: string): Promise<ReplyPa
     return { text: CARD_USAGE };
   }
 
-  // Parse /card type "arg1" "arg2" "arg3" --flag value.
   let type = "";
   const args: Array<string | undefined> = [];
   const flags: Record<string, string> = {};
@@ -129,9 +117,6 @@ export async function handleLineCardCommand(argsInput?: string): Promise<ReplyPa
     argsStr = argsStr.slice(typeMatch[0].length).trim();
   }
 
-  // Extract quoted arguments. A blank one keeps its position but reads as
-  // omitted, so the defaults below apply: LINE rejects the whole message when a
-  // Flex text or a template's altText is blank.
   const quotedRegex = /"([^"]*?)"/g;
   let match;
   while ((match = quotedRegex.exec(argsStr)) !== null) {
@@ -216,8 +201,6 @@ export async function handleLineCardCommand(argsInput?: string): Promise<ReplyPa
         const [title = "Receipt", itemsStr = ""] = args;
         const items = splitCardValue(itemsStr || flags.items || "", ",")
           .map((part) => {
-            // The last unescaped colon separates the entry value, so a name may still
-            // contain colons of its own.
             const segments = splitCardValue(part, ":");
             const value = segments.length > 1 ? segments.pop() : undefined;
             return {

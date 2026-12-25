@@ -1,8 +1,3 @@
-/* The console's one checkbox (components/solid/checkbox.tsx). Markdown task
-   lists render plain HTML, so they share the drawing through their own class;
-   text.css keeps only their placement. The doubled class outranks field and
-   surface input rules (`.field input`) wherever the box sits; only the margin
-   reset stays weak, so a surface can still nudge the box onto its text line. */
 :where(input.oc-checkbox) {
   margin: 0;
 }
@@ -18,7 +13,7 @@ input.oc-checkbox.oc-checkbox,
   block-size: 16px;
   padding: 0;
   border: 1px solid color-mix(in srgb, var(--text) 22%, var(--border-hover));
-  border-radius: var(--radius-sm);
+  border-radius: min(3px, var(--radius-sm));
   background: var(--field-bg);
   box-shadow: none;
   color: var(--accent-foreground);
@@ -34,13 +29,13 @@ input.oc-checkbox.oc-checkbox::before,
   inline-size: 12px;
   block-size: 12px;
   background: currentColor;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 8 3 3 7-7'/%3E%3C/svg%3E")
+  mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'><path d='m3 8 3 3 7-7'/></svg>")
     center / contain no-repeat;
   visibility: hidden;
 }
 
 input.oc-checkbox.oc-checkbox:indeterminate::before {
-  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round'%3E%3Cpath d='M4 8h8'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round'><path d='M4 8h8'/></svg>");
 }
 
 input.oc-checkbox.oc-checkbox:is(:checked, :indeterminate),
@@ -58,7 +53,6 @@ input.oc-checkbox.oc-checkbox:not(:checked, :indeterminate, :disabled):hover {
   border-color: color-mix(in srgb, var(--text) 50%, var(--border-hover));
 }
 
-/* Focus keeps the console-wide :focus-visible ring (base.css). */
 input.oc-checkbox.oc-checkbox:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;

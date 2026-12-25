@@ -6,7 +6,6 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({
   name: "Control UI cloud workspace conflict recovery",
-  // Native clipboard contents are shared across contexts in the same browser.
   browserLaunchOptions: { headless: true },
   startServerBeforeBrowser: true,
   unavailableMessage: (executablePath) => `Playwright Chromium is unavailable at ${executablePath}`,
@@ -55,11 +54,11 @@ function sessionList(label: string, placement: Record<string, unknown>, now = Da
     ],
   };
 }
-function sessionsList(includeConflict: boolean) {
+function sessionsList(includeConflict: boolean, result = conflict) {
   return sessionList(includeConflict ? "Cloud conflict proof" : "Cloud conflict cleared", {
     state: "reclaimed",
     generation: 1,
-    ...(includeConflict ? { workspaceResultConflict: conflict } : {}),
+    ...(includeConflict ? { workspaceResultConflict: result } : {}),
   });
 }
 function workerRecoverySessionsList(includeError: boolean, failedState = "failed") {
@@ -109,6 +108,44 @@ async function openSession(
 }
 
 suite.define(() => {
+  it("keeps the composer and lower recovery actions reachable in short panes", async () => {
+    const paths = Array.from({ length: 18 }, (_, i) => `src/example-${i + 1}.ts`);
+    const result = { ...conflict, paths, totalCount: paths.length };
+    await suite.withPage(
+      { ...pageOptions, viewport: { width: 1280, height: 480 } },
+      async ({ page }) => {
+        await openSession(
+          page,
+          [historyEvent("cloud-workspace-conflict", "Workspace conflicts.", result)],
+          sessionsList(true, result),
+        );
+        const region = page.locator(".chat-conversation-notices");
+        const composer = page.locator(".chat-footer textarea");
+        await region.locator("summary").first().click();
+        for (const width of [1280, 390]) {
+          await page.setViewportSize({ width, height: 480 });
+          await expect
+            .poll(() =>
+              composer.evaluate((node) => {
+                const rect = node.getBoundingClientRect();
+                return rect.top >= 0 && rect.bottom <= innerHeight;
+              }),
+            )
+            .toBe(true);
+          const bottomAction = region
+            .locator(".chat-workspace-conflict-path-actions button")
+            .last();
+          await bottomAction.scrollIntoViewIfNeeded();
+          await bottomAction.click({ trial: true });
+          await expect.poll(() => region.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+        }
+        await composer.fill("Keep my draft");
+        await region.getByRole("button", { name: "Dismiss workspace conflict notice" }).click();
+        expect(await composer.inputValue()).toBe("Keep my draft");
+      },
+    );
+  });
+
   it("shows, dismisses, and reloads durable conflict recovery guidance", async () => {
     const options = { ...pageOptions, permissions: ["clipboard-read", "clipboard-write"] };
     await suite.withPage(options, async ({ page }) => {
@@ -123,31 +160,14 @@ suite.define(() => {
       await notice.waitFor({ timeout: 10_000 });
       await sessionRow.locator('.session-row-badge--cloud[data-workspace-conflicts="2"]').waitFor();
       const historyCard = page.locator(".chat-workspace-conflict-event");
-      await historyCard.waitFor();
+      expect(await historyCard.count()).toBe(0);
       expect(await notice.textContent()).toContain("2 cloud workspace conflicts");
-      expect(await historyCard.textContent()).toContain(conflict.stagedResultRef);
 
       await page.setViewportSize({ width: 390, height: 844 });
-      const composer = page.locator(".agent-chat__composer-shell");
-      const title = notice.locator(".chat-composer-neighbor-card__copy strong");
+      const recoveryRegion = page.locator(".chat-conversation-notices");
+      expect(await recoveryRegion.locator(".chat-workspace-conflict-notice").count()).toBe(1);
+      expect(await page.locator(".chat-footer .chat-workspace-conflict-notice").count()).toBe(0);
       const dismiss = notice.getByRole("button", { name: "Dismiss workspace conflict notice" });
-      await expect
-        .poll(async () => {
-          const [composerBox, noticeBox] = await Promise.all([
-            composer.boundingBox(),
-            notice.boundingBox(),
-          ]);
-          return composerBox && noticeBox ? Math.abs(composerBox.width - noticeBox.width) : null;
-        })
-        .toBeLessThanOrEqual(1);
-      await expect
-        .poll(() =>
-          title.evaluate((node) =>
-            [node, node.nextElementSibling!].map((item) => getComputedStyle(item).whiteSpace),
-          ),
-        )
-        .toEqual(["nowrap", "nowrap"]);
-      // Read the card and its children in one frame while the resized composer settles.
       const { noticeBox, itemBoxes } = await notice.evaluate((node) => {
         const bounds = (element: Element) => {
           const { x, y, width, height } = element.getBoundingClientRect();
@@ -178,6 +198,7 @@ suite.define(() => {
       await dismiss.click();
       await notice.waitFor({ state: "detached" });
       await historyCard.waitFor();
+      expect(await historyCard.textContent()).toContain(conflict.stagedResultRef);
 
       await page.setViewportSize({ width: 1440, height: 900 });
       await gateway.setSessionsListResponse(sessionsList(false));
@@ -227,7 +248,7 @@ suite.define(() => {
   });
 
   it.each(["failed", "reclaimed", "request"])(
-    "exposes the full %s diagnostic with keyboard and clipboard access",
+    "preserves the full %s diagnostic on its owning error surface",
     async (failedState) => {
       await suite.withPage(
         { ...pageOptions, permissions: ["clipboard-read", "clipboard-write"] },
@@ -261,16 +282,37 @@ suite.define(() => {
           await alert.waitFor({ timeout: 10_000 });
           expect(await alert.textContent()).toContain("provider reported lease destroyed");
           expect(await alert.textContent()).not.toContain("stale terminal worker failure");
-          const summary = alert.locator("summary");
+          if (failedState !== "request") {
+            const notice = page.locator(".chat-run-failure-row");
+            const message = notice.getByText(workerFailureDiagnostic.split("\n")[0]!, {
+              exact: true,
+            });
+            for (const width of [1440, 320]) {
+              await page.setViewportSize({ width, height: width === 320 ? 568 : 900 });
+              const details = await notice.locator(".chat-run-failure__details").textContent();
+              expect(`${await message.textContent()}
+${details}`).toBe(workerFailureDiagnostic);
+              expect(
+                await notice
+                  .locator("img, details, [aria-expanded], .lazy-view-error__detail")
+                  .count(),
+              ).toBe(0);
+              expect(await notice.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(
+                true,
+              );
+            }
+            expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+            return;
+          }
+          const toggle = alert.locator("summary");
           const copy = alert.getByRole("button", { name: "Copy error", exact: true });
           const diagnostic = alert.locator(".lazy-view-error__detail");
-          const expected = `${failedState === "request" ? "" : "Couldn’t continue this session. Check its device and try again. "}${workerFailureDiagnostic}`;
-          expect(await summary.count()).toBe(1);
+          const expected = workerFailureDiagnostic;
+          expect(await toggle.count()).toBe(1);
           expect(await diagnostic.isVisible()).toBe(false);
           for (const width of [1440, 320]) {
             await page.setViewportSize({ width, height: width === 320 ? 568 : 900 });
             if (width === 320) {
-              // Viewport changes retire the desktop sidebar asynchronously.
               await expect
                 .poll(() =>
                   page
@@ -283,7 +325,7 @@ suite.define(() => {
                 )
                 .toBe(true);
             }
-            await summary.press("Enter");
+            await toggle.press("Enter");
             await diagnostic.waitFor({ state: "visible" });
             expect(await diagnostic.textContent()).toBe(expected);
             expect(await alert.locator("img").count()).toBe(0);
@@ -298,10 +340,11 @@ suite.define(() => {
             expect(Math.min(...bounds.edges)).toBeGreaterThanOrEqual(0);
             expect(bounds.overflowX).toBeLessThanOrEqual(1);
             expect(bounds.overflowY).toBeGreaterThan(0);
-            await page.keyboard.press("Tab");
-            expect(await diagnostic.evaluate((node) => node === document.activeElement)).toBe(true);
-            await page.keyboard.press("Tab");
-            expect(await copy.evaluate((node) => node === document.activeElement)).toBe(true);
+            const focusOrder = [diagnostic, copy];
+            for (const target of focusOrder) {
+              await page.keyboard.press("Tab");
+              expect(await target.evaluate((node) => node === document.activeElement)).toBe(true);
+            }
             await page.keyboard.press("Shift+Tab");
             await page.keyboard.press("PageDown");
             await expect
@@ -325,7 +368,7 @@ suite.define(() => {
               window.getSelection()?.removeAllRanges();
               node.scrollTop = node.scrollHeight;
             });
-            await summary.press("Space");
+            await toggle.press("Space");
             await expect.poll(() => diagnostic.isVisible()).toBe(false);
             await alert
               .getByRole("button", { name: "Copy error", exact: true, includeHidden: true })

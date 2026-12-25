@@ -14,15 +14,13 @@ Nostr is a downloadable channel plugin (`@openclaw/nostr`) that lets OpenClaw re
 openclaw plugins install @openclaw/nostr
 ```
 
-Use the bare package spec to follow the current official release tag. Pin an exact version only when you need a reproducible install.
-
-From a local checkout (dev workflows):
+From a local checkout:
 
 ```bash
 openclaw plugins install --link <path-to-local-nostr-plugin>
 ```
 
-Installing or enabling the plugin applies it to a running Gateway; check the [application result](/plugins/manage-plugins#apply-changes-and-inspect). Onboarding (`openclaw onboard`) and `openclaw channels add` surface Nostr from the shared channel catalog once the plugin is installed.
+Check the [application result](/plugins/manage-plugins#apply-changes-and-inspect) after installing. `openclaw onboard` and `openclaw channels add` can then set up Nostr.
 
 ### Non-interactive setup
 
@@ -78,8 +76,6 @@ export NOSTR_PRIVATE_KEY="nsec1..."
 
 Profile data is published as a NIP-01 `kind:0` event. You can manage it from the Control UI (Channels -> Nostr -> Profile) or set it directly in config.
 
-Example:
-
 ```json5
 {
   channels: {
@@ -100,8 +96,6 @@ Example:
 }
 ```
 
-Notes:
-
 - Profile URLs must use `https://`.
 - Importing from relays merges fields and preserves local overrides.
 
@@ -114,16 +108,11 @@ Notes:
 - **open**: public inbound DMs (requires `allowFrom: ["*"]`).
 - **disabled**: ignore inbound DMs.
 
-Gateway pairing approval notifications require a running Nostr account. If the account is stopped, approval still succeeds, but the Gateway reports that notification failed.
+See [Pairing](/channels/pairing#dm-policies) for the shared rules.
 
-The CLI's `pairing approve nostr ... --notify` cannot access the Gateway's Nostr connection, so notification fails even when the account is running. Pairing approval still succeeds; use a Gateway client to request an approval notification.
+`openclaw pairing approve nostr <CODE> --notify` cannot send the notification from the CLI; the approval still succeeds. To notify the sender, approve from the Control UI while the Nostr account is running.
 
-Enforcement notes:
-
-- Inbound event signatures are verified before sender policy and NIP-04 decryption, so forged events are rejected early.
-- Pairing replies are sent without decrypting or processing the original DM body.
-- Inbound DMs are rate-limited (globally and per sender) and oversized payloads are dropped before decrypt.
-- With `dmPolicy: "allowlist"` and a nonempty `allowFrom` containing only literal hex or `npub` public keys (optionally prefixed with `nostr:`), other authors are dropped locally before durable storage and rate accounting. The peer list is not sent to relays. Matching authors still undergo normal authorization. Wildcards, access groups, invalid entries, and other DM policies retain the normal admission path; this does not protect against relay/network flooding or abuse by allowed senders.
+Event signatures are verified before sender policy, and sender policy is applied before decryption. Inbound DMs are rate-limited globally and per sender.
 
 ### Allowlist example
 
@@ -141,14 +130,10 @@ Enforcement notes:
 
 ## Key formats
 
-Accepted formats:
-
 - **Private key:** `nsec...` or 64-char hex
 - **Pubkeys (`allowFrom`):** `npub...` or hex
 
 ## Relays
-
-Defaults: `relay.damus.io` and `nos.lol`.
 
 ```json5
 {
@@ -161,12 +146,7 @@ Defaults: `relay.damus.io` and `nos.lol`.
 }
 ```
 
-Tips:
-
-- Use 2-3 relays for redundancy.
-- Avoid too many relays (latency, duplication).
-- Paid relays can improve reliability.
-- Local relays are fine for testing (`ws://localhost:7777`).
+Use 2-3 relays for redundancy. More relays add latency.
 
 ## Protocol support
 
@@ -186,16 +166,7 @@ Tips:
 docker run -p 7777:7777 ghcr.io/hoytech/strfry
 ```
 
-```json5
-{
-  channels: {
-    nostr: {
-      privateKey: "${NOSTR_PRIVATE_KEY}",
-      relays: ["ws://localhost:7777"],
-    },
-  },
-}
-```
+Then set `relays: ["ws://localhost:7777"]`.
 
 ### Manual test
 
@@ -221,21 +192,20 @@ docker run -p 7777:7777 ghcr.io/hoytech/strfry
 
 ### Duplicate responses
 
-- Expected when using multiple relays.
-- Messages are deduplicated by event ID; only the first delivery triggers a response.
+The same message from several relays gets one response; OpenClaw deduplicates by event ID.
 
 ## Security
 
-- Never commit private keys.
-- Use environment variables for keys.
+- Never commit private keys. Use environment variables or secret refs.
 - Consider `allowlist` for production bots.
-- Signatures are verified before sender policy, and sender policy is enforced before decrypt, so forged events are rejected early and unknown senders cannot force full crypto work.
 
-## Limitations (MVP)
+<a id="limitations-mvp" />
+
+## Limitations
 
 - Direct messages only (no group chats).
 - No media attachments.
-- NIP-04 only (NIP-17 gift-wrap planned).
+- NIP-04 only.
 
 ## Related
 

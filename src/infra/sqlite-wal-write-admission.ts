@@ -1,16 +1,20 @@
 import type { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { normalizeSqliteNonNegativeInteger } from "./sqlite-busy-timeout.js";
 import { assertTransactionUsable } from "./sqlite-transaction.js";
 import type {
   SqliteWalCheckpointMode,
   SqliteWalCheckpointSnapshot,
 } from "./sqlite-wal-checkpoint.js";
 
+export type SqliteWalScan = "short" | "full" | "deferred";
+
 export type SqliteWalPeriodicRequest = {
   maxPages: number;
-  /** Subsequent vacuum units keep FIFO yields without repeating once-per-pass maintenance. */
   continuation?: boolean;
+  scheduled?: boolean;
+  emergency?: boolean;
   checkpointMode: SqliteWalCheckpointMode;
   checkpoint?: SqliteWalCheckpointSnapshot;
 };
@@ -18,10 +22,13 @@ export type SqliteWalPeriodicRequest = {
 export type SqliteWalPeriodicResult = {
   reclaimedPages: number;
   checkpoint?: SqliteWalCheckpointSnapshot;
+  deferred?: boolean;
 };
 
+type DeferredMaintenance = () => "wait" | "done";
+
 type MaintenanceAdmission = {
-  admit?: (operation: () => void) => Promise<void>;
+  admit?: (operation: DeferredMaintenance) => Promise<void>;
   execute?: (request: SqliteWalPeriodicRequest) => Promise<SqliteWalPeriodicResult | undefined>;
   flush?: (assertCurrent: () => void) => void;
   cancel?: () => void | Promise<void>;
@@ -33,13 +40,23 @@ const admissions = resolveGlobalSingleton(
   () => new WeakMap<DatabaseSync, MaintenanceAdmission>(),
 );
 
-/** A worker-maintained writer never checkpoints inline; its maintenance owner ticks instead. */
+export const DEFAULT_SQLITE_WAL_AUTOCHECKPOINT_PAGES = 16_384;
+
+export function setSqliteWalAutoCheckpoint(
+  database: DatabaseSync,
+  pages = DEFAULT_SQLITE_WAL_AUTOCHECKPOINT_PAGES,
+): void {
+  const limit = normalizeSqliteNonNegativeInteger(pages, "autoCheckpointPages");
+  // sqlite-allow-raw -- Checkpoint policy belongs to the WAL owner.
+  database.exec(`PRAGMA wal_autocheckpoint = ${limit};`);
+}
+
 export function registerSqliteWalWorkerMaintenance(
   database: DatabaseSync,
   execute: NonNullable<MaintenanceAdmission["execute"]>,
   cancel?: MaintenanceAdmission["cancel"],
 ): void {
-  database.exec("PRAGMA wal_autocheckpoint = 0;"); // sqlite-allow-raw -- Checkpoint policy belongs to the WAL owner.
+  setSqliteWalAutoCheckpoint(database, 0);
   const stopCheckpointTick = admissions.get(database)?.stopCheckpointTick;
   admissions.set(database, { execute, cancel });
   stopCheckpointTick?.();
@@ -55,68 +72,115 @@ export function cancelSqliteWalWriteAdmission(database: DatabaseSync): void | Pr
 
 export function createSqliteWalMaintenanceScheduler(
   database: DatabaseSync,
-  operation: (request: SqliteWalPeriodicRequest) => SqliteWalPeriodicResult,
+  operation: (
+    request: SqliteWalPeriodicRequest,
+    inspected: boolean,
+  ) => SqliteWalPeriodicResult | "wait",
   prepare: (maxPages: number) => SqliteWalPeriodicRequest | undefined,
   observe: (snapshot: SqliteWalCheckpointSnapshot) => void,
   onError: (error: unknown) => void,
-  pageBudget: () => number,
+  inspect: ((scan: SqliteWalScan) => Promise<boolean>) | undefined,
   stopCheckpointTick: () => void,
-): () => Promise<void> {
+) {
   const existingAdmission = admissions.get(database);
   admissions.set(database, { ...existingAdmission, stopCheckpointTick });
   let pending: Promise<void> | undefined;
-  return () => {
-    if (!pending) {
-      const run = async () => {
-        // A zero budget runs one checkpoint-only pass without vacuum units.
-        let remaining = pageBudget();
-        let continuation = false;
-        while (true) {
-          const request = prepare(remaining);
-          // A delegated writer's checkpoint-only tick would round-trip through its worker
-          // and race store replacement; worker connections to the same WAL tick inline.
-          if (!request || (remaining === 0 && admissions.get(database)?.execute)) {
-            return;
+  let requestedPages = 0;
+  const run = async () => {
+    // A deferred worker must queue before yielding. It checks synchronously
+    // when the next write lease flushes the operation.
+    const scan = admissions.get(database)?.admit ? undefined : inspect;
+    let inspected = false;
+    if (scan) {
+      const full = requestedPages > 0;
+      // A short tick only protects an eligible checkpoint. Full inspection
+      // stays periodic even while the worker suspends maintenance.
+      if (!full && (isSqliteWalWorkerMaintained(database) || !prepare(0))) {
+        return;
+      }
+      inspected = await scan(full ? "full" : "short");
+      // Give a full pass that joined mid-scan its own inspection. The loop
+      // below rechecks eligibility after each asynchronous scan.
+      if (!full && requestedPages > 0) {
+        return;
+      }
+    }
+    let remaining = requestedPages;
+    requestedPages = 0;
+    let continuation = false;
+    while (true) {
+      const request = prepare(remaining);
+      const admission = admissions.get(database);
+      if (!request || (remaining === 0 && admission?.execute)) {
+        break;
+      }
+      request.continuation = continuation;
+      let result: SqliteWalPeriodicResult | undefined;
+      const admitted: DeferredMaintenance = () => {
+        if (prepare(remaining)) {
+          const attempt = operation(request, inspected && !admission?.admit);
+          if (attempt === "wait") {
+            return "wait";
           }
-          request.continuation = continuation;
-          let result: SqliteWalPeriodicResult | undefined;
-          const admitted = () => {
-            if (prepare(remaining)) {
-              result = operation(request);
-            }
-          };
-          const admission = admissions.get(database);
-          if (admission?.execute) {
-            result = await admission.execute(request);
-            if (result?.checkpoint) {
-              observe(result.checkpoint);
-            }
-          } else if (admission?.admit) {
-            await admission.admit(admitted);
-          } else {
-            admitted();
-          }
-          const reclaimed = result?.reclaimedPages ?? 0;
-          remaining -= reclaimed;
-          if (reclaimed <= 0 || remaining <= 0) {
-            return;
-          }
-          continuation = true;
-          // Return both the native lock and FIFO custody before another page unit.
-          await setImmediate();
+          result = attempt;
         }
+        return "done";
       };
-      pending = run()
-        .catch(onError)
-        .finally(() => {
+      if (admission?.execute) {
+        result = await admission.execute(request);
+        if (result?.checkpoint) {
+          observe(result.checkpoint);
+        }
+      } else if (admission?.admit) {
+        await admission.admit(admitted);
+      } else {
+        admitted();
+      }
+      const reclaimed = result?.reclaimedPages ?? 0;
+      remaining -= reclaimed;
+      if (result?.deferred || reclaimed <= 0 || remaining <= 0) {
+        break;
+      }
+      continuation = true;
+      await setImmediate();
+      if (scan) {
+        if (!prepare(remaining)) {
+          return;
+        }
+        inspected = await scan("full");
+      }
+    }
+  };
+  const maintain = (maxPages = 0) => {
+    // A full pass arriving during a short tick must survive the shared
+    // inspection and any continuation of the previous pass.
+    requestedPages = Math.max(requestedPages, maxPages);
+    if (!pending) {
+      pending = (async () => {
+        try {
+          while (true) {
+            await run();
+            if (requestedPages === 0) {
+              return;
+            }
+          }
+        } catch (error) {
+          onError(error);
+        } finally {
           pending = undefined;
-        });
+        }
+      })();
+    }
+    // Keep the periodic clock running while a worker waits for its next lease.
+    // Observe on every interval, but only flush can admit the queued write.
+    if (maxPages > 0 && inspect && admissions.get(database)?.admit) {
+      return inspect("deferred").then(() => undefined);
     }
     return pending;
   };
+  return { maintain, drain: () => pending };
 }
 
-/** Retained Workers drain timer work only while their parent grants write admission. */
 export function registerDeferredSqliteWalWriteAdmission(
   database: DatabaseSync,
 ): (assertCurrent: () => void) => void {
@@ -125,7 +189,7 @@ export function registerDeferredSqliteWalWriteAdmission(
     return existing;
   }
   let pending:
-    | { operation: () => void; resolve: () => void; reject: (error: unknown) => void }
+    | { operation: DeferredMaintenance; resolve: () => void; reject: (error: unknown) => void }
     | undefined;
   const flush = (assertCurrent: () => void) => {
     const current = pending;
@@ -133,14 +197,16 @@ export function registerDeferredSqliteWalWriteAdmission(
     if (current) {
       try {
         assertCurrent();
-        current.operation();
-        current.resolve();
+        if (current.operation() === "wait") {
+          // No write started. Keep this request and its waiter for the next lease.
+          pending = current;
+        } else {
+          current.resolve();
+        }
       } catch (error) {
         current.reject(error);
       }
     }
-    // Maintenance can catch the primary error before returning to its admission owner.
-    // Unsettled native state must still reach the caller that retains the writer.
     if (database.isOpen && database.isTransaction) {
       assertTransactionUsable(database);
     }

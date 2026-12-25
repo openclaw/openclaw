@@ -25,7 +25,6 @@ function vectorAdmission(tableName: string, dimensions: number): SqliteDatabaseA
   };
 }
 
-/** Successful owner DDL publishes computed facts; it never rereads the table it just created. */
 export function createSqliteMemoryVectorSchema(
   db: DatabaseSync,
   tableName: string,
@@ -39,7 +38,6 @@ export function createSqliteMemoryVectorSchema(
   }
 }
 
-/** Dimensions are declared by the memory owner; admission says nothing about index completeness. */
 export function admitSqliteMemoryVectorSearch(db: DatabaseSync, definition: SearchSchema): void {
   const index = definition.vector!.chunks!;
   const dimensions = index.postgres!.dimensions;

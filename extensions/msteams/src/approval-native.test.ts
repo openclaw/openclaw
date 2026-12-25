@@ -5,12 +5,14 @@ import type { ChannelOutboundPayloadHint } from "openclaw/plugin-sdk/channel-con
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { expect, it } from "vitest";
+import { resolveMSTeamsDirectTarget } from "./approval-auth.js";
 import {
   isMSTeamsNativeApprovalClientEnabled,
   msTeamsApprovalCapability,
   shouldHandleMSTeamsNativeApprovalRequest,
   shouldSuppressLocalMSTeamsExecApprovalPrompt,
 } from "./approval-native.js";
+import { msteamsPlugin } from "./channel.js";
 
 const APPROVER_ID = "40a1a0ed-4ff2-4164-a219-55518990c197";
 const OTHER_USER_ID = "b2d381f1-36dd-4120-b6fb-8dd37388ff11";
@@ -104,6 +106,20 @@ it.each([
   expect(isMSTeamsNativeApprovalClientEnabled({ cfg })).toBe(false);
 });
 
+it("ignores a disabled bot with an unresolved password during approval checks", () => {
+  const cfg = createConfig({
+    accounts: {
+      legacy: {
+        enabled: false,
+        appId: "legacy-id",
+        appPassword: { source: "env", provider: "default", id: "LEGACY_PASSWORD" },
+      },
+    },
+  });
+  expect(isMSTeamsNativeApprovalClientEnabled({ cfg, accountId: "legacy" })).toBe(false);
+  expect(isMSTeamsNativeApprovalClientEnabled({ cfg, accountId: "default" })).toBe(true);
+});
+
 it("accepts a valid default destination as the configured approver", async () => {
   const cfg = createConfig({
     allowFrom: undefined,
@@ -194,4 +210,39 @@ it("describes the existing Teams allowlist and default destination setup", () =>
   expect(guidance).toContain("Approve it from the Web UI for now.");
   expect(guidance).not.toMatch(/terminal UI|\bTUI\b/i);
   expect(guidance).toContain("`channels.msteams.defaultTo`");
+});
+
+it("maps Teams user ids to user direct targets", () => {
+  expect(
+    resolveMSTeamsDirectTarget({ senderId: "msteams:00000000-0000-0000-0000-0000000000AB" }),
+  ).toEqual({ kind: "direct", to: "user:00000000-0000-0000-0000-0000000000ab" });
+  expect(resolveMSTeamsDirectTarget({ senderId: "29:1AbC-def" })).toEqual({
+    kind: "direct",
+    to: "user:29:1AbC-def",
+  });
+  expect(
+    resolveMSTeamsDirectTarget({ senderId: "conversation:19:abc@thread.tacv2" }),
+  ).toBeUndefined();
+});
+
+it("sends a channel turn's approval to its conversation when the turn reports the Graph path", async () => {
+  const toolContext = msteamsPlugin.threading?.buildToolContext?.({
+    cfg: createConfig(),
+    context: {
+      ChatType: "channel",
+      To: `conversation:${CONVERSATION_ID}`,
+      NativeChannelId: `team-1/${CONVERSATION_ID}`,
+    },
+  });
+  const turnSourceTo = toolContext?.currentMessagingTarget;
+  expect(turnSourceTo).toBe(`team-1/${CONVERSATION_ID}`);
+  const req = createExecRequest();
+  expect(
+    await msTeamsApprovalCapability.nativeAsync?.resolveOriginTarget?.({
+      cfg: createConfig(),
+      accountId: "default",
+      approvalKind: "exec",
+      request: { ...req, request: { ...req.request, turnSourceTo } },
+    }),
+  ).toEqual({ accountId: "default", to: `conversation:${CONVERSATION_ID}`, threadId: null });
 });

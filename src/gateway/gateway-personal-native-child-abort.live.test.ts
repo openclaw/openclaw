@@ -1,4 +1,3 @@
-// Opt-in native witness: real personal ingress, real Codex children, fixture-owned barriers.
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { randomUUID, X509Certificate } from "node:crypto";
 import fs from "node:fs/promises";
@@ -68,7 +67,6 @@ describeLive("gateway live (personal native descendant Stop)", () => {
     signal,
     annotate,
   }) => {
-    // A selected witness must fail at preparation, never silently report a skipped live case.
     if (process.env.OPENCLAW_LIVE_CODEX_HARNESS_AUTH !== "api-key") {
       throw new Error("This native witness requires OPENCLAW_LIVE_CODEX_HARNESS_AUTH=api-key");
     }
@@ -487,8 +485,6 @@ describeLive("gateway live (personal native descendant Stop)", () => {
             const child = await captureChild(alice);
             const otherChild = await captureChild(foreign);
             expect(child.id).not.toBe(otherChild.id);
-            // Cold reads normalize active status but never invent completedAt. The live
-            // roster proves activity; this exact turn's real timestamp proves settlement.
             const readTurn = async (threadId: string, turnId: string) => {
               const thread = nativeThread(await readNativeThread(threadId), threadId);
               const turn = records(thread.turns).find((candidate) => candidate.id === turnId);
@@ -527,7 +523,6 @@ describeLive("gateway live (personal native descendant Stop)", () => {
               records(nativeThread(await readNativeThread(id), id).turns);
             const aliceParentTurnIds = (await threadTurns(alice.threadId)).map((turn) => turn.id);
             const aliceChildTurnIds = (await threadTurns(child.id)).map((turn) => turn.id);
-            // This is the product's session Stop action, deliberately without a runId.
             expect(await aliceB.request("sessions.abort", { key: alice.key })).toMatchObject({
               status: "aborted",
             });
@@ -579,7 +574,6 @@ describeLive("gateway live (personal native descendant Stop)", () => {
             expect(await bob.request("sessions.describe", { key: foreign.key })).not.toMatchObject({
               session: { abortedLastRun: true },
             });
-            // Bob's independent same-agent child survives until this explicit owned cleanup.
             expect(await bob.request("sessions.abort", { key: foreign.key })).toMatchObject({
               status: "aborted",
             });

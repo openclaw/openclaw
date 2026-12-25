@@ -1,8 +1,18 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import {
+  nativeWorktreeFilesystem,
+  prepareWorktreeFilesystemMutation,
+} from "../../agents/worktrees/filesystem-native.js";
+import type { WorktreeWorkerAuthority } from "../../agents/worktrees/types.js";
+import {
+  composeSessionSourceAssertion,
+  prepareSessionSourceEffect,
+  type SessionSourceAssertion,
+} from "../../config/sessions/session-source-authority.js";
 import { runBestEffortCleanup } from "../../infra/non-fatal-cleanup.js";
-import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { openCommandStdinFile } from "../../process/command-stdin-file.js";
 import { runCommandWithTimeout, runExec } from "../../process/exec.js";
 import type { WorkerLocalWorkspaceReconcileRequest } from "./tunnel-contract.js";
 import { boundedWorkerError } from "./worker-error.js";
@@ -15,6 +25,7 @@ import { parseChangedWorkspaceResult } from "./workspace-manifest-comparison.js"
 import type { WorkspaceStageInputSource } from "./workspace-manifest-computation.js";
 import {
   prepareWorkspaceStageInput,
+  prepareWorkspaceTemporaryDirectory,
   computeWorkspaceManifest,
 } from "./workspace-manifest-worker.js";
 import type {
@@ -55,7 +66,6 @@ export function workerWorkspaceTransferPaths(
   base: WorkerWorkspaceManifest,
   signal?: AbortSignal,
 ): string[] {
-  // Recovery also transfers previously admitted bytes; new results are capped at staging.
   signal?.throwIfAborted();
   return parseChangedWorkspaceResult(base, current, false).entries.map((entry) => entry.path);
 }
@@ -150,18 +160,27 @@ export async function hasWorkerWorkspaceResultRef(params: {
   throw new Error((result.stderr || result.stdout || "git show-ref failed").trim());
 }
 
+type StageWorkerWorkspaceResultParams = WorkspaceStageInputSource<string> & {
+  root: string;
+  stagingRoot: string;
+  stagedResultRef: string;
+  buildCacheInputs?: string[];
+  assertCurrent?: SessionSourceAssertion;
+  workerAuthority?: WorktreeWorkerAuthority;
+  gitHistory?: WorkerWorkspaceGitHistory;
+  gitPackPath?: string;
+  parentCommit?: string;
+  blobsOnly?: true;
+};
 async function stageWorkerWorkspaceResult(
-  params: WorkspaceStageInputSource<string> & {
-    root: string;
-    stagingRoot: string;
-    stagedResultRef: string;
-    buildCacheInputs?: string[];
-    assertCurrent?: () => void;
-    gitHistory?: WorkerWorkspaceGitHistory;
-    gitPackPath?: string;
-    parentCommit?: string;
-  },
-): Promise<string> {
+  params: StageWorkerWorkspaceResultParams & { blobsOnly: true },
+): Promise<Map<string, string>>;
+async function stageWorkerWorkspaceResult(
+  params: StageWorkerWorkspaceResultParams & { blobsOnly?: never },
+): Promise<string>;
+async function stageWorkerWorkspaceResult(
+  params: StageWorkerWorkspaceResultParams,
+): Promise<string | Map<string, string>> {
   const root = await fs.realpath(params.root);
   const baseEnv = { ...process.env };
   const probe = await runCommandWithTimeout(gitCommand(root, ["rev-parse", "--git-common-dir"]), {
@@ -172,34 +191,58 @@ async function stageWorkerWorkspaceResult(
   const commonDir =
     probe.termination === "exit" && probe.code === 0 ? probe.stdout.trim() : undefined;
   if (commonDir === undefined) {
-    params.assertCurrent?.();
-    await requireGit(root, ["init", "--quiet", "--object-format=sha1"], { baseEnv });
+    await requireGit(root, ["init", "--quiet", "--object-format=sha1"], {
+      baseEnv,
+      beforeRun: params.assertCurrent,
+      workerAuthority: params.workerAuthority,
+    });
   }
   params.assertCurrent?.();
-  const temporary = await fs.mkdtemp(
-    path.join(resolvePreferredOpenClawTmpDir(), "openclaw-workspace-import-"),
-  );
+  const temporary = await prepareWorkspaceTemporaryDirectory("openclaw-workspace-import-", params);
   try {
     const inputPath = path.join(temporary, "fast-import");
     await importWorkerWorkspaceHistory({ ...params, root });
-    // Preparation owns only a private input file, never the accepted refs.
     params.assertCurrent?.();
-    await prepareWorkspaceStageInput({ ...params, inputPath });
-    await using input = await fs.open(inputPath, "r");
+    const paths = await prepareWorkspaceStageInput({ ...params, inputPath }, params);
+    await using input = await openCommandStdinFile(inputPath);
     const { stdout } = await withWorkspaceResultRefMutation(
       root,
-      (queuedEnv) => {
-        params.assertCurrent?.();
-        return runExec("git", gitCommand(root, ["fast-import", "--quiet"]).slice(1), {
+      async (queuedEnv) => {
+        const commitGuard = composeSessionSourceAssertion([
+          params.assertCurrent,
+          params.workerAuthority?.assertCurrent,
+        ]);
+        const source = await prepareSessionSourceEffect(commitGuard);
+        await using _ = {
+          [Symbol.asyncDispose]: async () => await source.release?.(),
+        };
+        await prepareWorktreeFilesystemMutation(
+          {
+            commitGuard,
+            workerAuthority: params.workerAuthority,
+            signal: params.workerAuthority?.signal,
+          },
+          source,
+        );
+        source.assertCurrent();
+        return await runExec("git", gitCommand(root, ["fast-import", "--quiet"]).slice(1), {
           baseEnv: queuedEnv,
-          stdinFileDescriptor: input.fd,
+          stdinFile: input.stdinFile,
           timeoutMs: PATCH_TIMEOUT_MS,
           maxBuffer: 1024 * 1024,
         });
       },
       { commonDir, baseEnv },
     );
-    return stdout.trim();
+    const output = stdout.trim();
+    if (!params.blobsOnly) {
+      return output;
+    }
+    const objects = output ? output.split("\n") : [];
+    if (!paths || paths.length !== objects.length) {
+      throw new Error("Workspace checkpoint blob preparation is incomplete");
+    }
+    return new Map(paths.map((entryPath, index) => [entryPath, objects[index]!]));
   } finally {
     await fs.rm(temporary, { recursive: true, force: true });
   }
@@ -237,7 +280,6 @@ export async function withStagedWorkerWorkspaceResult<T>(
   );
 }
 
-/** Reconciliation and restaging explicitly request their complete source facts. */
 export async function withStagedWorkerWorkspaceManifest<T>(
   params: StagedWorkspaceSource & {
     reconciliation?: { baseManifestRef: string; alreadyAccepted?: boolean };
@@ -264,15 +306,13 @@ async function withMaterializedWorkerWorkspaceResult<Snapshot, T>(
   read: (stagingRoot: string) => Promise<Snapshot>,
   use: (snapshot: Snapshot & { stagingRoot: string }) => Promise<T>,
 ): Promise<T> {
-  const stagingRoot = await fs.mkdtemp(
-    path.join(resolvePreferredOpenClawTmpDir(), "openclaw-checkpoint-payload-"),
-  );
+  const stagingRoot = await prepareWorkspaceTemporaryDirectory("openclaw-checkpoint-payload-");
   try {
     const snapshot = await read(stagingRoot);
     return await use({ ...snapshot, stagingRoot });
   } finally {
     await runBestEffortCleanup({
-      cleanup: () => fs.rm(stagingRoot, { recursive: true, force: true }),
+      cleanup: () => nativeWorktreeFilesystem.remove(stagingRoot, { commitGuard: () => {} }),
       onError: (error) =>
         workspaceLog.warn(`worker workspace staging cleanup failed: ${boundedWorkerError(error)}`),
     });
@@ -286,7 +326,8 @@ export async function applyStagedWorkerWorkspaceResult(params: {
   alreadyAccepted?: boolean;
   additionalPaths?: ReadonlySet<string>;
   journal: WorkerWorkspaceReconciliationJournalAdapter;
-  assertCurrent?: () => void;
+  assertCurrent?: SessionSourceAssertion;
+  workerAuthority?: WorktreeWorkerAuthority;
   publishAcceptedManifest?: (
     accepted: Omit<WorkerWorkspaceApplyResult, "verifyLocalStable">,
   ) => Promise<void>;
@@ -304,9 +345,6 @@ export async function applyStagedWorkerWorkspaceResult(params: {
       },
       async (staged) => {
         if (params.alreadyAccepted || staged.baseManifestRef !== params.expectedBaseManifestRef) {
-          // An acceptance marker proves the mutations already ran even when omitted
-          // local nodes left the manifest ref unchanged. Inspect conflicts; never replay.
-          // A base advance proves the same commit-before-acceptance crash window.
           const accepted = await inspectAcceptedWorkerWorkspace({
             root,
             expectedManifestRef: params.expectedBaseManifestRef,
@@ -319,8 +357,6 @@ export async function applyStagedWorkerWorkspaceResult(params: {
             throw new Error("Cloud workspace staged result does not match the placement base");
           }
           params.assertCurrent?.();
-          // This snapshot can omit host paths published after the worker's baseline.
-          // Settlement must preserve the accepted digest for the next worker result.
           return {
             ...accepted,
             changed: staged.changed,
@@ -336,6 +372,7 @@ export async function applyStagedWorkerWorkspaceResult(params: {
           additionalPaths: params.additionalPaths,
           journal: params.journal,
           assertCurrent: params.assertCurrent,
+          workerAuthority: params.workerAuthority,
           acceptance: { kind: "reconcile", publish: params.publishAcceptedManifest },
         });
         return { ...applied, changed: staged.changed };
@@ -364,7 +401,6 @@ async function prepareRequestedWorkerWorkspaceResult(params: {
   let appliedWorkspaceResult: WorkerWorkspaceApplyResult | undefined;
   const root = await fs.realpath(params.request.localPath);
   const unchanged = params.unchanged;
-  // Exact matches have no result bytes; their durable acceptance still owns completion.
   const commit = unchanged
     ? undefined
     : await stageWorkerWorkspaceResult({
@@ -402,6 +438,19 @@ async function prepareRequestedWorkerWorkspaceResult(params: {
       metrics,
     );
   };
+  const publishStagedResult = async () => {
+    if (unchanged) {
+      return;
+    }
+    await updateWorkspaceResultRefs(
+      root,
+      [{ ref: stagedResult.ref, objectId: commit }, { ref: candidateRef }],
+      params.request.assertCurrent,
+    );
+    params.request.assertCurrent?.();
+    await stagedResult.record(stagedResult.ref);
+    params.request.assertCurrent?.();
+  };
   return {
     applyPreparedStagedResult,
     ...(unchanged ? { acceptUnchangedStagedResult: applyPreparedStagedResult } : {}),
@@ -413,23 +462,13 @@ async function prepareRequestedWorkerWorkspaceResult(params: {
       }
       await local.verifyLocalStable();
     },
-    publishStagedResult: async () => {
-      if (unchanged) {
-        return;
-      }
-      await updateWorkspaceResultRefs(
-        root,
-        [{ ref: stagedResult.ref, objectId: commit }, { ref: candidateRef }],
-        params.request.assertCurrent,
-      );
-      // Final fences precede publishing. Preserve the canonical ref on any
-      // SQLite failure so restart recovery can discover the verified result.
-      params.request.assertCurrent?.();
-      await stagedResult.record(stagedResult.ref);
-      params.request.assertCurrent?.();
-    },
+    publishStagedResult,
     discardPreparedStagedResult: async () => {
       if (!unchanged) {
+        if (appliedWorkspaceResult) {
+          await publishStagedResult();
+          return;
+        }
         await deleteStagedWorkerWorkspaceResult({
           root: params.request.localPath,
           stagedResultRef: candidateRef,
@@ -443,7 +482,8 @@ async function prepareRequestedWorkerWorkspaceResult(params: {
 export async function deleteStagedWorkerWorkspaceResult(params: {
   root: string;
   stagedResultRef: string;
-  assertCurrent?: () => void;
+  assertCurrent?: SessionSourceAssertion;
+  workerAuthority?: WorktreeWorkerAuthority;
 }): Promise<void> {
   const root = await fs.realpath(params.root);
   const stagedResultRef = requireWorkerResultStorageRef(params.stagedResultRef);
@@ -456,20 +496,20 @@ export async function deleteStagedWorkerWorkspaceResult(params: {
         : []),
     ],
     params.assertCurrent,
+    params.workerAuthority,
   );
 }
 
 export async function moveStagedWorkerWorkspaceResultToCleanup(params: {
   root: string;
   stagedResultRef: string;
-  assertCurrent?: () => void;
+  assertCurrent?: SessionSourceAssertion;
+  workerAuthority?: WorktreeWorkerAuthority;
 }): Promise<string> {
   const root = await fs.realpath(params.root);
   const stagedResultRef = requireWorkerResultRef(params.stagedResultRef);
   const cleanupRef = cleanupWorkerWorkspaceResultRef(stagedResultRef);
   const commit = await requireGit(root, ["rev-parse", `${stagedResultRef}^{commit}`]);
-  // Complete the ref move before removing the SQLite fence, keeping an
-  // inspectable result on either side of a crash.
   await updateWorkspaceResultRefs(
     root,
     [
@@ -478,6 +518,7 @@ export async function moveStagedWorkerWorkspaceResultToCleanup(params: {
       { ref: preparedWorkerWorkspaceResultRef(stagedResultRef) },
     ],
     params.assertCurrent,
+    params.workerAuthority,
   );
   return cleanupRef;
 }
@@ -486,7 +527,8 @@ export async function restoreStagedWorkerWorkspaceResultFromCleanup(params: {
   root: string;
   cleanupRef: string;
   stagedResultRef: string;
-  assertCurrent?: () => void;
+  assertCurrent?: SessionSourceAssertion;
+  workerAuthority?: WorktreeWorkerAuthority;
 }): Promise<void> {
   const root = await fs.realpath(params.root);
   const cleanupRef = requireWorkerResultStorageRef(params.cleanupRef);
@@ -499,6 +541,7 @@ export async function restoreStagedWorkerWorkspaceResultFromCleanup(params: {
     root,
     [{ ref: stagedResultRef, objectId: commit }, { ref: cleanupRef }],
     params.assertCurrent,
+    params.workerAuthority,
   );
 }
 
@@ -515,8 +558,6 @@ export async function deleteWorkerWorkspaceResultCleanupRefs(params: {
   const cleanupRefs = output.split("\n").filter(Boolean);
   if (cleanupRefs.length > 0) {
     await updateWorkspaceResultRefs(root, async () => {
-      // Read fences after inventory and the shared ref queue wait. Later
-      // claims cannot appear in these immutable claim refs.
       const retainedRefs = await params.retainedRefs?.();
       return cleanupRefs
         .map(requireWorkerResultStorageRef)

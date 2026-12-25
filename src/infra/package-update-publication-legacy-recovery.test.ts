@@ -20,7 +20,6 @@ import {
 } from "./package-update-activation.js";
 import { legacyPackageFingerprint } from "./package-update-legacy.test-support.js";
 
-// Keep real helper hashing and custody, using the shared inert helper's known digest.
 vi.mock("./package-update-activation-paths.js", async (original) => ({
   ...(await original<typeof import("./package-update-activation-paths.js")>()),
   LEGACY_PACKAGE_RECOVERY_HELPER:
@@ -47,7 +46,6 @@ it.skipIf(process.platform === "win32").each([
 ] as const)(
   "settles the legacy $phase record through $action after link-count drift",
   async ({ phase, action }) => {
-    // The frozen legacy helper hash predates Bun's per-install SQLite library header.
     const runtime = capturePackageActivationRuntime("node", resolveTestNodeExecPath());
     const f = await fixtures.prepare(undefined, undefined, runtime);
     const journal = openPackageActivationJournal(f.anchor);

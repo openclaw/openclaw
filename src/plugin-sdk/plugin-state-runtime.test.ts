@@ -1,7 +1,13 @@
+import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
+import {
+  closeMemorySqliteWalMaintenance,
+  configureMemorySqliteWalMaintenance,
+} from "./memory-core-host-engine-storage.js";
 import {
   configureSqliteConnectionPragmas,
   createPluginStateErrorReporter,
@@ -11,17 +17,14 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const failure = () => {
   throw new Error("unavailable");
 };
-const runtime = (warn = vi.fn()) => ({ logging: { getChildLogger: () => ({ warn }) } }) as never;
+const runtime = () => ({ logging: { getChildLogger: () => ({ warn: () => undefined }) } }) as never;
 const bindings = ["test-plugin", "state-cache", "persistent state failed"] as const;
 const reporter = (
   getRuntime: Parameters<typeof createPluginStateErrorReporter>[0],
   formatError?: Parameters<typeof createPluginStateErrorReporter>[4],
 ) => createPluginStateErrorReporter(getRuntime, ...bindings, formatError);
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-});
+afterEach(restoreMocksAndTimers);
 
 it("logs state failures with plugin bindings and default details", () => {
   const warn = vi.fn();
@@ -73,3 +76,39 @@ it("keeps the WAL retry budget stable across wall-clock jumps", () => {
     database.close();
   }
 });
+
+it.runIf(process.platform === "linux").each([
+  { owner: "plugin", checkpointIntervalMs: 0, busyTimeoutMs: 50 },
+  { owner: "plugin", checkpointIntervalMs: 60_000, busyTimeoutMs: 50 },
+  { owner: "memory", checkpointIntervalMs: 0, busyTimeoutMs: undefined },
+  { owner: "memory", checkpointIntervalMs: 0, busyTimeoutMs: 50 },
+])(
+  "keeps $owner writeback free of Gateway probes (interval $checkpointIntervalMs, busy $busyTimeoutMs)",
+  async ({ owner, checkpointIntervalMs, busyTimeoutMs }) => {
+    const databasePath = path.join(tempDirs.make("openclaw-plugin-wal-"), "plugin.sqlite");
+    const db = new DatabaseSync(databasePath);
+    try {
+      const options = { databasePath, checkpointIntervalMs, busyTimeoutMs };
+      const maintenance =
+        owner === "memory"
+          ? configureMemorySqliteWalMaintenance(db, options)
+          : configureSqliteConnectionPragmas(db, options);
+      const scans = vi.spyOn(fs, "readdirSync");
+      try {
+        db.exec("CREATE TABLE events(value TEXT); INSERT INTO events VALUES ('saved')");
+        expect(maintenance.checkpoint()).toBe(true);
+      } finally {
+        await maintenance.stop();
+        const flushed =
+          owner === "memory" ? closeMemorySqliteWalMaintenance(db) : maintenance.close();
+        expect(flushed).toBe(true);
+      }
+      db.close();
+      expect(scans).not.toHaveBeenCalledWith("/proc/self/fd");
+    } finally {
+      if (db.isOpen) {
+        db.close();
+      }
+    }
+  },
+);

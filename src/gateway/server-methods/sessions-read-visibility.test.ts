@@ -11,6 +11,10 @@ import * as sessionHistoryWorkers from "../../config/sessions/session-history-wo
 import { addSessionMember } from "../../config/sessions/session-sharing-store.native.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
+  withPluginRuntimeGatewayRequestScope,
+  withPluginRuntimePluginScope,
+} from "../../plugins/runtime/gateway-request-scope.js";
+import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
 } from "../../state/openclaw-agent-db.js";
@@ -18,6 +22,9 @@ import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
+import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { createGatewaySubagentRuntime } from "../server-plugin-subagent-runtime.js";
 import { observeSessionRowBackfill } from "../session-row-backfill.test-support.js";
 import { rolePolicyConfig } from "../session-sharing.test-utils.js";
 import {
@@ -28,6 +35,7 @@ import {
 import {
   disposeSessionReadContexts,
   identifiedClient,
+  initializeSessionReadContext,
   listSessions,
   requestContext,
 } from "./sessions-read-cache.test-support.js";
@@ -41,9 +49,20 @@ afterEach(async () => {
   await closeStateDatabaseForTest();
 });
 
-test("session-only roles cannot read another person's timeline through profile filters", async () => {
+test("session-only roles filter people within readable sessions without exposing hidden owners", async () => {
   const viewer = ensureProfileForEmail("timeline-viewer@example.test").id;
   const foreign = ensureProfileForEmail("timeline-foreign@example.test").id;
+  const hidden = ensureProfileForEmail("timeline-hidden@example.test").id;
+  const sessionless = ensureProfileForEmail("timeline-sessionless@example.test").id;
+  replaceSessionEntrySync(
+    { agentId: "main", sessionKey: "agent:main:timeline-hidden" },
+    {
+      sessionId: hidden,
+      updatedAt: Date.now(),
+      visibility: "draft",
+      createdActor: { type: "human", source: "profile", id: hidden },
+    },
+  );
   for (const id of [viewer, foreign]) {
     replaceSessionEntrySync(
       { agentId: "main", sessionKey: `agent:main:timeline-${id}` },
@@ -92,14 +111,26 @@ test("session-only roles cannot read another person's timeline through profile f
       { involvingProfileId: foreign },
       { involvingProfileId: foreign.replaceAll("-", "").slice(0, 12) },
       { profileRelation: { profileId: foreign, relationship: "involving" as const } },
+      { profileRelation: { profileId: foreign, relationship: "owned" as const } },
+      { profileRelation: { profileId: foreign, relationship: "created" as const } },
       { creatorId: foreign },
       { ownerId: foreign },
     ]) {
-      await expect(read(selector)).rejects.toMatchObject({ error: { code: "FORBIDDEN" } });
+      const selected = await read(selector);
+      expect(selected.sessions.map((row) => row.sessionId)).toEqual(
+        cap === "none" ? [] : [foreign],
+      );
+    }
+    for (const id of [hidden, sessionless]) {
+      for (const selector of [{ ownerId: id }, { creatorId: id }, { involvingProfileId: id }]) {
+        expect((await read(selector)).sessions).toEqual([]);
+      }
     }
     const own = await read({ involvingProfileId: viewer });
     expect(own.sessions.map((row) => row.sessionId)).toEqual([viewer]);
-    expect(own.people?.map((person) => person.identity.id)).toEqual([viewer]);
+    expect(own.people?.map((person) => person.identity.id).toSorted()).toEqual(
+      (cap === "none" ? [viewer] : [viewer, foreign]).toSorted(),
+    );
     for (const key of ["creatorId", "ownerId"] as const) {
       const ownPadded = await read({ [key]: ` ${viewer} ` });
       expect(ownPadded.sessions.map((row) => row.sessionId)).toEqual([viewer]);
@@ -110,15 +141,21 @@ test("session-only roles cannot read another person's timeline through profile f
       expect(ordinary.sessions.map((row) => row.sessionId)).toEqual(
         expect.arrayContaining([viewer, foreign]),
       );
-      expect(ordinary.people?.map((person) => person.identity.id)).toEqual([viewer]);
-      expect(ordinary.ownerSessionCounts?.map((owner) => owner.profileId)).toEqual([viewer]);
+      for (const ids of [
+        ordinary.owners?.map((owner) => owner.id),
+        ordinary.people?.map((person) => person.identity.id),
+        ordinary.ownerSessionCounts?.map((owner) => owner.profileId),
+      ]) {
+        expect(ids?.toSorted()).toEqual([viewer, foreign].toSorted());
+      }
+      expect(JSON.stringify(ordinary.owners)).not.toContain("@example.test");
+      expect(JSON.stringify(ordinary.people)).not.toContain("@example.test");
       expect(ordinary).toMatchObject({
         totalCount: 2,
-        peopleSessionCount: 1,
-        activityPulse: { people: 1 },
+        peopleSessionCount: 2,
+        activityPulse: { people: 2 },
       });
     }
-    // A member can request reduced socket scopes without becoming a guest.
     setUserProfileRole(viewer, "member");
     expect(
       (await read({ involvingProfileId: foreign })).sessions.map((row) => row.sessionId),
@@ -275,18 +312,11 @@ test.each([
 
 test("a hidden-foreign role cannot discover sessions through search, batch previews, or exact resolve", async () => {
   const cfg: OpenClawConfig = {
-    gateway: {
-      roles: {
-        default: "guest",
-        definitions: {
-          guest: {
-            sessions: { others: "none" },
-            agents: "*",
-            scopes: ["operator.read", "operator.write"],
-          },
-        },
-      },
-    },
+    gateway: gatewayWithRole("guest", {
+      sessions: { others: "none" },
+      agents: "*",
+      scopes: ["operator.read", "operator.write"],
+    }),
   };
   setRuntimeConfigSnapshot(cfg);
   const ownerId = ensureProfileForEmail("role-viewer@example.com").id;
@@ -302,7 +332,6 @@ test("a hidden-foreign role cannot discover sessions through search, batch previ
       { agentId: "main", sessionKey, storePath },
       {
         sessionId,
-        // Post-write age-retention maintenance archives expired rows out of default lists.
         updatedAt: Date.now(),
         createdActor: { type: "human", source: "profile", id: actorId },
         visibility: "shared",
@@ -358,14 +387,11 @@ test.each(["research", "ops"] as const)(
     const cfg: OpenClawConfig = {
       session: { scope: "global" },
       agents: { ownership: "explicit", entries: { ops: {}, research: {} } },
-      gateway: {
-        roles: {
-          default: "reader",
-          definitions: {
-            reader: { agents: "*", scopes: ["operator.read"], sessions: { others: "none" } },
-          },
-        },
-      },
+      gateway: gatewayWithRole("reader", {
+        agents: "*",
+        scopes: ["operator.read"],
+        sessions: { others: "none" },
+      }),
     };
     setRuntimeConfigSnapshot(cfg);
     const profiles = {
@@ -409,6 +435,76 @@ test.each(["research", "ops"] as const)(
   },
 );
 
+test("background plugins read only their own transcripts under roles without widening requester access", async () => {
+  const cfg: OpenClawConfig = {
+    gateway: gatewayWithRole("limited", {
+      sessions: { others: "none" },
+      agents: "*",
+      scopes: ["operator.read", "operator.write"],
+    }),
+  };
+  setRuntimeConfigSnapshot(cfg);
+  const requester = ensureProfileForEmail("plugin-reader@example.test").id;
+  const storePath = resolveStorePath(undefined, { agentId: "main" });
+  const key = (name: string) => `agent:main:subagent:${name}`;
+  for (const name of ["owned", "foreign", "human", "catalog-human"]) {
+    const sessionKey = key(name);
+    const sessionId = `plugin-read-${name}`;
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey, storePath },
+      {
+        sessionId,
+        updatedAt: Date.now(),
+        ...(name === "human" || name === "catalog-human"
+          ? { createdActor: { type: "human" as const, source: "profile" as const, id: requester } }
+          : {}),
+        ...(name !== "human"
+          ? { pluginOwnerId: name === "foreign" ? "other-plugin" : "reader-plugin" }
+          : {}),
+      },
+    );
+    await seedLinearSessionTranscript({
+      agentId: "main",
+      sessionId,
+      sessionKey,
+      storePath,
+      contents: [`${name} prompt`, `${name} reply`],
+    });
+  }
+  const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+  await initializeSessionReadContext(context);
+  const runtime = createGatewaySubagentRuntime(() => context);
+  const read = (name: string) =>
+    withPluginRuntimePluginScope({ pluginId: "reader-plugin", pluginOrigin: "config" }, () =>
+      runtime.getSessionMessages({
+        sessionKey: key(name),
+        limit: 1,
+        inputRunIds: ["missing-input"],
+      }),
+    );
+  await expect(read("owned")).resolves.toMatchObject({
+    messages: [{ content: "owned reply" }],
+    inputReceipts: [],
+  });
+  for (const name of ["foreign", "human", "catalog-human", "missing"]) {
+    await expect(read(name)).resolves.toEqual({ messages: [], inputReceipts: [] });
+  }
+  await withPluginRuntimeGatewayRequestScope(
+    { context, client: identifiedClient(requester), isWebchatConnect: () => false },
+    async () => {
+      await expect(read("owned")).rejects.toThrow(
+        'Session "agent:main:subagent:owned" was not found.',
+      );
+      await expect(read("human")).resolves.toMatchObject({
+        messages: [{ content: "human reply" }],
+      });
+      await expect(read("catalog-human")).resolves.toMatchObject({
+        messages: [{ content: "catalog-human reply" }],
+      });
+    },
+  );
+});
+
 test("sessions.describe preserves caller roles and sessions.get hides foreign drafts", async () => {
   setRuntimeConfigSnapshot({});
   const sessionKey = "agent:main:foreign-draft-describe";
@@ -448,18 +544,11 @@ test("sessions.describe preserves caller roles and sessions.get hides foreign dr
     ).toBe("inserted");
   }
   const roleConfig = (others: "none" | "view" | "suggest" | "write"): OpenClawConfig => ({
-    gateway: {
-      roles: {
-        default: "limited",
-        definitions: {
-          limited: {
-            sessions: { others },
-            agents: "*",
-            scopes: ["operator.read", "operator.write"],
-          },
-        },
-      },
-    },
+    gateway: gatewayWithRole("limited", {
+      sessions: { others },
+      agents: "*",
+      scopes: ["operator.read", "operator.write"],
+    }),
   });
   const admin = identifiedClient(profileId("draft-admin"));
   admin.connect!.scopes = ["operator.admin"];

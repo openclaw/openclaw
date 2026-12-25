@@ -1,10 +1,12 @@
 import { expect, it, vi } from "vitest";
+import { nextEventLoopTurn } from "../../../test/helpers/promise.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { createApplicationGatewaySnapshot } from "../test-helpers/application-context-fixtures.ts";
 import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../test-helpers/gateway-frames.test-support.ts";
 import { requestCheckoutSnapshot } from "./checkout-snapshot.ts";
 
 function createFixture(request: GatewayRequestHandler) {
@@ -53,14 +55,11 @@ it("retains a cached picker snapshot until its own invalidation, including one a
   await published.promise;
   expect(onSnapshot).toHaveBeenCalledWith(stale);
   listener({ type: "event", event: "worktrees.branches.changed", payload: { repoRoot: "/other" } });
+  await nextEventLoopTurn();
   expect(request).toHaveBeenCalledTimes(1);
   request
     .mockImplementationOnce(async () => {
-      listener({
-        type: "event",
-        event: "worktrees.branches.changed",
-        payload: { repoRoot: "/repo" },
-      });
+      listener(gatewayEventFrame("worktrees.branches.changed", { repoRoot: "/repo" }));
       return stale;
     })
     .mockResolvedValue(fresh);

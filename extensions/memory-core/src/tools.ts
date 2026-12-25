@@ -6,13 +6,13 @@ import {
 import {
   asToolParamsRecord,
   jsonResult,
+  memoryRecallResult,
+  normalizeMemoryArtifactRelativePath,
   readFiniteNumberParam,
   readPositiveIntegerParam,
   readStringParam,
-  resolveMemoryDreamingPluginConfig,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
-import { resolveMemoryDreamingConfig } from "openclaw/plugin-sdk/memory-core-host-status";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import {
   attemptMemoryCorpus,
@@ -57,7 +57,6 @@ type MemorySearchToolQueryDebug = NonNullable<
 >;
 type PrimaryMemorySearchValue = {
   results: MemorySearchResult[];
-  workspaceDir?: string;
   provider?: string;
   model?: string;
   fallback?: unknown;
@@ -72,12 +71,6 @@ const MEMORY_SEARCH_TOOL_COOLDOWN_MS = 60_000;
 
 const memorySearchToolCooldowns = new Map<string, MemoryCorpusFailure & { until: number }>();
 
-/**
- * Validate the model-authored corpus argument against the tool's closed enum.
- * Provider tool schemas do not guarantee enum enforcement; an unknown corpus
- * must fail closed instead of falling through to an unrestricted search that
- * could surface recall-only indexed transcripts.
- */
 function readCorpusParam<T extends string>(
   rawParams: Record<string, unknown>,
   allowed: readonly T[],
@@ -98,8 +91,7 @@ function readMemorySearchToolCooldown(key: string): MemoryCorpusFailure | undefi
     return undefined;
   }
   const { until, ...failure } = entry;
-  // A configuration change may retain the previous failure for this one-minute pause.
-  if (until <= Date.now()) {
+  if (until <= performance.now()) {
     memorySearchToolCooldowns.delete(key);
     return undefined;
   }
@@ -108,7 +100,7 @@ function readMemorySearchToolCooldown(key: string): MemoryCorpusFailure | undefi
 
 function recordMemorySearchToolCooldown(key: string, failure: MemoryCorpusFailure): void {
   memorySearchToolCooldowns.set(key, {
-    until: Date.now() + MEMORY_SEARCH_TOOL_COOLDOWN_MS,
+    until: performance.now() + MEMORY_SEARCH_TOOL_COOLDOWN_MS,
     ...failure,
   });
 }
@@ -119,7 +111,7 @@ export const testing = {
   },
 } as const;
 
-async function closeMemoryManagers(
+async function closeMemoryManagersWithBoundedWait(
   managers: Iterable<ActiveMemoryManagerContext["manager"]>,
   parentSignal?: AbortSignal,
 ): Promise<void> {
@@ -130,7 +122,6 @@ async function closeMemoryManagers(
   if (parentSignal?.aborted) {
     throw resolveMemorySearchAbortError(parentSignal);
   }
-  // Manager close owns settlement; its best-effort wait must not hide search results.
   await raceWithTimeout(
     Promise.allSettled(pending),
     DEFAULT_MEMORY_SEARCH_TIMEOUT_MS,
@@ -155,8 +146,6 @@ function mergeRankedMemorySearchToolStreams(
   const merged: MemorySearchToolResult[] = [];
   let memoryIndex = 0;
   let supplementIndex = 0;
-  // Each backend owns its ranking. Memory scores intentionally omit some
-  // precedence facts, so compare only stream heads and never reorder a stream.
   while (memoryIndex < memoryResults.length && supplementIndex < supplementResults.length) {
     const memory = memoryResults[memoryIndex];
     const supplement = supplementResults[supplementIndex];
@@ -232,7 +221,6 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
           "all",
           "sessions",
         ]);
-        // The trusted runtime chooses the recall corpus; model-authored arguments cannot broaden it.
         const requestedCorpus =
           options.conversationRecall?.corpus === "sessions" ? "sessions" : modelRequestedCorpus;
         if (
@@ -241,8 +229,8 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
           !settings.searchSources.includes("sessions")
         ) {
           return jsonResult(
-            buildMemorySearchUnavailableResult("Session transcript search is not enabled.", {
-              warning: "Session transcript search is unavailable for this agent.",
+            buildMemorySearchUnavailableResult("Chat history search is not enabled.", {
+              warning: "Chat history search is unavailable for this agent.",
               action:
                 'If an exact session-history capability is available for this run, use it. Otherwise, ask the operator to enable semantic session search by enabling memory.search.experimental.sessionMemory and adding "sessions" to memory.search.sources.',
             }),
@@ -270,7 +258,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
           });
           if (memoryManagerPurpose === "cli" && "manager" in context) {
             if (cleanupStarted) {
-              void closeMemoryManagers([context.manager]);
+              void closeMemoryManagersWithBoundedWait([context.manager]);
             } else {
               memoryManagersToClose.add(context.manager);
             }
@@ -341,6 +329,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                     error: attempted.error,
                     deadline: attempted.deadline,
                     ...(attempted.code ? { code: attempted.code } : {}),
+                    ...(attempted.billingInactive ? { billingInactive: true } : {}),
                   }
                 : { error: "memory search unavailable", deadline: false };
             if (!failure.deadline) {
@@ -379,7 +368,6 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
             ...attempted,
             value: {
               results: executed.rawResults,
-              workspaceDir: status.workspaceDir,
               provider: status.provider,
               model: status.model,
               fallback: status.fallback,
@@ -409,7 +397,6 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                   ? runMemoryCorpusDeadline({
                       operation: "memory_search",
                       parentSignal: callerSignal,
-                      // Managed memory readiness must not extend concurrent wiki work.
                       run: (wikiSignal) =>
                         searchMemoryCorpusSupplements({
                           query,
@@ -431,11 +418,11 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                       agentId,
                       deadline: memory.deadline,
                       code: memory.code,
+                      billingInactive: memory.billingInactive,
                     }),
                 );
               }
               const wikiResults = wiki?.outcome === "not-registered" ? [] : (wiki?.value ?? []);
-              // Primary results already own their configured limit; only wiki/all need aggregation.
               const results = searchesWiki
                 ? mergeMemorySearchCorpusResults({
                     memoryResults: memoryValue?.results ?? [],
@@ -444,8 +431,6 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                     balanceCorpora: requestedCorpus === "all",
                   })
                 : (memoryValue?.results ?? []);
-              // Preserve primary object identity through blending: only evidence
-              // actually returned to the model earns a recall signal.
               const surfaced = new Set(results);
               const recalled = (memoryValue?.results ?? []).filter((result) =>
                 surfaced.has(result),
@@ -458,24 +443,6 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                   sessionKey: options.agentSessionKey,
                 }),
               );
-              const dreaming = resolveMemoryDreamingConfig({
-                pluginConfig: resolveMemoryDreamingPluginConfig(cfg),
-                cfg,
-              });
-              if ((memory?.outcome === "ok" || memory?.outcome === "partial") && dreaming.enabled) {
-                const recall = {
-                  workspaceDir: memoryValue?.workspaceDir,
-                  query,
-                  results: recalled,
-                  nowMs: Date.now(),
-                  timezone: dreaming.timezone,
-                };
-                void import("./short-term-promotion-record.js")
-                  .then(({ recordShortTermRecalls }) => recordShortTermRecalls(recall))
-                  .catch(() => {
-                    // Gateway recall persistence stays off the reply latency path.
-                  });
-              }
               const attempts = [
                 ...((requestedCorpus === "all" || memory?.outcome === "partial") && memory
                   ? [memory]
@@ -492,7 +459,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                 ...(recovery?.warning ? [recovery.warning] : []),
                 ...(memory?.outcome === "partial"
                   ? [
-                      "Only memory-file keyword matches are included; semantic memory retrieval did not finish within the search time limit. Session transcript results are not included.",
+                      "Only memory-file keyword matches are included; semantic memory retrieval did not finish within the search time limit. Chat history results are not included.",
                     ]
                   : []),
               ]);
@@ -504,7 +471,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                     outsideSearchMs: Math.max(0, elapsed - memoryValue.debug.searchMs),
                   }
                 : undefined;
-              return jsonResult({
+              const response = {
                 results: results.map((result) => presentation.get(result) ?? result),
                 provider: memoryValue?.provider,
                 model: memoryValue?.model,
@@ -514,10 +481,20 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                 ...staleness,
                 ...(attempts.length > 0 || memoryValue?.automaticRebuildWarning ? metadata : {}),
                 ...(memory?.outcome === "partial" ? { partial: true } : {}),
-                // Another corpus can succeed while primary memory still needs repair.
                 ...(recovery?.action ? { action: recovery.action } : {}),
                 debug,
-              });
+              };
+              const untrusted = recalled.some(
+                (hit) =>
+                  hit.source === "memory" &&
+                  hit.provenance?.originClass === "untrusted" &&
+                  normalizeMemoryArtifactRelativePath(hit.path),
+              );
+              const result = memoryRecallResult(response, untrusted);
+              result.content = [
+                { type: "text", text: JSON.stringify({ ...response, debug: undefined }) },
+              ];
+              return result;
             },
           });
         } catch (error) {
@@ -534,16 +511,15 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
               agentId,
               deadline: failed.deadline,
               code: failed.code,
+              billingInactive: failed.billingInactive,
             }),
           );
         } finally {
           cleanupStarted = true;
           if (searchSignal?.aborted) {
-            // Admitted searches retain their leases until they settle; teardown
-            // must not add another cleanup timeout to an already expired reply.
-            void closeMemoryManagers(memoryManagersToClose);
+            void closeMemoryManagersWithBoundedWait(memoryManagersToClose);
           } else {
-            await closeMemoryManagers(memoryManagersToClose, callerSignal);
+            await closeMemoryManagersWithBoundedWait(memoryManagersToClose, callerSignal);
           }
         }
       },

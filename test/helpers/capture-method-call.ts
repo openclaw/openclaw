@@ -1,4 +1,3 @@
-/** Retain a method before spying while requiring its original receiver at every call. */
 export function captureMethodCall<Key extends string>(key: Key) {
   return <Receiver, Args extends unknown[], Result>(
     target: { [Name in Key]: (...args: Args) => Result } & Receiver,

@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import adminHttpRpcPlugin from "../../../../extensions/admin-http-rpc/index.js";
 import canvasPlugin from "../../../../extensions/canvas/index.js";
 import { createCanvasDocument } from "../../../../src/canvas/documents.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../../../src/config/config.js";
+import { clearRuntimeConfigSnapshot } from "../../../../src/config/config.js";
 import type { OpenClawConfig } from "../../../../src/config/types.openclaw.js";
 import { startGatewayServer } from "../../../../src/gateway/server.js";
 import {
@@ -28,7 +28,6 @@ const OPERATOR_SCOPES = ["operator.read", "operator.write", "operator.admin"];
 
 afterEach(async () => {
   vi.useRealTimers();
-  clearConfigCache();
   clearRuntimeConfigSnapshot();
   resetPluginRuntimeStateForTest();
 });
@@ -74,7 +73,6 @@ it(
           },
         };
         await state.writeConfig(config);
-        clearConfigCache();
         clearRuntimeConfigSnapshot();
         const claim = await acquireGatewayE2ePortBlock();
         const server = await startClaimedGateway(claim, () =>
@@ -85,8 +83,6 @@ it(
             sidecarStartup: "defer",
           }),
         );
-        // Deferred startup replaces the bootstrap registry; register routes only after the
-        // server publishes the settled runtime so requests do not target a retired registry.
         await server.startupSettled;
         const registry = getActivePluginRegistry();
         if (!registry) {

@@ -43,12 +43,15 @@ afterEach(() => {
   }
 });
 
-function mountComments(count: number, top: number) {
+function mountComments(count: number, top: number, editable = false) {
   container.style.cssText = `position: fixed; right: 32px; top: ${top}px`;
   comments?.unmount();
   comments = mountSolid(
     () => (
-      <CommentPreviewChip count={count}>
+      <CommentPreviewChip
+        count={count}
+        removal={editable ? { onRemove: () => {}, disabled: false } : undefined}
+      >
         <ol class="chat-comment-preview__list" role="list">
           {Array.from({ length: count }, () => (
             <CommentPreviewRow comment={{ text: longSelection, comment: longComment }} />
@@ -108,6 +111,49 @@ function contrast(element: HTMLElement) {
 }
 
 describe("annotation chip and hovercard", () => {
+  it.each(["light", "dark"])(
+    "keeps composer comments compact with an explicit word gap in %s",
+    async (theme) => {
+      document.documentElement.dataset.themeMode = theme;
+      container.className = "chat-attachments-preview";
+      await page.viewport(390, 900);
+      for (const count of [1, 3, 10]) {
+        const chip = mountComments(count, 430, true);
+        await expect.poll(() => chip.getBoundingClientRect().height).toBe(30);
+        const gap = chip.querySelector<HTMLElement>(".chat-comment-count-gap")!;
+        expect(gap.getBoundingClientRect().width).toBe(4);
+        const number = document.createRange();
+        number.selectNodeContents(gap.previousSibling!);
+        const word = document.createRange();
+        word.selectNodeContents(gap.nextSibling!);
+        expect(word.getBoundingClientRect().left - number.getBoundingClientRect().right).toBe(4);
+        const icon = chip.querySelector<HTMLElement>(".chat-attachment-preview-icon")!;
+        expect(icon.getBoundingClientRect().width).toBe(16);
+        expect(icon.getBoundingClientRect().height).toBe(16);
+        const label = chip.querySelector<HTMLElement>(".chat-selection-annotations__label")!;
+        expect(label.getBoundingClientRect().left - icon.getBoundingClientRect().right).toBe(6);
+        expect(getComputedStyle(label).fontSize).toBe("12px");
+        expect(getComputedStyle(label).lineHeight).toBe("16px");
+        expect(Number.parseFloat(getComputedStyle(chip).borderRadius)).toBe(
+          10 *
+            Number.parseFloat(
+              getComputedStyle(chip).getPropertyValue("--openclaw-corner-radius-scale"),
+            ),
+        );
+        expect(
+          page
+            .getByRole("button", {
+              name: `${count} ${count === 1 ? "comment" : "comments"}`,
+              exact: true,
+            })
+            .element(),
+        ).toBe(chip.querySelector(".chat-selection-annotations__trigger"));
+        expect(chip.textContent).toBe(`${count} ${count === 1 ? "comment" : "comments"}`);
+        expect(chip.getBoundingClientRect().right).toBeLessThanOrEqual(390);
+      }
+    },
+  );
+
   it("keeps comment rows adjacent for list numbering and spacing", () => {
     mountComments(3, 430);
     const list = container.querySelector(".chat-comment-preview__list")!;
@@ -237,7 +283,7 @@ describe("annotation chip and hovercard", () => {
   );
 });
 
-async function openEditor(expanded = false) {
+async function openEditor(expanded: boolean) {
   const onSave = vi.fn();
   const onCancel = vi.fn();
   const onDelete = vi.fn();
@@ -374,7 +420,6 @@ describe("comment pins", () => {
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
       frames.push(callback),
     );
-    // Resize delivery is asynchronous in a real browser; this test isolates mutations.
     vi.stubGlobal(
       "ResizeObserver",
       class {
@@ -427,7 +472,6 @@ describe("comment pins", () => {
     const layouts = vi.spyOn(pins, "getBoundingClientRect");
     const settle = async () => {
       await pins.updateComplete;
-      // Mutation records reach the observer as a microtask.
       await Promise.resolve();
       for (const frame of frames.splice(0)) {
         frame(0);
@@ -440,7 +484,6 @@ describe("comment pins", () => {
     expect(pin().hidden).toBe(false);
     const top = Number.parseFloat(pin().style.top);
 
-    // Streaming below the source cannot move it in the top-aligned transcript.
     after.append(" with more streamed words", document.createElement("p"));
     after.dataset.messageText = "Streaming reply with more streamed words";
     expect(await settle()).toBe(0);
@@ -457,7 +500,6 @@ describe("comment pins", () => {
     source.append(" and its follow-up");
     expect(await settle()).toBe(1);
 
-    // An unplaced pin cannot rule anything out.
     source.remove();
     expect(await settle()).toBe(1);
     expect(pin().hidden).toBe(true);

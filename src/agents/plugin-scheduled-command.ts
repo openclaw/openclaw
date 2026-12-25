@@ -23,7 +23,6 @@ import type { AnyAgentTool } from "./agent-tools.types.js";
 import type { NativeSubagentRequestSource } from "./plugin-native-subagent.types.js";
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 
-/** Command-only adapter over the existing final native tool surface and cron.add producer. */
 export function preparePluginCommandScheduledTurns(params: {
   source: NativeSubagentRequestSource;
   pluginId: string;
@@ -36,7 +35,6 @@ export function preparePluginCommandScheduledTurns(params: {
   const registry = getPluginRegistryForContext();
   const plugin = registry?.plugins.find((candidate) => candidate.id === params.pluginId);
   const pluginIncarnation = plugin && getPluginInstanceIncarnation(plugin);
-  // Restart continuity re-arms only onto an instance that loaded exactly this code.
   const sourceDigest = plugin && getPluginInstanceCodeIdentity(plugin);
   const operatorSource = captureQueuedOperatorRecoverySource(params.source.operatorAuthority);
   if (
@@ -69,8 +67,6 @@ export function preparePluginCommandScheduledTurns(params: {
   >();
   return {
     async schedule(input) {
-      // Capture caller-owned values before validation and the first asynchronous boundary.
-      // Neither later mutation nor a reused schedule object may change admitted semantics.
       const request = {
         requestId: input.requestId,
         command: input.command,
@@ -165,8 +161,6 @@ export function preparePluginCommandScheduledTurns(params: {
           );
         }
         const toolsAllow = surface.map((tool) => tool.name);
-        // The whole requester surface is the stored ceiling; refuse it explicitly when it
-        // cannot be persisted rather than silently scheduling under a narrower guess.
         if (
           toolsAllow.length > MAX_PLUGIN_COMMAND_SCHEDULE_TOOLS ||
           toolsAllow.some(
@@ -256,9 +250,6 @@ export function preparePluginCommandScheduledTurns(params: {
       try {
         return await result;
       } catch (error) {
-        // Concurrent identical calls share this outcome; a later retry may try again. The
-        // requestId-derived declaration key makes a retry after an uncertain commit return
-        // the same native job instead of creating a second one.
         if (joins.get(request.requestId) === entry) {
           joins.delete(request.requestId);
         }

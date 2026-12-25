@@ -1,14 +1,28 @@
 import { resolveDaemonInstallBlockMessage } from "../cli/daemon-cli/shared.js";
+import { resolveContainerHostServiceBlock } from "../daemon/container-host.js";
+import { OPENCLAW_WRAPPER_ENV_KEY } from "../daemon/program-args.js";
+import { isGatewayServiceInstalled } from "../daemon/service-load-state.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { isSystemdUserServiceAvailable } from "../daemon/systemd.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 
-/**
- * Whether this host can keep the managed service; otherwise onboarding stays in the foreground.
- * npx, pnpm dlx, and temp copies qualify: the install owner moves the service onto a durable copy.
- */
+export async function resolveOnboardingContainerBlock() {
+  const signal = getAsyncWorkSignal();
+  const block = await resolveContainerHostServiceBlock({
+    service: "gateway",
+    wrapperPath: process.env[OPENCLAW_WRAPPER_ENV_KEY],
+    isInstalled: () => isGatewayServiceInstalled(resolveGatewayService(), { env: process.env }),
+  });
+  signal?.throwIfAborted();
+  return block;
+}
+
 export async function canOfferGatewayServiceForOnboarding(): Promise<boolean> {
   if (resolveDaemonInstallBlockMessage("gateway") || resolveGatewayService().unsupportedReason) {
     return false;
   }
-  return process.platform !== "linux" || (await isSystemdUserServiceAvailable());
+  return (
+    process.platform !== "linux" ||
+    ((await isSystemdUserServiceAvailable()) && !(await resolveOnboardingContainerBlock()))
+  );
 }

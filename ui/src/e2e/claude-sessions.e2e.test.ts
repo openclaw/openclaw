@@ -8,7 +8,10 @@ import {
   hostGroupedNativeCatalogs,
   resumableClaudeCatalog,
 } from "./claude-sessions.test-support.ts";
-import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import {
+  createControlUiE2eSuite,
+  waitForSessionCatalog,
+} from "./control-ui-e2e-suite.test-support.ts";
 import { expectVirtualRowPaintProbeLifecycle } from "./virtual-row-anchor.lifecycle.test-support.ts";
 import {
   captureTopVisibleVirtualRow,
@@ -92,28 +95,9 @@ async function catalogHeaderAffordances(header: Locator) {
   });
 }
 
-async function expandCodingSection(page: Page) {
-  const toggle = page.locator('[data-session-section="work"] .sidebar-session-group-toggle');
-  await page.waitForFunction(
-    () =>
-      Boolean(
-        document.querySelector('[data-session-section="work"]') ??
-        document.querySelector('[data-session-section^="catalog:"]'),
-      ),
-    undefined,
-    { timeout: 30_000 },
-  );
-  if ((await toggle.count()) === 0) {
-    return;
-  }
-  if ((await toggle.getAttribute("aria-expanded")) === "false") {
-    await toggle.click();
-  }
-}
-
 async function navigateToClaudeCatalog(page: Page) {
   await page.goto(`${suite.server.baseUrl}chat`);
-  await expandCodingSection(page);
+  await waitForSessionCatalog(page);
 }
 
 async function triggerClaudeCatalogTerminal(page: Page, options: { force?: boolean } = {}) {
@@ -321,7 +305,9 @@ suite.define(() => {
       await page.clock.fastForward(30_001);
       await page.clock.runFor(100);
 
-      await page.getByText("Session did not connect within 30 seconds.", { exact: true }).waitFor();
+      await page
+        .getByText("The terminal session didn’t become ready in time.", { exact: true })
+        .waitFor();
       const close = await gateway.waitForRequest("terminal.close");
       expect(close.params).toEqual({ sessionId: "claude-terminal-timeout" });
       expect(await page.locator("openclaw-terminal-panel .tabstrip-tab").count()).toBe(0);
@@ -462,8 +448,6 @@ suite.define(() => {
     await expect.poll(() => thread.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
     const initialReadCount = (await gateway.getRequests("sessions.catalog.read")).length;
     await gateway.deferNext("sessions.catalog.read");
-    // Reader input cancels pending restoration; a direct scrollTop write can
-    // be overwritten before the history sentinel observes the top boundary.
     await thread.hover();
     await page.mouse.wheel(0, -10_000);
     await page.clock.runFor(100);
@@ -492,7 +476,6 @@ suite.define(() => {
       .toBe(1);
     const expectCenteredLayout = async () => {
       await expectTranscriptLayoutCommitted(thread);
-      // Sample all centers in one browser turn so they describe the same layout.
       const [workbenchCenter, ...centers] = await catalogPane.evaluate((element) =>
         [".chat-workbench", ".chat-thread-inner", ".agent-chat__composer-shell"].map((selector) => {
           const target = element.querySelector(selector);
@@ -526,7 +509,7 @@ suite.define(() => {
     await expect.poll(() => thread.evaluate((element) => element.scrollTop)).toBe(0);
     await expect.poll(() => page.getByText("older question", { exact: true }).count()).toBe(1);
     await page.clock.runFor(500);
-    expect(await catalogPane.locator(".chat-history-sentinel").count()).toBe(0);
+    expect(await catalogPane.locator(".chat-history-boundary").count()).toBe(0);
     expect(await catalogPane.getByRole("button", { name: "Show earlier" }).count()).toBe(0);
     expect(await gateway.getRequests("sessions.catalog.read")).toHaveLength(exhaustedReadCount);
     await page.close();
@@ -581,13 +564,11 @@ suite.define(() => {
       .toBe(true);
     await scrollThread(thread, "end");
     const showEarlier = page.getByRole("button", { name: "Show earlier" });
-    // The in-flow boundary starts above the viewport.
     expect(await showEarlier.count()).toBe(1);
     expect((await showEarlier.boundingBox())?.y ?? 0).toBeLessThan(0);
     const initialRequestCount = (await gateway.getRequests("chat.history")).length;
     await gateway.deferNext("chat.history");
     await scrollThread(thread, "start");
-    // Exclude load-time and prior-page requests on slow runners.
     await gateway.waitForRequest("chat.history", { after: initialRequestCount });
     await page.locator('.chat-history-boundary__action[aria-busy="true"]').waitFor();
     const loadingEarlier = await expectHistoryBoundaryState(page, true);
@@ -601,7 +582,6 @@ suite.define(() => {
     const retryEarlier = page.getByRole("button", { name: "Retry earlier messages", exact: true });
     await expect.poll(() => retryEarlier.getAttribute("aria-busy")).toBe("false");
     expect(await retryEarlier.isEnabled()).toBe(true);
-    // Rejection leaves the retry action in the same viewport for comparison.
     const idleHistoryAction = await retryEarlier.boundingBox();
     expect(idleHistoryAction).not.toBeNull();
     expect(loadingHistoryAction?.y).toBeCloseTo(idleHistoryAction?.y ?? 0, 0);
@@ -632,7 +612,6 @@ suite.define(() => {
         .toBe(1100);
       await expectHistoryBoundaryState(page, false);
     });
-    // Stage the next older cursor without entering the loading state.
     await expect
       .poll(() => gateway.getRequests("chat.history").then((requests) => requests.length))
       .toBe(failedRequestCount + 2);
@@ -651,13 +630,11 @@ suite.define(() => {
           requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
         }),
     );
-    // Single staging slot: the parked page must not chain further prefetches.
     expect(await gateway.getRequests("chat.history")).toHaveLength(failedRequestCount + 2);
-    // Consume the staged page without a round trip or new upward scroll intent.
     await thread.evaluate((element) => {
       element.querySelector<HTMLButtonElement>(".chat-history-boundary__action")?.click();
     });
-    await expect.poll(() => page.locator(".chat-history-sentinel").count()).toBe(0);
+    await expect.poll(() => page.locator(".chat-history-boundary").count()).toBe(0);
     expect(await page.getByRole("button", { name: "Show earlier" }).count()).toBe(0);
     expect(await gateway.getRequests("chat.history")).toHaveLength(failedRequestCount + 2);
     await page.close();

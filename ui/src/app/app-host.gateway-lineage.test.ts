@@ -137,7 +137,6 @@ afterEach(async () => {
   for (const dispose of mountedSurfaces.splice(0)) {
     dispose();
   }
-  // Standalone startup views load their panel registration while the splash is visible.
   await vi.dynamicImportSettled();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -274,7 +273,6 @@ describe("Control UI Gateway target lineage", () => {
         expect(gateway.snapshot.phase).toBe("reconnecting");
         await drawShell();
         expect(shellContainer.querySelector("openclaw-app-shell")).toBe(originalShell);
-        // Hello alone cannot authorize access to the old owner's correction.
         admit(1, hello);
         expect.soft(activeQueuedMessageEdit(state)).toBeNull();
         expect.soft(cancelQueuedMessageEdit(state)).toBe(false);
@@ -306,7 +304,6 @@ describe("Control UI Gateway target lineage", () => {
             "chat.send",
           );
         }
-        // Account isolation preserves the original owner's unsent bytes.
         expect(listStoredChatOutboxes(state)).toEqual(sameOwner ? outboxes : []);
         expect(sessionStorage.getItem(originalTarget.key)).toBe(originalBytes);
         expect(listStoredChatOutboxes(originalScope)).toEqual(outboxes);
@@ -349,8 +346,10 @@ describe("Control UI Gateway target lineage", () => {
     close(1, "remote refused");
 
     const { container } = await createGatewaySurface(gateway);
-    expect(container.innerHTML).toContain("<openclaw-app-shell");
-    expect(container.innerHTML).not.toContain("<openclaw-login-gate");
+    await vi.waitFor(() => {
+      expect(container.innerHTML).toContain("<openclaw-app-shell");
+      expect(container.innerHTML).not.toContain("<openclaw-login-gate");
+    });
   });
 
   it("re-scopes credentials when the login draft changes Gateway", async () => {
@@ -381,10 +380,12 @@ describe("Control UI Gateway target lineage", () => {
     starting(1);
     await draw();
 
-    expect(container.innerHTML).toContain("<openclaw-app-shell");
-    expect(container.innerHTML).not.toContain("<openclaw-login-gate");
+    await vi.waitFor(() => {
+      expect(container.innerHTML).toContain("<openclaw-app-shell");
+      expect(container.innerHTML).not.toContain("<openclaw-login-gate");
+    });
 
-    hello(1);
+    hello(1, { ...HELLO, auth: { role: "operator", scopes: ["operator.read"] } });
     await draw();
     await vi.dynamicImportSettled();
     await settleRootContent();

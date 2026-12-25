@@ -13,10 +13,12 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
+import { createLocalSqliteSnapshotProvider } from "../snapshot/local-repository.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { createTranscriptCaptureAppends } from "./capture-appends.js";
 import { activeSessions } from "./capture-startup.js";
 import { transcriptLibraryTimezoneEntrypoint } from "./library-timezone-runtime.test-support.js";
@@ -26,14 +28,14 @@ import {
   createTranscriptLibraryStoreFixture,
   transcriptLibrarySession as session,
 } from "./library.store.test-support.js";
-import type { TranscriptSessionDescriptor, TranscriptUtterance } from "./provider-types.js";
 import { readTranscriptLibraryStatus } from "./status.js";
 import { deriveMeetingTranscriptSummaryColumns } from "./store-columns.js";
 import { cursorScope, encodeCursor } from "./store-read.js";
 import { readTranscriptSessionMatches } from "./store-sqlite-read.js";
 import { meetingTranscriptDb } from "./store-sqlite.js";
 import { transcriptSessionSelector } from "./store.js";
-import { summarizeTranscripts } from "./summary.js";
+import { summarizeTranscripts } from "./summary.test-helpers.js";
+import type { TranscriptSessionDescriptor, TranscriptUtterance } from "./types.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(async () => {
@@ -89,6 +91,36 @@ function jsonLines(exported: { data: string }): Record<string, unknown>[] {
 }
 
 describe("transcript library SQLite reads", () => {
+  it("opens a restored meeting by its original selector without exported files", async () => {
+    const speech = [{ text: "We agreed to meet on Friday." }];
+    const source = await captured("design-review", speech);
+    await source.summary(source.target, speech);
+    const databasePath = (stateDir: string) =>
+      resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir });
+    const snapshots = createLocalSqliteSnapshotProvider({
+      repositoryPath: path.join(tempDirs.make("meeting-backup-"), "snapshots"),
+    });
+    const snapshot = await snapshots.create({
+      path: databasePath(source.stateDir),
+      identity: { role: "global" },
+    });
+    await source.store.appendUtteranceForSession(source.target, { text: "After the backup." });
+    expect((await source.list()).sessions).toMatchObject([{ utteranceCount: 2 }]);
+
+    const restored = fixture();
+    await snapshots.restoreFresh(snapshot.ref, databasePath(restored.stateDir));
+    expect((await restored.list()).sessions).toMatchObject([
+      { selector: source.selector, utteranceCount: 1 },
+    ]);
+    await expect(restored.get(source.selector, { includeUtterances: true })).resolves.toMatchObject(
+      {
+        utterances: speech,
+        summary: { overview: "We agreed to meet on Friday.", utteranceCount: 1 },
+      },
+    );
+    expect(fs.existsSync(path.join(restored.stateDir, "transcripts"))).toBe(false);
+  });
+
   it("retains meeting chronology when reopened in another process timezone", async ({ signal }) => {
     const stateDir = tempDirs.make("transcript-library-timezone-");
     const argv = resolveRuntimeWorkerArgv(
@@ -231,6 +263,52 @@ describe("transcript library SQLite reads", () => {
     });
   });
 
+  it("keeps source identities with duplicate labels separate across list and get", async () => {
+    const { download, get, list, seed, summary } = fixture();
+    const target = session("duplicate-speaker-labels");
+    const utterances = [
+      { text: "First", speaker: { id: "speaker-1", label: " Sam " } },
+      { text: "Second", speaker: { id: "speaker-2", label: "Sam" } },
+      { text: "Third", speaker: { label: "Sam" } },
+      { text: "Fourth", speaker: { id: "speaker-1", label: "Samuel" } },
+    ];
+    await seed(target, utterances);
+    await summary(target, utterances);
+
+    const expected = ["Sam", "Sam (2)", "Sam (3)"];
+    expect((await list()).sessions).toMatchObject([
+      { sessionId: target.sessionId, participants: expected },
+    ]);
+    expect((await get(target)).session.participants).toEqual(expected);
+    expect(contents(await download(target, "markdown"))).toContain(
+      "- Sam: First\n- Sam (2): Second\n- Sam (3): Third\n- Sam: Fourth",
+    );
+    expect(
+      jsonLines(await download(target, "jsonl")).map(({ speakerId, speakerLabel }) => ({
+        speakerId,
+        speakerLabel,
+      })),
+    ).toEqual([
+      { speakerId: "speaker-1", speakerLabel: " Sam " },
+      { speakerId: "speaker-2", speakerLabel: "Sam" },
+      { speakerId: undefined, speakerLabel: "Sam" },
+      { speakerId: "speaker-1", speakerLabel: "Samuel" },
+    ]);
+  });
+
+  it("does not transfer opaque speaker ids in public roster reads", async () => {
+    const { get, list, seed } = fixture();
+    const target = session("large-private-speaker-id");
+    await seed(target, [
+      { text: "Saved speech", speaker: { id: "x".repeat(2 * READ_LIMIT), label: "Sam" } },
+    ]);
+
+    expect((await list()).sessions).toMatchObject([
+      { sessionId: target.sessionId, participants: ["Sam"] },
+    ]);
+    expect((await get(target)).session.participants).toEqual(["Sam"]);
+  });
+
   it("combines literal title/source search, exact owner/account/provider filters and inclusive/exclusive dates", async () => {
     const { store, list } = fixture();
     const source = {
@@ -317,7 +395,6 @@ describe("transcript library SQLite reads", () => {
     ];
     await seed(target, utterances);
     await summary(target, utterances);
-    // Reopen a raw legacy-shaped URL row without Doctor or read-time normalization.
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawStateDatabaseForTest();
     const selector = (await list()).sessions[0]!.selector;
@@ -674,7 +751,10 @@ describe("transcript library SQLite query budgets", () => {
       for (const target of [first, later, collision]) {
         await store.writeSession(target);
       }
-      await store.appendUtteranceForSession(later, { text: "Summarize this speech" });
+      await store.appendUtteranceForSession(later, {
+        text: "Summarize this speech",
+        metadata: { private: "x".repeat(1024 * 1024) },
+      });
       const db = database();
       seedExportBookkeeping(db);
       const malformedSummaryColumns = deriveMeetingTranscriptSummaryColumns("{malformed");
@@ -706,13 +786,24 @@ describe("transcript library SQLite query budgets", () => {
         expect(await store.readSummarySnapshot(later, 20)).toMatchObject({
           nextSequence: 1,
           summaryRevision: "",
-          utterances: [{ text: "Summarize this speech" }],
+          turns: [{ text: "Summarize this speech" }],
         });
         expect(reads.some((read) => read.rows > 0)).toBe(true);
       }
       expect(reads.reduce((bytes, read) => bytes + read.bytes, 0)).toBeLessThan(2_048);
     },
   );
+  it("skips covered live summary inputs and reads the next append", async () => {
+    const { store, database, target } = await captured("live-checkpoint", [{ text: "Opening" }]);
+    const reads = observeArchiveReads(store, database());
+
+    expect(await store.readSummarySnapshot(target, 1, 2)).toBeUndefined();
+    expect(reads.filter((read) => read.executions > 0).map((read) => read.rows)).toEqual([0]);
+
+    await store.appendUtteranceForSession(target, { text: "Follow-up" });
+    expect((await store.readSummarySnapshot(target, 1, 2))?.nextSequence).toBe(2);
+  });
+
   it("stops active status descriptor reads when the public result budget is consumed", async () => {
     const { store, database } = fixture();
     for (let index = 0; index < 6; index++) {

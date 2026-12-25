@@ -6,12 +6,16 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import type { ChatEvent } from "../../packages/gateway-protocol/src/index.js";
 import {
-  replayChatDisplay,
+  createChatDisplay,
   type ChatDisplayFrame,
 } from "../../test/helpers/gateway/chat-display-replay.js";
 import { writeOpenAiResponsesSse } from "../../test/helpers/openai-responses-sse.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { collectTextContentBlocks } from "../agents/content-blocks.js";
+import { loadPreparedModelRuntimeSnapshot } from "../agents/prepared-model-runtime.js";
+import { loadConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readModelFallbackNotice } from "../shared/model-fallback-notice.js";
 import { setTestEnvValue } from "../test-utils/env.js";
 import {
   createGatewayConfigPath,
@@ -28,12 +32,26 @@ const answer = "The answer is 42.";
 const scenarios = ["continuation", "fallback", "terminal", "no-fallback", "settled-write"];
 const requests = new Map<string, Record<string, unknown>[]>();
 const displayFrames: ChatDisplayFrame[] = [];
+let activeDisplay: Awaited<ReturnType<typeof createChatDisplay>> | undefined;
+const firstResponses = new Map<string, { entered: () => void; release: Promise<void> }>();
 let home: Awaited<ReturnType<typeof setupGatewayTempHome>>;
 let gateway: Awaited<ReturnType<typeof startGatewayWithClient>>;
 let provider: ReturnType<typeof createTrackedProvider>;
 
 function messageText(message: unknown): string {
-  return isRecord(message) ? collectTextContentBlocks(message.content).join("\n") : "";
+  if (!isRecord(message)) {
+    return "";
+  }
+  return typeof message.content === "string"
+    ? message.content
+    : collectTextContentBlocks(message.content).join("\n");
+}
+
+function lastAssistantReply(messages: unknown[]) {
+  return messages.findLast(
+    (message) =>
+      isRecord(message) && message.role === "assistant" && !readModelFallbackNotice(message),
+  );
 }
 
 function assistantTexts(messages: unknown[]): string[] {
@@ -113,7 +131,7 @@ beforeAll(async () => {
   home = await setupGatewayTempHome({ prefix: "openclaw-recovered-output-" });
   setTestEnvValue("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "0");
   setTestEnvValue("OPENCLAW_BUNDLED_PLUGINS_DIR", path.join(process.cwd(), "extensions"));
-  provider = createTrackedProvider((raw, response, request) => {
+  provider = createTrackedProvider(async (raw, response, request) => {
     if (request.method !== "POST" || request.url !== "/v1/responses") {
       response.writeHead(404).end();
       return;
@@ -125,6 +143,11 @@ beforeAll(async () => {
     const attempts = requests.get(payload.model) ?? [];
     attempts.push(payload);
     requests.set(payload.model, attempts);
+    const held = firstResponses.get(payload.model);
+    if (attempts.length === 1 && held) {
+      held.entered();
+      await held.release;
+    }
     writeResponse(response, payload.model, attempts.length);
   });
   const baseUrl = await provider.listen();
@@ -181,13 +204,26 @@ beforeAll(async () => {
     onEvent: (event) => {
       const payload = event.payload;
       if (event.event === "chat") {
-        displayFrames.push({ event: "chat", payload: payload as ChatEvent });
+        const frame = { event: "chat" as const, payload: payload as ChatEvent };
+        displayFrames.push(frame);
+        activeDisplay?.consume(frame);
       }
-      if (event.event === "session.message") {
-        displayFrames.push({ event: "session.message", payload });
+      if (event.event === "session.message" || event.event === "sessions.changed") {
+        const frame = { event: event.event, payload };
+        displayFrames.push(frame);
+        activeDisplay?.consume(frame);
       }
     },
   });
+  const cfg = loadConfig();
+  for (const agentId of scenarios) {
+    const owner = await loadPreparedModelRuntimeSnapshot({
+      config: cfg,
+      agentId,
+      agentDir: path.join(home.tempHome, ".openclaw", "agents", agentId, "agent"),
+    });
+    await owner.loadFullModelCatalog?.({ refresh: true, wait: true });
+  }
 }, 90_000);
 
 afterAll(async () => {
@@ -208,92 +244,180 @@ afterAll(async () => {
   }
 });
 
-it.each(scenarios)(
-  "Responses HTTP chat.send retains only the selected output after %s",
-  async (scenario) => {
+for (const scenario of scenarios) {
+  it(`Responses HTTP chat.send retains only the selected output after ${scenario}`, async ({
+    signal,
+  }) => {
     const sessionKey = `agent:${scenario}:main`;
     await gateway.client.request("sessions.messages.subscribe", { key: sessionKey });
-    const { runId } = await gateway.client.request<{ runId: string }>("chat.send", {
-      sessionKey,
-      message: "What is the answer?",
-      deliver: false,
-      idempotencyKey: randomUUID(),
-    });
-    const completed = await gateway.client.request<{
-      status: string;
-      terminalReply?: { text?: string };
-    }>("agent.wait", { runId, timeoutMs: 60_000 }, { timeoutMs: 65_000 });
-    const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
-      sessionKey,
-      limit: 20,
-    });
+    const expectedRunId = randomUUID();
     const failed = scenario === "terminal" || scenario === "no-fallback";
-    const terminal = displayFrames.flatMap((frame) =>
-      frame.event === "chat" &&
-      frame.payload.runId === runId &&
-      ["final", "error"].includes(frame.payload.state)
-        ? [frame.payload]
-        : [],
-    );
-    if (failed) {
-      expect(completed.status).toBe("error");
-      for (const messages of [history.messages, publishedMessages(sessionKey)]) {
-        const records = messages.filter(isRecord);
-        const partial = records.findLast((message) => message.role === "assistant");
-        expect(messageText(partial)).toBe(prefix);
-        expect(partial).not.toHaveProperty("stopReason");
-        expect(partial).not.toHaveProperty("openclawRunError");
-      }
-      // Terminal failures publish chat.error after persistence; custom receipts live in history.
-      const notices = history.messages
-        .filter(isRecord)
-        .filter((message) => message.customType === "run-failed-before-reply");
-      expect(notices, "durable terminal failure receipt").toHaveLength(1);
-      expect(notices[0]).toMatchObject({
-        role: "custom",
-        openclawRunError: { runId, summary: expect.stringMatching(/\S/) },
+    const firstHistory = Promise.withResolvers<unknown[]>();
+    const providerEntered = Promise.withResolvers<void>();
+    const releaseProvider = Promise.withResolvers<void>();
+    const displayConsumer = failed
+      ? await createChatDisplay(sessionKey, expectedRunId, async (params, options) => {
+          try {
+            const result = await gateway.client.request<{ messages: unknown[] }>(
+              "chat.history",
+              params,
+              options,
+            );
+            firstHistory.resolve(result.messages);
+            return result;
+          } catch (error) {
+            firstHistory.reject(error);
+            throw error;
+          }
+        })
+      : undefined;
+    activeDisplay = displayConsumer;
+    if (displayConsumer) {
+      firstResponses.set(scenario, {
+        entered: providerEntered.resolve,
+        release: releaseProvider.promise,
       });
-      expect(terminal).toMatchObject([
-        {
-          runId,
-          state: "error",
-          errorMessage: expect.stringMatching(/\S/),
-        },
+    }
+    try {
+      const pending = Promise.all([
+        gateway.client.request<{ runId: string }>("chat.send", {
+          sessionKey,
+          message: "What is the answer?",
+          deliver: false,
+          idempotencyKey: expectedRunId,
+        }),
+        displayConsumer ? firstHistory.promise : Promise.resolve([]),
+        displayConsumer ? providerEntered.promise : Promise.resolve(),
       ]);
-      const display = replayChatDisplay(displayFrames, sessionKey, runId);
-      expect(display).toMatchObject({
-        chatRunId: null,
-        chatStream: null,
-        chatStreamSegments: [],
+      const [started, early] = await withinTest(
+        displayConsumer ? displayConsumer.waitFor(pending) : pending,
+        signal,
+      );
+      const { runId } = started;
+      expect(runId).toBe(expectedRunId);
+      if (displayConsumer) {
+        expect(
+          early.some(
+            (message) =>
+              isRecord(message) &&
+              message.role === "user" &&
+              messageText(message).includes("What is the answer?"),
+          ),
+        ).toBe(true);
+        expect(early.some((message) => isRecord(message) && readModelFallbackNotice(message))).toBe(
+          false,
+        );
+        const initial = await displayConsumer.settleHistory();
+        expect(
+          initial.chatMessages.some(
+            (message) =>
+              isRecord(message) &&
+              message.role === "user" &&
+              messageText(message).includes("What is the answer?"),
+          ),
+        ).toBe(true);
+        expect(
+          initial.chatMessages.some(
+            (message) => isRecord(message) && readModelFallbackNotice(message),
+          ),
+        ).toBe(false);
+        releaseProvider.resolve();
+      }
+      const completed = await gateway.client.request<{
+        status: string;
+        terminalReply?: { text?: string };
+      }>("agent.wait", { runId, timeoutMs: 60_000 }, { timeoutMs: 65_000 });
+      const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
+        sessionKey,
+        limit: 20,
       });
-      expect(assistantTexts(display.chatMessages)).toEqual(assistantTexts(history.messages));
-    } else {
-      expect(completed).toMatchObject({ status: "ok", terminalReply: { text: answer } });
-      expect(messageText(history.messages.at(-1))).toBe(answer);
-      expect(
-        terminal.filter((event) => "message" in event && messageText(event.message) === answer),
-      ).toHaveLength(1);
-      expect(
-        terminal.some(
-          (event) => "message" in event && messageText(event.message).includes(`${prefix}\n`),
-        ),
-      ).toBe(false);
-    }
-    expect(requests.get(scenario)).toHaveLength(scenario === "settled-write" ? 3 : 2);
-    if (scenario === "fallback") {
-      expect(requests.get("recovered")).toHaveLength(1);
-    }
-    if (scenario === "terminal") {
-      expect(requests.get("terminal-fallback")).toHaveLength(2);
-    }
-    if (scenario === "settled-write") {
-      expect(await fs.readFile(path.join(home.workspaceDir, "effect.txt"), "utf8")).toBe(
-        "effect\n",
+      const terminal = displayFrames.flatMap((frame) =>
+        frame.event === "chat" &&
+        frame.payload.runId === runId &&
+        ["final", "error"].includes(frame.payload.state)
+          ? [frame.payload]
+          : [],
       );
-      expect(JSON.stringify(requests.get(scenario)?.at(-1)?.input)).toContain(
-        "function_call_output",
-      );
+      if (displayConsumer) {
+        expect(completed.status).toBe("error");
+        for (const messages of [history.messages, publishedMessages(sessionKey)]) {
+          const partial = lastAssistantReply(messages);
+          expect(messageText(partial)).toBe(prefix);
+          expect(partial).not.toHaveProperty("stopReason");
+          expect(partial).not.toHaveProperty("openclawRunError");
+        }
+        const notices = history.messages
+          .filter(isRecord)
+          .filter((message) => message.customType === "run-failed-before-reply");
+        expect(notices, "durable terminal failure receipt").toHaveLength(1);
+        expect(notices[0]).toMatchObject({
+          role: "custom",
+          openclawRunError: { runId, summary: expect.stringMatching(/\S/) },
+        });
+        expect(terminal).toMatchObject([
+          {
+            runId,
+            state: "error",
+            errorMessage: expect.stringMatching(/\S/),
+          },
+        ]);
+        const display = await withinTest(displayConsumer.settled(), signal);
+        expect(display).toMatchObject({
+          chatRunId: null,
+          chatStream: null,
+          chatStreamSegments: [],
+        });
+        expect(assistantTexts(display.chatMessages)).toEqual(assistantTexts(history.messages));
+        for (const messages of [history.messages, display.chatMessages]) {
+          const switches = messages
+            .map(readModelFallbackNotice)
+            .filter((notice) => notice !== undefined);
+          expect(switches).toEqual(
+            scenario === "terminal"
+              ? [
+                  expect.objectContaining({
+                    runId,
+                    fromModel: "openai/terminal",
+                    toModel: "openai/terminal-fallback",
+                    reason: "timeout",
+                  }),
+                ]
+              : [],
+          );
+        }
+      } else {
+        expect(completed).toMatchObject({ status: "ok", terminalReply: { text: answer } });
+        expect(messageText(lastAssistantReply(history.messages))).toBe(answer);
+        expect(
+          terminal.filter((event) => "message" in event && messageText(event.message) === answer),
+        ).toHaveLength(1);
+        expect(
+          terminal.some(
+            (event) => "message" in event && messageText(event.message).includes(`${prefix}\n`),
+          ),
+        ).toBe(false);
+      }
+      expect(requests.get(scenario)).toHaveLength(scenario === "settled-write" ? 3 : 2);
+      if (scenario === "fallback") {
+        expect(requests.get("recovered")).toHaveLength(1);
+      }
+      if (scenario === "terminal") {
+        expect(requests.get("terminal-fallback")).toHaveLength(2);
+      }
+      if (scenario === "settled-write") {
+        expect(await fs.readFile(path.join(home.workspaceDir, "effect.txt"), "utf8")).toBe(
+          "effect\n",
+        );
+        expect(JSON.stringify(requests.get(scenario)?.at(-1)?.input)).toContain(
+          "function_call_output",
+        );
+      }
+    } finally {
+      firstHistory.resolve([]);
+      releaseProvider.resolve();
+      firstResponses.delete(scenario);
+      activeDisplay = undefined;
+      await displayConsumer?.close();
     }
-  },
-  90_000,
-);
+  }, 90_000);
+}

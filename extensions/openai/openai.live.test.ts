@@ -1,4 +1,3 @@
-// Openai tests cover openai plugin behavior.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -84,11 +83,6 @@ function resolveLiveOpenAISkipReason(error: unknown): string | null {
   return null;
 }
 
-/**
- * Builds a synthetic config carrying only the live OpenAI credential this suite needs.
- * Deliberately does not read the operator's real ~/.openclaw config: strict schema
- * validation on that real, possibly-unmigrated file must never gate live provider tests.
- */
 function createLiveConfig(): OpenClawConfig {
   return createModelProviderConfig({
     openai: {
@@ -239,25 +233,16 @@ describeLive("openai plugin live", () => {
     expect(telephony?.audioBuffer.byteLength).toBeGreaterThan(512);
   }, 150_000);
 
-  it("transcribes synthesized speech through the registered media provider", async () => {
-    const { speechProviders, mediaProviders } = await registerOpenAIPlugin();
-    const speechProvider = requireRegisteredProvider(speechProviders, "openai");
+  it("transcribes fixture speech through the registered media provider", async () => {
+    const { mediaProviders } = await registerOpenAIPlugin();
     const mediaProvider = requireRegisteredProvider(mediaProviders, "openai");
-
-    const cfg = createLiveConfig();
-    const ttsConfig = createLiveTtsConfig();
-
-    const synthesized = await speechProvider.synthesize({
-      text: "Speech transcription check okay.",
-      cfg,
-      providerConfig: ttsConfig.providerConfigs.openai ?? {},
-      target: "audio-file",
-      timeoutMs: ttsConfig.timeoutMs,
-    });
+    const audio = await fs.readFile(
+      new URL("../../test/fixtures/media/batch-transcription.mp3", import.meta.url),
+    );
 
     const transcription = await mediaProvider.transcribeAudio?.({
-      buffer: synthesized.audioBuffer,
-      fileName: "openai-plugin-live.mp3",
+      buffer: audio,
+      fileName: "batch-transcription.mp3",
       mime: "audio/mpeg",
       apiKey: OPENAI_API_KEY,
       language: "en",

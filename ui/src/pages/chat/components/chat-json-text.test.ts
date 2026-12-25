@@ -12,8 +12,6 @@ import { ChatToolCard } from "./chat-tool-cards.solid.tsx";
 import { ChatToolOutput } from "./chat-tool-output-view.tsx";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 
-// Keep these as literal source text: parsing expected values would repeat the
-// rounding and duplicate-key loss that the display must not introduce.
 const jsonSources = [
   {
     name: "object lexemes, duplicate keys, escapes and whitespace",
@@ -94,7 +92,7 @@ describe.each(["user", "assistant", "toolResult"])("%s JSON message text", (role
     if (!fenced) {
       if (role === "user") {
         expect(copy).toBeNull();
-        expect(container.querySelector(".code-block-wrapper")).toBeNull();
+        expect(container.querySelector(".code-block-wrapper")).not.toBeNull();
       } else {
         expect(copy).not.toBeNull();
         expect(readMarkdownCodeBlockCopyText(copy!)).toBe(text);
@@ -111,7 +109,10 @@ describe.each(["user", "assistant", "toolResult"])("%s JSON message text", (role
       expect(container.querySelector(".code-block-viewport pre code")?.textContent).toBe(displayed);
     } else {
       expect(container.querySelector(".code-block-json-tree, .code-block-json-mode")).toBeNull();
-      if (role !== "assistant") {
+      if (role === "user") {
+        expect(container.querySelectorAll(".code-block-wrap")).toHaveLength(1);
+        expect(container.querySelector(".code-block-expand")).toBeNull();
+      } else if (role === "toolResult") {
         expect(container.querySelector(".code-block-wrap, .code-block-expand")).toBeNull();
       }
     }
@@ -264,9 +265,10 @@ describe("JSON group DOM retention", () => {
     expect(code.textContent).toBe(text);
     expect(
       container.querySelector(
-        ".code-block-json-tree, .code-block-json-mode, .code-block-copy, .code-block-wrap, .code-block-expand",
+        ".code-block-json-tree, .code-block-json-mode, .code-block-copy, .code-block-expand",
       ),
     ).toBeNull();
+    expect(container.querySelectorAll(".code-block-wrap")).toHaveLength(1);
     toggle.click();
     expect(onToggleUserMessageExpanded).toHaveBeenCalledWith("user-message:user-message");
     expanded = true;
@@ -301,7 +303,9 @@ describe("JSON group DOM retention", () => {
       expectElement(nested!, ":scope > summary", HTMLElement).click();
       expect(nested?.open).toBe(false);
     } else {
-      expect(container.querySelector(".chat-text button, .chat-text details")).toBeNull();
+      expect(container.querySelectorAll(".chat-text button")).toHaveLength(1);
+      expect(container.querySelector(".code-block-wrap")).not.toBeNull();
+      expect(container.querySelector(".chat-text details")).toBeNull();
     }
     renderJsonMessageGroup(container, message, role, { showToolCalls: false });
     expect(container.querySelector(".chat-text pre code")).toBe(code);
@@ -313,7 +317,7 @@ describe("JSON group DOM retention", () => {
       expect(nested?.open).toBe(false);
       expect(container.querySelector(".code-block-viewport pre code")).toBe(code);
     } else {
-      expect(container.querySelector(".code-block-wrapper")).toBeNull();
+      expect(container.querySelector(".code-block-wrapper")).not.toBeNull();
     }
   });
 });

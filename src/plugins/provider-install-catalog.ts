@@ -17,14 +17,13 @@ import {
 import { normalizePluginInstallDefaultChoice } from "./plugin-install-default-choice.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
 import { loadPluginRegistrySnapshot } from "./plugin-registry.js";
-import { isProviderAuthChoicePlatformSupported } from "./provider-auth-choice-platform.js";
 import {
+  isProviderAuthChoicePlatformSupported,
   resolveManifestProviderAuthChoices,
   type ProviderAuthChoiceMetadata,
 } from "./provider-auth-choices.js";
 import { PLUGIN_ORIGIN_PRIORITIES } from "./record-groups.js";
 
-/** Provider setup choice paired with install metadata for the owning plugin. */
 export type ProviderInstallCatalogEntry = ProviderAuthChoiceMetadata & {
   providerAliases?: string[];
   label: string;
@@ -301,7 +300,6 @@ export function resolveProviderInstallCatalogEntry(
   );
 }
 
-/** Resolves an uninstalled provider's deprecated setup choice to its replacement entry. */
 export function resolveDeprecatedProviderInstallCatalogEntry(
   choiceId: string,
   params?: ProviderInstallCatalogParams,

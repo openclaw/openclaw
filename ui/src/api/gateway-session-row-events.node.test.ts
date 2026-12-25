@@ -201,7 +201,6 @@ it("discards a divergent frame atomically and asks to reconnect once across list
   events.dispatch(broken, listener);
   expect(listener).not.toHaveBeenCalled();
   expect(reconnect).toHaveBeenCalledExactlyOnceWith("session row baseline missing");
-  // A rejected ancestor must not commit the leaf's version or contents.
   checkRow(delta({ title: "After" }), { key: "child", runtimeMs: 10, title: "After" });
 });
 
