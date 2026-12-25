@@ -28,13 +28,13 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("runtime pin migration before service resume", () => {
   it.each([
-    { engine: "sqlite", damage: "non-SQLite" },
-    { engine: "sqlite", damage: "truncated" },
-    { engine: "postgres", damage: "non-SQLite" },
-    { engine: "postgres", damage: "truncated" },
+    { engine: "sqlite", damage: "non-SQLite", container: undefined },
+    { engine: "sqlite", damage: "truncated", container: "gateway-test" },
+    { engine: "postgres", damage: "non-SQLite", container: "gateway-test" },
+    { engine: "postgres", damage: "truncated", container: undefined },
   ] as const)(
     "refuses a $damage service database with $engine shared state and leaves it intact",
-    async ({ engine, damage }) => {
+    async ({ engine, damage, container }) => {
       await withOpenClawTestState({ label: "runtime-pin-corruption" }, async (state) => {
         withDaemonRuntimePinStore(state.env, true, () => undefined);
         const file = resolveDaemonRuntimePinStorePath(state.env);
@@ -49,7 +49,11 @@ describe("runtime pin migration before service resume", () => {
           configPath: state.configPath,
           configIncludedPaths: [],
           stateDir: state.stateDir,
-          env: { ...state.env, OPENCLAW_PROFILE: "test-service" },
+          env: {
+            ...state.env,
+            OPENCLAW_PROFILE: "test-service",
+            OPENCLAW_CONTAINER_HINT: container,
+          },
         });
         const result = await withDatabaseEngineSelection(
           {
@@ -74,6 +78,15 @@ describe("runtime pin migration before service resume", () => {
         expect(warning).toContain("verified backup");
         expect(warning).toContain("--session-sqlite recover");
         expect(warning).toContain("openclaw --profile test-service doctor --fix");
+        if (container) {
+          expect(warning).toContain("separate repair container");
+          expect(warning).toContain("same image and mounts");
+          expect(warning).not.toContain("--container gateway-test");
+        } else {
+          const disable = "openclaw --profile test-service gateway stop --disable";
+          expect(warning).toContain(disable);
+          expect(warning.indexOf(disable)).toBeLessThan(warning.indexOf("doctor --fix"));
+        }
         expect(warning).toContain("no service is registered");
         expect(warning).toContain("-wal");
         expect(warning).toContain("launchd");

@@ -154,12 +154,16 @@ export function hasDaemonRuntimePinMigrationWork(env: NodeJS.ProcessEnv): boolea
 }
 
 function damagedServiceStore(env: NodeJS.ProcessEnv, error: unknown): MigrationMessages {
+  const profile = { OPENCLAW_PROFILE: env.OPENCLAW_PROFILE };
+  const retry = formatRecoveryCommand("openclaw doctor --fix", profile);
   const warning = [
     "Service database damaged. Stop the Gateway and other processes using this profile. Preserve the files offline and prefer a verified backup.",
     `Failed migrating daemon runtime pins: ${String(error)}. Service database: ${resolveDaemonRuntimePinStorePath(env)}.`,
     "`--session-sqlite recover` does not repair it. Before restoring or rebuilding, move the database and any -wal, -shm and -journal files together to a safe location.",
     "Only rebuild if no service is registered and losing runtime pins and intentional launchd stop state is acceptable.",
-    `After restoring the backup or setting the files aside for a rebuild, run \`${formatRecoveryCommand("openclaw doctor --fix", env)}\`.`,
+    env.OPENCLAW_CONTAINER_HINT?.trim()
+      ? `Keep the Gateway container stopped. Run \`${retry}\` inside a separate repair container with the same image and mounts.`
+      : `On macOS, an older backup may predate an intentional LaunchAgent disable. If the service must stay disabled, reapply \`${formatRecoveryCommand("openclaw gateway stop --disable", profile)}\` after restoring it. Then run \`${retry}\`.`,
   ].join(" ");
   return { changes: [], warnings: [warning] };
 }
