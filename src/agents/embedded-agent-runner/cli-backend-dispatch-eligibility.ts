@@ -2,6 +2,7 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveRuntimeCliBackends } from "../../plugins/cli-backends.runtime.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
+import { resolveNativeLoginBackendId } from "../cli-runner/cli-backend-auth-policy.js";
 import {
   ensureAuthProfileStore,
   ensureAuthProfileStoreAsync,
@@ -66,6 +67,9 @@ function canDispatchWithAuthStore(
   provider: string,
   store: AuthProfileStore,
 ): boolean {
+  if (resolveNativeLoginBackendId(params.authProfileId?.trim()) === provider) {
+    return true;
+  }
   const pinnedType = params.authProfileId
     ? store.profiles[params.authProfileId.trim()]?.type
     : undefined;

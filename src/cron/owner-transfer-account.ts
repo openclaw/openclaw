@@ -29,6 +29,10 @@ export function transferredCronAuthContext(
     sessionId: entry.sessionId,
     updatedAt: entry.updatedAt,
     model: entry.model,
+    agentRuntimeOverride: entry.agentRuntimeOverride,
+    agentHarnessId: entry.agentHarnessId,
+    modelSelectionLocked: entry.modelSelectionLocked,
+    pluginOwnerId: entry.pluginOwnerId,
   };
   const pinnedOwner =
     configuredProfileId && parseUserModelAuthProfileId(configuredProfileId)?.ownerProfileId;

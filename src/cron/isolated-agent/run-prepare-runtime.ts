@@ -1,6 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { retireSessionMcpRuntime } from "../../agents/agent-bundle-mcp-tools.js";
-import { resolveBundledCliBackendAuthPolicy } from "../../agents/cli-runner/cli-backend-auth-policy.js";
 import type { CliDeps } from "../../cli/outbound-send-deps.js";
 import { bindSessionMcpStoreOwner } from "../../config/sessions/session-mcp-store-admission.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -157,7 +156,6 @@ export async function resolveCronAuthSelection(params: {
   cfg: OpenClawConfig;
   provider: string;
   modelId: string;
-  agentRuntime: string;
   configuredProfileId?: string;
   agentDir: string;
   cronSession: MutableCronSession;
@@ -165,9 +163,6 @@ export async function resolveCronAuthSelection(params: {
   isNewSession: boolean;
   transferAuth?: ReturnType<typeof transferredCronAuthContext>;
 }) {
-  const nativeAuthProfileIds = resolveBundledCliBackendAuthPolicy(
-    params.agentRuntime,
-  )?.nativeAuthProfileIds;
   const runtime = await cronAuthProfileRuntimeLoader.load();
   return await runtime.resolveSessionAuthSelection({
     agentId: params.agentId,
@@ -175,7 +170,6 @@ export async function resolveCronAuthSelection(params: {
     provider: params.provider,
     modelId: params.modelId,
     ...(params.configuredProfileId ? { configuredProfileId: params.configuredProfileId } : {}),
-    nativeAuthProfileIds,
     agentDir: params.agentDir,
     sessionEntry: params.cronSession.sessionEntry,
     sessionStore: params.cronSession.store,
