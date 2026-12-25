@@ -39,10 +39,7 @@ class IndexNotPinnedError extends Error {}
 const MAX_PINNED_INDEXES = 512;
 const pinnedIndexes = new Map<string, string>();
 
-function pinIndex(key: string, text: string, refresh: boolean): void {
-  if (refresh) {
-    pinnedIndexes.delete(key);
-  }
+function pinIndex(key: string, text: string): void {
   pinnedIndexes.set(key, text);
   if (pinnedIndexes.size > MAX_PINNED_INDEXES) {
     pinnedIndexes.delete(pinnedIndexes.keys().next().value!);
@@ -124,7 +121,8 @@ export async function readMemoryIndex(
   if (pinned !== undefined) {
     access.assertCurrent();
     if (epoch) {
-      pinIndex(key, pinned, true);
+      pinnedIndexes.delete(key);
+      pinIndex(key, pinned);
     }
     return pinned;
   }
@@ -133,9 +131,8 @@ export async function readMemoryIndex(
   }
   const result = await stores.recallRead(runtime.vaultId, "memoryIndex", access, { asOf });
   access.assertCurrent();
-  const text = epoch ? (pinnedIndexes.get(key) ?? result.text) : result.text;
-  pinIndex(key, text, Boolean(epoch));
-  return text;
+  pinIndex(key, result.text);
+  return result.text;
 }
 
 export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores): void {
