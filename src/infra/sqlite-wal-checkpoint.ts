@@ -176,7 +176,7 @@ export function enableMacosCheckpointFullfsync(db: DatabaseSync): void {
 }
 
 const SQLITE_WAL_FLUSH_MAX_PASSES = 5;
-const SQLITE_WAL_FLUSH_BUSY_WAIT_MS = 10_000;
+const SQLITE_WAL_FLUSH_BUSY_WAIT_MS = 30_000;
 const SQLITE_WAL_FLUSH_BUSY_RETRY_MS = 50;
 
 // SQLite skips the database sync when a commit lands during a PASSIVE copy; repeat to cover it.

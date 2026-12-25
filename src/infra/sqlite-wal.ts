@@ -632,16 +632,7 @@ function configureSqliteWalMaintenanceInternal(
       return budget;
     },
     () => stopCheckpointTick?.(),
-    () => {
-      const flushing = options.databasePath && options.flushLargeWal?.(options.databasePath);
-      if (!flushing) {
-        return undefined;
-      }
-      const release = registerNodeSqliteDisposeGuard(db, () => {
-        throw new Error("SQLite log flush is pending; await maintenance.stop() before close");
-      });
-      return flushing.finally(release);
-    },
+    () => (options.databasePath ? options.flushLargeWal?.(options.databasePath) : undefined),
   );
   const schedule = (phase: string, intervalMs: number, run: () => Promise<void>) =>
     runInDetachedAsyncContext(() =>

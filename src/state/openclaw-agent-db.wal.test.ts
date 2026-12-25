@@ -46,6 +46,17 @@ it("copies a large log off the writer before its checkpoint tick, once per log",
   await walMaintenance.stop();
 });
 
+it("settles when a log flush fails so the checkpoint tick can continue", async () => {
+  const path = `${roots.make("agent-wal-flush-failure-")}/broken.sqlite`;
+  const log = Buffer.alloc(5 * 1024 * 1024);
+  log.writeUInt32BE(4096, 8);
+  fs.writeFileSync(path, "not a database".repeat(100));
+  fs.writeFileSync(`${path}-wal`, log);
+  const flushing = flushLargeSqliteWal(path);
+  expect(flushing).toBeDefined();
+  await expect(flushing).resolves.toBeUndefined();
+});
+
 describe("openclaw agent WAL maintenance priority", () => {
   afterEach(() => {
     closeOpenClawAgentDatabasesForTest();

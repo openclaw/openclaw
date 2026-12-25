@@ -2508,10 +2508,9 @@ Before a scheduled agent-database checkpoint, and before session page reclamatio
 for the writer, a WAL holding at least 4 MiB of current frames is copied and synced with
 `PASSIVE` checkpoints on a separate worker connection. Writers keep running, and the
 checkpoint under the writer copies what remains. The time limit for reclamation starts
-afterwards. A flush waits up to 10 seconds for another running checkpoint. If it fails, it
-is logged and leaves that work to the checkpoint under the writer. Await
-`maintenance.stop()` before closing: it joins a running flush, and a synchronous close
-during one is refused.
+afterwards. A flush waits up to 30 seconds for another running checkpoint. If it fails, it
+is logged and leaves that work to the checkpoint under the writer. `maintenance.stop()`
+joins a running flush.
 Archive pruning drains its initially observed free pages in these units and stops
 before deleting archives when checkpointing is incomplete. Its outcome records
 completion, checkpoint facts, and physical bytes before and after. Budget cleanup
