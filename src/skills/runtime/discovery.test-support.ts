@@ -1,10 +1,10 @@
 import fs from "node:fs/promises";
+import { WorkerTaskPoolCore } from "@openclaw/worker-runtime";
 import { vi } from "vitest";
-import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
 
 export async function completePassiveScan(milliseconds = 30 * 60_000 + 50) {
   const accesses = vi.spyOn(fs, "access");
-  const tasks = vi.spyOn(WorkerTaskPool.prototype, "run");
+  const tasks = vi.spyOn(WorkerTaskPoolCore.prototype, "run");
   try {
     let settledTasks = 0;
     let settledAccesses = 0;

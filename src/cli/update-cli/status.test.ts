@@ -140,6 +140,15 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(stateDir, "openclaw.json"));
 });
 
+it("keeps the selected profile in the config repair command in text and JSON", async () => {
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+  vi.spyOn(configModule, "readSourceConfigBestEffort").mockResolvedValue({ gateway: { port: 0 } });
+
+  const hint = "Run openclaw --profile work doctor --fix to repair the configuration.";
+  expect(await textStatus()).toContain(hint);
+  expect((await jsonStatus()).configWarnings).toContain(hint);
+});
+
 it("names the service-account write refusal and the selected root update command", async () => {
   vi.spyOn(configModule, "readSourceConfigBestEffort").mockResolvedValue({
     update: { channel: "beta", auto: { enabled: true } },

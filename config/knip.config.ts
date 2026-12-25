@@ -115,6 +115,7 @@ const repositoryScriptEntries = [
   "scripts/generate-control-ui-validators.mts!",
   // providers:names:gen/check project manifest provider names for server and clients.
   "scripts/generate-provider-display-names.mts!",
+  "scripts/generate-provider-service-failures.mts!",
   // Immutable activation and release deployment launch this packaged entry by path.
   "gateway-prewarm.mjs!",
   "apps/linux/scripts/test-runtime-boundary.mjs!",
@@ -377,6 +378,8 @@ const repositoryScriptEntries = [
   "scripts/e2e/lib/run-with-pty.mjs!",
   "scripts/e2e/lib/sandbox-browser-sidecar/scenario.mjs!",
   "scripts/e2e/lib/session-cold-storage/client.mjs!",
+  // GNU tar launches this gzip filter by filename from the update fixture directory.
+  "scripts/e2e/lib/update-fixture-gzip.mjs!",
   // abandoned-update.sh invokes the upgrade ledger assertions through Node.
   "scripts/e2e/lib/upgrade-survivor/abandoned-update.mjs!",
   // backup-rollback.sh invokes capture and verification through this CLI.

@@ -6,7 +6,9 @@ import {
   inspectPostgresGeneration,
   lockPostgresGeneration,
 } from "../../snapshot/postgres-generation.js";
+import { listDatabaseEngineStores } from "../database-engine/registry.js";
 import { materializeErrorStack } from "../error-graph-internal.js";
+import { APPLICATION_NAME_BYTES, createNamedPostgresClient } from "../postgres-application-name.js";
 import type { PostgresPoolEndpoint } from "./pool-state.js";
 import type { PostgresPoolSetup, PostgresPoolWorkerData } from "./pool.js";
 import type {
@@ -46,6 +48,15 @@ function attachHost(host: MessagePort) {
 const STATEMENT_LIMIT = 256;
 const CACHED_PLAN_RESULT_CHANGED = "0A000";
 const TRANSPORT_TIMEOUT_MS = 10_000;
+
+function applicationName(namespace: string, label: string) {
+  const match = /^([a-z_][a-z0-9_]{0,26})_([a-z-]+)_[0-9a-f]{16}$/u.exec(namespace);
+  const prefix = label || match?.[1] || "openclaw";
+  const family = match?.[2];
+  const store = listDatabaseEngineStores().find(({ id, postgres }) => postgres && id === family);
+  const suffix = `:${store?.id ?? "other"}:${process.pid}`;
+  return prefix.slice(0, APPLICATION_NAME_BYTES - suffix.length) + suffix;
+}
 
 function createStatementCache(client: pg.Client) {
   // SAFETY: pinned pg 8.23.1 records each ParseComplete name here; the PostgreSQL test proves it.
@@ -125,7 +136,9 @@ function createStatementCache(client: pg.Client) {
 
 function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
   const { port, signal, url, connectTimeoutMs, lockTimeoutMs, statementTimeoutMs } = data;
+  let startupName = "";
   let schema = data.schema;
+  let generatedName: string | null = null;
   const control = new Int32Array(signal);
   let client: pg.Client;
   let statements: ReturnType<typeof createStatementCache>;
@@ -144,13 +157,41 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     Atomics.notify(control, 0);
   }
 
+  async function configureSchema(namespace: string, initial = false) {
+    const settings = {
+      text:
+        "SELECT set_config('search_path', $1, false), " +
+        "CASE WHEN current_setting('application_name') = $2 " +
+        "THEN set_config('application_name', $3, false) END AS generated_name" +
+        (initial
+          ? ", set_config('lock_timeout', $4, false), set_config('statement_timeout', $5, false)"
+          : ""),
+      values: [
+        `"${namespace.replaceAll('"', '""')}"`,
+        initial ? startupName : generatedName,
+        applicationName(namespace, startupName),
+        ...(initial ? [`${lockTimeoutMs}ms`, `${statementTimeoutMs}ms`] : []),
+      ],
+      query_timeout: TRANSPORT_TIMEOUT_MS,
+    };
+    const result = await client.query<{ generated_name: string | null }>(settings);
+    if (initial && data.readOnly) {
+      const readOnly = {
+        text: "SET default_transaction_read_only = on",
+        query_timeout: TRANSPORT_TIMEOUT_MS,
+      };
+      await client.query(readOnly);
+    }
+    generatedName = result.rows[0]?.generated_name ?? null;
+    schema = namespace;
+  }
+
   async function connect(namespace: string) {
-    const searchPath = `"${namespace.replaceAll('"', '""')}"`;
     if (client) {
       await client.end().catch(() => {});
     }
     connectionError = undefined;
-    client = new pg.Client({
+    ({ client, startupName } = createNamedPostgresClient(pg.Client, {
       connectionString: url,
       connectionTimeoutMillis: connectTimeoutMs,
       keepAlive: true,
@@ -161,29 +202,14 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
             ? (value: string) => value
             : pg.types.getTypeParser(oid, format),
       },
-    });
+    }));
     statements = createStatementCache(client);
     client.on("error", (error) => {
       materializeErrorStack(error);
       connectionError = error;
     });
     await client.connect();
-    const setup = {
-      text:
-        "SELECT set_config('lock_timeout', $1, false), " +
-        "set_config('statement_timeout', $2, false), set_config('search_path', $3, false)",
-      values: [`${lockTimeoutMs}ms`, `${statementTimeoutMs}ms`, searchPath],
-      query_timeout: TRANSPORT_TIMEOUT_MS,
-    };
-    await client.query(setup);
-    if (data.readOnly) {
-      const readOnly = {
-        text: "SET default_transaction_read_only = on",
-        query_timeout: TRANSPORT_TIMEOUT_MS,
-      };
-      await client.query(readOnly);
-    }
-    schema = namespace;
+    await configureSchema(namespace, true);
   }
 
   async function useSchema(namespace: string, reconnectIfIdle: boolean, validateIfIdle: boolean) {
@@ -194,20 +220,20 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       await connect(namespace);
       return;
     }
-    if (schema === namespace && !validateIfIdle) {
+    const switching = schema !== namespace;
+    if (!switching && !validateIfIdle) {
       return;
     }
     if (client.getTransactionStatus() !== "I") {
       throw new Error("Cannot switch PostgreSQL schemas inside a transaction");
     }
     try {
-      const validation = {
-        text: schema === namespace ? "SELECT 1" : "SELECT set_config('search_path', $1, false)",
-        values: schema === namespace ? [] : [`"${namespace.replaceAll('"', '""')}"`],
-        query_timeout: TRANSPORT_TIMEOUT_MS,
-      };
-      await client.query(validation);
-      schema = namespace;
+      if (switching) {
+        await configureSchema(namespace);
+      } else {
+        const validation = { text: "SELECT 1", query_timeout: TRANSPORT_TIMEOUT_MS };
+        await client.query(validation);
+      }
     } catch {
       await connect(namespace);
     }

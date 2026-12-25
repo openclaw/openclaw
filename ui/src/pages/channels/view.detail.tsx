@@ -10,9 +10,9 @@ import "../../components/modal-dialog.tsx";
 import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
 import { channelSnapshotEntryIsActive, resolveChannelAccounts } from "../../lib/channels/index.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
-import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { ChannelSettingsSlot } from "./channel-settings-presentation.tsx";
+import { formatChannelAge } from "./channel-time.ts";
 import { channelDetailPresentations } from "./detail-presentation.ts";
 import { channelDocsUrl } from "./hub-meta.ts";
 import {
@@ -218,7 +218,7 @@ function ChannelDetailFacts(params: ChannelDetailParams) {
     const text = (field: string) => readStringField(status, field);
     const time = (field: string) => {
       const value = status?.[field];
-      return typeof value === "number" && value > 0 ? formatRelativeTimestamp(value) : undefined;
+      return typeof value === "number" && value > 0 ? formatChannelAge(value) : undefined;
     };
     const audience = text("audienceType");
     const presentation = channelDetailPresentations.get(params.channelId);

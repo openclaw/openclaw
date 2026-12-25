@@ -31,7 +31,7 @@ it.each([
         ref,
         eventName,
         workflowRef: repository + "/.github/workflows/full-release-validation.yml@" + ref,
-        inputs: { mode, source_admitted: true },
+        inputs: { mode, source_admitted: true, runner_label: "boat" },
         additionalNeeds: { provision: { result: "success", outputs: {} } },
       }),
     ).toBe(allowed);

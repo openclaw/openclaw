@@ -1787,9 +1787,11 @@ describe("sidebar projection memo", () => {
     await settleLitElement(sidebar);
     expect(row(target.key)?.textContent).toContain("First activity");
     await vi.advanceTimersByTimeAsync(500);
+    const sections = vi.spyOn(SidebarSessionProjection.prototype, "project");
     const resolveAttention = vi.spyOn(sidebar.attention, "resolve");
     narrate("Second activity");
     await settleLitElement(sidebar);
+    expect(sections).not.toHaveBeenCalled();
     expect(row(target.key)?.textContent).toContain("First activity");
     expect(resolveAttention).not.toHaveBeenCalled();
     const parent = sidebar.hostElement.parentElement!;
@@ -1799,14 +1801,14 @@ describe("sidebar projection memo", () => {
     narrate("Second activity");
     await settleLitElement(sidebar);
     projectRows.mockClear();
-    const sections = vi.spyOn(SidebarSessionProjection.prototype, "project");
+    sections.mockClear();
     await advanceSidebarTime(sidebar, 1_499);
     expect(row(target.key)?.textContent).toContain("First activity");
     expect(sections).not.toHaveBeenCalled();
     await advanceSidebarTime(sidebar, 1);
     expect(row(target.key)?.textContent).toContain("Second activity");
     expect(row(target.key)?.textContent).not.toContain("First activity");
-    expect(sections).toHaveBeenCalledTimes(1);
+    expect(sections).not.toHaveBeenCalled();
     expect(projectRows).not.toHaveBeenCalled();
   });
 });

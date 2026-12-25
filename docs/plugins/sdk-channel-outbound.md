@@ -257,6 +257,7 @@ Throw `new PlatformMessageNotDispatchedError("...", options)` from `openclaw/plu
 | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `{ cause: error }`                              | Core can safely retry the queued intent.                                                                                                                                                 |
 | `{ cause: error, retryable: "when_connected" }` | The required listener is unavailable before dispatch. Offline attempts do not use up retries, except for messages with permanent completion retention such as gateway lifecycle notices. |
+| `{ cause: error, retryable: "after_review" }`   | Every payload must await review. Requires a prepared message ID and excludes permanent completion retention. The 30-second wait preserves retries and lets later sends proceed.          |
 | `{ cause: error, retryable: false }`            | Permanent local rejection, such as an unresolved account owner. Not retried until the configuration is corrected.                                                                        |
 
 ## Existing outbound adapters

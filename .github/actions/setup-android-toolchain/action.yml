@@ -13,6 +13,10 @@ inputs:
     description: Lane name for the Gradle dependency cache; lanes resolve different artifacts.
     required: false
     default: shared
+  gradle-java-version:
+    description: Java version for Gradle; checks pass 21 to use the runner's preinstalled JDK.
+    required: false
+    default: "21.0.12+101.0.LTS"
   install-screenshot-emulators:
     description: Install the pinned screenshot emulator images and enable Linux KVM access.
     required: false
@@ -81,7 +85,7 @@ runs:
       with:
         distribution: temurin
         # Pin Gradle's runtime without changing later SDK tool invocations.
-        java-version: "21.0.12+101.0.LTS"
+        java-version: ${{ inputs.gradle-java-version }}
         set-default: false
 
     - name: Setup Gradle
