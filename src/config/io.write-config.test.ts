@@ -685,33 +685,30 @@ itWithHome("preserves a shared state root when publishing private config", async
 });
 
 it.each([
-  "[openclaw] warning",
-  "[state/agent-db] notice",
-  "warn\n[openclaw] tag",
-  "warn\n[1, 2]",
-  'warn\n["text"]',
+  ["[openclaw] warning", ""],
+  ["[state/agent-db] notice", ""],
+  ['warn\n[1, 2]\n["text"]', ""],
+  ["warning", "/* site settings\n */\n"],
 ])(
-  "recovers the config after bracketed output %j",
-  inHome(async (home, prefix: string) => {
-    const cleanRaw = formatConfig({ gateway: { mode: "local" } });
-    const { configPath } = await seedRaw(home, prefix + "\n" + cleanRaw);
+  "recovers the config after prefix %j retaining suffix comment %j",
+  inHome(async (home, prefix: string, comment: string) => {
+    const expectedRaw = comment + formatConfig({ gateway: { mode: "local" } });
+    const { configPath } = await seedRaw(home, prefix + "\n" + expectedRaw);
     const io = homeIO(home, { observe: false, pluginValidation: "core-only" });
     const snapshot = await readSnapshot(io, false);
-    await expect(io.recoverConfigFromJsonRootSuffix(snapshot)).resolves.toBe(true);
-    await expectRaw(configPath, cleanRaw);
+    expect(await io.recoverConfigFromJsonRootSuffix(snapshot)).toBe(true);
+    await expectRaw(configPath, expectedRaw);
     await readSnapshot(io, true);
   }),
 );
 
 it.each([
   "warn\n[1, 2]",
-  "{\n{}",
-  "warn\n{\n{}",
-  "[\n{}",
+  '[1, 2]\n{"gateway":{"mode":"local"}}',
+  '[1]\n{"gateway":{"mode":"local"}}',
+  '/* note */\n[1, 2]\n{"gateway":{"mode":"local"}}',
   "[\n{}\n]",
   '["[x]",\n{"gateway":{"mode":"local"}}',
-  '[[],\n{"gateway":{"mode":"local"}}',
-  '[{"a":1},\n{"gateway":{"mode":"local"}}',
   '[1, // ] comment\n{"gateway":{"mode":"local"}}',
   '[1, /* ] */\n{"gateway":{"mode":"local"}}',
   '[openclaw] warn\n/* meta */ {foo:\n{"gateway":{"mode":"local"}}',
@@ -722,9 +719,9 @@ it.each([
   inHome(async (home, raw: string) => {
     const { configPath } = await seedRaw(home, raw);
     const io = homeIO(home, { observe: false, pluginValidation: "core-only" });
-    const snapshot = await readSnapshot(io, false);
     expect(findJsonRootSuffix(raw)).toBeNull();
-    await expect(io.recoverConfigFromJsonRootSuffix(snapshot)).resolves.toBe(false);
+    const snapshot = await readSnapshot(io, false);
+    expect(await io.recoverConfigFromJsonRootSuffix(snapshot)).toBe(false);
     await expectRaw(configPath, raw);
   }),
 );

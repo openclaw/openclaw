@@ -19,37 +19,56 @@ import type { ConfigFileSnapshot } from "./types.js";
 import { validateConfigObjectWithPlugins } from "./validation.js";
 import { captureConfigWriteLockGuard, withConfigWriteLock } from "./write-lock.js";
 
+function skipJson5Trivia(raw: string, start: number): number | null {
+  for (let pos = start; pos < raw.length;) {
+    if (/\s/.test(raw[pos])) {
+      pos += 1;
+    } else if (raw.startsWith("//", pos)) {
+      pos = raw.indexOf("\n", pos + 2) + 1 || raw.length;
+    } else if (raw.startsWith("/*", pos)) {
+      const end = raw.indexOf("*/", pos + 2);
+      if (end === -1) {
+        return null;
+      }
+      pos = end + 2;
+    } else {
+      return pos;
+    }
+  }
+  return raw.length;
+}
+
 export function findJsonRootSuffix(raw: string): { raw: string; parsed: unknown } | null {
   let hasPrefix = false;
   let offset = 0;
   while (offset < raw.length) {
-    const nextNewline = raw.indexOf("\n", offset);
-    const lineEnd = nextNewline === -1 ? raw.length : nextNewline + 1;
-    let line = raw.slice(offset, lineEnd).trimStart();
-    while (line.startsWith("/*")) {
-      const end = line.indexOf("*/", 2);
-      if (end === -1) {
-        return null;
-      }
-      line = line.slice(end + 2).trimStart();
+    const blankEnd = raw.indexOf("\n", offset) + 1 || raw.length;
+    if (!raw.slice(offset, blankEnd).trim()) {
+      offset = blankEnd;
+      continue;
     }
-    if (line.startsWith("[") && !/^\[(?:(?!\/\/|\/\*)[^"'`{[\],])+\](?:\s|$)/.test(line)) {
+    const tokenOffset = skipJson5Trivia(raw, offset);
+    if (tokenOffset === null || tokenOffset >= raw.length) {
+      return null;
+    }
+    const ch = raw[tokenOffset];
+    if (ch === "{") {
+      const parsed = hasPrefix ? parseConfigJson5(raw.slice(offset)) : null;
+      return parsed?.ok ? { raw: raw.slice(offset), parsed: parsed.parsed } : null;
+    }
+    const lineEnd = raw.indexOf("\n", tokenOffset) + 1 || raw.length;
+    if (ch === "[") {
+      const line = raw.slice(tokenOffset, lineEnd);
       const array = parseConfigJson5(line);
-      if (!array.ok || !Array.isArray(array.parsed)) {
+      const isArray = array.ok && Array.isArray(array.parsed);
+      const isTag =
+        !raw.slice(offset, tokenOffset).trim() &&
+        /^\[(?:(?!\/\/|\/\*)[^"'`{[\],])+\](?:\s|$)/.test(line);
+      if (isArray ? !hasPrefix : !isTag) {
         return null;
       }
     }
-    if (line.startsWith("{")) {
-      if (!hasPrefix) {
-        return null;
-      }
-      const candidate = raw.slice(offset);
-      const parsed = parseConfigJson5(candidate);
-      return parsed.ok ? { raw: candidate, parsed: parsed.parsed } : null;
-    }
-    if (line && !line.startsWith("//")) {
-      hasPrefix = true;
-    }
+    hasPrefix = true;
     offset = lineEnd;
   }
   return null;
