@@ -15,7 +15,7 @@
 | -------- | ------------- | ----: | ---------: | -------: |
 | state    | table         |   140 |        140 |        0 |
 | state    | column        |  1452 |       1450 |        2 |
-| state    | index         |   298 |        298 |        0 |
+| state    | index         |   296 |        296 |        0 |
 | state    | foreignKey    |    34 |         34 |        0 |
 | state    | check         |   302 |        302 |        0 |
 | state    | trigger       |     0 |          0 |        0 |

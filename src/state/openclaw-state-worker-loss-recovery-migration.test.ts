@@ -57,7 +57,7 @@ function legacy() {
   };
 }
 
-function expectRows(db: DatabaseSync, fixture: ReturnType<typeof legacy>, version: 41 | 42) {
+function expectRows(db: DatabaseSync, fixture: ReturnType<typeof legacy>, version: 41 | 43) {
   expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: version });
   expect(db.prepare("SELECT schema_version FROM schema_meta").get()).toEqual({
     schema_version: version,
@@ -80,7 +80,12 @@ it("upgrades v41 without rewriting approval, repository, or placement rows", asy
       using scope = new DatabaseSync(pathname);
       await assertSqliteMigrationScopePreserved(
         scope,
-        [...SCHEMA_MIGRATION_BACKUP_TABLES.state[42]!, "schema_meta", "config_machine_state"],
+        [
+          ...SCHEMA_MIGRATION_BACKUP_TABLES.state[42]!,
+          "meeting_transcript_sessions",
+          "schema_meta",
+          "config_machine_state",
+        ],
         () => openOpenClawStateDatabase(options),
       );
     });
@@ -88,7 +93,13 @@ it("upgrades v41 without rewriting approval, repository, or placement rows", asy
     await closeOpenClawStateDatabaseAsync();
   }
   using db = new DatabaseSync(pathname, { readOnly: true });
-  expectRows(db, fixture, 42);
+  expect(
+    db
+      .prepare(`SELECT name FROM sqlite_schema WHERE name IN
+    ('idx_state_leases_expiry', 'idx_meeting_transcript_sessions_id')`)
+      .all(),
+  ).toEqual([{ name: "idx_state_leases_expiry" }]);
+  expectRows(db, fixture, 43);
 });
 
 it("rolls back the v42 column and all version markers on commit refusal", async () => {
@@ -105,28 +116,38 @@ it("rolls back the v42 column and all version markers on commit refusal", async 
         env: options.env,
         versionMigrationOnly: true,
       });
-      expect(steps).toHaveLength(1);
+      expect(steps).toHaveLength(2);
       writeCurrentStateSchemaMetadata(db, 2);
-      expectRows(db, fixture, 42);
+      expectRows(db, fixture, 43);
     };
     expect(() => runStateSchemaMigrationTransaction(db, pathname, migrate, { withCommit })).toThrow(
       refused,
     );
     expectRows(db, fixture, 41);
+    expect(
+      db
+        .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'idx_meeting_transcript_sessions_id'")
+        .get(),
+    ).toBeDefined();
     const marker = db.prepare("SELECT value_json FROM config_machine_state WHERE state_key = ?");
     expect(marker.get("state.schema.contentVersion")).toEqual({ value_json: "41" });
   });
 });
 
 it("keeps PostgreSQL port facts aligned with the separate v41 approval and v42 placement steps", async () => {
-  for (const version of [40, 41, 42]) {
+  for (const version of [40, 41, 42, 43]) {
     const descriptor = await loadStatePortDescriptor(version);
+    for (const index of ["idx_state_leases_expiry", "idx_meeting_transcript_sessions_id"]) {
+      expect(descriptor.postData.includes(index)).toBe(version < 43);
+    }
+    expect(descriptor.sqlite).toContain("idx_state_leases_expiry");
+    expect(descriptor.sqlite.includes("idx_meeting_transcript_sessions_id")).toBe(version < 43);
     expect(
       descriptor.tables
         .find((entry) => entry.name === table)
         ?.columns.some((entry) => entry.name === column),
-    ).toBe(version === 42);
-    expect(descriptor.preData.includes(`"${column}" text COLLATE "C"`)).toBe(version === 42);
+    ).toBe(version >= 42);
+    expect(descriptor.preData.includes(`"${column}" text COLLATE "C"`)).toBe(version >= 42);
     expect(
       hasPostgresCatalogColumn(
         descriptor.expectedCatalog,
@@ -134,8 +155,6 @@ it("keeps PostgreSQL port facts aligned with the separate v41 approval and v42 p
         "requested_by_profile_id",
       ),
     ).toBe(version >= 41);
-    expect(hasPostgresCatalogColumn(descriptor.expectedCatalog, table, column)).toBe(
-      version === 42,
-    );
+    expect(hasPostgresCatalogColumn(descriptor.expectedCatalog, table, column)).toBe(version >= 42);
   }
 });
