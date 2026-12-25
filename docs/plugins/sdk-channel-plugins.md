@@ -720,23 +720,10 @@ To opt in, honor `ChannelMessageActionContext.assertDirectAdapterHandoff`:
 
 ## Thread membership of message changes
 
-`ChannelMessageActionAdapter` also exposes the optional
-`providerOwnedThreadMembership?: readonly ChannelMessageActionName[]` declaration.
-List an action there only when its handler confirms, before calling the provider,
-that the message it names is in the caller's current thread or topic, and refuses
-a message it cannot place there. When `tools.message.crossContext` restricts a turn
-inside a thread, the host otherwise lets edits, deletes, pins, reactions and similar
-changes reach only the thread's root and the message that started the turn. For a
-listed action on a bundled registration, it leaves that check to the handler on
-delegated calls. A direct operator's call bound to a thread, such as
-`/tools/invoke` with conversation headers, keeps the host's rule. Telegram declares
-`react`, `edit`, and `delete`, which its topic binding covers for delegated calls.
+When `tools.message.crossContext` restricts a turn in a thread, it may change only the thread's root and the message that started it.
 
-Set `threading.replyFollowsAnchor: true` when a reply posts into the conversation
-that holds the message it answers, whatever the target names (Feishu replies by
-message id alone). Under a cross-context restriction, a turn outside any thread may
-then reply only to the message that started it, since the host cannot tell which
-conversation holds any other message.
+- `providerOwnedThreadMembership`: actions whose handler checks membership itself on delegated calls (bundled plugins only).
+- `threading.replyFollowsAnchor`: replies land where the answered message is, so an unthreaded turn may answer only its starting message.
 
 ## Advanced topics
 
