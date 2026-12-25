@@ -234,6 +234,20 @@ class ChatSwarmProgressTest {
   }
 
   @Test
+  fun groupLabelNeverShowsGeneratedId() {
+    val generated = "swarm:agent:main:parent:0BDABDC3-590B-4ACC-B756-E6C6BA3D21D3"
+
+    fun label(
+      groupId: String,
+      vararg workers: String,
+    ) = buildChatSwarmGroups(workers.map { session(it, "running", groupId) }) { it == "agent:main:parent" }.single().label
+
+    assertEquals("research", label("research", "Ticket prices", "Opening hours"))
+    assertEquals("Ticket prices", label(generated, "Ticket prices"))
+    assertEquals("Parallel tasks", label(generated, "Ticket prices", "Opening hours"))
+  }
+
+  @Test
   fun projectionCapsHistoryAndKeepsActiveWorker() {
     val groupId = "swarm:agent:main:parent:large"
     val sessions =

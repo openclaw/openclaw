@@ -2,6 +2,7 @@ package ai.openclaw.app.chat
 
 import ai.openclaw.app.asJsonStringOrNull
 import ai.openclaw.app.asObjectOrNull
+import ai.openclaw.app.i18n.nativeString
 import kotlinx.serialization.json.JsonObject
 
 private const val MAX_TRACKED_SWARM_GROUPS = 10_000
@@ -242,7 +243,7 @@ internal fun buildChatSwarmGroups(
       val dots = entries.map(Entry::dot)
       ChatSwarmGroup(
         groupId = groupId,
-        label = groupId.substringAfterLast(':'),
+        label = swarmGroupLabel(groupId, dots),
         running = dots.count { it.status == ChatSwarmDotStatus.Running },
         done = dots.count { it.status == ChatSwarmDotStatus.Done },
         failed = dots.count { it.status == ChatSwarmDotStatus.Failed },
@@ -252,6 +253,21 @@ internal fun buildChatSwarmGroups(
     }.filter { group ->
       group.phases.any { phase -> phase.dots.any { it.status == ChatSwarmDotStatus.Queued || it.status == ChatSwarmDotStatus.Running } }
     }.sortedBy(ChatSwarmGroup::groupId)
+}
+
+private fun swarmGroupLabel(
+  groupId: String,
+  workers: List<ChatSwarmDot>,
+): String =
+  when {
+    generatedGroupParent(groupId) == null -> groupId.substringAfterLast(':')
+    workers.size == 1 -> workers.single().label
+    else -> nativeString("Parallel tasks")
+  }
+
+private fun generatedGroupParent(groupId: String): String? {
+  val parts = groupId.split(':')
+  return if (parts.first() == "swarm" && parts.size > 2) parts.drop(1).dropLast(1).joinToString(":") else null
 }
 
 private fun swarmDotStatus(row: ChatSessionEntry): ChatSwarmDotStatus? =
@@ -270,6 +286,5 @@ private fun belongsToParent(
   matchesParent: (String) -> Boolean,
 ): Boolean {
   if (row.parentSessionKey?.let(matchesParent) == true || row.spawnedBy?.let(matchesParent) == true) return true
-  val parts = groupId.split(':')
-  return parts.size > 2 && matchesParent(parts.drop(1).dropLast(1).joinToString(":"))
+  return generatedGroupParent(groupId)?.let(matchesParent) == true
 }

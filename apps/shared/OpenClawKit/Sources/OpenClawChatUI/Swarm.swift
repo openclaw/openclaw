@@ -189,7 +189,7 @@ func buildOpenClawChatSwarmGroups(
         }
         return OpenClawChatSwarmGroup(
             id: groupID,
-            label: groupID.split(separator: ":").last.map(String.init) ?? groupID,
+            label: SelfContainedSwarmHelpers.groupLabel(groupID, workerLabels: phases.flatMap(\.dots).map(\.label)),
             running: entries.count { $0.status == .running },
             queued: entries.count { $0.status == .queued },
             done: entries.count { $0.status == .done },
@@ -202,6 +202,13 @@ func buildOpenClawChatSwarmGroups(
 }
 
 enum SelfContainedSwarmHelpers {
+    static func groupLabel(_ groupID: String, workerLabels: [String]) -> String {
+        guard self.generatedGroupParent(groupID) != nil else {
+            return groupID.split(separator: ":").last.map(String.init) ?? groupID
+        }
+        return workerLabels.count == 1 ? workerLabels[0] : String(localized: "Parallel tasks")
+    }
+
     static func status(_ row: OpenClawChatSessionEntry) -> OpenClawChatSwarmDotStatus? {
         if row.status == "queued" {
             return .queued
@@ -258,9 +265,13 @@ enum SelfContainedSwarmHelpers {
         _ groupID: String,
         matchesParent: (String) -> Bool) -> Bool
     {
+        self.generatedGroupParent(groupID).map(matchesParent) ?? false
+    }
+
+    private static func generatedGroupParent(_ groupID: String) -> String? {
         let parts = groupID.split(separator: ":", omittingEmptySubsequences: false)
-        guard parts.first == "swarm", parts.count > 2 else { return false }
-        return matchesParent(parts.dropFirst().dropLast().joined(separator: ":"))
+        guard parts.first == "swarm", parts.count > 2 else { return nil }
+        return parts.dropFirst().dropLast().joined(separator: ":")
     }
 }
 
