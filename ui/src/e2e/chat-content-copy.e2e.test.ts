@@ -32,7 +32,7 @@ const selectionParagraph = "Select just these words for the clipboard.";
 const fractionSentence = String.raw`The probability is \(\frac{1}{2}\) for this outcome.`;
 const linkedFractionSentence = String.raw`A linked fraction \(\frac{3}{4}\) stays intact.`;
 const richSelectionMarkdown =
-  "# Clipboard heading\n\n**Bold words** and [linked words](https://example.com/selection).\n\n| Item | Value |\n| --- | --- |\n| One | Two |";
+  '# Clipboard heading\n\n**Bold words** and [linked words](https://example.com/selection).\n\n| Item | Value |\n| --- | --- |\n| One | Two |\n\nBefore tree.\n\n```json\n{"secret":42}\n```\n\nAfter tree.';
 const nonbreakingCode = "A\u00a0B";
 const assistantMarkdown = [
   selectionParagraph,
@@ -69,6 +69,11 @@ async function withClipboard(run: (page: Page) => Promise<void>) {
     await run(page);
   });
 }
+
+const clipboardHtml = (page: Page) =>
+  page.evaluate(
+    async () => await (await (await navigator.clipboard.read())[0]!.getType("text/html")).text(),
+  );
 
 suite.define(() => {
   it("keeps an expanded table on append and retires it when the same chat resets", async () => {
@@ -256,23 +261,18 @@ suite.define(() => {
         .evaluate((element) => window.getSelection()?.selectAllChildren(element));
       await richSelection.locator("h1").click({ button: "right" });
       await menu.getByRole("menuitem", { name: "Copy", exact: true }).click();
-      const ordinaryCopy = await page.evaluate(async () => {
-        const item = (await navigator.clipboard.read())[0]!;
-        const html = await (await item.getType("text/html")).text();
-        const content = new DOMParser().parseFromString(html, "text/html");
-        return {
-          heading: content.querySelector("h1")?.textContent,
-          bold: content.querySelector("strong")?.textContent,
-          href: content.querySelector("a")?.href,
-          cells: [...content.querySelectorAll("td")].map((cell) => cell.textContent),
-        };
+      const ordinaryHtml = await clipboardHtml(page);
+      expect(ordinaryHtml).toMatch(/<h1[^>]*>.*Clipboard heading.*<\/h1>/s);
+      expect(ordinaryHtml).toContain('href="https://example.com/selection"');
+      expect(ordinaryHtml).toMatch(/<td[^>]*>.*One.*<\/td>.*<td[^>]*>.*Two.*<\/td>/s);
+      expect(ordinaryHtml).not.toContain("code-block-viewport");
+      await richSelection.locator("strong").evaluate((element) => {
+        const text = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode()!;
+        window.getSelection()?.setBaseAndExtent(text, 0, text, 4);
       });
-      expect(ordinaryCopy).toEqual({
-        heading: "Clipboard heading",
-        bold: "Bold words",
-        href: "https://example.com/selection",
-        cells: ["One", "Two"],
-      });
+      await richSelection.locator("strong").click({ button: "right", position: { x: 5, y: 5 } });
+      await menu.getByRole("menuitem", { name: "Copy", exact: true }).click();
+      expect(await clipboardHtml(page)).toMatch(/<strong[^>]*>.*Bold.*<\/strong>/s);
       const codeWithNonbreakingSpace = page.locator(
         '.chat-bubble[data-entry-id="copy-nonbreaking-code"]',
       );

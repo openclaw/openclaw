@@ -1,5 +1,6 @@
 import { registryFor } from "../components/overlay-registry.ts";
 import { resolveTransientContainer } from "../components/transient-container.ts";
+import { listen } from "./reactive/listener.ts";
 
 let clipboardWriteAttempt = 0;
 
@@ -19,14 +20,14 @@ export function copySelection(data: { text: string; html: string }): boolean {
     event.preventDefault();
     wroteData = true;
   };
-  document.addEventListener("copy", writeData, { capture: true });
+  const stop = listen(document, "copy", writeData, { capture: true });
   try {
     const copied = document.execCommand("copy");
     return copied && wroteData;
   } catch {
     return false;
   } finally {
-    document.removeEventListener("copy", writeData, { capture: true });
+    stop();
   }
 }
 

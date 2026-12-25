@@ -26,6 +26,12 @@ function selectedMathElements(range: Range) {
 export function selectedMathHtml(range: Range, text: string) {
   const html = document.createElement("div");
   html.append(range.cloneContents());
+  for (const wrapper of html.getElementsByClassName("code-block-wrapper--json")) {
+    const hidden = wrapper.classList.contains("is-json-raw")
+      ? "code-block-json-tree"
+      : "code-block-viewport";
+    wrapper.getElementsByClassName(hidden)[0]?.remove();
+  }
   const copies = Array.from(html.getElementsByTagName("openclaw-markdown-math"));
   const originals = selectedMathElements(range);
   if (copies.length === 0 && originals.length > 0) {
@@ -40,13 +46,12 @@ export function selectedMathHtml(range: Range, text: string) {
   }
   const ancestor = range.commonAncestorContainer;
   const root = ancestor instanceof Element ? ancestor : ancestor.parentElement;
-  const link = root?.closest("a");
-  if (link) {
-    const copy = link.cloneNode(false);
-    while (html.firstChild) {
-      copy.appendChild(html.firstChild);
-    }
+  let parent = root;
+  while (parent?.matches("a, strong, em, code, s, del")) {
+    const copy = parent.cloneNode(false);
+    [...html.childNodes].forEach((child) => copy.appendChild(child));
     html.append(copy);
+    parent = parent.parentElement;
   }
   for (const anchor of html.getElementsByTagName("a")) {
     anchor.setAttribute("href", anchor.href);
