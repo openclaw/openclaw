@@ -173,7 +173,7 @@ export type SqliteWalMaintenanceOptions = SqliteWalCheckpointOptions & {
   checkpointMode?: SqliteWalCheckpointMode;
   runMaintenance?: (operation: () => boolean) => boolean;
   isScheduledMaintenanceSuspended?: () => boolean;
-  flushLargeWal?: (databasePath: string) => Promise<void> | undefined;
+  flushLargeWal?: () => Promise<void>;
 };
 
 export type SqliteConnectionPragmaOptions = SqliteWalMaintenanceOptions & {
@@ -632,7 +632,7 @@ function configureSqliteWalMaintenanceInternal(
       return budget;
     },
     () => stopCheckpointTick?.(),
-    () => (options.databasePath ? options.flushLargeWal?.(options.databasePath) : undefined),
+    options.flushLargeWal,
   );
   const schedule = (phase: string, intervalMs: number, run: () => Promise<void>) =>
     runInDetachedAsyncContext(() =>

@@ -4,6 +4,7 @@ import { sqliteSchedulerClock } from "../infra/sqlite-maintenance-fixture.test-s
 import { flushLargeSqliteWal } from "../infra/sqlite-wal-flush.js";
 import * as walWriteAdmission from "../infra/sqlite-wal-write-admission.js";
 import { EMERGENCY_SQLITE_WAL_BYTES } from "../infra/sqlite-wal.js";
+import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { agentDatabaseBorrowers } from "./openclaw-agent-db-borrower.js";
 import { useAgentDatabaseDirectories } from "./openclaw-agent-db-lifecycle.test-support.js";
 import {
@@ -30,11 +31,11 @@ it("copies a large log off the writer before its checkpoint tick, once per log",
   insert.run("large", bytes);
   const copiedBeforeCheckpoint: number[] = [];
   const prepare = db.prepare.bind(db);
-  vi.spyOn(db, "prepare").mockImplementation((sql, ...options) => {
+  vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
     if (sql.includes("wal_checkpoint")) {
       copiedBeforeCheckpoint.push(fs.statSync(path).size);
     }
-    return prepare(sql, ...options);
+    return prepare(sql);
   });
 
   await clock.advanceBy(10_000);
@@ -42,19 +43,29 @@ it("copies a large log off the writer before its checkpoint tick, once per log",
 
   insert.run("small", 1);
   expect(fs.statSync(`${path}-wal`).size).toBeGreaterThan(bytes);
-  expect(flushLargeSqliteWal(path)).toBeUndefined();
+  const modified = () => fs.statSync(path, { bigint: true }).mtimeNs;
+  const before = modified();
+  await flushLargeSqliteWal(path);
+  expect(modified()).toBe(before);
   await walMaintenance.stop();
 });
 
 it("settles when a log flush fails so the checkpoint tick can continue", async () => {
-  const path = `${roots.make("agent-wal-flush-failure-")}/broken.sqlite`;
+  const root = roots.make("agent-wal-flush-failure-");
+  const path = `${root}/broken.sqlite`;
+  const file = `${root}/openclaw.log`;
   const log = Buffer.alloc(5 * 1024 * 1024);
   log.writeUInt32BE(4096, 8);
   fs.writeFileSync(path, "not a database".repeat(100));
   fs.writeFileSync(`${path}-wal`, log);
-  const flushing = flushLargeSqliteWal(path);
-  expect(flushing).toBeDefined();
-  await expect(flushing).resolves.toBeUndefined();
+  setLoggerOverride({ level: "warn", consoleLevel: "silent", file });
+  try {
+    await flushLargeSqliteWal(path);
+    await flushLogger();
+    expect(fs.readFileSync(file, "utf8")).toContain("SQLite log flush failed");
+  } finally {
+    setLoggerOverride(null);
+  }
 });
 
 describe("openclaw agent WAL maintenance priority", () => {

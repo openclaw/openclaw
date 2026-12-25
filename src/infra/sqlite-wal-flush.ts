@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import fs from "node:fs";
+import { open, realpath } from "node:fs/promises";
 import { Worker } from "node:worker_threads";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { hasErrnoCode } from "./errno.js";
@@ -17,11 +17,11 @@ const WAL_SALT_BYTES = 8;
 
 // https://sqlite.org/fileformat2.html#walformat: only frames carrying the header's salts are live,
 // so the file's size alone overstates a log that SQLite has already restarted.
-function isSqliteWalLarge(walPath: string): boolean {
-  const fd = fs.openSync(walPath, "r");
+async function isSqliteWalLarge(walPath: string): Promise<boolean> {
+  const file = await open(walPath, "r");
   try {
     const header = Buffer.alloc(WAL_HEADER_BYTES);
-    if (fs.readSync(fd, header, 0, WAL_HEADER_BYTES, 0) !== WAL_HEADER_BYTES) {
+    if ((await file.read(header, 0, WAL_HEADER_BYTES, 0)).bytesRead !== WAL_HEADER_BYTES) {
       return false;
     }
     const frameBytes = WAL_FRAME_HEADER_BYTES + header.readUInt32BE(8);
@@ -29,11 +29,11 @@ function isSqliteWalLarge(walPath: string): boolean {
     const salts = Buffer.alloc(WAL_SALT_BYTES);
     const position = WAL_HEADER_BYTES + frame * frameBytes + 8;
     return (
-      fs.readSync(fd, salts, 0, WAL_SALT_BYTES, position) === WAL_SALT_BYTES &&
+      (await file.read(salts, 0, WAL_SALT_BYTES, position)).bytesRead === WAL_SALT_BYTES &&
       salts.equals(header.subarray(16, 24))
     );
   } finally {
-    fs.closeSync(fd);
+    await file.close();
   }
 }
 
@@ -49,21 +49,17 @@ async function runFlushWorker(databasePath: string): Promise<void> {
   }
 }
 
-export function flushLargeSqliteWal(databasePath: string): Promise<void> | undefined {
-  const report = (error: unknown) => {
+export async function flushLargeSqliteWal(databasePath: string): Promise<void> {
+  try {
+    const physicalPath = await realpath(databasePath);
+    if (await isSqliteWalLarge(`${physicalPath}-wal`)) {
+      await runFlushWorker(physicalPath);
+    }
+  } catch (error) {
     if (!hasErrnoCode(error, "ENOENT")) {
       createSubsystemLogger("infra/sqlite-wal").warn(
         `SQLite log flush failed: ${formatErrorMessage(error)}`,
       );
     }
-  };
-  try {
-    const physicalPath = fs.realpathSync.native(databasePath);
-    return isSqliteWalLarge(`${physicalPath}-wal`)
-      ? runFlushWorker(physicalPath).catch(report)
-      : undefined;
-  } catch (error) {
-    report(error);
-    return undefined;
   }
 }

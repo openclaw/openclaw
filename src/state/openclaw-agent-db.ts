@@ -434,7 +434,7 @@ function* openOpenClawAgentDatabaseSteps(
         walMaintenance = configureSqliteConnectionPragmas(db, {
           busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
           autoCheckpointPages: 0,
-          flushLargeWal: flushLargeSqliteWal,
+          flushLargeWal: () => flushLargeSqliteWal(pathname),
           databaseLabel: `openclaw-agent:${agentId}`,
           databasePath: pathname,
           foreignKeys: true,
