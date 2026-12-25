@@ -807,13 +807,18 @@ export function registerMcpCli(program: Command) {
       if (!opts.clear && opts.include === undefined && opts.exclude === undefined) {
         fail("Specify --include, --exclude, or --clear.");
       }
+      const include = parseCsvList(opts.include);
+      const exclude = parseCsvList(opts.exclude);
+      if ((opts.include !== undefined && !include) || (opts.exclude !== undefined && !exclude)) {
+        const label = opts.include !== undefined && !include ? "--include" : "--exclude";
+        fail(
+          `${label} must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.`,
+        );
+      }
       const result = await updateMcpTools({
         name,
         replace: opts.clear,
-        tools: {
-          include: parseCsvList(opts.include, "--include"),
-          exclude: parseCsvList(opts.exclude, "--exclude"),
-        },
+        tools: { include, exclude },
       });
       if (!result.ok) {
         fail(result.error);

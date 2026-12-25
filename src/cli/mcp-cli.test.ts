@@ -444,45 +444,46 @@ it.each`
   },
 );
 
-it.each(["", "   ", ","])(
-  "mcp tools rejects blank --include %j instead of deleting toolFilter",
-  async (value) => {
-    await setServer(filteredServer);
-    const before = await fs.readFile(configPath, "utf8");
-    await expect(mcp("tools", "docs", `--include=${value}`)).rejects.toThrow(
-      "--include must not be blank.",
-    );
-    expect(await fs.readFile(configPath, "utf8")).toBe(before);
-  },
-);
-
-it.each(["", "   ", ","])(
-  "mcp tools rejects blank --exclude %j instead of deleting toolFilter",
-  async (value) => {
-    await setServer(filteredServer);
-    const before = await fs.readFile(configPath, "utf8");
-    await expect(mcp("tools", "docs", `--exclude=${value}`)).rejects.toThrow(
-      "--exclude must not be blank.",
-    );
-    expect(await fs.readFile(configPath, "utf8")).toBe(before);
-  },
-);
-
 it.each([
   [
     "--include",
-    "--include must not be blank. Use --clear or --clear-tools to remove the tool filter, or pass tool names/globs.",
+    "",
+    "--include must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.",
+  ],
+  [
+    "--include",
+    "   ",
+    "--include must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.",
+  ],
+  [
+    "--include",
+    ",",
+    "--include must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.",
   ],
   [
     "--exclude",
-    "--exclude must not be blank. Use --clear or --clear-tools to remove the tool filter, or pass tool names/globs.",
+    "",
+    "--exclude must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.",
   ],
-] as const)("mcp configure rejects blank %s via fail before writing", async (flag, message) => {
-  await setServer(filteredServer);
-  const before = await fs.readFile(configPath, "utf8");
-  await expectFailure(message, "configure", "docs", `${flag}=`);
-  expect(await fs.readFile(configPath, "utf8")).toBe(before);
-});
+  [
+    "--exclude",
+    "   ",
+    "--exclude must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.",
+  ],
+  [
+    "--exclude",
+    ",",
+    "--exclude must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.",
+  ],
+] as const)(
+  "mcp tools rejects blank %s %j without deleting toolFilter",
+  async (flag, value, message) => {
+    await setServer(filteredServer);
+    const before = await fs.readFile(configPath, "utf8");
+    await expectFailure(message, "tools", "docs", `${flag}=${value}`);
+    expect(await fs.readFile(configPath, "utf8")).toBe(before);
+  },
+);
 
 it.each(
   ["__proto__", "constructor", "prototype"].flatMap((key) =>

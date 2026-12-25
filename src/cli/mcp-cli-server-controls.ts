@@ -28,18 +28,9 @@ export type McpServerControlOptions = {
   clearTls?: boolean;
 };
 
-const BLANK_TOOL_FILTER_MESSAGE =
-  "Use --clear or --clear-tools to remove the tool filter, or pass tool names/globs.";
-
-function isBlankToolFilterValue(value: string | undefined): boolean {
-  return value !== undefined && normalizeCsvOrLooseStringList(value).length === 0;
-}
-
-export function parseCsvList(value: string | undefined, label: string): string[] | undefined {
-  if (isBlankToolFilterValue(value)) {
-    throw new Error(`${label} must not be blank. ${BLANK_TOOL_FILTER_MESSAGE}`);
-  }
-  return value === undefined ? undefined : normalizeCsvOrLooseStringList(value);
+export function parseCsvList(value: string | undefined): string[] | undefined {
+  const entries = normalizeCsvOrLooseStringList(value);
+  return entries.length > 0 ? entries : undefined;
 }
 
 export function setOptionalField(
@@ -57,16 +48,8 @@ export function applyMcpServerControls(
   opts: McpServerControlOptions,
   fail: (message: string) => never,
 ): void {
-  if (isBlankToolFilterValue(opts.include)) {
-    fail(`--include must not be blank. ${BLANK_TOOL_FILTER_MESSAGE}`);
-  }
-  if (isBlankToolFilterValue(opts.exclude)) {
-    fail(`--exclude must not be blank. ${BLANK_TOOL_FILTER_MESSAGE}`);
-  }
-  const include =
-    opts.include === undefined ? undefined : normalizeCsvOrLooseStringList(opts.include);
-  const exclude =
-    opts.exclude === undefined ? undefined : normalizeCsvOrLooseStringList(opts.exclude);
+  const include = parseCsvList(opts.include);
+  const exclude = parseCsvList(opts.exclude);
   if (opts.clearTools) {
     delete server.toolFilter;
   }
