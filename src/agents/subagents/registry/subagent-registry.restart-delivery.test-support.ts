@@ -305,6 +305,8 @@ export function registerRequesterRestartDeliveryTests<Response>({
     await registry.activateSubagentRegistry(() => context);
     await flushOwnedWork();
     if (endTurn) {
+      await registry.testing.sweepOnceForTests();
+      await flushOwnedWork();
       expect(getRequesterWakeCalls()).toHaveLength(0);
       endTurn();
       await saveParent({ ...parent, lastRunId: turnRunId, status: "done", endedAt: at(10) });
