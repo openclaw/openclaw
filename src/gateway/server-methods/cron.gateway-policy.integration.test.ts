@@ -2164,7 +2164,7 @@ it("offers account recovery only when the current sign-in can authorize future r
 it("requires target access to offer account recovery and paused execution authorization", async () => {
   await withSharedOwner(async ({ cron, rpc, source, context, stateDir }) => {
     const cfg = rolePolicyConfig();
-    cfg.agents = { list: [{ id: "main", default: true }, { id: "other" }] };
+    cfg.agents = { entries: { main: {}, other: {} } };
     const email = "target-access-owner@example.test";
     const scopes: GatewayOperatorRoleDefinition["scopes"] = ["operator.read", "operator.write"];
     expectDefined(cfg.gateway, "Gateway config").auth = {
