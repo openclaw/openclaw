@@ -209,6 +209,7 @@ const sourceFiles = [
   "en-file-preview.ts",
   "en-processes.ts",
   "en-labs.ts",
+  "en-learned-skill.ts",
   "en-login.ts",
   "en-link-reader.ts",
   "en-github.ts",

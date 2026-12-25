@@ -1,6 +1,7 @@
 import activeMemoryPresentation from "../../../../extensions/active-memory/control-ui.presentation.json" with { type: "json" };
 import memoryWikiPresentation from "../../../../extensions/memory-wiki/control-ui.presentation.json" with { type: "json" };
 import type { TranslationMap } from "../lib/types.ts";
+import { learnedSkillCopy } from "./en-learned-skill.ts";
 import { registerModelProviderAuthEnglish } from "./en-model-provider-auth.ts";
 import { registerPreferencesEnglish } from "./en-preferences.ts";
 import { registerSettingsSidebarEnglish } from "./en-settings-sidebar.ts";
@@ -202,7 +203,7 @@ const enSettings = {
       empty: "No skills found.",
       missing: "Missing: {items}",
       reason: "Reason: {items}",
-      learnedAlwaysOn: "Learned skill — archive in Workshop to hide",
+      learnedAlwaysOn: learnedSkillCopy.learnedAlwaysOn,
       updateError: "Couldn’t confirm the reset to default skills.",
     },
     channels: {

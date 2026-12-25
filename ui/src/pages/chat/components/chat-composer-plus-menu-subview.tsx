@@ -3,6 +3,7 @@ import { pathForRoute } from "../../../app-route-paths.ts";
 import { HeaderSearchField, HeaderSearchToggle } from "../../../components/solid/header-search.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { MenuEntry, MenuItem } from "../../../components/solid/menu.tsx";
+import { registerLearnedSkillEnglish } from "../../../i18n/locales/en-learned-skill.ts";
 import { registerMcpEnglish } from "../../../i18n/locales/en-mcp.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import {
@@ -39,6 +40,7 @@ import type {
   ChatComposerPlusMenuSubviewProps,
 } from "./chat-composer-plus-menu.types.ts";
 
+registerEnglishCatalog(registerLearnedSkillEnglish);
 registerEnglishCatalog(registerMcpEnglish);
 
 function libraryRows(menu: ChatComposerPlusMenuContentProps, query: string): MenuEntry[] {
@@ -81,20 +83,34 @@ function skillRows(
       ),
     ];
     for (const skill of group) {
+      const learnedNote =
+        skill.learned && skill.enabled ? t("agents.skillsPanel.learnedAlwaysOn") : undefined;
+      const row = renderCapabilityToggleRow({
+        value: `skill:${skill.key}`,
+        label: skill.name,
+        emoji: skill.emoji,
+        skill: true,
+        checked: skill.enabled,
+        disabled: unavailable || skill.learned || menu.mutationBlockedReason !== null,
+        title: skill.missingDeps
+          ? t("chat.composer.menu.depsMissing")
+          : skill.blocked
+            ? t("chat.composer.menu.skillBlocked")
+            : (learnedNote ?? menu.mutationBlockedReason),
+      });
       groupRows.push({
-        ...renderCapabilityToggleRow({
-          value: `skill:${skill.key}`,
-          label: skill.name,
-          emoji: skill.emoji,
-          skill: true,
-          checked: skill.enabled,
-          disabled: unavailable || menu.mutationBlockedReason !== null,
-          title: skill.missingDeps
-            ? t("chat.composer.menu.depsMissing")
-            : skill.blocked
-              ? t("chat.composer.menu.skillBlocked")
-              : menu.mutationBlockedReason,
-        }),
+        ...row,
+        ...(learnedNote
+          ? {
+              class: [row.class, "agent-chat__capability-menu-item--learned"],
+              content: (
+                <span class="agent-chat__capability-menu-label">
+                  <span>{skill.name}</span>
+                  <span class="agent-chat__capability-menu-note">{learnedNote}</span>
+                </span>
+              ),
+            }
+          : {}),
         ...(unavailable ? { type: undefined, checked: undefined, details: undefined } : {}),
       });
     }
@@ -129,6 +145,13 @@ function sessionToolSettings(menu: ChatComposerPlusMenuContentProps): MenuEntry[
   }
   for (const [key, enabled] of Object.entries(overrides?.skills ?? {})) {
     const skill = menu.skills?.find((entry) => entry.key === key);
+    if (skill?.learned) {
+      settings.push(
+        menuSection(`skill-setting:${key}`, skill.name),
+        renderCapabilityMenuState(`learned-skill:${key}`, t("agents.skillsPanel.learnedAlwaysOn")),
+      );
+      continue;
+    }
     settings.push(
       menuSection(
         `skill-setting:${key}`,

@@ -908,6 +908,54 @@ it("expands one server at a time and keeps switch and bulk tool actions separate
   });
 });
 
+it("keeps a learned skill on and locked in a chat that saved it as off", async () => {
+  const skill = (name: string, source: string) => ({
+    name,
+    skillKey: name,
+    source,
+    disabled: false,
+    blockedByAllowlist: false,
+    blockedByAgentFilter: false,
+    missing: { anyBins: [], bins: [], env: [], config: [], os: [] },
+  });
+  const client = {
+    request: async () => ({
+      skills: [
+        skill("weekly-notes", "openclaw-workshop"),
+        skill("team-notes", "openclaw-workspace"),
+      ],
+    }),
+  } as unknown as GatewayBrowserClient;
+  const catalog = new ComposerSkillCatalog(() => {});
+  catalog.load(client, 1, "main", () => true);
+  await catalog.read("main");
+  const toolOverrides = { skills: { "weekly-notes": false, "team-notes": false } };
+  const [selected, setSelected] = createSignal<Menu["view"]>("skills");
+  const view = mountSolid(() => (
+    <ChatComposerPlusMenu
+      menu={makeMenu({
+        open: true,
+        view: selected(),
+        toolOverrides,
+        capabilityMenu: makeCapabilities({ skills: catalog.rows("main", toolOverrides) }),
+      })}
+    />
+  ));
+  await waitForMenuControl(view, "menuitemcheckbox", "weekly-notes");
+  const row = (name: string) => view.getByRole("menuitemcheckbox", { name, hidden: true });
+  const learned = "Learned skill — archive in Workshop to hide";
+  expect(row("weekly-notes").getAttribute("aria-checked")).toBe("true");
+  expect(row("weekly-notes").hasAttribute("disabled")).toBe(true);
+  expect(row("weekly-notes").textContent).toContain(learned);
+  expect(row("team-notes").getAttribute("aria-checked")).toBe("false");
+  expect(row("team-notes").hasAttribute("disabled")).toBe(false);
+
+  setSelected("session-tools");
+  await waitForSolid(() => expect(view.getByText("2 custom settings")).not.toBeNull());
+  expect(view.getByText(learned)).not.toBeNull();
+  expect(view.getAllByText("Saved as off")).toHaveLength(1);
+});
+
 async function openDocsTools(overrides: Parameters<typeof makeCapabilities>[0]) {
   const menu = makeMenu({
     open: true,
