@@ -4348,38 +4348,48 @@ extension TalkModeManager {
 
     private func handleRealtimeRelayStatus(_ status: String, interrupted: Bool) {
         self.realtimeRelayStatus = status
-        guard self.captureMode != .pushToTalk else { return }
-        let readyStatus = "Listening (Realtime)"
-        if interrupted, status == readyStatus {
-            self.markRealtimeSessionReady()
-        }
-        _ = self.updateRealtimeStatus(interrupted ? "Reconnecting" : status, readyStatus: readyStatus)
+        self.showRealtimeRelayStatus(interrupted: interrupted)
     }
 
     func handleRealtimeRelayStarted(interrupted: Bool) {
         self.markRealtimeSessionReady()
         if interrupted {
-            self.handleRealtimeRelayInterruption(true)
+            self.showRealtimeRelayStatus(interrupted: true)
         }
     }
 
     func handleRealtimeRelaySpeaking(_ speaking: Bool, interrupted: Bool) {
         self.isRealtimeRelaySpeaking = speaking
-        if speaking {
-            self.realtimeRelayStatus = "Speaking"
-        }
-        guard !interrupted else { return }
-        self.isSpeaking = speaking
-        if speaking {
-            self.isListening = false
-            self.phase = .speaking
+        if !interrupted {
+            self.showRealtimeRelayPlayback()
         }
     }
 
     func handleRealtimeRelayInterruption(_ interrupted: Bool) {
-        self.handleRealtimeRelayStatus(self.realtimeRelayStatus, interrupted: interrupted)
+        self.showRealtimeRelayStatus(interrupted: interrupted)
         if !interrupted {
-            self.isSpeaking = self.isRealtimeRelaySpeaking
+            self.showRealtimeRelayPlayback()
+        }
+    }
+
+    private func showRealtimeRelayStatus(interrupted: Bool) {
+        guard self.captureMode != .pushToTalk else { return }
+        let readyStatus = "Listening (Realtime)"
+        if interrupted, self.realtimeRelayStatus == readyStatus {
+            self.markRealtimeSessionReady()
+        }
+        _ = self.updateRealtimeStatus(
+            interrupted ? "Reconnecting" : self.realtimeRelayStatus,
+            readyStatus: readyStatus)
+    }
+
+    private func showRealtimeRelayPlayback() {
+        self.isSpeaking = self.isRealtimeRelaySpeaking
+        if self.isSpeaking {
+            self.isListening = false
+            self.phase = .speaking
+        } else if self.phase == .speaking {
+            self.showRealtimeRelayStatus(interrupted: false)
         }
     }
 
