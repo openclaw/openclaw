@@ -9,6 +9,7 @@ import {
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
+  openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import { withEnvAsync } from "../../test-utils/env.js";
@@ -250,6 +251,22 @@ describe("legacy main session migration", () => {
       outcomes: [{ kind: "not-armed", detail: "owner-unresolved" }],
     });
     expect(result.warnings[0]).toContain("agents.defaults.sessionStore.agentId");
+  });
+
+  it("does not let the JSON store of a former database hold back other repairs", async () => {
+    const { cfg, env, stateDir } = createFixture();
+    openOpenClawAgentDatabase({ agentId: "ops", env, path: databasePath(stateDir, "former") });
+    closeOpenClawAgentDatabasesForTest();
+    const store = path.join(stateDir, "agents", "former", "sessions", "sessions.json");
+    fs.mkdirSync(path.dirname(store), { recursive: true });
+    fs.writeFileSync(store, "{}");
+
+    const result = await migrate({ cfg, env }, "doctor-fix");
+
+    expect(result.onlyFormerStoresBlock).toBe(true);
+    expect(result.outcomes).toContainEqual(
+      expect.objectContaining({ formerStore: true, kind: "legacy-json-store" }),
+    );
   });
 
   it("keeps detection non-throwing for unreadable stores", async () => {

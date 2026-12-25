@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Compilable } from "kysely";
+import { note } from "../../packages/terminal-core/src/note.js";
 import { listSessionEntryKeysReadOnly } from "../config/sessions/session-accessor.js";
 import { publishSessionEntryCacheInvalidation } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
 import { attachSessionEntrySnapshots } from "../config/sessions/session-entry-snapshot-values.js";
@@ -116,23 +117,30 @@ export async function repairReservedIncognitoSessionKeys(params: {
     signal?.throwIfAborted();
     if (!operation.ok) {
       inspectionFailed = true;
-    } else if (operation.value.found) {
-      for (const key of operation.value.value) {
-        occupiedKeys.add(key);
-      }
+      return undefined;
     }
+    if (!operation.value.found) {
+      return undefined;
+    }
+    for (const key of operation.value.value) {
+      occupiedKeys.add(key);
+    }
+    return operation.value.value;
   };
   for (const target of targets) {
     await inspect(target);
   }
-  if (
-    !isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS) ||
-    journalRenames.length > 0 ||
-    [...occupiedKeys].some(isIncognitoSessionKey)
-  ) {
+  if (!isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS)) {
     for (const target of listFormerAgentDatabaseTargets(params.cfg, params.env).map(withOptions)) {
-      targets.push(target);
-      await inspect(target);
+      const keys = await inspect(target);
+      if (journalRenames.some((rename) => keys?.has(rename.from) && keys.has(rename.to))) {
+        note(
+          `Did not replay saved session-key renames in ${target.target.sqlitePath}: it already holds a destination key. The file is unchanged.`,
+          "Doctor warnings",
+        );
+      } else {
+        targets.push(target);
+      }
     }
   }
   const reservedKeys = new Set([...occupiedKeys].filter(isIncognitoSessionKey));
@@ -213,6 +221,12 @@ export async function repairReservedIncognitoSessionKeys(params: {
         await closeOpenClawAgentDatabaseByPathAsync(target.sqlitePath);
       }
     }
+  }
+  if (
+    isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS) &&
+    listFormerAgentDatabaseTargets(params.cfg, params.env).length > 0
+  ) {
+    return { found: pendingKeys.size, repaired: renames.length };
   }
   runOpenClawStateWriteTransaction(
     (database) => deleteRepairJournal(database.db),

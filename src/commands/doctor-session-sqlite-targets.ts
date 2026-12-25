@@ -6,6 +6,7 @@ import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { loadConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
+import { createDatabaseFolderOwnerResolver } from "../config/sessions/session-database-folder-owner.js";
 import { selectSessionStoreMaintenanceTargets } from "../config/sessions/targets-maintenance.js";
 import {
   resolveAgentSessionStoreTargetsSync,
@@ -21,7 +22,6 @@ import {
   type SessionSqliteMigrationTargetInput,
 } from "../infra/session-sqlite-migration-manifest.js";
 import {
-  listFormerAgentDatabaseTargets,
   projectExistingAgentDatabaseTargets,
   resolveTargetSqlitePath,
 } from "../infra/session-sqlite-migration-readers.js";
@@ -31,6 +31,7 @@ import {
 } from "../infra/sqlite-files.js";
 import {
   LEGACY_IMPLICIT_AGENT_ID,
+  normalizeAgentId,
   normalizeAgentIdSelectorStrict,
   normalizeAgentIdStrict,
 } from "../routing/session-key.js";
@@ -95,17 +96,14 @@ export function deferFormerStoreImports(
   if (!["import", "dry-run", "validate"].includes(params.mode)) {
     return targets;
   }
-  const former = new Set(
-    listFormerAgentDatabaseTargets(params.cfg, params.env).map((target) => target.sqlitePath),
-  );
-  if (former.size === 0) {
-    return targets;
-  }
+  const resolveFolderOwner = createDatabaseFolderOwnerResolver(params.cfg);
   return targets.filter((target) => {
-    if (
-      target.storePath.endsWith(".sqlite") ||
-      !former.has(resolveTargetSqlitePath(target, params.env))
-    ) {
+    if (target.storePath.endsWith(".sqlite")) {
+      return true;
+    }
+    const folderAgentId = normalizeAgentId(target.agentId);
+    const owner = resolveFolderOwner(folderAgentId, resolveTargetSqlitePath(target, params.env));
+    if (owner.confirmed && owner.agentId === folderAgentId) {
       return true;
     }
     note(

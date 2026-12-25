@@ -5,6 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { TextDecoder } from "node:util";
 import { safeStatSync } from "@openclaw/fs-safe/path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { note } from "../../packages/terminal-core/src/note.js";
 import {
   classifySessionFileEntry,
   migrateSessionFileEntryToCurrentVersion,
@@ -590,6 +591,8 @@ export function resolveTargetSqlitePath(
   return resolveOpenClawAgentSqlitePath(resolveTargetSqliteOptions(target, env));
 }
 
+const deferredByUpdate = new Set<string>();
+
 export function projectExistingAgentDatabaseTargets(
   targets: readonly SessionStoreTarget[],
   env: NodeJS.ProcessEnv,
@@ -600,7 +603,7 @@ export function projectExistingAgentDatabaseTargets(
   const isRetained = createRetainedAgentDatabaseMatcher(env, () =>
     resolveConfiguredAgentDatabaseTargets(cfg, { env }),
   );
-  const resolveFolderOwner = createDatabaseFolderOwnerResolver(cfg, env);
+  const resolveFolderOwner = createDatabaseFolderOwnerResolver(cfg);
   return targets.flatMap((target) => {
     if (
       isRetained(target.storePath, target.agentId) ||
@@ -622,12 +625,17 @@ export function projectExistingAgentDatabaseTargets(
       return [{ agentId: owner.agentId, sqlitePath, storePath: target.storePath }];
     }
     // Repairs that move or merge history must not see a former database.
-    if (
-      !options.includeFormerOwners ||
-      isTruthyEnvValue(env.OPENCLAW_UPDATE_IN_PROGRESS) ||
-      !owner.confirmed ||
-      isRetained(sqlitePath, owner.agentId)
-    ) {
+    if (!options.includeFormerOwners || !owner.confirmed || isRetained(sqlitePath, owner.agentId)) {
+      return [];
+    }
+    if (isTruthyEnvValue(env.OPENCLAW_UPDATE_IN_PROGRESS)) {
+      if (!deferredByUpdate.has(sqlitePath)) {
+        deferredByUpdate.add(sqlitePath);
+        note(
+          `Did not update ${sqlitePath} during the update: it is a former database of agent "${owner.agentId}". Run openclaw doctor --fix to update it, or leave it as it is.`,
+          "Doctor warnings",
+        );
+      }
       return [];
     }
     return [{ agentId: owner.agentId, sqlitePath, storePath: sqlitePath }];

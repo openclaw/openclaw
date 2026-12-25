@@ -94,6 +94,7 @@ function resolveArmingDecision(cfg: OpenClawConfig, legacyAgentId: string): Armi
 
 type ResolvedPhysicalStores = {
   jsonPaths: string[];
+  formerJsonPaths: string[];
   stores: PhysicalStore[];
   /** Databases of a former folder. They are only read, never migrated. */
   formerStores: PhysicalStore[];
@@ -165,6 +166,7 @@ function resolvePhysicalStores(params: {
   const isSameDatabasePath = createOpenClawAgentDatabasePathMatcher();
   const physicalStoreKey = isSameDatabasePath.createIndex();
   const jsonPaths = new Set<string>();
+  const formerJsonPaths = new Set<string>();
   const unreadable: LegacyMainSessionMigrationOutcome[] = [];
   const warnings: string[] = [];
   const recordUnreadable = (storePath: string, error: unknown) => {
@@ -193,7 +195,7 @@ function resolvePhysicalStores(params: {
       return [];
     }
   });
-  const resolveFolderOwner = createDatabaseFolderOwnerResolver(params.cfg, params.env);
+  const resolveFolderOwner = createDatabaseFolderOwnerResolver(params.cfg);
   const formerStores = new Map<string, PhysicalStore>();
   for (const { target, resolved } of selectSessionStoreMaintenanceTargets(candidates, {
     ...params,
@@ -215,6 +217,10 @@ function resolvePhysicalStores(params: {
       const folderAgentId = normalizeAgentId(resolved.agentId ?? target.agentId);
       const owner = resolveFolderOwner(folderAgentId, resolved.path);
       if (!owner.confirmed || owner.agentId !== folderAgentId) {
+        const jsonPath = path.resolve(target.storePath);
+        if (jsonPaths.delete(jsonPath)) {
+          formerJsonPaths.add(jsonPath);
+        }
         formerStores.set(resolved.path, {
           databaseAgentId: normalizeAgentId(owner.agentId),
           ownerStorePath: resolved.path,
@@ -238,6 +244,7 @@ function resolvePhysicalStores(params: {
   }
   return {
     jsonPaths: [...jsonPaths],
+    formerJsonPaths: [...formerJsonPaths],
     stores: [...stores.values()],
     // One file can be reached by several candidates; an active one wins.
     formerStores: [...formerStores.values()].filter(
@@ -453,6 +460,7 @@ async function migrateLegacyMainSessionKeysInternal(
         rowsMayExist =
           resolved.unreadable.length > 0 ||
           resolved.jsonPaths.length > 0 ||
+          resolved.formerJsonPaths.length > 0 ||
           findFormerStoresWithLegacyRows({
             env,
             legacyAgentId,
@@ -496,6 +504,12 @@ async function migrateLegacyMainSessionKeysInternal(
       kind: "legacy-json-store" as const,
       paths: [pathname],
       detail: "Doctor must migrate JSON sessions to SQLite before legacy-main key migration",
+    })),
+    ...resolved.formerJsonPaths.map((pathname) => ({
+      formerStore: true as const,
+      kind: "legacy-json-store" as const,
+      paths: [pathname],
+      detail: "JSON store of a former agent database was not imported",
     })),
     ...resolved.unreadable,
   ];
