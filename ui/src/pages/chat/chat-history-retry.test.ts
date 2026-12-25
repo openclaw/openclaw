@@ -2088,6 +2088,11 @@ describe("shared chat history transient recovery", () => {
   );
 
   it.each([
+    ["first", "unkeyed final"],
+    ["first", "same run tool"],
+    ["first", "mixed activity"],
+    ["first window", "same run mixed"],
+    ["first server", "unkeyed final"],
     ["late", "tool"],
     ["late", "same run tool"],
     ["late", "mixed activity"],
@@ -2122,20 +2127,24 @@ describe("shared chat history transient recovery", () => {
         __openclaw: { id: "friday-time", seq: 4, runId: "run" },
       };
       state.chatMessages = [prompt];
-      const window = path === "window";
+      const first = path.startsWith("first");
+      const server = path === "first server";
+      const window = path.endsWith("window");
       if (window) {
         chatHistoryRequests(state).windowReset = { isCurrent: () => true };
-      } else {
+      } else if (!server) {
         setChatHistoryCursor(state, "prior");
       }
       const reload = () => loadChatHistory(state, { deferBranches: true });
       const attempt = reload();
-      if (!window) {
+      if (!window && !server) {
         socket.emitMessage(gatewaySuccessFrame(history()[0].id, { kind: "reset" }));
         await vi.advanceTimersByTimeAsync(0);
       }
-      await vi.advanceTimersByTimeAsync(31_000);
-      reply(history()[window ? 0 : 1].id, []);
+      if (!first) {
+        await vi.advanceTimersByTimeAsync(31_000);
+        reply(history()[window ? 0 : 1].id, []);
+      }
       handleChatGatewayEvent(state, {
         sessionKey: "main",
         runId: "run",
@@ -2146,10 +2155,15 @@ describe("shared chat history transient recovery", () => {
             ? { role: "assistant", content: "7:30", stopReason: "stop" }
             : live,
       });
-      await vi.advanceTimersByTimeAsync(29_000);
-      await attempt;
-      const failed = getChatHistoryLoadState(state);
-      expect(failed).toMatchObject({ phase: "failed", retryable: true });
+      await vi.advanceTimersByTimeAsync(first ? 15_000 : 29_000);
+      if (first) {
+        expect(getChatHistoryLoadState(state).phase).toBe("in-flight");
+        expect(history()).toHaveLength(window || server ? 1 : 2);
+      } else {
+        await attempt;
+        const failed = getChatHistoryLoadState(state);
+        expect(failed).toMatchObject({ phase: "failed", retryable: true });
+      }
       const before = state.chatMessages;
       const prior = state.chatHistoryCursor;
       const manual = path === "manual" ? reload() : undefined;
@@ -2162,7 +2176,7 @@ describe("shared chat history transient recovery", () => {
           lastRunId: other,
           status: "done",
           hasActiveRun: false,
-          ...(kind === "other leaf" || kind === "same run tool"
+          ...(first || kind === "other leaf" || kind === "same run tool"
             ? { activeLeafEntryId: "activity" }
             : {}),
         },
@@ -2213,15 +2227,20 @@ describe("shared chat history transient recovery", () => {
       socket.emitMessage(
         gatewaySuccessFrame(pending.id, {
           ...partial,
+          ...(server ? { windowReset: true } : {}),
           messages: kind === "activity before unrelated reply" ? [activity, later] : [activity],
         }),
       );
-      await manual;
+      await (first ? attempt : manual);
       await vi.advanceTimersByTimeAsync(0);
       await vi.dynamicImportSettled();
       expect(state.chatMessages).toBe(before);
       expect(state.chatHistoryCursor).toBe(prior);
-      expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
+      expect(getChatHistoryLoadState(state)).toMatchObject({
+        phase: "failed",
+        retryable: true,
+        ...(first ? { message: "Couldn’t load the full chat", outcome: "error" } : {}),
+      });
       const final = reload();
       const corrected = {
         role: "assistant",

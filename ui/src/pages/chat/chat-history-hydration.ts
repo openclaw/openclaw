@@ -10,6 +10,7 @@ import {
   claimControlUiSessionSwitch,
   classifyControlUiErrorOutcome,
 } from "../../app/interaction-timing.ts";
+import { t } from "../../i18n/index.ts";
 import {
   isVisibleChatHistoryMessage,
   visibleChatHistoryMessages,
@@ -82,6 +83,9 @@ import {
 } from "./terminal-message-identity.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
+type ResetOwner =
+  | ChatState["chatHistoryCursor"]
+  | ReturnType<typeof chatHistoryRequests>["windowReset"];
 type ResetRead = {
   client: NonNullable<ChatState["client"]>;
   connectionEpoch: number;
@@ -89,12 +93,7 @@ type ResetRead = {
   runId?: string;
   failure?: Extract<ReturnType<typeof chatHistoryRequests>["historyLoad"], { phase: "failed" }>;
 };
-const resetReads = new WeakMap<
-  NonNullable<
-    ChatState["chatHistoryCursor"] | ReturnType<typeof chatHistoryRequests>["windowReset"]
-  >,
-  ResetRead
->();
+const resetReads = new WeakMap<NonNullable<ResetOwner | ResetRead["failure"]>, ResetRead>();
 
 function loadHeldHistoryGap() {
   return import("./chat-history-held-gap.ts");
@@ -352,7 +351,7 @@ export async function hydrateChatHistory(
     state.chatHistoryCursor === originalCursor &&
     (turn.isCurrent() || (isCurrent() && endedHere()));
   let retainedHistory: ChatHistoryRecovery | undefined;
-  let rejection: ResetRead | undefined;
+  let resetOwner: ResetOwner;
   let beforeReset = recovered?.beforeReset;
   let retriedRunId: string | undefined;
   let beforeCursorRead = recovered?.beforeCursorRead;
@@ -487,33 +486,27 @@ export async function hydrateChatHistory(
       inputRunIds = readChatInputRunIds(state);
     }
     let cursor = readChatHistoryCursor(state);
-    const resetOwner =
-      state.chatHistoryCursor ??
-      (requests.windowReset?.isCurrent() ? requests.windowReset : undefined);
-    const prior = resetOwner && resetReads.get(resetOwner);
+    const localReset = requests.windowReset?.isCurrent() ? requests.windowReset : undefined;
+    resetOwner = state.chatHistoryCursor ?? localReset;
+    const receipt = resetOwner ?? retry;
+    const prior = receipt && resetReads.get(receipt);
     if (
       prior?.client === client &&
       prior.connectionEpoch === connectionEpoch &&
       prior.projection.scope.sessionId === atRead.scope.sessionId
     ) {
-      rejection = prior;
       if (retry && prior.failure === retry) {
         beforeReset ??= prior.projection;
         retriedRunId = prior.runId;
         cursor = undefined;
+      } else if (cursor !== undefined) {
+        beforeCursorRead ??= prior.projection;
       }
     }
-    const rememberReset = () => {
-      beforeReset ??= rejection?.projection ?? beforeCursorRead ?? atRead;
-      if (!rejection && resetOwner) {
-        rejection = { client, connectionEpoch, projection: beforeReset, runId: turn?.runId };
-        resetReads.set(resetOwner, rejection);
-      }
-    };
     if (cursor !== undefined) {
-      beforeCursorRead ??= rejection?.projection ?? getChatSessionProjection(state);
-    } else if (resetOwner) {
-      rememberReset();
+      beforeCursorRead ??= getChatSessionProjection(state);
+    } else if (localReset) {
+      beforeReset ??= atRead;
     }
     const compactReceipt = matchesOpeningReceipt(true);
     const compactOpening = shouldRequestCompactOpening(state, compactReceipt);
@@ -549,7 +542,10 @@ export async function hydrateChatHistory(
     }
     if (isHistoryCursor(response) && response.kind === "reset") {
       delete requests.sendTarget;
-      rememberReset();
+      beforeReset ??= beforeCursorRead ?? atRead;
+      if (resetOwner) {
+        resetReads.set(resetOwner, { client, connectionEpoch, projection: beforeReset });
+      }
       if (!resumedLookup && !inputSnapshot.view?.ownOnly) {
         inputSnapshot = captureInputs(state);
       }
@@ -629,12 +625,10 @@ export async function hydrateChatHistory(
     }
     const nextSessionId = historySessionId(response);
     const resetRunId = retriedRunId ?? turn?.runId;
-    const resetBoundary =
-      beforeReset ??
-      (!isHistoryCursor(response) && (response.windowReset || requests.windowReset?.isCurrent())
-        ? atRead
-        : undefined);
-    const displayed = resetRunId && resetBoundary && completedReply(state.chatMessages, resetRunId);
+    if (!isHistoryCursor(response) && (response.windowReset || requests.windowReset?.isCurrent())) {
+      beforeReset ??= atRead;
+    }
+    const displayed = resetRunId && beforeReset && completedReply(state.chatMessages, resetRunId);
     const decision =
       displayed && resetRunId && heldSession && !isHistoryCursor(response)
         ? historyReplacement?.(
@@ -646,9 +640,15 @@ export async function hydrateChatHistory(
             hasCompletedReply(response.messages, resetRunId),
           )
         : undefined;
-    if (retry && retriedRunId && decision === "incomplete") {
-      setChatHistoryLoad(state, retry);
-      return undefined;
+    if (decision === "incomplete") {
+      if (retry && retriedRunId) {
+        setChatHistoryLoad(state, retry);
+        return undefined;
+      }
+      throw new GatewayRequestError({
+        message: t("chat.historyUnavailableTitle"),
+        retryable: true,
+      });
     }
     if (
       !nextSessionId ||
@@ -824,7 +824,7 @@ export async function hydrateChatHistory(
       : (previousDisplayedLeafEntryId ?? null);
     const held = prepareHeldHistory?.(state, res, {
       heldSession,
-      beforeReset: resetBoundary,
+      beforeReset,
       nextSessionId,
       nextDisplayedLeafEntryId,
       previousMessages: previousTerminalMessages,
@@ -966,8 +966,14 @@ export async function hydrateChatHistory(
       outcome,
     } as const;
     waiting = suppressed ? { phase: "idle" } : failure;
-    if (beforeReset && rejection) {
-      rejection.failure = failure;
+    if (beforeReset) {
+      resetReads.set(resetOwner ?? failure, {
+        client,
+        connectionEpoch,
+        failure,
+        projection: beforeReset,
+        runId: retriedRunId ?? turn?.runId,
+      });
     }
     setChatHistoryLoad(state, waiting);
     if (!timedOut && !retainedFailure) {
