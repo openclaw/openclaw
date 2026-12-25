@@ -2513,6 +2513,7 @@
     "@openclaw/fs-safe": "0.29.1",
     "@openclaw/proc-safe": "0.7.0",
     "@openclaw/proxyline": "0.4.3",
+    "@opentelemetry/api": "1.9.1",
     "@opentelemetry/semantic-conventions": "1.44.0",
     "@resvg/resvg-js": "2.6.2",
     "@silvia-odwyer/photon-node": "0.3.4",
