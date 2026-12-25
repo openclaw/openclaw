@@ -3,11 +3,11 @@ import { describe, expect, it } from "vitest";
 import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import { projectCronJobThroughStorageCodec } from "../store/row-codec.js";
-import type { CronJob, CronJobCreate, CronJobPatch } from "../types.js";
+import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "../types.js";
 import { toPublicCronJob } from "../public-job.js";
 import { applyDeclarativeJobSpec, applyJobPatch, createJob } from "./jobs.js";
 
-function makeJob(overrides: Partial<CronJob> = {}): CronJob {
+function makeJob(overrides: Partial<CronStoredJob> = {}): CronStoredJob {
   return makeCronJob({
     wakeMode: "now",
     delivery: { mode: "announce", channel: "telegram", to: "-1001234567890" },

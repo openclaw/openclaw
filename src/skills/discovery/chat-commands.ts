@@ -148,12 +148,13 @@ export async function expandExplicitSkillReferencesForAgent(
   params: Omit<WorkspaceSkillCommandParams, "skillFilter" | "includeAllowlistHidden"> & {
     agentId: string;
     text: string;
+    markdownCodeLiteral?: boolean;
   },
   assertCurrent?: () => void,
 ): Promise<ReturnType<typeof expandExplicitSkillReferences> | null> {
   const { text } = params;
-  const leadingSlash = hasLeadingSlashInvocation(text);
-  if (!leadingSlash && !hasSkillReferenceCandidate(text)) {
+  const leadingSlash = hasLeadingSlashInvocation(text, params);
+  if (!leadingSlash && !hasSkillReferenceCandidate(text, params)) {
     return null;
   }
   const skillFilter = resolveEffectiveAgentSkillFilter(params.cfg, params.agentId);
@@ -182,7 +183,12 @@ export async function expandExplicitSkillReferencesForAgent(
         assertCurrent,
       )
     : skillCommands;
-  return expandExplicitSkillReferences({ text, skillCommands, allSkillCommands });
+  return expandExplicitSkillReferences({
+    text,
+    skillCommands,
+    allSkillCommands,
+    markdownCodeLiteral: params.markdownCodeLiteral,
+  });
 }
 
 export async function prepareBundledSkillCommandForWorkspace(

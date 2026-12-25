@@ -31,8 +31,14 @@ function expand(
   text: string,
   skillCommands: SkillCommandSpec[],
   allSkillCommands?: SkillCommandSpec[],
+  markdownCodeLiteral = false,
 ) {
-  return expandExplicitSkillReferences({ text, skillCommands, allSkillCommands });
+  return expandExplicitSkillReferences({
+    text,
+    skillCommands,
+    allSkillCommands,
+    markdownCodeLiteral,
+  });
 }
 
 function agentConfig(
@@ -407,8 +413,34 @@ describe("skill commands", () => {
     ["reference after a closed fence", "```\ncode\n```\nRun $hidden-skill", true],
     ["CRLF fence", "```\r\n$hidden-skill\r\n```", false],
     ["tab indented code block", "Para\n\n\t$hidden-skill code", false],
-  ])("code-region candidate detection: %s", (_name, text, expected) => {
-    expect(hasSkillReferenceCandidate(text)).toBe(expected);
+  ])("detached code-region candidate detection: %s", (_name, text, expected) => {
+    expect(hasSkillReferenceCandidate(text, { markdownCodeLiteral: true })).toBe(expected);
+  });
+
+  // Baseline oracle (pre-PR interactive syntax): without the detached opt-in,
+  // a reference inside Markdown code still selects/refuses the skill.
+  it.each([
+    ["single-backtick inline code", "Quote `$hidden-skill` literally"],
+    ["backtick fence", "Example:\n```\nRun $hidden-skill\n```\nDone"],
+    ["tilde fence", "Example:\n~~~\nRun $hidden-skill\n~~~\nDone"],
+    ["four-space indented code block", "Para\n\n    $hidden-skill code\n\nDone"],
+  ])("interactive candidate detection keeps code references: %s", (_name, text) => {
+    expect(hasSkillReferenceCandidate(text)).toBe(true);
+  });
+
+  it("interactive backtick reference still expands an allowed skill", () => {
+    const demo = makeCommand("demo_skill", "demo-skill");
+    const result = expand("Run `$demo-skill` now", [demo]);
+    expect(result.error).toBeUndefined();
+    expect(result.skills).toEqual([demo]);
+    expect(result.body).toContain("User request:");
+  });
+
+  it("interactive backtick reference still refuses an excluded skill", () => {
+    const hidden = makeCommand("hidden_skill", "hidden-skill");
+    const result = expand("Run `$hidden-skill` now", [], [hidden]);
+    expect(result.error).toContain('Skill "hidden-skill" is not available');
+    expect(result.skills).toEqual([]);
   });
 
   it.each([
@@ -420,17 +452,26 @@ describe("skill commands", () => {
     ["slash form in a tilde fence", "~~~\n/skill hidden-skill\n~~~"],
     ["slash form in inline code", "`/skill hidden-skill`"],
     ["slash form after paragraph text", "Para\n    /skill hidden-skill"],
-  ])("keeps a slash invocation literal in Markdown code: %s", (_name, text) => {
+  ])("detached: keeps a slash invocation literal in Markdown code: %s", (_name, text) => {
     const hidden = makeCommand("hidden_skill", "hidden-skill");
-    expect(expand(text, [], [hidden])).toEqual({ body: text, skills: [] });
+    expect(expand(text, [], [hidden], true)).toEqual({ body: text, skills: [] });
   });
 
-  it("does not expand an allowed slash invocation inside indented code", () => {
+  it("detached: does not expand an allowed slash invocation inside indented code", () => {
     const text = "    /skill demo-skill";
-    expect(expand(text, [makeCommand("demo_skill", "demo-skill")])).toEqual({
+    expect(expand(text, [makeCommand("demo_skill", "demo-skill")], undefined, true)).toEqual({
       body: text,
       skills: [],
     });
+  });
+
+  it("interactive indented slash invocation keeps the established syntax", () => {
+    const demo = makeCommand("demo_skill", "demo-skill");
+    const hidden = makeCommand("hidden_skill", "hidden-skill");
+    expect(expand("    /skill demo-skill", [demo]).skills).toEqual([demo]);
+    expect(expand("    /skill hidden-skill", [], [hidden]).error).toContain(
+      'Skill "hidden-skill" is not available',
+    );
   });
 
   it.each([
@@ -462,7 +503,7 @@ describe("skill commands", () => {
     const demo = makeCommand("demo_skill", "demo-skill");
     const hidden = makeCommand("hidden_skill", "hidden-skill");
     const text = "    /skill hidden-skill\n\nRun $demo-skill";
-    const result = expand(text, [demo], [demo, hidden]);
+    const result = expand(text, [demo], [demo, hidden], true);
     expect(result.error).toBeUndefined();
     expect(result.skills).toEqual([demo]);
   });

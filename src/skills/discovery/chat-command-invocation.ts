@@ -79,8 +79,11 @@ function isEscapedReference(text: string, index: number): boolean {
   return backslashes % 2 === 1;
 }
 
-function* skillReferenceNames(text: string): IterableIterator<string> {
-  const codeRanges = findCodeRegions(text);
+function* skillReferenceNames(
+  text: string,
+  markdownCodeLiteral: boolean,
+): IterableIterator<string> {
+  const codeRanges = markdownCodeLiteral ? findCodeRegions(text) : [];
   const inCode = (index: number) => isInsideCode(index, codeRanges);
   for (const match of text.matchAll(/\$([-a-zA-Z0-9_:]+)/gu)) {
     const name = match[1]?.replace(/:+$/gu, "");
@@ -97,13 +100,22 @@ function* skillReferenceNames(text: string): IterableIterator<string> {
   }
 }
 
-export function hasSkillReferenceCandidate(text: string): boolean {
-  return !skillReferenceNames(text).next().done;
+export function hasSkillReferenceCandidate(
+  text: string,
+  options?: { markdownCodeLiteral?: boolean },
+): boolean {
+  return !skillReferenceNames(text, options?.markdownCodeLiteral === true).next().done;
 }
 
-export function hasLeadingSlashInvocation(text: string): boolean {
+export function hasLeadingSlashInvocation(
+  text: string,
+  options?: { markdownCodeLiteral?: boolean },
+): boolean {
   const index = text.search(/\S/u);
-  return index >= 0 && text[index] === "/" && !isInsideCode(index, findCodeRegions(text));
+  if (index < 0 || text[index] !== "/") {
+    return false;
+  }
+  return options?.markdownCodeLiteral !== true || !isInsideCode(index, findCodeRegions(text));
 }
 
 export function resolveSkillCommandInvocation(params: {
@@ -171,8 +183,9 @@ export function expandExplicitSkillReferences(params: {
   text: string;
   skillCommands: SkillCommandSpec[];
   allSkillCommands?: SkillCommandSpec[];
+  markdownCodeLiteral?: boolean;
 }): { body: string; error?: string; skills: SkillCommandSpec[] } {
-  const leadingSlash = hasLeadingSlashInvocation(params.text);
+  const leadingSlash = hasLeadingSlashInvocation(params.text, params);
   const leadingInvocation = leadingSlash
     ? resolveSkillCommandInvocation({
         commandBodyNormalized: params.text,
@@ -215,7 +228,7 @@ export function expandExplicitSkillReferences(params: {
         ? allCommands.filter((entry) => !entry.promptTemplate)
         : referenceable;
     const seen = new Set<string>();
-    for (const name of skillReferenceNames(params.text)) {
+    for (const name of skillReferenceNames(params.text, params.markdownCodeLiteral === true)) {
       const command = findSkillCommand(referenceable, name);
       if (command) {
         if (!seen.has(command.name)) {

@@ -45,6 +45,7 @@ async function expandCronExplicitSkillReferences(params: {
       agentId: params.agentId,
       sessionEntry: params.skillContext.sessionEntry,
       sessionKey: params.runSessionKey,
+      markdownCodeLiteral: true,
       ...(params.skillContext.executionWorkspaceDir
         ? {
             executionWorkspaceDir: params.skillContext.executionWorkspaceDir,
