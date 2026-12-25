@@ -317,6 +317,19 @@ This allows only `python3 safe.py`. Replace any path-only entry for `python3`, w
 Reapprove entries saved before 2026.8.1. They are inactive and `openclaw update` or
 `openclaw doctor --fix` removes them.
 
+**Renew older Linux and macOS approvals for directory names containing a literal backslash.**
+Earlier versions could save a backslash as a slash. An unattended job can fail
+if no approver is available. The old entry can still
+match the slash spelling, even after you approve the original directory again.
+
+1. Pause affected jobs. Identify the enforcing host with `openclaw approvals get --gateway`
+   or `openclaw approvals get --node <id>`.
+2. In the Devices approval editor, select that host and agent. Remove the old generated
+   entry and save. The stored value does not reveal the original spelling. If you cannot
+   identify the entry, review the matching entries together before resuming jobs.
+3. Run the intended command interactively in the original directory. Check the prompt,
+   select **Always allow here**, and verify the job before resuming unattended runs.
+
 | Field              | Meaning                                                              |
 | ------------------ | -------------------------------------------------------------------- |
 | `pattern`          | Resolved binary path glob or bare command-name glob                  |
