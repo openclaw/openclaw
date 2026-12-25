@@ -439,7 +439,6 @@ describe("root memory repair", () => {
       true,
     ],
   ])("suggests the memory system with %s", async (_label, cfg, expected) => {
-    const { collectWorkspaceSuggestionNotes } = await import("./doctor-workspace-suggestions.js");
     const notes: string[] = [];
     for await (const suggestion of collectWorkspaceSuggestionNotes(tmpDir, {
       cfg: cfg as OpenClawConfig,
@@ -451,7 +450,6 @@ describe("root memory repair", () => {
   });
 
   it("suggests the memory system only to the agent that turns memory search on when it is off by default", async () => {
-    const { collectWorkspaceSuggestionNotes } = await import("./doctor-workspace-suggestions.js");
     const cfg = {
       memory: { search: { enabled: false } },
       agents: { entries: { reader: { memory: { search: { enabled: true } } } } },
