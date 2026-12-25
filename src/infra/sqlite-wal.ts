@@ -347,6 +347,7 @@ export function guardSqliteWalWriteback(
   let scheduledScanEnabled = Boolean(databasePath);
   let fullScan: Exclude<SqliteWalScan, "short"> | undefined;
   let invalidated = false;
+  let stopRequested = false;
   const handleScanFailure = (error: unknown, mode: "scheduled" | "sync") => {
     const disable =
       mode === "scheduled" && (inspection === "periodic" || isSqliteWalProcfsRestricted(error));
@@ -362,8 +363,26 @@ export function guardSqliteWalWriteback(
       error: error instanceof Error ? error.message : String(error),
     });
   };
-  const contain = (databaseFile: string, event: SqliteWalSplitBrainEvent | undefined) => {
-    if (event && readDatabaseFileState(databaseFile, openedFile) !== "replaced") {
+  const contain = (
+    databaseFile: string,
+    event: SqliteWalSplitBrainEvent | undefined,
+    closing = false,
+  ) => {
+    if (readDatabaseFileState(databaseFile, openedFile) === "replaced") {
+      if (!closing && !stopRequested) {
+        stopRequested = true;
+        log.error(
+          "SQLite database file was replaced while open; stopping so a restart can use it",
+          {
+            databaseLabel: options.databaseLabel,
+            databasePath: databaseFile,
+          },
+        );
+        process.kill(process.pid, "SIGTERM");
+      }
+      return;
+    }
+    if (event) {
       invalidated = true;
       onMismatch?.();
       terminateForSqliteWalSplitBrain(event, options.databaseLabel);
@@ -394,7 +413,7 @@ export function guardSqliteWalWriteback(
     if (closing && event && readDatabaseFileState(databasePath, openedFile) === "missing") {
       return false;
     }
-    contain(databasePath, event);
+    contain(databasePath, event, closing);
     return true;
   };
   const requireSettled = () => {

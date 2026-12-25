@@ -905,7 +905,7 @@ describe("sqlite WAL maintenance", () => {
   );
 
   it.runIf(process.platform === "linux").each(["tick", "retire", "dispose"])(
-    "keeps running through %s after the database file was replaced and leaves the new one alone",
+    "avoids a hard kill on %s after the database file was replaced and leaves the new one alone",
     async (action) => {
       const clock = sqliteSchedulerClock();
       const { writer, maintenance, databasePath } = resources.wal({ checkpointIntervalMs: 100 });
@@ -935,9 +935,26 @@ describe("sqlite WAL maintenance", () => {
         writer[Symbol.dispose]();
       }
 
-      expect(kill).not.toHaveBeenCalled();
+      expect(kill.mock.calls).toEqual(action === "tick" ? [[process.pid, "SIGTERM"]] : []);
       expect(writer.isOpen).toBe(action === "tick");
       expect(snapshot()).toEqual(before);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "requests one graceful stop when only the main database file was replaced",
+    async () => {
+      const clock = sqliteSchedulerClock();
+      const { writer, databasePath } = resources.wal({ checkpointIntervalMs: 100 });
+      writer.exec("CREATE TABLE events (value TEXT);");
+      const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+      fs.copyFileSync(databasePath, `${databasePath}.backup`);
+      fs.renameSync(`${databasePath}.backup`, databasePath);
+
+      await clock.advanceBy(100);
+      await clock.advanceBy(100);
+
+      expect(kill.mock.calls).toEqual([[process.pid, "SIGTERM"]]);
     },
   );
 
