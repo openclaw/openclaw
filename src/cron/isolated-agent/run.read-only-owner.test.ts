@@ -74,6 +74,7 @@ it.each([
     creatorLineageParentDepth: 2,
   },
   { target: "session:daily", mode: "read-only", expected: "read-only" },
+  { target: "session:daily", mode: "read-only", expected: "read-only", global: true },
   { target: "session:daily", mode: "workspace", expected: "workspace" },
   { target: "current", mode: "read-only", expected: "read-only" },
   { target: "isolated", mode: "workspace", expected: undefined },
@@ -87,7 +88,12 @@ it.each([
     const creatorLineageParentDepth =
       "creatorLineageParentDepth" in scenario ? scenario.creatorLineageParentDepth : undefined;
     const lineageParentKey = "agent:main:subagent:parent";
+    const session = {
+      sessionKey: "global" in scenario ? "global" : SESSION,
+      sessionId: SESSION_ID,
+    };
     const config = await prepareAuthorityConfig({
+      ...("global" in scenario ? { session: { scope: "global" as const } } : {}),
       gateway: {
         roles: {
           default: "scheduler",
@@ -117,7 +123,7 @@ it.each([
       );
     }
     replaceSessionEntrySync(
-      { sessionKey: SESSION },
+      { agentId: "main", sessionKey: session.sessionKey },
       {
         sessionId: SESSION_ID,
         updatedAt: Date.now(),
@@ -156,22 +162,33 @@ it.each([
       },
       delivery: { mode: "none" },
     } satisfies CronJobCreate;
-    await inRun("read-only-creator", undefined, async (_identity, admitted) => {
-      bindGatewayContextResolver(admitted, () => fixture.context);
-      try {
-        const tools = await createCreatorTransportTools({
-          transport: "embedded",
-          config,
-          admitted,
-          senderIsOwner: true,
-        });
-        await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "add", job: definition });
-      } finally {
-        clearGatewayContextResolver(admitted);
-      }
-    });
+    await inRun(
+      "read-only-creator",
+      undefined,
+      async (_identity, admitted) => {
+        bindGatewayContextResolver(admitted, () => fixture.context);
+        try {
+          const tools = await createCreatorTransportTools({
+            session,
+            transport: "embedded",
+            config,
+            admitted,
+            senderIsOwner: true,
+          });
+          await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "add", job: definition });
+        } finally {
+          clearGatewayContextResolver(admitted);
+        }
+      },
+      undefined,
+      undefined,
+      session,
+    );
     const job = expectDefined((await fixture.read())[0], "persisted job");
-    expect(job.scheduledToolPolicy).toMatchObject({ mode: "account", ownerSessionKey: SESSION });
+    expect(job.scheduledToolPolicy).toMatchObject({
+      mode: "account",
+      ownerSessionKey: session.sessionKey,
+    });
     expect(job.operatorSource).toBeUndefined();
     using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
     let seen: RunEmbeddedAgentParams | undefined;

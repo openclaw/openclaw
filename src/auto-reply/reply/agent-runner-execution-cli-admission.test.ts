@@ -487,38 +487,42 @@ it("keeps the selected memory sources when handing a turn to the CLI", async () 
   });
 });
 
-it("uses the scheduled turn's read-only mode for CLI and MCP without changing the destination", async () => {
-  useCliFallback();
-  const followupRun = createCliFollowupRun();
-  followupRun.run.scheduledAutomation = {
-    ...TEST_SCHEDULED_TURN,
-    admissionSource: "requester-schedule",
-    job: makeCronJob({ sessionTarget: "session:daily", wakeMode: "now" }),
-  };
-  followupRun.run.permissionMode = "read-only";
-  const entry: SessionEntry = { sessionId: "session", updatedAt: 1, permissionMode: "workspace" };
-  state.runCliAgentMock.mockResolvedValueOnce({ payloads: [{ text: "done" }], meta: {} });
-  const result = await executeAgentTurn({
-    ...createMinimalRunAgentTurnParams({ followupRun }),
-    getActiveSessionEntry: () => entry,
-  });
-  expect(result.kind).toBe("success");
-  const run = state.runCliAgentMock.mock.calls[0]?.[0];
-  assert(run);
-  expect(run.sessionEntry?.permissionMode).toBe("read-only");
-  expect(run.execOverrides?.mode).toBe("deny");
-  expect(
-    buildCliMcpGrantContext({
-      run,
-      config: run.config ?? {},
-      requireExplicitMessageTarget: true,
-      agentId: "main",
-      modelProvider: "anthropic",
-      modelId: CLI.model,
-    }).execSession?.permissionMode,
-  ).toBe("read-only");
-  expect(entry.permissionMode).toBe("workspace");
-});
+it.each([true, false])(
+  "uses the admitted owner restriction (%s) rather than stale destination permissions for CLI and MCP",
+  async (restricted) => {
+    useCliFallback();
+    const followupRun = createCliFollowupRun();
+    followupRun.run.scheduledAutomation = {
+      ...TEST_SCHEDULED_TURN,
+      ...(restricted ? { ownerReadOnly: true as const } : {}),
+      admissionSource: "requester-schedule",
+      job: makeCronJob({ sessionTarget: "session:daily", wakeMode: "now" }),
+    };
+    followupRun.run.permissionMode = "read-only";
+    const entry: SessionEntry = { sessionId: "session", updatedAt: 1, permissionMode: "workspace" };
+    state.runCliAgentMock.mockResolvedValueOnce({ payloads: [{ text: "done" }], meta: {} });
+    const result = await executeAgentTurn({
+      ...createMinimalRunAgentTurnParams({ followupRun }),
+      getActiveSessionEntry: () => entry,
+    });
+    expect(result.kind).toBe("success");
+    const run = state.runCliAgentMock.mock.calls[0]?.[0];
+    assert(run);
+    expect(run.sessionEntry?.permissionMode).toBe(restricted ? "read-only" : "workspace");
+    expect(run.execOverrides?.mode).toBe(restricted ? "deny" : undefined);
+    expect(
+      buildCliMcpGrantContext({
+        run,
+        config: run.config ?? {},
+        requireExplicitMessageTarget: true,
+        agentId: "main",
+        modelProvider: "anthropic",
+        modelId: CLI.model,
+      }).execSession?.permissionMode,
+    ).toBe(restricted ? "read-only" : "workspace");
+    expect(entry.permissionMode).toBe("workspace");
+  },
+);
 
 it("carries the admitted session permission and placement into the CLI grant", async () => {
   useCliFallback();

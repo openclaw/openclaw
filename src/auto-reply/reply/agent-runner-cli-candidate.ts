@@ -316,8 +316,7 @@ export async function runCliFallbackCandidate(
         // CLI tooling reads the session entry and MCP also considers the exec override.
         // Keep both projections local to the admitted scheduled turn.
         const scheduledReadOnly =
-          turn.followupRun.run.scheduledAutomation &&
-          turn.followupRun.run.permissionMode === "read-only";
+          params.preparedRunAdmission?.executionGrant?.scheduledOwnerReadOnly;
         const candidateResult = await runCliAgentWithLifecycle({
           runId: params.runId,
           lifecycleGeneration: params.lifecycleGeneration,

@@ -6,6 +6,7 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import { getLoadedChannelPluginForRead } from "../channels/plugins/registry-loaded.js";
 import { getRuntimeConfig } from "../config/config.js";
+import { resolveSystemMainSessionTarget } from "../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -279,13 +280,22 @@ export async function runCronSessionTurn(
         readOwnerReadOnly:
           policy?.mode === "account"
             ? async () => {
-                const sessionKey = resolveCronAgentSessionKey({
-                  sessionKey: policy.ownerSessionKey,
-                  agentId: params.agentId,
-                  cfg: params.cfg,
-                  mainKey: params.cfg.session?.mainKey,
-                });
-                const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? params.agentId;
+                const globalOwner =
+                  policy.ownerSessionKey === "global" && params.cfg.session?.scope === "global"
+                    ? resolveSystemMainSessionTarget(params.cfg)
+                    : undefined;
+                const sessionKey =
+                  globalOwner?.sessionKey ??
+                  resolveCronAgentSessionKey({
+                    sessionKey: policy.ownerSessionKey,
+                    agentId: params.agentId,
+                    cfg: params.cfg,
+                    mainKey: params.cfg.session?.mainKey,
+                  });
+                const agentId =
+                  globalOwner?.agentId ??
+                  parseAgentSessionKey(sessionKey)?.agentId ??
+                  params.agentId;
                 const owner = await readSessionEntryInWorker({
                   agentId,
                   sessionKey,
