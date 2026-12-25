@@ -56,7 +56,7 @@ function sidecarForLink(paths: string[], link: string | undefined): string | und
   return paths.find((file) => link === file || link === `${file} (deleted)`);
 }
 
-function sameFile(descriptor: BigIntStats, current: BigIntStats | undefined): boolean {
+export function sameFile(descriptor: BigIntStats, current: BigIntStats | undefined): boolean {
   return current !== undefined && descriptor.dev === current.dev && descriptor.ino === current.ino;
 }
 

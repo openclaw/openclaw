@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import fs, { type BigIntStats } from "node:fs";
 import os from "node:os";
 import { performance } from "node:perf_hooks";
 import type { DatabaseSync } from "node:sqlite";
@@ -44,6 +44,7 @@ import {
   detectSqliteWalSplitBrain,
   detectSqliteWalSplitBrainSync,
   isSqliteWalProcfsRestricted,
+  sameFile,
   terminateForSqliteWalSplitBrain,
   type SqliteWalSplitBrainEvent,
 } from "./sqlite-wal-split-brain.js";
@@ -313,11 +314,20 @@ function refuseUnsupportedFilesystem(options: SqliteWalMaintenanceOptions): neve
 
 type SqliteWalInspection = "periodic" | "writeback";
 
-function isDatabaseFileMissing(databasePath: string): boolean {
+type DatabaseFileState = "original" | "missing" | "replaced";
+
+function readDatabaseFileState(
+  databasePath: string,
+  opened: BigIntStats | undefined,
+): DatabaseFileState {
   try {
-    return fs.statSync(databasePath, { throwIfNoEntry: false }) === undefined;
+    const current = fs.statSync(databasePath, { bigint: true, throwIfNoEntry: false });
+    if (!current) {
+      return "missing";
+    }
+    return opened && !sameFile(opened, current) ? "replaced" : "original";
   } catch {
-    return false;
+    return "original";
   }
 }
 
@@ -331,6 +341,9 @@ export function guardSqliteWalWriteback(
     process.platform === "linux" && options.databasePath && fs.existsSync(options.databasePath)
       ? fs.realpathSync.native(options.databasePath)
       : undefined;
+  const openedFile = databasePath
+    ? fs.statSync(databasePath, { bigint: true, throwIfNoEntry: false })
+    : undefined;
   let scheduledScanEnabled = Boolean(databasePath);
   let fullScan: Exclude<SqliteWalScan, "short"> | undefined;
   let invalidated = false;
@@ -349,8 +362,8 @@ export function guardSqliteWalWriteback(
       error: error instanceof Error ? error.message : String(error),
     });
   };
-  const contain = (event: SqliteWalSplitBrainEvent | undefined) => {
-    if (event) {
+  const contain = (databaseFile: string, event: SqliteWalSplitBrainEvent | undefined) => {
+    if (event && readDatabaseFileState(databaseFile, openedFile) !== "replaced") {
       invalidated = true;
       onMismatch?.();
       terminateForSqliteWalSplitBrain(event, options.databaseLabel);
@@ -378,10 +391,10 @@ export function guardSqliteWalWriteback(
     }
     // SQLite neither checkpoints nor deletes sidecars when it closes a database
     // whose main file has left its path, so this close cannot write stale pages.
-    if (closing && event && isDatabaseFileMissing(databasePath)) {
+    if (closing && event && readDatabaseFileState(databasePath, openedFile) === "missing") {
       return false;
     }
-    contain(event);
+    contain(databasePath, event);
     return true;
   };
   const requireSettled = () => {
@@ -438,7 +451,7 @@ export function guardSqliteWalWriteback(
         if (!db.isOpen) {
           return false;
         }
-        contain(event);
+        contain(databasePath, event);
         return true;
       } finally {
         release?.();

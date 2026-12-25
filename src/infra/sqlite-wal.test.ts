@@ -904,6 +904,69 @@ describe("sqlite WAL maintenance", () => {
     },
   );
 
+  it.runIf(process.platform === "linux").each(["tick", "retire", "dispose"])(
+    "keeps running through %s after the database file was replaced and leaves the new one alone",
+    async (action) => {
+      const clock = sqliteSchedulerClock();
+      const { writer, maintenance, databasePath } = resources.wal({ checkpointIntervalMs: 100 });
+      writer.exec("CREATE TABLE events (value TEXT); INSERT INTO events VALUES ('stale');");
+      const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+      vi.spyOn(process, "abort").mockImplementation(() => {
+        throw new Error("process abort intercepted");
+      });
+      const family = [databasePath, `${databasePath}-wal`, `${databasePath}-shm`];
+      for (const file of family) {
+        fs.unlinkSync(file);
+      }
+      const restored = resources.open(databasePath);
+      restored.exec(
+        "PRAGMA journal_mode=WAL; CREATE TABLE events (value TEXT); INSERT INTO events VALUES ('restored');",
+      );
+      const snapshot = () => family.map((file) => fs.readFileSync(file).toString("base64"));
+      const before = snapshot();
+
+      if (action === "tick") {
+        await clock.advanceBy(100);
+        expect(maintenance.health?.state).toBe("complete");
+      } else if (action === "retire") {
+        expect(maintenance.close()).toBe(true);
+        writer.close();
+      } else {
+        writer[Symbol.dispose]();
+      }
+
+      expect(kill).not.toHaveBeenCalled();
+      expect(writer.isOpen).toBe(action === "tick");
+      expect(snapshot()).toEqual(before);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "empties the old WAL on close so it cannot replay into a restored database",
+    () => {
+      const { writer, maintenance, databasePath } = resources.wal();
+      writer.exec(
+        "CREATE TABLE events (value TEXT); INSERT INTO events VALUES ('restored'); PRAGMA wal_checkpoint(TRUNCATE);",
+      );
+      fs.copyFileSync(databasePath, `${databasePath}.backup`);
+      writer.exec("INSERT INTO events VALUES ('stale');");
+      const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+      vi.spyOn(process, "abort").mockImplementation(() => {
+        throw new Error("process abort intercepted");
+      });
+      fs.unlinkSync(`${databasePath}-shm`);
+      fs.renameSync(`${databasePath}.backup`, databasePath);
+
+      expect(maintenance.close()).toBe(true);
+      writer.close();
+
+      expect(kill).not.toHaveBeenCalled();
+      expect(resources.open(databasePath).prepare("SELECT value FROM events").all()).toEqual([
+        { value: "restored" },
+      ]);
+    },
+  );
+
   it.runIf(process.platform === "linux").each([
     { tracked: true, method: "retire" },
     { tracked: false, method: "dispose" },
@@ -1112,19 +1175,8 @@ describe("sqlite WAL maintenance", () => {
       let current: ReturnType<typeof spawnRole> | undefined;
       try {
         await stale.ready;
-        const originalIdentity = fs.statSync(databasePath, { bigint: true });
         fs.unlinkSync(`${databasePath}-wal`);
         fs.unlinkSync(`${databasePath}-shm`);
-        // Exercise shutdown before the first scan with the original main database still in place.
-        if (registered && action === "tick") {
-          fs.unlinkSync(databasePath);
-          fs.copyFileSync(`${databasePath}.seed`, databasePath);
-          const replacementIdentity = fs.statSync(databasePath, { bigint: true });
-          expect([replacementIdentity.dev, replacementIdentity.ino]).not.toEqual([
-            originalIdentity.dev,
-            originalIdentity.ino,
-          ]);
-        }
         current = spawnRole("current", "current-ready");
         await current.ready;
         if (peer === "exited") {
