@@ -18,7 +18,10 @@ import {
   resolveServiceEntrypoint,
   type GatewayServiceLayoutSummary,
 } from "../daemon/service-layout.js";
-import { normalizeServiceEnvKey } from "../daemon/service-managed-env.js";
+import {
+  normalizeServiceEnvKey,
+  readManagedServiceEnvKeysFromEnvironment,
+} from "../daemon/service-managed-env.js";
 import {
   hasGatewayServiceEnvironmentOverride,
   hasGatewayServiceLauncherOverride,
@@ -142,19 +145,20 @@ export function formatGatewayServiceRepairPreview(params: {
       docsUrl: "https://docs.openclaw.ai/cli/doctor/checks#gateway-and-service-repairs",
     });
   }
-  const replacedCustomEdits = [
-    ...new Set(
-      (params.definitionDrift ?? [])
-        .filter((finding) =>
-          isReplacedServiceUnknownEdit(
-            finding,
-            params.command,
-            params.platform ?? process.platform,
-          ),
-        )
-        .map((finding) => finding.key),
-    ),
-  ];
+  const replacedUnknownEdits = (params.definitionDrift ?? []).filter((finding) =>
+    isReplacedServiceUnknownEdit(finding, params.command, params.platform ?? process.platform),
+  );
+  const replacedCustomEdits =
+    replacedUnknownEdits.length > 0
+      ? [
+          ...new Set([
+            ...replacedUnknownEdits.map((finding) => finding.key),
+            ...(params.definitionDrift ?? [])
+              .filter((finding) => finding.kind === "preserved")
+              .map((finding) => finding.key),
+          ]),
+        ]
+      : [];
   const preview = [
     `Runtime: ${params.managedDefinition.programArguments[0]} -> ${params.plan.programArguments[0]}`,
     `Entrypoint: ${params.currentLayout?.entrypoint ?? "not identified"} -> ${params.plannedLayout?.entrypoint ?? "not identified"}`,
@@ -184,18 +188,43 @@ export function applyServiceAuditToInstallPlan(
   if (!audit.preserveMissingMallocArenaMax) {
     return plan;
   }
+  const managedKeys = readManagedServiceEnvKeysFromEnvironment(plan.environment);
+  const hasManagedMallocArenaMax = managedKeys.has("MALLOC_ARENA_MAX");
   if (
     !Object.hasOwn(plan.environment, "MALLOC_ARENA_MAX") &&
-    !Object.hasOwn(plan.environmentValueSources ?? {}, "MALLOC_ARENA_MAX")
+    !Object.hasOwn(plan.environmentValueSources ?? {}, "MALLOC_ARENA_MAX") &&
+    !hasManagedMallocArenaMax
   ) {
     return plan;
   }
   const { MALLOC_ARENA_MAX: _omitted, ...environment } = plan.environment;
+  let removedManagedEnvKeysVar = false;
+  if (hasManagedMallocArenaMax) {
+    managedKeys.delete("MALLOC_ARENA_MAX");
+    const nextManagedKeys = [...managedKeys].toSorted().join(",");
+    for (const rawKey of Object.keys(environment)) {
+      if (normalizeServiceEnvKey(rawKey) === "OPENCLAW_SERVICE_MANAGED_ENV_KEYS") {
+        if (nextManagedKeys) {
+          environment[rawKey] = nextManagedKeys;
+        } else {
+          delete environment[rawKey];
+          removedManagedEnvKeysVar = true;
+        }
+      }
+    }
+  }
   if (!plan.environmentValueSources) {
     return { ...plan, environment };
   }
   const { MALLOC_ARENA_MAX: _omittedSource, ...environmentValueSources } =
     plan.environmentValueSources;
+  if (removedManagedEnvKeysVar) {
+    for (const rawKey of Object.keys(environmentValueSources)) {
+      if (normalizeServiceEnvKey(rawKey) === "OPENCLAW_SERVICE_MANAGED_ENV_KEYS") {
+        delete environmentValueSources[rawKey];
+      }
+    }
+  }
   const { environmentValueSources: _allSources, ...rest } = plan;
   return {
     ...rest,

@@ -1419,12 +1419,29 @@ describe("maybeRepairGatewayServiceConfig", () => {
       options: { repair: true },
       isTTY: true,
       allocatorState: "unavailable" as const,
+      withPreservedPolicy: false,
+      acceptInteractivePrompt: true,
+      expectInstall: true,
+    },
+    {
+      mode: "interactive doctor --fix accepting explicit overwrite (MemoryMax=1G + preserved TimeoutStopSec + KillMode)",
+      options: { repair: true },
+      isTTY: true,
+      allocatorState: "missing" as const,
+      withPreservedPolicy: true,
       acceptInteractivePrompt: true,
       expectInstall: true,
     },
   ])(
     "keeps overwrite disclosure and preserved MALLOC_ARENA_MAX consistent in $mode",
-    async ({ options, isTTY, allocatorState, acceptInteractivePrompt, expectInstall }) => {
+    async ({
+      options,
+      isTTY,
+      allocatorState,
+      withPreservedPolicy = false,
+      acceptInteractivePrompt,
+      expectInstall,
+    }) => {
       mockProcessPlatform("linux");
       Object.defineProperty(process.stdin, "isTTY", { value: isTTY, configurable: true });
       await withTempDir("openclaw-doctor-malloc-custom-killmode-", async (tmp) => {
@@ -1490,6 +1507,16 @@ describe("maybeRepairGatewayServiceConfig", () => {
               sourcePath: unitPath,
               message: "Systemd Service.KillMode differs from the installer value mixed.",
             },
+            ...(withPreservedPolicy
+              ? [
+                  {
+                    kind: "preserved" as const,
+                    key: "Service.TimeoutStopSec",
+                    sourcePath: unitPath,
+                    message: "Custom Service.TimeoutStopSec; not changed.",
+                  },
+                ]
+              : []),
           ],
           ...(definitionNote ? { definitionNotes: [definitionNote] } : {}),
           preserveMissingMallocArenaMax: true,
@@ -1519,7 +1546,9 @@ describe("maybeRepairGatewayServiceConfig", () => {
         expect(runtime.error).not.toHaveBeenCalled();
         configNote("Custom or unexpected service edits detected. Rerun with --force to overwrite.");
         expectNoteContaining(
-          "Custom edits replaced if approved: Service.MemoryMax",
+          withPreservedPolicy
+            ? "Custom edits replaced if approved: Service.MemoryMax, Service.TimeoutStopSec"
+            : "Custom edits replaced if approved: Service.MemoryMax",
           "Gateway service repair preview",
         );
         expectNoNoteContaining("MALLOC_ARENA_MAX: not set ->", "Gateway service repair preview");
@@ -1533,6 +1562,7 @@ describe("maybeRepairGatewayServiceConfig", () => {
         if (expectInstall) {
           expect(mocks.install).toHaveBeenCalledTimes(1);
           const installArgs = mocks.install.mock.calls[0]?.[0];
+          expect(installArgs?.definitionTransaction).toBeUndefined();
           expect(installArgs?.environment).toEqual({ PATH: "/usr/bin:/bin" });
           expect(Object.hasOwn(installArgs?.environment ?? {}, "MALLOC_ARENA_MAX")).toBe(false);
           expect(installArgs?.environmentValueSources).toEqual({ PATH: "inline" });

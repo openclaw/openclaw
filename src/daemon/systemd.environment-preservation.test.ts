@@ -639,6 +639,47 @@ it.skipIf(process.platform === "win32").each([
     expectUnverifiedDiagnostic: true,
   },
   {
+    name: "base unit custom Unit.Description keeps missing MALLOC_ARENA_MAX diagnostic-only",
+    baseKillMode: undefined,
+    baseUnset: undefined,
+    baseDescription: "Custom Operator Gateway",
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: undefined as string[] | undefined,
+    expectMissing: false,
+    expectRepairable: false,
+    expectPreserveMissing: true,
+    expectCustomUnitDiagnostic: true,
+  },
+  {
+    name: "base unit custom WorkingDirectory keeps missing MALLOC_ARENA_MAX diagnostic-only",
+    baseKillMode: undefined,
+    baseUnset: undefined,
+    baseWorkingDirectory: "/srv/custom-gateway",
+    passPlannedCommand: true,
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: undefined as string[] | undefined,
+    expectMissing: false,
+    expectRepairable: false,
+    expectPreserveMissing: true,
+    expectCustomUnitDiagnostic: true,
+  },
+  {
+    name: "base unit unpreserved Environment=CUSTOM_FOO keeps missing MALLOC_ARENA_MAX diagnostic-only",
+    baseKillMode: undefined,
+    baseUnset: undefined,
+    baseExtraEnvironment: { CUSTOM_FOO: "operator-value" } as Record<string, string> | undefined,
+    passPlannedCommand: true,
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: undefined as string[] | undefined,
+    expectMissing: false,
+    expectRepairable: false,
+    expectPreserveMissing: true,
+    expectCustomUnitDiagnostic: true,
+  },
+  {
     name: "unavailable manager environment reports unverified diagnostic without rewriting clean unit",
     baseKillMode: undefined,
     baseUnset: undefined,
@@ -715,6 +756,10 @@ it.skipIf(process.platform === "win32").each([
     baseKillMode,
     baseUnset,
     baseExtraLines,
+    baseDescription,
+    baseWorkingDirectory,
+    baseExtraEnvironment,
+    passPlannedCommand = false,
     dropInLines,
     effectiveUnset,
     managerEnvironment,
@@ -737,9 +782,16 @@ it.skipIf(process.platform === "win32").each([
     await fs.mkdir(path.dirname(unitPath), { recursive: true, mode: 0o755 });
     await fs.writeFile(wrapperPath, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     const programArguments = [wrapperPath, "gateway", "--port", "18789"];
+    const baseEnvironment = {
+      PATH: servicePath,
+      OPENCLAW_STATE_DIR: stateDir,
+      ...baseExtraEnvironment,
+    };
     const baseUnit = buildSystemdUnit({
+      ...(baseDescription ? { description: baseDescription } : {}),
       programArguments,
-      environment: { PATH: servicePath, OPENCLAW_STATE_DIR: stateDir },
+      ...(baseWorkingDirectory ? { workingDirectory: baseWorkingDirectory } : {}),
+      environment: baseEnvironment,
     }).replace("KillMode=mixed", baseKillMode ? `KillMode=${baseKillMode}` : "KillMode=mixed");
     const injectedBaseLines = [
       ...(baseUnset ? [`UnsetEnvironment=${baseUnset}`] : []),
@@ -761,11 +813,11 @@ it.skipIf(process.platform === "win32").each([
     }
     mockSystemdManagerSnapshot({
       programArguments,
+      ...(baseWorkingDirectory ? { workingDirectory: baseWorkingDirectory } : {}),
       fragmentPath: unitPath,
       dropInPaths: dropInContent ? [dropInPath] : [],
       environment: [
-        `PATH=${servicePath}`,
-        `OPENCLAW_STATE_DIR=${stateDir}`,
+        ...Object.entries(baseEnvironment).map(([key, value]) => `${key}=${value}`),
         ...(dropInLines?.includes("Environment=MALLOC_ARENA_MAX=8") ? ["MALLOC_ARENA_MAX=8"] : []),
       ],
       environmentFiles: [],
@@ -787,7 +839,23 @@ it.skipIf(process.platform === "win32").each([
       env,
       command,
       expectedServicePath: servicePath,
-      expectedDurableEnvironment: { PATH: servicePath, MALLOC_ARENA_MAX: "2" },
+      expectedDurableEnvironment: {
+        PATH: servicePath,
+        OPENCLAW_STATE_DIR: stateDir,
+        MALLOC_ARENA_MAX: "2",
+      },
+      ...(passPlannedCommand
+        ? {
+            plannedCommand: {
+              programArguments,
+              environment: {
+                PATH: servicePath,
+                OPENCLAW_STATE_DIR: stateDir,
+                MALLOC_ARENA_MAX: "2",
+              },
+            },
+          }
+        : {}),
       platform: "linux",
     });
 

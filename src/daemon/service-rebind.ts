@@ -31,7 +31,7 @@ function omitMallocArenaMaxUnset<T extends GatewayServiceCommandSnapshot>(
   return rest;
 }
 
-function normalizeCommandForFingerprint(command: GatewayServiceCommandConfig) {
+export function normalizeGatewayServiceCommandForFingerprint(command: GatewayServiceCommandConfig) {
   const stableCommand = omitMallocArenaMaxUnset(command);
   const managedDefinition = stableCommand.managedDefinition
     ? omitMallocArenaMaxUnset(stableCommand.managedDefinition)
@@ -76,7 +76,9 @@ export async function fingerprintGatewayServiceDefinition(
   if (files.some((file) => !file.state)) {
     throw new Error("Managed service definition disappeared.");
   }
-  return sha256Hex(stableStringify({ command: normalizeCommandForFingerprint(command), files }));
+  return sha256Hex(
+    stableStringify({ command: normalizeGatewayServiceCommandForFingerprint(command), files }),
+  );
 }
 
 export async function withGatewayServiceRebindCapture<T>(

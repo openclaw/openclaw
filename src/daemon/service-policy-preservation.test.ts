@@ -118,6 +118,33 @@ it.each(["linux", "darwin", "win32"] as const)(
   },
 );
 
+it("logs Environment.MALLOC_ARENA_MAX reconciliation during allocator-only Linux definition repair", async () => {
+  const f = await fixture("linux");
+  const description = resolveGatewayServiceDescription({ env: f.env });
+  const original = buildSystemdUnit({ ...f.command, description });
+  await fs.writeFile(f.sourcePath, original);
+  const warnings: string[] = [];
+
+  await reconcileGatewayServiceDefinition({
+    env: f.env,
+    root: "/old",
+    command: f.command,
+    expectedCommand: {
+      programArguments: f.command.programArguments,
+      environment: {
+        ...f.command.environment,
+        MALLOC_ARENA_MAX: "2",
+      },
+    },
+    install: f.install,
+    warn: (message) => warnings.push(message),
+  });
+
+  expect(warnings.join("\n")).toContain(
+    "Reconciled Gateway service definition: Environment.MALLOC_ARENA_MAX.",
+  );
+});
+
 it.each(["migrated", "registration-rejected"])(
   "recovers legacy task repair: %s",
   async (outcome) => {

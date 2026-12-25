@@ -138,3 +138,56 @@ itOnPosix.each([
     );
   },
 );
+
+itOnPosix.each([
+  { name: "with drop-in overrides", hasOverrides: true },
+  { name: "without drop-in overrides", hasOverrides: false },
+] as const)(
+  "keeps update admission fingerprints stable across allocator unset metadata ($name)",
+  async ({ hasOverrides }) => {
+    const root = path.join(home, "npm", "lib", "node_modules", "openclaw");
+    await writeInstall(root, "2026.12.25");
+    const realRoot = await fs.realpath(root);
+    const baseState = stoppedService(realRoot);
+    const baseCommand = {
+      ...baseState.command!,
+      environment: { PATH: "/usr/bin:/bin" },
+      managedDefinition: {
+        programArguments: [...baseState.command!.programArguments],
+        environment: { PATH: "/usr/bin:/bin" },
+      },
+      managedOverrides: hasOverrides ? { environment: { keys: ["MALLOC_ARENA_MAX"] } } : {},
+    };
+    const annotatedCommand = {
+      ...baseCommand,
+      mallocArenaMaxUnset: ["8"],
+      managedDefinition: {
+        ...baseCommand.managedDefinition,
+        mallocArenaMaxUnset: "any" as const,
+      },
+      managedOverrides: hasOverrides
+        ? {
+            environment: {
+              keys: ["MALLOC_ARENA_MAX"],
+              unsetOnlyKeys: ["MALLOC_ARENA_MAX"],
+            },
+          }
+        : {},
+    };
+
+    const baseVerdict = await inspectManagedGatewayServiceBeforeUpdate({
+      root: realRoot,
+      state: { ...baseState, command: baseCommand },
+    });
+    const annotatedVerdict = await inspectManagedGatewayServiceBeforeUpdate({
+      root: realRoot,
+      state: { ...baseState, command: annotatedCommand },
+    });
+
+    expect(baseVerdict.kind).toBe("owned");
+    expect(annotatedVerdict.kind).toBe("owned");
+    if (baseVerdict.kind === "owned" && annotatedVerdict.kind === "owned") {
+      expect(annotatedVerdict.fingerprint).toBe(baseVerdict.fingerprint);
+    }
+  },
+);

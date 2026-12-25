@@ -135,7 +135,7 @@ export type SystemdInheritedMallocArenaMaxState = "inherited" | "absent" | "unav
 
 function decodeSystemdShowEnvironmentValue(raw: string): string {
   const value = raw.replace(/\r$/u, "");
-  if (value.length >= 2 && value.startsWith("$'") && value.endsWith("'")) {
+  if (value.length >= 3 && value.startsWith("$'") && value.endsWith("'")) {
     return decodeShellText(value, "ansi-c");
   }
   if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) {
@@ -144,7 +144,7 @@ function decodeSystemdShowEnvironmentValue(raw: string): string {
   if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
     return decodeShellText(value, "double");
   }
-  return decodeShellText(value, "ansi-c");
+  return decodeShellText(value, "unquoted");
 }
 
 export async function readInheritedSystemdMallocArenaMaxState(
@@ -211,7 +211,10 @@ export async function auditSystemdUnit(
   command?: GatewayServiceCommand,
   definitionDrift?: ServiceDefinitionDrift[],
   inspectRewrite = false,
-  canPreserveMallocArenaMaxDropInUnset?: () => Promise<boolean>,
+  options?: {
+    canPreserveMallocArenaMaxDropInUnset?: () => Promise<boolean>;
+    onCustomUnitDescription?: () => void;
+  },
 ) {
   const unitPath = resolveSystemdUnitPath(env);
   const backupInspectionError = await auditSystemdUnitBackup(unitPath, issues);
@@ -283,18 +286,20 @@ export async function auditSystemdUnit(
           const expected = SYSTEMD_FIXED_POLICY[key];
           const current = values.get(key);
           if (
-            inspectRewrite &&
             sourcePath === unitPath &&
             key === "Unit.Description" &&
             current?.some((value) => !isInstallerServiceDescription(value, env))
           ) {
-            definitionDrift.push(
-              serviceDefinitionUnknown(
-                key,
-                "The installer would replace custom service metadata.",
-                sourcePath,
-              ),
-            );
+            options?.onCustomUnitDescription?.();
+            if (inspectRewrite) {
+              definitionDrift.push(
+                serviceDefinitionUnknown(
+                  key,
+                  "The installer would replace custom service metadata.",
+                  sourcePath,
+                ),
+              );
+            }
           }
           const inspectedDropInEnvironmentOverride =
             sourcePath !== unitPath &&
@@ -313,7 +318,7 @@ export async function auditSystemdUnit(
               !nodeService &&
               inspectedDropInEnvironmentOverride &&
               isMallocArenaMaxOnlyUnsetDirective(current) &&
-              (await canPreserveMallocArenaMaxDropInUnset?.()))
+              (await options?.canPreserveMallocArenaMaxDropInUnset?.()))
           ) {
             continue;
           }

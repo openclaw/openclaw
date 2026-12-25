@@ -1052,6 +1052,7 @@ describe("auditGatewayServiceConfig systemd", () => {
       );
       const result = await audit(
         {
+          programArguments: ["/usr/bin/node", "/app/dist/index.js", "gateway"],
           sourcePath: unitPath,
           definitionPaths: [unitPath],
         },
@@ -1083,6 +1084,193 @@ describe("auditGatewayServiceConfig systemd", () => {
         expect(result.definitionNotes).toBeUndefined();
       }
       expect(JSON.stringify(result)).not.toMatch(/SYNTHETIC_MANAGER_SECRET|manager-secret-canary/);
+    },
+  );
+
+  it.each([
+    {
+      name: "clean unit emits a single Environment.MALLOC_ARENA_MAX drift item",
+      unitLines: [] as string[],
+      managerEnv: [] as string[],
+      expectCount: 1,
+      expectPreserveMissing: undefined as true | undefined,
+    },
+    {
+      name: "inherited MALLOC_ARENA_MAX emits zero Environment.MALLOC_ARENA_MAX drift items",
+      unitLines: [] as string[],
+      managerEnv: ["MALLOC_ARENA_MAX=8"],
+      expectCount: 0,
+      expectPreserveMissing: true as const,
+    },
+    {
+      name: "custom MemoryMax=1G emits zero Environment.MALLOC_ARENA_MAX drift items",
+      unitLines: ["MemoryMax=1G"],
+      managerEnv: [] as string[],
+      expectCount: 0,
+      expectPreserveMissing: true as const,
+    },
+  ])(
+    "keeps service-audit.ts as sole owner of Linux MALLOC_ARENA_MAX drift when expectedCommand manages it ($name)",
+    async ({ unitLines, managerEnv, expectCount, expectPreserveMissing }) => {
+      await writeUnit([...network, "KillMode=mixed", "TimeoutStopSec=330", ...unitLines]);
+      manager(
+        [
+          "LoadState=loaded",
+          ...network.slice(0, 2),
+          "RestartUSec=5s",
+          "KillMode=mixed",
+          "TimeoutStopUSec=5min 30s",
+        ],
+        managerEnv,
+      );
+      const expectedEnvironment = {
+        PATH: "/usr/local/bin:/usr/bin:/bin",
+        MALLOC_ARENA_MAX: "4",
+        OPENCLAW_SERVICE_MANAGED_ENV_KEYS: "MALLOC_ARENA_MAX",
+      };
+      const result = await audit(
+        {
+          programArguments: ["/usr/bin/node", "/app/dist/index.js", "gateway"],
+          sourcePath: unitPath,
+          definitionPaths: [unitPath],
+        },
+        {
+          env: env(),
+          expectedCommand: {
+            programArguments: ["/usr/bin/node", "/app/dist/index.js", "gateway"],
+            environment: expectedEnvironment,
+          },
+          expectedDurableEnvironment: expectedEnvironment,
+        },
+      );
+      const allocatorDrift = (result.definitionDrift ?? []).filter(
+        (fact) => fact.key === "Environment.MALLOC_ARENA_MAX",
+      );
+      expect(allocatorDrift).toHaveLength(expectCount);
+      if (expectCount === 1) {
+        expect(allocatorDrift[0]).toMatchObject({
+          kind: "outdated",
+          key: "Environment.MALLOC_ARENA_MAX",
+          current: null,
+          expected: "4",
+        });
+      }
+      expect(result.preserveMissingMallocArenaMax).toBe(expectPreserveMissing);
+    },
+  );
+
+  it.each([
+    {
+      name: "custom Unit.Description without plannedCommand",
+      description: "My Custom Gateway",
+      commandOverrides: {},
+      withPlannedCommand: false,
+      expectRepairable: false,
+    },
+    {
+      name: "custom WorkingDirectory with plannedCommand",
+      description: undefined,
+      commandOverrides: { workingDirectory: "/srv/custom-gateway" },
+      withPlannedCommand: true,
+      expectRepairable: false,
+    },
+    {
+      name: "custom ExecStart flag with plannedCommand",
+      description: undefined,
+      commandOverrides: {
+        programArguments: ["/usr/bin/node", "--trace-warnings", "/app/dist/index.js", "gateway"],
+      },
+      withPlannedCommand: true,
+      expectRepairable: false,
+    },
+    {
+      name: "unpreserved base-unit Environment key with plannedCommand",
+      description: undefined,
+      commandOverrides: {
+        environment: { PATH: "/usr/local/bin:/usr/bin:/bin", CUSTOM_FOO: "bar" },
+      },
+      withPlannedCommand: true,
+      expectRepairable: false,
+    },
+    {
+      name: "repairable embedded proxy env with plannedCommand still promotes MALLOC_ARENA_MAX",
+      description: undefined,
+      commandOverrides: {
+        environment: {
+          PATH: "/usr/local/bin:/usr/bin:/bin",
+          HTTP_PROXY: "http://proxy.local:8080",
+        },
+      },
+      withPlannedCommand: true,
+      expectRepairable: true,
+    },
+    {
+      name: "repairable embedded token with plannedCommand still promotes MALLOC_ARENA_MAX",
+      description: undefined,
+      commandOverrides: {
+        environment: {
+          PATH: "/usr/local/bin:/usr/bin:/bin",
+          OPENCLAW_GATEWAY_TOKEN: "embedded-token-fixture",
+        },
+      },
+      withPlannedCommand: true,
+      expectRepairable: true,
+    },
+  ])(
+    "evaluates rewrite-only custom edits before promoting Linux MALLOC_ARENA_MAX ($name)",
+    async ({ description, commandOverrides, withPlannedCommand, expectRepairable }) => {
+      const unitLines = [...network, "KillMode=mixed", "TimeoutStopSec=330"];
+      await writeUnit(unitLines);
+      if (description) {
+        const current = await fs.readFile(unitPath, "utf8");
+        await fs.writeFile(
+          unitPath,
+          current.replace("[Unit]\n", `[Unit]\nDescription=${description}\n`),
+        );
+      }
+      manager([
+        "LoadState=loaded",
+        ...network.slice(0, 2),
+        "RestartUSec=5s",
+        "KillMode=mixed",
+        "TimeoutStopUSec=5min 30s",
+      ]);
+      const plannedCommand = {
+        programArguments: ["/usr/bin/node", "/app/dist/index.js", "gateway"],
+        environment: {
+          PATH: "/usr/local/bin:/usr/bin:/bin",
+          MALLOC_ARENA_MAX: "2",
+        },
+      };
+      const result = await audit(
+        {
+          programArguments: ["/usr/bin/node", "/app/dist/index.js", "gateway"],
+          ...commandOverrides,
+          sourcePath: unitPath,
+          definitionPaths: [unitPath],
+        },
+        {
+          env: env(),
+          expectedDurableEnvironment: plannedCommand.environment,
+          ...(withPlannedCommand ? { plannedCommand } : {}),
+        },
+      );
+      expect(hasIssue(result, codes.gatewayMallocArenaMaxMissing)).toBe(expectRepairable);
+      expect(
+        (result.definitionDrift ?? []).some(
+          (fact) => fact.kind === "outdated" && fact.key === "Environment.MALLOC_ARENA_MAX",
+        ),
+      ).toBe(expectRepairable);
+      expect(result.preserveMissingMallocArenaMax).toBe(expectRepairable ? undefined : true);
+      if (expectRepairable) {
+        expect(result.definitionNotes).toBeUndefined();
+      } else {
+        expect(result.ok).toBe(true);
+        expect(result.definitionNotes).toHaveLength(1);
+        expect(result.definitionNotes?.[0]).toMatch(
+          /leave MALLOC_ARENA_MAX unchanged while custom systemd settings are present/i,
+        );
+      }
     },
   );
 
@@ -1203,6 +1391,12 @@ describe("auditGatewayServiceConfig systemd", () => {
       command: { mallocArenaMaxUnset: ["4"] },
       expectMissing: false,
       expectPreserveMissing: true,
+    },
+    {
+      name: "two-character dollar-quote inherited value cleared only by literal match",
+      managerEnv: ["MALLOC_ARENA_MAX=$'"],
+      command: { mallocArenaMaxUnset: ["$'"] },
+      expectMissing: true,
     },
     {
       name: "inherited value cleared by matching UnsetEnvironment",

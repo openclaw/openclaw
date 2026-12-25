@@ -260,6 +260,54 @@ describe("Doctor systemd MALLOC_ARENA_MAX repair", () => {
     expect(Object.hasOwn(preservedPlan.environment, "MALLOC_ARENA_MAX")).toBe(false);
     expect(preservedPlan.environmentValueSources).toEqual({ PATH: "inline" });
     expect(applyServiceAuditToInstallPlan(plan, {})).toBe(plan);
+
+    const managedWithSibling = applyServiceAuditToInstallPlan(
+      {
+        ...plan,
+        environment: {
+          PATH: "/usr/bin:/bin",
+          MALLOC_ARENA_MAX: "2",
+          TAVILY_API_KEY: "tvly-test",
+          OPENCLAW_SERVICE_MANAGED_ENV_KEYS: "MALLOC_ARENA_MAX,TAVILY_API_KEY",
+        },
+        environmentValueSources: {
+          PATH: "inline",
+          MALLOC_ARENA_MAX: "inline",
+          TAVILY_API_KEY: "file",
+          OPENCLAW_SERVICE_MANAGED_ENV_KEYS: "inline",
+        },
+      },
+      unverifiedKillModeAudit,
+    );
+    expect(managedWithSibling.environment).toEqual({
+      PATH: "/usr/bin:/bin",
+      TAVILY_API_KEY: "tvly-test",
+      OPENCLAW_SERVICE_MANAGED_ENV_KEYS: "TAVILY_API_KEY",
+    });
+    expect(managedWithSibling.environmentValueSources).toEqual({
+      PATH: "inline",
+      TAVILY_API_KEY: "file",
+      OPENCLAW_SERVICE_MANAGED_ENV_KEYS: "inline",
+    });
+
+    const managedOnlyAllocator = applyServiceAuditToInstallPlan(
+      {
+        ...plan,
+        environment: {
+          PATH: "/usr/bin:/bin",
+          MALLOC_ARENA_MAX: "2",
+          OPENCLAW_SERVICE_MANAGED_ENV_KEYS: "MALLOC_ARENA_MAX",
+        },
+        environmentValueSources: {
+          PATH: "inline",
+          MALLOC_ARENA_MAX: "inline",
+          OPENCLAW_SERVICE_MANAGED_ENV_KEYS: "inline",
+        },
+      },
+      unverifiedKillModeAudit,
+    );
+    expect(managedOnlyAllocator.environment).toEqual({ PATH: "/usr/bin:/bin" });
+    expect(managedOnlyAllocator.environmentValueSources).toEqual({ PATH: "inline" });
   });
 
   it("treats allocator-only warnings alongside unknown edits or inspection errors as blocked", () => {
@@ -370,5 +418,39 @@ describe("Doctor systemd MALLOC_ARENA_MAX repair", () => {
       platform: "linux",
     });
     expect(dropInOnlyPreview.preview).not.toContain("Custom edits replaced if approved:");
+
+    const preservedEdit = {
+      kind: "preserved" as const,
+      key: "Service.TimeoutStopSec",
+      sourcePath: unitPath,
+      message: "Custom Service.TimeoutStopSec; not changed.",
+    };
+    const baseAndPreservedPreview = formatGatewayServiceRepairPreview({
+      command,
+      managedDefinition: command,
+      plan: { programArguments: command.programArguments, environment: { PATH: "/usr/bin:/bin" } },
+      currentLayout: undefined,
+      plannedLayout: undefined,
+      missingSystemNode: false,
+      runtimeIssues: [],
+      definitionDrift: [baseEdit, preservedEdit, dropInEdit],
+      platform: "linux",
+    });
+    expect(baseAndPreservedPreview.preview).toContain(
+      "Custom edits replaced if approved: Service.MemoryMax, Service.TimeoutStopSec",
+    );
+
+    const preservedOnlyPreview = formatGatewayServiceRepairPreview({
+      command,
+      managedDefinition: command,
+      plan: { programArguments: command.programArguments, environment: { PATH: "/usr/bin:/bin" } },
+      currentLayout: undefined,
+      plannedLayout: undefined,
+      missingSystemNode: false,
+      runtimeIssues: [],
+      definitionDrift: [preservedEdit],
+      platform: "linux",
+    });
+    expect(preservedOnlyPreview.preview).not.toContain("Custom edits replaced if approved:");
   });
 });

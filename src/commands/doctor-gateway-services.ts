@@ -351,7 +351,7 @@ export async function maybeRepairGatewayServiceConfig(
     expectedServicePath: expectedPlan.environment.PATH,
     expectedDurableEnvironment: expectedPlan.environment,
     expectedPort: repairPort,
-    ...(installationDrift ? { expectedCommand: expectedPlan } : {}),
+    ...(installationDrift ? { expectedCommand: expectedPlan } : { plannedCommand: expectedPlan }),
   });
   auditUi.reportServiceDefinitionDrift(audit);
   if (audit.runtimeNote) {
@@ -659,7 +659,8 @@ export async function maybeRepairGatewayServiceConfig(
               ...(expectedRoot &&
               !expectedLayout?.entrypointSourceCheckout &&
               (runtimeRepair ||
-                audit.definitionDrift?.some((finding) => finding.kind === "preserved"))
+                (!hasReplacedUnknownEdit &&
+                  audit.definitionDrift?.some((finding) => finding.kind === "preserved")))
                 ? { root: expectedRoot }
                 : {}),
             },

@@ -445,11 +445,55 @@ function hasOperatorMallocArenaMaxReset(
   );
 }
 
+function isRepairableEnvironmentDriftKey(
+  key: string,
+  issues: readonly ServiceConfigIssue[],
+): boolean {
+  if (!key.startsWith("Environment.")) {
+    return false;
+  }
+  const envKey = key.slice("Environment.".length);
+  return issues.some((issue) => {
+    if (
+      envKey === "PATH" &&
+      (issue.code === SERVICE_AUDIT_CODES.gatewayPathMissing ||
+        issue.code === SERVICE_AUDIT_CODES.gatewayPathMissingDirs ||
+        issue.code === SERVICE_AUDIT_CODES.gatewayPathNonMinimal)
+    ) {
+      return true;
+    }
+    if (
+      envKey === "OPENCLAW_GATEWAY_TOKEN" &&
+      (issue.code === SERVICE_AUDIT_CODES.gatewayTokenEmbedded ||
+        issue.code === SERVICE_AUDIT_CODES.gatewayTokenMismatch)
+    ) {
+      return true;
+    }
+    if (
+      envKey === "OPENCLAW_GATEWAY_PASSWORD" &&
+      issue.code === SERVICE_AUDIT_CODES.gatewayPasswordEmbedded
+    ) {
+      return true;
+    }
+    return (
+      (issue.code === SERVICE_AUDIT_CODES.gatewayProxyEnvEmbedded ||
+        issue.code === SERVICE_AUDIT_CODES.gatewayManagedEnvEmbedded ||
+        issue.code === SERVICE_AUDIT_CODES.gatewayEgressProxyEnvEmbedded) &&
+      issue.environmentKeys?.some(
+        (candidate) =>
+          candidate === envKey ||
+          normalizeServiceEnvKey(candidate) === normalizeServiceEnvKey(envKey),
+      ) === true
+    );
+  });
+}
+
 export async function auditGatewayServiceConfig(params: {
   env: Record<string, string | undefined>;
   command: GatewayServiceCommand;
   windowsTaskAutoStartSuspended?: boolean;
   expectedCommand?: GatewayServiceExpectedCommand;
+  plannedCommand?: GatewayServiceExpectedCommand;
   platform?: NodeJS.Platform;
   expectedGatewayToken?: string;
   expectedManagedServiceEnvKeys?: Iterable<string>;
@@ -557,6 +601,26 @@ export async function auditGatewayServiceConfig(params: {
       !params.command?.stateIdentityUnverified &&
       !hasOperatorMallocArenaMaxReset(params.command, expectedMallocArenaMax),
     );
+    let hasCustomRewriteEdit = false;
+    if (
+      canRepairMissingMallocArenaMax &&
+      !params.expectedCommand &&
+      params.plannedCommand &&
+      params.command
+    ) {
+      const rewriteDrift: ServiceDefinitionDrift[] = [];
+      auditGatewayInstallPreservation(
+        params.command,
+        params.plannedCommand,
+        platform,
+        rewriteDrift,
+      );
+      hasCustomRewriteEdit = rewriteDrift.some(
+        (finding) =>
+          finding.kind === "unknown-edit" && !isRepairableEnvironmentDriftKey(finding.key, issues),
+      );
+    }
+    let hasCustomUnitDescription = false;
     let inheritedMallocArenaMaxState: Promise<SystemdInheritedMallocArenaMaxState> | undefined;
     const readInheritedMallocArenaMax = () =>
       (inheritedMallocArenaMaxState ??= readInheritedSystemdMallocArenaMaxState(
@@ -565,7 +629,7 @@ export async function auditGatewayServiceConfig(params: {
         params.timeoutMs,
       ));
     const isInheritedMallocArenaMaxAbsent = () =>
-      canRepairMissingMallocArenaMax
+      canRepairMissingMallocArenaMax && !hasCustomRewriteEdit && !hasCustomUnitDescription
         ? readInheritedMallocArenaMax().then((state) => state === "absent")
         : Promise.resolve(false);
     definitionDriftError = await auditSystemdUnit(
@@ -575,14 +639,22 @@ export async function auditGatewayServiceConfig(params: {
       params.command,
       definitionDrift,
       Boolean(params.expectedCommand),
-      isInheritedMallocArenaMaxAbsent,
+      {
+        canPreserveMallocArenaMaxDropInUnset: isInheritedMallocArenaMaxAbsent,
+        onCustomUnitDescription: () => {
+          hasCustomUnitDescription = true;
+        },
+      },
     );
     if (missingInlineMallocArenaMax && params.command?.sourcePath && expectedMallocArenaMax) {
       const inheritedState =
         canRepairMissingMallocArenaMax && !definitionDriftError
           ? await readInheritedMallocArenaMax()
           : undefined;
-      const hasUnknownEdit = definitionDrift.some((finding) => finding.kind === "unknown-edit");
+      const hasUnknownEdit =
+        hasCustomRewriteEdit ||
+        hasCustomUnitDescription ||
+        definitionDrift.some((finding) => finding.kind === "unknown-edit");
       if (inheritedState === "absent" && !hasUnknownEdit) {
         issues.push({
           code: SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing,
