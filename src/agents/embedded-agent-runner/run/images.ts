@@ -607,13 +607,36 @@ const unsupportedAudio = Object.freeze({
 } as const);
 const unsupportedVideo = Object.freeze({ type: "text", text: VIDEO_OMISSION.unsupported } as const);
 
+function findOpenTurnStart(messages: readonly AgentMessage[]): number {
+  let laterUser = false;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (!message) {
+      continue;
+    }
+    if (isMediaUserMessage(message)) {
+      laterUser = true;
+      continue;
+    }
+    if (message.role !== "assistant" || message.content.some((part) => part.type === "toolCall")) {
+      continue;
+    }
+    const failed = message.stopReason === "error" || message.stopReason === "aborted";
+    if (!failed || laterUser) {
+      return index + 1;
+    }
+  }
+  return 0;
+}
+
 async function materializeAudioFact(
   fact: MediaFact,
   options: PromptMediaOptions,
   budget: { remaining: number },
   current: boolean,
+  inOpenTurn: boolean,
 ): Promise<ModelInputContent> {
-  if (fact.audioTurnOnly && !current) {
+  if (fact.audioTurnOnly && !inOpenTurn) {
     return { type: "text", text: audioUploadText(fact) ?? "" };
   }
   if (!options.supportsNativeAudio) {
@@ -681,6 +704,7 @@ export async function materializeCurrentInputAudio(
       { ...options, model: {}, supportsNativeAudio: true },
       budget,
       true,
+      true,
     );
     if (block.type === "audio") {
       clips.push({ mimeType: block.mimeType, data: block.data });
@@ -731,6 +755,7 @@ async function materializePromptMediaMessages(
   const videoBudget = { remaining: MAX_VIDEO_BYTES };
   const audioBudget = { remaining: MAX_AUDIO_BYTES };
   const activeUserIndex = messages.findLastIndex(isMediaUserMessage);
+  const openTurnStart = findOpenTurnStart(messages);
   const newestFirst = options.provider && options.supportsNativeAudio;
   for (let offset = 0; offset < messages.length; offset++) {
     const index = newestFirst ? messages.length - 1 - offset : offset;
@@ -804,7 +829,13 @@ async function materializePromptMediaMessages(
           const fact = resolvedMedia[i];
           if (fact?.nativeAudio) {
             recordings.push(
-              await materializeAudioFact(fact, options, audioBudget, index === activeUserIndex),
+              await materializeAudioFact(
+                fact,
+                options,
+                audioBudget,
+                index === activeUserIndex,
+                index >= openTurnStart,
+              ),
             );
           }
         }
