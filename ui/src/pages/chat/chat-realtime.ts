@@ -279,9 +279,12 @@ export function attachChatRealtimePageActions(
         voiceChange ? undefined : maxSpeechTextLength(),
         retryControlUiImport(() => import("./talk/chat-actions-runtime.ts")),
         closed,
-        // Resolve the live row before capture so the first words never show a loading placeholder.
-        RealtimeTalkConversation.preload(),
       ]);
+      split = loaded.resolveSplitTalkOptions(result, sendMessage, playback, maxTextLength);
+      // Split Talk sends completed dictation through Chat and never renders live captions.
+      if (!split) {
+        await RealtimeTalkConversation.preload();
+      }
       if (
         state.realtimeTalk.snapshot.realtimeTalkPlayback !== playback ||
         state.client !== client ||
@@ -296,7 +299,6 @@ export function attachChatRealtimePageActions(
         return undefined;
       }
       actionsRuntime = loaded;
-      split = loaded.resolveSplitTalkOptions(result, sendMessage, playback, maxTextLength);
     } catch (error) {
       playback.stop();
       if (voiceChange) {
