@@ -1,29 +1,18 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { fromMarkdown } from "mdast-util-from-markdown";
-import { parseFenceSpans, type FenceSpan } from "./fences.js";
 
 type PositionedMarkdownNode = {
   type: string;
   url?: string;
-  position?: { start?: { offset?: number; column?: number }; end?: { offset?: number } };
+  position?: { start?: { offset?: number }; end?: { offset?: number } };
   children?: PositionedMarkdownNode[];
 };
 
-export type MarkdownListItemSpan = { start: number; end: number; indent: number };
-
-export function findMarkdownLinkSourceSpans(markdown: string): Array<[number, number]> {
-  return findMarkdownSplitSpans(markdown).links;
-}
-
-export function findMarkdownSplitSpans(markdown: string): {
-  links: Array<[number, number]>;
-  fences: FenceSpan[];
-  listItems: MarkdownListItemSpan[];
-} {
-  const links: Array<[number, number]> = [];
-  const nestedFences: FenceSpan[] = [];
-  const listItems: MarkdownListItemSpan[] = [];
-  const tree: PositionedMarkdownNode = fromMarkdown(markdown);
+export function findMarkdownLinkSourceSpans(
+  markdown: string,
+  tree: PositionedMarkdownNode = fromMarkdown(markdown),
+): Array<[number, number]> {
+  const spans: Array<[number, number]> = [];
   const pending = [tree];
 
   while (pending.length > 0) {
@@ -31,73 +20,20 @@ export function findMarkdownSplitSpans(markdown: string): {
     if (!node) {
       continue;
     }
-    const start = node.position?.start?.offset;
-    const end = node.position?.end?.offset;
     if (["link", "image", "linkReference", "imageReference", "definition"].includes(node.type)) {
+      const start = node.position?.start?.offset;
+      const end = node.position?.end?.offset;
       if (start !== undefined && end !== undefined) {
-        links.push([start, end]);
+        spans.push([start, end]);
       }
       continue;
-    }
-    const [content] = node.children ?? [];
-    if (node.type === "listItem" && content && start !== undefined && end !== undefined) {
-      listItems.push({ start, end, indent: readContainerIndent(markdown, content).length });
-    }
-    if (node.type === "code" && start !== undefined && end !== undefined) {
-      const [openLine, marker] = /^(`{3,}|~{3,})[^\r\n]*/.exec(markdown.slice(start, end)) ?? [];
-      const prefix = readLinePrefix(markdown, node);
-      if (openLine && marker && !/^ {0,3}$/.test(prefix)) {
-        const indent = readContainerIndent(markdown, node);
-        nestedFences.push({
-          start: start - prefix.length,
-          end,
-          openLine: indent + openLine,
-          marker,
-          indent,
-        });
-      }
     }
     for (const child of node.children ?? []) {
       pending.push(child);
     }
   }
 
-  return {
-    links: links.toSorted((left, right) => left[0] - right[0]),
-    fences: parseFenceSpansAround(
-      markdown,
-      nestedFences.toSorted((left, right) => left.start - right.start),
-    ),
-    listItems: listItems.toSorted((left, right) => left.start - right.start),
-  };
-}
-
-function readLinePrefix(markdown: string, node: PositionedMarkdownNode): string {
-  const { offset = 0, column = 1 } = node.position?.start ?? {};
-  return markdown.slice(offset - column + 1, offset);
-}
-
-function readContainerIndent(markdown: string, node: PositionedMarkdownNode): string {
-  let indent = "";
-  for (const char of readLinePrefix(markdown, node)) {
-    indent += char === "\t" ? " ".repeat(4 - (indent.length % 4)) : char === ">" ? ">" : " ";
-  }
-  return indent;
-}
-
-function parseFenceSpansAround(markdown: string, nestedFences: FenceSpan[]): FenceSpan[] {
-  const spans: FenceSpan[] = [];
-  let scanned = 0;
-  for (const nested of [...nestedFences, undefined]) {
-    for (const span of parseFenceSpans(markdown.slice(scanned, nested?.start))) {
-      spans.push({ ...span, start: span.start + scanned, end: span.end + scanned });
-    }
-    if (nested) {
-      spans.push(nested);
-      scanned = nested.end;
-    }
-  }
-  return spans;
+  return spans.toSorted((left, right) => left[0] - right[0]);
 }
 
 const SANDBOX_PATH_LINK = /^sandbox:\/(?!\/)/i;

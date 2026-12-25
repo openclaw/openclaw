@@ -181,36 +181,60 @@ describe("chunkMarkdownText", () => {
   it.each([
     [
       "an ordered list item",
-      "1.  Run:\n\n    ```sh\n    if ready; then\n      echo go\n    fi\n    ```\n\n    Then check it.\n2.  Done",
+      "1.  Run:\n\n    ```sh\n    if ready; then\n      echo go\n    fi\n    ```\n\n    Then test.\n2.  Done",
       [
         "1.  Run:\n",
-        "```sh\nif ready; then\n```",
-        "```sh\n  echo go\nfi\n```\n",
-        "Then check it.\n\n2.  Done",
+        "```sh\nif ready; then\n  echo go\n```",
+        "```sh\nfi\n```\n\nThen test.\n\n2.  Done",
       ],
     ],
     [
       "a nested list item",
       "- Setup\n  - Run:\n\n    ```sh\n    if ready; then\n      echo go\n    fi\n    ```\n  - Done",
-      ["- Setup\n  - Run:\n", "```sh\nif ready; then\n```", "```sh\n  echo go\nfi\n```", "- Done"],
+      ["- Setup\n  - Run:\n", "```sh\nif ready; then\n  echo go\n```", "```sh\nfi\n```\n- Done"],
     ],
     [
       "a tab-indented list item",
       "- Run:\n\n\t```sh\n\tif ready; then\n\t\techo go\n\tfi\n\t```\n- Done",
-      ["- Run:\n", "```sh\nif ready; then\n\techo go\nfi\n```", "- Done"],
+      ["- Run:\n", "```sh\nif ready; then\n\techo go\n```", "```sh\nfi\n```\n- Done"],
+    ],
+    [
+      "a list item with a tab across its indent",
+      "- Run:\n\n  ```sh\n  if ready; then\n\techo go\n  fi\n  ```\n- Done",
+      ["- Run:\n", "```sh\nif ready; then\n  echo go\n```", "```sh\nfi\n```\n- Done"],
+    ],
+    [
+      "a list item with less indent than the fence",
+      "- Run:\n\n    ```py\n  if ready:\n      work()\n    done()\n    ```\n- Done",
+      ["- Run:\n", "```py\nif ready:\n  work()\n```", "```py\ndone()\n```\n- Done"],
+    ],
+    [
+      "a list item that ends without a closing fence",
+      "10. First run this:\n\n    ```sh\n    echo go\n  Then check.",
+      ["10. First run this:\n", "```sh\necho go\n```\n  Then check."],
     ],
     [
       "a list marker line",
       "- ```sh\n  if ready; then\n    echo go\n  fi\n  ```\n- Done",
-      ["- ```sh\n  if ready; then\n    echo go\n  ```", "```sh\nfi\n```\n- Done"],
+      ["- ```sh\n  if ready; then\n  ```", "```sh\n  echo go\nfi\n```\n- Done"],
+    ],
+    [
+      "a list inside a block quote",
+      "> 10. Run:\n>\n>     ```sh\n>     if ready; then\n>       echo go\n>     fi\n>     ```\n> 11. Done",
+      [
+        "> 10. Run:\n>",
+        "> ```sh\n> if ready; then\n> ```",
+        "> ```sh\n>   echo go\n> fi\n> ```",
+        "> 11. Done",
+      ],
     ],
     [
       "a block quote",
-      `> \`\`\`sh\n> ${"x".repeat(40)}\n> \`\`\``,
-      [`> \`\`\`sh\n> ${"x".repeat(26)}\n> \`\`\``, `> \`\`\`sh\n> ${"x".repeat(14)}\n> \`\`\``],
+      `> \`\`\`sh\n> ${"x".repeat(36)}\n> \`\`\``,
+      [`> \`\`\`sh\n> ${"x".repeat(18)}\n> \`\`\``, `> \`\`\`sh\n> ${"x".repeat(18)}\n> \`\`\``],
     ],
   ])("keeps a fence in %s valid in every chunk", (_container, text, expected) => {
-    expect(chunkMarkdownText(text, 42)).toEqual(expected);
+    expect(chunkMarkdownText(text, 34)).toEqual(expected);
   });
 
   runChunkCases(chunkMarkdownText, [
