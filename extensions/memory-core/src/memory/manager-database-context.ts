@@ -43,6 +43,7 @@ import {
   withPublishedMemoryExecution,
 } from "./manager-publication.js";
 import type { MemoryDatabaseFacts } from "./manager-retrieval-read.js";
+import { SessionCheckpoints } from "./manager-session-checkpoint.js";
 import {
   assertMemoryShadowIdentity,
   readMemoryShadowIdentity,
@@ -64,6 +65,7 @@ type PublicationWorker = {
 
 export class MemoryIndexDatabase {
   postgresStageId?: string;
+  sessionCheckpoints = new SessionCheckpoints();
   private readonly privateQueues = new Map<string, StoreWriterQueue>();
   private nativeWriterActive = false;
   private publicationWorker?: Promise<PublicationWorker>;
@@ -121,6 +123,7 @@ export class MemoryIndexDatabase {
       database.fts.enabled = params.schema.ftsEnabled;
       if (params.maintenanceSource) {
         database.installFacts(params.maintenanceSource.facts, params.maintenanceSource.factsToken);
+        database.sessionCheckpoints = params.maintenanceSource.sessionCheckpoints;
       }
       if (
         params.maintenanceSource &&

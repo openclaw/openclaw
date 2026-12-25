@@ -101,6 +101,7 @@ export const readSessionResetRecallCutoff: (
 
 export type {
   SessionEntryPage,
+  SessionEntryResume,
   SessionEntryStream,
   SessionEntrySummary,
   SessionFileEntry,

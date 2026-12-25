@@ -19,6 +19,7 @@ import { withMemoryWorkspaceLock } from "../memory-workspace-lock.js";
 import { MemoryIndexRevisionConflictError } from "./manager-db-kernel.js";
 import type { MemoryIndexEntry } from "./manager-index-preparation.js";
 import { readMemoryIndexSource } from "./manager-index-source.js";
+import { sessionContentHash } from "./manager-session-checkpoint.js";
 import { MemoryManagerSessionSyncOps } from "./manager-session-sync-ops.js";
 import {
   isMemorySessionIndexable,
@@ -398,9 +399,27 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
         );
       }
     };
+    const checkpoints = this.database.sessionCheckpoints;
+    const checkpointFor = (absPath: string) => {
+      const corpusEntry = corpusEntryForPath(absPath);
+      const path = this.sessionPathForCorpusEntry(corpusEntry);
+      const settings = this.sessionCheckpointSettings(corpusEntry);
+      const checkpoint = checkpoints.get(path);
+      const indexed = sourceRows.get(path);
+      const current =
+        !params.needsFullReindex &&
+        checkpoint?.settings === settings &&
+        indexed !== undefined &&
+        sessionContentHash(indexed.hash) === checkpoint.exported.hash;
+      if (checkpoint && !current) {
+        checkpoints.delete(path);
+      }
+      return { settings, checkpoint: current ? checkpoint : undefined };
+    };
     const resolveSessionIndexEntry = async (
       absPath: string,
       entry: SessionEntrySummary | null,
+      { settings, checkpoint }: ReturnType<typeof checkpointFor>,
     ): Promise<MemoryIndexEntry | null> => {
       if (!entry) {
         this.advanceSyncProgress(params.progress);
@@ -427,9 +446,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       const existingHash = existing?.hash;
       const hash =
         entry.revisionMs === undefined ? entry.hash : `sqlite:${entry.revisionMs}:${entry.hash}`;
-      const existingContentHash = existingHash?.startsWith("sqlite:")
-        ? existingHash.slice(existingHash.lastIndexOf(":") + 1)
-        : existingHash;
+      const existingContentHash = existingHash && sessionContentHash(existingHash);
       if (
         !params.needsFullReindex &&
         existing !== undefined &&
@@ -454,6 +471,9 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
             `Memory session source ${entry.path} changed during metadata refresh; retry incremental sync.`,
           );
         }
+        if (checkpoint && entry.resume) {
+          checkpoints.set(entry.path, { ...checkpoint, exported: entry.resume });
+        }
         this.advanceSyncProgress(params.progress);
         return null;
       }
@@ -462,8 +482,15 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       return Object.assign(entry, {
         hash,
         sessionId: corpusEntry.sessionId,
+        checkpointSettings: settings,
+        checkpoint,
         streamSessionExport: (stream: Parameters<typeof streamSessionEntry>[2]) =>
-          streamSessionEntry(absPath, options, stream, this.cliSignal),
+          streamSessionEntry(
+            absPath,
+            options,
+            { ...stream, resume: checkpoint?.exported },
+            this.cliSignal,
+          ),
       });
     };
     const syncFiles = async (batch: string[]) => {
@@ -476,10 +503,12 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
         this.advanceSyncProgress(params.progress);
         return false;
       });
+      const earlier = selected.map(checkpointFor);
       const entries = await streamSessionEntries(
-        selected.map((absPath) => ({
+        selected.map((absPath, index) => ({
           absPath,
           options: this.buildSessionEntryOptions(corpusEntryForPath(absPath)),
+          stream: { resume: earlier[index]!.checkpoint?.exported },
         })),
         signal,
       );
@@ -487,7 +516,11 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
         selected.map((absPath, index) => async () => {
           try {
             this.cliSignal?.throwIfAborted();
-            const entry = await resolveSessionIndexEntry(absPath, entries[index] ?? null);
+            const entry = await resolveSessionIndexEntry(
+              absPath,
+              entries[index] ?? null,
+              earlier[index]!,
+            );
             if (!entry) {
               rebuild?.completedSessionFiles.add(absPath);
             }

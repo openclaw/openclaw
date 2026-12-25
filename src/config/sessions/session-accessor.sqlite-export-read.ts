@@ -20,7 +20,10 @@ import {
   type ResolvedTranscriptReadScope,
 } from "./session-accessor.sqlite-scope.js";
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
-import { readTranscriptStatsBatchFromDatabase } from "./session-accessor.sqlite-transcript-stats.js";
+import {
+  readTranscriptExportStatsFromDatabase,
+  type TranscriptExportPosition,
+} from "./session-accessor.sqlite-transcript-stats.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import { assertTranscriptEventReadBudget } from "./session-transcript-read-bytes.js";
 import {
@@ -37,6 +40,7 @@ type TranscriptExportOptions = {
     generation: string | null;
     throughSeq: number;
   } | null;
+  resume?: TranscriptExportPosition;
 };
 
 type TranscriptExportSnapshot = {
@@ -45,6 +49,7 @@ type TranscriptExportSnapshot = {
   sessionKey: string | undefined;
   generation?: string | null;
   throughSeq?: number;
+  resumed?: true;
   deferred?: { afterSeq?: number; throughSeq: number; version: SessionTranscriptContextVersion };
 };
 
@@ -109,17 +114,19 @@ export function readTranscriptExportSnapshotsFromDatabase(
   requests: readonly TranscriptExportRequest[],
   { deferAboveBytes = Number.POSITIVE_INFINITY }: { deferAboveBytes?: number } = {},
 ): Array<TranscriptExportSnapshot | "cold"> {
-  const exportStats = readTranscriptStatsBatchFromDatabase(
+  const exportStats = readTranscriptExportStatsFromDatabase(
     database,
-    requests.map(({ resolved }) => resolved.sessionId),
-    { includeGeneration: true },
+    requests.map(({ resolved, options }) => ({
+      sessionId: resolved.sessionId,
+      resume: options.resume,
+    })),
   );
   const pending: TranscriptExportRead[] = [];
   const snapshots = requests.map((request, index) =>
     runWithSessionTranscriptReadFence(request.admission, () => {
       const { resolved, scope, options } = request;
       const fence = resolveSqliteSessionTranscriptReadFence({ database, ...resolved });
-      const { generation, cold, sessionKey, ...stats } = exportStats[index]!;
+      const { generation, cold, sessionKey, ...stats } = exportStats[index]!.stats;
       if (cold) {
         return "cold" as const;
       }
@@ -127,17 +134,23 @@ export function readTranscriptExportSnapshotsFromDatabase(
         stats.eventCount === 0 ? -1 : stats.maxSeq,
         fence ? fence.beforeRawSeq - 1 : Number.POSITIVE_INFINITY,
       );
+      const resume =
+        exportStats[index]!.resumable && options.resume!.throughSeq <= throughSeq
+          ? options.resume
+          : undefined;
       const previous =
-        generation !== null &&
+        resume ??
+        (generation !== null &&
         options.previous?.generation === generation &&
         options.previous.throughSeq <= throughSeq
           ? options.previous
-          : undefined;
+          : undefined);
       const snapshot: TranscriptExportSnapshot = {
-        events: [...(previous?.events ?? [])],
+        events: previous && "events" in previous ? [...previous.events] : [],
         stats,
         sessionKey: resolved.sessionKey ?? sessionKey ?? undefined,
         ...(options.previous !== undefined ? { generation, throughSeq } : {}),
+        ...(resume ? { resumed: true as const } : {}),
       };
       if (stats.eventCount > 0 && previous?.throughSeq !== throughSeq) {
         assertTranscriptEventReadBudget(database, resolved.sessionId, {

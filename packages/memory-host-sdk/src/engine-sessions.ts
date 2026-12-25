@@ -13,6 +13,7 @@ export {
   streamSessionEntries,
   streamSessionEntry,
   type SessionEntryPage,
+  type SessionEntryResume,
   type SessionEntryStream,
   type SessionEntrySummary,
   type SessionFileEntry,

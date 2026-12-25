@@ -17,6 +17,7 @@ import type {
 import { estimateStringChars } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { IndexedMemoryChunk } from "./manager-chunk-writer.js";
 import { chunkSessionContentAtResetBoundary } from "./manager-reset-chunk-boundary.js";
+import type { SessionIndexCheckpoint } from "./manager-session-checkpoint.js";
 import type { resolveMemoryPathClassification } from "./memory-path-provenance.js";
 
 export type MemoryIndexEntry = {
@@ -28,6 +29,8 @@ export type MemoryIndexEntry = {
   kind?: "markdown" | "multimodal";
   contentText?: string;
   sessionId?: string;
+  checkpointSettings?: string;
+  checkpoint?: SessionIndexCheckpoint;
   streamSessionExport?: (stream: SessionEntryStream) => Promise<SessionEntrySummary | null>;
 };
 

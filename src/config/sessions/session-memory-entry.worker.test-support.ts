@@ -32,6 +32,7 @@ export async function collectSessionMemoryEntries(
   const collected: Collected[] = [];
   const lines = entries.map((): string[] => []);
   const pages = entries.map(() => 0);
+  const starts: Array<number | undefined> = [];
   const result = await deliverSessionMemoryEntries(
     entries.map((entry) => ({ pages: true, messages: false, ...entry })),
     {
@@ -49,9 +50,12 @@ export async function collectSessionMemoryEntries(
         }
         if ("reset" in update) {
           lines[update.index] = [];
+          starts[update.index] = undefined;
         } else if ("page" in update) {
           if (update.page.lines.length > 0) {
-            expect(update.page.startLine).toBe(lines[update.index]!.length);
+            const resumedAt = entries[update.index]!.resume?.lineCount;
+            starts[update.index] ??= update.page.startLine === resumedAt ? resumedAt : 0;
+            expect(update.page.startLine).toBe(starts[update.index]! + lines[update.index]!.length);
           }
           lines[update.index]!.push(...update.page.lines);
           pages[update.index]!++;

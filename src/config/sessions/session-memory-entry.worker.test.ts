@@ -1,6 +1,7 @@
 import { channel } from "node:diagnostics_channel";
 import path from "node:path";
 import { assert, expect, it } from "vitest";
+import type { SessionEntryResume } from "../../../packages/memory-host-sdk/src/host/session-files.js";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
@@ -245,3 +246,57 @@ it.each([true, false])("resets a changed sliced export (rendered pages: %s)", as
     }
   });
 });
+
+it.each([10, 60_000])(
+  "continues an export of %i-word messages after its last event",
+  async (words) => {
+    await withOpenClawTestState({ label: "session-memory-entry-resume" }, async (state) => {
+      const scope = scopeFor(path.join(state.sessionsDir(), "sessions.json"), "resume");
+      replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+      const early = Array.from({ length: 12 }, (_, index) =>
+        userEvent(`early-${index}`, `early${index} `.repeat(words)),
+      );
+      replace(scope, early);
+      const read = async (resume?: SessionEntryResume) => {
+        const [exported] = await collectSessionMemoryEntries([
+          { absPath: scope.sessionKey, options: scope, ...(resume ? { resume } : {}) },
+        ]);
+        assert(exported && "entry" in exported && exported.entry, "Expected a hot export");
+        return exported.entry;
+      };
+      const first = await read();
+      assert(first.resume, "Expected a position to continue from");
+      expect(await read(first.resume)).toMatchObject({ content: "", hash: first.hash });
+
+      expect(
+        appendTranscriptMessageSync(scope, {
+          eventId: "later",
+          message: { role: "assistant", content: "Later answer." },
+        }),
+      ).toMatchObject({ ok: true });
+      const whole = await read();
+      const continued = await read(first.resume);
+      expect(continued.content).toBe("Assistant: Later answer.");
+      expect(continued.hash).not.toBe(first.hash);
+      expect(continued.resume).toEqual({ ...whole.resume, hash: continued.hash });
+
+      replace(scope, [userEvent("rewritten", "Rewritten history.")]);
+      const rewritten = await read(continued.resume);
+      expect(rewritten).toMatchObject({ content: "User: Rewritten history." });
+
+      expect(
+        appendTranscriptMessageSync(scope, {
+          eventId: "dream",
+          message: {
+            role: "assistant",
+            content: "Dream.",
+            __openclaw: { runId: "dreaming-narrative-test" },
+          },
+        }),
+      ).toMatchObject({ ok: true });
+      const generated = await read(rewritten.resume);
+      expect(generated).toMatchObject({ content: "", generatedByDreamingNarrative: true });
+      expect(generated.resume).toBeUndefined();
+    });
+  },
+);

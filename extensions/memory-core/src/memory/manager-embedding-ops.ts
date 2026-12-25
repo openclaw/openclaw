@@ -51,6 +51,7 @@ import {
   resolveMemoryIndexProviderIdentities,
   type MemoryIndexProviderIdentity,
 } from "./manager-reindex-state.js";
+import { planSessionChunks } from "./manager-session-checkpoint.js";
 import {
   retainIndexedSessionChunks,
   type PreparedMemoryIndexEntry,
@@ -535,10 +536,18 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
       if (!published) {
         return;
       }
+      const checkpoints = database.sessionCheckpoints;
       for (const {
-        prepared: { chunks },
+        prepared: { chunks, entry, checkpoint },
+        embeddings,
         vectorReady,
       } of activeItems) {
+        if (
+          checkpoint &&
+          (generation?.kind !== "semantic" || chunks.every((_, index) => embeddings[index]?.length))
+        ) {
+          checkpoints.set(entry.path, checkpoint);
+        }
         database.vectorDegradedWriteWarningShown = logMemoryVectorDegradedWrite({
           vectorEnabled: this.vector.enabled,
           vectorReady,
@@ -624,7 +633,22 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
         );
         signal?.throwIfAborted();
         this.dirty ||= !prepared;
-        return prepared && { entry, source, chunks: prepared.chunks };
+        return (
+          prepared && {
+            entry,
+            source,
+            ...planSessionChunks(
+              prepared,
+              {
+                path: entry.path,
+                hash: entry.hash,
+                settings: entry.checkpointSettings,
+                previous: entry.checkpoint,
+              },
+              generation?.provider?.model ?? "fts-only",
+            ),
+          }
+        );
       }
       const read = await readMemoryIndexSource({
         absolutePath: entry.absPath,

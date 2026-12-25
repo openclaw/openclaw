@@ -69,15 +69,21 @@ function takeTailByEstimatedChars(text: string, budget: number): string {
   return text.slice(start);
 }
 
+export type MarkdownChunkerWindow = {
+  lines: Array<{ line: string; lineNo: number }>;
+  chars: number;
+};
+
 export function createMarkdownChunker(
   chunking: { tokens: number; overlap: number },
   onChunk: (chunk: MemoryChunk) => void,
+  resume?: MarkdownChunkerWindow,
 ) {
   const maxChars = Math.max(32, chunking.tokens * CHARS_PER_TOKEN_ESTIMATE);
   const overlapChars = Math.max(0, chunking.overlap * CHARS_PER_TOKEN_ESTIMATE);
 
-  let current: Array<{ line: string; lineNo: number }> = [];
-  let currentChars = 0;
+  let current = [...(resume?.lines ?? [])];
+  let currentChars = resume?.chars ?? 0;
   let pendingLine = "";
 
   const flush = () => {
@@ -142,6 +148,9 @@ export function createMarkdownChunker(
   };
 
   return {
+    window(): MarkdownChunkerWindow {
+      return { lines: [...current], chars: currentChars };
+    },
     appendLine(part: string, lineNo: number, endOfLine = true) {
       const line = pendingLine + part;
       pendingLine = "";

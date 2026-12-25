@@ -1,6 +1,7 @@
 import type { MemorySource } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import type { IndexedMemoryChunk } from "./manager-chunk-writer.js";
 import type { MemoryIndexDatabase } from "./manager-database-context.js";
+import type { SessionIndexCheckpoint } from "./manager-session-checkpoint.js";
 import { memoryChunkRowId } from "./manager-source-index-kernel.js";
 import type { MemoryIndexWorkItem, MemorySyncProviderGeneration } from "./manager-sync-base.js";
 
@@ -11,6 +12,7 @@ export type PreparedMemoryIndexEntry = {
   retained?: IndexedMemoryChunk[];
   removedIds?: string[];
   structuredInputBytes?: number;
+  checkpoint?: SessionIndexCheckpoint;
 };
 
 export async function retainIndexedSessionChunks(
@@ -20,7 +22,12 @@ export async function retainIndexedSessionChunks(
   assertCurrent: () => void,
 ): Promise<PreparedMemoryIndexEntry> {
   const { entry, source, chunks } = prepared;
-  if (entry.kind === "multimodal" || chunks.length === 0 || database.isShadow) {
+  if (
+    entry.kind === "multimodal" ||
+    chunks.length === 0 ||
+    database.isShadow ||
+    prepared.removedIds
+  ) {
     return prepared;
   }
   const indexed = await database.read(

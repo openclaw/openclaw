@@ -38,6 +38,7 @@ import {
 } from "./session-entry-render.js";
 import { resolveBuildSessionSqliteIdentity } from "./session-entry-source.js";
 import { assertBoundIncognitoMemorySyncAccess } from "./session-memory-authority.js";
+import type { SessionResetRecallCutoff } from "./session-reset-recall.js";
 import {
   listSessionTranscriptCorpusEntriesForAgent,
   type SessionTranscriptCorpusEntry,
@@ -97,10 +98,26 @@ export type SessionEntrySummary = SessionFileState &
     lineCount: number;
     lineOriginClasses: MemoryOriginClass[];
     prefixHash?: string;
+    resume?: SessionEntryResume;
   };
+
+export type SessionEntryResume = {
+  generation: string;
+  throughSeq: number;
+  eventCount: number;
+  sizeBytes: number;
+  hash: string;
+  lineCount: number;
+  lineOriginClasses: MemoryOriginClass[];
+  resetRecallCutoff: SessionResetRecallCutoff;
+  turnOrigin: MemoryOriginClass;
+  insideHeartbeatTurn: boolean;
+  insideRecalledMemoryTurn: boolean;
+};
 
 export type SessionEntryStream = {
   prefixLineCount?: number;
+  resume?: SessionEntryResume;
   onPage?: (page: SessionEntryPage) => void | Promise<void>;
   onReset?: () => void | Promise<void>;
 };
@@ -419,7 +436,7 @@ export async function streamSessionEntries(
           messages: Boolean(onTranscriptMessage),
           ...(stream?.prefixLineCount !== undefined
             ? { prefixLineCount: stream.prefixLineCount }
-            : {}),
+            : { resume: options.forIngestion ? undefined : stream?.resume }),
         };
       }),
       async (offset, update) => {
@@ -525,6 +542,7 @@ function collectSessionEntry() {
         lineCount: _lineCount,
         lineOriginClasses: _lineOriginClasses,
         prefixHash: _prefixHash,
+        resume: _resume,
         ...state
       } = summary;
       return attachSessionEntryResetRecallCutoff(

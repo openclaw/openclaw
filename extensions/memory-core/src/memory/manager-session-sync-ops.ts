@@ -155,6 +155,16 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     };
   }
 
+  protected sessionCheckpointSettings(entry: SessionTranscriptCorpusEntry): string {
+    const { updatedAtMs: _updatedAtMs, ...options } = this.buildSessionEntryOptions(entry);
+    const provider = this.syncProviderGeneration?.provider;
+    return JSON.stringify([
+      options,
+      this.settings.chunking,
+      provider && [provider.id, provider.model, provider.maxInputTokens],
+    ]);
+  }
+
   protected ensureSessionListener() {
     this.scheduleSessionIndexPass();
     if (!this.sources.has("sessions") || this.sessionUnsubscribe) {
@@ -333,6 +343,18 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       files: fileStates,
       existingRows,
     });
+    const indexedRows = new Map(existingRows.map((row) => [row.path, row]));
+    for (const file of fileStates) {
+      const indexed = indexedRows.get(file.path);
+      if (
+        indexed &&
+        "size" in file &&
+        file.size !== indexed.size &&
+        indexed.hash.startsWith(`sqlite:${file.revisionMs}:`)
+      ) {
+        this.database.sessionCheckpoints.delete(file.path);
+      }
+    }
     if (inspectSources) {
       this.sourceInspections.set("sessions", {
         eligible: fileStates.length,

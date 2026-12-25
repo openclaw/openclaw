@@ -11,22 +11,20 @@ import {
   resolveChunkProvenance,
   type MemoryIndexPreparationInput,
 } from "./manager-index-preparation.js";
+import type { SessionChunkResume, SessionIndexLine } from "./manager-session-checkpoint.js";
 
 export type SessionIndexPreparation = Omit<
   MemoryIndexPreparationInput,
   "content" | "entry" | "source"
 > & {
   entry: Pick<MemoryIndexPreparationInput["entry"], "path" | "mtimeMs">;
-};
-type SessionIndexLine = {
-  text: string;
-  lineNo: number;
-  endOfLine: boolean;
-  sourceLine: number;
-  provenance?: MemoryEntryProvenance;
+  resume?: SessionChunkResume;
 };
 export type SessionIndexPage = { lines: SessionIndexLine[]; done: boolean; reset?: boolean };
-export type SessionIndexProgress = { chunks: IndexedMemoryChunk[] };
+export type SessionIndexProgress = {
+  chunks: IndexedMemoryChunk[];
+  end?: { resumed: boolean; next?: SessionChunkResume };
+};
 
 export function sessionIndexPages(page: SessionEntryPage): SessionIndexPage[] {
   const pages: SessionIndexPage[] = [];
@@ -70,37 +68,50 @@ export async function prepareSessionIndexStream(
     projectScopeEligible: false,
     sourceLines: [],
   });
-  const start = () => {
-    const facts = new Map<number, SessionIndexLine>();
+  const start = (resume?: SessionChunkResume) => {
+    const facts = new Map<number, SessionIndexLine>(
+      resume?.facts.map((fact) => [fact.lineNo, fact]),
+    );
     const pending: IndexedMemoryChunk[] = [];
-    const chunker = createMarkdownChunker(input.chunking, (chunk) => {
-      const provenance: MemoryEntryProvenance[] = [];
-      for (const [number, fact] of facts) {
-        if (number < chunk.startLine) {
-          facts.delete(number);
-        } else if (number <= chunk.endLine && fact.provenance) {
-          provenance.push(fact.provenance);
+    const chunker = createMarkdownChunker(
+      input.chunking,
+      (chunk) => {
+        const provenance: MemoryEntryProvenance[] = [];
+        for (const [number, fact] of facts) {
+          if (number < chunk.startLine) {
+            facts.delete(number);
+          } else if (number <= chunk.endLine && fact.provenance) {
+            provenance.push(fact.provenance);
+          }
         }
-      }
-      if (!chunk.text.trim()) {
-        return;
-      }
-      chunk.provenance = resolveChunkProvenance(
-        { mtimeMs: input.entry.mtimeMs, lineProvenance: provenance },
-        "sessions",
-        { ...chunk, startLine: 1, endLine: provenance.length },
-        input.pathClassification.originClass,
-      );
-      chunk.startLine = facts.get(chunk.startLine)?.sourceLine ?? chunk.startLine;
-      chunk.endLine = facts.get(chunk.endLine)?.sourceLine ?? chunk.endLine;
-      for (const fragment of input.provider
-        ? enforceEmbeddingMaxInputTokens(input.provider, [chunk], input.hardMaxInputTokens)
-        : [chunk]) {
-        delete fragment.embeddingInput;
-        pending.push(Object.assign(fragment, metadata));
-      }
-    });
-    return { facts, pending, chunker, crossedReset: false };
+        if (!chunk.text.trim()) {
+          return;
+        }
+        chunk.provenance = resolveChunkProvenance(
+          { mtimeMs: input.entry.mtimeMs, lineProvenance: provenance },
+          "sessions",
+          { ...chunk, startLine: 1, endLine: provenance.length },
+          input.pathClassification.originClass,
+        );
+        chunk.startLine = facts.get(chunk.startLine)?.sourceLine ?? chunk.startLine;
+        chunk.endLine = facts.get(chunk.endLine)?.sourceLine ?? chunk.endLine;
+        for (const fragment of input.provider
+          ? enforceEmbeddingMaxInputTokens(input.provider, [chunk], input.hardMaxInputTokens)
+          : [chunk]) {
+          delete fragment.embeddingInput;
+          pending.push(Object.assign(fragment, metadata));
+        }
+      },
+      resume?.window,
+    );
+    return {
+      facts,
+      pending,
+      chunker,
+      crossedReset: resume?.crossedReset ?? false,
+      resumed: resume !== undefined,
+      lineCount: resume?.lineCount ?? 0,
+    };
   };
   let state = start();
   for (;;) {
@@ -112,6 +123,13 @@ export async function prepareSessionIndexStream(
     const page = response.input as SessionIndexPage;
     if (page.reset) {
       state = start();
+    }
+    if (
+      state.lineCount === 0 &&
+      input.resume &&
+      page.lines[0]?.lineNo === input.resume.lineCount + 1
+    ) {
+      state = start(input.resume);
     }
     for (const line of page.lines) {
       control.throwIfCancelled();
@@ -126,13 +144,29 @@ export async function prepareSessionIndexStream(
         state.crossedReset = true;
       }
       state.facts.set(line.lineNo, line);
+      state.lineCount = line.lineNo;
       state.chunker.appendLine(line.text, line.lineNo, line.endOfLine);
     }
     response.consumed();
     if (page.done) {
+      const window = state.chunker.window();
+      const { lineCount, crossedReset, resumed } = state;
+      const next =
+        window.lines.length > 0
+          ? {
+              lineCount,
+              window,
+              facts: window.lines.flatMap(({ lineNo }) => {
+                const fact = state.facts.get(lineNo);
+                return fact ? [{ ...fact, text: "" }] : [];
+              }),
+              crossedReset,
+            }
+          : undefined;
       state.chunker.flush();
       const completed = await channel.request({
         chunks: state.pending.splice(0),
+        end: { resumed, next },
       } satisfies SessionIndexProgress);
       completed.consumed();
       return;

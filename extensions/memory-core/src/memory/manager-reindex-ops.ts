@@ -275,6 +275,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
         });
       });
 
+      this.publishedDatabase.sessionCheckpoints.replaceWith(shadow.sessionCheckpoints);
       this.resetVectorState(rebuilt.vectorIndexComplete);
       this.fts.available = shadow.fts.available;
       this.fts.loadError = shadow.fts.loadError;

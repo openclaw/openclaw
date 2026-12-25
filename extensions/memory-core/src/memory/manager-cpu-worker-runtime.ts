@@ -14,7 +14,6 @@ import type {
 } from "../memory-entry-origins-task.js";
 import type { ForgetIndexReadInput } from "../memory-forget-index-task.js";
 import type { QuotationCandidate } from "../session-quotation-match.js";
-import type { IndexedMemoryChunk } from "./manager-chunk-writer.js";
 import { memoryCpuProcessEntrypoints } from "./manager-cpu-entrypoints.js";
 import type {
   MemoryIndexPreparationInput,
@@ -23,6 +22,7 @@ import type {
 import type { MemoryIndexReadCommand, MemoryIndexReadOperations } from "./manager-index-read.js";
 import type { MemoryKeywordWorkerQuery, MemoryVectorWorkerQuery } from "./manager-search-types.js";
 import type { MemorySearchWorkerInput, MemorySearchWorkerOutput } from "./manager-search.worker.js";
+import type { PreparedSessionIndex } from "./manager-session-checkpoint.js";
 import {
   sessionIndexPages,
   type SessionIndexPage,
@@ -387,15 +387,15 @@ export async function prepareSessionIndexInWorker(
   input: SessionIndexPreparation,
   streamExport: (stream: SessionEntryStream) => Promise<SessionEntrySummary | null>,
   signal?: AbortSignal,
-): Promise<{ chunks: IndexedMemoryChunk[] } | null> {
+): Promise<PreparedSessionIndex | null> {
   signal?.throwIfAborted();
-  const chunks: IndexedMemoryChunk[] = [];
+  const prepared: PreparedSessionIndex = { chunks: [], tail: [], resumed: false };
   const handoff = new SessionIndexPageHandoff();
   let indexed: Promise<void> | undefined;
   const startIndexing = () => {
     if (!indexed) {
       signal?.throwIfAborted();
-      indexed = chunkSessionPages(input, handoff, chunks, signal).catch((error: unknown) => {
+      indexed = chunkSessionPages(input, handoff, prepared, signal).catch((error: unknown) => {
         handoff.abort(error);
         throw error;
       });
@@ -430,13 +430,13 @@ export async function prepareSessionIndexInWorker(
   }
   await startIndexing();
   signal?.throwIfAborted();
-  return summary ? { chunks } : null;
+  return summary ? { ...prepared, exported: summary.resume } : null;
 }
 
 async function chunkSessionPages(
   input: SessionIndexPreparation,
   handoff: SessionIndexPageHandoff,
-  chunks: IndexedMemoryChunk[],
+  prepared: PreparedSessionIndex,
   signal?: AbortSignal,
 ) {
   const result = await sessionIndexing.run(
@@ -450,11 +450,16 @@ async function chunkSessionPages(
         // SAFETY: only the paired prepare-session worker sends requests on this task.
         const progress = value as SessionIndexProgress;
         for (const chunk of progress.chunks) {
-          chunks.push(chunk);
+          prepared.chunks.push(chunk);
+        }
+        if (progress.end) {
+          prepared.tail = progress.chunks;
+          prepared.resumed = progress.end.resumed;
+          prepared.next = progress.end.next;
         }
         const page = (await handoff.take()) ?? { lines: [], done: true };
         if (page.reset) {
-          chunks.length = 0;
+          prepared.chunks.length = 0;
         }
         return { input: page, timeoutMs: 60_000 };
       },

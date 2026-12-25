@@ -4,6 +4,7 @@ export {
   chunkMarkdown,
   createMarkdownChunker,
   remapChunkLines,
+  type MarkdownChunkerWindow,
   type MemoryChunk,
 } from "../../packages/memory-host-sdk/src/host/markdown-chunks.js";
 export const hashText: (value: string) => string = sha256Hex;

@@ -17,10 +17,13 @@ type SessionEntryLineRun = {
 
 const HASH_FLUSH_CHARS = 64 * 1024;
 
-export function createSessionEntryHasher(prefixLineCount?: number) {
-  let content = createHash("sha256");
+export function createSessionEntryHasher(
+  prefixLineCount?: number,
+  earlier?: { hash: string; lineCount: number },
+) {
+  let content = createHash("sha256").update(earlier?.hash ?? "");
   let runs: SessionEntryLineRun[] = [];
-  let lineCount = 0;
+  let lineCount = earlier?.lineCount ?? 0;
   let prefix: Hash | undefined;
   const capturePrefix = () => {
     if (prefixLineCount === lineCount) {
@@ -90,6 +93,9 @@ export function createSessionEntryHasher(prefixLineCount?: number) {
       capturePrefix();
     },
     finish(resetRecallCutoff: SessionResetRecallCutoff): { hash: string; prefixHash?: string } {
+      if (earlier && runs.length === 0) {
+        return { hash: earlier.hash };
+      }
       const prefixHash =
         prefix && prefixLineCount !== undefined
           ? digest(prefix, prefixLineCount, resetRecallCutoff)

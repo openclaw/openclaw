@@ -378,6 +378,9 @@ describe("SQLite session snapshots and reset content revision", () => {
     const buildOptions = { updatedAtMs: 1 };
     const before = await exportEntry(scope, buildOptions);
     const beforeLineCount = before.content.split("\n").length;
+    const exported = await streamSessionEntry(sessionKey, { ...scope, ...buildOptions });
+    assert(exported?.resume, "Expected a position to continue from");
+    const { resume } = exported;
 
     await persist(scope, "assistant", "ordinary appended text");
     const afterAppend = await exportEntry(scope, buildOptions);
@@ -388,10 +391,14 @@ describe("SQLite session snapshots and reset content revision", () => {
           { ...scope, ...buildOptions },
           {
             prefixLineCount: beforeLineCount,
+            resume,
           },
         )
       )?.prefixHash;
     expect(await prefixHash()).toBe(before.hash);
+    const ingest = (stream?: { resume: typeof resume }) =>
+      streamSessionEntry(sessionKey, { ...scope, ...buildOptions, forIngestion: true }, stream);
+    expect(await ingest({ resume })).toEqual(await ingest());
 
     await resetSessionEntryLifecycle({
       agentId: "main",

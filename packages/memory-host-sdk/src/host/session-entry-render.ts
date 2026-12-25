@@ -30,6 +30,7 @@ import {
 import type {
   BuildSessionEntryOptions,
   SessionEntryPage,
+  SessionEntryResume,
   SessionEntrySnapshot,
   SessionEntrySummary,
   SessionFileState,
@@ -51,6 +52,11 @@ type SessionEntrySource = SessionFileState &
         kind: "sqlite";
         records: Iterable<unknown>;
         sessionKey?: string;
+        resume?: SessionEntryResume;
+        position?: Pick<
+          SessionEntryResume,
+          "generation" | "throughSeq" | "eventCount" | "sizeBytes"
+        >;
       }
     | {
         kind: "file";
@@ -278,6 +284,13 @@ function isExecCompletionEvent(event: string): boolean {
 const SESSION_ENTRY_PAGE_CHARS = 512 * 1024;
 const SESSION_ENTRY_PAGE_LINE_OVERHEAD_CHARS = 32;
 
+export class SessionEntryResumeError extends Error {
+  constructor() {
+    super("Session entry export cannot continue from its earlier position");
+    this.name = "SessionEntryResumeError";
+  }
+}
+
 export type SessionEntryRenderSink = {
   prefixLineCount?: number;
   page?: (page: SessionEntryRenderedPage) => void | Promise<void>;
@@ -290,7 +303,9 @@ export function renderSessionEntrySnapshot(
   opts: BuildSessionEntryOptions & { agentId: string; sessionId: string; storePath: string },
   snapshot: Omit<SessionEntrySnapshot, "events"> & { events: Iterable<unknown> },
   sink: SessionEntryRenderSink = {},
+  resume?: SessionEntryResume,
 ): Promise<SessionEntrySummary> {
+  const { generation, throughSeq, stats } = snapshot;
   return renderSessionEntry(
     absPath,
     opts,
@@ -299,6 +314,17 @@ export function renderSessionEntrySnapshot(
       kind: "sqlite",
       records: snapshot.events,
       sessionKey: snapshot.sessionKey,
+      resume,
+      ...(!opts.forIngestion && generation != null && throughSeq === stats.maxSeq
+        ? {
+            position: {
+              generation,
+              throughSeq,
+              eventCount: stats.eventCount,
+              sizeBytes: stats.sizeBytes,
+            },
+          }
+        : {}),
     },
     sink,
   );
@@ -314,12 +340,13 @@ export async function renderSessionEntry(
   const sqliteSource = source.kind === "sqlite" ? source : null;
   const raw = source.kind === "file" ? source.raw : "";
   const sessionStoreClassification = source.kind === "file" ? source.classification : null;
-  const hasher = createSessionEntryHasher(sink.prefixLineCount);
+  const resume = sqliteSource?.resume;
+  const hasher = createSessionEntryHasher(sink.prefixLineCount, resume);
   const resetRecall = sqliteSource ? createSessionResetRecallCutoffTracker() : undefined;
-  const originClasses = new Set<MemoryOriginClass>();
+  const originClasses = new Set<MemoryOriginClass>(resume?.lineOriginClasses);
   let page: SessionEntryRenderedPage | undefined;
   let pageChars = 0;
-  let nextLine = 0;
+  let nextLine = resume?.lineCount ?? 0;
   let deliveredPages = false;
   const openPage = () =>
     (page ??= {
@@ -363,11 +390,11 @@ export async function renderSessionEntry(
     false;
   const sessionKind = opts.sessionKind ?? "unknown";
   const allowArchiveRecordCronClassification = isUsageCountedSessionArchiveTranscriptPath(absPath);
-  let insideHeartbeatTurn = false;
-  let insideRecalledMemoryTurn = false;
-  let turnOrigin: MemoryOriginClass = "untrusted";
+  let insideHeartbeatTurn = resume?.insideHeartbeatTurn ?? false;
+  let insideRecalledMemoryTurn = resume?.insideRecalledMemoryTurn ?? false;
+  let turnOrigin: MemoryOriginClass = resume?.turnOrigin ?? "untrusted";
   const records = sqliteSource ? sqliteSource.records[Symbol.iterator]() : undefined;
-  for (let jsonlIdx = 0, lineStart = 0; ; jsonlIdx++) {
+  for (let jsonlIdx = resume?.eventCount ?? 0, lineStart = 0; ; jsonlIdx++) {
     await yieldSessionEntryParseIfNeeded(jsonlIdx, parseYieldEveryLines);
     let record: unknown;
     if (records) {
@@ -376,6 +403,9 @@ export async function renderSessionEntry(
         break;
       }
       record = next.value;
+      if (resume && asOptionalRecord(record)?.type === "reset") {
+        throw new SessionEntryResumeError();
+      }
       resetRecall!.observe(record);
     } else {
       if (lineStart > raw.length) {
@@ -401,6 +431,9 @@ export async function renderSessionEntry(
       allowArchiveRecordCronClassification &&
       isCronRunGeneratedRecord(record);
     if (identifiesDreamingNarrative || identifiesCronRun) {
+      if (resume) {
+        throw new SessionEntryResumeError();
+      }
       generatedByDreamingNarrative ||= identifiesDreamingNarrative;
       generatedByCronRun ||= identifiesCronRun;
       hasher.reset();
@@ -510,10 +543,10 @@ export async function renderSessionEntry(
     }
   }
   await flushPage(true);
-  const resetRecallCutoff: SessionResetRecallCutoff = resetRecall?.current() ?? {
-    state: "absent",
-  };
+  const resetRecallCutoff: SessionResetRecallCutoff = resume?.resetRecallCutoff ??
+    resetRecall?.current() ?? { state: "absent" };
   const { hash, prefixHash } = hasher.finish(resetRecallCutoff);
+  const lineOriginClasses = [...originClasses].toSorted();
   const summary: SessionEntrySummary = {
     path: memoryPath,
     absPath,
@@ -523,10 +556,24 @@ export async function renderSessionEntry(
     hash,
     ...(prefixHash ? { prefixHash } : {}),
     lineCount: hasher.lineCount,
-    lineOriginClasses: [...originClasses].toSorted(),
+    lineOriginClasses,
     sessionKind,
     ...(generatedByDreamingNarrative ? { generatedByDreamingNarrative: true } : {}),
     ...(generatedByCronRun ? { generatedByCronRun: true } : {}),
+    ...(sqliteSource?.position && !generatedByDreamingNarrative && !generatedByCronRun
+      ? {
+          resume: {
+            ...sqliteSource.position,
+            hash,
+            lineCount: hasher.lineCount,
+            lineOriginClasses,
+            resetRecallCutoff,
+            turnOrigin,
+            insideHeartbeatTurn,
+            insideRecalledMemoryTurn,
+          },
+        }
+      : {}),
   };
   return attachSessionEntryResetRecallCutoff(summary, resetRecallCutoff);
 }

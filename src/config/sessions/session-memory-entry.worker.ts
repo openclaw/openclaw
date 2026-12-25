@@ -3,6 +3,7 @@ import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 import { projectSessionEntryRecord } from "../../../packages/memory-host-sdk/src/host/session-entry-projection.js";
 import {
   renderSessionEntrySnapshot,
+  SessionEntryResumeError,
   readSessionEntryResetRecallCutoff,
   type SessionEntryRenderSink,
 } from "../../../packages/memory-host-sdk/src/host/session-entry-render.js";
@@ -20,7 +21,7 @@ import {
   resolveSqliteTranscriptReadScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
-import { readTranscriptStatsBatchFromDatabase } from "./session-accessor.sqlite-transcript-stats.js";
+import { readTranscriptExportStatsFromDatabase } from "./session-accessor.sqlite-transcript-stats.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import type {
@@ -83,9 +84,12 @@ async function streamSessionMemoryEntries(
       group.length > 1
         ? withOpenClawAgentDatabaseReadOnly(
             (database) => ({
-              sizes: readTranscriptStatsBatchFromDatabase(
+              sizes: readTranscriptExportStatsFromDatabase(
                 database,
-                group.map(({ resolved }) => resolved.sessionId),
+                group.map(({ index, resolved }) => ({
+                  sessionId: resolved.sessionId,
+                  resume: entries[index]!.resume,
+                })),
               ),
               deferAboveBytes: MAX_SNAPSHOT_BYTES,
             }),
@@ -96,7 +100,7 @@ async function streamSessionMemoryEntries(
       if (!sizing?.found) {
         return 0;
       }
-      const size = sizing.value.sizes[offset]!.sizeBytes;
+      const size = sizing.value.sizes[offset]!.stats.sizeBytes;
       return size > sizing.value.deferAboveBytes ? 0 : size;
     };
     for (let start = 0; start < group.length;) {
@@ -120,6 +124,7 @@ async function streamSessionMemoryEntries(
           admission: request.admission,
           options: {
             projectEvent: request.messages ? undefined : projectEvent,
+            resume: request.resume,
             previous:
               previous?.generation != null && previous.throughSeq !== undefined
                 ? {
@@ -146,7 +151,7 @@ async function streamSessionMemoryEntries(
       for (const [offset, { index }] of batch.entries()) {
         const request = entries[index]!;
         const snapshot = exported.found ? exported.value.shift()! : null;
-        if (snapshot !== "cold" && !request.messages) {
+        if (snapshot !== "cold" && !snapshot?.resumed && !request.messages) {
           retainSnapshot(snapshotKey(request), snapshot);
         }
         await send({
@@ -216,6 +221,7 @@ async function streamSessionMemoryEntry(
   if (batchSnapshot === "cold") {
     return { cold: true };
   }
+  let options = exportOptions;
   for (let attempt = 1; ; attempt++) {
     try {
       const opened =
@@ -223,7 +229,7 @@ async function streamSessionMemoryEntry(
           ? batchSnapshot && { snapshot: batchSnapshot, events: batchSnapshot.events }
           : openDeferredExport(
               request,
-              exportOptions,
+              options,
               attempt === 1 ? (batchSnapshot ?? undefined) : undefined,
             );
       const summary = opened
@@ -232,6 +238,7 @@ async function streamSessionMemoryEntry(
             request.options,
             { ...opened.snapshot, events: opened.events },
             sink,
+            opened.snapshot.resumed ? request.resume : undefined,
           )
         : null;
       return {
@@ -244,6 +251,12 @@ async function streamSessionMemoryEntry(
       if (error instanceof SessionTranscriptColdError) {
         await reset();
         return { cold: true };
+      }
+      if (error instanceof SessionEntryResumeError && options.resume) {
+        const { resume: _resume, ...whole } = exportOptions;
+        options = whole;
+        await reset();
+        continue;
       }
       if (
         !(error instanceof SessionTranscriptExportChangedError) ||

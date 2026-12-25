@@ -86,7 +86,7 @@ export async function readMemoryIndexSource({
 
 export async function prepareSessionIndexSource(
   entry: MemoryIndexEntry,
-  settings: Omit<SessionIndexPreparation, "pathClassification" | "cutoffLine">,
+  settings: Omit<SessionIndexPreparation, "pathClassification" | "cutoffLine" | "resume">,
   workspaceDir: string,
   signal?: AbortSignal,
 ) {
@@ -98,6 +98,7 @@ export async function prepareSessionIndexSource(
   return await prepareSessionIndexInWorker(
     {
       ...settings,
+      resume: entry.checkpoint?.chunking,
       cutoffLine: cutoff.state === "valid" ? cutoff.cutoffLine : undefined,
       pathClassification: await resolveMemoryPathClassification({
         absolutePath: entry.absPath,
