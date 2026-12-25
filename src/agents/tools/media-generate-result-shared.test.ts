@@ -199,6 +199,7 @@ it.each([
       const config: OpenClawConfig = {
         agents: { defaults: { sandbox: { mode: "all", workspaceAccess: "rw" } } },
       };
+      setRuntimeConfigSnapshot(config);
       const worktree = {
         id: randomUUID(),
         name: "image",
