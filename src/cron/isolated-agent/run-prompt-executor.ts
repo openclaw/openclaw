@@ -12,6 +12,7 @@ import {
 import { withAdmittedCliCandidate } from "../../agents/embedded-agent-runner/run-entry-cli.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
+import type { RunModelWorkState } from "../../agents/embedded-agent-runner/run/retry-budget.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import { scheduledKnowledgeScribeBindings } from "../../agents/knowledge-scribe-scope.js";
@@ -242,6 +243,7 @@ export function createCronPromptExecutor(
         params.cronSession.sessionEntry,
         params.agentId,
       ) ?? params.liveSelection;
+    let modelWorkState: RunModelWorkState | undefined;
     const entryParams: Parameters<typeof runEmbeddedAgentEntry>[0] = {
       preparedRunAdmission: cronAdmission.preparedRunAdmission,
       modelResolve,
@@ -285,6 +287,7 @@ export function createCronPromptExecutor(
       sessionOverride: { kind: "preserve" },
       abortSignal: params.abortSignal,
       runCandidate: async (providerOverride, modelOverride, runOptions) => {
+        modelWorkState = runOptions.modelWorkState;
         currentContextSnapshot = undefined;
         const preparedSessionPersisted = canReusePreparedSession;
         canReusePreparedSession = false;
@@ -616,6 +619,10 @@ export function createCronPromptExecutor(
         throw error;
       })
       .finally(() => cronRunExecSource.dispose());
+    // A CLI fallback bypasses embedded terminal preparation but shares the same scheduled run.
+    if (trigger === "cron" && modelWorkState?.pendingCronExecDenial) {
+      fallbackResult.result.meta.failureSignal ??= modelWorkState.pendingCronExecDenial;
+    }
     const executionFailed = Boolean(
       fallbackResult.result.meta.error || fallbackResult.outcome === "exhausted",
     );
