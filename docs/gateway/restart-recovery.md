@@ -41,6 +41,7 @@ succeeds.
 | Root session left unfinished by a crash                         | Receives the same single resume input at the next startup                                              |
 | Accepted user input still queued when the process stops         | Runs after root resume admission, in FIFO order, with its original source limits and current authority |
 | Running sub-agent at graceful shutdown or after a crash         | Resumes itself; its parent is woken once when the resumed run ends                                     |
+| Sub-agent waiting for a free slot at graceful shutdown          | Starts with its task after restart and reports to its parent once                                      |
 | Running sub-agent whose resume is refused or over budget        | Stops; its parent is woken once with an interrupted outcome                                            |
 | Session parked in `sessions_yield` with a surviving wake source | Keeps its recorded wait, including dashboard roots; no startup model request                           |
 | Yielded requester whose descendants were stopped                | Receives the root resume input to reconcile their work                                                 |
