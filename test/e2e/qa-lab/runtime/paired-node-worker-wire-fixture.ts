@@ -15,6 +15,7 @@ import { WORKER_BUNDLE_PREWARM_VERSION } from "../../../../packages/gateway-prot
 import { resolveStateDir } from "../../../../src/config/state-dir.js";
 import type { OpenClawConfig } from "../../../../src/config/types.openclaw.js";
 import type { DeviceIdentity } from "../../../../src/infra/device-identity.js";
+import { throwIfSettledRejected } from "../../../../src/infra/error-graph-internal.js";
 import {
   NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS,
   NODE_WORKER_BUNDLE_INSTALL_COMMAND,
@@ -896,19 +897,16 @@ export async function createPairedNodeWorkerHost(
         current?.stopAndWait({ timeoutMs: 2_000 }) ?? Promise.resolve(),
       ]);
       await drainInvokeTasks();
-      const cleanup = await Promise.allSettled([supervisor.close(), host.stopPluginCommands()]);
-      const failures = [...connectionCleanup, ...cleanup].flatMap((result) =>
-        result.status === "rejected" ? [result.reason] : [],
+      const owners = await Promise.allSettled([supervisor.close(), host.stopPluginCommands()]);
+      // A failed transport stop doesn't keep the journal alive. Retire state on
+      // final shutdown only once both owners have drained, never on reconnect.
+      const stateCleanup = owners.every((result) => result.status === "fulfilled")
+        ? await Promise.allSettled([closeStateDatabaseInDirForTest(nodeStateDir)])
+        : [];
+      throwIfSettledRejected(
+        [...connectionCleanup, ...owners, ...stateCleanup],
+        "paired node worker cleanup failed",
       );
-      if (failures.length === 1) {
-        throw failures[0];
-      }
-      if (failures.length > 1) {
-        throw new AggregateError(failures, "paired node worker cleanup failed");
-      }
-      // The journal drains with the supervisor, but the state worker outlives
-      // it. Retire this node's database only on final shutdown, never reconnect.
-      await closeStateDatabaseInDirForTest(nodeStateDir);
     },
   };
 
