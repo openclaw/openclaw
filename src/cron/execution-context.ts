@@ -31,9 +31,9 @@ export type ScheduledRequesterRef =
       kind: "channel";
       requester: CronAuthenticatedChannelRequester;
       profileId?: string;
-      limited?: true;
+      scopeLimit?: readonly string[];
     }>
-  | Readonly<{ kind: "profile"; profileId: string; limited?: true }>
+  | Readonly<{ kind: "profile"; profileId: string; scopeLimit?: readonly string[] }>
   | Readonly<{ kind: "unknown" }>;
 
 export type SavedScheduledRequesterRef =
@@ -167,7 +167,7 @@ type BuilderJob = Pick<
   | "sourceConversation"
   | "ownerProfileId"
   | "createdActor"
-  | "limitedRights"
+  | "scopeLimit"
   | "toolsAllowProvenance"
   | "toolsAllowExecTarget"
   | "runtimeAuthority"
@@ -177,21 +177,21 @@ type BuilderJob = Pick<
 export function resolveScheduledRequester(
   job: Pick<
     CronStoredJob,
-    "toolsAllowProvenance" | "createdActor" | "ownerProfileId" | "limitedRights"
+    "toolsAllowProvenance" | "createdActor" | "ownerProfileId" | "scopeLimit"
   >,
 ): ScheduledRequesterRef {
   const profileId = job.ownerProfileId ?? profileIdOf(job.createdActor);
-  const limited = job.limitedRights ? { limited: true as const } : {};
+  const limit = job.scopeLimit ? { scopeLimit: job.scopeLimit } : {};
   const channelRequester = job.toolsAllowProvenance?.channelRequester;
   if (channelRequester) {
     return {
       kind: "channel",
       requester: channelRequester,
       ...(profileId ? { profileId } : {}),
-      ...limited,
+      ...limit,
     };
   }
-  return profileId ? { kind: "profile", profileId, ...limited } : { kind: "unknown" };
+  return profileId ? { kind: "profile", profileId, ...limit } : { kind: "unknown" };
 }
 
 function profileIdOf(actor: SessionCreatedActor | undefined) {

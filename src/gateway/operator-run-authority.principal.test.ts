@@ -1446,7 +1446,7 @@ it.for([
           {
             createdActor: { type: "human", source: "profile", id: owner.id },
             scheduledToolPolicy: { version: 1, mode: "trusted" },
-            saver: { profileId: owner.id, limited: false },
+            saver: { profileId: owner.id },
           },
         );
         expect(adapter.resolveCronTarget()).toMatchObject(scope);

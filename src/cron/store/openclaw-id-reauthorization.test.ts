@@ -58,7 +58,7 @@ it("checks each reviewed definition again inside the recovery transaction", () =
   const reviewed = jobs.map((job) => ({
     id: job.id,
     revision: resolveCronJobConfigRevision(job),
-    saver: { profileId: "profile-ada", limited: false },
+    saver: { profileId: "profile-ada" },
   }));
   const current = structuredClone(jobs);
   for (const job of current) {

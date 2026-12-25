@@ -900,7 +900,7 @@ async function addRemote(cron: CronService, enabled = true) {
   return cron.add(
     { ...timer, enabled },
     {
-      saver: { profileId, limited: false },
+      saver: { profileId },
     },
   );
 }
@@ -1242,7 +1242,6 @@ it("keeps scheduled work attached across a jointly signed key change", async ({ 
     const job = await cron.add(timer, {
       saver: {
         profileId: profile.id,
-        limited: false,
       },
     });
     await cron.add(
@@ -1250,7 +1249,6 @@ it("keeps scheduled work attached across a jointly signed key change", async ({ 
       {
         saver: {
           profileId: profile.id,
-          limited: false,
         },
       },
     );
@@ -1375,7 +1373,6 @@ it("suspends only the OpenClaw ID owner's scheduled work after a signed reset", 
     const job = await cron.add(timer, {
       saver: {
         profileId: profile.id,
-        limited: false,
       },
     });
     const stream = await cron.add(
@@ -1383,15 +1380,14 @@ it("suspends only the OpenClaw ID owner's scheduled work after a signed reset", 
       {
         saver: {
           profileId: profile.id,
-          limited: false,
         },
       },
     );
     const local = await cron.add(timer);
     const person = await ensureCanonicalUserProfileForEmail("local@example.test");
-    const unrelated = await cron.add(timer, { saver: { profileId: person.id, limited: false } });
+    const unrelated = await cron.add(timer, { saver: { profileId: person.id } });
     const telegram = await cron.add(timer, {
-      saver: { profileId: profile.id, limited: false },
+      saver: { profileId: profile.id },
       toolsAllowProvenance: {
         channelRequester: { channel: "telegram", accountId: "default", senderId: "1001" },
       },

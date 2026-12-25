@@ -113,7 +113,7 @@ describe("ordinary session agent turns", () => {
       await cron.update(
         job.id,
         { enabled: true, ownerProfileId: bob.id },
-        { saver: { profileId: bob.id, limited: false } },
+        { saver: { profileId: bob.id } },
       );
       await cron.run(job.id, "force");
       expect(run).toHaveBeenCalledOnce();

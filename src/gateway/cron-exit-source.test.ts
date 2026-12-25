@@ -91,7 +91,7 @@ it("checks an exit watch's owner at each start and stops with the owner's work",
             payload: { kind: "agentTurn", message: "Handle exit" },
             delivery: { mode: "none" },
           },
-          { saver: { profileId: requester.id, limited: false } },
+          { saver: { profileId: requester.id } },
         );
         const stored = () => cron.getJob(saved.id)!;
         watcher.reconcile([stored()]);

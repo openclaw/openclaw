@@ -119,7 +119,7 @@ it.each(
         await after.update(
           id,
           { name: "Renamed report" },
-          { saver: { profileId, limited: !owner } },
+          { saver: { profileId, ...(owner ? {} : { scopeLimit: scopes }) } },
         );
       } finally {
         after.stop();
@@ -128,7 +128,7 @@ it.each(
       expect(getActiveCronJobCount()).toBe(0);
       const saved = readRow(id);
       expect(saved).toMatchObject({ name: "Renamed report", ownerProfileId: profileId });
-      expect(saved.limitedRights).toBe(owner ? undefined : true);
+      expect(saved.scopeLimit).toEqual(owner ? undefined : scopes);
       expect(JSON.stringify(saved)).not.toMatch(/operatorSource|OperatorSource|removed-device/u);
     },
   );

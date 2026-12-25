@@ -208,7 +208,10 @@ it.for(Object.keys(ownedOutcomes) as Array<keyof typeof ownedOutcomes>)(
           ownerAccountId: "default",
         },
         sourceConversation: { sessionKey: SESSION, sessionId: SESSION_ID },
-        saver: { profileId, limited: scenario === "limited rights" },
+        saver: {
+          profileId,
+          ...(scenario === "limited rights" ? { scopeLimit: ["operator.write"] } : {}),
+        },
       },
     );
 

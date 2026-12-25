@@ -312,7 +312,9 @@ function resolveCronSaver(
   const scopes = admitted?.scopes ?? (callerScope ? undefined : client?.connect?.scopes);
   return {
     profileId,
-    limited: scopes !== undefined && !operatorScopeSatisfied("operator.admin", scopes),
+    ...(scopes && !operatorScopeSatisfied("operator.admin", scopes)
+      ? { scopeLimit: [...scopes] }
+      : {}),
   };
 }
 

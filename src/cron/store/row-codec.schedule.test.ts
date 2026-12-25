@@ -44,7 +44,7 @@ it.each([
   });
   expect(job).toMatchObject({
     ownerProfileId: "profile-ada",
-    limitedRights: true,
+    scopeLimit: ["operator.write"],
     streamSandbox: target,
   });
   expect(job?.streamSandbox).not.toHaveProperty("operatorSource");

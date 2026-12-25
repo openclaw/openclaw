@@ -64,9 +64,9 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
     provenance !== undefined &&
     snapshots.some((snapshot) => snapshot.sourceIngress === "control-ui") &&
     (!origin || origin.kind === "unknown" || origin.channel === "webchat");
-  const limited = snapshots.some(
-    ({ scopes }) => Array.isArray(scopes) && !scopes.includes("operator.admin"),
-  );
+  const scopeLimit = snapshots
+    .map(({ scopes }) => scopes)
+    .find((scopes) => Array.isArray(scopes) && !scopes.includes("operator.admin"));
   const disabledError = snapshots.some((snapshot) => snapshot.participationCeiling !== undefined)
     ? GUEST_JOB_ERROR
     : !ownerProfileId && provenance?.channelRequester === undefined
@@ -78,7 +78,7 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
       ...(sandbox ? { streamSandbox } : {}),
       ...(payload?.kind === "operatorScript" ? { payload: { ...payload, kind: "script" } } : {}),
       ...(ownerProfileId ? { ownerProfileId } : {}),
-      ...(limited ? { limitedRights: true } : {}),
+      ...(scopeLimit ? { scopeLimit } : {}),
       ...(ownerTransferPending && !useTransferredOwnerAccount
         ? { ownerTransferPending: true }
         : {}),

@@ -255,7 +255,7 @@ it("previews only jobs owned by OpenClaw ID people without starting the schedule
     const owner = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
     const person = await ensureCanonicalUserProfileForEmail("local@example.test");
     using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
-    const saver = (profileId: string) => ({ saver: { profileId, limited: false } });
+    const saver = (profileId: string) => ({ saver: { profileId } });
     const current = saver(owner.id);
     const timer: CronJobCreate = {
       name: claw.clawId,
@@ -361,7 +361,7 @@ it("suspends only OpenClaw ID people's jobs, revokes grants and requires fresh a
       payload: { kind: "agentTurn", message: "keep", toolsAllow: [] },
       delivery: { mode: "none" },
     };
-    const saver = { profileId: profile.id, limited: false };
+    const saver = { profileId: profile.id };
     const person = await ensureCanonicalUserProfileForEmail("local@example.test");
     const stream: CronJobCreate = { ...timer, schedule: { kind: "stream", command: ["echo"] } };
     const mint = async (id: string) => {
@@ -398,7 +398,7 @@ it("suspends only OpenClaw ID people's jobs, revokes grants and requires fresh a
       const disabled = await cron.add({ ...timer, enabled: false }, { saver });
       const member = await cron.add(timer, {
         createdActor: { type: "human", source: "profile", id: memberProfile.id },
-        saver: { ...saver, profileId: memberProfile.id, limited: true },
+        saver: { ...saver, profileId: memberProfile.id, scopeLimit: ["operator.write"] },
       });
       const paused = await cron.add({ ...stream, enabled: false }, { saver });
       const sandbox = await cron.add(stream, {
@@ -634,7 +634,7 @@ it("suspends only OpenClaw ID people's jobs, revokes grants and requires fresh a
       expect(await cron.readJob(member.id)).toMatchObject({
         enabled: true,
         ownerProfileId: memberProfile.id,
-        limitedRights: true,
+        scopeLimit: ["operator.write"],
       });
       expect(await cron.readJob(paused.id)).toMatchObject({ enabled: false });
       expect(await listCronStandingGrants()).toEqual(grants);
@@ -682,7 +682,7 @@ it.each(["reset", "unlink"])("stops a forced run on %s and keeps history", async
           delivery: { mode: "none" },
         },
         {
-          saver: { profileId, limited: false },
+          saver: { profileId },
         },
       );
       const run = cron.run(job.id, "force");

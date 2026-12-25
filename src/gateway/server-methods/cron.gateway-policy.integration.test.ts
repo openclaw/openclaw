@@ -998,7 +998,7 @@ const profileWriter = (profileName: string) =>
   createOperatorClient({ profileName, scopes: ["operator.write"] });
 const ownedBy = (id: string) => ({
   createdActor: profileActor(id),
-  saver: { profileId: id, limited: false },
+  saver: { profileId: id },
 });
 
 async function withSharedOwner(
@@ -2560,7 +2560,7 @@ it("rechecks the requester's sandbox requirement at a scheduled host start", asy
         });
         const saved = await cron.add(
           { ...commandJob, enabled: true },
-          { saver: { profileId, limited: true } },
+          { saver: { profileId, scopeLimit: ["operator.write"] } },
         );
         const job = expectDefined(cron.getJob(saved.id), "scheduled command");
         const admit = () => admitCronHostRun({ job, context });

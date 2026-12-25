@@ -949,9 +949,10 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
 
 function limitScheduledRequester(
   profileId: string,
+  limit: readonly string[],
   gatewayAccessGrant: AdmittedRunOperatorAuthority["gatewayAccessGrant"],
 ) {
-  const scopes: OperatorScope[] = ["operator.write"];
+  const scopes = limit.filter(isOperatorScope);
   return {
     grant: decideTurnGrant(scopes),
     gatewayAccessGrant,
@@ -972,9 +973,9 @@ export async function admitScheduledRequesterGrant(
         kind: "channel";
         requester: CronAuthenticatedChannelRequester;
         profileId?: string;
-        limited?: true;
+        scopeLimit?: readonly string[];
       }
-    | { kind: "profile"; profileId: string; limited?: true },
+    | { kind: "profile"; profileId: string; scopeLimit?: readonly string[] },
   recoveryGrant?: import("../plugins/gateway-access-policy.types.js").GatewayAccessGrantRef,
 ): Promise<
   | {
@@ -995,8 +996,12 @@ export async function admitScheduledRequesterGrant(
       const sender = { channelId: channel, accountId, senderId };
       const owner = decideChannelOwnerPrincipal(config, sender);
       if (owner) {
-        if (requester.limited) {
-          return limitScheduledRequester(requester.profileId ?? owner.profileId, null);
+        if (requester.scopeLimit) {
+          return limitScheduledRequester(
+            requester.profileId ?? owner.profileId,
+            requester.scopeLimit,
+            null,
+          );
         }
         return {
           grant: decideTurnGrant(owner.scopes),
@@ -1032,8 +1037,8 @@ export async function admitScheduledRequesterGrant(
       const current = captureResidentUserProfileAccess(profileId).readCurrentFacts();
       enforced = isOperatorRoleEnforcedFor(config, operatorRoleSubject(current));
       if (!enforced && !recoveryGrant) {
-        if (requester.limited) {
-          return limitScheduledRequester(current.profileId, null);
+        if (requester.scopeLimit) {
+          return limitScheduledRequester(current.profileId, requester.scopeLimit, null);
         }
         return {
           grant: decideTurnGrant(["operator.admin"]),
@@ -1052,7 +1057,10 @@ export async function admitScheduledRequesterGrant(
       await prepareOperatorAdmission(facts, { getRuntimeConfig: () => config }),
     );
     admitted.release();
-    const { grant, scopes, profileId, gatewayAccessGrant } = admitted.authority;
+    const { profileId, gatewayAccessGrant } = admitted.authority;
+    const limit = requester.scopeLimit ?? admitted.authority.scopes;
+    const scopes = intersectOperatorScopes(admitted.authority.scopes, limit);
+    const grant = decideTurnGrant(scopes);
     const access = {
       grant,
       gatewayAccessGrant,
@@ -1062,15 +1070,12 @@ export async function admitScheduledRequesterGrant(
     };
     const policy = admitted.authority.readCurrentRoleFacts?.().policy;
     if (grant.owner) {
-      if (requester.limited) {
-        return { ...access, ...limitScheduledRequester(profileId, gatewayAccessGrant) };
-      }
       return access;
     }
     const role = {
       sessions: policy?.sessions ?? { others: "write" as const },
       agents: "*" as const,
-      scopes: policy?.scopes ?? scopes.filter(isOperatorScope),
+      scopes: intersectOperatorScopes(policy?.scopes ?? scopes, limit).filter(isOperatorScope),
     };
     return { ...access, ceiling: { profileId, scopes, role } };
   } catch (error) {

@@ -53,7 +53,7 @@ it.each([false, true])(
     const persisted = (await fixture.creator.read()).find((job) => job.id === original.id);
     expect(persisted).toMatchObject({ id: original.id, payload: original.payload });
     expect(persisted).toMatchObject({ ownerProfileId: fixture.profile?.id });
-    expect(persisted).not.toHaveProperty("limitedRights");
+    expect(persisted).not.toHaveProperty("scopeLimit");
     if (!legacy) {
       await fixture.reload();
     }

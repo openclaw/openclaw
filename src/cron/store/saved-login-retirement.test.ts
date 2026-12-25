@@ -68,7 +68,7 @@ it("remembers that a limited sign-in was not an owner", () => {
       ...job,
       operatorSource: login({ profileId: "alice", scopes: ["operator.cron"] }),
     }).config,
-  ).toEqual({ ...job, ownerProfileId: "alice", limitedRights: true });
+  ).toEqual({ ...job, ownerProfileId: "alice", scopeLimit: ["operator.cron"] });
 });
 
 it("does not limit an owner's job", () => {

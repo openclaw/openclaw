@@ -361,7 +361,7 @@ it("pauses only the OpenClaw ID owner's jobs across retries and restores for its
         {
           id: job.id,
           revision: resolveCronJobConfigRevision(job),
-          saver: { profileId: "profile-ada", limited: false },
+          saver: { profileId: "profile-ada" },
         },
       ],
     },

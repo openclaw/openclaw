@@ -56,7 +56,7 @@ it.each(["save", "enable"])(
     await fixture.reload();
     expect(fixture.execution.getJob(fixture.selected.id)).toMatchObject({
       ownerProfileId: fixture.profile?.id,
-      ...(saved?.limitedRights ? { limitedRights: true } : {}),
+      ...(saved?.scopeLimit ? { scopeLimit: ["operator.write"] } : {}),
     });
     fixture.creator.context.githubPublicationService = createGitHubPublicationCoordinator({
       placements: createWorkerSessionPlacementStore(),

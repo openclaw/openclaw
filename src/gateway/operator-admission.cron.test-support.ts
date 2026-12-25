@@ -177,7 +177,7 @@ export async function runCronAdmissionCase(
     job = await context.cron.readJob(createdId);
     assert(job, "cron.add must persist its actual job");
     if (kind === "cron-owner") {
-      expect(job).toMatchObject({ ownerProfileId: self.profile.id, limitedRights: true });
+      expect(job).toMatchObject({ ownerProfileId: self.profile.id, scopeLimit: ["operator.write"] });
       expect(job.owner?.sessionKey).toBe(c.sessionKey);
       expect(job.scheduledToolPolicy).toMatchObject({
         mode: "account",

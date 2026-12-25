@@ -343,7 +343,7 @@ it("edits the requester’s personal automations from any conversation without b
     "updated watch",
   );
   expect(original.ownerProfileId).toBe(alice);
-  expect(updated.limitedRights).toBe(true);
+  expect(updated.scopeLimit).toEqual(["operator.write"]);
   await turn(bob, byBob, async (tools) => {
     await expect(
       tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "get", jobId: original.id }),
@@ -553,7 +553,7 @@ it("edits the requester’s personal automations from any conversation without b
     enabled: true,
     ownerProfileId: alice,
     owner: { agentId: "main", sessionKey: `agent:main:cron:${uiJob.id}` },
-    limitedRights: true,
+    scopeLimit: ["operator.write"],
     scheduledToolPolicy: { mode: "account", ownerSessionKey: `agent:main:cron:${uiJob.id}` },
     payload: { message: "Edited dashboard watch" },
   });
@@ -638,7 +638,7 @@ it("edits the requester’s personal automations from any conversation without b
     schedule: { everyMs: 7200000 },
     ownerProfileId: bob,
   });
-  expect(rescheduled.limitedRights).toBe(active.limitedRights);
+  expect(rescheduled.scopeLimit).toEqual(active.scopeLimit);
   await turn(alice, byBob, async (tools) => {
     await expect(
       tools.invoke(AUTOMATIONS_TOOL_NAME, {
@@ -748,7 +748,7 @@ it.each([
               } else {
                 expect(jobs[0]?.payload).not.toHaveProperty("toolsAllowIsDefault");
               }
-              expect(jobs[0]?.limitedRights).toBe(true);
+              expect(jobs[0]?.scopeLimit).toEqual([scope]);
               if (!ocid) {
                 await addJob(tools, "Converted reminder", {
                   sessionTarget: "main",
@@ -768,7 +768,7 @@ it.each([
                   "converted reminder",
                 );
                 expect(converted.sourceConversation?.sessionKey).toBe(SESSION);
-                expect(converted.limitedRights).toBe(true);
+                expect(converted.scopeLimit).toEqual([scope]);
               }
             }),
             original.authority,
@@ -1168,7 +1168,7 @@ it("lets the owner edit from a chat what was last saved through the Gateway", as
   await cronService.update(
     job.id,
     { description: "Saved through the Gateway" },
-    { saver: { profileId: owner, limited: false } },
+    { saver: { profileId: owner } },
   );
   const runId = "chat-owner-edit";
   const chatAuthority = createAdmittedRunOperatorAuthority({

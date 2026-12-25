@@ -97,7 +97,7 @@ function cronTaskRevision(job: CronStoredJob, previous: CronStoredJob): string {
   return resolveCronOperatorExecutionRevision({
     ...job,
     name: previous.payload.kind === "agentTurn" ? job.name : previous.name,
-    limitedRights: undefined,
+    scopeLimit: undefined,
     ...(isTimeScheduledJob(previous) && isTimeScheduledJob(job)
       ? {
           schedule: previous.schedule,
@@ -121,11 +121,8 @@ export function applyCronSaver(params: {
 }): void {
   const { job, previousJob, saver } = params;
   const transferred = previousJob && previousJob.ownerProfileId !== job.ownerProfileId;
-  if (transferred) {
-    if (job.ownerProfileId && job.ownerProfileId !== saver?.profileId) {
-      job.limitedRights = true;
-      job.ownerTransferPending = true;
-    }
+  if (transferred && job.ownerProfileId && job.ownerProfileId !== saver?.profileId) {
+    job.ownerTransferPending = true;
   }
   if (!saver) {
     return;
@@ -136,12 +133,16 @@ export function applyCronSaver(params: {
   if (job.ownerProfileId !== saver.profileId) {
     return;
   }
+  const changed =
+    !previousJob ||
+    transferred ||
+    previousJob.ownerTransferPending ||
+    cronTaskChanged(previousJob, job);
   delete job.ownerTransferPending;
-  const changed = !previousJob || transferred || cronTaskChanged(previousJob, job);
-  if (!saver.limited) {
-    delete job.limitedRights;
+  if (!saver.scopeLimit) {
+    delete job.scopeLimit;
   } else if (changed) {
-    job.limitedRights = true;
+    job.scopeLimit = saver.scopeLimit;
   }
 }
 

@@ -151,7 +151,7 @@ export async function persistUpdatedJob(params: {
         payload: revisedTurn ? previousJob.payload : saved.payload,
       }) !== resolveCronJobRunRevision(previousJob);
     const deliveryOnly = !scheduleChanged && deliveryChanged;
-    const sameRights = previousJob.limitedRights === saved.limitedRights;
+    const sameRights = isDeepStrictEqual(previousJob.scopeLimit, saved.scopeLimit);
     const canDisarm =
       sameRights &&
       (!scheduleChanged || timingEdit) &&
@@ -192,7 +192,7 @@ export async function persistUpdatedJob(params: {
   const replacesPendingCheck =
     pendingMatch?.retryReplacement === true && pendingMatch.completion === "blocked";
   const messageSourceAuthorityChanged =
-    previousJob.limitedRights !== nextJob.limitedRights ||
+    !isDeepStrictEqual(previousJob.scopeLimit, nextJob.scopeLimit) ||
     !cronJobMessageActionAuthorityInputsEqual(previousJob, nextJob) ||
     (triggerStateChanged &&
       Boolean(

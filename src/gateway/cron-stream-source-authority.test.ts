@@ -75,7 +75,7 @@ it("refuses a host stream with no owner and starts it once a person owns it", as
         await cron.update(
           old.id,
           { enabled: true, ownerProfileId: owner.id },
-          { saver: { profileId: owner.id, limited: false } },
+          { saver: { profileId: owner.id } },
         );
         const stored = expectDefined((await loadCronStore(storePath)).jobs[0], "owned stream");
         expect(stored).toMatchObject({ ownerProfileId: owner.id, enabled: true });
@@ -133,7 +133,7 @@ it("keeps a started native stream and refuses its next process once the owner mu
       });
       try {
         const created = await cron.add(job(), {
-          saver: { profileId: profile.id, limited: false },
+          saver: { profileId: profile.id },
         });
         await fixture.watchers.start(created);
         expect(fixture.fake.spawn).toHaveBeenCalledOnce();
@@ -224,7 +224,7 @@ it.each(["revoked", "unavailable"] as const)(
             gatewayAccessGrant: original,
           });
           const created = await cron.add(job(), {
-            saver: { profileId: profile.id, limited: false },
+            saver: { profileId: profile.id },
           });
           await fixture.watchers.start(created);
           expect(fixture.fake.spawn).toHaveBeenCalledOnce();

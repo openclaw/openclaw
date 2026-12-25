@@ -89,7 +89,7 @@ it("restored member runs and scheduled admission retain required profile sandbox
         const job = makeIsolatedAgentJobFixture({
           createdActor: { type: "human", source: "profile", id: profile.id },
           ownerProfileId: profile.id,
-          limitedRights: true,
+          scopeLimit: ["operator.write"],
         });
         expect(
           assembleScheduledAdmissionFacts(
@@ -174,7 +174,7 @@ it.each(["isolated", "main"] as const)(
             ...makeCronJob({ sessionTarget, delivery: { mode: "none" } }),
             createdActor: { type: "human", source: "profile", id: profile.id },
             ownerProfileId: profile.id,
-            limitedRights: true,
+            scopeLimit: ["operator.write"],
           };
           let grantId: string = grant.grantId;
           setOpenClawIdTunnelPrincipalLookup(

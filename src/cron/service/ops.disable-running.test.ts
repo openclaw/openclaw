@@ -81,7 +81,7 @@ it.each([
           { ownerProfileId: owners.bob },
           {
             expectedOfferedOwner: owners.bob,
-            saver: { profileId: owners.bob, limited: false },
+            saver: { profileId: owners.bob },
           },
         );
         expect(await readJob()).toMatchObject({ ownerProfileId: owners.bob, enabled: true });

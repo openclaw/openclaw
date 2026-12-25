@@ -157,20 +157,20 @@ it("runs a script with its owner’s rights across another administrator’s cha
         ownerProfileId: clonerId,
         createdActor: { type: "human", source: "profile", id: clonerId },
       });
-      expect(saved.limitedRights).toBeUndefined();
+      expect(saved.scopeLimit).toBeUndefined();
       expect(await run()).not.toBe(false);
       const edited = { kind: "script", script: `${payload.script} // edited` };
       await rpc(ui(editor, "operator.write"), "cron.update", { id, patch: { payload: edited } });
-      expect((await read()).limitedRights).toBe(true);
+      expect((await read()).scopeLimit).toBe(true);
       expect(await run()).toBe(false);
       await rpc(manager, "cron.update", {
         id,
         patch: { name: "Renamed", schedule: { kind: "every", everyMs: 90_000 } },
       });
-      expect(await read()).toMatchObject({ ownerProfileId: clonerId, limitedRights: true });
+      expect(await read()).toMatchObject({ ownerProfileId: clonerId, scopeLimit: ["operator.write"] });
       expect(await run()).toBe(false);
       await rpc(cloner, "cron.update", { id, patch: { description: "Saved with full rights" } });
-      expect((await read()).limitedRights).toBeUndefined();
+      expect((await read()).scopeLimit).toBeUndefined();
       expect(await run()).not.toBe(false);
       const newOwner = manager.authenticatedUserProfile.profileId;
       await rpc(manager, "cron.update", { id, patch: { ownerProfileId: newOwner } });

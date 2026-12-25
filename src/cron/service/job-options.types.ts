@@ -12,7 +12,7 @@ import type {
 
 export type CronSaver = {
   profileId: string;
-  limited: boolean;
+  scopeLimit?: string[];
 };
 
 export type CronAddOptions = {

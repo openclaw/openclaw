@@ -22,7 +22,7 @@ function proposal(nowMs: number, profileId = "fixture-operator", command = ["nod
       },
       options: {
         captured: false,
-        saver: { profileId, limited: false },
+        saver: { profileId },
         sourceConversation: { sessionKey, sessionId: "creator-session" },
         scheduledToolPolicy: {
           version: 1,

@@ -92,7 +92,7 @@ it("refuses the next saved command when its requester now requires a sandbox", a
       };
       try {
         const saved = await cron.add(definition, {
-          saver: { profileId: requester.id, limited: false },
+          saver: { profileId: requester.id },
         });
         await cron.run(saved.id, "force");
         expect(fs.readFileSync(marker, "utf8")).toBe("x");
@@ -161,7 +161,7 @@ it("stops a running command with its owner's work", async () => {
               timeoutSeconds: 60,
             },
           },
-          { saver: { profileId: profile.id, limited: false } },
+          { saver: { profileId: profile.id } },
         );
       try {
         const once = await add(`require("node:fs").appendFileSync(${JSON.stringify(ran)}, "x")`);
@@ -288,7 +288,7 @@ it("the role writer settles the selected direct Cron process tree and preserves 
                 timeoutSeconds: 60,
               },
             },
-            { saver: { profileId: expectDefined(people[i], `requester ${i}`).id, limited: false } },
+            { saver: { profileId: expectDefined(people[i], `requester ${i}`).id } },
           );
           jobs.push(job);
           runs.push(cron.run(job.id, "force"));

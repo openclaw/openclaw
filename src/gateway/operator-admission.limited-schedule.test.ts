@@ -14,8 +14,11 @@ it("keeps a limited person's automation below owner rights without configured ro
     expect(owner?.grant.owner).toBe(true);
     expect(owner?.ceiling).toBeUndefined();
 
-    const limited = await admitScheduledRequesterGrant({}, "main", { ...requester, limited: true });
+    const limited = await admitScheduledRequesterGrant({}, "main", {
+      ...requester,
+      scopeLimit: ["operator.cron"],
+    });
     expect(limited?.grant).toMatchObject({ owner: false, automations: "self", commands: "none" });
-    expect(limited?.ceiling).toMatchObject({ profileId, scopes: ["operator.write"] });
+    expect(limited?.ceiling).toMatchObject({ profileId, scopes: ["operator.cron"] });
   });
 });

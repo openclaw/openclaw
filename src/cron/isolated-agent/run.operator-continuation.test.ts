@@ -322,7 +322,7 @@ it.each([
   const job = expectDefined((await fixture.read())[0], "durably stored continuation");
   if (original) {
     expect(job.ownerProfileId ?? job.createdActor?.id).toBe(profile.id);
-    expect(job.limitedRights).toBe(scopedOperator ? true : undefined);
+    expect(job.scopeLimit).toEqual(scopedOperator ? client.connect.scopes : undefined);
   }
   if (scenario === "current tool deny") {
     config.tools = { ...config.tools, deny: ["github_publish"] };
@@ -478,7 +478,7 @@ it.each([
           expect(access?.profileId).toBe(profile.id);
         }
         if (scopedOperator) {
-          expect(access?.scopes).not.toContain("operator.admin");
+          expect(access?.scopes).toEqual(client.connect.scopes);
         }
         if (selfRemoving) {
           const automations = expectDefined(
@@ -666,6 +666,15 @@ it.each([
         expect(reads).toBe(0);
         expect(results).toEqual([]);
         expect(writes).toEqual([]);
+      } else if (scenario === "cron-scoped operator") {
+        expect(rejected).toContain("missing scope: operator.write");
+        expect(results).toMatchObject([
+          {
+            details: { state: "open", publishingSessionKey: targetKey, headCommit: "a".repeat(40) },
+          },
+        ]);
+        expect(writes).toEqual([]);
+        expect(merged).toBe(false);
       } else {
         expect(rejected).toBeUndefined();
         expect(results).toMatchObject([

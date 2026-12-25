@@ -44,7 +44,10 @@ async function createSaver(limited: boolean) {
     prepareProfileCatalog: true,
   });
   profileCleanups.push(() => profiles.cleanup());
-  return { profileId: ensureProfileForEmail("owner@example.test").id, limited };
+  return {
+    profileId: ensureProfileForEmail("owner@example.test").id,
+    ...(limited ? { scopeLimit: ["operator.write"] } : {}),
+  };
 }
 
 type Evaluator = NonNullable<CronServiceDeps["evaluateCronTrigger"]>;
@@ -884,9 +887,9 @@ describe("cron trigger evaluation", () => {
     const saved = await finishAfterEdit(
       pending,
       { payload: { kind: "agentTurn", message: "base message", timeoutSeconds: 240 } },
-      { ...saver, limited: true },
+      { ...saver, scopeLimit: ["operator.write"] },
     );
-    expect(saved.limitedRights).toBe(true);
+    expect(saved.scopeLimit).toEqual(["operator.write"]);
     expect(saved.enabled).toBe(true);
     expect(saved.state.nextRunAtMs).toBeGreaterThan(Date.now());
   });
