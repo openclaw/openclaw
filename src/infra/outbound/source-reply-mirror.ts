@@ -442,8 +442,6 @@ function resolveSourceReplyTranscriptMirror(
     return params;
   }
 
-  // A quote can belong in this chat without answering the turn that started the run.
-  // Some transports route by the quoted ID, so a matching requested target alone is insufficient.
   if (
     params.action === "send" &&
     params.toolContext?.currentChatType === "direct" &&

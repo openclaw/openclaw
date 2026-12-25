@@ -260,7 +260,6 @@ export type ChannelOutboundSessionRoute = {
 
 export type ChannelThreadingAdapter = {
   threadAddressing?: "address" | "message";
-  /** A direct reply quotes a message without letting its ID select another recipient. */
   directReplyToPreservesRecipient?: true;
   isThreadAddressedByTarget?: (params: { to: string; threadId: string | number }) => boolean;
   matchesToolContextTarget?: (params: {

@@ -206,7 +206,6 @@ it.each<[string, QuotedReplyCase, { answers: boolean; saved: boolean }]>([
     if (!variant.channel) {
       installDirectQuotePlugin();
     } else {
-      // A process-wide registration must not override the request's routing policy.
       channelPluginMocks.getLoadedChannelPlugin.mockReturnValue({
         threading: { directReplyToPreservesRecipient: true },
       });
