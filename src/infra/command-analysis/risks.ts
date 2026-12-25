@@ -11,6 +11,7 @@ import {
   MAX_COMMAND_EXPLANATION_SOURCE_CHARS,
 } from "../command-explainer/tree-sitter-runtime.js";
 import {
+  isDispatchWrapperExecutable,
   MAX_DISPATCH_WRAPPER_DEPTH,
   unwrapKnownDispatchWrapperInvocation,
 } from "../dispatch-wrapper-resolution.js";
@@ -107,7 +108,11 @@ function physicalShellAlias(argv: string[], real?: string) {
     : null;
 }
 
-export const ENV_LAUNCHERS = new Set(["env", "genv"]);
+const ENV_LAUNCHERS = new Set(["env", "genv"]);
+
+export function isDispatchLauncher(token: string) {
+  return isDispatchWrapperExecutable(token) || ENV_LAUNCHERS.has(normalizeExecutableToken(token));
+}
 
 export function inspectEnvLauncher(argv: string[], name = normalizeExecutableToken(argv[0] ?? "")) {
   return ENV_LAUNCHERS.has(name)
@@ -125,8 +130,8 @@ export function* inspectInlineEvalArgv(
   }
   const realPath = lookup?.realPath;
   let words =
-    realPath && ENV_LAUNCHERS.has(normalizeExecutableToken(realPath))
-      ? argv.with(0, "env")
+    realPath && isDispatchLauncher(realPath)
+      ? argv.with(0, realPath)
       : (physicalShellAlias(argv, realPath) ?? argv);
   let remainingChars = MAX_COMMAND_EXPLANATION_SOURCE_CHARS;
   let remainingWords = MAX_COMMAND_EXPLANATION_NODES;
@@ -178,6 +183,9 @@ export function* inspectInlineEvalArgv(
         carried = prelude.splitArgv ?? words.slice(prelude.commandIndex);
       } else {
         const wrapper = unwrapShellCarrierForInspection(words);
+        if (wrapper.kind === "unwrapped" && isDispatchWrapperExecutable(normalizedExecutable)) {
+          launcher = "external";
+        }
         carried = wrapper.kind === "unwrapped" ? wrapper.argv : resolveCarrierCommandArgv(words);
       }
       if (!carried) {
@@ -211,18 +219,33 @@ export function* inspectInlineEvalArgv(
       if (inline.changesQuoting && inline.command.includes("''")) {
         return uncertain("-c");
       }
-      const payload = splitShellArgs(inline.command, { rejectShellSyntax: true });
-      if (!payload || payload.length > remainingWords) {
+      const assignments = inline.keywordMode ? new Set<number>() : undefined;
+      let expansion = false;
+      const payload = splitShellArgs(inline.command, {
+        rejectShellSyntax: true,
+        onAssignment: assignments ? (index) => assignments.add(index) : undefined,
+        onUnquotedZshExpansion: (_, char) => {
+          expansion ||=
+            (char === "="
+              ? inline.zshExpansion?.magicEqualSubst
+              : inline.zshExpansion?.extendedGlob) === true;
+        },
+      });
+      if (!payload || expansion || payload.length > remainingWords) {
         return uncertain("-c");
       }
       remainingWords -= payload.length;
-      words = stripLeadingEnvAssignments(payload);
-      const assignmentEnd = inline.keywordMode ? payload.length : payload.length - words.length;
-      changedPath ||= payload.some((word, i) => i < assignmentEnd && word.startsWith("PATH="));
+      words = assignments
+        ? payload.filter((_, index) => !assignments.has(index))
+        : stripLeadingEnvAssignments(payload);
       if (launcher) {
         launcher = "shell";
       }
-      if (words !== payload) {
+      if (words.length !== payload.length) {
+        changedPath ||= payload.some(
+          (word, i) =>
+            (assignments?.has(i) ?? i < payload.length - words.length) && /^PATH\+?=/u.test(word),
+        );
         const literal = detectInterpreterInlineEvalArgv(payload);
         if (literal) {
           return literal;

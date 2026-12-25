@@ -531,6 +531,24 @@ describe("hardenApprovedExecutionPaths", () => {
   );
 
   it.runIf(process.platform !== "win32")(
+    "refuses a mutable dispatcher when the node snapshot is needed for a script",
+    async () => {
+      const cwd = createFixtureDir("mutable-dispatcher-");
+      writeFiles(cwd, [["job.mjs", ""]]);
+      for (const name of ["genv", "nice"]) {
+        const launcher = path.join(cwd, name);
+        fs.writeFileSync(launcher, "", { mode: 0o755 });
+        const command = [launcher, process.execPath, "./job.mjs"];
+        expect(await buildSystemRunApprovalPlan({ command, cwd })).toMatchObject({ ok: false });
+        expect((await buildSystemRunApprovalPlan({ command, cwd }, false)).ok).toBe(true);
+      }
+      expect(
+        (await buildSystemRunApprovalPlan({ command: [process.execPath, "./job.mjs"], cwd })).ok,
+      ).toBe(true);
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "uses the request AWKPATH when preparing a node approval",
     async () => {
       const cwd = createFixtureDir("approval-awk-");

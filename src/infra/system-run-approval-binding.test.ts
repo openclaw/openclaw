@@ -1489,14 +1489,22 @@ describe("mutable file operand binding", () => {
           prepareSystemRunMutableFileBinding({
             command: {
               kind: "argv",
-              argv: ["/bin/bash", "-c", shellCommand, program, "./job.sh", "EXIT"],
+              argv: [
+                "/bin/bash",
+                "-c",
+                shellCommand,
+                program,
+                ...(program.endsWith("enable")
+                  ? ["-f", "./job.sh", "example"]
+                  : ["./job.sh", "EXIT"]),
+              ],
               shellCommand,
             },
             cwd,
             env: { PATH: cwd },
           });
         await expect(prepare(".")).resolves.toMatchObject({ ok: false });
-        for (const name of ["source", "eval", "trap"]) {
+        for (const name of ["source", "eval", "trap", "enable"]) {
           const file = path.join(cwd, name);
           await fsp.writeFile(file, "external", { mode: 0o755 });
           await expect(prepare(name)).resolves.toMatchObject({ ok: false });
@@ -1540,6 +1548,7 @@ describe("mutable file operand binding", () => {
     ["mksh", "./job.sh"],
     ["yash", "./job.sh"],
     ["env", "/usr/bin/python3", "./job.py"],
+    ["genv", "/usr/bin/python3", "./job.py"],
     ["nice", "/usr/bin/python3", "./job.py"],
   ])("refuses a mutable forwarded alias for %s", async (receiver, ...args) => {
     await withTempDir("forwarded-alias-", async (cwd) => {
@@ -1654,6 +1663,9 @@ describe("mutable file operand binding", () => {
         ["--stack-size=8192"],
         ["--stack_size=8192"],
         ["--initial-old-space-size=16"],
+        ["--max-heap-size=1024"],
+        ["--max_heap_size=1024"],
+        ["--max-semi-space-size=16", "--max-old-space-size=1024"],
         [
           "--secure-heap=4096",
           "--secure-heap-min=32",
@@ -1743,6 +1755,9 @@ describe("mutable file operand binding", () => {
         [],
         ["--stack-size", "8192", "./one.test.mjs"],
         ["--initial-old-space-size", "16", "./one.test.mjs"],
+        ["--max-heap-size", "1024", "./one.test.mjs"],
+        ["--max-heap-size=./other.mjs", "./one.test.mjs"],
+        ["--max_heap_size=1024", "--require", "./other.mjs", "./one.test.mjs"],
         ["--secure-heap", "./one.test.mjs"],
         ["--secure-heap-min=32", "--require", "./other.mjs", "./one.test.mjs"],
         ["--use-largepages=off", "--experimental-config-file=other.json", "./one.test.mjs"],

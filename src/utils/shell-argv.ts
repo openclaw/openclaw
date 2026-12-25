@@ -55,7 +55,8 @@ type ShellSyntaxOptions = {
   allowLiteralDollar?: boolean;
   onUnquotedGlob?: (argvIndex: number) => void;
   onUnquotedTilde?: (argvIndex: number) => void;
-  onUnquotedZshExpansion?: (argvIndex: number) => void;
+  onUnquotedZshExpansion?: (argvIndex: number, char: string) => void;
+  onAssignment?: (argvIndex: number) => void;
 };
 
 export function splitShellArgs(raw: string, options?: ShellSyntaxOptions): string[] | null {
@@ -91,6 +92,7 @@ function splitQuotedArgs(
   let quote: "'" | '"' | undefined;
   let escaped = false;
   let wordStarted = false;
+  let wordStart = 0;
 
   const pushToken = () => {
     if (buf.length > 0 || ((rejectShellSyntax || syntax === "prompt") && wordStarted)) {
@@ -160,7 +162,15 @@ function splitQuotedArgs(
         (ch === "=" &&
           (!wordStarted || raw[i - 1] === "=" || (buf.endsWith(":") && buf.includes("=")))))
     ) {
-      options?.onUnquotedZshExpansion?.(tokens.length);
+      options?.onUnquotedZshExpansion?.(tokens.length, ch);
+    }
+    if (
+      ch === "=" &&
+      options?.onAssignment &&
+      i - wordStart === buf.length &&
+      /^[A-Za-z_]\w*\+?$/u.test(buf)
+    ) {
+      options.onAssignment(tokens.length);
     }
     if (
       rejectShellSyntax &&
@@ -188,6 +198,7 @@ function splitQuotedArgs(
         return null;
       }
       pushToken();
+      wordStart = i + 1;
       continue;
     }
     buf += ch;

@@ -8,7 +8,11 @@ import {
   isInterpreterLikeAllowlistPattern,
   resolveProgramFile,
 } from "./command-analysis/inline-eval.js";
-import { detectInlineEvalArgv, detectInlineEvalInSegments } from "./command-analysis/risks.js";
+import {
+  detectInlineEvalArgv,
+  detectInlineEvalInSegments,
+  isDispatchLauncher,
+} from "./command-analysis/risks.js";
 import {
   explainShellCommand,
   isCommandExplanationLimitError,
@@ -1486,8 +1490,7 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
   if (isWindowsPlatform(params.platform) && !canDelegateGitShellArgv(carriedArgv)) {
     return undefined;
   }
-  const isWrapper = (file: string) =>
-    isDispatchWrapperExecutable(file) || isShellWrapperExecutable(file);
+  const isWrapper = (file: string) => isDispatchLauncher(file) || isShellWrapperExecutable(file);
   if (isWrapper(carriedExecutable)) {
     return undefined;
   }

@@ -23,7 +23,7 @@ import {
   POSIX_SHELLS_WITH_PLUS_OPTIONS,
 } from "./shell-wrapper-resolution.js";
 
-const POSITIONAL_CODE_BUILTINS = new Set([...SOURCE_EXECUTABLES, "eval", "trap"]);
+export const SHELL_CODE_BUILTINS = new Set(["eval", "trap", "enable"]);
 const POSIX_SHELL_CODE_LOADING_OPTIONS = new Set([
   "--init-file",
   "--rcfile",
@@ -165,7 +165,8 @@ export function resolvePositionalShellProgram(
     selection !== "unstable" &&
     !carrier?.execOptions &&
     !carrier?.execTerminator &&
-    POSITIONAL_CODE_BUILTINS.has(argv[selection.argvIndex] ?? "")
+    (SOURCE_EXECUTABLES.has(argv[selection.argvIndex] ?? "") ||
+      SHELL_CODE_BUILTINS.has(argv[selection.argvIndex] ?? ""))
   ) {
     return "unstable";
   }

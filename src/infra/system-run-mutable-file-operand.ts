@@ -11,14 +11,12 @@ import {
 import {
   detectInlineEvalArgv,
   inspectEnvLauncher,
+  isDispatchLauncher,
   PYTHON_EXECUTABLE,
 } from "./command-analysis/risks.js";
 import { isEnvAssignmentToken } from "./command-carriers.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
-import {
-  isDispatchWrapperExecutable,
-  MAX_DISPATCH_WRAPPER_DEPTH,
-} from "./dispatch-wrapper-resolution.js";
+import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
 import { hasBlockingRisk } from "./exec-authorization-risks.js";
 import {
   isPosixScriptShell,
@@ -81,6 +79,7 @@ import {
   hasPosixShellStartupEnvironment,
   isAmbiguousShellScriptPath,
   isLookupPreservingAssignment,
+  SHELL_CODE_BUILTINS,
   resolvePosixShellOperand,
   resolvePosixShellFileBinding,
   type ShellFileOperand,
@@ -172,13 +171,14 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
     baseIndex += current.length - next.length;
     current = next;
   }
+  const shell = isPosixScriptShell(current[0] ?? "");
   return {
     argv: current,
     baseIndex,
     opaqueMultiplexerSeen,
     uncertainCwd,
-    unboundLauncher: ambiguousUtility || (unboundLauncher && isPosixScriptShell(current[0] ?? "")),
-    launchers,
+    unboundLauncher: ambiguousUtility || (unboundLauncher && shell),
+    launchers: shell ? launchers : launchers.filter(isDispatchLauncher),
   };
 }
 
@@ -505,6 +505,7 @@ async function resolveMutableFileOperand(
     const target = normalizeExecutableToken(plan.argv[0] ?? "");
     if (
       !plan.dispatchChain ||
+      isDispatchLauncher(target) ||
       POSIX_SHELL_WRAPPERS.has(target) ||
       unwrapKnownPackageManagerExecInvocation(plan.argv)
     ) {
@@ -538,7 +539,7 @@ async function resolveMutableFileOperand(
     if (
       !physical ||
       POSIX_SHELL_WRAPPERS.has(receiver) ||
-      isDispatchWrapperExecutable(physical) ||
+      isDispatchLauncher(physical) ||
       family !== scriptRunnerFamily(receiver)
     ) {
       return "unsupported-forwarding";
@@ -741,19 +742,10 @@ async function shellPayloadNeedsStableBinding(
         (plan.argv[1]?.startsWith("-v") || globIndexes.includes(executableIndex + 1))) ||
       (["test", "["].includes(firstToken) &&
         (plan.argv.includes("-v") || globIndexes.length > 0)) ||
-      [
-        "eval",
-        "trap",
-        "enable",
-        "let",
-        "declare",
-        "typeset",
-        "export",
-        "readonly",
-        "local",
-        "!",
-        "coproc",
-      ].includes(firstToken)
+      SHELL_CODE_BUILTINS.has(firstToken) ||
+      ["let", "declare", "typeset", "export", "readonly", "local", "!", "coproc"].includes(
+        firstToken,
+      )
     ) {
       return true;
     }

@@ -2595,8 +2595,13 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       fs.symlinkSync("/bin/echo", path.join(cwd, "runner"));
       fs.symlinkSync(process.execPath, path.join(cwd, "run'ner"));
       fs.symlinkSync(process.execPath, path.join(cwd, "linked"));
+      fs.symlinkSync("/bin/echo", path.join(cwd, "run#"));
+      fs.symlinkSync(process.execPath, path.join(cwd, "run"));
       const shell = ["/bin/sh", "-c", '"$0" "$@"'];
       for (const command of [
+        [...shell, "/bin/bash", "-kc", "/bin/sh MODE=blue -c 'node -p 42'"],
+        [...shell, "/bin/zsh", "-f", "-o", "EXTENDED_GLOB", "-c", "./run# -p 42"],
+        ["/usr/bin/nice", "./linked", "-p", "42"],
         [...shell, "/bin/bash", "-kc", "/usr/bin/env echo -p 42 PATH=sub"],
         [...shell, "/bin/zsh", "-f", "-o", "RC_QUOTES", "-c", "'./run''ner' -p 42"],
         ["/usr/bin/env", "./linked", "-p", "42"],

@@ -248,29 +248,28 @@ export async function buildSystemRunApprovalPlan(
   }
   if (mutableFileOperand.snapshot && command.shellPayload === null) {
     const { argv, launchers } = unwrapArgvForMutableOperand(hardening.argv);
-    if (isPosixScriptShell(argv[0] ?? "")) {
-      for (const name of [...launchers, argv[0] ?? ""]) {
-        const execution = await resolveExternalLauncher([name], {
-          cwd: hardening.cwd,
-          shellCommand: false,
-        });
-        const { resolvedPath } = execution;
-        if (resolvedPath && !(await pathLooksMutableForShellPayload(resolvedPath))) {
+    const retained = isPosixScriptShell(argv[0] ?? "") ? [...launchers, argv[0] ?? ""] : launchers;
+    for (const name of retained) {
+      const execution = await resolveExternalLauncher([name], {
+        cwd: hardening.cwd,
+        shellCommand: false,
+      });
+      const { resolvedPath } = execution;
+      if (resolvedPath && !(await pathLooksMutableForShellPayload(resolvedPath))) {
+        continue;
+      }
+      if (!launchers.length && resolvedPath && hardening.cwd) {
+        if (await isInstalledGitShell(execution)) {
           continue;
         }
-        if (!launchers.length && resolvedPath && hardening.cwd) {
-          if (await isInstalledGitShell(execution)) {
-            continue;
-          }
-          const hash = buildCwdBoundHashedArgPattern(argv, hardening.cwd, process.platform);
-          if (
-            allowlist.some((entry) => entry.pattern === resolvedPath && entry.argPattern === hash)
-          ) {
-            continue;
-          }
+        const hash = buildCwdBoundHashedArgPattern(argv, hardening.cwd, process.platform);
+        if (
+          allowlist.some((entry) => entry.pattern === resolvedPath && entry.argPattern === hash)
+        ) {
+          continue;
         }
-        return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
       }
+      return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
     }
   }
   return {

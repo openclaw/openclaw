@@ -223,14 +223,44 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(await inspect("/bin/zsh -f " + quoted)).toBeNull();
   });
 
-  it("checks the physical child of transparent env launchers", async () => {
+  it("uses the shell's assignment and expansion rules before inspecting a child", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    fs.symlinkSync(process.execPath, path.join(cwd, "run"));
+    fs.symlinkSync("/bin/echo", path.join(cwd, "run#"));
+    const inspect = async (shell: string, payload: string) => {
+      const command = `/bin/sh -c '"$0" "$@"' ${shell} -c "${payload}"`;
+      return detectInlineEvalInSegments(
+        (await evaluate(command, { cwd, env: shellEnv(cwd) })).segments,
+      );
+    };
+    const child = "/bin/sh MODE=blue -c 'node -p 42'";
+    expect(await inspect("/bin/bash -k", child)).toBeTruthy();
+    expect(
+      await inspect("/bin/bash -o keyword", "/bin/sh MODE='blue' -c 'node -p 42'"),
+    ).toBeTruthy();
+    expect(await inspect("/bin/bash", child)).toBeNull();
+    expect(await inspect("/bin/bash -k", "/bin/sh 'MODE=blue' -c 'node -p 42'")).toBeNull();
+    expect(await inspect("/bin/bash -k", "/bin/sh MODE\\=blue -c 'node -p 42'")).toBeNull();
+    const zsh = "/bin/zsh -f -o EXTENDED_GLOB";
+    expect(await inspect(zsh, "./run# -p 42")).toBeTruthy();
+    expect(await inspect(zsh, "'./run#' -p 42")).toBeNull();
+    expect(await inspect(zsh, "./run\\# -p 42")).toBeNull();
+    expect(await inspect(zsh + " +o EXTENDED_GLOB", "./run# -p 42")).toBeNull();
+  });
+
+  it("checks the physical child of transparent dispatchers", async () => {
     const cwd = makeExecApprovalsTempDir();
     fs.symlinkSync(process.execPath, path.join(cwd, "linked"));
+    fs.symlinkSync("/usr/bin/nice", path.join(cwd, "forward"));
     const inspect = async (command: string) =>
       detectInlineEvalInSegments((await evaluate(command, { cwd, env: shellEnv(cwd) })).segments);
     expect(await inspect("/usr/bin/env ./linked -p 42")).toMatchObject({ flag: "-p" });
     expect(await inspect("/usr/bin/env -- ./linked -p 42")).toMatchObject({ flag: "-p" });
     expect(await inspect("/usr/bin/env ./linked --version")).toBeNull();
+    expect(await inspect("/usr/bin/nice ./linked -p 42")).toMatchObject({ flag: "-p" });
+    expect(await inspect("./forward -n 1 ./linked -p 42")).toMatchObject({ flag: "-p" });
+    expect(await inspect("/usr/bin/nice ./linked --version")).toBeNull();
+    expect(await inspect("/usr/bin/nice /bin/echo -p 42")).toBeNull();
   });
 
   it("keeps strict review for uncertain env split strings", async () => {
@@ -244,7 +274,25 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(await inspect(prefix + "-S '/bin/echo \"two words\"'")).toBeNull();
   });
 
-  it.each(["source", "eval", "trap"])(
+  it("withholds a positional dispatcher grant for genv and its alias", async () => {
+    const cwd = fs.realpathSync(makeExecApprovalsTempDir());
+    const pattern = makeExecutable(cwd, "genv");
+    fs.symlinkSync(pattern, path.join(cwd, "forward"));
+    const env = shellEnv(cwd);
+    for (const name of ["genv", "forward"]) {
+      const result = await evaluate(`/bin/sh -c '"$0" "$@"' ./${name} node ./job.mjs`, {
+        cwd,
+        env,
+        allowlist: [{ pattern }],
+      });
+      expect(result.allowlistSatisfied).toBe(false);
+      expect(
+        await resolveAllowAlwaysPatternEntries({ cwd, env, segments: result.segments }),
+      ).toEqual([]);
+    }
+  });
+
+  it.each(["source", "eval", "trap", "enable"])(
     "keeps a positional %s builtin separate from a same-name program grant",
     async (name) => {
       const cwd = fs.realpathSync(makeExecApprovalsTempDir());

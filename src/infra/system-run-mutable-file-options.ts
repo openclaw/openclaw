@@ -242,7 +242,7 @@ export function resolveNodeEntry(
     }
     const value = parsed.hasInlineValue ? parsed.inlineValue : argv[i + 1];
     if (
-      (option === "--stack-size" || option === "--initial-old-space-size") &&
+      ["--stack-size", "--initial-old-space-size", "--max-heap-size"].includes(option) &&
       parsed.hasInlineValue &&
       /^\d+$/u.test(parsed.inlineValue)
     ) {
