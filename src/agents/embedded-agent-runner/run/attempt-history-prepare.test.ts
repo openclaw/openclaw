@@ -269,6 +269,61 @@ it.each(["operator", "channel", "spawn", "reset", "rewind", "advisor"] as const)
   },
 );
 
+it("bounds a detached checkpoint memory flush to its model window and keeps a fitting flush whole", async () => {
+  const fixture = createFixture();
+  fixture.input.attempt.trigger = "memory";
+  fixture.input.attempt.sessionPersistence = "detached";
+  // The checkpoint flush before a compaction cannot shrink after an overflow,
+  // so its first request has to fit: the bound runs in the prompt phase,
+  // before that request, whether or not compaction recovery is available.
+  fixture.input.attempt.disableCompactionRecovery = true;
+  const oldReply = createAssistantOutput(model);
+  oldReply.content = [{ type: "text", text: "Old answer." }];
+  const recentReply = createAssistantOutput(model);
+  recentReply.content = [{ type: "text", text: "Recent answer." }];
+  const original = [
+    { role: "user" as const, content: "Archived ledger. ".repeat(2_000), timestamp: 1 },
+    oldReply,
+    { role: "user" as const, content: "Remember the recent decision.", timestamp: 2 },
+    recentReply,
+  ];
+  fixture.agent.state.messages = [...original];
+  const prepared = await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+  expect(prepared.explicitChatFork).toBeUndefined();
+  const budget = (contextWindow: number) =>
+    createCompactionRequestBudget({
+      contextWindow,
+      reserveTokens: 0,
+      systemPrompt: "Instructions",
+      pendingPrompt: "Write the durable notes for this conversation.",
+      tools: [{ name: "read", description: "Read", parameters: {} }],
+    });
+  // The prompt phase bounds copied working context with this same call; a flush
+  // history larger than the window must drop the oldest whole turn instead of
+  // sending a request the provider rejects as too long.
+  expect(boundForkWorkingContext(fixture.agent.state.messages, budget(2_048), 512)).toMatchObject(
+    original.slice(2),
+  );
+  expect(
+    boundForkWorkingContext(fixture.agent.state.messages, budget(1_000_000), 512),
+  ).toHaveLength(original.length);
+
+  // The newest turn is never dropped: if it alone exceeds the window, the
+  // bound keeps it (and only it) instead of emptying the flush history.
+  const oversized = createFixture();
+  oversized.input.attempt.trigger = "memory";
+  oversized.input.attempt.sessionPersistence = "detached";
+  const newest = [
+    { role: "user" as const, content: "Newest ledger. ".repeat(2_000), timestamp: 3 },
+    recentReply,
+  ];
+  oversized.agent.state.messages = [...original.slice(0, 2), ...newest];
+  await prepareEmbeddedAttemptHistory(oversized.input, oversized.assertActive);
+  expect(boundForkWorkingContext(oversized.agent.state.messages, budget(2_048), 512)).toMatchObject(
+    newest,
+  );
+});
+
 it("publishes restored assistant history without rehashing it on later model requests", async () => {
   const fixture = createFixture();
   mocks.readEntry.mockResolvedValue(undefined);
