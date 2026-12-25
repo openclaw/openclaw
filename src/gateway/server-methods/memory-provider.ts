@@ -279,9 +279,12 @@ export async function admitMemoryHistoryImport(params: {
     const authority = captured.authority;
     const snapshot = authority?.recoverySnapshot;
     if (!authority || (params.agentIds.length > 0 && !snapshot)) {
-      throw new Error(
-        "This connection cannot authorize a background history import. Reconnect and retry from Memory settings.",
-      );
+      const reason =
+        "This connection cannot authorize a background history import. Reconnect and retry from Memory settings.";
+      if (authority && !params.initialAgentIds) {
+        return new Map(params.agentIds.map((agentId) => [agentId, reason]));
+      }
+      throw new Error(reason);
     }
     if (params.initialAgentIds && !authority.scopes.includes(ADMIN_SCOPE)) {
       throw new Error("Starting a memory switch requires administrator authority.");

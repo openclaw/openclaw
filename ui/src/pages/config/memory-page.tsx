@@ -606,9 +606,13 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
             : t("memoryPage.upgrade.refresh"),
         });
       }
-    } catch {
+    } catch (error) {
       if (upgrade === connection) {
-        setUpgradeNotice({ snapshotHash, kind: "failed", message: t("memoryPage.upgrade.failed") });
+        setUpgradeNotice({
+          snapshotHash,
+          kind: "failed",
+          message: formatUiError(error, t("memoryPage.upgrade.failed")),
+        });
         await application.runtimeConfig.refresh({ background: true }).catch(() => undefined);
       }
     } finally {

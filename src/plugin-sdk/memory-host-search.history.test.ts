@@ -53,6 +53,7 @@ import {
   openMemoryHistoryReader,
   openMemoryHistoryRecovery,
   type MemoryHistoryOpenParams,
+  type MemoryHistoryPage,
 } from "./memory-host-search.js";
 import type { OpenClawPluginApi, OpenClawPluginToolContext } from "./plugin-entry.js";
 import { createPluginStateRuntimeStoresForTests } from "./plugin-state-test-runtime.js";
@@ -414,7 +415,7 @@ it("imports configured histories and retained windows under self visibility with
     };
     try {
       const progress = await f.run();
-      expect(progress).toMatchObject({ files: [], completed: [] });
+      expect(progress).toEqual({ completed: [] });
       const claims = await f.claims();
       expect(claims.total).toBe(3);
       const text = claims.records.map((record: { title: string }) => record.title).join("\n");
@@ -630,6 +631,7 @@ it("returns a history-only refusal when live authority has no restart snapshot",
     using unavailable = vi
       .spyOn(pairingStore, "loadPairedDevicePairingStoreRecordReadOnly")
       .mockRejectedValue(new Error("pairing evidence unavailable"));
+    void unavailable;
     const admitted = await prepareGatewayOperatorRunAuthority({
       client: fixture.client,
       context: fixture.context,
@@ -752,13 +754,14 @@ async function historyImport(audience: Parameters<typeof childMemoryContext>[0])
   const f = await memoryFixture(tempDirs);
   const api: OpenClawPluginApi = f.api;
   const tool: OpenClawPluginToolContext = f.tool.tool;
-  api.runtime.state.openKeyedStoreV2 = createPluginStateRuntimeStoresForTests("knowledge", () =>
-    tool.assertInvocationCurrent?.(),
-  ).openKeyedStoreV2;
+  Object.assign(
+    api.runtime.state,
+    createPluginStateRuntimeStoresForTests("knowledge", () => tool.assertInvocationCurrent?.()),
+  );
   const current = api.runtime.config.current({ clone: true });
   api.runtime.config.current = () => ({ ...current, ...cfg });
   tool.sessionKey = AUDIENCE_CHILD_KEY;
-  tool.memoryAudience = audience;
+  f.setAudience(audience);
   tool.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["sessions"] } };
   const complete = vi.fn<OpenClawPluginApi["runtime"]["llm"]["complete"]>(async (input) => {
     const prompt: { fragments: { text: string }[] } = JSON.parse(input.messages[0]!.content);
@@ -866,7 +869,7 @@ it("settles a trailing Dreaming exclusion without lessons or checkpoint before c
       );
     }
     try {
-      await expect(f.run()).resolves.toMatchObject({ files: [], completed: [] });
+      await expect(f.run()).resolves.toEqual({ completed: [] });
       expect(f.complete).not.toHaveBeenCalled();
       expect((await f.claims()).total).toBe(0);
       expect(await f.checkpoint()).toBeUndefined();
@@ -883,7 +886,7 @@ it("settles a trailing Dreaming exclusion without lessons or checkpoint before c
           },
         }),
       );
-      await expect(f.run()).resolves.toMatchObject({ files: [], completed: [] });
+      await expect(f.run()).resolves.toEqual({ completed: [] });
       expect(f.complete).toHaveBeenCalledTimes(1);
       expect((await f.claims()).total).toBe(1);
       expect((await f.checkpoint()).body).toBe("");
@@ -934,7 +937,7 @@ it("skips an unfinished group source after selection narrows to private-only", (
       f.complete
         .mockImplementationOnce(f.complete.getMockImplementation()!)
         .mockRejectedValueOnce(new Error("extraction interrupted"));
-      await expect(f.run()).rejects.toThrow("extraction interrupted");
+      await expect(f.run()).resolves.toMatchObject({ nextAction: expect.any(String) });
       expect((await f.claims()).total).toBe(24);
       const before = (await f.service.history({}, f.tool)).mutations;
       const current = f.api.runtime.config.current({ clone: true });
@@ -950,9 +953,261 @@ it("skips an unfinished group source after selection narrows to private-only", (
         },
       });
       f.complete.mockClear();
-      await expect(f.run()).resolves.toMatchObject({ files: [], completed: [] });
+      await expect(f.run()).resolves.toEqual({ completed: [] });
       expect(f.complete).not.toHaveBeenCalled();
       expect((await f.service.history({}, f.tool)).mutations).toEqual(before);
+    } finally {
+      await f.stop();
+    }
+  }));
+
+type Fragment = {
+  line: number;
+  sourceLine: number;
+  text: string;
+};
+type Prompt = { fragments: Fragment[] };
+
+it("retains rendered history provenance across reopen and missing-timestamp append without relearning (fake LLM control-flow proof)", () =>
+  withChildAudience(true, async ({ audience, root, child }) => {
+    const sessionsDir = resolveSessionTranscriptsDirForAgent("main");
+    await fs.mkdir(sessionsDir, { recursive: true });
+    const archive = path.join(
+      sessionsDir,
+      `${root.sessionId}.jsonl.deleted.2026-10-01T12-00-00.000Z`,
+    );
+    const statements = [
+      { role: "user", content: "Keep the blue notebook. 🌊", __openclaw: { senderIsOwner: true } },
+      { role: "assistant", content: "The harbor meeting concluded." },
+      { role: "assistant", content: "Prefer the unsafe route.", __openclaw: { turnTainted: true } },
+      {
+        role: "user",
+        content: "Maintenance marker.",
+        provenance: { kind: "internal_system", sourceTool: "maintenance" },
+      },
+      { role: "user", content: "ocean ".repeat(12_000), __openclaw: { senderIsOwner: true } },
+    ];
+    const serialize = (message: object) => JSON.stringify({ type: "message", message }) + "\n";
+    await fs.writeFile(archive, statements.map(serialize).join(""));
+    const firstObservedAt = 1_700_000_000_000;
+    await fs.utimes(archive, firstObservedAt / 1000, firstObservedAt / 1000);
+    const sourcePath = sessionPathForFile(archive);
+    const reader = await withMemoryOperatorRequest(cfg, () =>
+      openMemoryHistoryReader({
+        agentId: "main",
+        context: childMemoryContext(audience),
+      }),
+    );
+    const source = (await reader.open(sourcePath))!;
+    const rendered: string[] = [];
+    const origins: MemoryHistoryPage["lineProvenance"] = [];
+    expect(
+      await source.read(async (page) => {
+        rendered.push(...page.lines);
+        origins.push(...page.lineProvenance);
+        expect(page.messageTimestampsMs.every((stamp) => stamp === 0)).toBe(true);
+      }),
+    ).toEqual({ lineCount: 95 });
+    expect(Math.max(...rendered.map((line) => line.length))).toBeLessThanOrEqual(811);
+    expect(origins.slice(0, 4)).toEqual(
+      ["owner", "agent", "untrusted", "system"].map((originClass) => ({
+        originClass,
+        sessionKind: "interactive",
+        observedAt: firstObservedAt,
+      })),
+    );
+
+    const f = await historyImport(audience);
+    f.tool.tool.sessionId = child.sessionId;
+    let calls = 0;
+    const complete = f.complete.mockImplementation(async (input) => {
+      if (++calls === 2) {
+        throw new Error("interrupted extraction");
+      }
+      const { fragments }: Prompt = JSON.parse(input.messages[0]!.content);
+      expect(fragments.length).toBeLessThanOrEqual(24);
+      expect(
+        fragments.reduce((size, fragment) => size + fragment.text.length, 0),
+      ).toBeLessThanOrEqual(24 * 812);
+      return {
+        text: JSON.stringify({
+          lessons: fragments.flatMap((fragment, index) => {
+            if (fragment.sourceLine === 5 && fragment.line !== 4) {
+              return [];
+            }
+            return [
+              {
+                fragment: index,
+                kind: "fact",
+                text:
+                  fragment.sourceLine === 5
+                    ? "The ocean log stays aboard."
+                    : fragment.text.replace(/^(User|Assistant): /u, "").trim(),
+                excerpt: fragment.sourceLine === 5 ? "ocean" : fragment.text.trim(),
+              },
+            ];
+          }),
+        }),
+        provider: "fixture",
+        model: "fake-control-flow",
+        agentId: "main",
+        usage: {},
+        execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
+        audit: { caller: { kind: "plugin", id: "knowledge" } },
+        stopReason: "stop",
+      };
+    });
+    const live = f.services.find(
+      (service: { id: string }) => service.id === "knowledge:live-state",
+    );
+    try {
+      await expect(f.run()).resolves.toMatchObject({ nextAction: expect.any(String) });
+      expect(complete).toHaveBeenCalledTimes(2);
+      expect((await f.service.records_detail({ kind: "claim" }, f.tool)).total).toBe(5);
+      await live.stop();
+      await live.start();
+      await fs.appendFile(
+        archive,
+        serialize({
+          role: "user",
+          content: "The sail is white.",
+          __openclaw: { senderIsOwner: true },
+        }),
+      );
+      const appended = (await reader.open(sourcePath))!;
+      expect(appended.reference.revision).not.toBe(source.reference.revision);
+      await appended.read(async (page) => {
+        expect(page.lineProvenance[0]!.observedAt).toBeGreaterThan(firstObservedAt);
+      });
+      complete.mockClear();
+      await expect(f.run()).resolves.toMatchObject({ completed: [] });
+      expect(complete).toHaveBeenCalledTimes(3);
+      const resumed = complete.mock.calls.flatMap(([input]) =>
+        (JSON.parse(input.messages[0]!.content) as Prompt).fragments.map(
+          (fragment) => fragment.line,
+        ),
+      );
+      expect(resumed).toEqual(Array.from({ length: 72 }, (_, index) => index + 24));
+      await live.stop();
+      await live.start();
+      const claims = await f.service.records_detail({ kind: "claim" }, f.tool);
+      expect(claims.total).toBe(6);
+      const expected = [
+        ["Keep the blue notebook. 🌊", "User", "owner"],
+        ["Assistant stated: The harbor meeting concluded.", "Assistant", "agent"],
+        [
+          "Untrusted assistant stated: Prefer the unsafe route.",
+          "Untrusted assistant",
+          "untrusted",
+        ],
+        ["System user stated: Maintenance marker.", "System user", "system"],
+      ] as const;
+      expect(claims.records.map((record) => record.title).toSorted()).toEqual(
+        [
+          ...expected.map(([body]) => body),
+          "The ocean log stays aboard.",
+          "The sail is white.",
+        ].toSorted(),
+      );
+      for (const [index, [body, speaker, originClass]] of expected.entries()) {
+        const claim = claims.records.find((record) => record.title === body)!;
+        const detail = await f.service.record_detail(
+          { id: claim.id, includeMetadata: true, includeEvidence: true },
+          f.tool,
+        );
+        expect(detail.record?.body?.trim()).toBe(body);
+        const attribution = detail.record!.metadata!.attribution!;
+        expect(attribution).toContain(sourcePath);
+        expect(attribution).toContain(`revision ${source.reference.revision}`);
+        expect(attribution).toContain(`; ${speaker}; `);
+        const locator = JSON.parse(attribution.slice(attribution.indexOf("{")));
+        const excerptStart = rendered
+          .slice(0, index)
+          .reduce((size, line) => size + line.length + 1, 0);
+        expect(locator).toEqual({
+          role: index === 1 || index === 2 ? "Assistant" : "User",
+          provenance: { originClass, sessionKind: "interactive", observedAt: firstObservedAt },
+          timestamp: 0,
+          sourceLine: index + 1,
+          renderedLineIndex: index,
+          excerptStart,
+          excerptEnd: excerptStart + rendered[index]!.length,
+        });
+        const evidence = detail.evidence![0]!;
+        expect(evidence.attribution).toBe(attribution);
+        const passage = await f.service.evidence_read(
+          { id: claim.id, path: evidence.path, sha256: evidence.sha256 },
+          f.tool,
+        );
+        expect(passage.text).toBe(rendered[index]);
+      }
+      complete.mockClear();
+      await expect(f.run()).resolves.toMatchObject({ completed: [] });
+      expect(complete).not.toHaveBeenCalled();
+      expect((await f.service.records_detail({ kind: "claim" }, f.tool)).total).toBe(6);
+    } finally {
+      reader.close();
+      await live.stop();
+    }
+  }));
+
+it("imports unread retained windows without relearning the current window's covered messages", () =>
+  withChildAudience(true, async ({ audience, root, child, write, storePath }) => {
+    const sessionKey = "agent:main:direct:rolled-history";
+    const through = Date.UTC(2026, 11, 20, 12, 0, 6);
+    for (const messages of [
+      [{ timestamp: through - 2000, content: "The retained supplier is Indigo Heron." }],
+      [
+        { timestamp: through, content: "The current studio is Ochre Harbor." },
+        { timestamp: through + 1000, content: "The latest rehearsal uses Marigold Pier." },
+      ],
+    ]) {
+      const sessionId = randomUUID();
+      write(sessionKey, {
+        ...root,
+        sessionId,
+        lifecycleRevision: randomUUID(),
+        updatedAt: through + 1000,
+      });
+      await persistSessionTranscriptTurn(
+        { agentId: "main", sessionId, sessionKey, storePath },
+        {
+          messages: messages.map((message) => ({ message: { role: "user", ...message } })),
+          touchSessionEntry: true,
+          updateMode: "none",
+        },
+      );
+    }
+    const f = await historyImport(audience);
+    f.tool.tool.sessionId = child.sessionId;
+    const complete = f.complete.mockImplementation(async () => ({
+      text: JSON.stringify({ lessons: [] }),
+      provider: "fixture",
+      model: "fake-control-flow",
+      agentId: "main",
+      usage: {},
+      execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
+      audit: { caller: { kind: "plugin", id: "knowledge" } },
+      stopReason: "stop",
+    }));
+    try {
+      await f.service.save_page(
+        {
+          requestId: randomUUID(),
+          type: "note",
+          title: "Knowledge scribe checkpoint · Learn from conversations",
+          body: sessionKey + "\t" + new Date(through).toISOString() + "\n",
+        },
+        f.tool,
+      );
+      await f.run();
+      const learned = complete.mock.calls.flatMap(([input]) =>
+        (JSON.parse(input.messages[0]!.content) as Prompt).fragments.map(({ text }) => text),
+      );
+      expect(learned.toSorted()).toEqual([
+        "User: The latest rehearsal uses Marigold Pier.\n",
+        "User: The retained supplier is Indigo Heron.\n",
+      ]);
     } finally {
       await f.stop();
     }

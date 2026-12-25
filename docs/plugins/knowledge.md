@@ -59,8 +59,8 @@ Each agent reads its own `MEMORY.md` and notes from its memory folders, includin
 daily and reset notes. OpenClaw copies saved LanceDB memories directly. Agents
 that share a Knowledge store can see memories copied into it.
 
-The import also learns from past conversations enabled for Memory search or
-**Remember across conversations**. Private-only recall imports only private
+After notes and saved memories, the import learns from past conversations enabled
+for Memory search or **Remember across conversations**. Private-only recall imports only private
 conversations, never group chats or channels. Each agent’s model reviews the
 selected sources and saves what it learns in Knowledge. The import uses the
 chat-history Scribe’s saved positions for current conversations instead of
@@ -73,10 +73,11 @@ The import finishes only after each remaining selected note and conversation is
 imported or reviewed with nothing to save.
 
 Check each agent’s progress in **Settings → Memory → Overview** or **Knowledge**.
-If an import fails, the other agents continue. Knowledge stays on and may
-have only some of your memories. Your original files stay in place.
-Choose **Retry** to finish the failed imports or **Switch back to Memory Core**
-to search the originals again. Switching back keeps the facts already copied.
+If one chat cannot be imported, the other chats and agents continue. Knowledge
+stays on and may have only some of your memories. Your original files stay in place.
+Choose **Retry** to finish the failed imports. A deleted chat no longer holds up
+the import; anything already copied stays in Knowledge. Choose **Switch back to
+Memory Core** to search the originals again without removing the copied facts.
 
 If a history save was interrupted, excluding its source or turning history off
 before it resumes can block Knowledge reads and writes. Re-enable that source or

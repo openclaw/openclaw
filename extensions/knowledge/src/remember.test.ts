@@ -491,7 +491,7 @@ it("retains paid history lessons for their shared-store owner and preserves norm
   expect(copiedReader.mutation(f.access, pending).receipt).toEqual(accepted);
   {
     using _ = vi.spyOn(f.sourceReader, "open").mockRejectedValue(new Error("source unavailable"));
-    await expect(f.run()).rejects.toThrow("source unavailable");
+    await expect(f.run()).resolves.toEqual({ complete: false });
     expect(copiedReader.mutation(f.access, pending).receipt?.state).toBe("published");
   }
   expect(f.complete).toHaveBeenCalledOnce();
