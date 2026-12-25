@@ -59,10 +59,8 @@ export function createEmbeddedRunPermissionChanges(
       throw new Error("Permission change was not authorized by the current operator request.");
     }
   };
-  const updatePermissionMode = (mode: PermissionMode, consentSessionId?: string) => {
-    if (scheduledOwnerReadOnly) {
-      mode = "read-only";
-    }
+  const updatePermissionMode = (requestedMode: PermissionMode, consentSessionId?: string) => {
+    const mode = scheduledOwnerReadOnly ? "read-only" : requestedMode;
     fullAccessConsentSessionId = consentSessionId;
     params.permissionMode = mode ?? undefined;
     params.execOverrides ??= {};

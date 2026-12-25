@@ -453,7 +453,7 @@ it("keeps the scheduling owner's read-only policy when refreshing destination to
       ingress: { kind: "system", boundary: "test", state: "present" },
     },
   });
-  using cleanup = { [Symbol.dispose]: () => admission.close() };
+  using _cleanup = { [Symbol.dispose]: () => admission.close() };
   await using fixture = await createFixture({
     admittedRunContext: await admission.admit("embedded"),
     permissionMode: "read-only",
