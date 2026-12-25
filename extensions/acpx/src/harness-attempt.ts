@@ -593,6 +593,11 @@ export async function runAcpHarnessAttempt(params: {
   let segmentMessageId: string | undefined;
   let segmentMayBeSilent = true;
   let sawSilentSegment = false;
+  let toolStartCount = 0;
+  let textPhaseToolStartCount = 0;
+  let fallbackPhaseToolStartCount = 0;
+  let segmentToolStartCount = 0;
+  let silentSegmentToolStartCount: number | undefined;
   let fallbackBoundary = false;
   let toolBoundaryPending = false;
   let preToolEmitted = false;
@@ -626,8 +631,12 @@ export async function runAcpHarnessAttempt(params: {
   const finishSegment = () => {
     if (isSilentReplyText(plainSilentLine(segmentText))) {
       sawSilentSegment = true;
+      if (!text.trim() && preToolFallbackText) {
+        silentSegmentToolStartCount = segmentToolStartCount;
+      }
     } else if (segmentText.trim()) {
       text = joinedText();
+      silentSegmentToolStartCount = undefined;
     }
     segmentText = "";
     segmentMessageId = undefined;
@@ -1846,7 +1855,9 @@ export async function runAcpHarnessAttempt(params: {
                 preToolEmitted = false;
                 if (text.trim()) {
                   preToolFallbackText = text;
+                  fallbackPhaseToolStartCount = textPhaseToolStartCount;
                   text = "";
+                  textPhaseToolStartCount = toolStartCount;
                   requestTextStart = 0;
                   pendingNewAssistantStream = true;
                 }
@@ -1854,6 +1865,9 @@ export async function runAcpHarnessAttempt(params: {
             }
             fallbackBoundary = false;
             segmentMessageId = event.messageId ?? segmentMessageId;
+            if (!segmentText) {
+              segmentToolStartCount = toolStartCount;
+            }
             segmentText += event.text;
             if (segmentMayBeSilent) {
               segmentMayBeSilent = mayBecomeAcpSilentText(segmentText);
@@ -1864,6 +1878,9 @@ export async function runAcpHarnessAttempt(params: {
           }
         } else {
           fallbackBoundary = true;
+          if (event.tag !== "tool_call_update") {
+            toolStartCount += 1;
+          }
           if (text.trim() || segmentText.trim()) {
             toolBoundaryPending = true;
           }
@@ -1995,7 +2012,11 @@ export async function runAcpHarnessAttempt(params: {
       backendFailed = true;
       throw approvalFailure ?? backendError.error;
     }
-    if (!text && preToolFallbackText) {
+    const silentAfterLastToolStart =
+      silentSegmentToolStartCount !== undefined &&
+      silentSegmentToolStartCount > fallbackPhaseToolStartCount &&
+      silentSegmentToolStartCount === toolStartCount;
+    if (!text && preToolFallbackText && !silentAfterLastToolStart) {
       text = preToolFallbackText;
       pendingNewAssistantStream = false;
     }

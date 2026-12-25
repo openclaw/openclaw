@@ -1599,6 +1599,17 @@ describe("runAcpHarnessAttempt assistant segments", () => {
   };
   const thought: AcpRuntimeEvent = { type: "text_delta", stream: "thought", text: "Thinking." };
   const usage: AcpRuntimeEvent = usageUpdate(10_000);
+  const taskDone: AcpRuntimeEvent = { ...tool, tag: "tool_call_update", toolCallId: "task-1" };
+  const toolStart: AcpRuntimeEvent = {
+    type: "tool_call",
+    tag: "tool_call",
+    toolCallId: "read-2",
+    status: "in_progress",
+    text: "Read started",
+  };
+  const toolDone: AcpRuntimeEvent = { ...tool, tag: "tool_call_update", toolCallId: "read-2" };
+  const secondToolStart: AcpRuntimeEvent = { ...toolStart, toolCallId: "read-3" };
+  const secondToolDone: AcpRuntimeEvent = { ...toolDone, toolCallId: "read-3" };
   it.each([
     {
       name: "one visible message split into chunks",
@@ -1741,10 +1752,36 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       visible: "Visible.",
     },
     {
-      name: "mixed text before a token",
+      name: "narration before a tool call, then a silent token",
       events: [chunk("Visible."), tool, chunk("NO_REPLY")],
+      text: "NO_REPLY",
+      visible: "Visible.",
+    },
+    {
+      name: "narration, a task update and a blank chunk before a tool call, then a silent token",
+      events: [chunk("Visible."), taskDone, chunk(" "), toolStart, toolDone, chunk("NO_REPLY")],
+      text: "NO_REPLY",
+      visible: "Visible.",
+    },
+    {
+      name: "a silent token before a later tool call with no text after it",
+      events: [
+        chunk("Visible."),
+        toolStart,
+        toolDone,
+        chunk("NO_REPLY"),
+        secondToolStart,
+        secondToolDone,
+      ],
       text: "Visible.",
       visible: "Visible.",
+    },
+    {
+      name: "a silent Antigravity wake-up after a task update",
+      agent: "antigravity",
+      events: [chunk("Started."), usage, taskDone, chunk("\n\nNO_REPLY"), usage],
+      text: "Started.",
+      visible: "Started.",
     },
     {
       name: "punctuation after an anonymous interleaved tool update",
@@ -2045,6 +2082,23 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     expect(result.lastAssistant?.content).toEqual([
       { type: "text", text: "Updated the reminder." },
     ]);
+  });
+  it("stays silent when NO_REPLY follows narration and a tool call in a cron run", async () => {
+    streamMock.consume.mockImplementation(
+      async (params: {
+        onPromptStarted?: () => void;
+        onOutputEvent?: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        params.onPromptStarted?.();
+        for (const event of [chunk("Updating the state file."), tool, chunk("NO_REPLY")]) {
+          await params.onOutputEvent?.(event);
+        }
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const result = await runAttempt(makeInput({ trigger: "cron" }));
+    expect(result.terminal.kind).toBe("ok");
+    expect(result.assistantTexts).toEqual(["NO_REPLY"]);
   });
   it("keeps multi-segment post-tool answers without re-including pre-tool commentary", async () => {
     streamMock.consume.mockImplementation(
